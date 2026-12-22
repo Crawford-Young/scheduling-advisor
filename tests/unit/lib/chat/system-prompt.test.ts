@@ -46,6 +46,15 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/`proposeAction` — the ONLY way to update or delete an existing event/)
   })
 
+  // cybond-specs#50: a change to several events is one card per event, drawn
+  // together, so the person can confirm them all at once.
+  it('has a change to several events proposed once per event, all in one turn', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toMatch(
+      /`proposeAction` — the ONLY way[^\n]*several events[^\n]*once per event[^\n]*same turn/,
+    )
+  })
+
   // Sent on every turn: what the proposeAction description and schema say is not said again.
   it("leaves proposeAction's arguments and card to the tool's own description", () => {
     const sys = buildSystemPrompt()

@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { ActionConfirmCard, type ActionConfirmOutcome } from '@/components/chat/action-confirm-card'
+import {
+  ActionConfirmCard,
+  type ActionCardBulk,
+  type ActionConfirmOutcome,
+} from '@/components/chat/action-confirm-card'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 
 describe('ActionConfirmCard', () => {
@@ -279,5 +283,90 @@ describe('ActionConfirmCard', () => {
       />,
     )
     expect(screen.getByText('Retroactive — originally June 1st')).toBeInTheDocument()
+  })
+})
+
+// cybond-specs#50: "Confirm all" settles every open card of a message at once.
+describe('ActionConfirmCard in a "Confirm all" batch', () => {
+  const props = {
+    action: 'Delete the book club',
+    entityType: 'event' as const,
+    date: '2031-05-10',
+    onConfirm: vi.fn(async (): Promise<ActionConfirmOutcome> => 'done'),
+    onDeny: vi.fn(),
+  }
+
+  /** A batch that records who joined, and how to settle the one that is in. */
+  function batch(busy = false): {
+    readonly bulk: ActionCardBulk
+    readonly settle: () => ((outcome: ActionConfirmOutcome) => void) | undefined
+    readonly joined: () => number
+    readonly left: ReturnType<typeof vi.fn>
+  } {
+    let current: ((outcome: ActionConfirmOutcome) => void) | undefined
+    let count = 0
+    const left = vi.fn(() => {
+      count -= 1
+      current = undefined
+    })
+    const join = vi.fn((settle: (outcome: ActionConfirmOutcome) => void) => {
+      count += 1
+      current = settle
+      return left
+    })
+    return { bulk: { join, busy }, settle: () => current, joined: () => count, left }
+  }
+
+  it('joins while it is open and unanswered', () => {
+    const { bulk, joined } = batch()
+    render(<ActionConfirmCard {...props} bulk={bulk} />)
+    expect(joined()).toBe(1)
+  })
+
+  it('shows Confirmed when the batch made its change, and leaves', () => {
+    const { bulk, settle, joined } = batch()
+    render(<ActionConfirmCard {...props} bulk={bulk} />)
+    act(() => settle()!('done'))
+    expect(screen.getByText('Confirmed')).toBeInTheDocument()
+    expect(joined()).toBe(0)
+  })
+
+  it('stays open with its refusal when the batch refused it, and leaves', () => {
+    const { bulk, settle, joined } = batch()
+    render(<ActionConfirmCard {...props} bulk={bulk} />)
+    act(() => settle()!({ error: 'That event is fixed.' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('That event is fixed.')
+    expect(screen.getByRole('button', { name: 'Confirm: Delete the book club' })).toBeEnabled()
+    expect(joined()).toBe(0)
+  })
+
+  it('stays open and in the batch when the batch was set aside', () => {
+    const { bulk, settle, joined } = batch()
+    render(<ActionConfirmCard {...props} bulk={bulk} />)
+    act(() => settle()!('open'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(joined()).toBe(1)
+  })
+
+  it('leaves while its own confirm runs and while the person is declining it', async () => {
+    let finish: (outcome: ActionConfirmOutcome) => void = () => undefined
+    const onConfirm = vi.fn(
+      () => new Promise<ActionConfirmOutcome>((resolve) => (finish = resolve)),
+    )
+    const { bulk, joined } = batch()
+    render(<ActionConfirmCard {...props} onConfirm={onConfirm} bulk={bulk} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm: Delete the book club' }))
+    expect(joined()).toBe(0)
+    await act(async () => finish('open'))
+    expect(joined()).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Deny: Delete the book club' }))
+    expect(joined()).toBe(0)
+  })
+
+  it('takes no clicks while the batch is running', () => {
+    const { bulk } = batch(true)
+    render(<ActionConfirmCard {...props} bulk={bulk} />)
+    expect(screen.getByRole('button', { name: 'Confirm: Delete the book club' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Deny: Delete the book club' })).toBeDisabled()
   })
 })

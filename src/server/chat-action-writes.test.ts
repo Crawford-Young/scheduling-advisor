@@ -22,7 +22,7 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
 }))
-vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn(), reportError: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
   CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
@@ -32,9 +32,12 @@ vi.mock('@/server/chat-event-writes', () => ({
 }))
 
 import { countChatConfirm, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
+import { reportError } from '@/lib/report-error'
+import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
 import {
   appendDetails,
   confirmChatAction,
+  confirmChatActions,
   eventVersion,
   readChatTarget,
 } from '@/server/chat-action-writes'
@@ -264,6 +267,147 @@ describe('confirmChatAction', () => {
       vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error } as never)
       await expect(confirmChatAction('u1', remove)).resolves.toEqual({ refused })
     }
+  })
+})
+
+describe('confirmChatActions (Confirm all)', () => {
+  const OTHER_ID = '7c2e3b5f-2d4e-4f6a-9b8c-0d1e2f3a4b5c'
+  const FIXED_ID = '8d3f4c6a-3e5f-4a7b-8c9d-1e2f3a4b5c6d'
+  const update = {
+    entityId: EVENT_ID,
+    operation: 'update',
+    version: eventVersion(ROW),
+    changes: { startAt: '2031-05-09T17:00:00.000Z', endAt: '2031-05-09T18:00:00.000Z' },
+  }
+  const remove = { entityId: OTHER_ID, operation: 'delete', version: eventVersion(ROW) }
+  const removeFixed = { ...remove, entityId: FIXED_ID }
+
+  /** The stored row per id the batch reads, as the caller's own. */
+  function rows(byId: Readonly<Record<string, object | undefined>>): void {
+    mockWhere.mockImplementation((where: { args: Array<{ val: string }> }) => ({
+      limit: async () => {
+        const row = byId[where.args[0]!.val]
+        return row === undefined ? [] : [row]
+      },
+    }))
+  }
+
+  beforeEach(() => {
+    mockWhere.mockReset().mockReturnValue({ limit: mockLimit })
+  })
+
+  it('counts the whole batch against the limiter once, before any read', async () => {
+    await confirmChatActions('u1', [update, remove])
+    expect(countChatConfirm).toHaveBeenCalledExactlyOnceWith('u1')
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(countChatConfirm).mock.invocationCallOrder[0]).toBeLessThan(
+      mockSelect.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('writes each item as already counted, so none runs the limiter again', async () => {
+    await expect(confirmChatActions('u1', [update, remove])).resolves.toEqual({
+      results: [{ done: true }, { done: true }],
+    })
+    expect(updateChatEvent).toHaveBeenCalledExactlyOnceWith(
+      'u1',
+      { id: EVENT_ID, startAt: update.changes.startAt, endAt: update.changes.endAt },
+      'counted',
+    )
+    expect(deleteChatEvent).toHaveBeenCalledExactlyOnceWith('u1', OTHER_ID, 'counted')
+  })
+
+  it('reads and writes nothing when the limiter refuses, failing closed', async () => {
+    vi.mocked(countChatConfirm).mockResolvedValue(false)
+    await expect(confirmChatActions('u1', [update, remove])).resolves.toEqual({
+      refused: 'failed',
+    })
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(updateChatEvent).not.toHaveBeenCalled()
+    expect(deleteChatEvent).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no input', undefined],
+    ['a single proposal that is not a list', update],
+    ['an empty list', []],
+    ['more than the cap', Array.from({ length: MAX_BULK_ACTIONS + 1 }, () => remove)],
+  ])('refuses %s before the limiter and any read, writing nothing', async (_label, input) => {
+    await expect(confirmChatActions('u1', input)).resolves.toEqual({ refused: 'failed' })
+    expect(countChatConfirm).not.toHaveBeenCalled()
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(updateChatEvent).not.toHaveBeenCalled()
+    expect(deleteChatEvent).not.toHaveBeenCalled()
+  })
+
+  it('takes a batch at the cap, still counted once', async () => {
+    const batch = Array.from({ length: MAX_BULK_ACTIONS }, () => remove)
+    const made = await confirmChatActions('u1', batch)
+    expect(made).toEqual({ results: batch.map(() => ({ done: true })) })
+    expect(countChatConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers each item on its own: done, refused fixed, changed, missing or malformed', async () => {
+    rows({
+      [EVENT_ID]: ROW,
+      [OTHER_ID]: { ...ROW, title: 'Pottery (moved)' },
+      [FIXED_ID]: { ...ROW, fixed: true },
+    })
+    const gone = { ...remove, entityId: '9e4a5d7b-4f6a-4b8c-9d0e-2f3a4b5c6d7e' }
+    const malformed = { ...remove, userId: 'u2' }
+    await expect(
+      confirmChatActions('u1', [update, removeFixed, remove, gone, malformed]),
+    ).resolves.toEqual({
+      results: [
+        { done: true },
+        { refused: 'fixed' },
+        { refused: 'changed' },
+        { refused: 'missing' },
+        { refused: 'failed' },
+      ],
+    })
+    expect(updateChatEvent).toHaveBeenCalledTimes(1)
+    expect(deleteChatEvent).not.toHaveBeenCalled()
+  })
+
+  it('refuses a fixed event in a batch exactly as a single confirm does', async () => {
+    rows({ [FIXED_ID]: { ...ROW, fixed: true } })
+    const fixedUpdate = { ...update, entityId: FIXED_ID }
+    await expect(confirmChatActions('u1', [removeFixed, fixedUpdate])).resolves.toEqual({
+      results: [{ refused: 'fixed' }, { refused: 'fixed' }],
+    })
+    vi.mocked(deleteChatEvent).mockResolvedValueOnce({
+      error: 'That event is fixed; you can change it yourself.',
+    })
+    rows({ [OTHER_ID]: ROW })
+    // Fixed between the read and the write: the write's own WHERE refuses it.
+    await expect(confirmChatActions('u1', [remove])).resolves.toEqual({
+      results: [{ refused: 'fixed' }],
+    })
+    expect(updateChatEvent).not.toHaveBeenCalled()
+  })
+
+  it('keeps the other items when one write throws, reporting it as failed', async () => {
+    rows({ [EVENT_ID]: ROW, [OTHER_ID]: ROW })
+    const thrown = new Error('connection reset')
+    vi.mocked(updateChatEvent).mockRejectedValueOnce(thrown)
+    await expect(confirmChatActions('u1', [update, remove])).resolves.toEqual({
+      results: [{ refused: 'failed' }, { done: true }],
+    })
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(thrown)
+    expect(deleteChatEvent).toHaveBeenCalledOnce()
+  })
+
+  it('reads every row as the caller', async () => {
+    rows({})
+    await confirmChatActions('u2', [update])
+    expect(mockWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.id', val: EVENT_ID },
+        { op: 'eq', col: 'events.userId', val: 'u2' },
+      ],
+    })
   })
 })
 

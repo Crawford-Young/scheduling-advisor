@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
-import { reportMessage } from '@/lib/report-error'
+import { reportError, reportMessage } from '@/lib/report-error'
 import {
   detailBlocksSchema,
   parseModelDetailBlocks,
@@ -11,7 +11,7 @@ import {
 } from '@/lib/schemas/detail-blocks'
 import { eventChangeSchema } from '@/lib/schemas/event'
 import { NOT_FOUND } from '@/lib/refusals'
-import type { ChatActionRefusal } from '@/lib/chat/action-refusals'
+import { MAX_BULK_ACTIONS, type ChatActionRefusal } from '@/lib/chat/action-refusals'
 import {
   CHAT_FIXED_REFUSAL,
   CHAT_GOAL_DONE_REFUSAL,
@@ -197,8 +197,54 @@ export async function confirmChatAction(
 ): Promise<ConfirmChatActionResult> {
   const parsed = confirmInputSchema.safeParse(input)
   if (!parsed.success) return refused('failed')
-  const proposal = parsed.data
   if (!(await countChatConfirm(userId))) return refused('failed')
+  return confirmCounted(userId, parsed.data)
+}
+
+/** The result of "Confirm all": one answer per card, in order, or the batch's refusal. */
+export type ConfirmChatActionsResult =
+  { readonly results: readonly ConfirmChatActionResult[] } | ChatActionRefused
+
+const bulkInputSchema = z.array(z.unknown()).min(1).max(MAX_BULK_ACTIONS)
+
+/**
+ * "Confirm all" on several of Cy's action cards (cybond-specs#50), as
+ * `userId`. The list is capped and the limiter counts the batch once, before
+ * any read, failing closed. Each item then takes the single confirm's checks
+ * and write on its own: no transaction, so one refusal or failure leaves the
+ * others standing, and a thrown write is reported and answered as failed.
+ */
+export async function confirmChatActions(
+  userId: string,
+  input: unknown,
+): Promise<ConfirmChatActionsResult> {
+  const list = bulkInputSchema.safeParse(input)
+  if (!list.success) return refused('failed')
+  const proposals = list.data.map((item) => confirmInputSchema.safeParse(item))
+  if (!(await countChatConfirm(userId))) return refused('failed')
+  const results: ConfirmChatActionResult[] = []
+  for (const parsed of proposals) {
+    results.push(parsed.success ? await confirmSafely(userId, parsed.data) : refused('failed'))
+  }
+  return { results }
+}
+
+async function confirmSafely(userId: string, proposal: Proposal): Promise<ConfirmChatActionResult> {
+  try {
+    return await confirmCounted(userId, proposal)
+  } catch (error) {
+    reportError(error)
+    return refused('failed')
+  }
+}
+
+type Proposal = z.infer<typeof confirmInputSchema>
+
+/** The checks and write for one parsed proposal the limiter has already counted. */
+async function confirmCounted(
+  userId: string,
+  proposal: Proposal,
+): Promise<ConfirmChatActionResult> {
   const target = await readChatTarget(userId, proposal.entityId)
   if (target === undefined) return refused('missing')
   if (target.fixed) return refused('fixed')

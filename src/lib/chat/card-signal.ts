@@ -5,6 +5,7 @@
 // cybond-specs#52: every line a card sends is built here, and names what the
 // card proposed.
 
+import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 
 /** How a confirm signal starts; the cards build it and the system prompt reads it. */
@@ -118,6 +119,17 @@ export function confirmedLine(summary: string): string {
   return `${CONFIRMED_SIGNAL_PREFIX}${clipped(summary)}`
 }
 
+/** Starts each later line of a "Confirm all" signal. */
+const NEXT_CONFIRMED_LINE = `\n${CONFIRMED_SIGNAL_PREFIX}`
+
+/**
+ * The one line "Confirm all" sends (cybond-specs#50): each done card's
+ * confirmed line, one per row, so a batch costs one turn and one history row.
+ */
+export function confirmedLines(summaries: readonly string[]): string {
+  return summaries.map(confirmedLine).join('\n')
+}
+
 /** How the reply of a turn that stopped at a card names each proposal. */
 const PROPOSED_PREFIX = 'Proposed: '
 
@@ -172,13 +184,28 @@ export function userBubbleText(text: string): string {
  * already written (or the person declined with nothing to add), so the server
  * stores the line for the next turn's history and asks the model nothing. The
  * bare `[DENY]` older cards sent still counts. A reasoned denial, or any line
- * longer than a card builds, gets a model call.
+ * longer than a card builds, gets a model call. A longer "Confirm all" line
+ * (cybond-specs#50) counts when each of its lines, at most one batch of
+ * them, is one a single card could send.
  */
 export function isRecordOnlySignal(text: string): boolean {
-  if (text.length > MAX_RECORD_ONLY_LINE_LENGTH) return false
+  if (text.length > MAX_RECORD_ONLY_LINE_LENGTH) return isConfirmedLines(text)
   if (text === DENY_SIGNAL) return true
   if (text.startsWith(DENY_SIGNAL_PREFIX)) {
     return text.slice(DENY_SIGNAL_PREFIX.length).trim() !== '' && !text.includes(DENY_REASON_MARKER)
   }
   return text.startsWith(CONFIRMED_SIGNAL_PREFIX) && text.length > CONFIRMED_SIGNAL_PREFIX.length
+}
+
+/** Whether a long text is a "Confirm all" line: one batch of single confirmed lines. */
+function isConfirmedLines(text: string): boolean {
+  if (!text.startsWith(CONFIRMED_SIGNAL_PREFIX)) return false
+  const lines = text.slice(CONFIRMED_SIGNAL_PREFIX.length).split(NEXT_CONFIRMED_LINE)
+  return (
+    lines.length <= MAX_BULK_ACTIONS &&
+    lines.every(
+      (line) =>
+        line !== '' && CONFIRMED_SIGNAL_PREFIX.length + line.length <= MAX_RECORD_ONLY_LINE_LENGTH,
+    )
+  )
 }

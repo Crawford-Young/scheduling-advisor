@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
 import {
   actionCardSummary,
   CARD_LINE_PREFIXES,
   confirmedLine,
+  confirmedLines,
   confirmLine,
   denyLine,
   DENY_SIGNAL,
@@ -100,6 +102,56 @@ describe('isRecordOnlySignal (cybond-specs#52)', () => {
 
   it('builds a denial from the one signal word', () => {
     expect(DENY_SIGNAL).toBe('[DENY]')
+  })
+})
+
+describe('confirmedLines: one line for "Confirm all" (cybond-specs#50)', () => {
+  const MOVE = 'Move the pottery class · 2031-05-09 · 17:00'
+  const DROP = 'Delete the book club · 2031-05-10'
+
+  it('is the single confirmed line for one card', () => {
+    expect(confirmedLines([MOVE])).toBe(confirmedLine(MOVE))
+  })
+
+  it("joins each done card's confirmed line, one per row", () => {
+    expect(confirmedLines([MOVE, DROP])).toBe(`[CONFIRMED] ${MOVE}\n[CONFIRMED] ${DROP}`)
+  })
+
+  it('clips each summary as a single card would', () => {
+    const long = 'x'.repeat(MAX_CARD_SUMMARY_LENGTH + MOST_HEADROOM)
+    expect(confirmedLines([long, DROP])).toBe(`${confirmedLine(long)}\n${confirmedLine(DROP)}`)
+  })
+
+  it('is recorded with no reply, hidden, up to the cap of cards', () => {
+    const longest = 'x'.repeat(MAX_CARD_SUMMARY_LENGTH)
+    const full = confirmedLines(Array.from({ length: MAX_BULK_ACTIONS }, () => longest))
+    expect(full.length).toBeGreaterThan(MAX_RECORD_ONLY_LINE_LENGTH)
+    expect(isRecordOnlySignal(confirmedLines([MOVE, DROP]))).toBe(true)
+    expect(isRecordOnlySignal(full)).toBe(true)
+    expect(isHiddenSignal(full)).toBe(true)
+  })
+
+  it('asks the model about more lines than one batch sends', () => {
+    const over = confirmedLines(Array.from({ length: MAX_BULK_ACTIONS + 1 }, () => DROP))
+    expect(isRecordOnlySignal(over)).toBe(false)
+  })
+
+  it.each([
+    [
+      'a line longer than a card builds',
+      `${confirmedLine(MOVE)}\n${'[CONFIRMED] '}${'x'.repeat(MAX_RECORD_ONLY_LINE_LENGTH)}`,
+    ],
+    [
+      'an empty line',
+      `${confirmedLines([MOVE, MOVE, MOVE, MOVE, MOVE, MOVE])}\n[CONFIRMED] \n${confirmedLine(DROP)}`,
+    ],
+    [
+      'typed text after the lines',
+      `${confirmedLine(MOVE)}\n${confirmedLine(DROP)}\nNow plan my week ${'x'.repeat(MAX_RECORD_ONLY_LINE_LENGTH)}`,
+    ],
+  ])('asks the model about a long text holding %s', (_label, text) => {
+    expect(text.length).toBeGreaterThan(MAX_RECORD_ONLY_LINE_LENGTH)
+    expect(isRecordOnlySignal(text)).toBe(false)
   })
 })
 

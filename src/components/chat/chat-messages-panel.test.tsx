@@ -63,6 +63,14 @@ interface MockProposeEventResultProps {
   }
   readonly inlineDayPreview?: boolean
 }
+// cybond-specs#50: each assistant message's cards share one "Confirm all" batch.
+let capturedBatchProps: Record<string, unknown> | undefined
+vi.mock('@/components/chat/action-card-batch', () => ({
+  ActionCardBatch: ({ children, ...props }: { children: React.ReactNode }) => {
+    capturedBatchProps = props
+    return <div data-testid="card-batch">{children}</div>
+  },
+}))
 vi.mock('@/components/chat/tool-result-renderer', () => ({
   ToolResultRenderer: (props: Record<string, unknown>) => {
     capturedRendererProps = props
@@ -412,6 +420,28 @@ describe('ChatMessagesPanel', () => {
     )
     expect(capturedRendererProps?.onEventProposed).toBe(onEventProposed)
     expect(capturedRendererProps?.onEventResolved).toBe(onEventResolved)
+  })
+
+  it("wraps each assistant message's tool results in one Confirm-all batch", () => {
+    const append = vi.fn()
+    const onItemConfirmed = vi.fn()
+    const messages = [
+      textMessage('1', 'user', 'Clear my week'),
+      toolMessage('2', 'proposeAction', 'output-available'),
+    ]
+    render(
+      <ChatMessagesPanel
+        messages={messages}
+        {...noopFns}
+        append={append}
+        onItemConfirmed={onItemConfirmed}
+      />,
+    )
+    const batches = screen.getAllByTestId('card-batch')
+    expect(batches).toHaveLength(1)
+    expect(within(batches[0]!).getByTestId('tool-result')).toBeInTheDocument()
+    expect(capturedBatchProps?.append).toBe(append)
+    expect(capturedBatchProps?.onItemConfirmed).toBe(onItemConfirmed)
   })
 
   it('threads inlineDayPreview through to the tool renderer', () => {

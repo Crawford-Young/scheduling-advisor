@@ -19,11 +19,8 @@ import {
 } from '@/components/chat/drawn-tool-results'
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
-import { noticeActionError } from '@/lib/action-error-notice'
-import { ACTION_REFUSAL_LINES, actionRefusalLine } from '@/lib/chat/action-refusals'
-import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
-import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
-import { confirmProposedAction } from '@/server/actions/chat-action'
+import { useActionCardBatch } from '@/components/chat/action-card-batch'
+import { makeProposedAction } from '@/components/chat/proposed-action'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { ActivityCard, type CalendarEvent as LibraryCalendarEvent } from '@/lib/ui'
@@ -300,45 +297,63 @@ export function ProposeEventResult({
   )
 }
 
-/** The fields of a versioned `proposeAction` output the card sends back. */
-interface ProposedAction {
-  readonly entityId: unknown
-  readonly operation: unknown
-  readonly version: string
-  readonly changes?: unknown
+interface ProposeActionResultProps {
+  readonly toolCallId: string
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly result: any
+  readonly append?: (message: ChatAppendMessage) => void
+  readonly onItemConfirmed?: ToolResultRendererProps['onItemConfirmed']
 }
 
 /**
- * cybond-specs#52: makes the change a versioned action card proposed. Only the
- * target, the operation, the version and the changes go back; the server
- * rechecks each one (owner, fixed, unchanged since) and trusts nothing else.
+ * A `proposeAction` card. A versioned card makes its change itself
+ * (cybond-specs#52) and, inside a message's batch, joins its "Confirm all"
+ * (cybond-specs#50); a legacy card sends the line the model acts on.
  */
-async function makeProposedAction({
-  entityId,
-  operation,
-  version,
-  changes,
-}: ProposedAction): Promise<ActionConfirmOutcome> {
-  try {
-    const made = await confirmProposedAction({
-      entityId,
-      operation,
-      version,
-      ...(operation === 'update' && changes !== undefined && { changes }),
-    })
-    if ('done' in made) return 'done'
-    // The card shows its own line for the answer, never a server string.
-    if ('refused' in made) return { error: actionRefusalLine(made.refused) }
-    return {
-      error:
-        made.error === SIGNED_OUT_ACTION_MESSAGE ? SIGNED_OUT_NOTICE : ACTION_REFUSAL_LINES.failed,
-    }
-  } catch (error) {
-    // Signed out or an older build: the notice says what to do, and the card stays
-    // open to confirm again once that is done.
-    if (noticeActionError(error)) return 'open'
-    return { error: ACTION_REFUSAL_LINES.failed }
-  }
+function ProposeActionResult({
+  toolCallId,
+  result,
+  append,
+  onItemConfirmed,
+}: ProposeActionResultProps): React.JSX.Element {
+  const batch = useActionCardBatch()
+  const batchJoin = batch?.join
+  const versioned = typeof result.version === 'string'
+  const join = React.useMemo(
+    () =>
+      batchJoin === undefined || !versioned
+        ? undefined
+        : (settle: (outcome: ActionConfirmOutcome) => void) =>
+            batchJoin(toolCallId, result, settle),
+    [batchJoin, versioned, toolCallId, result],
+  )
+  const summary = actionCardSummary(result)
+  return (
+    <ActionConfirmCard
+      action={result.action}
+      entityType={result.entityType}
+      date={result.date}
+      time={result.time}
+      detail={result.detail}
+      bulk={join === undefined ? undefined : { join, busy: batch?.busy === true }}
+      onConfirm={async () => {
+        if (versioned) {
+          const outcome = await makeProposedAction(result)
+          if (outcome !== 'done') return outcome
+          append?.({ role: 'user', content: confirmedLine(summary) })
+        } else {
+          // A card from before cybond-specs#52 carries no version: the
+          // model makes the change its line names.
+          append?.({ role: 'user', content: confirmLine(summary) })
+        }
+        onItemConfirmed?.(result.action, result.entityType, result.date, result.time)
+        return 'done'
+      }}
+      onDeny={(reason: string) => {
+        append?.({ role: 'user', content: denyLine(summary, reason) })
+      }}
+    />
+  )
 }
 
 /**
@@ -404,32 +419,12 @@ export function ToolResultRenderer({
   }
 
   if (toolInvocation.toolName === 'proposeAction') {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = toolInvocation.result as any
-    const summary = actionCardSummary(result)
     return (
-      <ActionConfirmCard
-        action={result.action}
-        entityType={result.entityType}
-        date={result.date}
-        time={result.time}
-        detail={result.detail}
-        onConfirm={async () => {
-          if (typeof result.version === 'string') {
-            const outcome = await makeProposedAction(result)
-            if (outcome !== 'done') return outcome
-            append?.({ role: 'user', content: confirmedLine(summary) })
-          } else {
-            // A card from before cybond-specs#52 carries no version: the
-            // model makes the change its line names.
-            append?.({ role: 'user', content: confirmLine(summary) })
-          }
-          onItemConfirmed?.(result.action, result.entityType, result.date, result.time)
-          return 'done'
-        }}
-        onDeny={(reason: string) => {
-          append?.({ role: 'user', content: denyLine(summary, reason) })
-        }}
+      <ProposeActionResult
+        toolCallId={toolInvocation.toolCallId}
+        result={toolInvocation.result}
+        append={append}
+        onItemConfirmed={onItemConfirmed}
       />
     )
   }
