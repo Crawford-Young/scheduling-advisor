@@ -162,17 +162,19 @@ const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
 
 /**
  * The viewer-zone week holding `weekStart`: a bare `YYYY-MM-DD` is a day on
- * the viewer's own calendar, anything else an instant. Null when it is neither.
+ * the viewer's own calendar, anything else an instant. Null when it is neither,
+ * including a day that does not exist (2026-02-30), which would otherwise roll over.
  */
 function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
   const date = DATE_ONLY.exec(weekStart)
   if (date !== null) {
-    const [, year, month, day] = date
-    return zonedWeekBoundsForDay(timeZone, {
-      year: Number(year),
-      month: Number(month) - 1,
-      day: Number(day),
-    })
+    const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
+    const probe = new Date(Date.UTC(day.year, day.month, day.day))
+    const exists =
+      probe.getUTCFullYear() === day.year &&
+      probe.getUTCMonth() === day.month &&
+      probe.getUTCDate() === day.day
+    return exists ? zonedWeekBoundsForDay(timeZone, day) : null
   }
   const instant = new Date(weekStart)
   return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)

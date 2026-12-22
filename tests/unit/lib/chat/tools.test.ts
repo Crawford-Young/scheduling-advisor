@@ -814,6 +814,20 @@ describe('buildChatTools (habits model)', () => {
       expect(mockSelect).not.toHaveBeenCalled()
     })
 
+    it.each(['2026-02-30', '2026-13-01', '2026-00-10'])(
+      'refuses an impossible date %s instead of rolling it over, without reading',
+      async (weekStart) => {
+        const result = await execute(
+          buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+          'getWeekSchedule',
+          { weekStart },
+        )
+
+        expect(result).toEqual({ error: 'weekStart must be a date, e.g. 2026-06-07' })
+        expect(mockSelect).not.toHaveBeenCalled()
+      },
+    )
+
     it('returns a shape built field by field, with capped one-line block summaries', async () => {
       mockOrderBy.mockResolvedValueOnce([row()])
       const result = await execute(
