@@ -162,6 +162,30 @@ describe('exchangeCode', () => {
     })
   })
 
+  it.each(['consent_required', 'interaction_required', 'login_required'])(
+    'does not call the code stale on %s',
+    async (error) => {
+      answer({ error }, 400)
+      await expect(exchangeCode(exchange)).resolves.toEqual({ kind: 'refused', reason: 'failed' })
+    },
+  )
+
+  it('takes a tenant id of any GUID form', async () => {
+    const tid = '00000000-0000-0000-c000-0000000000ff'
+    const iss = `https://login.microsoftonline.com/${tid}/v2.0`
+    answer({ ...GRANT, id_token: jwt({ ...CLAIMS, tid, iss }) })
+    await expect(exchangeCode(exchange)).resolves.toMatchObject({ kind: 'connected' })
+  })
+
+  it('gives every call a time limit', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    answer(GRANT)
+    await exchangeCode(exchange)
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(20_000)
+    expect(fetchMock.mock.lastCall![1]).toMatchObject({ signal: timeout.mock.results[0]!.value })
+    timeout.mockRestore()
+  })
+
   it('throws our own faults with nothing of the request in them', async () => {
     answer({ error: 'invalid_client', error_description: 'client-secret the-code' }, 401)
     const error = await exchangeCode(exchange).catch((e: unknown) => e)

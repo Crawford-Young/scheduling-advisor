@@ -1,6 +1,6 @@
 # Outlook calendar import
 
-Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read and the mapping, as plain modules with no caller. There is no route, action, table or Settings row yet, so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, and everything there about links, fallbacks and retiring rows holds.
+Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read and the mapping, as plain modules with no caller. There is no route, action, table or Settings row yet, so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "Before wiring it up" says otherwise. Retiring rows is one of the exceptions.
 
 ## The pieces
 
@@ -20,17 +20,21 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 
 ## Reading (`graph.ts`, `src/lib/outlook-events.ts`)
 
-- **A list is whole or it throws.** A failed page, a failed item inside a `$batch`, or an answer that cannot be read aborts the run, because a missing item reads as a deletion.
+- **A failed read throws.** A failed page, a failed item inside a `$batch`, or an answer that cannot be read aborts the run, because a missing item reads as a deletion. That does not make a list proof of a deletion: see "Before wiring it up".
+- **Two reads, series first.** One by type (a series of any age), one by end (the one-offs). They are merged by id and the later read wins, so an event that becomes a series, or stops being one, in between is listed once, as what it is now. An item that paging repeats is listed once too.
+- **The window** is the Google first sync's, from `FIRST_SYNC_PAST_DAYS` back. A series that was over before it, and a moved or deleted occurrence that was and is before it, are read and left out (`importedSeriesSince`). A lookup by id or UID has no window.
 - **Next links** are followed only on Graph's own origin and version, so the token cannot be sent elsewhere.
 - **Every run reads the calendar in full.** There is no sync token.
-- **Occurrence ids are Cybond's own**, in Google's form: `<master id>_YYYYMMDDTHHMMSSZ`, or `_YYYYMMDD` in an all-day series, from the occurrence's original start.
+- **Occurrence ids are Cybond's own**, in Google's form: `<master id>_YYYYMMDDTHHMMSSZ`, or `_YYYYMMDD` in an all-day series, from the occurrence's original start and the id of the series it was read from.
 - **A rule is exact or refused.** Whatever cannot be written as an RRULE (an unknown pattern, an unreadable zone or list of deleted occurrences, a start off the rule's first date) becomes a rule the mapper refuses, and the series imports as its instances.
-- **Zones** come as Windows names. `src/lib/windows-time-zones.ts` is generated from Unicode CLDR 49; an unknown or custom zone falls back rather than take the calendar's.
-- **UIDs.** Outlook wraps another system's UID in its own id. `meetingUidOf` unwraps it so a meeting held in Google and Outlook shares one UID; `outlookUidForms` gives both spellings for a lookup.
+- **Zones** come as Windows names. `src/lib/windows-time-zones.ts` is generated from Unicode CLDR 49; an unknown or custom zone falls back rather than take the calendar's, and so does a series whose rule and event name different zones.
+- **UIDs.** Outlook wraps another system's UID in its own id. `meetingUidOf` unwraps it so a meeting held in Google and Outlook shares one UID; `outlookUidForms` gives both spellings for a lookup. An occurrence takes its series' UID, but a one-off whose id still names a date (an invitation to that date alone) keeps the whole id: under the series' UID, two such dates would read as one meeting, and as a copy of the series.
 - A calendar's `timeZone` is null: Graph keeps it in the mailbox settings, which need another permission.
 
 ## Before wiring it up
 
+- **Absence is not a deletion.** Graph pages by offset, so an item deleted while a list is being read can push another one past the reader. Before a full list retires a link, ask `getOutlookEvent` for its item and retire only on null.
+- **Unlisted children.** The planner retires a child only with its master or on an explicit cancellation, because Google's delta sends one. Outlook sends none: when a moved occurrence goes back to its place, or a deleted one returns, it just stops being listed. On an Outlook list, an `override` or `cancelled` link inside the window whose listed master no longer lists it must be retired too, or the slot stays skipped and the moved event stays behind.
 - `fallbackExpansions` (`plan.ts`) returns before it slides a fallback's window when the list is full, and skips a fallback whose etag is unchanged. Outlook lists are always full, so passed as they are, a fallback series would never get new weeks. The wiring must handle this.
 - The etag of a fallback master does not change when only an occurrence was deleted, except where the mapping folds the deleted list in. The same change has to cover it.
 
@@ -42,7 +46,7 @@ The fake server is written from Microsoft's documentation and from memory, so it
 2. An `occurrenceId` ends in `.YYYY-MM-DD`, the original local date.
 3. `$filter=type eq 'seriesMaster'` and `end/dateTime ge '…'` on a calendar's events.
 4. An all-day event is midnight to midnight under `outlook.timezone="UTC"`, and what `originalStart` holds for one.
-5. `recurrence.range.startDate` is the first event's local date.
+5. `recurrence.range.startDate` is the first event's local date, and `recurrenceTimeZone` and `originalStartTimeZone` still name the series' own zone under `outlook.timezone="UTC"`. If either comes back as UTC, every series falls back.
 6. `Calendars.Read` without `User.Read`, and the ID token's `tid`, `sub`, `email` and `iss` for a personal account.
 7. `iCalUId eq` finds a meeting under the wrapped UID.
 8. How `$batch` behaves when throttled.

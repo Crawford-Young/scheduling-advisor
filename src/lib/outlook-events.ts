@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import type { calendar_v3 } from 'googleapis'
 import { z } from 'zod'
+import { mapGoogleRecurrence } from '@/lib/google-rrule'
 import { meetingUidOf } from '@/lib/outlook-uid'
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import { ianaZoneOf } from '@/lib/windows-time-zones'
@@ -43,7 +44,6 @@ export const outlookEventSchema = z.object({
   changeKey: text,
   type: z.enum(['singleInstance', 'occurrence', 'exception', 'seriesMaster']),
   iCalUId: text,
-  seriesMasterId: text,
   originalStart: text,
   originalStartTimeZone: text,
   isAllDay: z.boolean(),
@@ -82,6 +82,9 @@ export const OUTLOOK_CALENDAR_SELECT = Object.keys(outlookCalendarSchema.shape).
 
 const UTC = 'UTC'
 const DATE_LENGTH = 'YYYY-MM-DD'.length
+const MS_PER_DAY = 86_400_000
+/** Past the end of a local date in every zone: the day itself, and up to 12 hours west of UTC. */
+const LOCAL_DATE_MARGIN_MS = 2 * MS_PER_DAY
 /** Graph's zoneless wall clock, with up to seven digits of fraction. */
 const GRAPH_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?$/
 const MIDNIGHT = 'T00:00:00.000Z'
@@ -137,12 +140,20 @@ function isoOf(value: string): string {
 /** An all-day event comes back as midnight to midnight: its dates, the end one exclusive. */
 function boundOf(value: OutlookEvent['start'], allDay: boolean): calendar_v3.Schema$EventDateTime {
   const instant = instantOf(value)
-  return allDay ? { date: instant.slice(0, DATE_LENGTH) } : { dateTime: instant }
+  if (!allDay) return { dateTime: instant }
+  // Any other hour is a date shifted by a zone: cutting the time off could name the day before.
+  if (!instant.endsWith(MIDNIGHT)) throw new OutlookShapeError('Outlook all-day event off midnight')
+  return { date: instant.slice(0, DATE_LENGTH) }
 }
 
-/** The zone name a series repeats in, IANA when it can be read. */
+/**
+ * The IANA zone a series repeats in. Null when it cannot be read, or when the
+ * rule and the event name different ones: which is right is not known.
+ */
 function seriesZoneOf(event: OutlookEvent): string | null {
-  return ianaZoneOf(event.recurrence?.range.recurrenceTimeZone || event.originalStartTimeZone)
+  const names = [event.recurrence?.range.recurrenceTimeZone, event.originalStartTimeZone]
+  const zones = new Set(names.filter(Boolean).map(ianaZoneOf))
+  return zones.size === 1 ? [...zones][0]! : null
 }
 
 /** The local date of `instant` in `zone`, YYYY-MM-DD. */
@@ -256,12 +267,19 @@ function originalStartOf(
   return { date: zone ? localDateOf(instant, zone) : instant.slice(0, DATE_LENGTH) }
 }
 
+/** What tells the import an event changed. A constant would hide every later edit. */
+function etagOf(event: OutlookEvent): string {
+  if (event['@odata.etag']) return event['@odata.etag']
+  if (!event.changeKey) throw new OutlookShapeError('Outlook event without a version')
+  return `"${event.changeKey}"`
+}
+
 function fieldsOf(event: OutlookEvent): ImportedEvent {
   return {
     id: event.id,
-    etag: event['@odata.etag'] || `"${event.changeKey ?? ''}"`,
+    etag: etagOf(event),
     status: event.isCancelled ? 'cancelled' : 'confirmed',
-    iCalUID: meetingUidOf(event.iCalUId),
+    iCalUID: meetingUidOf(event.iCalUId, event.type === 'singleInstance'),
     summary: event.subject,
     description: event.bodyPreview,
     location: event.location?.displayName,
@@ -274,14 +292,19 @@ export function importedOneOff(event: OutlookEvent): ImportedEvent {
   return fieldsOf(event)
 }
 
-/** One occurrence or exception of a series. */
-export function importedOccurrence(event: OutlookEvent, seriesAllDay: boolean): ImportedEvent {
-  if (!event.seriesMasterId) throw new OutlookShapeError('Outlook occurrence without its series')
-  const originalStartTime = originalStartOf(event, seriesAllDay)
+/**
+ * One occurrence or exception of `master`, the series it was read from. Named
+ * by that master's own id, so it always belongs to the series beside it.
+ */
+export function importedOccurrence(
+  event: OutlookEvent,
+  master: Pick<OutlookEvent, 'id' | 'isAllDay'>,
+): ImportedEvent {
+  const originalStartTime = originalStartOf(event, master.isAllDay)
   return {
     ...fieldsOf(event),
-    id: occurrenceIdOf(event.seriesMasterId, originalStartTime),
-    recurringEventId: event.seriesMasterId,
+    id: occurrenceIdOf(master.id, originalStartTime),
+    recurringEventId: master.id,
     originalStartTime,
   }
 }
@@ -340,7 +363,7 @@ export function importedSeries(
       start: { ...fields.start, timeZone: zone ?? UNKNOWN_ZONE },
       recurrence: [exact ? outlookRuleOf(master.recurrence) : UNREADABLE_RULE],
     },
-    ...exceptions.map((event) => importedOccurrence(event, master.isAllDay)),
+    ...exceptions.map((event) => importedOccurrence(event, master)),
     ...gone.map((originalStartTime) => ({
       id: occurrenceIdOf(master.id, originalStartTime),
       etag: CANCELLED_ETAG,
@@ -350,6 +373,40 @@ export function importedSeries(
       originalStartTime,
     })),
   ]
+}
+
+const msOf = (at: calendar_v3.Schema$EventDateTime): number => Date.parse(at.dateTime ?? at.date!)
+
+/**
+ * An instant by which the last occurrence of `series` (`master` as imported) is
+ * surely over. Null when it has no end, or one only its occurrences can tell.
+ */
+function seriesOverBy(master: OutlookEvent, series: ImportedEvent): number | null {
+  const length = msOf(series.end!) - msOf(series.start!)
+  const { type, endDate } = master.recurrence!.range
+  if (type === 'endDate') return Date.parse(endDate ?? '') + LOCAL_DATE_MARGIN_MS + length
+  const mapping = mapGoogleRecurrence(series, UTC)
+  const until = mapping.kind === 'series' ? mapping.series.until : null
+  return until && until.getTime() + length
+}
+
+/**
+ * What a full list from `from` on holds of a series, as Google's does: nothing
+ * once it is over, and no occurrence that was, and is, before it. A series that
+ * is over stays while a moved occurrence of it is not. In doubt, it stays.
+ */
+export function importedSeriesSince(
+  master: OutlookEvent,
+  changes: OutlookSeriesChanges,
+  from: Date,
+): ImportedEvent[] {
+  const [series, ...children] = importedSeries(master, changes)
+  const recent = children.filter(({ originalStartTime, end }) =>
+    [originalStartTime!, end].some((at) => at && msOf(at) >= from.getTime()),
+  )
+  const overBy = seriesOverBy(master, series!)
+  const over = overBy !== null && overBy < from.getTime()
+  return over && recent.length === 0 ? [] : [series!, ...recent]
 }
 
 /**

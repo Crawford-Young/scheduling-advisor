@@ -8,10 +8,12 @@ import {
   importedOccurrence,
   importedOneOff,
   importedSeries,
+  importedSeriesSince,
   outlookOccurrenceRef,
   outlookRuleOf,
   type OutlookEvent,
   type OutlookRecurrence,
+  type OutlookSeriesChanges,
 } from './outlook-events'
 
 const UTC = 'UTC'
@@ -84,7 +86,6 @@ describe('the fields asked for', () => {
         'changeKey',
         'type',
         'iCalUId',
-        'seriesMasterId',
         'originalStart',
         'originalStartTimeZone',
         'isAllDay',
@@ -132,7 +133,23 @@ describe('importedOneOff', () => {
       location: undefined,
       etag: '"ck"',
     })
-    expect(importedOneOff(event).etag).toBe('""')
+  })
+
+  it('refuses one without a version: a constant would hide its later edits', () => {
+    const event = { ...ONE_OFF, '@odata.etag': undefined, changeKey: '' }
+    expect(() => importedOneOff(event)).toThrow(OutlookShapeError)
+  })
+
+  it.each(['start', 'end'] as const)('refuses an all-day event whose %s is off midnight', (key) => {
+    const midnights = { start: at('2027-03-01T00:00:00'), end: at('2027-03-02T00:00:00') }
+    const event = { ...ONE_OFF, isAllDay: true, ...midnights, [key]: at('2027-03-01T05:00:00') }
+    expect(() => importedOneOff(event)).toThrow(OutlookShapeError)
+  })
+
+  it('keeps the date in the UID of an invitation to one date, and clears a series’', () => {
+    const uid = `040000008200E00074C5B7101A82E00807EB0301${'0'.repeat(32)}01000000AB`
+    expect(importedOneOff({ ...ONE_OFF, iCalUId: uid }).iCalUID).toBe(uid)
+    expect(masterOf({ ...MASTER, iCalUId: uid }).iCalUID).toBe(uid.replace('07EB0301', '00000000'))
   })
 
   it.each([
@@ -240,6 +257,23 @@ describe('importedSeries', () => {
     expect(masterOf(event).start?.timeZone).toBe('America/New_York')
   })
 
+  it.each([
+    ['another zone', 'UTC', 'Eastern Standard Time'],
+    ['one that cannot be read', 'Eastern Standard Time', 'Customized'],
+  ])('falls back when the event names %s than its rule', (_, ruleZone, eventZone) => {
+    const event = {
+      ...MASTER,
+      recurrence: recurrence({ daysOfWeek: ['monday'] }, { recurrenceTimeZone: ruleZone }),
+      originalStartTimeZone: eventZone,
+    }
+    expect(mappingOf(event)).toEqual({ kind: 'unsupported', reason: 'time-zone' })
+  })
+
+  it('reads two spellings of one zone as that zone', () => {
+    const event = { ...MASTER, originalStartTimeZone: 'America/New_York' }
+    expect(masterOf(event).start?.timeZone).toBe('America/New_York')
+  })
+
   it("falls back, never to the calendar's zone, when its zone cannot be read", () => {
     const event = {
       ...MASTER,
@@ -295,7 +329,6 @@ describe('importedSeries', () => {
       ...ONE_OFF,
       id: 'moved=',
       type: 'exception',
-      seriesMasterId: 'series=',
       originalStart: '2027-03-08T14:00:00Z',
       start: at('2027-03-09T16:00:00'),
       end: at('2027-03-09T17:00:00'),
@@ -331,12 +364,93 @@ describe('importedSeries', () => {
   })
 })
 
+describe('importedSeriesSince', () => {
+  const FROM = new Date('2027-03-20T12:00:00.000Z')
+  const since = (event: OutlookEvent, changes: OutlookSeriesChanges = NO_CHANGES) =>
+    importedSeriesSince(event, changes, FROM).map(({ id }) => id)
+  const ending = (range: Partial<Range>, pattern: Partial<Pattern> = {}): OutlookEvent => ({
+    ...MASTER,
+    recurrence: recurrence({ daysOfWeek: ['monday'], ...pattern }, range),
+  })
+  const moved = (from: string, to: string): OutlookEvent => ({
+    ...ONE_OFF,
+    id: `moved-${from}`,
+    type: 'exception',
+    originalStart: `${from}T14:00:00Z`,
+    start: at(`${to}T16:00:00`),
+    end: at(`${to}T17:00:00`),
+  })
+
+  it.each<[string, OutlookEvent, boolean]>([
+    ['no end', MASTER, true],
+    ['a last date long gone', ending({ type: 'endDate', endDate: '2027-03-08' }), false],
+    ['a last date still ahead', ending({ type: 'endDate', endDate: '2027-04-05' }), true],
+    ['a last date it cannot read', ending({ type: 'endDate', endDate: null }), true],
+    // Two Mondays end 8 March, three on the 15th, four on the 22nd.
+    ['a count used up', ending({ type: 'numbered', numberOfOccurrences: 2 }), false],
+    ['a count with one to go', ending({ type: 'numbered', numberOfOccurrences: 4 }), true],
+    [
+      'a count only its occurrences can tell',
+      ending({ type: 'numbered', numberOfOccurrences: 2 }, { interval: 2 }),
+      true,
+    ],
+  ])('for a series with %s, keeps it: %s', (_, event, kept) => {
+    expect(since(event)).toEqual(kept ? ['series='] : [])
+  })
+
+  it.each([
+    ['a last date', { type: 'endDate', endDate: '2027-03-08' }],
+    ['a count', { type: 'numbered', numberOfOccurrences: 2 }],
+  ])('counts the length of the last occurrence after %s', (_, range) => {
+    const event = { ...ending(range), end: at('2027-03-15T15:00:00') }
+    expect(since(event)).toEqual(['series='])
+  })
+
+  it('reads the dates of an all-day series', () => {
+    const allDay = (endDate: string): OutlookEvent => ({
+      ...ending({ type: 'endDate', endDate }),
+      isAllDay: true,
+      start: at('2027-03-01T00:00:00'),
+      end: at('2027-03-02T00:00:00'),
+    })
+    const cancelled = ['OID.series=.2027-03-08', 'OID.series=.2027-03-22']
+    expect(since(allDay('2027-03-08'), { exceptions: [], cancelled: [cancelled[0]!] })).toEqual([])
+    expect(since(allDay('2027-03-29'), { exceptions: [], cancelled })).toEqual([
+      'series=',
+      'series=_20270322',
+    ])
+  })
+
+  it('drops moved and deleted occurrences that were and are before it', () => {
+    const changes = {
+      exceptions: [
+        moved('2027-03-01', '2027-03-02'),
+        moved('2027-03-08', '2027-03-23'),
+        moved('2027-03-29', '2027-03-19'),
+      ],
+      cancelled: ['OID.series=.2027-03-15', 'OID.series=.2027-04-05'],
+    }
+    expect(since(MASTER, changes)).toEqual([
+      'series=',
+      'series=_20270308T140000Z',
+      'series=_20270329T140000Z',
+      'series=_20270405T130000Z',
+    ])
+  })
+
+  it('keeps a series that is over while an occurrence moved past it is not', () => {
+    const event = ending({ type: 'endDate', endDate: '2027-03-08' })
+    const changes = { exceptions: [moved('2027-03-08', '2027-03-23')], cancelled: [] }
+    expect(since(event, changes)).toEqual(['series=', 'series=_20270308T140000Z'])
+  })
+})
+
 describe('importedOccurrence', () => {
+  const ALL_DAY = { id: 'series=', isAllDay: true }
   const occurrence: OutlookEvent = {
     ...ONE_OFF,
     id: 'occ=',
     type: 'occurrence',
-    seriesMasterId: 'series=',
     originalStart: '2027-03-08T05:00:00Z',
     originalStartTimeZone: 'Eastern Standard Time',
   }
@@ -348,20 +462,21 @@ describe('importedOccurrence', () => {
   ])('dates an all-day occurrence from %s', (_, originalStart, id) => {
     const zone = originalStart.includes('18:30') ? 'India Standard Time' : 'Eastern Standard Time'
     const event = { ...occurrence, originalStart, originalStartTimeZone: zone }
-    expect(importedOccurrence(event, true).id).toBe(id)
+    expect(importedOccurrence(event, ALL_DAY).id).toBe(id)
   })
 
   it('takes the UTC date when the zone cannot be read', () => {
     const event = { ...occurrence, originalStartTimeZone: null }
-    expect(importedOccurrence(event, true).id).toBe('series=_20270308')
+    expect(importedOccurrence(event, ALL_DAY).id).toBe('series=_20270308')
   })
 
   it.each([
-    ['its series', { seriesMasterId: null }],
     ['its original start', { originalStart: null }],
     ['a readable original start', { originalStart: 'soon' }],
   ])('refuses one without %s', (_, change) => {
-    expect(() => importedOccurrence({ ...occurrence, ...change }, false)).toThrow(OutlookShapeError)
+    expect(() => importedOccurrence({ ...occurrence, ...change }, MASTER)).toThrow(
+      OutlookShapeError,
+    )
   })
 })
 

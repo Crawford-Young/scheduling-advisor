@@ -24,12 +24,16 @@ function hexOf(text: string): string {
 
 /**
  * The UID a meeting has in every calendar: an outside UID unwrapped, Outlook's
- * own with the occurrence date cleared, and anything else as it is.
+ * own with the occurrence date cleared, and anything else as it is. `alone`: an
+ * event outside any series. One that still names a date is an invitation to
+ * that single date, so it keeps its whole id: under the series' UID, two dates
+ * would read as one meeting, and as a copy of the series.
  */
-export function meetingUidOf(iCalUId: string | null | undefined): string | null {
+export function meetingUidOf(iCalUId: string | null | undefined, alone: boolean): string | null {
   if (!iCalUId) return null
   const hex = iCalUId.toUpperCase()
   if (!HEX.test(hex) || !hex.startsWith(GLOBAL_ID_HEADER) || hex.length < DATA_START) return iCalUId
+  if (alone && hex.slice(DATE_START, DATE_END) !== NO_DATE) return hex
   const data = hex.slice(DATA_START)
   if (data.startsWith(OUTSIDE_UID_MARKER)) {
     const uid = Buffer.from(data.slice(OUTSIDE_UID_MARKER.length), 'hex')

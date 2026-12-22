@@ -8,6 +8,7 @@ import {
   importedOccurrence,
   importedOneOff,
   importedSeries,
+  importedSeriesSince,
   outlookCalendarSchema,
   outlookEventSchema,
   outlookOccurrenceRef,
@@ -26,8 +27,10 @@ import { callMicrosoft, type MicrosoftAnswer } from './http'
 // Outlook import (cybond-specs#62): the read side, one function for each of
 // `google-calendar-read.ts`, answering in the same shapes. A PLAIN server-only
 // module: every function takes a live access token, which travels only in the
-// Authorization header and only to Graph. Every list is complete or the call
-// throws: a page or a batched read that fails must never look like a deletion.
+// Authorization header and only to Graph. A page or a batched read that fails
+// throws: it must never look like a deletion. A list read while the calendar
+// changes can still miss an item, so its absence alone proves nothing: confirm
+// it with `getOutlookEvent` before anything is retired.
 // Model: docs/agents/outlook-import.md.
 
 const EVENTS_PAGE_SIZE = 500
@@ -116,8 +119,13 @@ function isGraphUrl(link: string): boolean {
   return url !== null && url.origin === root.origin && url.pathname.startsWith(root.pathname)
 }
 
+/** Each id once, as last read: an item can move onto a later page, or change, between two reads. */
+function latest<T extends { readonly id: string }>(items: readonly T[]): T[] {
+  return [...new Map(items.map((item) => [item.id, item])).values()]
+}
+
 /** Every item from `firstUrl` on, following next links; more than the page limit is a fault. */
-async function allPages<T>(
+async function allPages<T extends { readonly id: string }>(
   accessToken: string,
   firstUrl: string,
   itemSchema: z.ZodType<T>,
@@ -130,7 +138,7 @@ async function allPages<T>(
     if (!answer.ok) throw graphFault(answer)
     const { value, '@odata.nextLink': next } = read(pageSchema, answer.body)
     items.push(...value.map((item) => read(itemSchema, item)))
-    if (!next) return items
+    if (!next) return latest(items)
     url = next
   }
   throw new OutlookError('graph', 'too-many-pages')
@@ -161,7 +169,7 @@ async function changesOf(accessToken: string, body: unknown): Promise<OutlookSer
   const next = changes[EXCEPTIONS_NEXT_LINK]
   const more = next ? await allPages(accessToken, next, outlookEventSchema) : []
   return {
-    exceptions: [...changes.exceptionOccurrences, ...more],
+    exceptions: latest([...changes.exceptionOccurrences, ...more]),
     cancelled: changes.cancelledOccurrences ?? null,
   }
 }
@@ -192,18 +200,24 @@ async function batchChanges(
   return out
 }
 
-/** Each master, followed by its moved and deleted occurrences. */
+/** Each master, followed by its moved and deleted occurrences: all, or those `from` on. */
 async function readSeries(
   accessToken: string,
   calendarId: string,
   masters: readonly OutlookEvent[],
+  from?: Date,
 ): Promise<GoogleEvent[]> {
   const out: GoogleEvent[] = []
-  for (let from = 0; from < masters.length; from += BATCH_SIZE) {
-    const batch = masters.slice(from, from + BATCH_SIZE)
+  for (let first = 0; first < masters.length; first += BATCH_SIZE) {
+    const batch = masters.slice(first, first + BATCH_SIZE)
     const changes = await batchChanges(accessToken, calendarId, batch)
     batch.forEach((master, index) => {
-      out.push(...mapped(() => importedSeries(master, changes[index]!)))
+      const change = changes[index]!
+      out.push(
+        ...mapped(() =>
+          from ? importedSeriesSince(master, change, from) : importedSeries(master, change),
+        ),
+      )
     })
   }
   return out
@@ -223,25 +237,40 @@ export interface ListOutlookEventsArgs {
   readonly now: Date
 }
 
+/** The one-offs, then each series with its changes; a series' own occurrences are read with it. */
+async function itemsOf(
+  accessToken: string,
+  calendarId: string,
+  events: readonly OutlookEvent[],
+  from?: Date,
+): Promise<GoogleEvent[]> {
+  const oneOffs = events.filter((event) => event.type === 'singleInstance')
+  const masters = events.filter((event) => event.type === 'seriesMaster')
+  return [
+    ...mapped(() => oneOffs.map(importedOneOff)),
+    ...(await readSeries(accessToken, calendarId, masters, from)),
+  ]
+}
+
 /**
- * One calendar in full: one-offs ending after the first-sync window opens, and
- * every series. Graph has no delta over a calendar's masters, so each run reads
- * it all. Two reads, and each keeps only its own type, so neither depends on
- * how Graph combines the filters.
+ * One calendar from the first-sync window on: the one-offs and series not over
+ * before it opens. Graph has no delta over a calendar's masters, so each run
+ * reads it all, in two reads, as neither filter covers both kinds. The series
+ * come first and the later read wins, so an event that becomes a series, or
+ * stops being one, in between is listed once, as what it is now.
  */
 export async function listOutlookEvents(
   accessToken: string,
   { calendarId, now }: ListOutlookEventsArgs,
 ): Promise<GoogleEvent[]> {
-  const from = new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY).toISOString()
-  const recent = await listEvents(accessToken, calendarId, `end/dateTime ge ${quoted(from)}`)
+  const from = new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)
   const series = await listEvents(accessToken, calendarId, "type eq 'seriesMaster'")
-  const oneOffs = recent.filter((event) => event.type === 'singleInstance')
-  const masters = series.filter((event) => event.type === 'seriesMaster')
-  return [
-    ...mapped(() => oneOffs.map(importedOneOff)),
-    ...(await readSeries(accessToken, calendarId, masters)),
-  ]
+  const recent = await listEvents(
+    accessToken,
+    calendarId,
+    `end/dateTime ge ${quoted(from.toISOString())}`,
+  )
+  return itemsOf(accessToken, calendarId, latest([...series, ...recent]), from)
 }
 
 export interface ListOutlookEventsByUidArgs {
@@ -258,13 +287,7 @@ export async function listOutlookEventsByUid(
   const filter = outlookUidForms(iCalUID)
     .map((uid) => `iCalUId eq ${quoted(uid)}`)
     .join(' or ')
-  const events = await listEvents(accessToken, calendarId, filter)
-  const oneOffs = events.filter((event) => event.type === 'singleInstance')
-  const masters = events.filter((event) => event.type === 'seriesMaster')
-  return [
-    ...mapped(() => oneOffs.map(importedOneOff)),
-    ...(await readSeries(accessToken, calendarId, masters)),
-  ]
+  return itemsOf(accessToken, calendarId, await listEvents(accessToken, calendarId, filter))
 }
 
 export interface GetOutlookEventArgs {
@@ -328,7 +351,7 @@ async function expand(
     $top: String(EVENTS_PAGE_SIZE),
   })
   const instances = await allPages(accessToken, `${graphRoot()}${path}`, outlookEventSchema)
-  return mapped(() => instances.map((event) => importedOccurrence(event, master.isAllDay)))
+  return mapped(() => instances.map((event) => importedOccurrence(event, master)))
 }
 
 /**

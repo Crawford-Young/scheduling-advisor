@@ -40,7 +40,6 @@ const occurrenceOn = (day: string, type = 'occurrence') => ({
   ...ONE_OFF,
   id: `occ-${day}`,
   type,
-  seriesMasterId: 'series=',
   originalStart: `${day}T09:00:00Z`,
 })
 
@@ -180,10 +179,64 @@ describe('listOutlookEvents', () => {
     ])
     expect(calls[0]!.url.pathname).toBe('/v1.0/me/calendars/cal%2F1%3D/events')
     expect(calls.slice(0, 2).map(({ url }) => url.searchParams.get('$filter'))).toEqual([
-      "end/dateTime ge '2027-02-08T12:00:00.000Z'",
       "type eq 'seriesMaster'",
+      "end/dateTime ge '2027-02-08T12:00:00.000Z'",
     ])
-    expect(calls[0]!.url.search).not.toContain('+')
+    expect(calls[1]!.url.search).not.toContain('+')
+  })
+
+  /** Answers the series read and the read by end differently, as a calendar edited between them does. */
+  function editedBetweenReads(series: readonly unknown[], recent: readonly unknown[]): void {
+    reply = (call) => {
+      if (isBatch(call)) return batchOf(call, () => UNCHANGED)
+      const bySeries = call.url.searchParams.get('$filter')!.startsWith('type eq')
+      return { body: { value: bySeries ? series : recent } }
+    }
+  }
+
+  it('lists an event once, as it is now, when it changes kind between the reads', async () => {
+    const single = { ...ONE_OFF, id: 'series=' }
+    editedBetweenReads([], [MASTER])
+    const started = await list()
+    expect(started.map(({ id, recurrence }) => [id, recurrence?.length])).toEqual([['series=', 1]])
+    editedBetweenReads([MASTER], [single])
+    const stopped = await list()
+    expect(stopped.map(({ id, recurrence }) => [id, recurrence])).toEqual([['series=', undefined]])
+  })
+
+  it('keeps an old series that only the series read holds', async () => {
+    editedBetweenReads([MASTER], [ONE_OFF])
+    expect((await list()).map(({ id }) => id)).toEqual(['one=', 'series='])
+  })
+
+  it('leaves a series’ own occurrences to the series', async () => {
+    editedBetweenReads([], [occurrenceOn('2027-03-12'), occurrenceOn('2027-03-13', 'exception')])
+    await expect(list()).resolves.toEqual([])
+  })
+
+  it('lists an event once when paging repeats it, as last read', async () => {
+    reply = ({ url }) =>
+      url.searchParams.has('$skip')
+        ? { body: { value: [{ ...ONE_OFF, subject: 'Renamed' }] } }
+        : { body: { value: [ONE_OFF], '@odata.nextLink': `${ROOT}me/events?$skip=1` } }
+    expect((await list()).map(({ id, summary }) => [id, summary])).toEqual([['one=', 'Renamed']])
+  })
+
+  it('leaves out what was over before the window opened', async () => {
+    const range = { type: 'endDate', endDate: '2027-01-15', startDate: '2027-01-01' }
+    const over = {
+      ...MASTER,
+      id: 'over=',
+      start: { dateTime: '2027-01-01T09:00:00', timeZone: 'UTC' },
+      end: { dateTime: '2027-01-01T10:00:00', timeZone: 'UTC' },
+      recurrence: { ...MASTER.recurrence, range: { ...MASTER.recurrence.range, ...range } },
+    }
+    calendarWith([over, MASTER])
+    expect((await list()).map(({ id }) => id)).toEqual(['series='])
+    // A lookup by id or by meeting answers for any age.
+    await expect(
+      listOutlookEventsByUid(TOKEN, { calendarId: CAL, iCalUID: "it's" }),
+    ).resolves.toHaveLength(2)
   })
 
   it('makes no batch when there is no series', async () => {
@@ -198,15 +251,20 @@ describe('listOutlookEvents', () => {
       if (!isBatch(call)) return { body: { value: masters } }
       const { body } = batchOf(call, (url) => {
         const id = decodeURIComponent(/events\/([^?]+)/.exec(url)![1]!)
-        const moved = { ...occurrenceOn('2027-03-12', 'exception'), seriesMasterId: id }
-        return { body: { cancelledOccurrences: [], exceptionOccurrences: [moved] } }
+        const day = `2027-03-${10 + Number(/\d+/.exec(id)![0])}`
+        return {
+          body: {
+            cancelledOccurrences: [],
+            exceptionOccurrences: [occurrenceOn(day, 'exception')],
+          },
+        }
       })
       return { body: { responses: (body as { responses: unknown[] }).responses.reverse() } }
     }
     const items = await list()
     expect(calls.filter(isBatch)).toHaveLength(2)
     expect(items.map(({ id }) => id)).toEqual(
-      masters.flatMap(({ id }) => [id, `${id}_20270312T090000Z`]),
+      masters.flatMap(({ id }, n) => [id, `${id}_202703${10 + n}T090000Z`]),
     )
   })
 
@@ -230,6 +288,27 @@ describe('listOutlookEvents', () => {
       'series=',
       'series=_20270312T090000Z',
       'series=_20270314T090000Z',
+    ])
+  })
+
+  it('lists a moved occurrence once when paging repeats it, as last read', async () => {
+    const moved = occurrenceOn('2027-03-12', 'exception')
+    reply = (call) => {
+      if (isBatch(call)) {
+        return batchOf(call, () => ({
+          body: {
+            cancelledOccurrences: [],
+            exceptionOccurrences: [moved],
+            'exceptionOccurrences@odata.nextLink': `${ROOT}me/events/series=/exceptionOccurrences?$skip=1`,
+          },
+        }))
+      }
+      const again = call.url.searchParams.has('$skip')
+      return { body: { value: again ? [{ ...moved, subject: 'Renamed' }] : [MASTER] } }
+    }
+    expect((await list()).map(({ id, summary }) => [id, summary])).toEqual([
+      ['series=', 'Planning'],
+      ['series=_20270312T090000Z', 'Renamed'],
     ])
   })
 
@@ -270,6 +349,15 @@ describe('listOutlookEventsByUid', () => {
     expect(calls[0]!.url.searchParams.get('$filter')).toMatch(
       /^iCalUId eq 'it''s' or iCalUId eq '0400[0-9A-F]+'$/,
     )
+  })
+
+  it('lists an event once when paging repeats it, as last read', async () => {
+    reply = ({ url }) =>
+      url.searchParams.has('$skip')
+        ? { body: { value: [{ ...ONE_OFF, subject: 'Renamed' }] } }
+        : { body: { value: [ONE_OFF], '@odata.nextLink': `${ROOT}me/events?$skip=1` } }
+    const items = await listOutlookEventsByUid(TOKEN, { calendarId: CAL, iCalUID: "it's" })
+    expect(items.map(({ id, summary }) => [id, summary])).toEqual([['one=', 'Renamed']])
   })
 })
 

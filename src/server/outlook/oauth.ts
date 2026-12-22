@@ -66,9 +66,11 @@ export type RefreshResult = Refreshed | ReconnectNeeded
 
 /** Entra's codes for "an administrator has to approve this app". */
 const ADMIN_APPROVAL = /\bAADSTS(?:90094|90095|90097)\b/
+/** A code already spent or too old, or a refresh token that is gone. */
+const INVALID_GRANT = 'invalid_grant'
 /** OAuth errors that only the person can clear, by connecting again. */
 const RECONNECT_ERRORS: ReadonlySet<string> = new Set([
-  'invalid_grant',
+  INVALID_GRANT,
   'interaction_required',
   'login_required',
   'consent_required',
@@ -92,7 +94,8 @@ const claimsSchema = z.object({
   exp: z.number(),
   nonce: z.string(),
   sub: z.string().min(1),
-  tid: z.uuid(),
+  // Any GUID: the versions and variants RFC 9562 allows are not a promise Microsoft makes.
+  tid: z.guid(),
   email: z.string().optional(),
 })
 
@@ -223,7 +226,9 @@ export async function exchangeCode({
     if (ADMIN_APPROVAL.test(error.error_description ?? '')) {
       return { kind: 'refused', reason: 'admin-approval' }
     }
-    if (RECONNECT_ERRORS.has(error.error)) return { kind: 'refused', reason: 'expired' }
+    if (error.error === INVALID_GRANT) return { kind: 'refused', reason: 'expired' }
+    // Their account wants more than this sign-in gave: trying the same again changes nothing.
+    if (RECONNECT_ERRORS.has(error.error)) return { kind: 'refused', reason: 'failed' }
     throw tokenFault(error, status)
   }
   const { answer } = outcome

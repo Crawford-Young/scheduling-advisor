@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { consentKey } from '@/server/oauth/consent-cookie'
 import { pkceChallengeOf } from '@/server/oauth/crypto'
@@ -52,6 +53,14 @@ describe('the connect cookie', () => {
     ["the consent cookie's key", { key: consentKey(SECRET) }],
   ])('refuses %s', (_, change) => {
     expect(openConnect(sealed, { ...args, ...change })).toBeNull()
+  })
+
+  it('signs under its own context, so no other ticket passes for it', () => {
+    const [body, mac] = sealed.split('.')
+    const macUnder = (context: string) =>
+      createHmac('sha256', KEY).update(`${context}${body}`).digest('base64url')
+    expect(mac).toBe(macUnder('cy_outlook.v1.'))
+    expect(openConnect(`${body}.${macUnder('cy_authz.v1.')}`, args)).toBeNull()
   })
 
   it('refuses a missing cookie', () => {
