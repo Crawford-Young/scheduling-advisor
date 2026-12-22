@@ -148,10 +148,10 @@ export interface ContextBlockParts {
 }
 
 /**
- * #429: the system prompt has Cy plan the current week from this block and
- * keep `getWeekSchedule` for other weeks. So the line names the tool and says
- * this week too, or Cy would book over an imported event. Fixed text: it
- * carries nothing of what was left out.
+ * #429: Cy plans the current week from this block unless it says items are left
+ * out (the system prompt and the `getWeekSchedule` description). So the line
+ * says it, names the tool and says this week too, or Cy would book over an
+ * imported event. Fixed text: it carries nothing of what was left out.
  */
 const IMPORTED_LEFT_OUT_LINE =
   '  Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
