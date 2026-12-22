@@ -160,9 +160,9 @@ async function openSourceDay(page: Page): Promise<void> {
   await settle(page)
 }
 
-/** The source event's chip (its name is the title, a space, then the start time). */
+/** The source event's chip (its name is the title, then a comma and the time range). */
 function chip(page: Page): Locator {
-  return page.getByRole('button', { name: new RegExp(`^${SOURCE_TITLE} \\d`) })
+  return page.getByRole('button', { name: new RegExp(`^${SOURCE_TITLE}\\s*, \\d`) })
 }
 
 /** Opens the app's full edit dialog: the chip's popover, its Edit, then its short form's Save. */

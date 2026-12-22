@@ -91,9 +91,11 @@ export async function openCalendar(
 }
 
 /**
- * A column view's chip for `title`: its name is the title, a space, then the
- * start time ("<title> 10:00 , 10:00–10:30 AM", plus ", locked"/", selected").
+ * A chip for `title`: in a column view its name is the title, then a comma and
+ * the time range ("<title> , 10:00–10:30 AM", plus ", locked"/", selected"; from
+ * `@crawfordyoung/ui` 0.52.0 the visible start is no longer read twice); in a
+ * marker's list it is the title, a space, then the range ("<title> 3:00–4:00 AM").
  */
 export function chip(region: Locator, title: string): Locator {
-  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)} \\d`) })
+  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)}(\\s*,)? \\d`) })
 }

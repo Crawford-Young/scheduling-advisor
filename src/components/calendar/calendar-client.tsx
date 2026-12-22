@@ -512,6 +512,22 @@ export function CalendarClient({
     setEditTarget(libEvent)
   }
 
+  // An all-day chip has no popover: since ui 0.56.0 it is a button calling
+  // onEventClick, and a click opens the edit dialog on the stored event. A
+  // fixed one asks "Edit anyway?" first, as the library does before a popover's
+  // Edit. Timed chips call onEventClick too but open their own popover, so they
+  // are left alone. resyncToken interaction: none; the dialog's close resyncs.
+  function handleAllDayClick(source: LibraryCalendarEvent): void {
+    if (source.allDay !== true) return
+    if (source.locked !== true) {
+      handleEventEdit(source)
+      return
+    }
+    void fixed.confirm({ action: 'edit', events: [source] }).then((ok) => {
+      if (ok) handleEventEdit(source)
+    })
+  }
+
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
   // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
   // server-mutating path it ends in refreshAndResync(), success or error.
@@ -1004,6 +1020,7 @@ export function CalendarClient({
             onEventResize={handleTimeChange}
             onEventDelete={handleEventDelete}
             onEventEdit={handleEventEdit}
+            onEventClick={(_piece, { source }) => handleAllDayClick(source)}
             onEventDuplicate={handleEventDuplicate}
             onEventCreate={handleEventCreate}
             // A mouse or pen on a chip's right edge shrinks it, so a drag beside

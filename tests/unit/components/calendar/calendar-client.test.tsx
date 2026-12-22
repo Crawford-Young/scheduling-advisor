@@ -134,10 +134,12 @@ describe('CalendarClient (unit tree)', () => {
     mountCount.value = 0
   })
 
-  it('renders the calendar and never wires onEventClick', () => {
+  // From ui 0.56.0 an all-day chip calls onEventClick, which opens the edit
+  // dialog (#871); held against the real library in the contract test.
+  it('renders the calendar and wires onEventClick', () => {
     renderClient()
     expect(screen.getByText('Morning run')).toBeInTheDocument()
-    expect(capturedProps.onEventClick).toBeUndefined()
+    expect(capturedProps.onEventClick).toBeTypeOf('function')
   })
 
   it('wires no activity picker, new-activity request, or Edit activity action', () => {
