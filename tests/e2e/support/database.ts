@@ -9,6 +9,7 @@ import {
   DEFAULT_SLEEP_MINUTES,
   DEFAULT_WAKE_MINUTES,
   MAX_DISPLAY_MINUTES,
+  type DayWindow,
 } from '@/lib/calendar-windows'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
@@ -263,6 +264,24 @@ export async function readCalendarPrefs(
     .from(schema.calendarPrefs)
     .where(eq(schema.calendarPrefs.userId, userId))
   return row
+}
+
+interface SeededHours {
+  readonly workingHoursStart: number
+  readonly workingHoursEnd: number
+  readonly dayOverrides: Readonly<Record<string, DayWindow>>
+}
+
+/**
+ * A user past the first run with its own prefs row (default hours in minutes,
+ * plus per-day overrides), so a spec can draw per-day hours without touching
+ * the seeded user's. Delete it with `deleteUser`.
+ */
+export async function seedHoursUser(hours: SeededHours): Promise<string> {
+  const { id } = await seedNewUser()
+  await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date(), ...hours })
+  return id
 }
 
 /** Deletes a user made by `seedUnansweredUser` (sessions and prefs cascade). */

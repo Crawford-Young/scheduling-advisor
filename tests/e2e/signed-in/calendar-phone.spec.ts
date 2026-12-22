@@ -1,9 +1,24 @@
-import type { Locator, Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { openAfterFirstLoad } from '../support/first-load'
 import { axeViolations } from '../support/axe'
-import { seedCalendarWeekChips, seededEventStart } from '../support/database'
-import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
+import {
+  REFLECTION_EVENT_TITLES,
+  createSession,
+  deleteUser,
+  eventsOfUser,
+  seedCalendarWeekChips,
+  seedHoursUser,
+  seedReflectionUser,
+  seededEventStart,
+} from '../support/database'
+import { expandAnswers } from '../support/day-answers'
+import {
+  E2E_TIMEZONE,
+  SEEDED_TODAY_EVENT_TITLE,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+} from '../support/e2e-config'
 
 // The calendar's Day / 3 days / Week / Month views (cybond-specs#18), the
 // phone's one-row header and the one "+" Add menu (company-ops#31 track 1b).
@@ -28,6 +43,15 @@ const SWIPE_PX = 160
 const DRAG_STEPS = 8
 // The middle of a 3-day range that crosses a year, so its title is the longest one.
 const LONGEST_TITLE_DATE = '2027-01-01'
+// A Monday, for the per-day override.
+const OVERRIDE_MONDAY = '2027-03-15'
+const HOURS_PER_DAY = 24
+const MINUTES_PER_HOUR = 60
+// Band edges are compared to a tenth of an hour.
+const BAND_PRECISION = 10
+// Whole hours: the user's own day, unlike the app's 7 to 23, and their Mondays.
+const SAVED_HOURS = { wake: 8, sleep: 22 } as const
+const MONDAY_HOURS = { wake: 10, sleep: 20 } as const
 
 type View = (typeof VIEWS)[number]
 type Theme = (typeof THEMES)[number]
@@ -1084,3 +1108,113 @@ for (const { width, folded } of HEADER_TIERS) {
     })
   })
 }
+
+// These write data, so each signs in as its own fresh user; the seeded user's
+// hours and events, which the tests above measure, are never touched.
+test.describe('saved data on the phone calendar at 375px', () => {
+  test.use({ viewport: PHONE_VIEWPORT })
+
+  /** Swaps the fixture's seeded-user cookie for `userId`'s own session. */
+  async function signInAs(
+    context: BrowserContext,
+    baseURL: string | undefined,
+    userId: string,
+  ): Promise<void> {
+    const token = await createSession(userId)
+    await context.addCookies([
+      { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+    ])
+  }
+
+  /**
+   * The hours the Day view's two sleeping-hours bands cover, measured against
+   * the day column: [midnight to wake, bedtime to midnight] as [wake, bedtime].
+   */
+  async function bandHours(page: Page): Promise<number[]> {
+    const column = viewRegion(page, 'day').locator('div:has(> [data-drag-cell])')
+    return column.evaluate(
+      (el, { hoursPerDay, precision }) => {
+        const day = el.getBoundingClientRect()
+        const [morning, night] = [...el.querySelectorAll('[data-testid="sleep-region"]')].map(
+          (band) => band.getBoundingClientRect(),
+        )
+        if (morning === undefined || night === undefined) return []
+        const hourAt = (y: number): number =>
+          Math.round(((y - day.top) / day.height) * hoursPerDay * precision) / precision
+        return [hourAt(morning.bottom), hourAt(night.top)]
+      },
+      { hoursPerDay: HOURS_PER_DAY, precision: BAND_PRECISION },
+    )
+  }
+
+  test('a day override moves that day’s sleeping-hours band and not the next day’s', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    // Day overrides are keyed by weekday: "1" is Monday.
+    const userId = await seedHoursUser({
+      workingHoursStart: SAVED_HOURS.wake * MINUTES_PER_HOUR,
+      workingHoursEnd: SAVED_HOURS.sleep * MINUTES_PER_HOUR,
+      dayOverrides: {
+        '1': {
+          wake: MONDAY_HOURS.wake * MINUTES_PER_HOUR,
+          sleep: MONDAY_HOURS.sleep * MINUTES_PER_HOUR,
+        },
+      },
+    })
+    try {
+      await signInAs(context, baseURL, userId)
+      await page.clock.setFixedTime(new Date(`${OVERRIDE_MONDAY}T12:20:00Z`))
+      await openAfterFirstLoad(page, `/calendar?view=day&date=${OVERRIDE_MONDAY}`)
+      await viewMenu(page).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Show sleeping hours' }).click()
+
+      await expect.poll(() => bandHours(page)).toEqual([MONDAY_HOURS.wake, MONDAY_HOURS.sleep])
+
+      await page.getByRole('button', { name: 'Next day', exact: true }).click()
+      await expectUrlAt(page, 'day', addDays(OVERRIDE_MONDAY, 1))
+      await expect.poll(() => bandHours(page)).toEqual([SAVED_HOURS.wake, SAVED_HOURS.sleep])
+    } finally {
+      await deleteUser(userId)
+    }
+  })
+
+  test('a saved check-in strikes its event through on the Day view', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const { walk, read } = REFLECTION_EVENT_TITLES
+    const user = await seedReflectionUser()
+    try {
+      await signInAs(context, baseURL, user.id)
+      const start = (await eventsOfUser(user.id)).find((event) => event.id === user.walkId)?.startAt
+      if (!start) throw new Error('the walk has no start')
+      const url = `/calendar?view=day&date=${start.toISOString().slice(0, 10)}`
+      const title = (name: string): Locator =>
+        viewRegion(page, 'day').getByText(name, { exact: true })
+
+      await openAfterFirstLoad(page, url)
+      await expect(title(walk)).toHaveCSS('text-decoration-line', 'none')
+
+      await page.goto('/check-in')
+      await expandAnswers(page)
+      await page
+        .getByRole('radiogroup', { name: `Did you do it? ${walk}` })
+        .getByRole('radio', { name: 'Did', exact: true })
+        .click()
+      await page.getByRole('button', { name: 'Save check-in' }).click()
+      await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
+
+      await page.goto(url)
+      await expect(title(walk)).toHaveCSS('text-decoration-line', 'line-through')
+      // The event with no check-in is the control.
+      await expect(title(read)).toHaveCSS('text-decoration-line', 'none')
+    } finally {
+      await deleteUser(user.id)
+    }
+  })
+})
