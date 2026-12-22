@@ -8,6 +8,7 @@ import {
   proposedLine,
 } from '@/lib/chat/card-signal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
+import { changeProposalSummaries } from '@/lib/chat/change-proposal'
 
 // cybond-specs#52: a proposal card is Cy's answer for the turn. The person
 // confirms or declines it next, so a model step after it only restates the
@@ -73,25 +74,26 @@ const actionProposalSchema = z.object({
   detail: z.string().optional(),
 })
 
-/** What the card for one tool output proposes, or null when it is no proposal this reads. */
-function proposalSummary(toolName: string, output: unknown): string | null {
+/** What the cards for one tool output propose; none when it is no proposal this reads. */
+function proposalSummaries(toolName: string, output: unknown): string[] {
+  if (toolName === 'proposeChanges') return changeProposalSummaries(output)
   if (toolName === 'proposeEvent') {
     const event = eventProposalSchema.safeParse(output)
     return event.success
-      ? eventCardSummary({ ...event.data, recurring: Boolean(event.data.recurrence) })
-      : null
+      ? [eventCardSummary({ ...event.data, recurring: Boolean(event.data.recurrence) })]
+      : []
   }
   if (toolName === 'proposeAction') {
     const action = actionProposalSchema.safeParse(output)
-    return action.success ? actionCardSummary(action.data) : null
+    return action.success ? [actionCardSummary(action.data)] : []
   }
   const measure = parseMeasureProposal(output)
-  return measure === null ? null : measureCardSummary(measure, false)
+  return measure === null ? [] : [measureCardSummary(measure, false)]
 }
 
 /**
  * cybond-specs#52: the lines a turn stores, after any text, when it stopped at
- * a card: one `Proposed: <summary>` line per proposal, built here from the tool
+ * a card: one `Proposed: <summary>` line per card, built here from the tool
  * outputs, never by the model. Without them the stored reply holds no trace of
  * what was proposed (and is empty, which replay drops, when the step said
  * nothing), so a typed answer to the card ("make it 10") would reach the model
@@ -105,8 +107,7 @@ export function proposalTrace(step: ProposalStep): string {
   return step.toolResults
     .filter((result) => result.toolName.startsWith(PROPOSAL_TOOL_PREFIX))
     .toSorted((a, b) => callOrder.indexOf(a.toolCallId) - callOrder.indexOf(b.toolCallId))
-    .map((result) => proposalSummary(result.toolName, result.output))
-    .filter((summary) => summary !== null)
+    .flatMap((result) => proposalSummaries(result.toolName, result.output))
     .map(proposedLine)
     .join('\n')
 }

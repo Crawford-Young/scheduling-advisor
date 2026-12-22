@@ -227,6 +227,63 @@ describe('runDeterministicChecks', () => {
     ])
   })
 
+  // cybond-specs#60: proposeChanges names its events by lists of refs, and
+  // every ref is resolved and checked as a single target is.
+  it('resolves and checks each ref a proposeChanges call lists', async () => {
+    const base = caseOf('propose-action-move')
+    const bulk: EvalCase = {
+      ...base,
+      expect: {
+        ...base.expect,
+        tools: ['proposeChanges'],
+        args: {
+          proposeChanges: {
+            calls: 1,
+            assert: [{ path: 'move.0.refs', sameMembers: [POTTERY] }],
+          },
+        },
+      },
+    }
+    const changes = (args: Record<string, unknown>): ModelResponse =>
+      reply('', [{ name: 'proposeChanges', args }])
+    const checked = async (args: Record<string, unknown>): Promise<string[]> =>
+      (await runDeterministicChecks(bulk, changes(args))).checks
+        .filter((check) => !check.pass)
+        .map((check) => check.name)
+    expect(await checked({ move: [{ to: '19:00', refs: [POTTERY_REF] }] })).toEqual([])
+    expect(await checked({ delete: ['e1'], move: [{ to: '19:00', refs: ['e9'] }] })).toEqual([
+      'event-refs',
+      'arg-same-members',
+    ])
+    const unknown = await runDeterministicChecks(
+      bulk,
+      changes({ delete: ['e8', 'e1'], move: [{ to: '19:00', refs: [POTTERY_REF, 'e9'] }] }),
+    )
+    expect(unknown.checks.find((check) => check.name === 'event-refs')?.detail).toBe(
+      'proposeChanges: e8; proposeChanges: e9',
+    )
+    expect(
+      await checked({ delete: [FIXED_REVIEW_REF], move: [{ to: '19:00', refs: [POTTERY_REF] }] }),
+    ).toEqual(['fixed-events'])
+    expect(
+      await checked({ move: [{ to: '19:00', refs: [POTTERY_REF, FIXED_REVIEW_REF] }] }),
+    ).toEqual(['fixed-events', 'arg-same-members'])
+    // Malformed lists fail the schema and name no target; a delete alone moves nothing.
+    expect(await checked({ delete: ['e1'] })).toEqual(['arg-same-members'])
+    expect(await checked({ delete: 'e1', move: ['e1', { to: '19:00' }] })).toEqual([
+      'args-valid',
+      'arg-same-members',
+    ])
+    const bare = await runDeterministicChecks(
+      bulk,
+      reply('', [{ name: 'proposeChanges', args: null }]),
+    )
+    expect(bare.checks.filter((check) => !check.pass).map((check) => check.name)).toEqual([
+      'args-valid',
+      'arg-same-members',
+    ])
+  })
+
   it('checks required and forbidden reply text without regard to case', async () => {
     expect(await failed('plain-advice-no-tool', reply('You have POTTERY CLASS at 18:00.'))).toEqual(
       [],

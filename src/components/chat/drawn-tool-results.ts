@@ -6,7 +6,7 @@ import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
  * `createEvent(s)`/`updateEvent`/`deleteEvent`) only feeds the model and
  * renders as nothing; a `proposeMeasureEntry` output is drawn only when it is
  * a proposal, never when the tool refused, and a `proposeEvent` or
- * `proposeAction` output that is a tool error (a template that is not the
+ * `proposeAction`/`proposeChanges` output that is a tool error (a template that is not the
  * caller's, an event that is fixed or not found) is not drawn. A plain
  * module, so the message list can ask without
  * pulling in the renderer's card and server-action imports; the renderer gates
@@ -27,6 +27,7 @@ export type DrawnCardToolName = (typeof DRAWN_CARD_TOOL_NAMES)[number]
 const DRAWN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'showWeekCalendar',
   'proposeAction',
+  'proposeChanges',
   'proposeEvent',
   ...DRAWN_CARD_TOOL_NAMES,
 ])
@@ -36,6 +37,7 @@ export const MEASURE_PROPOSAL_TOOL_NAME = 'proposeMeasureEntry'
 const REFUSABLE_PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'proposeEvent',
   'proposeAction',
+  'proposeChanges',
 ])
 
 /** A tool's refusal (`{ error }`): an answer for the model, never a card. */

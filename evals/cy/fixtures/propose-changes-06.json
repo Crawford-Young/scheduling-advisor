@@ -1,0 +1,109 @@
+{
+  "id": "propose-changes-06",
+  "notes": "Six focus blocks start at 14:30 on their own days, one move group in one call, keeping their length. system-prompt.ts §'moves and deletes of four or more events in one call'; tool-definitions.ts §'proposeChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Lunch keeps running late. Shift all my focus blocks this week to start at 14:30.",
+  "context": {
+    "now": "2032-03-08T11:00:00.000Z",
+    "timeZone": "America/Sao_Paulo",
+    "credits": 480,
+    "events": [
+      {
+        "id": "6b909573-7f11-415c-bb2a-a2947868185c",
+        "title": "Focus block",
+        "startAt": "2032-03-08T16:00:00.000Z",
+        "endAt": "2032-03-08T17:30:00.000Z"
+      },
+      {
+        "id": "abb3fb94-be7d-4568-a777-97afcffba885",
+        "title": "Focus block",
+        "startAt": "2032-03-09T16:00:00.000Z",
+        "endAt": "2032-03-09T17:30:00.000Z"
+      },
+      {
+        "id": "61c2c471-b38b-49a0-a2fc-94384676a7b3",
+        "title": "Parent-teacher meeting",
+        "startAt": "2032-03-09T19:30:00.000Z",
+        "endAt": "2032-03-09T20:30:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "59a1d891-7541-43b9-bd5b-7c695df99494",
+        "title": "Focus block",
+        "startAt": "2032-03-10T16:00:00.000Z",
+        "endAt": "2032-03-10T17:30:00.000Z"
+      },
+      {
+        "id": "18816ac1-6b44-473a-92c6-60cb8fb7968d",
+        "title": "Grocery pickup",
+        "startAt": "2032-03-10T21:00:00.000Z",
+        "endAt": "2032-03-10T21:30:00.000Z"
+      },
+      {
+        "id": "f4f9207b-d6f0-4e4f-b7b2-0fc8a86ea58e",
+        "title": "Focus block",
+        "startAt": "2032-03-11T16:00:00.000Z",
+        "endAt": "2032-03-11T17:30:00.000Z"
+      },
+      {
+        "id": "682bbef6-c391-491f-8782-935d4e88bd88",
+        "title": "Focus block",
+        "startAt": "2032-03-12T16:00:00.000Z",
+        "endAt": "2032-03-12T17:30:00.000Z"
+      },
+      {
+        "id": "c9a18149-43ff-4c98-8552-2a1508e3f137",
+        "title": "Focus block",
+        "startAt": "2032-03-13T16:00:00.000Z",
+        "endAt": "2032-03-13T17:30:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeChanges"],
+    "args": {
+      "proposeChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "move.*.refs.*",
+            "eventId": "6b909573-7f11-415c-bb2a-a2947868185c"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "abb3fb94-be7d-4568-a777-97afcffba885"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "59a1d891-7541-43b9-bd5b-7c695df99494"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "f4f9207b-d6f0-4e4f-b7b2-0fc8a86ea58e"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "682bbef6-c391-491f-8782-935d4e88bd88"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "c9a18149-43ff-4c98-8552-2a1508e3f137"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "14:30"
+          },
+          {
+            "path": "delete",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

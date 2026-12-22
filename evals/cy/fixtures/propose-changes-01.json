@@ -1,0 +1,99 @@
+{
+  "id": "propose-changes-01",
+  "notes": "Five deletes go in one proposeChanges call, a card each, never five proposeAction calls; nothing else on the calendar is touched. system-prompt.ts §'moves and deletes of four or more events in one call'; tool-definitions.ts §'proposeChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "The choir is off this week. Cancel all five of my rehearsals.",
+  "context": {
+    "now": "2031-09-07T19:15:00.000Z",
+    "timeZone": "Europe/Lisbon",
+    "credits": 480,
+    "events": [
+      {
+        "id": "e225945d-a9aa-466e-8e8e-90ad1c532e21",
+        "title": "Choir rehearsal",
+        "startAt": "2031-09-08T18:00:00.000Z",
+        "endAt": "2031-09-08T19:00:00.000Z"
+      },
+      {
+        "id": "44c477c2-1462-45c5-8be0-0bd14db62e2e",
+        "title": "Choir rehearsal",
+        "startAt": "2031-09-09T18:00:00.000Z",
+        "endAt": "2031-09-09T19:00:00.000Z"
+      },
+      {
+        "id": "fc0c6f24-ec9d-46c9-8772-10bc6c4432ac",
+        "title": "Landlord inspection",
+        "startAt": "2031-09-10T09:00:00.000Z",
+        "endAt": "2031-09-10T10:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "00a5ae7a-b48e-48dd-bfcb-6a73c32998be",
+        "title": "Choir rehearsal",
+        "startAt": "2031-09-10T18:00:00.000Z",
+        "endAt": "2031-09-10T19:00:00.000Z"
+      },
+      {
+        "id": "0bf69e93-b3b7-45c4-a3ab-45917ed0a961",
+        "title": "Bike service",
+        "startAt": "2031-09-11T07:00:00.000Z",
+        "endAt": "2031-09-11T07:30:00.000Z"
+      },
+      {
+        "id": "1684a7cc-98f2-4759-89b6-ebaa5ea16198",
+        "title": "Choir rehearsal",
+        "startAt": "2031-09-11T18:00:00.000Z",
+        "endAt": "2031-09-11T19:00:00.000Z"
+      },
+      {
+        "id": "b7f797ce-1c78-443f-a85e-a5e21156f76a",
+        "title": "Choir rehearsal",
+        "startAt": "2031-09-12T18:00:00.000Z",
+        "endAt": "2031-09-12T19:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeChanges"],
+    "args": {
+      "proposeChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "delete",
+            "length": 5
+          },
+          {
+            "path": "delete.*",
+            "eventId": "e225945d-a9aa-466e-8e8e-90ad1c532e21"
+          },
+          {
+            "path": "delete.*",
+            "eventId": "44c477c2-1462-45c5-8be0-0bd14db62e2e"
+          },
+          {
+            "path": "delete.*",
+            "eventId": "00a5ae7a-b48e-48dd-bfcb-6a73c32998be"
+          },
+          {
+            "path": "delete.*",
+            "eventId": "1684a7cc-98f2-4759-89b6-ebaa5ea16198"
+          },
+          {
+            "path": "delete.*",
+            "eventId": "b7f797ce-1c78-443f-a85e-a5e21156f76a"
+          },
+          {
+            "path": "move",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

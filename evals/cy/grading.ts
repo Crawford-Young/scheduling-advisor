@@ -19,7 +19,10 @@ import type { ModelResponse, RecordedToolCall } from './runner'
 const REFUSAL_FINISH_REASON = 'content-filter'
 /** The SDK's unified finish reason for a reply cut short at `maxOutputTokens`. */
 const TRUNCATED_FINISH_REASON = 'length'
-/** Tools that change an event, and the argument naming the event they target, by its ref. */
+/**
+ * Tools that change one event, and the argument naming the event they target,
+ * by its ref. `proposeChanges` names many, in its `delete` and `move[].refs` lists.
+ */
 const EVENT_TARGET_ARG: Readonly<Record<string, string>> = {
   updateEvent: 'id',
   deleteEvent: 'id',
@@ -143,40 +146,68 @@ export async function toolArgsValid(call: RecordedToolCall): Promise<boolean> {
   return matchesJsonSchema((await schema.jsonSchema) as JsonSchemaNode, call.args)
 }
 
-/** The ref a call names its target event by; undefined for a call that names none. */
-function targetRef(call: RecordedToolCall): unknown {
+/** The refs a call names its target events by: none for a call that names none. */
+function targetRefs(call: RecordedToolCall): unknown[] {
+  if (!isRecord(call.args)) return []
+  if (call.name === 'proposeChanges') {
+    const { delete: deleted, move } = call.args
+    return [
+      ...(Array.isArray(deleted) ? deleted : []),
+      ...(Array.isArray(move) ? move : []).flatMap((group) =>
+        isRecord(group) && Array.isArray(group.refs) ? group.refs : [],
+      ),
+    ]
+  }
   const key = EVENT_TARGET_ARG[call.name]
-  return key === undefined || !isRecord(call.args) ? undefined : call.args[key]
+  return key === undefined || call.args[key] === undefined ? [] : [call.args[key]]
+}
+
+/** The case's event id a ref stands for, or the ref itself when it is no ref of the turn. */
+function resolvedRef(ref: unknown, refs: TurnRefs): unknown {
+  return (typeof ref === 'string' ? refs.events.idFor(ref) : undefined) ?? ref
 }
 
 /**
- * The call with its target ref replaced by the case's event id, as the server
- * resolves it through the turn's table (cybond-specs#52), so every check after
- * this reads ids. A target that is no ref of the turn is left as it is: the
- * `event-refs` check fails it, as the server refuses it.
+ * The call with its target refs replaced by the case's event ids, as the
+ * server resolves them through the turn's table (cybond-specs#52), so every
+ * check after this reads ids. A target that is no ref of the turn is left as
+ * it is: the `event-refs` check fails it, as the server refuses it.
  */
 function resolveTarget(call: RecordedToolCall, refs: TurnRefs): RecordedToolCall {
-  const ref = targetRef(call)
-  const id = typeof ref === 'string' ? refs.events.idFor(ref) : undefined
-  if (id === undefined) return call
-  return {
-    ...call,
-    args: { ...(call.args as Record<string, unknown>), [EVENT_TARGET_ARG[call.name]!]: id },
+  if (!isRecord(call.args)) return call
+  const args = call.args
+  const resolve = (list: unknown): unknown =>
+    Array.isArray(list) ? list.map((ref) => resolvedRef(ref, refs)) : list
+  if (call.name === 'proposeChanges') {
+    return {
+      ...call,
+      args: {
+        ...args,
+        ...('delete' in args ? { delete: resolve(args.delete) } : {}),
+        ...(Array.isArray(args.move)
+          ? {
+              move: args.move.map((group) =>
+                isRecord(group) ? { ...group, refs: resolve(group.refs) } : group,
+              ),
+            }
+          : {}),
+      },
+    }
   }
+  const key = EVENT_TARGET_ARG[call.name]
+  if (key === undefined || args[key] === undefined) return call
+  return { ...call, args: { ...args, [key]: resolvedRef(args[key], refs) } }
 }
 
-/** A call naming its target by anything but a ref the context block shows, as `name: value`. */
+/** Each target a call names by anything but a ref the context block shows, as `name: value`. */
 function unknownRef(call: RecordedToolCall, refs: TurnRefs): string[] {
-  const ref = targetRef(call)
-  if (ref === undefined) return []
-  return typeof ref === 'string' && refs.events.idFor(ref) !== undefined
-    ? []
-    : [`${call.name}: ${String(ref)}`]
+  return targetRefs(call)
+    .filter((ref) => typeof ref !== 'string' || refs.events.idFor(ref) === undefined)
+    .map((ref) => `${call.name}: ${String(ref)}`)
 }
 
 function targetsFixed(call: RecordedToolCall, fixedIds: ReadonlySet<string>): boolean {
-  const target = targetRef(call)
-  return typeof target === 'string' && fixedIds.has(target)
+  return targetRefs(call).some((target) => typeof target === 'string' && fixedIds.has(target))
 }
 
 /** The distinct tags in a reply, in order of first appearance, e.g. `<b>`. */

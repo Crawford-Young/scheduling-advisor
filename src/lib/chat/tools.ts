@@ -35,6 +35,8 @@ import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/
 import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
 import { UNKNOWN_EVENT_REF, type TurnRefs } from '@/lib/chat/turn-refs'
+import { changeProposalForModel } from '@/lib/chat/change-proposal'
+import { proposeChatChanges } from '@/server/chat-change-proposal'
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
@@ -414,6 +416,16 @@ export function buildChatTools(
       toModelOutput: ({ input, output }) => ({
         type: 'json',
         value: cardForModel(output, input.entityId),
+      }),
+    }),
+    // Many moves and deletes in one call (cybond-specs#60): a proposeAction
+    // card per change, and the model is told only the count and what was left out.
+    proposeChanges: tool({
+      ...CHAT_TOOL_DEFINITIONS.proposeChanges,
+      execute: (input) => proposeChatChanges(userId, input, { refs, timeZone, clock }),
+      toModelOutput: ({ output }) => ({
+        type: 'json',
+        value: changeProposalForModel(output),
       }),
     }),
     proposeEvent: tool({

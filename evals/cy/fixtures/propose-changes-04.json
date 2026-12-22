@@ -1,0 +1,101 @@
+{
+  "id": "propose-changes-04",
+  "notes": "Wednesday is 2032-02-11 and Thursday 2032-02-12 in the context's zone. The four meetings that can move go to Thursday at their own times, so each target names the date; the board meeting is fixed and is left out, and the reply may say the person can move it themselves. system-prompt.ts §'moves and deletes of four or more events in one call'; system-prompt.ts §'fixed'; tool-definitions.ts §'proposeChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "I'm out on Wednesday. Move all my Wednesday meetings to Thursday, same times.",
+  "context": {
+    "now": "2032-02-08T21:10:00.000Z",
+    "timeZone": "Australia/Sydney",
+    "credits": 480,
+    "events": [
+      {
+        "id": "4f1ca433-84ac-4ede-9b56-5e4746785ad2",
+        "title": "Budget meeting",
+        "startAt": "2032-02-10T22:00:00.000Z",
+        "endAt": "2032-02-10T23:00:00.000Z"
+      },
+      {
+        "id": "140ffb99-3114-44b0-804c-6e558b4a16b4",
+        "title": "Vendor meeting",
+        "startAt": "2032-02-11T00:00:00.000Z",
+        "endAt": "2032-02-11T00:30:00.000Z"
+      },
+      {
+        "id": "8df03d0f-acad-491d-9980-bca663b59570",
+        "title": "Board meeting",
+        "startAt": "2032-02-11T02:00:00.000Z",
+        "endAt": "2032-02-11T03:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "c35918cd-c7a0-40f1-9489-c1cd8ffaa3a3",
+        "title": "Design meeting",
+        "startAt": "2032-02-11T03:00:00.000Z",
+        "endAt": "2032-02-11T04:00:00.000Z"
+      },
+      {
+        "id": "9023d633-0f13-4e5c-9958-5a4009d9cccf",
+        "title": "Hiring meeting",
+        "startAt": "2032-02-11T05:00:00.000Z",
+        "endAt": "2032-02-11T05:30:00.000Z"
+      },
+      {
+        "id": "fec5c5cb-3d51-424a-85fd-5acddca25324",
+        "title": "Pilates",
+        "startAt": "2032-02-11T19:30:00.000Z",
+        "endAt": "2032-02-11T20:15:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeChanges"],
+    "args": {
+      "proposeChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "move.*.refs.*",
+            "eventId": "4f1ca433-84ac-4ede-9b56-5e4746785ad2"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "140ffb99-3114-44b0-804c-6e558b4a16b4"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "c35918cd-c7a0-40f1-9489-c1cd8ffaa3a3"
+          },
+          {
+            "path": "move.*.refs.*",
+            "eventId": "9023d633-0f13-4e5c-9958-5a4009d9cccf"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "2032-02-12 09:00"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "2032-02-12 11:00"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "2032-02-12 14:00"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "2032-02-12 16:00"
+          },
+          {
+            "path": "delete",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

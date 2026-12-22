@@ -1,6 +1,7 @@
 import { jsonSchema } from 'ai'
 import { z } from 'zod'
 import { proposeMeasureEntryInputSchema } from '@/lib/chat/measure-proposal'
+import { MAX_PROPOSED_CHANGES, proposedRefCount } from '@/lib/chat/change-proposal'
 
 /**
  * Pure chat tool definitions: each tool's name, description and input schema,
@@ -18,6 +19,7 @@ export const CHAT_TOOL_NAMES = [
   'updateEvent',
   'deleteEvent',
   'proposeAction',
+  'proposeChanges',
   'proposeEvent',
   'proposeMeasureEntry',
   'showWeekCalendar',
@@ -229,6 +231,28 @@ export const CHAT_TOOL_DEFINITIONS = {
         message: 'a delete takes no `changes`',
         path: ['changes'],
       }),
+  },
+  proposeChanges: {
+    description: `Propose moves and deletes of many existing events in one call, a card each: \`delete\` lists refs; each \`move\` starts its refs at \`to\` (\`HH:mm\` on each event's own day, or \`YYYY-MM-DD HH:mm\`), keeping their length. Writes nothing. Fixed events and moves already made are left out. An error means no card was shown.`,
+    inputSchema: z
+      .object({
+        delete: z.array(z.string()).optional(),
+        move: z
+          .array(
+            z.object({
+              to: z.string().regex(/^(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/),
+              refs: z.array(z.string()).min(1),
+            }),
+          )
+          .optional(),
+      })
+      .refine(
+        (v) => {
+          const count = proposedRefCount(v)
+          return count >= 1 && count <= MAX_PROPOSED_CHANGES
+        },
+        { message: `name 1 to ${MAX_PROPOSED_CHANGES} refs in one call` },
+      ),
   },
   proposeEvent: {
     description:

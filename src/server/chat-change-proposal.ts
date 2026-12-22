@@ -1,0 +1,129 @@
+import { eventVersion, readChatTargets, type ChatTargetRow } from '@/server/chat-action-writes'
+import {
+  deleteCardView,
+  invalidChange,
+  updateCardView,
+  type ActionCardClock,
+} from '@/lib/chat/action-card-view'
+import {
+  leftOutNote,
+  movedTimes,
+  type ChangeProposal,
+  type ChangeProposalInput,
+  type LeftOutReason,
+  type ProposedChangeCard,
+} from '@/lib/chat/change-proposal'
+import type { TurnRefs } from '@/lib/chat/turn-refs'
+
+// cybond-specs#60: what Cy's proposeChanges tool runs. A PLAIN module, never
+// a server action and never client-reachable: `userId` is the chat route's
+// session id. It writes nothing. Each ref resolves through this turn's table
+// to the caller's own row, read once for the whole call, and each change it
+// can make becomes a proposeAction card (the same shape, words and version),
+// confirmed the same way (chat-action-writes.ts checks it all again). What is
+// left out comes from the rows, never from the model: a fixed event, a move
+// already made, an event that is gone and a change the write would refuse.
+
+interface ProposalOptions {
+  readonly refs: TurnRefs
+  readonly timeZone: string
+  readonly clock: ActionCardClock
+}
+
+/** One ref the call names: deleted, or started at `to`. */
+interface Named {
+  readonly ref: string
+  readonly to?: string
+}
+
+const NO_CHANGE_LEFT = 'No change left to propose.'
+const COUNTED_REASONS = ['done', 'unknown', 'invalid'] as const
+
+function named(input: ChangeProposalInput): Named[] {
+  return [
+    ...(input.delete ?? []).map((ref) => ({ ref })),
+    ...(input.move ?? []).flatMap(({ to, refs }) => refs.map((ref) => ({ ref, to }))),
+  ]
+}
+
+function fixedNote(row: ChatTargetRow, clock: ActionCardClock): string {
+  const { date, time } = deleteCardView(row, clock)
+  return `${row.title} · ${date} ${time} is fixed; you can change it yourself.`
+}
+
+/** The card a move draws, or why it draws none. */
+function moveCard(
+  id: string,
+  row: ChatTargetRow,
+  to: string,
+  { timeZone, clock }: ProposalOptions,
+): ProposedChangeCard | LeftOutReason {
+  if (row.allDay || row.startAt === null) return 'invalid'
+  const changes = movedTimes(to, row.startAt, row.endAt, timeZone)
+  if (changes === null) return 'invalid'
+  if (changes.startAt === row.startAt.toISOString()) return 'done'
+  if (invalidChange(row, changes) !== null) return 'invalid'
+  return {
+    entityType: 'event',
+    entityId: id,
+    operation: 'update',
+    ...updateCardView(row, changes, clock),
+    changes,
+    version: eventVersion(row),
+  }
+}
+
+/** The card one named ref draws, or why it draws none. */
+function judged(
+  id: string | undefined,
+  row: ChatTargetRow | undefined,
+  to: string | undefined,
+  options: ProposalOptions,
+): ProposedChangeCard | LeftOutReason {
+  if (id === undefined || row === undefined) return 'unknown'
+  if (row.fixed) return 'fixed'
+  if (to !== undefined) return moveCard(id, row, to, options)
+  return {
+    entityType: 'event',
+    entityId: id,
+    operation: 'delete',
+    ...deleteCardView(row, options.clock),
+    version: eventVersion(row),
+  }
+}
+
+/**
+ * The cards for the changes `userId` can still make among those named, in
+ * order, and what was left out; an error naming what was left out when no card
+ * is left. A ref named twice draws its first change only.
+ */
+export async function proposeChatChanges(
+  userId: string,
+  input: ChangeProposalInput,
+  options: ProposalOptions,
+): Promise<ChangeProposal | { readonly error: string }> {
+  const items = named(input).map((item) => ({ ...item, id: options.refs.events.idFor(item.ref) }))
+  const ids = [...new Set(items.flatMap(({ id }) => (id === undefined ? [] : [id])))]
+  const rows =
+    ids.length === 0 ? new Map<string, ChatTargetRow>() : await readChatTargets(userId, ids)
+  const leftOut: Record<LeftOutReason, string[]> = { fixed: [], done: [], unknown: [], invalid: [] }
+  const fixedNotes: string[] = []
+  const cards: ProposedChangeCard[] = []
+  const seen = new Set<string>()
+  for (const { ref, to, id } of items) {
+    const row = id === undefined ? undefined : rows.get(id)
+    const card = seen.has(ref) ? 'invalid' : judged(id, row, to, options)
+    seen.add(ref)
+    if (typeof card !== 'string') cards.push(card)
+    else leftOut[card].push(ref)
+    if (card === 'fixed') fixedNotes.push(fixedNote(row!, options.clock))
+  }
+  const notes = [
+    ...fixedNotes,
+    ...COUNTED_REASONS.filter((reason) => leftOut[reason].length > 0).map((reason) =>
+      leftOutNote(reason, leftOut[reason].length),
+    ),
+  ]
+  if (cards.length === 0) return { error: [NO_CHANGE_LEFT, ...notes].join(' ') }
+  return { cards, notes, leftOut }
+}
