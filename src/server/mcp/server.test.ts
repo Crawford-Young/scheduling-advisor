@@ -970,7 +970,7 @@ describe('tools/call', () => {
     expect(reply.error?.message).toContain('not found')
   })
 
-  // Names every object answers to. The SDK (2.4.0) keeps its tools in a plain
+  // Names every object answers to. The SDK (2.6.0) keeps its tools in a plain
   // object, so it finds the inherited property, reads it as a tool that is
   // switched off and answers "disabled" where an unknown name gets "not
   // found". Same error code, and nothing of ours runs for either.

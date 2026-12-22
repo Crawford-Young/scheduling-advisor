@@ -8,11 +8,12 @@ import { NextRequest } from 'next/server'
 // or 'tool'), to any thinking parameter that is not adaptive (disabled,
 // between_tools, or a budget_tokens one), to a sampling parameter (temperature,
 // top_p, top_k) and to an assistant prefill.
-// @ai-sdk/anthropic 4.0.120 does not list the 5.6 ids; it resolves them by
-// family to the claude-sonnet-5 and claude-opus-5 rows, which accept a forced
-// tool choice and disabled thinking, so the provider would pass either to the
-// wire untouched. The wire assertions below are the guard; the SDK's warning
-// logger is pinned too, for what it still drops (a sampling parameter).
+// @ai-sdk/anthropic 4.0.127 lists both 5.6 ids. With no thinking option from the
+// route it sends adaptive thinking itself, with a block binding that has the API
+// drop a thinking block whose conversation prefix changed instead of answering
+// 400, and the beta header that field needs. It rewrites a forced tool choice
+// and drops a sampling parameter, each with a call warning, so the wire
+// assertions below and the pinned SDK warning logger are the guard together.
 
 interface WireMessage {
   readonly role: string
@@ -25,24 +26,26 @@ interface WireRequest {
   readonly output_config?: Readonly<Record<string, unknown>>
   readonly messages: readonly WireMessage[]
   readonly tool_choice?: { readonly type: string }
-  readonly thinking?: { readonly type: string }
+  readonly thinking?: Readonly<Record<string, unknown>>
   readonly tools?: readonly unknown[]
   readonly [key: string]: unknown
 }
 
-const { requests, replies, warnings, fakeFetch, mockHistory, mockConvWhere } = vi.hoisted(() => {
+const { requests, betas, replies, warnings, fakeFetch, mockHistory, mockConvWhere } = vi.hoisted(() => {
   const requests: WireRequest[] = []
+  const betas: string[][] = []
   const replies: string[] = []
   const warnings: unknown[] = []
-  const fakeFetch = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+  const fakeFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)) as WireRequest)
+    betas.push((new Headers(init?.headers).get('anthropic-beta') ?? '').split(','))
     const body = replies.shift()
     if (body === undefined) throw new Error('no canned reply left')
     return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   })
   const mockHistory = vi.fn()
   const mockConvWhere = vi.fn()
-  return { requests, replies, warnings, fakeFetch, mockHistory, mockConvWhere }
+  return { requests, betas, replies, warnings, fakeFetch, mockHistory, mockConvWhere }
 })
 
 vi.mock('@ai-sdk/anthropic', async (importOriginal) => {
@@ -123,6 +126,8 @@ import type { Experimental_LogWarningsFunction } from 'ai'
 import { auth } from '@/auth'
 import { buildContextBlock } from '@/lib/chat/context-builder'
 import { contextClock, formatContextEventLine, renderContextBlock } from '@/lib/chat/context-format'
+import { getCyGoals } from '@/server/queries/cy-goals'
+import { storeChargedReply } from '@/server/queries/tokens'
 import { POST } from '@/app/api/chat/route'
 
 interface WarningLoggerGlobal {
@@ -138,6 +143,12 @@ const FORCED_TOOL_CHOICES = ['any', 'tool']
 // The effort the route sets on every call, both tiers: medium, set explicitly.
 // It equals the 5.6 API default, which is what the eval harness measures.
 const CHAT_EFFORT = 'medium'
+// What the provider sends for both 5.6 ids when the route sets no thinking.
+const PROVIDER_THINKING = {
+  type: 'adaptive',
+  block_binding: { prefix_mismatch_behavior: 'drop_block' },
+}
+const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01'
 
 function sse(events: ReadonlyArray<Record<string, unknown>>): string {
   return events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join('')
@@ -201,6 +212,24 @@ function toolTurn(model: string, toolUseId = 'toolu_1'): string {
   ])
 }
 
+/** A call the step cap cut off: no content_block_stop, then stop_reason max_tokens. */
+function cutToolTurn(model: string, name: string, partialJson: string): string {
+  return sse([
+    messageStart(model),
+    {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_cut', name, input: {} },
+    },
+    {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'input_json_delta', partial_json: partialJson },
+    },
+    ...messageEnd('max_tokens'),
+  ])
+}
+
 function textTurn(model: string, text: string): string {
   return sse([messageStart(model), ...textBlock(0, text), ...messageEnd('end_turn')])
 }
@@ -256,9 +285,9 @@ function occurrences(request: WireRequest, text: string): number {
 
 function expectWireSafe(request: WireRequest): void {
   expect(FORCED_TOOL_CHOICES).not.toContain(request.tool_choice?.type)
-  // No thinking parameter at all: omitted is adaptive on both 5.6 ids, and
-  // every other form (disabled, between_tools, a budget) is a 400 there.
-  expect(request).not.toHaveProperty('thinking')
+  // Adaptive, the only form both 5.6 ids take: every other one (disabled,
+  // between_tools, a budget) is a 400 there. The route sets none of it.
+  expect(request.thinking).toEqual(PROVIDER_THINKING)
   expect(JSON.stringify(request)).not.toMatch(/budget_tokens|between_tools/)
   // Effort is explicit, and it is the only output setting sent.
   expect(request.output_config).toEqual({ effort: CHAT_EFFORT })
@@ -272,6 +301,7 @@ describe('/api/chat wire request', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     requests.length = 0
+    betas.length = 0
     replies.length = 0
     warnings.length = 0
     warningGlobal.AI_SDK_LOG_WARNINGS = (options) => {
@@ -302,6 +332,8 @@ describe('/api/chat wire request', () => {
       expect(request.tools?.length).toBeGreaterThan(0)
       expectWireSafe(request)
     }
+    // The API takes the block binding only under its beta.
+    for (const sent of betas) expect(sent).toContain(THINKING_BINDING_BETA)
     // The second step hands the thinking block back unchanged, ahead of the tool call.
     const assistant = requests[1]!.messages.at(-2)!
     expect(assistant.role).toBe('assistant')
@@ -340,8 +372,36 @@ describe('/api/chat wire request', () => {
     )
     expect(chunks.some((chunk) => chunk.type === 'error')).toBe(false)
     // #275, owner ruling: the refused turn is not charged.
-    const { storeChargedReply } = await import('@/server/queries/tokens')
     expect(storeChargedReply).not.toHaveBeenCalled()
+  })
+
+  // From @ai-sdk/anthropic 4.0.126 a tool call the step cap cut off is reported
+  // as a call, with the input it had so far.
+  describe('a tool call cut off by the step cap', () => {
+    it('with no input yet: never run, a blank turn, uncharged, with the Retry error', async () => {
+      replies.push(cutToolTurn(SONNET_MODEL_ID, 'getGoals', ''))
+      const uiStream = await send()
+      expect(requests).toHaveLength(1)
+      expect(getCyGoals).not.toHaveBeenCalled()
+      expect(storeChargedReply).not.toHaveBeenCalled()
+      expect(uiStream).toContain('"type":"error"')
+    })
+
+    it('with partial input: refused as invalid, and the next step answers', async () => {
+      replies.push(
+        cutToolTurn(SONNET_MODEL_ID, 'proposeEvent', '{"title":"Gy'),
+        textTurn(SONNET_MODEL_ID, 'Which day should the gym go on?'),
+      )
+      const uiStream = await send()
+      expect(requests).toHaveLength(2)
+      expect(requests[1]!.messages.at(-1)!.content.at(-1)).toMatchObject({
+        type: 'tool_result',
+        tool_use_id: 'toolu_cut',
+        is_error: true,
+      })
+      expect(uiStream).not.toContain('"type":"error"')
+      expect(storeChargedReply).toHaveBeenCalledTimes(1)
+    })
   })
 
   // cybond-specs#52 (owner ruling): the context opens the newest user turn,

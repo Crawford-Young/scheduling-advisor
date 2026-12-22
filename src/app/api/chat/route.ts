@@ -93,9 +93,11 @@ const MAX_OUTPUT_TOKENS_PER_STEP = 4096
 // models'. Adaptive thinking counts toward MAX_OUTPUT_TOKENS_PER_STEP, so a
 // higher level eats more of the cap. Medium is also the 5.6 API default, the
 // level the eval harness (which sends no effort) measures a turn at. Effort is
-// the only thinking control sent: the 5.6 models think adaptively, always,
+// the only thinking control set here: the 5.6 models think adaptively, always,
 // and a thinking parameter other than adaptive (disabled, between_tools, a
 // token budget) is a 400 there, as is a forced tool choice, so neither is set.
+// The provider adds `thinking: adaptive` to the wire itself for both ids, with
+// the block binding that drops a mismatched thinking block instead of a 400.
 const CHAT_PROVIDER_OPTIONS = {
   anthropic: { effort: 'medium' },
 } as const satisfies { anthropic: AnthropicLanguageModelOptions }
@@ -144,11 +146,13 @@ const ERROR_SENT_BEFORE_TURN_ENDED = 'chat error part sent before its turn ended
 // What an error part's wait answers when ERROR_PART_WAIT_MS ran out first (#898).
 const WAIT_OVER = Symbol('error part wait over')
 
-// A finished turn's reply as the person got it: its text, and whether any
-// step called a tool (a card, a chart, or work done).
+// A finished turn's reply as the person got it: its text, and whether a tool
+// call was answered in any step (a card, a chart, or work done). A call the
+// step cap cut off (finish 'length') is reported but never run, so it alone
+// gave the person nothing.
 interface TurnReply {
   readonly text: string
-  readonly calledTool: boolean
+  readonly toolAnswered: boolean
 }
 
 // What the model call is built from, read after the user turn is stored.
@@ -531,9 +535,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             .map((m) => extractText(m.content))
             .join('')
             .trim(),
-          calledTool: replies.some(
-            (m) => Array.isArray(m.content) && m.content.some((part) => part.type === 'tool-call'),
-          ),
+          toolAnswered: responseMessages.some((m) => m.role === 'tool'),
         }
       } catch (err) {
         safeLogError('Failed to read the assistant reply — not stored', err)
@@ -562,11 +564,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     // thinking used the whole step cap first (finish 'length'), or a step
     // ended with nothing said. It is failed like the turns below, so the
     // browser offers Retry (toClient) and its Retry runs, uncharged twice.
-    // A tool call is no blank turn: it drew a card or did work, so it stays
-    // answered (the empty row, below); a refusal stays a refusal.
-    const blank = !refused && reply !== null && reply.text === '' && !reply.calledTool
+    // A tool call that ran is no blank turn: it drew a card or did work, so it
+    // stays answered (the empty row, below); a refusal stays a refusal.
+    const blank = !refused && reply !== null && reply.text === '' && !reply.toolAnswered
     // A reply that hit the step cap (finish 'length', #894) with text or a
-    // tool call is none of these: its finish part arrived, so it is stored
+    // tool answer is none of these: its finish part arrived, so it is stored
     // and charged.
     const failed =
       finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason) || blank
@@ -733,14 +735,14 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   // What this reader has seen of the reply: any text that is not blank, any
-  // tool call, any error part. A turn that finishes with none of them gave
-  // the person nothing, and its settle charges and stores none of it.
-  const seen = { text: false, toolCall: false, error: false }
+  // tool call's answer, any error part. A turn that finishes with none of them
+  // gave the person nothing, and its settle charges and stores none of it.
+  const seen = { text: false, toolAnswer: false, error: false }
   const finishedBlank = (finishReason: string): boolean =>
     finishReason !== REFUSED_FINISH_REASON &&
     finishReason !== FAILED_FINISH_REASON &&
     !seen.text &&
-    !seen.toolCall &&
+    !seen.toolAnswer &&
     !seen.error
   const toClient: Transformer<StreamPart, StreamPart> = {
     // A cut-off turn ends with a plain finish part, which useChat would show
@@ -755,12 +757,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     // holds up, so the wait ends with the settle; it is bounded all the same
     // (#898, ERROR_PART_WAIT_MS), so a turn whose end hangs cannot hold the
     // browser's Retry to the function's limit. A turn that finished with no
-    // reply text and no tool call gets the same error part: useChat would
+    // reply text and no tool answer gets the same error part: useChat would
     // show its empty reply as complete, with no Retry. Other parts pass
     // straight through.
     async transform(part, controller) {
       if (part.type === 'text-delta' && part.text.trim() !== '') seen.text = true
-      else if (part.type === 'tool-call') seen.toolCall = true
+      else if (part.type === 'tool-result' || part.type === 'tool-error') seen.toolAnswer = true
       if (part.type === 'finish' && cutOff(part.finishReason)) {
         await turnEndedOrWaitOver()
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
