@@ -149,6 +149,7 @@ async function type(text: string): Promise<void> {
 
 const retryButton = (): HTMLElement | null => screen.queryByRole('button', { name: 'Retry' })
 const DROPPED = "Cy didn't get your last card response."
+const WAITING = 'Your card response is waiting to send. Reloading drops it.'
 
 describe('ChatSurface card lines against the real useChat', () => {
   const originalScrollIntoView = Element.prototype.scrollIntoView
@@ -257,6 +258,88 @@ describe('ChatSurface card lines against the real useChat', () => {
       expect(screen.getByText(DROPPED)).toBeInTheDocument()
     },
   )
+
+  // Closing the popup, New chat or Expand unmounts the surface while a card's
+  // action may still be on its way: the event is written, so Cy must hear it.
+  it('sends a card line whose action answers after the surface unmounts', async () => {
+    const view = render(surface())
+    await press('Gym')
+    view.unmount()
+    await resolveAction()
+    expect(sent()).toEqual([signal('Gym')])
+    expect(conflicts).toEqual([])
+  })
+
+  it('sends lines answering after unmount one turn at a time, oldest first', async () => {
+    const view = render(surface())
+    await press('Gym')
+    await press('Run')
+    view.unmount()
+    await resolveAction()
+    await resolveAction()
+    expect(sent()).toEqual([signal('Gym')])
+    await endTurn(0)
+    expect(sent()).toEqual([signal('Gym'), signal('Run')])
+    expect(conflicts).toEqual([])
+  })
+
+  it('sends the lines still held when the surface unmounts, in order', async () => {
+    const view = render(surface())
+    await type('Hello')
+    await confirm('Gym')
+    await confirm('Run')
+    await endTurn(0, 'failed')
+    expect(sent()).toEqual(['Hello'])
+    view.unmount()
+    await settle()
+    expect(sent()).toEqual(['Hello', signal('Gym')])
+    await endTurn(1)
+    expect(sent()).toEqual(['Hello', signal('Gym'), signal('Run')])
+    expect(conflicts).toEqual([])
+  })
+
+  // While the popup creates its conversation nothing is on the wire yet, but a
+  // send is: a card answering then must not count as pressed with nothing running.
+  it('keeps Retry offered for a typed turn whose create a card answered during', async () => {
+    let created!: (value: { id: string }) => void
+    render(
+      <ChatSurface
+        conversation={null}
+        initialMessages={[]}
+        initialTokenBalance={50}
+        carriedProposals={CARDS}
+        onEnsureConversation={() =>
+          new Promise((resolve) => {
+            created = resolve
+          })
+        }
+      />,
+    )
+    await press('Gym')
+    await type('Hello')
+    await resolveAction()
+    await act(async () => created({ id: 'conv-1' }))
+    await settle()
+    expect(sent()).toEqual(['Hello'])
+    await endTurn(0, 'failed')
+    expect(sent()).toEqual(['Hello'])
+    expect(retryButton()).toBeInTheDocument()
+  })
+
+  it('says a held line is waiting while a turn that did not end well holds it', async () => {
+    render(surface())
+    await type('Hello')
+    await confirm('Gym')
+    expect(screen.queryByText(WAITING)).not.toBeInTheDocument()
+    await endTurn(0, 'failed')
+    await waitFor(() => expect(screen.getByText(WAITING)).toBeInTheDocument())
+    fireEvent.click(retryButton()!)
+    await settle()
+    expect(screen.queryByText(WAITING)).not.toBeInTheDocument()
+    await endTurn(1)
+    expect(sent()).toEqual(['Hello', 'Hello', signal('Gym')])
+    expect(screen.queryByText(WAITING)).not.toBeInTheDocument()
+  })
 
   it('clears the notice on the next send, with no accessibility violations beside it', async () => {
     const view = render(surface())

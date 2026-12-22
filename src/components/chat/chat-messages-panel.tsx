@@ -325,17 +325,29 @@ export function ChatMessagesPanel({
     if (sent.length > 0 || followingRef.current) scrollToLatest()
   }, [messages, scrollToLatest])
 
-  // Content that shrinks can bring the end into view with no scroll event, so
-  // the button is checked again when the log's content changes.
+  // Content that shrinks, or a log that grows (a taller window, the popup
+  // expanding), can bring the end into view with no scroll event, so the button
+  // is checked again when the log's content or size changes.
   React.useEffect(() => {
     const log = logRef.current!
-    const observer = new MutationObserver(() => {
+    const recheck = (): void => {
       if (followingRef.current || !isNearEnd(log)) return
       followingRef.current = true
       setScrolledUp(false)
+    }
+    const mutations = new MutationObserver(recheck)
+    mutations.observe(log, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
     })
-    observer.observe(log, { attributes: true, characterData: true, childList: true, subtree: true })
-    return () => observer.disconnect()
+    const resizes = new ResizeObserver(recheck)
+    resizes.observe(log)
+    return () => {
+      mutations.disconnect()
+      resizes.disconnect()
+    }
   }, [])
 
   // Only an upward move stops following: a smooth scroll of our own reports

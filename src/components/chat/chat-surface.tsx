@@ -38,6 +38,9 @@ const STILL_REPLYING_NOTE = 'Cy is still replying…'
 const START_FAILED_NOTE = "Couldn't start the chat, so your message wasn't sent. Try again."
 // cybond-specs#50: card lines that no send on this page could deliver.
 const CARD_LINE_DROPPED_NOTE = "Cy didn't get your last card response."
+// cybond-specs#50: card lines held behind a turn that did not end well. They
+// live in this page's memory, so a reload (the only way past some errors) loses them.
+const CARD_LINE_WAITING_NOTE = 'Your card response is waiting to send. Reloading drops it.'
 
 export interface ChatSurfaceProps {
   readonly conversation: { readonly id: string; readonly title: string | null } | null
@@ -153,16 +156,23 @@ export function ChatSurface({
   const turnRef = React.useRef(false)
   const [turnOpen, setTurnOpen] = React.useState(false)
   const [lineDropped, setLineDropped] = React.useState(false)
-  const runTurn = React.useCallback(async (turn: () => Promise<void>): Promise<void> => {
+  // The newest send of ours, settled or not: a card line sent after the surface
+  // unmounts goes once it has settled.
+  const lastSendRef = React.useRef<Promise<void>>(Promise.resolve())
+  const runTurn = React.useCallback((turn: () => Promise<void>): Promise<void> => {
     turnRef.current = true
     setTurnOpen(true)
     setLineDropped(false)
-    try {
-      await turn()
-    } finally {
-      turnRef.current = false
-      setTurnOpen(false)
-    }
+    const run = (async (): Promise<void> => {
+      try {
+        await turn()
+      } finally {
+        turnRef.current = false
+        setTurnOpen(false)
+      }
+    })()
+    lastSendRef.current = run
+    return run
   }, [])
 
   // The id of the last message when a reply was refused. A refusal ends the
@@ -258,46 +268,75 @@ export function ChatSurface({
   // are user turns, and a second POST during a turn meets the turn lock (409) and
   // is lost. So every line is queued, and the effect below sends one at a time. A
   // card calls `append` when its server action answers, with the `append` of the
-  // render it was pressed in, so what is running is read from refs.
-  const [heldLines, setHeldLines] = React.useState<readonly string[]>([])
-  // A line pressed with nothing running lets the queue past a failed, refused or
-  // cut-off turn, as a typed message would; the oldest line still goes first.
+  // render it was pressed in, which can be after the surface has unmounted (the
+  // popup closed, New chat, Expand). So the queue and what is running are refs;
+  // `heldCount` mirrors the queue's length for rendering.
+  const heldRef = React.useRef<string[]>([])
+  const [heldCount, setHeldCount] = React.useState(0)
+  // A line that answers with nothing running lets the queue past a failed,
+  // refused or cut-off turn, as a typed message would; the oldest still goes first.
   const [pressedPast, setPressedPast] = React.useState(false)
-  const busyRef = React.useRef(isLoading)
-  React.useLayoutEffect(() => {
-    busyRef.current = isLoading
-  }, [isLoading])
-  const append = React.useCallback((message: ChatAppendMessage): void => {
-    if (!turnRef.current && !busyRef.current) setPressedPast(true)
-    setHeldLines((held) => [...held, message.content])
-  }, [])
+  const inFlightRef = React.useRef(false)
+  const mountedRef = React.useRef(false)
+
+  // Once unmounted nothing shows an error row, so no line waits behind one: each
+  // goes once the send before it has settled (useChat stops a reply on unmount).
+  const sendAfterUnmount = React.useCallback((): void => {
+    for (const text of heldRef.current.splice(0)) {
+      const send = (): Promise<void> => sendMessage({ text })
+      lastSendRef.current = lastSendRef.current.then(send, send)
+    }
+  }, [sendMessage])
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      sendAfterUnmount()
+    }
+  }, [sendAfterUnmount])
+
+  const append = React.useCallback(
+    (message: ChatAppendMessage): void => {
+      heldRef.current.push(message.content)
+      if (!mountedRef.current) return sendAfterUnmount()
+      if (!turnRef.current && !inFlightRef.current) setPressedPast(true)
+      setHeldCount(heldRef.current.length)
+    },
+    [sendAfterUnmount],
+  )
 
   const lastMessage = messages.at(-1)
   const cutOff = lastMessage !== undefined && isCutOffMessage(lastMessage)
   const finalError = error !== undefined && isFinalError(error)
   const inFlight = isLoading || isSending || turnOpen || awaitUnsettled
   const stopped = error !== undefined || refused || cutOff
+  React.useLayoutEffect(() => {
+    inFlightRef.current = inFlight
+  }, [inFlight])
 
   // Held lines wait behind a turn that did not end well, so its Retry stays
   // offered. Behind an error no send gets past they are dropped, and it is said.
   // ai@7 has no `append`, so `sendMessage` carries the line; the conversation
   // exists by the time a card resolves, so the transport body has its id.
   React.useEffect(() => {
-    const [next, ...rest] = heldLines
+    const next = heldRef.current[0]
     if (next === undefined || inFlight || turnRef.current) return
     if (finalError) {
+      heldRef.current = []
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setHeldLines([])
+      setHeldCount(0)
       setPressedPast(false)
       setLineDropped(true)
       return
     }
     if (stopped && !pressedPast) return
-    setHeldLines(rest)
+    heldRef.current.shift()
+    setHeldCount(heldRef.current.length)
     setPressedPast(false)
     unsentRef.current = { composerText: null }
     void runTurn(() => sendMessage({ text: next }))
-  }, [heldLines, inFlight, finalError, stopped, pressedPast, runTurn, sendMessage])
+  }, [heldCount, inFlight, finalError, stopped, pressedPast, runTurn, sendMessage])
+  const lineWaiting = heldCount > 0 && stopped && !inFlight && !finalError
 
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
@@ -355,7 +394,8 @@ export function ChatSurface({
   async function submit(e?: React.FormEvent): Promise<void> {
     e?.preventDefault()
     const text = input.trim()
-    if (text === '' || sendingRef.current || isLoading) return
+    // turnRef: a held card line can have just gone out, before useChat says so.
+    if (text === '' || sendingRef.current || turnRef.current || isLoading) return
     // One send at a time. The ref closes the gap before the next render (two
     // presses in one frame); the cleared composer and `isSending` cover the
     // lazy create's round trip, during which useChat is still 'ready'. A second
@@ -419,7 +459,9 @@ export function ChatSurface({
       isLoading={isLoading || isSending}
       loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
       composerError={startFailed ? START_FAILED_NOTE : undefined}
-      notice={lineDropped ? CARD_LINE_DROPPED_NOTE : undefined}
+      notice={
+        lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? CARD_LINE_WAITING_NOTE : undefined
+      }
       append={append}
       onScheduleUpdate={onScheduleUpdate}
       onItemConfirmed={onItemConfirmed}

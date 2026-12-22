@@ -1132,6 +1132,28 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     await waitFor(() => expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument())
   })
 
+  // A taller window or an expanded popup can fit the content with no scroll event.
+  it('drops the jump button once a resize brings the end into view', () => {
+    let onResize: (() => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          onResize = callback
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    )
+    renderAtBottom()
+    scrollTo(100)
+    expect(screen.getByRole('button', JUMP)).toBeInTheDocument()
+    const log = screen.getByTestId('chat-scroll')
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 900 })
+    act(() => onResize!())
+    expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+  })
+
   it('keeps the jump button when content changes above a position still scrolled up', async () => {
     const view = renderAtBottom()
     scrollTo(100)
