@@ -122,8 +122,8 @@ function titlesOf(rows: readonly StoredUserEvent[]): string[] {
 async function openTomorrow(page: Page, title: string): Promise<Locator> {
   const tomorrow = new Date(Date.now() + DAY_MS).toISOString().slice(0, 10)
   await page.goto(`/calendar?view=day&date=${tomorrow}`)
-  // The chip's name is the title, a space, then the start time.
-  const chip = page.getByRole('button', { name: new RegExp(`^${title} \\d`) })
+  // The chip's name is the title, then a comma and the time range.
+  const chip = page.getByRole('button', { name: new RegExp(`^${title}\\s*, \\d`) })
   await expect(chip).toBeVisible()
   // The route's reveal is a view transition; while it runs every press hits <html>.
   await page.waitForFunction(

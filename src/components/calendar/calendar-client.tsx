@@ -38,6 +38,7 @@ import { useSeriesScope } from '@/components/calendar/series-scope'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
+import { useReturnFocus } from '@/lib/use-return-focus'
 import {
   anchorFromGridStart,
   gridStart,
@@ -453,6 +454,13 @@ export function CalendarClient({
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
   const fixed = useFixedConfirm()
+  // An all-day chip opens the edit dialog from code, with no Radix Trigger to
+  // hand focus back to (WCAG 2.4.3, #258): the chip is remembered as it is
+  // pressed and refocused once the dialog has closed, saved or not.
+  const { remember: rememberEditOpener, restore: restoreEditOpener } = useReturnFocus()
+  React.useEffect(() => {
+    if (editTarget === null) restoreEditOpener()
+  }, [editTarget, restoreEditOpener])
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
   const seriesScope = useSeriesScope()
@@ -510,6 +518,26 @@ export function CalendarClient({
     editSavedRef.current = false
     setEditSeededFixed(events.find((e) => e.id === libEvent.id)?.fixed ?? false)
     setEditTarget(libEvent)
+  }
+
+  // An all-day chip has no popover: since ui 0.56.0 it is a button calling
+  // onEventClick, and a click opens the edit dialog on the stored event. A
+  // fixed one asks "Edit anyway?" first, as the library does before a popover's
+  // Edit. Timed chips call onEventClick too but open their own popover, so they
+  // are left alone. resyncToken interaction: none; the dialog's close resyncs.
+  // The chip is remembered for the dialog's close; a declined fixed one is
+  // restored at once, as the question itself does, so no later close reuses it.
+  function handleAllDayClick(source: LibraryCalendarEvent): void {
+    if (source.allDay !== true) return
+    rememberEditOpener()
+    if (source.locked !== true) {
+      handleEventEdit(source)
+      return
+    }
+    void fixed.confirm({ action: 'edit', events: [source] }).then((ok) => {
+      if (ok) handleEventEdit(source)
+      else restoreEditOpener()
+    })
   }
 
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
@@ -1004,6 +1032,7 @@ export function CalendarClient({
             onEventResize={handleTimeChange}
             onEventDelete={handleEventDelete}
             onEventEdit={handleEventEdit}
+            onEventClick={(_piece, { source }) => handleAllDayClick(source)}
             onEventDuplicate={handleEventDuplicate}
             onEventCreate={handleEventCreate}
             // A mouse or pen on a chip's right edge shrinks it, so a drag beside

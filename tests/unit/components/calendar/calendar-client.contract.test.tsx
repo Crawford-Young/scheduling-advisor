@@ -553,4 +553,195 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(await screen.findByRole('button', { name: /Morning run/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sun 4' })).toBeInTheDocument()
   })
+
+  // #871, #368: an all-day chip has no popover; a click on it opens the edit
+  // dialog, where Save as template works as it does from a timed chip's Edit.
+  describe('an all-day chip', () => {
+    const holiday = {
+      id: 'a1',
+      title: 'Holiday',
+      start: new Date(2026, 0, 6, 0, 0).toISOString(),
+      end: new Date(2026, 0, 6, 23, 59).toISOString(),
+      allDay: true,
+      color: null,
+      status: 'pending' as const,
+      visibility: 'private' as const,
+      imported: false,
+    }
+    const saveTemplateMock = vi.fn()
+
+    function renderAllDay(
+      allDay: React.ComponentProps<typeof CalendarClient>['events'][number] = holiday,
+    ): void {
+      render(
+        <CalendarClient
+          view="week"
+          date="2026-01-04"
+          events={[...events, allDay]}
+          wakeHour={0}
+          sleepHour={24}
+          dayWindows={DAY_WINDOWS}
+          use24h={false}
+          defaultVisibility="private"
+          myTemplates={[]}
+          saveEventAsTemplate={saveTemplateMock}
+        />,
+      )
+    }
+
+    beforeEach(() => {
+      saveTemplateMock.mockReset()
+      saveTemplateMock.mockResolvedValue({
+        data: {
+          id: 't1',
+          name: 'Holiday',
+          title: 'Holiday',
+          durationMinutes: 1440,
+          allDay: true,
+          color: null,
+          details: [],
+        },
+      })
+    })
+
+    it('opens the event dialog on a click', async () => {
+      const user = userEvent.setup()
+      renderAllDay()
+
+      await user.click(screen.getByRole('button', { name: 'Holiday' }))
+
+      const dialog = await screen.findByRole('dialog', { name: 'Edit event' })
+      expect(within(dialog).getByLabelText('Title')).toHaveValue('Holiday')
+      expect(within(dialog).getByLabelText('All day')).toBeChecked()
+    })
+
+    it('saves the event as a template from that dialog', async () => {
+      const user = userEvent.setup()
+      renderAllDay()
+
+      await user.click(screen.getByRole('button', { name: 'Holiday' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Edit event' })
+      await user.click(within(dialog).getByRole('button', { name: 'Save as template' }))
+      expect(within(dialog).getByLabelText('Template name')).toHaveValue('Holiday')
+      await user.click(within(dialog).getByRole('button', { name: 'Save template' }))
+
+      await waitFor(() =>
+        expect(saveTemplateMock).toHaveBeenCalledWith({ eventId: 'a1', name: 'Holiday' }),
+      )
+      expect(await within(dialog).findByTestId('save-template-status')).toHaveTextContent(
+        'Saved "Holiday" to My templates',
+      )
+    })
+
+    it('asks "Edit anyway?" before opening a fixed one, and opens it on yes', async () => {
+      const user = userEvent.setup()
+      renderAllDay({ ...holiday, fixed: true })
+
+      await user.click(screen.getByRole('button', { name: 'Holiday' }))
+      const confirm = await screen.findByRole('alertdialog')
+      expect(confirm).toHaveTextContent('Edit "Holiday" anyway?')
+      expect(screen.queryByRole('dialog', { name: 'Edit event' })).not.toBeInTheDocument()
+      await user.click(within(confirm).getByRole('button', { name: /anyway/i }))
+
+      expect(await screen.findByRole('dialog', { name: 'Edit event' })).toBeInTheDocument()
+    })
+
+    it('leaves a fixed one closed when the person cancels', async () => {
+      const user = userEvent.setup()
+      renderAllDay({ ...holiday, fixed: true })
+
+      await user.click(screen.getByRole('button', { name: 'Holiday' }))
+      const confirm = await screen.findByRole('alertdialog')
+      await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+      expect(screen.queryByRole('dialog', { name: 'Edit event' })).not.toBeInTheDocument()
+    })
+
+    // WCAG 2.4.3: the dialog opens from code, with no Radix Trigger to return
+    // focus to, so the app hands it back to the chip that opened it.
+    it('returns focus to the chip when the dialog closes on Escape', async () => {
+      const user = userEvent.setup()
+      renderAllDay()
+      const chip = screen.getByRole('button', { name: 'Holiday' })
+
+      chip.focus()
+      await user.keyboard('{Enter}')
+      await screen.findByRole('dialog', { name: 'Edit event' })
+      await user.keyboard('{Escape}')
+
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Edit event' })).not.toBeInTheDocument(),
+      )
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Holiday' })).toHaveFocus())
+    })
+
+    it('returns focus to a fixed chip after "Edit anyway" and Escape', async () => {
+      const user = userEvent.setup()
+      renderAllDay({ ...holiday, fixed: true })
+      const chip = screen.getByRole('button', { name: /^Holiday/ })
+
+      chip.focus()
+      await user.keyboard('{Enter}')
+      const confirm = await screen.findByRole('alertdialog')
+      await user.click(within(confirm).getByRole('button', { name: /anyway/i }))
+      await screen.findByRole('dialog', { name: 'Edit event' })
+      await user.keyboard('{Escape}')
+
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Edit event' })).not.toBeInTheDocument(),
+      )
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Holiday/ })).toHaveFocus())
+    })
+
+    it('returns focus to the chip after a save', async () => {
+      const user = userEvent.setup()
+      renderAllDay()
+      const chip = screen.getByRole('button', { name: 'Holiday' })
+
+      chip.focus()
+      await user.keyboard('{Enter}')
+      const dialog = await screen.findByRole('dialog', { name: 'Edit event' })
+      await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalled())
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Edit event' })).not.toBeInTheDocument(),
+      )
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Holiday' })).toHaveFocus())
+    })
+
+    it('does not send a later edit back to a fixed chip the person declined', async () => {
+      const user = userEvent.setup()
+      renderAllDay({ ...holiday, fixed: true })
+
+      screen.getByRole('button', { name: /^Holiday/ }).focus()
+      await user.keyboard('{Enter}')
+      const confirm = await screen.findByRole('alertdialog')
+      await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+
+      await user.click(screen.getByRole('button', { name: /Morning run/i }))
+      // The popover's Edit opens its inline editor; its Save fires onEventEdit.
+      await user.click(await screen.findByRole('button', { name: /^Edit$/i }))
+      await user.click(await screen.findByRole('button', { name: 'Save' }))
+      await screen.findByRole('dialog', { name: 'Edit event' })
+      await user.keyboard('{Escape}')
+
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Edit event' })).not.toBeInTheDocument(),
+      )
+      expect(screen.getByRole('button', { name: /^Holiday/ })).not.toHaveFocus()
+    })
+
+    it('leaves a timed chip opening its popover, not the dialog', async () => {
+      const user = userEvent.setup()
+      renderAllDay()
+
+      await user.click(screen.getByRole('button', { name: /Morning run/i }))
+
+      expect(await screen.findByRole('button', { name: /^Edit$/i })).toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Edit event' })).not.toBeInTheDocument()
+    })
+  })
 })

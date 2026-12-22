@@ -1282,7 +1282,10 @@ describe('CalendarClient — event mapping', () => {
     expect(within(screen.getByTestId('popover-extra-evt-done')).queryByText(/Fixed/)).toBeNull()
   })
 
-  it('threads window/format props and never wires onEventClick', () => {
+  // From ui 0.56.0 an all-day chip calls onEventClick, which opens the edit
+  // dialog (#871); its behaviour is held against the real library in
+  // calendar-client.contract.test.tsx.
+  it('threads window/format props and wires onEventClick', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
     expect(view.dataset.hourStart).toBe('9')
@@ -1290,7 +1293,7 @@ describe('CalendarClient — event mapping', () => {
     expect(view.dataset.use24h).toBe('false')
     expect(view.dataset.dayWindowsLength).toBe('7')
     expect(view.dataset.dayWindowsWake0).toBe('9')
-    expect(view.dataset.hasEventClick).toBe('false')
+    expect(view.dataset.hasEventClick).toBe('true')
   })
 
   it('wires no activity picker, new-activity request, or Edit activity action', () => {
