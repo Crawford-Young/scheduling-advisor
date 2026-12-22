@@ -15,6 +15,7 @@ import type { EventGroupsData, EventListRowData } from './event-table-rows'
 import {
   EVENT_GROUP_STORAGE_PREFIX,
   EventsList,
+  FIRST_UPCOMING_ROWS,
   resetEventGroupsForTests,
   type EventsListProps,
 } from './events-list'
@@ -60,8 +61,6 @@ function props(
     ...patch,
   }
 }
-
-const FIRST_UPCOMING_ROWS = 10
 
 /** `n` Upcoming one-offs titled `Errand 01`, `Errand 02`, … in that order. */
 function errands(n: number): EventListRowData[] {
@@ -333,7 +332,7 @@ describe('EventsList — jump chips', () => {
       [links[1], /^Upcoming/],
       [links[2], /^Past/],
     ] as const) {
-      const target = link?.getAttribute('href')?.replace(/^#/, '') ?? ''
+      const target = link?.getAttribute('href')?.replace(/^.*#/, '') ?? ''
       const section = document.getElementById(target)
       expect(section?.tagName).toBe('SECTION')
       expect(within(section as HTMLElement).getByRole('button', { name })).toBeInTheDocument()
@@ -350,6 +349,24 @@ describe('EventsList — jump chips', () => {
         .getAllByRole('link')
         .map((link) => link.textContent),
     ).toEqual(['Recurring 1', 'Upcoming 2'])
+  })
+
+  it('opens a closed Past on the way to it, keeping the rest of the view', () => {
+    render(<EventsList {...props({}, { sort: 'name' })} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    expect(within(nav).getByRole('link', { name: 'Past 4' })).toHaveAttribute(
+      'href',
+      '/events?sort=name&past=1#events-past',
+    )
+    expect(within(nav).getByRole('link', { name: 'Upcoming 2' })).toHaveAttribute(
+      'href',
+      '#events-upcoming',
+    )
+  })
+
+  it('only jumps to a Past that is already open', () => {
+    render(<EventsList {...props({}, { past: true })} />)
+    expect(screen.getByRole('link', { name: 'Past 4' })).toHaveAttribute('href', '#events-past')
   })
 
   it('keeps every chip a 44px target', () => {
@@ -449,14 +466,15 @@ describe('EventsList — a group longer than it shows', () => {
     expect(listOf(/^Recurring/)).not.toHaveTextContent('Showing')
   })
 
-  it('over the cap, names the rows it can show first, and the full count once they are shown', async () => {
+  it('over the cap, says how many there really are before and after showing the rest', async () => {
     const user = userEvent.setup()
     render(
       <EventsList
         {...props({ groups: groups({ upcoming: { rows: errands(30), count: 340 } }) })}
       />,
     )
-    expect(listOf(/^Upcoming/)).not.toHaveTextContent('Showing')
+    // The button's 20 is not all that is left: the note says so before the press.
+    expect(listOf(/^Upcoming/)).toHaveTextContent('Showing 10 of 340. Search to narrow the list.')
 
     await user.click(screen.getByRole('button', { name: 'Show 20 more' }))
     expect(listOf(/^Upcoming/)).toHaveTextContent('Showing 30 of 340. Search to narrow the list.')

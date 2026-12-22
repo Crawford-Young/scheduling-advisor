@@ -109,61 +109,64 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
         onChange={(event) => setText(event.target.value)}
         className={`${CONTROL_HEIGHT_CLASS} w-full sm:w-auto sm:flex-1`}
       />
-      <Select
-        value={view.type}
-        onValueChange={(type) => navigate({ type: type as EventTypeFilter })}
-      >
-        <SelectTrigger
-          aria-label="Type"
-          className={`${CONTROL_HEIGHT_CLASS} flex-1 sm:w-36 sm:flex-none`}
+      {/* Phones: a two-column grid, so every value reads in full. From sm it drops out of layout. */}
+      <div className="grid w-full grid-cols-2 gap-2 sm:contents">
+        <Select
+          value={view.type}
+          onValueChange={(type) => navigate({ type: type as EventTypeFilter })}
         >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {TYPE_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Select
-        value={view.tracking}
-        onValueChange={(tracking) => navigate({ tracking: tracking as TrackingFilter })}
-      >
-        <SelectTrigger
-          aria-label="Tracking"
-          className={`${CONTROL_HEIGHT_CLASS} flex-1 sm:w-40 sm:flex-none`}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {TRACKING_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Select value={view.sort} onValueChange={(sort) => navigate({ sort: sort as EventSort })}>
-        <SelectTrigger
-          aria-label="Sort"
-          className={`${CONTROL_HEIGHT_CLASS} flex-1 sm:w-32 sm:flex-none`}
-        >
-          {/* One span, so the trigger's line clamp and spacing treat it as the value. */}
-          <span>
-            <span className="text-muted-foreground">{'Sort: '}</span>
+          <SelectTrigger
+            aria-label="Type"
+            className={`${CONTROL_HEIGHT_CLASS} sm:w-36 sm:flex-none`}
+          >
             <SelectValue />
-          </span>
-        </SelectTrigger>
-        <SelectContent>
-          {SORT_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+          </SelectTrigger>
+          <SelectContent>
+            {TYPE_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={view.tracking}
+          onValueChange={(tracking) => navigate({ tracking: tracking as TrackingFilter })}
+        >
+          <SelectTrigger
+            aria-label="Tracking"
+            className={`${CONTROL_HEIGHT_CLASS} sm:w-40 sm:flex-none`}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {TRACKING_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={view.sort} onValueChange={(sort) => navigate({ sort: sort as EventSort })}>
+          <SelectTrigger
+            aria-label="Sort"
+            className={`${CONTROL_HEIGHT_CLASS} col-span-2 sm:w-32 sm:flex-none`}
+          >
+            {/* One span, so the trigger's line clamp and spacing treat it as the value. */}
+            <span>
+              <span className="text-muted-foreground">{'Sort: '}</span>
+              <SelectValue />
+            </span>
+          </SelectTrigger>
+          <SelectContent>
+            {SORT_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
     </div>
   )
 }

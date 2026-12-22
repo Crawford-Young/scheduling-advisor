@@ -28,7 +28,7 @@ interface EventsPageProps {
 
 /**
  * Events: every series and one-off of the user in one searchable, filterable
- * list, grouped into Upcoming, Recurring and Past on the server from the URL
+ * list, grouped into Recurring, Upcoming and Past on the server from the URL
  * state (`events-view.ts`, #802).
  */
 export default async function EventsPage({

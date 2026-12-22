@@ -212,13 +212,19 @@ describe('EventsToolbar', () => {
     expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('h-11')
   })
 
-  it('wraps on phones: the search takes its own row and the filters share the next', () => {
+  it('wraps on phones: the search takes its own row, the filters a two-column grid', () => {
     render(<EventsToolbar view={view()} />)
     expect(search().parentElement).toHaveClass('flex', 'flex-wrap')
     expect(search()).toHaveClass('w-full', 'sm:w-auto', 'sm:flex-1')
+    const grid = screen.getByRole('combobox', { name: 'Type' }).parentElement
+    // From sm the wrapper drops out of layout: the filters join the search's row.
+    expect(grid).toHaveClass('grid', 'w-full', 'grid-cols-2', 'gap-2', 'sm:contents')
     for (const name of ['Type', 'Tracking', 'Sort']) {
-      expect(screen.getByRole('combobox', { name })).toHaveClass('flex-1', 'sm:flex-none')
+      const filter = screen.getByRole('combobox', { name })
+      expect(filter.parentElement).toBe(grid)
+      expect(filter).toHaveClass('sm:flex-none')
     }
+    expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('col-span-2')
   })
 
   it('has no axe violations', async () => {

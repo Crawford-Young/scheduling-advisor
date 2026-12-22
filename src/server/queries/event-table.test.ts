@@ -318,7 +318,7 @@ describe('getEventTable', () => {
     }
   })
 
-  it('sorted by name: each group A–Z by title, case-insensitive, then its own date order', async () => {
+  it('sorted by name: each group A–Z by title, case and leading symbols aside, then its own date order', async () => {
     serve({
       counts: { recurring: 1, upcoming: 1, eventsPast: 1 },
       upcoming: [eventRow('e1', 'Dentist')],
@@ -331,10 +331,10 @@ describe('getEventTable', () => {
     await getEventTable(view({ sort: 'name', past: true }), NOW, ZONE)
 
     expect(upcomingCall().sql).toMatch(
-      /order by lower\("events"."title"\) asc, "events"."start_at" asc nulls last, "events"."id" asc limit \$\d+/,
+      /order by lower\(regexp_replace\("events"."title", '\^\[\^\[:alnum:\]\]\+', ''\)\) asc, "events"."start_at" asc nulls last, "events"."id" asc limit \$\d+/,
     )
     expect(callWith('"next_start"').sql).toMatch(
-      /order by lower\("event_series"."title"\) asc, "next_start" asc nulls last, "event_series"."id" asc limit \$\d+/,
+      /order by lower\(regexp_replace\("event_series"."title", '\^\[\^\[:alnum:\]\]\+', ''\)\) asc, "next_start" asc nulls last, "event_series"."id" asc limit \$\d+/,
     )
     expect(callWith('"past_at"').sql).toMatch(
       /order by "sort_title" asc, "past_at" desc nulls last, "id" asc\s+limit \$\d+/,

@@ -198,9 +198,10 @@ function GroupSection({
             {`Show ${hidden} more`}
           </Button>
         )}
-        {hidden === 0 && data.count > data.rows.length && data.rows.length > 0 && (
+        {/* Over the cap the button's count is not all that is left, so this says so beside it. */}
+        {data.count > data.rows.length && data.rows.length > 0 && (
           <p className="text-muted-foreground text-sm">
-            {`Showing ${data.rows.length} of ${data.count}. Search to narrow the list.`}
+            {`Showing ${shown.length} of ${data.count}. Search to narrow the list.`}
           </p>
         )}
       </div>
@@ -210,21 +211,34 @@ function GroupSection({
 
 interface JumpChipsProps {
   readonly groups: EventGroupsData
+  readonly view: EventsView
+  readonly pastOpen: boolean
 }
 
-/** A link to each group shown, by name and count; scrolls with the page. */
-function JumpChips({ groups }: JumpChipsProps): React.JSX.Element {
+/**
+ * A link to each group shown, by name and count; scrolls with the page. The
+ * Past chip also opens a closed Past. Router links, not plain anchors: a native
+ * fragment jump leaves a history entry the router cannot restore on Back.
+ */
+function JumpChips({ groups, view, pastOpen }: JumpChipsProps): React.JSX.Element {
+  const hrefOf = (group: GroupKey): string => {
+    const hash = `#${sectionId(group)}`
+    return group === 'past' && !pastOpen
+      ? `${eventsViewHref({ ...view, past: true })}${hash}`
+      : hash
+  }
+
   return (
     <nav aria-label="Event groups" className="flex flex-wrap gap-2">
       {GROUP_ORDER.filter((group) => groups[group].count > 0).map((group) => (
-        <a
+        <Link
           key={group}
-          href={`#${sectionId(group)}`}
+          href={hrefOf(group)}
           className="border-border hover:bg-muted focus-visible:ring-ring inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-sm focus-visible:ring-2 focus-visible:outline-none"
         >
           {GROUP_LABELS[group]}{' '}
           <span className="text-muted-foreground tabular-nums">{groups[group].count}</span>
-        </a>
+        </Link>
       ))}
     </nav>
   )
@@ -297,7 +311,7 @@ export function EventsList({
 
   return (
     <div className="space-y-6">
-      <JumpChips groups={groups} />
+      <JumpChips groups={groups} view={view} pastOpen={pastOpen} />
       {(['recurring', 'upcoming'] as const).map(
         (group) =>
           groups[group].count > 0 && (

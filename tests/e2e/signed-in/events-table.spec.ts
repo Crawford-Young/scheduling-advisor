@@ -176,6 +176,22 @@ async function press(page: Page, group: GroupName, expanded: boolean): Promise<v
   }).toPass()
 }
 
+/** The filter triggers whose shown value is cut off (by its own box or one inside it). */
+async function clippedFilters(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('button[role="combobox"][aria-label]')]
+      .filter((trigger) =>
+        [...trigger.querySelectorAll('span')].some(
+          // The library clamps the value to one line, so a cut can show as height too.
+          (span) =>
+            span.clientWidth > 0 &&
+            (span.scrollWidth > span.clientWidth || span.scrollHeight > span.clientHeight),
+        ),
+      )
+      .map((trigger) => trigger.getAttribute('aria-label') ?? ''),
+  )
+}
+
 /** Whether the document and `main` both fit their width (no sideways scroll). */
 async function fitsWidth(page: Page): Promise<readonly boolean[]> {
   return page.evaluate(() =>
@@ -309,8 +325,25 @@ test('the jump chips count each group and lead to it', async ({ page }) => {
     `Upcoming ${EVENTS_TABLE_ONE_OFFS}`,
     `Past ${PAST_TITLES.length}`,
   ])
+  await chips.filter({ hasText: 'Upcoming' }).click()
+  await expect(page).toHaveURL(/\/events#events-upcoming$/)
+  await expect(toggle(page, 'Upcoming')).toBeInViewport()
+
+  // A jump is a history entry of the router's own: leaving and coming Back
+  // shows Events again, not the page left.
+  await page.getByRole('link', { name: 'Goals', exact: true }).first().click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Goals' })).toBeVisible({
+    timeout: PAGE_READY_TIMEOUT_MS,
+  })
+  await page.goBack()
+  await expect(page).toHaveURL(/\/events#events-upcoming$/)
+  await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Goals' })).toBeHidden()
+
+  // A closed Past opens on the way.
   await chips.filter({ hasText: 'Past' }).click()
-  await expect(page).toHaveURL(/\/events#events-past$/)
+  await expect(page).toHaveURL(/\/events\?past=1#events-past$/)
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
   await expect(toggle(page, 'Past')).toBeInViewport()
 })
 
@@ -510,6 +543,14 @@ test('an ?edit= id that is not one of the viewer’s series is ignored', async (
 for (const width of PHONE_WIDTHS) {
   test.describe(`on a ${width}px phone`, () => {
     test.use({ viewport: { width, height: PHONE_HEIGHT } })
+
+    test('shows each filter’s value in full', async ({ page }) => {
+      await openEvents(page)
+      expect(await clippedFilters(page)).toEqual([])
+      // The longest value of each filter.
+      await openEvents(page, '/events?type=repeating&tracking=untracked&sort=name')
+      expect(await clippedFilters(page)).toEqual([])
+    })
 
     test('keeps every switch, action and toggle in view at 44px, no sideways scroll', async ({
       page,

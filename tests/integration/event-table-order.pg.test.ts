@@ -27,6 +27,7 @@ const STRANGER = '7b000000-0000-4000-8000-00000000007b'
 const CAPPED = '7c000000-0000-4000-8000-00000000007c'
 const WEEKLY = '7d000000-0000-4000-8000-00000000007d'
 const SWITCHED = '7e000000-0000-4000-8000-00000000007e'
+const DECORATED = '7f000000-0000-4000-8000-00000000007f'
 // Tuesday 2030-03-12; US clocks sprang forward on Sunday 2030-03-10.
 const NOW = new Date('2030-03-12T12:00:00.000Z')
 const NY = 'America/New_York'
@@ -140,7 +141,7 @@ let weeklySeries = ''
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values(
-    [OWNER, STRANGER, CAPPED, WEEKLY, SWITCHED].map((id, index) => ({
+    [OWNER, STRANGER, CAPPED, WEEKLY, SWITCHED, DECORATED].map((id, index) => ({
       id,
       email: `pg-event-order-${index}@example.test`,
       name: `User ${index}`,
@@ -258,6 +259,28 @@ beforeAll(async () => {
       tracked,
     })
   }
+
+  // Titles led by emoji, punctuation or spaces, in every group (name sort).
+  // The warning sign carries a variation selector; two share a name, to be
+  // ordered by date.
+  const upcomingTitles = [
+    '🚲 Bakery run',
+    '(draft) Zumba',
+    '  "Éclair" tasting',
+    '⚠️ Allotment',
+    '👨‍👩‍👧 Cousins',
+    'Dentist',
+    '...Bakery run',
+    '🎉',
+  ]
+  for (const [index, title] of upcomingTitles.entries()) {
+    await event({ userId: DECORATED, title, startAt: at((index + 1) * HOUR_MS) })
+  }
+  await series(DECORATED, '🧘 Stretch')
+  await series(DECORATED, 'Aquafit')
+  await event({ userId: DECORATED, title: '~ Yard sale', startAt: at(-DAY_MS) })
+  await event({ userId: DECORATED, title: '🎨 Art class', startAt: at(-2 * DAY_MS) })
+  await series(DECORATED, '# Museum', at(-DAY_MS))
 })
 
 beforeEach(() => {
@@ -325,6 +348,23 @@ describe('the Events list, in groups', () => {
         count: 7,
       },
     })
+  })
+
+  it('sorted by name: leading emoji, punctuation and spaces do not count', async () => {
+    const sorted = await groups(DECORATED, { sort: 'name', past: true })
+
+    expect(sorted.upcoming.titles).toEqual([
+      '🎉',
+      '⚠️ Allotment',
+      '🚲 Bakery run',
+      '...Bakery run',
+      '👨‍👩‍👧 Cousins',
+      'Dentist',
+      '(draft) Zumba',
+      '  "Éclair" tasting',
+    ])
+    expect(sorted.recurring.titles).toEqual(['Aquafit', '🧘 Stretch'])
+    expect(sorted.past.titles).toEqual(['🎨 Art class', '# Museum', '~ Yard sale'])
   })
 
   it('Past closed: its count, but none of its rows', async () => {
