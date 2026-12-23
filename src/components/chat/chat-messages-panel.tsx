@@ -433,7 +433,9 @@ export function ChatMessagesPanel({
           role="region"
           aria-label={LOG_LABEL}
           onScroll={onScroll}
-          className="h-full overflow-y-auto p-4"
+          // While following, a card growing above the view must not make the browser
+          // shift it: the smooth scroll undoes that shift, which reads as moving up.
+          className={cn('h-full overflow-y-auto p-4', !scrolledUp && '[overflow-anchor:none]')}
           data-testid="chat-scroll"
         >
           <div ref={contentRef} className="space-y-4">

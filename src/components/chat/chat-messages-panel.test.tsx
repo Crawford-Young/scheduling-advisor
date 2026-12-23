@@ -1211,6 +1211,18 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
   })
 
+  // The browser's own shift for a card growing above the view fights the smooth
+  // scroll to the end, and the drop after it reads as the person moving up.
+  it('lets the browser hold the view in place only while the person is scrolled up', () => {
+    renderAtBottom()
+    const log = screen.getByTestId('chat-scroll')
+    expect(log).toHaveClass('[overflow-anchor:none]')
+    scrollTo(100)
+    expect(log).not.toHaveClass('[overflow-anchor:none]')
+    scrollTo(BOTTOM)
+    expect(log).toHaveClass('[overflow-anchor:none]')
+  })
+
   it('names the log, which takes focus after a jump', () => {
     renderAtBottom()
     expect(screen.getByRole('region', { name: 'Chat messages' })).toBe(
