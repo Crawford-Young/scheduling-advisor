@@ -24,6 +24,7 @@ const USE_SERVER = 'use server'
 
 /** Files outside the directory that may import it. */
 const IMPORTERS: readonly string[] = [
+  'src/app/privacy/page.tsx',
   'src/server/actions/outlook-calendar.ts',
   'src/server/google-import/reader.ts',
   'src/server/queries/outlook-connection.ts',

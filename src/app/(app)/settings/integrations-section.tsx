@@ -1,255 +1,135 @@
 'use client'
 import * as React from 'react'
-import { useId, useState, useTransition } from 'react'
-import { unstable_rethrow, useRouter } from 'next/navigation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-  Button,
-  Label,
-  RadioGroup,
-  RadioGroupItem,
-  toast,
-} from '@/lib/ui'
-import { Row } from '@/components/ui-shims/row'
 import { InstallAppRow } from '@/components/install/install-app-row'
 import { RemindersRow } from '@/components/reminders/reminders-row'
 import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
-import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
-import type { ImportDisconnectMode } from '@/lib/google-import'
+import {
+  connectOutlookCalendar,
+  disconnectOutlookCalendar,
+} from '@/server/actions/outlook-calendar'
+import {
+  CalendarConnectionRow,
+  type CalendarConnectionState,
+  type CalendarConnector,
+} from './calendar-connection-row'
 import { SettingsSection } from './settings-section'
-import { noticeActionError } from '@/lib/action-error-notice'
 
-// Generic on purpose: an action's own error text never reaches the page.
-const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
-const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
+const GOOGLE: CalendarConnector = {
+  label: 'Google Calendar',
+  connected: 'Connected. Cy uses your Google Calendar to add events you accept.',
+  notConnected: 'Not connected. Cy uses your Google Calendar to add events you accept.',
+  stopped: 'Google Calendar stopped working. Reconnect it so Cy can add the events you accept.',
+  stoppedImport: 'Google Calendar stopped working. Reconnect it to keep importing, or disconnect.',
+  importWithoutConnection:
+    'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.',
+  connectError: 'Could not connect Google Calendar. Try again.',
+  disconnectError: 'Could not disconnect Google Calendar. Try again.',
+  disconnect: {
+    trigger: 'Disconnect',
+    title: 'Disconnect Google Calendar?',
+    description: 'Cy stops adding events to Google, and nothing more is imported from it.',
+    action: 'Disconnect',
+  },
+  stopImport: {
+    trigger: 'Stop the import',
+    title: 'Stop the Google Calendar import?',
+    description: 'Nothing more is imported from Google Calendar.',
+    action: 'Stop the import',
+  },
+  onConnect: () => connectGoogleCalendar('/settings'),
+  onDisconnect: (imported) =>
+    imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar(),
+}
 
-interface IntegrationsSectionProps {
-  readonly status: CalendarConnectionStatus
+const LINK_CLASS = 'text-foreground font-medium underline underline-offset-4'
+
+/** Import only: Cy adds nothing to Outlook. Connecting comes back to the calendar picker. */
+const OUTLOOK: CalendarConnector = {
+  label: 'Outlook Calendar',
+  connected: 'Connected. Cybond imports the calendars you pick and changes nothing in Outlook.',
+  notConnected: 'Not connected. Import events from the Outlook calendars you pick.',
+  stopped: 'Outlook Calendar stopped working. Reconnect it to import, or disconnect.',
+  stoppedImport: 'Outlook Calendar stopped working. Reconnect it to keep importing, or disconnect.',
+  importWithoutConnection:
+    'Outlook Calendar is no longer connected. Reconnect to keep importing, or stop the import.',
+  connectError: 'Could not connect Outlook Calendar. Try again.',
+  disconnectError: 'Could not disconnect Outlook Calendar. Try again.',
+  disconnect: {
+    trigger: 'Disconnect',
+    title: 'Disconnect Outlook Calendar?',
+    description: 'Nothing more is imported from Outlook.',
+    action: 'Disconnect',
+  },
+  stopImport: {
+    trigger: 'Stop the import',
+    title: 'Stop the Outlook Calendar import?',
+    description: 'Nothing more is imported from Outlook Calendar.',
+    action: 'Stop the import',
+  },
+  onConnect: () => connectOutlookCalendar('/settings#outlook-import'),
+  onDisconnect: (imported) =>
+    imported ? disconnectOutlookCalendar({ imported }) : disconnectOutlookCalendar(),
+  // Microsoft has no call that ends one app's grant: the person does it there.
+  afterDisconnect: (
+    <>
+      Cybond no longer has access to Outlook. Microsoft may still list it among your apps: remove it
+      on the page for your{' '}
+      <a
+        href="https://account.microsoft.com/privacy/app-access"
+        target="_blank"
+        rel="noreferrer"
+        className={LINK_CLASS}
+      >
+        personal account
+      </a>{' '}
+      or your{' '}
+      <a
+        href="https://myapps.microsoft.com"
+        target="_blank"
+        rel="noreferrer"
+        className={LINK_CLASS}
+      >
+        work or school account
+      </a>
+      .
+    </>
+  ),
+}
+
+interface IntegrationsSectionProps extends CalendarConnectionState {
+  /** Outlook Calendar's state, or null while Outlook is not offered. */
+  readonly outlook?: CalendarConnectionState | null
   /** Why the connect that led back here did not work, in words. */
   readonly notice?: string | null
   readonly remindersEnabled: boolean
   readonly vapidPublicKey: string
-  /** The person has Google calendars in the import picker: Disconnect asks about their events. */
-  readonly hasImportedCalendars?: boolean
-  /**
-   * Not connected, yet a calendar is still selected for import (#407). Offers
-   * to reconnect, then to disconnect when the connection stopped working, or
-   * else to stop the import.
-   */
-  readonly importWithoutConnection?: boolean
 }
 
+/** Integrations: the Google Calendar state in its own props, Outlook's beside it. */
 export function IntegrationsSection({
-  status,
+  outlook = null,
   notice = null,
   remindersEnabled,
   vapidPublicKey,
-  hasImportedCalendars = false,
-  importWithoutConnection = false,
+  ...google
 }: IntegrationsSectionProps): React.JSX.Element {
-  const router = useRouter()
-  const [isPending, startTransition] = useTransition()
-  const connected = status === 'connected'
-  const reconnectNeeded = status === 'reconnect_needed'
-  const selectedWithoutConnection = !connected && importWithoutConnection
-  const reconnectReason = importWithoutConnection
-    ? 'to keep importing, or disconnect.'
-    : 'so Cy can add the events you accept.'
-
-  function handleConnect(): void {
-    startTransition(async () => {
-      try {
-        await connectGoogleCalendar('/settings')
-      } catch (err) {
-        // Success is a redirect to Google, which arrives as a rejection that
-        // Next must handle; only a real failure reaches the toast.
-        unstable_rethrow(err)
-        if (!noticeActionError(err)) toast.error(CONNECT_ERROR)
-      }
-    })
-  }
-
-  function handleDisconnect(imported?: ImportDisconnectMode): void {
-    startTransition(async () => {
-      try {
-        await (imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar())
-        // A refused connect's words are in the address, and about the account just let go.
-        if (notice !== null) router.replace('/settings#integrations', { scroll: false })
-      } catch (error) {
-        // The notice alone, no refresh: nothing ran, and from an older build's
-        // tab a refresh reloads the page, dropping the notice and any draft.
-        if (noticeActionError(error)) return
-        toast.error(DISCONNECT_ERROR)
-      }
-      // Refresh either way: a failure can land after the tokens were cleared.
-      router.refresh()
-    })
-  }
-
+  const hasNotice = notice !== null
   return (
     <SettingsSection id="integrations" title="Integrations">
-      {notice === null ? null : (
+      {hasNotice ? (
         <p role="alert" className="text-foreground text-sm">
           {notice}
         </p>
-      )}
-      {/* A list, so later integrations add a Row after this one. */}
+      ) : null}
+      {/* A list, so later integrations add a Row after these. */}
       <div className="divide-border divide-y">
-        <Row
-          label="Google Calendar"
-          description={
-            reconnectNeeded
-              ? `Google Calendar stopped working. Reconnect it ${reconnectReason}`
-              : selectedWithoutConnection
-                ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
-                : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
-          }
-          trailing={
-            connected ? (
-              hasImportedCalendars ? (
-                <DisconnectWithImport
-                  onDisconnect={handleDisconnect}
-                  disabled={isPending}
-                  copy={DISCONNECT_COPY}
-                />
-              ) : (
-                <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
-                  Disconnect
-                </Button>
-              )
-            ) : selectedWithoutConnection || reconnectNeeded ? (
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button onClick={handleConnect} disabled={isPending}>
-                  Reconnect
-                </Button>
-                {selectedWithoutConnection ? (
-                  <DisconnectWithImport
-                    onDisconnect={handleDisconnect}
-                    disabled={isPending}
-                    copy={reconnectNeeded ? DISCONNECT_COPY : STOP_IMPORT_COPY}
-                  />
-                ) : (
-                  <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
-                    Disconnect
-                  </Button>
-                )}
-              </div>
-            ) : (
-              <Button onClick={handleConnect} disabled={isPending}>
-                Connect
-              </Button>
-            )
-          }
-        />
+        <CalendarConnectionRow connector={GOOGLE} hasNotice={hasNotice} {...google} />
+        {outlook === null ? null : (
+          <CalendarConnectionRow connector={OUTLOOK} hasNotice={hasNotice} {...outlook} />
+        )}
         <InstallAppRow />
         <RemindersRow initialEnabled={remindersEnabled} vapidPublicKey={vapidPublicKey} />
       </div>
     </SettingsSection>
-  )
-}
-
-/** The words of a keep-or-remove dialog: its button, title, description and action. */
-interface DisconnectCopy {
-  readonly trigger: string
-  readonly title: string
-  readonly description: string
-  readonly action: string
-}
-
-const DISCONNECT_COPY: DisconnectCopy = {
-  trigger: 'Disconnect',
-  title: 'Disconnect Google Calendar?',
-  description: 'Cy stops adding events to Google, and nothing more is imported from it.',
-  action: 'Disconnect',
-}
-
-/**
- * Not connected with calendars still selected (#407): a disconnect whose import
- * step failed, or a grant refused before connections had their own table. The
- * same action stops the import.
- */
-const STOP_IMPORT_COPY: DisconnectCopy = {
-  trigger: 'Stop the import',
-  title: 'Stop the Google Calendar import?',
-  description: 'Nothing more is imported from Google Calendar.',
-  action: 'Stop the import',
-}
-
-interface DisconnectWithImportProps {
-  readonly onDisconnect: (imported: ImportDisconnectMode) => void
-  readonly disabled: boolean
-  readonly copy: DisconnectCopy
-}
-
-/** Disconnect, or stop the import, for a person importing from Google: keep (the default) or remove its events. */
-function DisconnectWithImport({
-  onDisconnect,
-  disabled,
-  copy,
-}: DisconnectWithImportProps): React.JSX.Element {
-  const id = useId()
-  const [imported, setImported] = useState<ImportDisconnectMode>('keep')
-  return (
-    <AlertDialog onOpenChange={(open) => (open ? setImported('keep') : undefined)}>
-      <AlertDialogTrigger asChild>
-        <Button variant="outline" disabled={disabled}>
-          {copy.trigger}
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{copy.title}</AlertDialogTitle>
-          <AlertDialogDescription>{copy.description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <div className="space-y-2">
-          <p id={`${id}-label`} className="text-foreground text-sm font-medium">
-            Imported events
-          </p>
-          <RadioGroup
-            aria-labelledby={`${id}-label`}
-            value={imported}
-            onValueChange={(value) => setImported(value === 'remove' ? 'remove' : 'keep')}
-          >
-            <div className="flex items-center gap-2">
-              <RadioGroupItem id={`${id}-keep`} value="keep" />
-              <Label htmlFor={`${id}-keep`} className="flex min-h-10 items-center">
-                Keep them in Cybond
-              </Label>
-            </div>
-            <div className="flex items-start gap-2">
-              <RadioGroupItem
-                id={`${id}-remove`}
-                value="remove"
-                aria-describedby={`${id}-remove-note`}
-                className="mt-3"
-              />
-              <div>
-                <Label htmlFor={`${id}-remove`} className="flex min-h-10 items-center">
-                  Remove upcoming ones
-                </Label>
-                <p id={`${id}-remove-note`} className="text-muted-foreground text-xs">
-                  Events you marked fixed, or that already happened, stay.
-                </p>
-              </div>
-            </div>
-          </RadioGroup>
-        </div>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={() => onDisconnect(imported)}>
-            {copy.action}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   )
 }

@@ -1,5 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { OUTLOOK_CONNECT } from '@/server/outlook/config'
+import { MicrosoftUserData } from './microsoft-user-data'
 
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 
@@ -219,6 +221,8 @@ export default function PrivacyPage(): React.JSX.Element {
           </ul>
         </section>
 
+        {OUTLOOK_CONNECT ? <MicrosoftUserData /> : null}
+
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Advertising</h2>
           <p>
@@ -318,14 +322,16 @@ export default function PrivacyPage(): React.JSX.Element {
           <h2 className="text-foreground mb-3 text-xl font-semibold">Data deletion</h2>
           <p>
             Deleting your account removes the content stored against it — your habits, events, chat
-            conversations, profile, and preferences — along with the Google tokens held for any
-            calendar connection you granted.
+            conversations, profile, and preferences — along with the{' '}
+            {OUTLOOK_CONNECT ? 'Google and Microsoft' : 'Google'} tokens held for any calendar
+            connection you granted.
           </p>
           <p className="mt-3">
             To request deletion, email <ContactLink /> from the address you signed in with. You can
-            also disconnect Google Calendar at any time from the app&apos;s settings without
-            deleting your account; that deletes the stored tokens and leaves the rest of your data
-            in place, unless you choose to remove upcoming imported events.
+            also disconnect {OUTLOOK_CONNECT ? 'Google or Outlook Calendar' : 'Google Calendar'} at
+            any time from the app&apos;s settings without deleting your account; that deletes the
+            stored tokens and leaves the rest of your data in place, unless you choose to remove
+            upcoming imported events.
           </p>
         </section>
 

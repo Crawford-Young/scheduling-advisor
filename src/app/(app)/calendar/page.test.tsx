@@ -10,6 +10,7 @@ const getCalendarPrefsMock = vi.fn()
 const getSeriesForUserMock = vi.fn()
 const getPendingFirstRunMock = vi.fn()
 const getCalendarConnectionMock = vi.fn()
+const getOutlookConnectionMock = vi.fn()
 const getTokenBalanceMock = vi.fn()
 const getActiveSignupDealMock = vi.fn()
 const getDayReflectionMock = vi.fn()
@@ -79,6 +80,10 @@ vi.mock('@/server/queries/first-run', () => ({
 
 vi.mock('@/server/queries/google-calendar-connection', () => ({
   getCalendarConnection: (...args: unknown[]) => getCalendarConnectionMock(...args),
+}))
+
+vi.mock('@/server/queries/outlook-connection', () => ({
+  getOutlookConnection: (...args: unknown[]) => getOutlookConnectionMock(...args),
 }))
 
 vi.mock('@/server/queries/tokens', () => ({
@@ -256,6 +261,7 @@ describe('CalendarPage', () => {
     getSeriesForUserMock.mockReset().mockResolvedValue([])
     getPendingFirstRunMock.mockReset().mockResolvedValue(null)
     getCalendarConnectionMock.mockReset().mockResolvedValue('not_connected')
+    getOutlookConnectionMock.mockReset().mockResolvedValue(null)
     getTokenBalanceMock.mockReset().mockResolvedValue(0)
     getActiveSignupDealMock.mockReset().mockResolvedValue(null)
     getDayReflectionMock.mockReset().mockResolvedValue(null)
@@ -662,6 +668,23 @@ describe('CalendarPage', () => {
         String(calendarConnected),
       )
       expect(screen.queryAllByText(/^Google Calendar stopped working\./)).toHaveLength(notices)
+    },
+  )
+
+  it.each([
+    ['reconnect_needed', 1],
+    ['connected', 0],
+    [null, 0],
+  ] as const)(
+    'asks for an Outlook reconnect only when it is needed, apart from Google (%s)',
+    async (status, notices) => {
+      getOutlookConnectionMock.mockResolvedValueOnce(status)
+      const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(getOutlookConnectionMock).toHaveBeenCalledExactlyOnceWith('user-1')
+      expect(screen.queryAllByText(/^Outlook Calendar stopped working\./)).toHaveLength(notices)
+      expect(screen.queryByText(/^Google Calendar stopped working\./)).not.toBeInTheDocument()
+      // Cy adds events to Google only, so Outlook never counts as connected here.
+      expect(getByTestId('calendar-client')).toHaveAttribute('data-calendar-connected', 'false')
     },
   )
 
@@ -1135,6 +1158,23 @@ describe('CalendarPage', () => {
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(screen.queryAllByText(/^Google Calendar stopped working\./)).toHaveLength(notices)
     })
+
+    it.each([
+      ['connected', 0],
+      ['reconnect_needed', 1],
+    ] as const)(
+      'asks for an Outlook reconnect beside Google’s own notice (Google %s)',
+      async (google, googleNotices) => {
+        getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+        getCalendarConnectionMock.mockResolvedValueOnce(google)
+        getOutlookConnectionMock.mockResolvedValueOnce('reconnect_needed')
+        render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+        expect(screen.getAllByText(/^Outlook Calendar stopped working\./)).toHaveLength(1)
+        expect(screen.queryAllByText(/^Google Calendar stopped working\./)).toHaveLength(
+          googleNotices,
+        )
+      },
+    )
 
     it('passes the default hours and settings when there is no prefs row', async () => {
       getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)

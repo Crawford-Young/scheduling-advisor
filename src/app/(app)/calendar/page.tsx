@@ -6,6 +6,7 @@ import { getUserEvents } from '@/server/queries/events'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getPendingFirstRun } from '@/server/queries/first-run'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
+import { getOutlookConnection } from '@/server/queries/outlook-connection'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
@@ -108,16 +109,18 @@ export default async function CalendarPage({
   const prefs = await getCalendarPrefs()
   const firstRun = await getPendingFirstRun()
   if (firstRun !== null) {
-    const [connection, balance, signupDeal] = await Promise.all([
+    const [connection, outlook, balance, signupDeal] = await Promise.all([
       getCalendarConnection(userId),
+      getOutlookConnection(userId),
       getTokenBalance(userId),
       getActiveSignupDeal(),
     ])
     return (
       <ViewTransition enter="reveal-enter" default="none">
-        {connection === 'reconnect_needed' && (
+        {(connection === 'reconnect_needed' || outlook === 'reconnect_needed') && (
           <div className="mx-auto w-full max-w-md">
-            <ReconnectNotice />
+            {connection === 'reconnect_needed' && <ReconnectNotice provider="google" />}
+            {outlook === 'reconnect_needed' && <ReconnectNotice provider="outlook" />}
           </div>
         )}
         <FirstRun
@@ -171,7 +174,7 @@ export default async function CalendarPage({
   // own fields, the series' zone and its rule days reach the client.
   const now = new Date()
   const timeZone = await getViewerTimeZone()
-  const [dbEvents, promptDay, myTemplates, imported, colors, series, connection] =
+  const [dbEvents, promptDay, myTemplates, imported, colors, series, connection, outlook] =
     await Promise.all([
       getUserEvents(),
       readPromptDay({ userId, timeZone }),
@@ -180,6 +183,7 @@ export default async function CalendarPage({
       importedColors(userId),
       getSeriesForUser(userId),
       getCalendarConnection(userId),
+      getOutlookConnection(userId),
     ])
   const seriesInfo = buildSeriesLinks(series)
   const dayEventIds = new Set(promptDay?.reflection.events.map((e) => e.id))
@@ -260,7 +264,8 @@ export default async function CalendarPage({
             note={promptDay.note}
           />
         )}
-        {connection === 'reconnect_needed' && <ReconnectNotice />}
+        {connection === 'reconnect_needed' && <ReconnectNotice provider="google" />}
+        {outlook === 'reconnect_needed' && <ReconnectNotice provider="outlook" />}
         <CalendarClient
           view={view}
           date={date}

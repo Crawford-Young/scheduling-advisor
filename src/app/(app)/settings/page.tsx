@@ -6,6 +6,7 @@ import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
 import { LayoutTemplate } from 'lucide-react'
 import { SettingsForm } from './settings-form'
+import type { CalendarConnectionState } from './calendar-connection-row'
 import { IntegrationsSection } from './integrations-section'
 import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
@@ -15,13 +16,17 @@ import { BackLink } from '@/components/layout/back-link'
 import { ListRowLink } from '@/components/ui-shims/list-row'
 import { backTargetFor } from '@/lib/back-link'
 import { env } from '@/env'
+import type { CalendarProvider } from '@/lib/calendar-provider'
 import { connectNotice } from '@/lib/connections'
+import type { ImportCalendarView } from '@/lib/google-import'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import {
   getCalendarConnection,
   hasGoogleImportScopes,
+  type CalendarConnectionStatus,
 } from '@/server/queries/google-calendar-connection'
+import { getOutlookConnection } from '@/server/queries/outlook-connection'
 import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -47,6 +52,28 @@ interface SettingsPageProps {
   readonly searchParams: Promise<{ from?: string | string[]; connect?: string | string[] }>
 }
 
+interface ImportState extends CalendarConnectionState {
+  readonly calendars: readonly ImportCalendarView[]
+}
+
+/**
+ * One provider's row and picker. The calendars (cybond-specs#44) are read only
+ * while it is connected. #407: not connected, yet a calendar is still selected
+ * for import: Integrations offers to reconnect, or to disconnect or stop the import.
+ */
+async function importState(
+  userId: string,
+  provider: CalendarProvider,
+  status: CalendarConnectionStatus,
+): Promise<ImportState> {
+  if (status !== 'connected') {
+    const importWithoutConnection = await hasSelectedImportCalendars(userId, provider)
+    return { status, calendars: [], importWithoutConnection }
+  }
+  const calendars = await listImportCalendars(userId, provider)
+  return { status, calendars, hasImportedCalendars: calendars.length > 0 }
+}
+
 export default async function SettingsPage({
   searchParams,
 }: SettingsPageProps): Promise<React.JSX.Element> {
@@ -57,20 +84,17 @@ export default async function SettingsPage({
   const back = backTargetFor(params.from)
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
-  const calendarStatus = await getCalendarConnection(session.user.id)
+  const [calendarStatus, outlookStatus] = await Promise.all([
+    getCalendarConnection(session.user.id),
+    getOutlookConnection(session.user.id),
+  ])
   const googleConnected = calendarStatus === 'connected'
-  // The import picker (cybond-specs#44) is read only while Google Calendar is connected.
-  const [importAllowed, importCalendars] = googleConnected
-    ? await Promise.all([
-        hasGoogleImportScopes(session.user.id),
-        listImportCalendars(session.user.id),
-      ])
-    : [false, []]
-  // #407: not connected, yet a calendar is still selected for import:
-  // Integrations offers to reconnect, or to disconnect or stop the import.
-  const importWithoutConnection = googleConnected
-    ? false
-    : await hasSelectedImportCalendars(session.user.id)
+  const [importAllowed, google, outlook] = await Promise.all([
+    googleConnected ? hasGoogleImportScopes(session.user.id) : false,
+    importState(session.user.id, 'google', calendarStatus),
+    // Null while Outlook is not offered: the page then names it nowhere.
+    outlookStatus === null ? null : importState(session.user.id, 'outlook', outlookStatus),
+  ])
   const [connections, timeZone] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
@@ -124,18 +148,28 @@ export default async function SettingsPage({
             </ul>
           </SettingsSection>
           <IntegrationsSection
-            status={calendarStatus}
+            status={google.status}
             notice={connectNotice(params.connect)}
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
-            hasImportedCalendars={importCalendars.length > 0}
-            importWithoutConnection={importWithoutConnection}
+            hasImportedCalendars={google.hasImportedCalendars}
+            importWithoutConnection={google.importWithoutConnection}
+            outlook={outlook}
           />
           {/* Each control saves on its own: nothing here joins the sticky Save. */}
           {googleConnected ? (
             <GoogleImportSection
               importAllowed={importAllowed}
-              calendars={importCalendars}
+              calendars={google.calendars}
+              timeZone={timeZone}
+              use24h={prefs?.use24h ?? false}
+            />
+          ) : null}
+          {outlook?.status === 'connected' ? (
+            <GoogleImportSection
+              provider="outlook"
+              importAllowed
+              calendars={outlook.calendars}
               timeZone={timeZone}
               use24h={prefs?.use24h ?? false}
             />
