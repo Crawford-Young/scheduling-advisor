@@ -4,7 +4,8 @@ import { db } from '@/db'
 import { accounts } from '@/db/schema'
 import { encryptToken } from '@/lib/token-crypto'
 import { hasCalendarScopes, mergeScopes } from '@/lib/google-calendar-scopes'
-import { takeSignInCalendar } from '@/server/connections/store'
+import { endStoredGrant } from '@/server/connections/google-revoke'
+import { run, takeSignInCalendar } from '@/server/connections/store'
 
 export function encryptAccountTokenFields<
   T extends { access_token?: string | null; refresh_token?: string | null },
@@ -23,12 +24,14 @@ export function encryptAccountTokenFields<
  * calendar, and a sign-in that granted the calendar becomes the one in use.
  */
 export async function syncGoogleAccount(account: Account): Promise<void> {
-  const existing = await db.query.accounts.findFirst({
-    where: and(
-      eq(accounts.provider, account.provider),
-      eq(accounts.providerAccountId, account.providerAccountId),
-    ),
-  })
+  const existing = await run(
+    db.query.accounts.findFirst({
+      where: and(
+        eq(accounts.provider, account.provider),
+        eq(accounts.providerAccountId, account.providerAccountId),
+      ),
+    }),
+  )
   if (!existing) return
   const grantsCalendar = hasCalendarScopes(account.scope)
   if (hasCalendarScopes(existing.scope) && !grantsCalendar) return
@@ -40,17 +43,21 @@ export async function syncGoogleAccount(account: Account): Promise<void> {
   if (account.refresh_token) updates.refresh_token = encryptToken(account.refresh_token)
   if (account.expires_at) updates.expires_at = account.expires_at
 
-  await db
-    .update(accounts)
-    .set(updates)
-    .where(
-      and(
-        eq(accounts.provider, account.provider),
-        eq(accounts.providerAccountId, account.providerAccountId),
+  // Through `run`: a failed write must not leave here with the tokens it sent.
+  await run(
+    db
+      .update(accounts)
+      .set(updates)
+      .where(
+        and(
+          eq(accounts.provider, account.provider),
+          eq(accounts.providerAccountId, account.providerAccountId),
+        ),
       ),
-    )
+  )
 
   if (grantsCalendar && account.refresh_token) {
-    await takeSignInCalendar(existing.userId, account.providerAccountId)
+    const dropped = await takeSignInCalendar(existing.userId, account.providerAccountId)
+    if (dropped) await endStoredGrant(existing.userId, dropped)
   }
 }

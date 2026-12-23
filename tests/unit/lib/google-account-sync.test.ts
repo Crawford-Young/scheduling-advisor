@@ -14,7 +14,12 @@ vi.mock('@/db', () => ({
 }))
 
 const mockTake = vi.hoisted(() => vi.fn())
-vi.mock('@/server/connections/store', () => ({ takeSignInCalendar: mockTake }))
+vi.mock('@/server/connections/store', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  takeSignInCalendar: mockTake,
+}))
+const mockEnd = vi.hoisted(() => vi.fn())
+vi.mock('@/server/connections/google-revoke', () => ({ endStoredGrant: mockEnd }))
 
 import { syncGoogleAccount, encryptAccountTokenFields } from '@/lib/google-account-sync'
 import { decryptToken, isEncrypted } from '@/lib/token-crypto'
@@ -129,6 +134,21 @@ describe('syncGoogleAccount', () => {
       expect(mockTake.mock.invocationCallOrder[0]!).toBeGreaterThan(
         mockWhere.mock.invocationCallOrder[0]!,
       )
+    })
+
+    it.each([
+      [
+        'ends the grant of the connection it replaced',
+        { providerAccountId: 'g-2', token: 'v1' },
+        1,
+      ],
+      ['ends nothing when it replaced none', null, 0],
+    ])('%s', async (_case, dropped, ended) => {
+      mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: 'openid', refresh_token: null })
+      mockTake.mockResolvedValue(dropped)
+      await syncGoogleAccount(makeAccount(connect))
+      expect(mockEnd).toHaveBeenCalledTimes(ended)
+      if (dropped) expect(mockEnd).toHaveBeenCalledWith('user-1', dropped)
     })
 
     it('is not taken when the sign-in brought no refresh token', async () => {

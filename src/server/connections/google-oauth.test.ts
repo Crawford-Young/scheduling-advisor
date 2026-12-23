@@ -12,7 +12,12 @@ import { createHash } from 'node:crypto'
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { newConnectTicket } from './connect-cookie'
-import { exchangeGoogleCode, googleConnectUrl, googleRedirectUri } from './google-oauth'
+import {
+  exchangeGoogleCode,
+  googleConnectUrl,
+  googleRedirectUri,
+  isGrantLive,
+} from './google-oauth'
 
 const REDIRECT_URI = 'https://app.example.test/api/connect/google/callback'
 const NOW = new Date('2027-01-04T12:00:00Z')
@@ -186,5 +191,32 @@ describe('exchangeGoogleCode', () => {
     expect(vi.mocked(logger.error).mock.calls).toEqual([
       [{ fault, httpStatus }, 'Google Calendar connect failed'],
     ])
+  })
+})
+
+describe('isGrantLive', () => {
+  it('asks for a refresh, the token in the POST body, and is true when Google gives one', async () => {
+    expect(await isGrantLive('a-refresh-token')).toBe(true)
+    const request = new Request(...send.mock.lastCall!)
+    expect(request.url).not.toContain('a-refresh-token')
+    expect(Object.fromEntries(new URLSearchParams(await request.text()))).toMatchObject({
+      grant_type: 'refresh_token',
+      refresh_token: 'a-refresh-token',
+    })
+  })
+
+  it('is false once Google has ended the grant', async () => {
+    send.mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 400 }))
+    expect(await isGrantLive('a-refresh-token')).toBe(false)
+  })
+
+  it.each([
+    ['fails', () => send.mockResolvedValue(new Response('<html>', { status: 503 })), /503/],
+    ['does not answer', () => send.mockRejectedValue(new Error('a-refresh-token')), /no answer/],
+  ])('throws, without the token, when Google %s', async (_case, given, message) => {
+    given()
+    const error: unknown = await isGrantLive('a-refresh-token').catch((e: unknown) => e)
+    expect(String(error)).toMatch(message)
+    expect(String(error)).not.toContain('a-refresh-token')
   })
 })

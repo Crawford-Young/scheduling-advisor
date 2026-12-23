@@ -2469,6 +2469,15 @@ export async function googleConnectionOf(
   return row ?? null
 }
 
+/** The Google accounts `userId` signs in with. */
+export async function googleSignInsOf(userId: string): Promise<readonly string[]> {
+  const rows = await db
+    .select({ providerAccountId: schema.accounts.providerAccountId })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.provider, 'google')))
+  return rows.map(({ providerAccountId }) => providerAccountId)
+}
+
 /** Whether `userId`'s Google sign-in still holds a calendar's refresh token. */
 export async function signInHoldsCalendar(userId: string): Promise<boolean> {
   const rows = await db

@@ -23,7 +23,7 @@ import {
   sealConnect,
 } from '@/server/connections/connect-cookie'
 import { googleConnectUrl } from '@/server/connections/google-oauth'
-import { revokeAtGoogle } from '@/server/connections/google-revoke'
+import { endStoredGrant } from '@/server/connections/google-revoke'
 import { GOOGLE_OWN_CONNECT } from '@/server/connections/own-connect'
 import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
@@ -115,10 +115,10 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<GoogleD
   if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
-  const { tokens, unknown } = await deleteGoogleConnection(userId)
-  const revoked = await Promise.all(tokens.map((token) => revokeAtGoogle(userId, token)))
+  const grants = await deleteGoogleConnection(userId)
+  const ended = await Promise.all(grants.map((grant) => endStoredGrant(userId, grant)))
   // After the tokens: access stops first, and a failed import step can be retried.
   await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
   revalidatePath('/', 'layout')
-  return { leftAtGoogle: unknown || revoked.includes(false) }
+  return { leftAtGoogle: ended.includes(false) }
 }

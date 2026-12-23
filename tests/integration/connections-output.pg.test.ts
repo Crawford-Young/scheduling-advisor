@@ -16,6 +16,7 @@ import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '93000000-0000-4000-8000-000000000641'
 const PLAIN_TOKENS = ['plain-stored-access', 'plain-stored-refresh'] as const
+const GOOGLE_ACCOUNT = 'google-account-641'
 const root = (path: string): string => fileURLToPath(new URL(`../../${path}`, import.meta.url))
 /** The TypeScript loader drizzle-kit brings: the process below runs outside vitest. */
 const kit = createRequire(createRequire(import.meta.url).resolve('drizzle-kit'))
@@ -28,7 +29,7 @@ beforeAll(async () => {
     userId: OWNER,
     type: 'oidc',
     provider: 'google',
-    providerAccountId: 'google-641',
+    providerAccountId: GOOGLE_ACCOUNT,
     scope: 'openid https://www.googleapis.com/auth/calendar.events.owned',
     access_token: PLAIN_TOKENS[0],
     refresh_token: PLAIN_TOKENS[1],
@@ -64,6 +65,9 @@ it('never holds a token, whichever write fails', () => {
   // PLAIN_TOKENS are stored ones; `plain-new-…` are the ones a write was saving.
   for (const token of PLAIN_TOKENS) expect(output).not.toContain(token)
   expect(output).not.toMatch(/plain-(?:stored|new)/)
+  // Nor an encrypted one, nor whose calendar it is.
+  expect(output).not.toContain('v1:')
+  expect(output).not.toContain(GOOGLE_ACCOUNT)
 
   // The failures did happen, and were printed both ways.
   expect(output).not.toContain('did not fail')
