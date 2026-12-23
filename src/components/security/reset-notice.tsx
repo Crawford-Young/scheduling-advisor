@@ -31,24 +31,21 @@ export function ResetNotice(): React.JSX.Element | null {
   const latestRequest = useRef(0)
   const lastStarted = useRef(0)
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback((): void => {
     const request = ++latestRequest.current
     lastStarted.current = Date.now()
-    try {
-      const next = await fetchMyReset()
+    // After a failure, what is on screen stays: a failed read is no sign that it ended.
+    fetchMyReset().then((next) => {
       if (request === latestRequest.current) setReset(next)
-    } catch (error) {
-      // What is already on screen stays: a failed read is no sign that it ended.
-      noticeActionError(error)
-    }
+    }, noticeActionError)
   }, [])
 
   useEffect(() => {
     function onReturn(): void {
       const recent = Date.now() - lastStarted.current < REFETCH_DEDUPE_MS
-      if (document.visibilityState === 'visible' && !recent) void refresh()
+      if (document.visibilityState === 'visible' && !recent) refresh()
     }
-    void refresh()
+    refresh()
     window.addEventListener('focus', onReturn)
     document.addEventListener('visibilitychange', onReturn)
     return () => {

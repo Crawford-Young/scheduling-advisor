@@ -60,8 +60,10 @@ export default async function SetUpPage({
           : `Signed in as ${session.user.email}. Add a passkey or an authenticator app to open your account.`
       }
     >
-      <PasskeyList passkeys={passkeys.map(({ id, name }) => ({ id, name, detail: 'Added' }))} />
-      <AuthenticatorSetup detail={authenticator === null ? null : 'Your app is set up.'} />
+      <div className="flex flex-col gap-3 [&_button]:w-full">
+        <PasskeyList passkeys={passkeys.map(({ id, name }) => ({ id, name, detail: 'Added' }))} />
+        <AuthenticatorSetup detail={authenticator === null ? null : 'Your app is set up.'} />
+      </div>
       {added ? (
         <Button asChild className="min-h-11 w-full">
           <a href={target}>Continue</a>

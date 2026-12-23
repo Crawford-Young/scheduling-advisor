@@ -12,6 +12,8 @@ vi.mock('@/server/actions/mfa-reset', () => ({
 const { leaveFor } = vi.hoisted(() => ({ leaveFor: vi.fn() }))
 vi.mock('@/lib/use-leaving', () => ({ useLeaving: () => ({ leaving: false, leaveFor }) }))
 
+const WORDS = { title: 'Reset it', intro: 'What it does.' }
+
 const press = (name: string): boolean => fireEvent.click(screen.getByRole('button', { name }))
 const field = (): HTMLElement => screen.getByLabelText('Code from your email')
 
@@ -30,7 +32,7 @@ beforeEach(() => {
 describe('ResetStep', () => {
   it('sends a code, and starts the wait with it', async () => {
     vi.mocked(beginReset).mockResolvedValue({ done: true })
-    const { container } = render(<ResetStep ready={false} />)
+    const { container } = render(<ResetStep ready={false} {...WORDS} />)
     expect(await axe(container)).toHaveNoViolations()
     await askAndType('123456')
     expect(field()).toHaveFocus()
@@ -43,7 +45,7 @@ describe('ResetStep', () => {
 
   it('stays put when the code could not be sent', async () => {
     vi.mocked(emailResetCode).mockResolvedValue({ error: 'The email could not be sent.' })
-    render(<ResetStep ready={false} />)
+    render(<ResetStep ready={false} {...WORDS} />)
     press('Email me a code')
     expect(await screen.findByRole('alert')).toHaveTextContent('The email could not be sent.')
     expect(screen.queryByLabelText('Code from your email')).not.toBeInTheDocument()
@@ -51,7 +53,7 @@ describe('ResetStep', () => {
 
   it('marks a wrong code until it is changed, and can send another', async () => {
     vi.mocked(beginReset).mockResolvedValue({ error: 'That code did not work.' })
-    render(<ResetStep ready={false} />)
+    render(<ResetStep ready={false} {...WORDS} />)
     await askAndType('000000')
     press('Start the reset')
     expect(await screen.findByRole('alert')).toHaveTextContent('That code did not work.')
@@ -67,10 +69,15 @@ describe('ResetStep', () => {
 
   it('finishes with a code once the wait is over, then leads to signing in', async () => {
     vi.mocked(completeReset).mockResolvedValue({ done: true })
-    const { container } = render(<ResetStep ready />)
+    const { container } = render(<ResetStep ready {...WORDS} />)
     await askAndType('654321')
     press('Finish the reset')
-    expect(await screen.findByRole('status')).toHaveTextContent('Your second step was removed')
+    expect(await screen.findByRole('status')).toHaveTextContent('Every device is signed out.')
+    expect(
+      screen.getByRole('heading', { name: 'Your second step was removed' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('What it does.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Go back' })).not.toBeInTheDocument()
     expect(completeReset).toHaveBeenCalledExactlyOnceWith('654321')
     expect(beginReset).not.toHaveBeenCalled()
     expect(screen.getByRole('link', { name: 'Sign in again' })).toHaveAttribute('href', '/login')
@@ -79,7 +86,7 @@ describe('ResetStep', () => {
 
   it('offers signing in when the session is gone', async () => {
     vi.mocked(emailResetCode).mockResolvedValue({ error: 'Your sign-in ended.', ended: true })
-    render(<ResetStep ready={false} />)
+    render(<ResetStep ready={false} {...WORDS} />)
     press('Email me a code')
     expect(await screen.findByRole('link', { name: 'Sign in again' })).toHaveAttribute(
       'href',

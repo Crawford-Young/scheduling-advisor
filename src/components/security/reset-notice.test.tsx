@@ -100,7 +100,7 @@ describe('ResetNotice', () => {
   })
 
   it('ignores an answer older than the newest question', async () => {
-    let answerFirst = (_: typeof waiting | null): void => undefined
+    let answerFirst: (reset: typeof waiting | null) => void = () => undefined
     vi.mocked(fetchMyReset).mockReturnValueOnce(
       new Promise((resolve) => {
         answerFirst = resolve

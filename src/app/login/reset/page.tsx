@@ -32,32 +32,23 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
     openResetOf(session.user.id),
     addresseeOf(session.user.id),
   ])
-  const back = (
-    <Button asChild variant="outline" className="min-h-11 w-full">
-      <Link href={VERIFY_PATH}>Go back</Link>
-    </Button>
-  )
 
   if (reset === null) {
     return (
-      <StepPage
+      <ResetStep
+        ready={false}
         title="Reset your second step"
         intro={`Start with a code we send to ${email}. Then there is a ${RESET_WAIT_HOURS}-hour wait, and we tell all your devices, so nobody else can do this without you knowing. ${WHAT_GOES}`}
-      >
-        <ResetStep ready={false} />
-        {back}
-      </StepPage>
+      />
     )
   }
   if (isReady(reset)) {
     return (
-      <StepPage
+      <ResetStep
+        ready
         title="Finish your reset"
         intro={`The wait is over. Finish by ${when(reset.lapsesAt, timeZone)} with a code we send to ${email}. ${WHAT_GOES}`}
-      >
-        <ResetStep ready />
-        {back}
-      </StepPage>
+      />
     )
   }
   return (
@@ -65,7 +56,9 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
       title="Your reset has started"
       intro={`Come back on ${when(reset.readyAt, timeZone)}. Sign in with Google and open this page again. You then have ${RESET_FINISH_DAYS} days to finish. If you find your device or your codes first, sign in with them, and the reset is cancelled.`}
     >
-      {back}
+      <Button asChild variant="outline" className="min-h-11 w-full">
+        <Link href={VERIFY_PATH}>Go back</Link>
+      </Button>
     </StepPage>
   )
 }

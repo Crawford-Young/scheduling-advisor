@@ -1,7 +1,7 @@
 import { createCipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
-import { and, asc, eq, like, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, like, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
@@ -312,6 +312,23 @@ export async function ageLastProof(userId: string): Promise<void> {
     .update(schema.authSessions)
     .set({ createdAt: then, mfaPassedAt: then })
     .where(eq(schema.authSessions.userId, userId))
+}
+
+const RESET_WAITED_MS = 73 * 60 * 60 * 1000
+
+/** Moves the start of a user's running reset back past its wait; the number of resets moved. */
+export async function endResetWait(userId: string): Promise<number> {
+  const moved = await db
+    .update(schema.mfaResets)
+    .set({ startedAt: new Date(Date.now() - RESET_WAITED_MS) })
+    .where(and(eq(schema.mfaResets.userId, userId), isNull(schema.mfaResets.closedAt)))
+    .returning({ id: schema.mfaResets.id })
+  return moved.length
+}
+
+/** Marks a user's address as proven theirs, as signing in with Google does. */
+export async function proveEmail(userId: string): Promise<void> {
+  await db.update(schema.users).set({ emailIsVerified: true }).where(eq(schema.users.id, userId))
 }
 
 /** A user created before generated usernames: no username, no rename stamp. */

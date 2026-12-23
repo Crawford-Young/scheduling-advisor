@@ -28,6 +28,7 @@ export const SIGNED_IN_SKIP_REASON =
 const DEFAULT_NEON_SHIM_PORT = 4600
 const DEFAULT_FAKE_UPSTASH_PORT = 4601
 const DEFAULT_FAKE_GOOGLE_PORT = 4602
+const DEFAULT_FAKE_RESEND_PORT = 4604
 
 export const NEON_SHIM_PORT = Number(process.env.E2E_NEON_SHIM_PORT ?? DEFAULT_NEON_SHIM_PORT)
 export const FAKE_UPSTASH_PORT = Number(
@@ -42,6 +43,11 @@ export const FAKE_GOOGLE_PORT = Number(process.env.E2E_FAKE_GOOGLE_PORT ?? DEFAU
  * the app takes.
  */
 export const FAKE_GOOGLE_API_ROOT = `http://127.0.0.1:${FAKE_GOOGLE_PORT}/`
+
+export const FAKE_RESEND_PORT = Number(process.env.E2E_FAKE_RESEND_PORT ?? DEFAULT_FAKE_RESEND_PORT)
+
+/** The fake email provider (support/fake-resend.mjs) as the app's `E2E_RESEND_ROOT`. */
+export const FAKE_RESEND_ROOT = `http://127.0.0.1:${FAKE_RESEND_PORT}/`
 
 /** Where the local Neon `/sql` shim listens (plain HTTP, loopback only). */
 export const NEON_SHIM_SQL_URL = `http://127.0.0.1:${NEON_SHIM_PORT}/sql`

@@ -8,6 +8,8 @@ import {
   E2E_TIMEZONE,
   FAKE_GOOGLE_API_ROOT,
   FAKE_GOOGLE_PORT,
+  FAKE_RESEND_PORT,
+  FAKE_RESEND_ROOT,
   FAKE_UPSTASH_PORT,
   FEEDBACK_SERVER_ENV,
   FAKE_UPSTASH_URL,
@@ -31,8 +33,8 @@ const WEB_SERVER_TIMEOUT_MS = 120000
 const HELPER_SERVER_TIMEOUT_MS = 30000
 
 // Signed-in mode (E2E_PG_URL set): the dev server talks to a local Neon shim
-// over a seeded Postgres, a fake Upstash and a fake Google Calendar API,
-// instead of placeholders.
+// over a seeded Postgres, a fake Upstash, a fake Google Calendar API and a fake
+// email provider, instead of placeholders.
 // See "Signed-in e2e" in AGENTS.md.
 const FETCH_REDIRECT = fileURLToPath(
   new URL('./tests/e2e/support/neon-fetch-redirect.mjs', import.meta.url),
@@ -44,6 +46,10 @@ const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
       AUTH_DATABASE_URL: E2E_PG_URL ?? '',
       UPSTASH_REDIS_REST_URL: FAKE_UPSTASH_URL,
       E2E_GOOGLE_API_ROOT: FAKE_GOOGLE_API_ROOT,
+      // Email is on only here, where the fake takes it.
+      E2E_RESEND_ROOT: FAKE_RESEND_ROOT,
+      RESEND_API_KEY: 'playwright-resend-key',
+      EMAIL_FROM: 'Cybond <account@example.test>',
       E2E_NEON_ENDPOINT: NEON_E2E_ENDPOINT,
       E2E_NEON_SHIM_URL: NEON_SHIM_SQL_URL,
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import="${FETCH_REDIRECT}"`.trim(),
@@ -79,6 +85,13 @@ const helperServers: WebServerConfig[] = SIGNED_IN_ENABLED
         reuseExistingServer: false,
         timeout: HELPER_SERVER_TIMEOUT_MS,
         env: { E2E_FAKE_GOOGLE_PORT: String(FAKE_GOOGLE_PORT) },
+      },
+      {
+        command: 'node tests/e2e/support/fake-resend.mjs',
+        url: FAKE_RESEND_ROOT,
+        reuseExistingServer: false,
+        timeout: HELPER_SERVER_TIMEOUT_MS,
+        env: { E2E_FAKE_RESEND_PORT: String(FAKE_RESEND_PORT) },
       },
     ]
   : []

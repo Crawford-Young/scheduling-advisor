@@ -1,7 +1,9 @@
 import { render, screen } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession } from '@/auth'
+import type { ResetStep } from '@/components/login/reset-step'
 import { openResetOf } from '@/server/mfa/reset'
 import { canReset } from '@/server/mfa/reset-notices'
 import ResetPage, { metadata } from './page'
@@ -13,7 +15,13 @@ vi.mock('next/navigation', () => ({
   },
 }))
 vi.mock('@/components/login/reset-step', () => ({
-  ResetStep: ({ ready }: { readonly ready: boolean }) => <output>{`ready ${ready}`}</output>,
+  ResetStep: ({ ready, title, intro }: ComponentProps<typeof ResetStep>) => (
+    <main>
+      <h1>{title}</h1>
+      <p>{intro}</p>
+      <output>{`ready ${ready}`}</output>
+    </main>
+  ),
 }))
 vi.mock('@/server/mfa/reset', () => ({
   RESET_FINISH_DAYS: 7,
@@ -64,7 +72,6 @@ describe('ResetPage', () => {
     expect(screen.getByRole('heading', { name: 'Reset your second step' })).toBeInTheDocument()
     expect(screen.getByText(/ada@example\.com.*72-hour wait.*disconnects your/)).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('ready false')
-    expect(screen.getByRole('link', { name: 'Go back' })).toHaveAttribute('href', '/login/verify')
     expect(await axe(container)).toHaveNoViolations()
   })
 
@@ -72,6 +79,7 @@ describe('ResetPage', () => {
     vi.mocked(openResetOf).mockResolvedValue(reset('2199-01-01T00:00:00Z'))
     const { container } = render(await ResetPage())
     expect(screen.getByText(/2199-01-01T00:00:00.000Z in Europe\/Paris/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Go back' })).toHaveAttribute('href', '/login/verify')
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
   })

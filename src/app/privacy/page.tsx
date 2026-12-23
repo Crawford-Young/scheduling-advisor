@@ -101,6 +101,12 @@ export default function PrivacyPage(): React.JSX.Element {
               for it.
             </li>
             <li>
+              <strong className="text-foreground">Account email.</strong> If you ask to reset a lost
+              second step, Cybond emails you codes and warnings about it. They go through Resend,
+              which receives your email address and the text of each email. Cybond keeps a record of
+              when a reset was started and how it ended, for as long as your account exists.
+            </li>
+            <li>
               <strong className="text-foreground">Your content.</strong> Habits, events, and chat
               conversations you create are stored so the product can function. They are visible only
               to you unless you explicitly mark an event public or share your profile.

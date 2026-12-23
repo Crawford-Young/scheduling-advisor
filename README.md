@@ -61,6 +61,8 @@ Admin bug reports (the Report button in the top bar) need five optional server v
 
 Outlook calendar import needs two optional server variables from a Microsoft Entra app registration: `OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET`. With either unset it is off. It is not wired into the app yet (`docs/agents/outlook-import.md`).
 
+Account email goes through Resend and needs two optional server variables: `RESEND_API_KEY` (a sending-only key limited to the domain) and `EMAIL_FROM` (an address on a domain verified there). With either unset nothing is sent, and resetting a lost second step is not offered (`docs/agents/account-email.md`).
+
 ## Applying migrations
 
 Migrations are applied by the **Run migrations** GitHub Actions workflow (`.github/workflows/migrate.yml`), which runs `scripts/db/migrate.mjs` through Drizzle's neon-http migrator, so it works from the GitHub mobile app.
