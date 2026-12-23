@@ -7,6 +7,7 @@ import { ChatPopup } from './chat-popup'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
+import { announceConversationDeleted } from '@/lib/chat/conversation-deleted'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 interface MockConversation {
@@ -190,6 +191,105 @@ describe('ChatPopup', () => {
     noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
     window.localStorage.clear()
     window.sessionStorage.clear()
+  })
+
+  describe('a conversation deleted elsewhere on the page', () => {
+    const SHOWN = { id: 'conv-1', title: 'Trip plan', model: 'sonnet', replyPending: false }
+
+    beforeEach(() => {
+      getLatestConversationMock.mockResolvedValue(SHOWN)
+      getConversationMessagesActionMock.mockResolvedValue([{ id: 'm1' }, { id: 'm2' }])
+    })
+
+    async function openShowingIt(): Promise<void> {
+      openFab()
+      await screen.findByTestId('chat-surface')
+    }
+
+    function deleteElsewhere(id: string): void {
+      act(() => announceConversationDeleted(id))
+    }
+
+    function expectNewChat(): void {
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('0')
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+    }
+
+    it('goes to the empty new chat when the shown conversation is deleted', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(screen.getByTestId('cs-prefill')).toHaveTextContent('none')
+      expect(chatSurfaceMountCount).toBe(2)
+    })
+
+    it('keeps the typed draft for the new chat', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      fireEvent.change(screen.getByRole('textbox', { name: 'Message Cy' }), {
+        target: { value: 'move the made-up picnic' },
+      })
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(screen.getByTestId('cs-prefill')).toHaveTextContent('move the made-up picnic')
+    })
+
+    it('leaves focus where the delete was made', async () => {
+      render(
+        <>
+          <button>elsewhere</button>
+          <ChatPopup />
+        </>,
+      )
+      await openShowingIt()
+      const elsewhere = screen.getByRole('button', { name: 'elsewhere' })
+      elsewhere.focus()
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(elsewhere).toHaveFocus()
+      // Only that remount is left alone: a New chat takes focus as before.
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
+    })
+
+    it('leaves a popup on another conversation untouched', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      deleteElsewhere('conv-9')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('conv-1')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('2')
+      expect(chatSurfaceMountCount).toBe(1)
+    })
+
+    it('forgets it while closed, and takes focus when opened again', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      deleteElsewhere('conv-1')
+      // A reopen whose read fails shows what the popup still holds.
+      getLatestConversationMock.mockRejectedValue(SIGNED_OUT)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expectNewChat()
+      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
+    })
+
+    it('does not show it when a load that read it before the delete lands after', async () => {
+      let land: (messages: readonly { id: string }[]) => void = () => {}
+      getConversationMessagesActionMock.mockReturnValue(
+        new Promise((resolve) => {
+          land = resolve
+        }),
+      )
+      render(<ChatPopup />)
+      openFab()
+      await waitFor(() => expect(getConversationMessagesActionMock).toHaveBeenCalled())
+      deleteElsewhere('conv-1')
+      await act(async () => land([{ id: 'm1' }]))
+      expectNewChat()
+    })
   })
 
   describe('route guard', () => {

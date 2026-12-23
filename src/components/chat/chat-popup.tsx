@@ -22,6 +22,10 @@ import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
 import { writePendingProposals } from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
+import {
+  CONVERSATION_DELETED_EVENT,
+  type ConversationDeletedDetail,
+} from '@/lib/chat/conversation-deleted'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import {
   createConversation,
@@ -99,10 +103,15 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   React.useEffect(() => {
     isPhoneRef.current = isPhone
   }, [isPhone])
+  // Set for the one remount that follows a delete made outside the panel,
+  // which must not pull focus away from where the person is.
+  const keepFocusRef = React.useRef(false)
   React.useEffect(() => {
+    const keepFocus = keepFocusRef.current
+    keepFocusRef.current = false
     if (isOpen) {
       wasOpenRef.current = true
-      if (isLoading) return
+      if (isLoading || keepFocus) return
       const panel = document.getElementById(PANEL_ID)
       const target =
         panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ??
@@ -135,6 +144,8 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   const surfaceSeedRef = React.useRef<{ readonly key: number; readonly balance: number } | null>(
     null,
   )
+  // Deleted since this page loaded: a read made before the delete may still land.
+  const deletedIdsRef = React.useRef(new Set<string>())
   const loadLatest = React.useCallback(async () => {
     loadTokenRef.current += 1
     const token = loadTokenRef.current
@@ -158,9 +169,9 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         if (seeded && seeded.balance < MIN_TOKEN_BALANCE) setSurfaceKey((key) => key + 1)
         return
       }
-      if (latest) {
-        const latestMessages = await getConversationMessagesAction(latest.id)
-        if (token !== loadTokenRef.current) return
+      const latestMessages = latest ? await getConversationMessagesAction(latest.id) : []
+      if (token !== loadTokenRef.current) return
+      if (latest && !deletedIdsRef.current.has(latest.id)) {
         setConversation(latest)
         setMessages(latestMessages)
         setModel(normalizeTier(latest.model))
@@ -272,18 +283,41 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     setConversation((current) => (current ? { ...current, title } : current))
   }, [])
 
-  function handleNewChat(): void {
+  // The empty new chat, its composer holding `draft` when one is given.
+  const resetToNewChat = React.useCallback((draft?: string): void => {
     // Cancel a latest-conversation load still in flight (#179).
     loadTokenRef.current += 1
     setIsLoading(false)
     setConversation(null)
     setMessages([])
     setAwaitingReply(false)
-    setPrefill(undefined)
+    setPrefill(draft)
     // A New chat abandons any pending proposal from the prior conversation.
     pendingProposalsRef.current = new Map()
     setSurfaceKey((key) => key + 1)
+  }, [])
+
+  function handleNewChat(): void {
+    resetToNewChat()
   }
+
+  // A deleted conversation refuses the next send (403), so a popup showing it
+  // moves on to a new chat, taking what was typed with it.
+  const shownConversationId = conversation?.id
+  React.useEffect(() => {
+    function handleDeleted(event: Event): void {
+      const { conversationId } = (event as CustomEvent<ConversationDeletedDetail>).detail
+      deletedIdsRef.current.add(conversationId)
+      if (conversationId !== shownConversationId) return
+      const composer = document
+        .getElementById(PANEL_ID)
+        ?.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`)
+      keepFocusRef.current = true
+      resetToNewChat(composer?.value || undefined)
+    }
+    window.addEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
+    return () => window.removeEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
+  }, [shownConversationId, resetToNewChat])
 
   async function handleExpand(): Promise<void> {
     const id = conversation?.id ?? (await createConversation('general', model)).id
