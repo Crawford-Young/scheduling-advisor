@@ -287,10 +287,16 @@ describe('googleLinkedSeries (cybond-specs#57, merge)', () => {
   })
 
   it.each([
-    ['the Google link first', [false, true]],
-    ['the Outlook link first', [true, false]],
-  ])('answers Google for a series linked from both, with %s', async (_case, order) => {
-    proxy.rows = order.map((fromOutlook) => [SERIES, null, fromOutlook])
+    ['Google links the series', false],
+    ['Outlook links the series', true],
+  ])('answers Google when %s and the other an event of it', async (_case, seriesFromOutlook) => {
+    const rows = [
+      [SERIES, null, seriesFromOutlook],
+      [null, SERIES, !seriesFromOutlook],
+    ]
+    proxy.rows = rows
+    expect(await googleLinkedSeries(USER, [SERIES])).toEqual(new Map([[SERIES, 'google']]))
+    proxy.rows = rows.toReversed()
     expect(await googleLinkedSeries(USER, [SERIES])).toEqual(new Map([[SERIES, 'google']]))
   })
 })

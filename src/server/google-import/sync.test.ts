@@ -1022,6 +1022,10 @@ describe('an empty full list from Outlook (cybond-specs#62)', () => {
       confirmAbsent: async ({ held }) => held.map(({ id }) => ({ id, status: 'cancelled' })),
     })
   })
+  // clearAllMocks keeps an answer, so this one would reach the tests below.
+  afterEach(() => {
+    vi.mocked(outlookReader).mockReset()
+  })
 
   it('is an error the first time while imported events stand, and writes nothing', async () => {
     play({ claimed: FULL, ...UPCOMING })

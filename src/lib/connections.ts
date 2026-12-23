@@ -67,6 +67,10 @@ const ALL_NOTICES: ReadonlyMap<string, string> = new Map([
   ),
 ])
 
+export interface ConnectNoticeOptions {
+  readonly outlookOffered: boolean
+}
+
 /**
  * The words for a `?connect=` value, or null for anything not on the list.
  * Anyone can write such a link, so while Outlook is not offered its values are
@@ -74,7 +78,7 @@ const ALL_NOTICES: ReadonlyMap<string, string> = new Map([
  */
 export function connectNotice(
   value: string | readonly string[] | undefined,
-  { outlookOffered }: { readonly outlookOffered: boolean },
+  { outlookOffered }: ConnectNoticeOptions,
 ): string | null {
   if (typeof value !== 'string') return null
   return (outlookOffered ? ALL_NOTICES : GOOGLE_NOTICES).get(value) ?? null
