@@ -1,8 +1,14 @@
 import { test, expect } from '@playwright/test'
+import { axeViolations } from './support/axe'
 
 // A link press navigates to /login, a route `next dev` may compile for the first time
 // right then: the 5 s default for an expectation is shorter than that compile.
 const COLD_ROUTE_TIMEOUT_MS = 90_000
+const SETTLE_TIMEOUT_MS = 10_000
+const VIEWPORTS = [
+  { width: 390, height: 844 },
+  { width: 1280, height: 800 },
+] as const
 
 test.describe('Home page', () => {
   test('signed-out visitor gets the public home page at /', async ({ page, request }) => {
@@ -17,6 +23,44 @@ test.describe('Home page', () => {
     await page.getByRole('link', { name: /sign in/i }).click()
     await expect(page).toHaveURL(/\/login/, { timeout: COLD_ROUTE_TIMEOUT_MS })
   })
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const viewport of VIEWPORTS) {
+      test(`/ fits and has no axe violations at ${viewport.width}px in the ${theme} theme`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport)
+        await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+        await page.goto('/')
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+        await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeInViewport()
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        )
+        expect(overflow).toBe(0)
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+      })
+    }
+  }
+
+  for (const path of ['/', '/login']) {
+    test(`the theme button on ${path} switches the theme and a reload keeps it`, async ({
+      page,
+    }) => {
+      await page.goto(path)
+      const html = page.locator('html')
+      await expect(html).toHaveClass(/\bdark\b/)
+      // Pressed until it takes: before hydration the button is there but does nothing.
+      await expect(async () => {
+        await page.getByRole('button', { name: 'Toggle theme' }).click()
+        await expect(html).toHaveClass(/\blight\b/, { timeout: 1_000 })
+      }).toPass({ timeout: SETTLE_TIMEOUT_MS })
+      await page.reload()
+      await expect(html).toHaveClass(/\blight\b/)
+    })
+  }
 
   test('unauthenticated user redirected to login from /friends', async ({ page }) => {
     await page.goto('/friends')

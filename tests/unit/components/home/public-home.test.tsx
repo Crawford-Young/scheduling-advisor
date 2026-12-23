@@ -1,8 +1,27 @@
 import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
 import { PublicHome } from '@/components/home/public-home'
+
+/**
+ * Google's OAuth brand review reads these sentences, and each one is checked
+ * against the code it describes (the list is in `public-home.tsx`). They are
+ * pinned whole and in order: a layout change must not touch them, and a wording
+ * change has to be made here on purpose, together with the code it describes.
+ */
+const GOOGLE_DISCLOSURES: readonly string[] = [
+  'Signing in with Google asks only for your name, email address and profile image. It never asks for access to your calendar.',
+  'Connecting Google Calendar is optional and separate from sign-in. You start it yourself, from Settings or when Cy needs it to add an event, and Google asks for your consent again, for this permission:',
+  'See, create, change, and delete events on Google calendars you own — used to add an event to your primary Google Calendar when you accept a time Cy suggests.',
+  'Importing events from Google Calendar is a further option you turn on in Settings. It asks for two more permissions, both read-only:',
+  'View events on all your calendars — used to read the events of the calendars you pick.',
+  "See the list of Google calendars you're subscribed to — used to show the calendars you can pick from.",
+  'Cybond then copies the events of the calendars you pick, with their title, time, location and description, into your Cybond calendar as your own private events.',
+  'The tokens Google issues for this connection are encrypted at rest. Your Google Calendar data is not sold and not used for advertising.',
+  'You can disconnect any time from Settings. Disconnecting revokes the grant at Google, deletes the stored tokens and stops the import, and you choose whether to keep the imported events or remove the upcoming ones. The Privacy page linked below has the details.',
+]
 
 function renderHome() {
   return render(<PublicHome />)
@@ -23,10 +42,51 @@ describe('PublicHome', () => {
   // dvh, not vh: on phones 100vh is the viewport with the browser toolbar
   // hidden, so a min-h-screen page always scrolls a little.
   it('fills the dynamic viewport height, not the toolbar-hidden 100vh', () => {
-    renderHome()
-    const tokens = screen.getByRole('main').className.split(/\s+/)
+    const { container } = renderHome()
+    const tokens = (container.firstElementChild as HTMLElement).className.split(/\s+/)
     expect(tokens).toContain('min-h-dvh')
     expect(tokens).not.toContain('min-h-screen')
+  })
+
+  it('has a top bar with the theme toggle and a sign-in link', () => {
+    renderHome()
+    const bar = within(screen.getByRole('banner'))
+    expect(bar.getByRole('button', { name: 'Toggle theme' })).toBeInTheDocument()
+    expect(bar.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login')
+  })
+
+  it('sends "Continue with Google" to the sign-in page', () => {
+    renderHome()
+    const cta = within(screen.getByRole('main')).getByRole('link', { name: 'Continue with Google' })
+    expect(cta).toHaveAttribute('href', '/login')
+  })
+
+  it('draws the example week as one labelled picture with nothing to press', () => {
+    renderHome()
+    const preview = screen.getByRole('img', { name: /example week/i })
+    expect(preview.querySelectorAll('a, button, input, [tabindex]')).toHaveLength(0)
+  })
+
+  it('states every Google disclosure word for word, in order, and nothing else', () => {
+    renderHome()
+    const blocks = [...googleSection().querySelectorAll('p, li')].map((block) =>
+      block.textContent.replace(/\s+/g, ' ').trim(),
+    )
+    expect(blocks).toEqual(GOOGLE_DISCLOSURES)
+  })
+
+  it('splits the disclosures into three titled cards', () => {
+    renderHome()
+    const titles = within(googleSection())
+      .getAllByRole('heading', { level: 3 })
+      .map((title) => title.textContent)
+    expect(titles).toEqual(['Sign-in only', 'Optional connect', 'Encrypted tokens'])
+  })
+
+  // `StaggerReveal`/`SplitText` start at `opacity: 0` in the served HTML.
+  it('serves nothing hidden', () => {
+    const html = renderToStaticMarkup(<PublicHome />)
+    expect(html).not.toMatch(/opacity:\s*0/)
   })
 
   it('has a Google Calendar h2', () => {
