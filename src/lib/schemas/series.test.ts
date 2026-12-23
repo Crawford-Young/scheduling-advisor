@@ -498,6 +498,26 @@ describe('createSeriesSchema — misc field validation', () => {
   })
 })
 
+describe('createDaySeriesSchema sharing', () => {
+  it('keeps the per-detail switches of a day series, and leaves omitted ones out', () => {
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      durationMin: 30,
+      weekdays: [1],
+      timeZone: 'UTC',
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    expect(
+      createDaySeriesSchema.parse({ ...day, locationVisible: false, descriptionVisible: true }),
+    ).toMatchObject({ locationVisible: false, descriptionVisible: true })
+    const omitted = createDaySeriesSchema.parse(day)
+    expect(omitted).not.toHaveProperty('locationVisible')
+    expect(omitted).not.toHaveProperty('descriptionVisible')
+  })
+})
+
 describe('updateSeriesSchema', () => {
   it('accepts a partial payload with only id + title', () => {
     const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), title: 'New name' })

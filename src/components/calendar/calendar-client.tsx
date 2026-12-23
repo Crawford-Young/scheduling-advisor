@@ -308,6 +308,33 @@ interface CalendarClientProps {
   readonly saveEventAsTemplate?: (input: unknown) => Promise<SaveTemplateResult>
 }
 
+/** Who may see an event, and its location and description. */
+type EventSharing = Pick<AppCalendarEvent, 'visibility' | 'locationVisible' | 'descriptionVisible'>
+
+/** One Duplicate popover: what reopens it, and the sharing its copy takes. */
+interface Duplicate {
+  readonly request: CreateRequest
+  /** Null when the source is not a stored event: the copy takes the defaults. */
+  readonly sharing: EventSharing | null
+}
+
+/**
+ * Drops the open Duplicate when the grid's view or date (`place`) changes: a
+ * remounted popover closes without reporting it, and its sharing must not
+ * reach a later create. The navigator moves without re-rendering this page, so
+ * the change is watched from inside its children.
+ */
+function DropDuplicateOnMove({
+  place,
+  drop,
+}: {
+  readonly place: string
+  readonly drop: (none: null) => void
+}): null {
+  React.useEffect(() => () => drop(null), [place, drop])
+  return null
+}
+
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
 const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
 const NO_SERIES_INFO: Readonly<Record<string, SeriesPatternLink>> = {}
@@ -434,12 +461,12 @@ export function CalendarClient({
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
   const [newEventDefaults, setNewEventDefaults] = useState<Partial<EventFormValues> | null>(null)
-  // Controlled create-popover reopen (0.25.0): a non-null value re-opens the
+  // Controlled create-popover reopen (0.25.0): a non-null `request` re-opens the
   // library's create popover at `slot`, seeded from `draft` — the "duplicate
   // from event" flow. The library opens on the non-null transition; a
   // dismiss-without-submit fires onCreateRequestDismiss, submit flows through
   // onEventCreate.
-  const [createRequest, setCreateRequest] = useState<CreateRequest | null>(null)
+  const [duplicate, setDuplicate] = useState<Duplicate | null>(null)
   // resyncToken re-seeds WeekCalendarView from the events prop WITHOUT
   // remounting: the library applies move/resize/edit/delete optimistically and
   // never re-derives from props on its own, so router.refresh() alone cannot
@@ -907,11 +934,14 @@ export function CalendarClient({
   // activity picker is wired, so every row is plain: a one-off is untracked,
   // and the day series is tracked, as every new series is by default (#798).
   // Each carries the account default visibility like the "New event" dialog's
-  // seeded Visibility select. resyncToken: refreshAndResync() once per batch, so the
-  // library's N optimistic chips re-seed from the fresh rows (the series'
-  // generated occurrences, or the one-offs).
+  // seeded Visibility select, or a Duplicate's source sharing. resyncToken:
+  // refreshAndResync() once per batch, so the library's N optimistic chips
+  // re-seed from the fresh rows (the series' generated occurrences, or the
+  // one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
     const rule = deriveDaySeries(payloads)
+    const sharing: EventSharing = duplicate?.sharing ?? { visibility: defaultVisibility }
+    setDuplicate(null)
     if (rule) {
       const first = payloads[0]!
       persist(
@@ -921,7 +951,7 @@ export function CalendarClient({
             color: first.color ?? null,
             location: first.location ?? null,
             description: first.description ?? null,
-            visibility: defaultVisibility,
+            ...sharing,
             ...rule,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
@@ -940,7 +970,7 @@ export function CalendarClient({
       color: payload.color ?? null,
       location: payload.location ?? null,
       description: payload.description ?? null,
-      visibility: defaultVisibility,
+      ...sharing,
     }))
     createOneOffs(inputs)
   })
@@ -1004,26 +1034,38 @@ export function CalendarClient({
   }
 
   // A createRequest-opened (Duplicate) popover dismissed WITHOUT submit: clear
-  // the request and resync. The submit path resyncs via onEventCreate instead,
+  // the duplicate and resync. The submit path resyncs via onEventCreate instead,
   // so this fires only on a genuine dismiss (no double-refresh).
   function handleCreateRequestDismiss(): void {
-    setCreateRequest(null)
+    setDuplicate(null)
     refreshAndResync()
   }
 
   // The popover's "Duplicate" action fires with the source event; reopen the
-  // create popover at the same bounds, seeding its fields via `draft`. Pure
-  // state (no server write) — persistence happens only if the user submits,
+  // create popover at the same bounds, seeding its fields via `draft`. The
+  // popover shows no sharing, so the source's is held here for that create.
+  // Pure state (no server write) — persistence happens only if the user submits,
   // through onEventCreate.
   function handleEventDuplicate(libEvent: LibraryCalendarEvent): void {
-    setCreateRequest({
-      slot: { start: libEvent.start, end: libEvent.end },
-      draft: {
-        title: libEvent.title,
-        color: libEvent.color,
-        location: libEvent.location,
-        description: libEvent.description,
+    const source = events.find((e) => e.id === libEvent.id)
+    setDuplicate({
+      request: {
+        slot: { start: libEvent.start, end: libEvent.end },
+        draft: {
+          title: libEvent.title,
+          color: libEvent.color,
+          location: libEvent.location,
+          description: libEvent.description,
+        },
       },
+      sharing:
+        source === undefined
+          ? null
+          : {
+              visibility: source.visibility,
+              locationVisible: source.locationVisible,
+              descriptionVisible: source.descriptionVisible,
+            },
     })
   }
 
@@ -1046,6 +1088,18 @@ export function CalendarClient({
   // and shares the height between its week rows. Each row keeps the library's
   // own min height, so a short viewport (a phone) scrolls instead of squeezing.
   function renderView(nav: CalendarNav): React.ReactNode {
+    return (
+      <>
+        <DropDuplicateOnMove
+          place={`${nav.view}|${nav.anchor.toDateString()}`}
+          drop={setDuplicate}
+        />
+        {renderGrid(nav)}
+      </>
+    )
+  }
+
+  function renderGrid(nav: CalendarNav): React.ReactNode {
     const cell = nav.picked === null ? null : pickedCell(nav.view, nav.anchor, nav.picked)
     if (nav.view === 'month') {
       return (
@@ -1118,7 +1172,7 @@ export function CalendarClient({
                 onChanged={refreshAndResync}
               />
             )}
-            createRequest={createRequest}
+            createRequest={duplicate?.request}
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
             hourCount={hourCount}

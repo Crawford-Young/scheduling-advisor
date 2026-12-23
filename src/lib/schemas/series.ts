@@ -265,6 +265,8 @@ export const createDaySeriesSchema = seriesBaseShape
     location: true,
     color: true,
     visibility: true,
+    locationVisible: true,
+    descriptionVisible: true,
     startMinutes: true,
     durationMin: true,
   })

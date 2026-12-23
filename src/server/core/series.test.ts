@@ -160,6 +160,7 @@ import {
   rebuildSeriesWeekday,
   updateSeriesFor,
 } from '@/server/core/series'
+import { resolveSharingFor } from '@/server/sharing-defaults'
 
 const USER_B = 'user-b'
 const SERIES_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -381,6 +382,27 @@ describe('createDaySeriesFor', () => {
       generatedThrough: until,
       startsAt: new Date('2026-01-05T14:00:00.000Z'),
     })
+  })
+
+  it('resolves the sharing it is given and plans the row and its events with it', async () => {
+    vi.mocked(resolveSharingFor).mockImplementationOnce(async (_userId, input) => ({
+      visibility: input.visibility ?? 'private',
+      locationVisible: input.locationVisible ?? false,
+      descriptionVisible: input.descriptionVisible ?? false,
+    }))
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    const sharing = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+
+    await createDaySeriesFor(USER_B, { ...DAY_SERIES, ...sharing })
+
+    expect(resolveSharingFor).toHaveBeenLastCalledWith(USER_B, expect.objectContaining(sharing))
+    expect(insertedSeries()).toMatchObject(sharing)
+    // The events are generated from this row.
+    expect(mockPlanSeriesGeneration).toHaveBeenLastCalledWith(
+      expect.objectContaining(sharing),
+      expect.any(Date),
+      expect.anything(),
+    )
   })
 })
 
