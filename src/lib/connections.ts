@@ -37,8 +37,36 @@ const CONNECT_NOTICES = {
 } as const
 export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES
 
+/** The same for Outlook. `admin-approval`: their organization must allow the app first. */
+const OUTLOOK_NOTICES = {
+  cancelled: 'You cancelled at Microsoft, so nothing changed.',
+  'admin-approval':
+    'Your organization has to approve Cybond first, so nothing changed. Ask the person who manages your Microsoft account.',
+  'no-access':
+    'Cybond needs permission to read your calendars, so nothing changed. Connect again and accept what Microsoft asks.',
+  'other-account':
+    'That is a different Microsoft account from the one you connected. To change accounts, disconnect Outlook Calendar first.',
+  expired: 'That Microsoft connection request is no longer valid, so nothing changed. Try again.',
+  failed: 'Could not connect Outlook Calendar. Try again.',
+} as const
+export type OutlookConnectRefusal = keyof typeof OUTLOOK_NOTICES
+
+/** Tells an Outlook refusal from a Google one in the one query parameter. */
+const OUTLOOK_VALUE_PREFIX = 'outlook-'
+
+/** The `?connect=` value of an Outlook refusal. */
+export function outlookConnectValue(reason: OutlookConnectRefusal): string {
+  return `${OUTLOOK_VALUE_PREFIX}${reason}`
+}
+
+const NOTICES: ReadonlyMap<string, string> = new Map([
+  ...Object.entries(CONNECT_NOTICES),
+  ...Object.entries(OUTLOOK_NOTICES).map(
+    ([reason, words]) => [`${OUTLOOK_VALUE_PREFIX}${reason}`, words] as const,
+  ),
+])
+
 /** The words for a `?connect=` value, or null for anything not on the list. */
 export function connectNotice(value: string | readonly string[] | undefined): string | null {
-  if (typeof value !== 'string' || !Object.hasOwn(CONNECT_NOTICES, value)) return null
-  return CONNECT_NOTICES[value as GoogleConnectRefusal]
+  return typeof value === 'string' ? (NOTICES.get(value) ?? null) : null
 }

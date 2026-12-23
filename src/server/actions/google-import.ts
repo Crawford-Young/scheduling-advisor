@@ -13,7 +13,9 @@ import {
   type SyncLifetime,
   type SyncNowResult,
 } from '@/lib/google-import'
+import { PROVIDER_NAMES, type CalendarProvider } from '@/lib/calendar-provider'
 import { googleErrorFields, isGoogleApiNotSetUp } from '@/lib/google-error'
+import { importErrorFields } from '@/lib/import-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -33,9 +35,9 @@ import { CalendarNotConnectedError } from '@/server/services/errors'
 // the client supplies at most a calendar id (and, to pick one, a boolean),
 // parsed by a strict schema, so an extra key such as a user id is refused. The cores (src/server/google-import,
 // plain server-only) scope every statement to the session user, so another
-// person's calendar id matches nothing. Rate-limited, failing OPEN: not a Cy,
+// person's calendar id matches nothing. Google's and Outlook's calendars alike. Rate-limited, failing OPEN: not a Cy,
 // AI or money path. Logs carry the user id, an error's class name and, for a
-// Google refusal, its HTTP status and allowlisted reason (googleErrorFields)
+// provider's refusal, its HTTP status and allowlisted reason (importErrorFields)
 // only, never the calendar id (the primary calendar's is the person's address)
 // and never an error message (a statement's message holds its bound values).
 
@@ -84,7 +86,7 @@ export async function syncGoogleImportNow(): Promise<SyncNowResult> {
       {
         userId: who.userId,
         errorName: errorName(unwrapQueryError(err)),
-        ...googleErrorFields(err),
+        ...importErrorFields(err),
       },
       'Google import sync now failed',
     )
@@ -109,7 +111,7 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
       {
         userId: who.userId,
         errorName: errorName(unwrapQueryError(err)),
-        ...googleErrorFields(err),
+        ...importErrorFields(err),
       },
       'Google import restore failed',
     )
@@ -119,31 +121,40 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
   return { data: null }
 }
 
+/** What a refresh of each provider's calendar list says when there is nothing it may read. */
+const NOT_CONNECTED: Readonly<Record<CalendarProvider, string>> = {
+  google: 'Allow import from Google Calendar first',
+  outlook: 'Connect Outlook Calendar first',
+}
+
 /**
- * Refreshes the caller's Google calendar list into the picker: a new primary
- * calendar is pre-selected, every other new one is not, and a known one keeps
- * the caller's choice. A calendar it newly pre-selects starts its first sync
- * after the response, as a pick does. `not_connected` when the grant lacks the
- * import scopes; `not_set_up` when Google answers that its Calendar API is off
- * for Cybond (403 accessNotConfigured or SERVICE_DISABLED).
+ * Refreshes the caller's list of `provider`'s calendars into the picker: a new
+ * primary calendar is pre-selected, every other new one is not, and a known one
+ * keeps the caller's choice. A calendar it newly pre-selects starts its first
+ * sync after the response, as a pick does. `not_connected` when the caller has
+ * no connection the import can read; `not_set_up` when Google answers that its
+ * Calendar API is off for Cybond (403 accessNotConfigured or SERVICE_DISABLED).
  */
-export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsResult> {
+async function refreshCalendars(provider: CalendarProvider): Promise<RefreshCalendarsResult> {
   const startedMs = Date.now()
   const who = await caller()
   if ('error' in who) return who
   let refreshed: RefreshedCalendars
   try {
-    refreshed = await refreshImportCalendars(who.userId, new Date())
+    refreshed = await refreshImportCalendars(who.userId, new Date(), provider)
   } catch (err) {
     if (err instanceof CalendarNotConnectedError) {
-      return { error: 'Allow import from Google Calendar first', code: 'not_connected' }
+      return { error: NOT_CONNECTED[provider], code: 'not_connected' }
     }
-    const google = googleErrorFields(err)
     logger.error(
-      { userId: who.userId, errorName: errorName(unwrapQueryError(err)), ...google },
-      'Google import calendar refresh failed',
+      {
+        userId: who.userId,
+        errorName: errorName(unwrapQueryError(err)),
+        ...importErrorFields(err),
+      },
+      `${PROVIDER_NAMES[provider]} import calendar refresh failed`,
     )
-    if (isGoogleApiNotSetUp(google)) {
+    if (isGoogleApiNotSetUp(googleErrorFields(err))) {
       return { error: "Google Calendar access isn't set up for Cybond yet.", code: 'not_set_up' }
     }
     return { error: 'Could not load your calendars, try again', code: 'failed' }
@@ -153,6 +164,16 @@ export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsRe
   }
   revalidatePath('/settings')
   return { data: { calendars: refreshed.calendars } }
+}
+
+/** Refreshes the caller's Google calendar list. `not_connected` when the grant lacks the import scopes. */
+export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsResult> {
+  return refreshCalendars('google')
+}
+
+/** Refreshes the caller's Outlook calendar list (cybond-specs#62). `not_connected` also while Outlook is off. */
+export async function refreshOutlookImportCalendars(): Promise<RefreshCalendarsResult> {
+  return refreshCalendars('outlook')
 }
 
 /**
@@ -183,7 +204,7 @@ export async function setGoogleImportCalendarSelected(
       {
         userId: who.userId,
         errorName: errorName(unwrapQueryError(err)),
-        ...googleErrorFields(err),
+        ...importErrorFields(err),
       },
       'Google import calendar select failed',
     )
@@ -213,7 +234,7 @@ function syncAfterPick(
       await syncPickedCalendars(userId, calendarIds, lifetime)
     } catch (err) {
       logger.error(
-        { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+        { userId, errorName: errorName(unwrapQueryError(err)), ...importErrorFields(err) },
         'Google import first sync threw',
       )
     }

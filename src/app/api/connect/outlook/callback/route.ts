@@ -1,0 +1,90 @@
+import { NextResponse, type NextRequest } from 'next/server'
+import { auth } from '@/auth'
+import { env } from '@/env'
+import { CONNECT_PARAM, outlookConnectValue, type OutlookConnectRefusal } from '@/lib/connections'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
+import { outlookErrorFields } from '@/lib/outlook-error'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
+import {
+  CONNECT_COOKIE_OPTIONS,
+  connectCookieName,
+  connectKey,
+  openConnect,
+} from '@/server/connections/connect-cookie'
+import { saveConnection } from '@/server/connections/store'
+import { OUTLOOK_SCOPES, outlookCredentials } from '@/server/outlook/config'
+import { connectRefusalOf, exchangeCode, type ConnectResult } from '@/server/outlook/oauth'
+
+// GET /api/connect/outlook/callback (cybond-specs#62): where Microsoft sends the
+// browser back after a calendar consent, under the rules of Google's callback:
+// the answer counts only against the signed cookie the same person's connect
+// wrote, which every redirect from here clears. It connects a calendar and never
+// signs anyone in. While Outlook is off there is nothing here.
+
+const PROVIDER = 'outlook'
+const COOKIE = connectCookieName(PROVIDER)
+const MS_PER_SECOND = 1000
+const HTTP_UNAUTHORIZED = 401
+const HTTP_NOT_FOUND = 404
+const HTTP_SEE_OTHER = 303
+
+/** Absolute on our own origin, so a path can never name another host. */
+function backTo(path: string): NextResponse {
+  const response = NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL), HTTP_SEE_OTHER)
+  response.cookies.set(COOKIE, '', { ...CONNECT_COOKIE_OPTIONS, maxAge: 0 })
+  response.headers.set('Cache-Control', 'no-store')
+  return response
+}
+
+const refuse = (reason: OutlookConnectRefusal): NextResponse =>
+  backTo(`/settings?${CONNECT_PARAM}=${outlookConnectValue(reason)}#integrations`)
+
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  const userId = (await auth())?.user?.id
+  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED })
+  const credentials = outlookCredentials()
+  if (credentials === null) {
+    return NextResponse.json({ error: 'Not found' }, { status: HTTP_NOT_FOUND })
+  }
+  if ((await checkRateLimit(userId)) === 'limited') return refuse('failed')
+
+  const now = new Date()
+  const params = request.nextUrl.searchParams
+  const ticket = openConnect(request.cookies.get(COOKIE)?.value, {
+    provider: PROVIDER,
+    key: connectKey(env.AUTH_SECRET, PROVIDER),
+    nowSeconds: Math.floor(now.getTime() / MS_PER_SECOND),
+    userId,
+    state: params.get('state'),
+  })
+  if (ticket === null) return refuse('expired')
+  const code = params.get('code')
+  if (code === null) {
+    return refuse(connectRefusalOf(params.get('error') ?? '', params.get('error_description')))
+  }
+
+  let result: ConnectResult
+  try {
+    result = await exchangeCode({ credentials, code, ticket, now })
+  } catch (err) {
+    logger.error(
+      { userId, errorName: errorName(err), ...outlookErrorFields(err) },
+      'Outlook connect failed',
+    )
+    return refuse('failed')
+  }
+  if (result.kind === 'refused') return refuse(result.reason)
+  // Imported calendars belong to the connected account, so another one never takes its place.
+  const saved = await saveConnection(
+    {
+      userId,
+      provider: PROVIDER,
+      providerAccountId: result.account.id,
+      ...result.tokens,
+      scopes: OUTLOOK_SCOPES.join(' '),
+    },
+    { replaceAccount: false },
+  )
+  return saved ? backTo(ticket.returnTo) : refuse('other-account')
+}
