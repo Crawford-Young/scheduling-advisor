@@ -108,8 +108,9 @@ jobs:
           fi
       # pnpm version comes from package.json's packageManager field
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      # No dependency cache: this job runs the ref's code in main's cache scope, so anything it saved
-      # there could be restored by other main jobs (Run migrations among them).
+      # No dependency cache: this job runs the ref's code in main's cache scope. Restoring none keeps
+      # setup from saving one; the ref's code could still write one, so no job holding a secret restores
+      # a cache (Run migrations among them).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 24 }
       # main's install serves main's scripts/db/migrate.mjs; the ref is installed only afterwards.
