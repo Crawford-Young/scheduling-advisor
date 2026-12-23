@@ -248,6 +248,7 @@ vi.mock('@/lib/chat/context-builder', () => ({
 vi.mock('@/server/viewer-zone', () => ({
   getViewerTimeZone: vi.fn().mockResolvedValue('UTC'),
 }))
+vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn().mockResolvedValue(null) }))
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))

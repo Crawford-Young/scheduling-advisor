@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 19, 2026'
+const EFFECTIVE_DATE = 'December 24, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -96,7 +96,9 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">Cy chat.</strong> When you send a message to Cy,
               the messages you send Cy and your weekly schedule context are sent to the AI provider
               that runs Cy, so Cy can reply. That is Anthropic. The Google user data section below
-              says what the context holds.
+              says what the context holds. If you list gear on your profile page, Cy can look up
+              that list, with the activity titles it sits under, when it helps you plan, and it is
+              then sent to Anthropic too.
             </li>
             <li>
               <strong className="text-foreground">Server logs.</strong> The hosting provider
@@ -168,6 +170,11 @@ export default function PrivacyPage(): React.JSX.Element {
               yourself, and the providers that host Cybond&apos;s servers and database, your Google
               Calendar data is not sent to anyone else, except to comply with the law or as part of
               a merger or acquisition with notice to you.
+            </li>
+            <li>
+              <strong className="text-foreground">Gear.</strong> If you mark an activity imported
+              from Google &quot;Uses gear&quot;, its title can be sent to Anthropic with your gear
+              list.
             </li>
             <li>
               <strong className="text-foreground">Storage and protection.</strong> Cybond stores

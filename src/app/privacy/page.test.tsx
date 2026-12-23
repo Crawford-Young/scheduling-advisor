@@ -74,6 +74,21 @@ describe('PrivacyPage', () => {
     expect(cookies.textContent).toMatch(/not a tracking cookie/i)
   })
 
+  it('says Cy can be sent the gear the person lists', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent).toMatch(
+      /If you list gear on your profile page, Cy can look up that list, with the activity titles it sits under, when it helps you plan, and it is then sent to Anthropic too\./,
+    )
+  })
+
+  it('says in the Google section that an imported activity can be named in the gear list', () => {
+    render(<PrivacyPage />)
+    const google = screen.getByRole('heading', { name: 'Google user data' }).closest('section')
+    expect(google?.textContent).toMatch(
+      /If you mark an activity imported from Google "Uses gear", its title can be sent to Anthropic with your gear list\./,
+    )
+  })
+
   it('covers GDPR, CCPA, and data deletion', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('heading', { name: /your rights \(GDPR\)/i })).toBeInTheDocument()
@@ -315,9 +330,9 @@ describe('PrivacyPage', () => {
     expect(collected.textContent).toMatch(/visible only to you/i)
   })
 
-  it('is effective December 19, 2026', () => {
+  it('is effective December 24, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 19, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 24, 2026/)).toBeInTheDocument()
   })
 
   it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {

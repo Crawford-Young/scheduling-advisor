@@ -792,9 +792,9 @@ export const seriesMergeEvents = pgTable(
 // What a person owns, one row per item. `name` is the display form and
 // `name_key` the matching form (src/lib/gear.ts normalises both); a name
 // exists once per person whatever its series, since the series is only where
-// the item is shown. OWNER-ONLY: never in a friend, profile, search, Cy or MCP
-// shape (tests/unit/gear-privacy.test.ts, docs/agents/gear.md). Account
-// deletion cascades.
+// the item is shown. OWNER-ONLY: never in a friend, profile, search or MCP
+// shape; Cy reads the owner's own (tests/unit/gear-privacy.test.ts,
+// docs/agents/gear.md). Account deletion cascades.
 const GEAR_NAME_LENGTH_RANGE = sql.raw(`BETWEEN 1 AND ${MAX_GEAR_NAME_LENGTH}`)
 
 export const userGear = pgTable(

@@ -25,6 +25,7 @@ export const ADVISOR_MAX_STEPS = 5
 // getGoals is read-only and session-bound (cybond-specs#39 slice 4);
 // proposeMeasureEntry writes nothing: its card logs the entry on the person's confirm.
 // getTemplates is read-only and session-bound too (cybond-specs#45).
+// getGear is not in this list: `toolNamesFor` adds it for a person who lists gear.
 export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'getWeekSchedule',
   'getHabits',
@@ -40,3 +41,17 @@ export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'updateEvent',
   'deleteEvent',
 ] as const
+
+/**
+ * The tools one request offers: the mode's own, and getGear for a person who
+ * lists gear. It goes last and its definition is fixed text, so the cached
+ * prefix holds from turn to turn; it changes only when a person's list gains
+ * its first item or loses its last (or a read fails). Without gear the list is
+ * the mode's own, unchanged.
+ */
+export function toolNamesFor(
+  modeToolNames: readonly ChatToolName[],
+  gear: string | null,
+): readonly ChatToolName[] {
+  return gear === null ? modeToolNames : [...modeToolNames, 'getGear']
+}

@@ -118,6 +118,7 @@ vi.mock('@/lib/chat/tools', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/chat/tools')>()
   return { ...actual, buildChatTools: vi.fn(actual.buildChatTools) }
 })
+vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn().mockResolvedValue(null) }))
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
@@ -520,7 +521,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       expect.any(Number),
       expect.any(Object),
-      { legacyConfirm: false, confirmed: [] },
+      { legacyConfirm: false, confirmed: [], gear: null },
     )
   })
 
@@ -622,6 +623,7 @@ describe('POST /api/chat', () => {
         'Delete Swim · 2027-01-06 · 06:30–07:30',
         'Move Swim · 2027-01-07 · 07:00',
       ],
+      gear: null,
     })
   })
 
@@ -665,7 +667,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       REQUEST_START,
       expect.any(Object),
-      { legacyConfirm: false, confirmed: [] },
+      { legacyConfirm: false, confirmed: [], gear: null },
     )
   })
 
