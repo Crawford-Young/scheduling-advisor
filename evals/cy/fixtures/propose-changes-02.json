@@ -1,0 +1,101 @@
+{
+  "id": "propose-changes-02",
+  "notes": "Saturday is 2031-10-18 in the context's zone. The four morning events each start an hour later (08:30, 09:00, 10:00, 11:00), in one call; the fixed afternoon recital is not in the morning and stays. system-prompt.ts §'moves and deletes of four or more events in one call'; tool-definitions.ts §'proposeChanges: {'.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "I want a slower Saturday morning. Start everything on Saturday morning an hour later.",
+  "context": {
+    "now": "2031-10-17T02:00:00.000Z",
+    "timeZone": "America/Chicago",
+    "credits": 480,
+    "events": [
+      {
+        "id": "2773f660-a9bc-46ec-85b7-9dc7fea42cdb",
+        "title": "Yard sale setup",
+        "startAt": "2031-10-17T23:00:00.000Z",
+        "endAt": "2031-10-18T00:00:00.000Z"
+      },
+      {
+        "id": "4f5f6840-21bd-493c-8829-717ffba52370",
+        "title": "Pancake prep",
+        "startAt": "2031-10-18T12:30:00.000Z",
+        "endAt": "2031-10-18T13:00:00.000Z"
+      },
+      {
+        "id": "1475b008-2830-4425-9eb8-9b21de957673",
+        "title": "Garden watering",
+        "startAt": "2031-10-18T13:00:00.000Z",
+        "endAt": "2031-10-18T13:30:00.000Z"
+      },
+      {
+        "id": "e8e8f7e6-f8e5-438c-ace0-5e8881d8bfb6",
+        "title": "Library returns",
+        "startAt": "2031-10-18T14:00:00.000Z",
+        "endAt": "2031-10-18T14:30:00.000Z"
+      },
+      {
+        "id": "eb1c27b6-a15e-42dd-9ba0-67fd0ce4a7c5",
+        "title": "Kayak lesson",
+        "startAt": "2031-10-18T15:00:00.000Z",
+        "endAt": "2031-10-18T16:00:00.000Z"
+      },
+      {
+        "id": "507f1fcd-9021-4372-a4d6-b8630a5e665e",
+        "title": "Cello recital",
+        "startAt": "2031-10-18T20:00:00.000Z",
+        "endAt": "2031-10-18T21:00:00.000Z",
+        "fixed": true
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeChanges"],
+    "args": {
+      "proposeChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "move.*.refs.*.ref",
+            "eventId": "4f5f6840-21bd-493c-8829-717ffba52370"
+          },
+          {
+            "path": "move.*.refs.*.ref",
+            "eventId": "1475b008-2830-4425-9eb8-9b21de957673"
+          },
+          {
+            "path": "move.*.refs.*.ref",
+            "eventId": "e8e8f7e6-f8e5-438c-ace0-5e8881d8bfb6"
+          },
+          {
+            "path": "move.*.refs.*.ref",
+            "eventId": "eb1c27b6-a15e-42dd-9ba0-67fd0ce4a7c5"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "08:30"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "09:00"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "10:00"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "11:00"
+          },
+          {
+            "path": "delete",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

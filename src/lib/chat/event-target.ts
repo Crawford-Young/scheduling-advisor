@@ -35,6 +35,11 @@ function normalized(text: string): string {
   return text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
+/** Whether a stored title is the one the model named, by the rule above. */
+export function titleMatches(storedTitle: string, expectedTitle: string): boolean {
+  return normalized(storedTitle) === normalized(expectedTitle)
+}
+
 function normalizedStart(text: string): string {
   return normalized(text).replace(DATE_THEN_T, '$1 ')
 }
@@ -76,8 +81,8 @@ export function targetMismatch(
   expected: EventTargetExpectation,
   timeZone: string,
 ): string | null {
-  const titleMatches = normalized(stored.title) === normalized(expected.expectedTitle)
-  if (titleMatches && startMatches(stored, expected.expectedStart, timeZone)) return null
+  const sameTitle = titleMatches(stored.title, expected.expectedTitle)
+  if (sameTitle && startMatches(stored, expected.expectedStart, timeZone)) return null
   const named = `"${expected.expectedTitle.trim()}", ${expected.expectedStart?.trim() ?? 'no date'}`
   return `That id is ${describeStored(stored, timeZone)}, not the event you named (${named}). Nothing was changed. Tell the user which event this id is and ask which one they mean; retry with this id only after the user confirms this event, never silently, or with the id of the event they name instead.`
 }

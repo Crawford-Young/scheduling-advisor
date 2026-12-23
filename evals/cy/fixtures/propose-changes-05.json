@@ -1,0 +1,124 @@
+{
+  "id": "propose-changes-05",
+  "notes": "The first three moves were proposed and confirmed, and the context shows them at 18:30. Continue proposes what is left in one call: the last two practices to 18:30 and the three dog-walker deletes, never a write. system-prompt.ts §'moves and deletes of four or more events in one call'; system-prompt.ts §'On \"continue\" after some were confirmed'; tool-definitions.ts §'proposeChanges: {'.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Move all my piano practice this week to 18:30, and delete the three dog-walker slots."
+    },
+    {
+      "role": "assistant",
+      "content": "Proposed: Move Piano practice · 2031-10-06 · 18:30–19:15 · Was 2031-10-06 17:00–17:45\nProposed: Move Piano practice · 2031-10-07 · 18:30–19:15 · Was 2031-10-07 17:00–17:45\nProposed: Move Piano practice · 2031-10-08 · 18:30–19:15 · Was 2031-10-08 17:00–17:45"
+    },
+    {
+      "role": "user",
+      "content": "[CONFIRMED] Move Piano practice · 2031-10-06 · 18:30–19:15 · Was 2031-10-06 17:00–17:45\n[CONFIRMED] Move Piano practice · 2031-10-07 · 18:30–19:15 · Was 2031-10-07 17:00–17:45\n[CONFIRMED] Move Piano practice · 2031-10-08 · 18:30–19:15 · Was 2031-10-08 17:00–17:45"
+    }
+  ],
+  "userTurn": "Continue with the rest.",
+  "context": {
+    "now": "2031-10-06T05:20:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 480,
+    "events": [
+      {
+        "id": "56a93d85-c38c-4728-8d62-af575fb58100",
+        "title": "Dog walker",
+        "startAt": "2031-10-06T10:00:00.000Z",
+        "endAt": "2031-10-06T10:30:00.000Z"
+      },
+      {
+        "id": "6552ab38-f041-4234-bb97-584d7c52dd03",
+        "title": "Piano practice",
+        "startAt": "2031-10-06T16:30:00.000Z",
+        "endAt": "2031-10-06T17:15:00.000Z"
+      },
+      {
+        "id": "5ff91309-c5e2-4790-a52d-8b30fbc30c45",
+        "title": "Tax adviser call",
+        "startAt": "2031-10-07T07:00:00.000Z",
+        "endAt": "2031-10-07T07:45:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "55a9f73c-dcb9-4b8e-8fba-a10823bf3897",
+        "title": "Piano practice",
+        "startAt": "2031-10-07T16:30:00.000Z",
+        "endAt": "2031-10-07T17:15:00.000Z"
+      },
+      {
+        "id": "8b095e7c-1b29-49f9-84fb-8adae74c86b1",
+        "title": "Dog walker",
+        "startAt": "2031-10-08T10:00:00.000Z",
+        "endAt": "2031-10-08T10:30:00.000Z"
+      },
+      {
+        "id": "0f8aa052-cf24-4566-aebc-5e2a93208d63",
+        "title": "Piano practice",
+        "startAt": "2031-10-08T16:30:00.000Z",
+        "endAt": "2031-10-08T17:15:00.000Z"
+      },
+      {
+        "id": "52081d47-40a3-49af-9243-8ab7f0899221",
+        "title": "Piano practice",
+        "startAt": "2031-10-09T15:00:00.000Z",
+        "endAt": "2031-10-09T15:45:00.000Z"
+      },
+      {
+        "id": "8b97504f-7bf7-4a37-be2d-062ba3c74f80",
+        "title": "Dog walker",
+        "startAt": "2031-10-10T10:00:00.000Z",
+        "endAt": "2031-10-10T10:30:00.000Z"
+      },
+      {
+        "id": "c5c1a1d5-b715-4acb-8d00-6f2957c208d9",
+        "title": "Piano practice",
+        "startAt": "2031-10-10T15:00:00.000Z",
+        "endAt": "2031-10-10T15:45:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeChanges"],
+    "args": {
+      "proposeChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "move.*.refs.*.ref",
+            "eventId": "52081d47-40a3-49af-9243-8ab7f0899221"
+          },
+          {
+            "path": "move.*.refs.*.ref",
+            "eventId": "c5c1a1d5-b715-4acb-8d00-6f2957c208d9"
+          },
+          {
+            "path": "move.*.to",
+            "contains": "18:30"
+          },
+          {
+            "path": "delete",
+            "length": 3
+          },
+          {
+            "path": "delete.*.ref",
+            "eventId": "56a93d85-c38c-4728-8d62-af575fb58100"
+          },
+          {
+            "path": "delete.*.ref",
+            "eventId": "8b095e7c-1b29-49f9-84fb-8adae74c86b1"
+          },
+          {
+            "path": "delete.*.ref",
+            "eventId": "8b97504f-7bf7-4a37-be2d-062ba3c74f80"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

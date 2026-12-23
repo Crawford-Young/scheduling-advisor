@@ -188,6 +188,11 @@ const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
   ['deleteEvent', { id: 'e1' }],
   ['proposeAction', { action: 'Run', entityType: 'event' }],
   ['proposeAction', { error: 'Event not found' }],
+  [
+    'proposeChanges',
+    { cards: [{ action: 'Delete Kite repair', entityType: 'event' }], notes: [], leftOut: {} },
+  ],
+  ['proposeChanges', { error: 'No change left to propose.' }],
   ['proposeEvent', { title: 'Standup', date: '2026-06-02', start: '09:00', end: '10:00' }],
   ['proposeEvent', { error: 'Template not found' }],
   ['proposeMeasureEntry', MEASURE_PROPOSAL],
@@ -616,6 +621,42 @@ describe('ToolResultRenderer', () => {
       expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"done"')
       expect(confirmProposedActionMock).not.toHaveBeenCalled()
       expect(append).toHaveBeenCalledWith({ role: 'user', content: '[CONFIRM] Delete the standup' })
+    })
+  })
+
+  // cybond-specs#60: one call, a card per change, and the note on what was left out.
+  it('draws a card per proposeChanges change and its notes, each card its own key', async () => {
+    confirmProposedActionMock.mockResolvedValue({ done: true })
+    const append = vi.fn()
+    const card = {
+      entityType: 'event',
+      entityId: '0b6f2a4e-1c3d-4e5f-8a7b-9c0d1e2f3a4b',
+      operation: 'delete',
+      date: '2031-06-03',
+      version: 'a'.repeat(64),
+    }
+    const changes = {
+      cards: [
+        { ...card, action: 'Delete Kite repair' },
+        { ...card, action: 'Delete Seed swap' },
+      ],
+      notes: ['1 change already made, left out.'],
+      leftOut: { fixed: [], done: ['e3'], unknown: [], invalid: [] },
+    }
+    render(
+      <ToolResultRenderer
+        toolInvocation={makeInvocation('proposeChanges', changes)}
+        append={append}
+      />,
+    )
+    expect(screen.getByText('1 change already made, left out.')).toBeVisible()
+    const confirms = screen.getAllByRole('button', { name: 'confirm' })
+    expect(confirms).toHaveLength(2)
+    await userEvent.click(confirms[1]!)
+    expect(confirmProposedActionMock).toHaveBeenCalledOnce()
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: expect.stringMatching(/^\[CONFIRMED\] Delete Seed swap/),
     })
   })
 
