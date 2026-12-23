@@ -6,15 +6,18 @@ import type { Page } from '@playwright/test'
  * Recording of the server actions a page calls. A Server Action is a POST
  * carrying a `Next-Action` header (its id), the arguments the JSON body.
  *
- * The app shell polls `fetchDueReminders()` (no arguments) on mount, on every
- * route change and on window focus, so a spec counting calls would see that
- * poll as an extra `[]`. It is told apart by its action id, read from the
+ * The app shell polls `fetchDueReminders()` and `fetchMyReset()` (no arguments)
+ * on mount and on window focus, the first on every route change too, so a spec
+ * counting calls would see each poll as an extra `[]`. They are told apart by
+ * their action ids, read from the
  * server reference manifest (`exportedName` + `filename`), not by its empty
  * argument list: other no-argument actions (deleteExpiredEvents,
  * completeFirstRun, disconnectGoogleCalendar) are writes a spec must still see.
  */
-const REMINDERS_FILE = 'src/server/actions/reminders.ts'
-const REMINDERS_EXPORT = 'fetchDueReminders'
+const SHELL_POLLS: Readonly<Record<string, string>> = {
+  fetchDueReminders: 'src/server/actions/reminders.ts',
+  fetchMyReset: 'src/server/actions/mfa-reset.ts',
+}
 // `next dev` writes `.next/dev/server`, `next build` writes `.next/server`.
 const MANIFEST_PATHS = [
   ['.next', 'dev', 'server', 'server-reference-manifest.json'],
@@ -42,28 +45,28 @@ function manifestEntries(): Readonly<Record<string, ManifestEntry>> {
 
 const classified = new Map<string, boolean>()
 
-/** Whether this action id is `fetchDueReminders`. An id the manifest lacks counts as a real call. */
-function isReminderAction(actionId: string): boolean {
+/** Whether this action id is one of the shell's polls. An id the manifest lacks counts as a real call. */
+function isShellPoll(actionId: string): boolean {
   const known = classified.get(actionId)
   if (known !== undefined) return known
   const entry = manifestEntries()[actionId]
   if (entry === undefined) return false
-  const isReminder =
-    entry.exportedName === REMINDERS_EXPORT && (entry.filename ?? '').endsWith(REMINDERS_FILE)
-  classified.set(actionId, isReminder)
-  return isReminder
+  const file = SHELL_POLLS[entry.exportedName ?? '']
+  const isPoll = file !== undefined && (entry.filename ?? '').endsWith(file)
+  classified.set(actionId, isPoll)
+  return isPoll
 }
 
 /**
  * Every server action the page calls from now on, as its argument list, except
- * the app shell's reminder poll. The returned array fills as calls are made.
+ * the app shell's polls. The returned array fills as calls are made.
  */
 export function recordServerActions(page: Page): unknown[][] {
   const calls: unknown[][] = []
   page.on('request', (request) => {
     if (request.method() !== 'POST') return
     const actionId = request.headers()['next-action']
-    if (actionId === undefined || isReminderAction(actionId)) return
+    if (actionId === undefined || isShellPoll(actionId)) return
     calls.push(JSON.parse(request.postData() ?? '[]') as unknown[])
   })
   return calls
