@@ -147,6 +147,46 @@ describe('a Duplicate is stored no looser than its source is now', () => {
     for (const copy of copies) expect(copy).toEqual({ location: PLACE, ...SHARES_NOTHING })
   })
 
+  it('createEvents: one batch caps each copy by its own source, or not at all', async () => {
+    const ownId = await seedSource()
+    await tighten(ownId, { visibility: 'private', descriptionVisible: false })
+    const foreignId = await seedSource(OTHER)
+    const theirRow = () => db.select().from(events).where(eq(events.id, foreignId))
+    const before = await theirRow()
+
+    const hourAfter = (hours: number): Date => new Date(START.getTime() + hours * MS_PER_HOUR)
+    const asSent = {
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: false,
+    } as const
+    const result = await createEvents({
+      events: [
+        copyOf(ownId, hourAfter(1)),
+        copyOf(foreignId, hourAfter(2)),
+        { ...copyOf(ownId, hourAfter(3)), duplicateOf: undefined, ...asSent },
+      ],
+    })
+
+    expect('data' in result).toBe(true)
+    const copies = await db
+      .select({
+        location: events.location,
+        visibility: events.visibility,
+        locationVisible: events.locationVisible,
+        descriptionVisible: events.descriptionVisible,
+      })
+      .from(events)
+      .where(and(eq(events.userId, OWNER), ne(events.id, ownId)))
+      .orderBy(events.startAt)
+    expect(copies).toEqual([
+      { location: PLACE, visibility: 'private', locationVisible: true, descriptionVisible: false },
+      { location: PLACE, ...SHARES_NOTHING },
+      { location: PLACE, ...asSent },
+    ])
+    expect(await theirRow()).toEqual(before)
+  })
+
   it('createDaySeries: the series and its occurrences are private after the source was', async () => {
     const sourceId = await seedSource()
     await tighten(sourceId)

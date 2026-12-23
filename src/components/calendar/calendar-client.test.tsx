@@ -3049,6 +3049,28 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     for (const input of events) expect(input).toMatchObject(FROM_SOURCE)
   })
 
+  it('sends no detail blocks on any create path, even for a source that has them', async () => {
+    const user = setup({ ...SOURCE, details: [{ type: 'text', text: 'Warm up first' }] })
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+    expect(await createdOne(1)).not.toHaveProperty('details')
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span')
+    await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+    expect(createDaySeriesMock.mock.calls[0]![0]).not.toHaveProperty('details')
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span-mismatched')
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
+    const { events } = createEventsMock.mock.calls[0]![0] as {
+      events: readonly Record<string, unknown>[]
+    }
+    expect(events).toHaveLength(3)
+    for (const input of events) expect(input).not.toHaveProperty('details')
+  })
+
   it('keeps the sharing across a re-render of the same view and date', async () => {
     const user = setup()
 
