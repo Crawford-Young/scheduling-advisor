@@ -96,7 +96,11 @@ const RULE_FLOOR_OFFSET_MS = 1
 // A generation window's end is exclusive and a mark inclusive: a window capped
 // at a mark ends 1 ms past it, so a slot on the mark is still planned.
 const MARK_INCLUSIVE_OFFSET_MS = 1
-/** The furthest apart two starts on one local date can be, each in its own zone (UTC+14 to UTC-12). */
+/**
+ * The furthest apart a session and a planned row of its day can start: one
+ * date's 24 hours, and the 26 between the zones it is read in (UTC+14 to
+ * UTC-12). Two on one date of the same zone are nearer.
+ */
 const SAME_DAY_REACH_MS = 50 * 60 * 60 * 1000
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 export const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
@@ -729,9 +733,8 @@ interface PlannedRows {
   readonly read: readonly StandingRow[]
 }
 
-/** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday; null for no time. */
-function localDayOf(zone: string | null, startAt: Date | null | undefined) {
-  if (!startAt) return null
+/** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday. */
+function localDayOf(zone: string | null, startAt: Date) {
   const { year, month, day } = zonedWallClock(zone ?? DEFAULT_TIME_ZONE, startAt)
   return { key: `${year}-${month}-${day}`, weekday: localWeekday(year, month, day) }
 }
@@ -742,9 +745,11 @@ function localDayOf(zone: string | null, startAt: Date | null | undefined) {
  * status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside. A kept row takes its own instant alone when a check-in or a
  * Google link names it or it is completed; one fixed on its own holds its day,
- * but its day in the NEW zone. "By hand" is measured against the series as it
- * was before the save, on that weekday. Each day is read in the zone its row
- * was generated in, so a new zone keeps a session's day.
+ * but its day in the NEW zone. A row's day is the one it was generated for, in
+ * the old zone, and the one it has in the new zone, where a kept row now
+ * stands: a second day only makes a planned row stricter. "By hand" is measured
+ * against the series as it was before the save, on the weekday the row was
+ * generated for.
  */
 async function withHandCuts(
   planned: readonly EventInsert[],
@@ -753,7 +758,7 @@ async function withHandCuts(
 ): Promise<PlannedRows> {
   const starts = planned.flatMap(({ startAt }) => startAt?.getTime() ?? [])
   if (starts.length === 0) return { rows: planned, read: [] }
-  const standing: StandingRow[] = await db
+  const rowsNear: StandingRow[] = await db
     .select({
       id: events.id,
       startAt: events.startAt,
@@ -771,24 +776,32 @@ async function withHandCuts(
         lte(events.startAt, new Date(Math.max(...starts) + SAME_DAY_REACH_MS)),
       ),
     )
-  const read: StandingRow[] = []
+  const standing = rowsNear.flatMap((row) => {
+    if (row.startAt === null) return []
+    const generated = localDayOf(current.timeZone, row.startAt)
+    const days = [generated.key, localDayOf(next.timeZone, row.startAt).key]
+    return [{ row, days, before: sharingOn(current, generated.weekday) }]
+  })
+  const read = new Set<StandingRow>()
   const rows = planned.map((row) => {
+    if (!row.startAt) return row
     const day = localDayOf(next.timeZone, row.startAt)
-    if (day === null) return row
-    const sameDay = standing.filter(
-      ({ startAt }) => localDayOf(current.timeZone, startAt)?.key === day.key,
-    )
+    const sameDay = standing.filter(({ days }) => days.includes(day.key))
     if (sameDay.length === 0) return row
-    read.push(...sameDay)
-    const before = sharingOn(current, day.weekday)
     const { visibility, locationVisible, descriptionVisible, details } = sameDay.reduce(
-      (kept, old) =>
-        keepHandCuts({ ...old, details: parseStoredDetails(old.details, 'event') }, before, kept),
+      (kept, { row: old, before }) => {
+        read.add(old)
+        return keepHandCuts(
+          { ...old, details: parseStoredDetails(old.details, 'event') },
+          before,
+          kept,
+        )
+      },
       sharingOn(next, day.weekday),
     )
     return { ...row, visibility, locationVisible, descriptionVisible, details }
   })
-  return { rows, read }
+  return { rows, read: [...read] }
 }
 
 /**

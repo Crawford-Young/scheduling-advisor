@@ -93,8 +93,9 @@ export interface SeriesPatternLink {
    */
   readonly ruleDays: readonly number[]
   /**
-   * What the series shares, which an "All in series" edit is measured against,
-   * as core does: its own blocks, not a weekday's, by id with no content.
+   * What the series shares, its blocks by id with no content. They are the
+   * series' own, not a weekday's, as core measures an "All in series" edit
+   * against; a rule change is measured against each weekday's.
    */
   readonly sharing: SharedParts
 }

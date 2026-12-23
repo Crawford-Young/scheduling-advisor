@@ -11,7 +11,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { events } from '@/db/schema'
+import { events, eventSeries } from '@/db/schema'
 import type { Sharing } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
@@ -34,6 +34,7 @@ import {
 } from './series-sharing-fixture'
 
 const HOUR_MS = 3_600_000
+const NOON = 12
 /** The session an "Every <Weekday>" edit is made on; every other day named here is its weekday too. */
 const EDITED = 3
 const HAND = 10
@@ -281,6 +282,11 @@ async function rowsOn(seriesId: string, day: number): Promise<string[]> {
     .map((row) => `${HOUR.format(row.startAt!)}: ${shares(row)}`)
 }
 
+/** 18:00 in Berlin on the same day: noon in New York, an hour off while only one has summer time. */
+function middayInNewYork(shared: string): unknown {
+  return expect.stringMatching(new RegExp(`^1[123]: ${shared}$`))
+}
+
 describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) => {
   const strict = { visibility: 'private' as const, details: [note('n1', false), note('n2', true)] }
   const STRICT = 'private location description n2'
@@ -313,6 +319,42 @@ describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) =>
 
     expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${ALL}`, `22: ${own}`])
   })
+
+  // 22:00 in New York is 04:00 the next day in Berlin, beside that day's new session.
+  it('in a new zone: the new one on the day it has there is as private', async () => {
+    const seriesId = await seedSeries({ ...seeded, byHand: { [HAND]: { ...strict, ...row } } })
+
+    await changeRule(seriesId, { timeZone: 'Europe/Berlin' })
+
+    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([middayInNewYork(STRICT)])
+    expect(await rowsOn(seriesId, PLAIN)).toEqual([middayInNewYork(ALL)])
+  })
+
+  it('in a new zone, its weekday with its own blocks: compared with those, not the next day’s', async () => {
+    const seriesId = await seedSeries({
+      ...seeded,
+      series: { details: [note('n1', true), note('n2', false)] },
+      // n1 is off as its weekday has it; n2 is on there, and off by hand.
+      byHand: {
+        [HAND]: {
+          visibility: 'private',
+          details: [note('n1', false), note('n2', false)],
+          ...row,
+        },
+      },
+    })
+    const own = [note('n1', false), note('n2', true)]
+    await db
+      .update(eventSeries)
+      .set({ dayVariants: [{ weekday: weekdayOf(HAND), details: own }] })
+      .where(eq(eventSeries.id, seriesId))
+
+    await changeRule(seriesId, { timeZone: 'Europe/Berlin', details: [...FRIENDS.details] })
+
+    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([
+      middayInNewYork('private location description n1'),
+    ])
+  })
 })
 
 describe('a fixed session', () => {
@@ -330,14 +372,37 @@ describe('a fixed session', () => {
   it('in a new zone it holds the day it has there, and the one on its old day is as private', async () => {
     const seriesId = await seedSeries({ byHand })
 
-    // 22:00 in New York is the next morning in Berlin; 18:00 in Berlin is noon in New York.
+    // 22:00 in New York is the next morning in Berlin.
     await changeRule(seriesId, { timeZone: 'Europe/Berlin' })
 
     expect(await rowsOn(seriesId, HAND)).toEqual([
-      expect.stringMatching(/^1[123]: private location description n1 n2$/),
+      middayInNewYork('private location description n1 n2'),
       OWN,
     ])
     expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([])
+  })
+})
+
+describe('a new zone far from the old one', () => {
+  // The last new session is 00:00 on `HAND` in Kiritimati (UTC+14), 41 hours
+  // before that day's 22:00 in New York (40 in summer time).
+  it('a session hands its sharing to its day, a day and a half earlier', async () => {
+    const seriesId = await seedSeries({ byHand: { [HAND]: { visibility: 'private' } } })
+
+    await changeRule(seriesId, {
+      startMinutes: 0,
+      timeZone: 'Pacific/Kiritimati',
+      until: at(HAND - 1, NOON),
+    })
+
+    // Kiritimati's midnight is the morning of the day before in New York.
+    expect(await sharesOn(seriesId, [HAND - 2, HAND - 1])).toEqual({
+      [HAND - 2]: ALL,
+      [HAND - 1]: 'private location description n1 n2',
+    })
+    const last = (await sessionsOf(seriesId)).at(-1)!
+    const apart = (at(HAND, START_HOUR).getTime() - last.startAt!.getTime()) / HOUR_MS
+    expect([40, 41]).toContain(apart)
   })
 })
 
