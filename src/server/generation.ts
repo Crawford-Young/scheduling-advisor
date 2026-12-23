@@ -128,7 +128,9 @@ export interface GenerationOptions {
    * `google_event_links` by `importedSkipSlots` for the sweep and a rule edit,
    * and by the sync. A caller with no `replacing` adds its kept starts here: the
    * sweep those of `keptInstanceStarts` (#900, #904), a sync's new series its
-   * `keptStartAtMs`.
+   * `keptStartAtMs`. `importedSkipSlots` also has the original slots of detached
+   * `instance` links (#898) and what an ended copy of the meeting kept (#900):
+   * its overrides' original slots and the days of its fixed rows.
    */
   readonly skipStartAtMs?: ReadonlySet<number>
   /**
@@ -136,9 +138,11 @@ export interface GenerationOptions {
    * `localDayKeys` keys (`skippedDays`), of the slots Google does not hold. A
    * slot on one gets no occurrence whatever its time, so a new time never
    * fills a day Google skips, nor stands beside an override on its original
-   * day. A rule edit's rebuild and the sweep pass both (#569). The sync writes
-   * the series from Google, so its own slots hold instants alone: it passes only
-   * the days of the fixed rows an ended series of the meeting left (#898).
+   * day. A rule edit's rebuild and the sweep pass both (#569), from every slot
+   * of `importedSkipSlots`, so those of detached `instance` links and of an
+   * ended copy hold their whole day too. The sync writes the series from Google,
+   * so its own slots hold instants alone: it passes only the days of the fixed
+   * rows an ended series of the meeting left (#898).
    */
   readonly skipLocalDays?: ReadonlySet<string>
   /**
