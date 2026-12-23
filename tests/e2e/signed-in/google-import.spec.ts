@@ -26,6 +26,7 @@ import {
   FAKE_GOOGLE_TEAM_EVENTS,
   FAKE_GOOGLE_TEAM_PREFIX,
 } from '../support/fake-google.mjs'
+import { integrationRow } from '../support/integrations'
 
 // cybond-specs#44 slice 3b: the Settings import picker end to end against the
 // fake Google (support/fake-google.mjs). Each test signs in as its OWN fresh
@@ -188,13 +189,16 @@ test('pick, sync, delete, reselect and disconnect with remove', async ({ page, u
 
   // Disconnect, removing imported events: the one marked fixed stays.
   await fixEventOf(userId, fixed.id)
-  const integrations = page.getByRole('region', { name: 'Integrations' })
-  await integrations.getByRole('button', { name: 'Disconnect' }).click()
+  const google = integrationRow(
+    page.getByRole('region', { name: 'Integrations' }),
+    'Google Calendar',
+  )
+  await google.getByRole('button', { name: 'Disconnect' }).click()
   const dialog = page.getByRole('alertdialog', { name: 'Disconnect Google Calendar?' })
   await expect(dialog.getByRole('radio', { name: 'Keep them in Cybond' })).toBeChecked()
   await dialog.getByRole('radio', { name: 'Remove upcoming ones' }).click()
   await dialog.getByRole('button', { name: 'Disconnect' }).click()
-  await expect(integrations.getByText(/^Not connected\./)).toBeVisible({
+  await expect(google.getByText(/^Not connected\./)).toBeVisible({
     timeout: SETTLE_TIMEOUT_MS,
   })
   await expect(importSection(page)).toHaveCount(0)

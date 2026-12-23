@@ -7,6 +7,8 @@ import {
   E2E_TIMEZONE,
   FAKE_GOOGLE_API_ROOT,
   FAKE_GOOGLE_PORT,
+  FAKE_MICROSOFT_API_ROOT,
+  FAKE_MICROSOFT_PORT,
   FAKE_UPSTASH_PORT,
   FEEDBACK_SERVER_ENV,
   FAKE_UPSTASH_URL,
@@ -17,6 +19,7 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from './tests/e2e/support/e2e-config'
 import { chromiumLaunchOptions } from './tests/e2e/support/chromium-launch'
+import { FAKE_MICROSOFT_CLIENT } from './tests/e2e/support/fake-microsoft.mjs'
 
 // Port is configurable so concurrent sessions can run e2e on a fresh port without
 // reusing another session's dev server. `next dev` reads PORT from the env itself.
@@ -30,8 +33,8 @@ const WEB_SERVER_TIMEOUT_MS = 120000
 const HELPER_SERVER_TIMEOUT_MS = 30000
 
 // Signed-in mode (E2E_PG_URL set): the dev server talks to a local Neon shim
-// over a seeded Postgres, a fake Upstash and a fake Google Calendar API,
-// instead of placeholders.
+// over a seeded Postgres, a fake Upstash, a fake Google Calendar API and a fake
+// Microsoft, instead of placeholders.
 // See "Signed-in e2e" in AGENTS.md.
 const FETCH_REDIRECT = fileURLToPath(
   new URL('./tests/e2e/support/neon-fetch-redirect.mjs', import.meta.url),
@@ -41,6 +44,9 @@ const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
       DATABASE_URL: E2E_DATABASE_URL,
       UPSTASH_REDIS_REST_URL: FAKE_UPSTASH_URL,
       E2E_GOOGLE_API_ROOT: FAKE_GOOGLE_API_ROOT,
+      E2E_MICROSOFT_API_ROOT: FAKE_MICROSOFT_API_ROOT,
+      OUTLOOK_CLIENT_ID: FAKE_MICROSOFT_CLIENT.id,
+      OUTLOOK_CLIENT_SECRET: FAKE_MICROSOFT_CLIENT.secret,
       E2E_NEON_ENDPOINT: NEON_E2E_ENDPOINT,
       E2E_NEON_SHIM_URL: NEON_SHIM_SQL_URL,
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import="${FETCH_REDIRECT}"`.trim(),
@@ -76,6 +82,13 @@ const helperServers: WebServerConfig[] = SIGNED_IN_ENABLED
         reuseExistingServer: false,
         timeout: HELPER_SERVER_TIMEOUT_MS,
         env: { E2E_FAKE_GOOGLE_PORT: String(FAKE_GOOGLE_PORT) },
+      },
+      {
+        command: 'node tests/e2e/support/fake-microsoft.mjs',
+        url: FAKE_MICROSOFT_API_ROOT,
+        reuseExistingServer: false,
+        timeout: HELPER_SERVER_TIMEOUT_MS,
+        env: { E2E_FAKE_MICROSOFT_PORT: String(FAKE_MICROSOFT_PORT) },
       },
     ]
   : []

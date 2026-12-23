@@ -155,6 +155,7 @@ export function CalendarConnectionRow({
     <Row
       label={connector.label}
       description={describe(connector, status, importWithoutConnection)}
+      stackTrailing={connect !== null && letGoControl !== null}
       trailing={
         connect && letGoControl ? (
           <div className="flex flex-wrap justify-end gap-2">

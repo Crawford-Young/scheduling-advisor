@@ -224,6 +224,13 @@ describe('IntegrationsSection', () => {
 
   // cybond-specs#63: the grant is gone, and the person is told until they act.
   describe('A connection that stopped working', () => {
+    it('puts its two buttons under the words on a phone, where both beside them leave no room', () => {
+      render(<IntegrationsSection {...PROPS} status="reconnect_needed" />)
+      const buttons = screen.getByRole('button', { name: 'Reconnect' }).parentElement!
+      expect(buttons).toContainElement(screen.getByRole('button', { name: 'Disconnect' }))
+      expect(buttons.parentElement).toHaveClass('max-md:w-full')
+    })
+
     it('says so, and offers Reconnect before Disconnect', async () => {
       mockConnect.mockResolvedValue(undefined)
       mockDisconnect.mockResolvedValue(undefined)

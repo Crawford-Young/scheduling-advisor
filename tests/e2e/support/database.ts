@@ -2581,6 +2581,47 @@ export async function googleConnectionOf(
   return row ?? null
 }
 
+/** `userId`'s Outlook connection as stored, or null. The refresh token only ever encrypted. */
+export async function outlookConnectionOf(userId: string): Promise<{
+  readonly providerAccountId: string
+  readonly status: string
+  readonly refreshToken: string | null
+} | null> {
+  const [row] = await db
+    .select({
+      providerAccountId: schema.connections.providerAccountId,
+      status: schema.connections.status,
+      refreshToken: schema.connections.refreshToken,
+    })
+    .from(schema.connections)
+    .where(and(eq(schema.connections.userId, userId), eq(schema.connections.provider, 'outlook')))
+  return row ?? null
+}
+
+/**
+ * An Outlook connection whose access token ran out and whose refresh token the
+ * fake Microsoft never gave: the next read finds the grant gone.
+ */
+export async function seedRevokedOutlook(userId: string, providerAccountId: string): Promise<void> {
+  await db.insert(schema.connections).values({
+    userId,
+    provider: 'outlook',
+    providerAccountId,
+    accessToken: encryptForDevServer('e2e-expired-access-token'),
+    refreshToken: encryptForDevServer('e2e-revoked-refresh-token'),
+    expiresAt: new Date(0),
+    scopes: 'openid email offline_access https://graph.microsoft.com/Calendars.Read',
+  })
+}
+
+/** Runs out `userId`'s Outlook access token, so the next read has to refresh it. */
+export async function expireOutlookAccess(userId: string): Promise<void> {
+  await db
+    .update(schema.connections)
+    .set({ expiresAt: new Date(0) })
+    .where(and(eq(schema.connections.userId, userId), eq(schema.connections.provider, 'outlook')))
+}
+
 /** When one of `userId`'s import calendars last synced, or null when it never has. */
 export async function importCalendarSyncedAt(
   userId: string,

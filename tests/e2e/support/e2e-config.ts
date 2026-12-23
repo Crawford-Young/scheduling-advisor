@@ -28,6 +28,7 @@ export const SIGNED_IN_SKIP_REASON =
 const DEFAULT_NEON_SHIM_PORT = 4600
 const DEFAULT_FAKE_UPSTASH_PORT = 4601
 const DEFAULT_FAKE_GOOGLE_PORT = 4602
+const DEFAULT_FAKE_MICROSOFT_PORT = 4603
 
 export const NEON_SHIM_PORT = Number(process.env.E2E_NEON_SHIM_PORT ?? DEFAULT_NEON_SHIM_PORT)
 export const FAKE_UPSTASH_PORT = Number(
@@ -42,6 +43,17 @@ export const FAKE_GOOGLE_PORT = Number(process.env.E2E_FAKE_GOOGLE_PORT ?? DEFAU
  * the app takes.
  */
 export const FAKE_GOOGLE_API_ROOT = `http://127.0.0.1:${FAKE_GOOGLE_PORT}/`
+
+export const FAKE_MICROSOFT_PORT = Number(
+  process.env.E2E_FAKE_MICROSOFT_PORT ?? DEFAULT_FAKE_MICROSOFT_PORT,
+)
+
+/**
+ * The fake Microsoft (support/fake-microsoft.mjs) as the app's
+ * `E2E_MICROSOFT_API_ROOT`, the same shape as Google's. Setting it is what
+ * turns Outlook on in the signed-in dev server.
+ */
+export const FAKE_MICROSOFT_API_ROOT = `http://127.0.0.1:${FAKE_MICROSOFT_PORT}/`
 
 /** Where the local Neon `/sql` shim listens (plain HTTP, loopback only). */
 export const NEON_SHIM_SQL_URL = `http://127.0.0.1:${NEON_SHIM_PORT}/sql`

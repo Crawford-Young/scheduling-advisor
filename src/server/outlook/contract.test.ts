@@ -12,7 +12,9 @@ import { mapGoogleRecurrence } from '@/lib/google-rrule'
 import { server as mockServer } from '../../../tests/mocks/server'
 import {
   FAKE_MICROSOFT_ACCOUNT,
+  FAKE_MICROSOFT_ACCOUNT_COOKIE,
   FAKE_MICROSOFT_CLIENT,
+  FAKE_MICROSOFT_REFUSAL_COOKIE,
   FAKE_OUTLOOK_ONE_OFF,
   FAKE_OUTLOOK_PRIMARY,
   FAKE_OUTLOOK_SERIES,
@@ -28,7 +30,13 @@ import {
   listOutlookEventsByUid,
   listOutlookInstances,
 } from './graph'
-import { connectUrl, exchangeCode, refreshTokens, type OutlookTokens } from './oauth'
+import {
+  connectRefusalOf,
+  connectUrl,
+  exchangeCode,
+  refreshTokens,
+  type OutlookTokens,
+} from './oauth'
 
 const DAY_MS = 86_400_000
 const credentials = {
@@ -53,18 +61,27 @@ afterAll(async () => {
   await new Promise((resolve) => fake.close(resolve))
 })
 
-async function agree() {
+/** Opens the consent page in a browser with these cookies, and reads where it sends the person. */
+async function answer(cookie: string) {
   const now = new Date()
   const ticket = newConnectTicket({
     userId: 'user-1',
     returnTo: '/settings',
     nowSeconds: Math.floor(now.getTime() / 1000),
   })
-  const back = await fetch(connectUrl(credentials.clientId, ticket), { redirect: 'manual' })
+  const back = await fetch(connectUrl(credentials.clientId, ticket), {
+    redirect: 'manual',
+    headers: { cookie },
+  })
   const location = new URL(back.headers.get('location')!)
   expect(location.pathname).toBe('/api/connect/outlook/callback')
   expect(location.searchParams.get('state')).toBe(ticket.state)
-  return { credentials, code: location.searchParams.get('code')!, ticket, now }
+  return { params: location.searchParams, ticket, now }
+}
+
+async function agree(cookie = '') {
+  const { params, ticket, now } = await answer(cookie)
+  return { credentials, code: params.get('code')!, ticket, now }
 }
 
 async function connect(): Promise<OutlookTokens> {
@@ -86,6 +103,19 @@ describe('connecting', () => {
     await expect(
       exchangeCode({ ...stolen, ticket: { ...stolen.ticket, verifier: 'x'.repeat(43) } }),
     ).resolves.toEqual({ kind: 'refused', reason: 'expired' })
+  })
+
+  it('connects the account the browser is signed in to', async () => {
+    const args = await agree(`${FAKE_MICROSOFT_ACCOUNT_COOKIE}=someone-else`)
+    await expect(exchangeCode(args)).resolves.toMatchObject({
+      account: { id: `${FAKE_MICROSOFT_ACCOUNT.tid}.someone-else` },
+    })
+  })
+
+  it.each(['cancelled', 'admin-approval'])('comes back %s when it is', async (reason) => {
+    const { params } = await answer(`${FAKE_MICROSOFT_REFUSAL_COOKIE}=${reason}`)
+    expect(params.has('code')).toBe(false)
+    expect(connectRefusalOf(params.get('error')!, params.get('error_description'))).toBe(reason)
   })
 
   it('refreshes with the newest refresh token, and reconnects with a spent one', async () => {

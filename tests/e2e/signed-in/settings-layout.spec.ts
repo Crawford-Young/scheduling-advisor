@@ -31,7 +31,10 @@ const EPSILON_PX = 1
 // empty line. Headroom of about 4%.
 // Time zone row joined Calendar (#362), measured 2026-12-10 at 375x812 with My templates:
 // 2.65 screens (2.55 without it), +~60px for one row with a description line. Headroom of about 4%.
-const MAX_SCREENS = 2.75
+// Outlook Calendar joined Integrations (cybond-specs#62; only where Outlook is on, as it is against
+// the fake Microsoft), measured 2026-12-23 at 375x812: 2.84 screens (2.73 without it), +74px for
+// one row with a two-line description. Headroom of about 4%.
+const MAX_SCREENS = 2.95
 
 test.use({ viewport: PHONE_VIEWPORT })
 

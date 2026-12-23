@@ -1,21 +1,24 @@
 # Outlook calendar import
 
-Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read, the mapping, the reader and what the sync does with full lists. There is no route, action or Settings row yet, and `readerFor` (`src/server/google-import/reader.ts`) refuses an Outlook calendar, so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "What a full list proves" says otherwise.
+Outlook to Cybond, one way (cybond-specs#62). Built whole, from Settings to the sync, and **off**: `OUTLOOK_CONNECT` (`src/server/outlook/config.ts`) is `false`, so in production nobody can connect and nothing of it shows. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "What a full list proves" says otherwise.
 
 ## The pieces
 
 - **One planner.** Outlook items are read into the Google shapes `src/server/google-import/plan.ts` takes (`GoogleEvent`, `GoogleCalendarListEntry`), so there is no second sync engine. `src/server/outlook/graph.ts` answers the same five questions as `google-calendar-read.ts`, and a sixth, `confirmOutlookEvents`. `src/server/outlook/reader.ts` puts them behind the sync's `CalendarReader`: stored calendar ids (`outlook:…`) come in and go out, and Graph only sees its own. It takes a function that returns a live access token, asked on every read, never a user id: the caller binds it to one person.
-- **Off unless configured.** `outlookCredentials()` (`src/server/outlook/config.ts`) is null unless both `OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET` are set. Every entry point must check it.
+- **Off, and off unless configured.** `outlookCredentials()` (`src/server/outlook/config.ts`) is the one gate, and every entry point must check it. It is null while `OUTLOOK_CONNECT` is `false`, and unless both `OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET` are set. The fake Microsoft (below) stands in for the constant, never for the two values. Before turning the constant on: check every point under "Unconfirmed", and register `<NEXT_PUBLIC_APP_URL>/api/connect/outlook/callback` as a redirect URI of the Entra app. While it is off, connect throws, the callback answers 404, no token is refreshed and Settings hides the row; only a disconnect still works, as letting go is always allowed. The privacy page's Microsoft section follows the constant alone, so it is hidden in the e2e too.
 - **Scopes:** `openid email offline_access` and Graph's `Calendars.Read`. Never a write scope. `$select` is built from the schema in `src/lib/outlook-events.ts`: guests, the organizer, the full body and meeting links are never asked for, so do not add them to that schema.
 - **Server-only.** `src/server/outlook/*` returns live tokens: never `'use server'`, and only the files listed in `tests/unit/outlook-boundary.test.ts` may import it. `tests/unit/server-core-boundary.test.ts` holds `src/server/signed-ticket.ts` to the server too.
 
 ## Sign-in (`oauth.ts`, `src/server/connections/connect-cookie.ts`)
 
+- `connectOutlookCalendar` (`src/server/actions/outlook-calendar.ts`) sends the person to Microsoft and `GET /api/connect/outlook/callback` takes the answer. One Outlook account per person: another one is refused (`other-account`) until they disconnect, because the imported calendars belong to the first. A refusal returns to `/settings?connect=<reason>`, whose words `connectNotice` holds.
 - Code flow with PKCE, outside Auth.js: connecting a calendar never signs anyone in or links a login.
 - `newConnectTicket` draws the state, nonce and verifier; `sealConnect` signs them with the user's id into the `__Host-cy_outlook` cookie (10 minutes). Google's connect flow uses the same module; a ticket for one provider never opens for the other. The callback calls `openConnect` with the id from `auth()` and must **clear the cookie on every outcome**. The cookie is signed, not encrypted: its holder can read the verifier, which is useless without the client secret. `src/server/signed-ticket.ts` is shared with the MCP consent cookie; each use has its own key label and MAC context. `connect-cookie.ts` also takes `randomToken` and `pkceChallengeOf` from `@/server/oauth/crypto`, the MCP OAuth server's module: a known coupling, so a change to either function changes this sign-in too.
 - `exchangeCode` returns `connected` or `refused` with a reason to show. `refreshTokens` returns `refreshed` or `reconnect`. A thrown `OutlookError` is our fault or Microsoft's: keep the connection and try later.
-- **Save both tokens after every refresh.** Microsoft replaces the refresh token each time. `src/server/services/impl/google-calendar.ts` saves only the access token and its expiry: do not copy that. Encrypt both with `encryptToken` before they are stored.
-- The account id is `<tid>.<sub>`. The email is for display only: it can change hands.
+- **Both tokens are saved after every refresh** (`outlookAccess` in `access.ts`, `saveRotatedTokens` in the store), because Microsoft replaces the refresh token each time. `src/server/services/impl/google-calendar.ts` saves only the access token and its expiry: do not copy that. The write holds only while the row still has the refresh token that was read, so of two runs at once the loser takes the winner's tokens, and a refused refresh marks the connection `reconnect_needed` only if it is still the one that failed.
+- **A 401 from Graph does not ask for a reconnect.** When Microsoft ends the access early, runs fail until the stored access token runs out (about an hour at most). The refresh after that is refused, and then the person is asked.
+- **Disconnect deletes the connection first** (`deleteOutlookConnection`), then keeps or removes the imports of Outlook calendars alone. Microsoft has no call that ends one app's grant, so Settings links to the two pages where a person can.
+- The account id is `<tid>.<sub>`. The email is not stored: it can change hands.
 - `OutlookError` carries a stage, a reason from a closed list and the HTTP status, never a URL, a token, an id or Microsoft's message. Log `outlookErrorFields(error)` and nothing more.
 
 ## Reading (`graph.ts`, `src/lib/outlook-events.ts`)
@@ -51,6 +54,12 @@ A reader with a `confirmAbsent` is one that lists in full on every run and sends
 - **Fallback series** are expanded again on every run that lists them, as neither their etag nor the list says that an occurrence changed or that new weeks are due. Each costs one `instances` read per run.
 - **Known limits.** After a series is revived, a later rebuild no longer knows the upcoming rows kept from its first life. A row that is completed or fixed between the read and the write keeps its link while its slot is refilled as well.
 
+## In the app
+
+- Settings: `calendar-connection-row.tsx` is the one row both providers use, with each one's words in `integrations-section.tsx`. `google-import-section.tsx` is the one picker, with the ids `google-import` and `outlook-import`. The calendar page's `ReconnectNotice` names the provider that stopped.
+- Everything after the pick is the Google import's: Sync now, the sync on opening the calendar, Restore and the notes on imported events. One provider failing does not stop the other, and they share the cap on calendars per round.
+- `tests/e2e/signed-in/outlook.spec.ts` drives connect, pick, import, two token refreshes, disconnect with "remove", both refusals from Microsoft, and a stopped connection through to its reconnect, with browser axe in both themes.
+
 ## Unconfirmed against a real account
 
 The fake server is written from Microsoft's documentation and from memory, so its tests prove the client matches our reading, not Microsoft. Check each of these with a real work account and a real personal account before anyone else gets the feature:
@@ -68,7 +77,8 @@ The fake server is written from Microsoft's documentation and from memory, so it
 11. Whether an event moved to another calendar is still found by id under the old one. If it is, it stays imported from both.
 12. Whether a series master's etag changes when only one occurrence is deleted or moved. We assume it does not.
 13. A `$batch` answers 404 for a deleted event, asked by its immutable id. Any other 4xx would keep a deleted event here for good.
+14. The two pages the row links to after a disconnect, `https://account.microsoft.com/privacy/app-access` (personal) and `https://myapps.microsoft.com` (work or school), list Cybond and can remove it. Only answers on Microsoft Q&A say so.
 
 ## The fake Microsoft
 
-`tests/e2e/support/fake-microsoft.mjs` serves the sign-in and Graph on one loopback root. It checks PKCE, spends each code and refresh token once, and refuses a Graph call without the `Prefer` header. `src/server/outlook/contract.test.ts` runs the real client against it over HTTP. The app reaches it through `E2E_MICROSOFT_API_ROOT`, which is ignored in production and takes only `http://127.0.0.1:<port>/`. Playwright does not start it yet: the slice that adds the Settings row does (port 4603 is free in `e2e-config.ts`).
+`tests/e2e/support/fake-microsoft.mjs` serves the sign-in and Graph on one loopback root. It checks PKCE, spends each code and refresh token once, and refuses a Graph call without the `Prefer` header. `src/server/outlook/contract.test.ts` runs the real client against it over HTTP. The app reaches it through `E2E_MICROSOFT_API_ROOT`, which is ignored in production and takes only `http://127.0.0.1:<port>/`. Playwright starts it with the signed-in helpers (`:4603`, `E2E_FAKE_MICROSOFT_PORT`), and its presence turns Outlook on there. Its consent page says yes at once. Two cookies on its own origin change that for one browser: `fake-microsoft-account` is the account to answer as (give each test its own), and `fake-microsoft-refusal` (`cancelled` or `admin-approval`) sends the person back without a code. It answers `invalid_grant` to a refresh token it never gave, which is how `seedRevokedOutlook` makes a revoked connection.
