@@ -6,7 +6,7 @@ import {
   Button,
   ChatFab,
   ChatPanel,
-  Spinner,
+  Skeleton,
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -18,6 +18,7 @@ import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import { useFabPosition } from '@/components/chat/use-fab-position'
+import { IconTooltip } from '@/components/layout/icon-tooltip'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
 import { writePendingProposals } from '@/lib/chat/pending-proposals'
@@ -47,6 +48,31 @@ const PANEL_ID = 'cy-chat-panel'
 // keeps the room; a full 44px box below md and on a touch screen (a tablet).
 const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11 pointer-coarse:size-11', HIT_AREA_CLASS)
 const NEW_CHAT_LABEL = 'New chat'
+const EXPAND_LABEL = 'Expand to full chat'
+const LOADING_LABEL = 'Loading chat'
+
+/** The conversation's shape while it loads: Cy's bubbles, the person's, the composer. */
+function ChatSkeleton(): React.JSX.Element {
+  return (
+    <div role="status" aria-label={LOADING_LABEL} className="flex h-full flex-col">
+      <div className="flex-1 space-y-4 p-4">
+        <div className="flex gap-2">
+          <Skeleton className="mt-0.5 size-7 shrink-0 rounded-full" />
+          <Skeleton className="h-14 w-3/4 rounded-2xl rounded-bl-md" />
+        </div>
+        <Skeleton className="ml-auto h-9 w-1/2 rounded-2xl rounded-br-md" />
+        <div className="flex gap-2">
+          <Skeleton className="mt-0.5 size-7 shrink-0 rounded-full" />
+          <Skeleton className="h-20 w-3/4 rounded-2xl rounded-bl-md" />
+        </div>
+      </div>
+      <div className="border-border flex gap-2 border-t p-3">
+        <Skeleton className="h-11 flex-1" />
+        <Skeleton className="size-11 shrink-0" />
+      </div>
+    </div>
+  )
+}
 
 interface PopupConversation {
   readonly id: string
@@ -353,11 +379,11 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       id={PANEL_ID}
       data-testid="chat-popup-panel"
       style={isPhone ? undefined : panelStyle}
-      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)] max-md:h-[min(560px,calc(100dvh-var(--tab-bar-clearance)-5rem))] max-md:w-[calc(100vw-2rem)]"
+      className="border-border bg-surface [&>div:first-child]:bg-surface-raised inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] overflow-hidden rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)] max-md:h-[min(560px,calc(100dvh-var(--tab-bar-clearance)-5rem))] max-md:w-[calc(100vw-2rem)]"
       header={
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {/* On a phone the header has no room for both: the title outranks the avatar. */}
-          <CyAvatar size="sm" className="max-[420px]:hidden" />
+          <CyAvatar size="sm" className="max-sm:hidden" />
           {/* Wraps between words, at most two lines; the tooltip holds the rest. */}
           <TooltipProvider>
             <Tooltip>
@@ -380,40 +406,41 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
               one menu and the title keeps the header. From md New chat is its
               own button; a phone's header has no room, so it joins the menu. */}
           {!isPhone && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={NEW_CHAT_LABEL}
-              title={NEW_CHAT_LABEL}
-              onClick={handleNewChat}
-              className={HEADER_ICON_BUTTON_CLASS}
-            >
-              <SquarePen className="h-4 w-4" aria-hidden="true" />
-            </Button>
+            <IconTooltip label={NEW_CHAT_LABEL}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={NEW_CHAT_LABEL}
+                onClick={handleNewChat}
+                className={HEADER_ICON_BUTTON_CLASS}
+              >
+                <SquarePen className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </IconTooltip>
           )}
           <ChatOptionsMenu
             model={model}
             onModelChange={handleModelChange}
             onNewChat={isPhone ? handleNewChat : undefined}
           />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Expand to full chat"
-            onClick={() => void handleExpand()}
-            className={HEADER_ICON_BUTTON_CLASS}
-          >
-            <Maximize2 className="h-4 w-4" aria-hidden="true" />
-          </Button>
+          <IconTooltip label={EXPAND_LABEL}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={EXPAND_LABEL}
+              onClick={() => void handleExpand()}
+              className={HEADER_ICON_BUTTON_CLASS}
+            >
+              <Maximize2 className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </IconTooltip>
         </>
       }
     >
       {isLoading ? (
-        <div className="flex h-full items-center justify-center">
-          <Spinner />
-        </div>
+        <ChatSkeleton />
       ) : (
         <ChatSurface
           key={surfaceKey}

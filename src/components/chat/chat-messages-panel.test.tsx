@@ -32,7 +32,8 @@ vi.mock('@/lib/login-callback', async (importOriginal) => ({
   redirectToLogin: redirectToLoginMock,
 }))
 
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
   Textarea: ({
     value,
     onChange,
@@ -257,6 +258,70 @@ describe('ChatMessagesPanel', () => {
   it('renders empty state when no messages', () => {
     render(<ChatMessagesPanel messages={[]} {...noopFns} />)
     expect(screen.getByText('Ask me anything about your schedule.')).toBeInTheDocument()
+  })
+
+  describe('starter prompts (cybond-specs#56)', () => {
+    const STARTERS = [
+      'What does my week look like?',
+      'Find an hour for a workout tomorrow',
+      'Help me plan tomorrow',
+    ]
+    const group = (): HTMLElement | null =>
+      screen.queryByRole('group', { name: 'Suggested questions' })
+
+    it('offers three 44px prompts under the greeting', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} />)
+      const chips = within(group() as HTMLElement).getAllByRole('button')
+      expect(chips.map((chip) => chip.textContent)).toEqual(STARTERS)
+      for (const chip of chips) expect(chip).toHaveClass('min-h-11')
+    })
+
+    it('fills the composer and focuses it, sending nothing', () => {
+      const setInput = vi.fn()
+      const handleSubmit = vi.fn()
+      render(
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          setInput={setInput}
+          handleSubmit={handleSubmit}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'What does my week look like?' }))
+      expect(setInput).toHaveBeenCalledExactlyOnceWith('What does my week look like?')
+      expect(handleSubmit).not.toHaveBeenCalled()
+      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
+    })
+
+    it('stays while the draft is one of them, so another can be picked', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} input="Help me plan tomorrow" />)
+      expect(group()).toBeInTheDocument()
+    })
+
+    it('never offers to overwrite a draft of the person’s own', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} input="Move gym" />)
+      expect(group()).not.toBeInTheDocument()
+    })
+
+    it('goes once there are messages, while a reply is on its way, and without a composer', () => {
+      const { rerender } = render(
+        <ChatMessagesPanel messages={[textMessage('1', 'user', 'Hi')]} {...noopFns} />,
+      )
+      expect(group()).not.toBeInTheDocument()
+      rerender(<ChatMessagesPanel messages={[]} {...noopFns} isLoading />)
+      expect(group()).not.toBeInTheDocument()
+      rerender(
+        <ChatMessagesPanel messages={[]} {...noopFns} inputReplacement={<p>Out of tokens</p>} />,
+      )
+      expect(group()).not.toBeInTheDocument()
+    })
+
+    it.each(['light', 'dark'])('has no axe violations in %s', async (theme) => {
+      document.documentElement.className = theme
+      const { container } = render(<ChatMessagesPanel messages={[]} {...noopFns} />)
+      expect(await axe(container)).toHaveNoViolations()
+      document.documentElement.className = ''
+    })
   })
 
   it('renders user message', () => {

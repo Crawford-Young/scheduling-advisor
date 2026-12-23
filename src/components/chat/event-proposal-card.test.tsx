@@ -418,11 +418,17 @@ describe('EventProposalCard', () => {
     expect(screen.getByRole('button', { name: 'Deny: Standup' })).toBeInTheDocument()
   })
 
-  it('gives Confirm and Deny a 40px hit area without growing their 32px circles', () => {
+  it('gives Confirm and Deny 44px circles on touch, and 32px with a 40px hit area elsewhere', () => {
     render(<EventProposalCard {...baseProps()} />)
     for (const name of ['Confirm: Standup', 'Deny: Standup']) {
       const button = screen.getByRole('button', { name })
-      expect(button).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+      expect(button).toHaveClass(
+        'h-8',
+        'w-8',
+        'max-md:size-11',
+        'pointer-coarse:size-11',
+        ...HIT_AREA_CLASS.split(' '),
+      )
     }
     // 8px apart, so the two 4px overhangs meet without overlapping.
     expect(screen.getByRole('button', { name: 'Deny: Standup' }).parentElement).toHaveClass('gap-2')

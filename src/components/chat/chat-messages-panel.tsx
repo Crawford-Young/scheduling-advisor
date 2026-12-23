@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { ArrowDown, Send } from 'lucide-react'
+import { IconTooltip } from '@/components/layout/icon-tooltip'
 import { ActionCardBatch } from '@/components/chat/action-card-batch'
 import { ProposeEventResult, ToolResultRenderer } from '@/components/chat/tool-result-renderer'
 import type {
@@ -58,6 +59,14 @@ function scrollBehavior(): ScrollBehavior {
 // cybond-specs#50: new content is followed only from this close to the end.
 const FOLLOW_THRESHOLD_PX = 80
 const JUMP_TO_LATEST_LABEL = 'Jump to latest message'
+const SEND_LABEL = 'Send'
+// cybond-specs#56: what an empty chat offers to ask. A press only fills the
+// composer: the person reads it, edits it and sends it.
+const STARTER_PROMPTS: readonly string[] = [
+  'What does my week look like?',
+  'Find an hour for a workout tomorrow',
+  'Help me plan tomorrow',
+]
 // The log takes focus after a jump, so it is a named region.
 const LOG_LABEL = 'Chat messages'
 
@@ -371,6 +380,18 @@ export function ChatMessagesPanel({
     scrollToLatest()
   }
 
+  // Only over an empty composer or another starter, never the person's own draft.
+  const offersStarters =
+    messages.length === 0 &&
+    inputReplacement === undefined &&
+    !isLoading &&
+    (input === '' || STARTER_PROMPTS.includes(input))
+
+  function pickStarter(prompt: string): void {
+    setInput(prompt)
+    composerRef.current?.focus()
+  }
+
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -398,6 +419,26 @@ export function ChatMessagesPanel({
               <p className="text-muted-foreground text-center text-sm">
                 Ask me anything about your schedule.
               </p>
+              {offersStarters && (
+                <div
+                  role="group"
+                  aria-label="Suggested questions"
+                  className="flex flex-wrap justify-center gap-2"
+                >
+                  {STARTER_PROMPTS.map((prompt) => (
+                    <Button
+                      key={prompt}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 rounded-full"
+                      onClick={() => pickStarter(prompt)}
+                    >
+                      {prompt}
+                    </Button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {messages.map((message, index) => {
@@ -555,16 +596,18 @@ export function ChatMessagesPanel({
           <div ref={bottomRef} />
         </div>
         {scrolledUp && (
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            aria-label={JUMP_TO_LATEST_LABEL}
-            onClick={jumpToLatest}
-            className="bg-background absolute bottom-3 left-1/2 size-11 -translate-x-1/2 rounded-full shadow-md"
-          >
-            <ArrowDown className="h-4 w-4" aria-hidden />
-          </Button>
+          <IconTooltip label={JUMP_TO_LATEST_LABEL}>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={JUMP_TO_LATEST_LABEL}
+              onClick={jumpToLatest}
+              className="bg-background absolute bottom-3 left-1/2 size-11 -translate-x-1/2 rounded-full shadow-md"
+            >
+              <ArrowDown className="h-4 w-4" aria-hidden />
+            </Button>
+          </IconTooltip>
         )}
       </div>
 
@@ -589,15 +632,17 @@ export function ChatMessagesPanel({
               rows={1}
               className="max-h-32 min-h-11 flex-1 resize-none"
             />
-            <Button
-              type="submit"
-              size="icon"
-              disabled={isLoading || !input.trim()}
-              className="size-11 shrink-0"
-            >
-              <Send className="h-4 w-4" aria-hidden />
-              <span className="sr-only">Send</span>
-            </Button>
+            <IconTooltip label={SEND_LABEL}>
+              <Button
+                type="submit"
+                size="icon"
+                disabled={isLoading || !input.trim()}
+                className="size-11 shrink-0"
+              >
+                <Send className="h-4 w-4" aria-hidden />
+                <span className="sr-only">{SEND_LABEL}</span>
+              </Button>
+            </IconTooltip>
           </div>
           {composerError !== undefined && (
             <p role="alert" className="text-destructive-text mt-1 text-sm">
