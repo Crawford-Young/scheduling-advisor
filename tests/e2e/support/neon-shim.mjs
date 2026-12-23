@@ -67,10 +67,23 @@ function shapeResult(result) {
   }
 }
 
+// How often each session token was looked up (the Auth.js adapter's session and
+// user join, bound to the token), for signed-in/session-read.spec.ts. Counted
+// per token, so specs running in parallel never add to each other's numbers.
+const SESSION_READ = /from "sessions" inner join "users"/i
+const sessionReads = new Map()
+
+function countSessionRead(query, params) {
+  if (!SESSION_READ.test(query)) return
+  const token = params?.[0]
+  sessionReads.set(token, (sessionReads.get(token) ?? 0) + 1)
+}
+
 // Always the extended protocol, even with no params: like Neon's HTTP endpoint
 // it runs ONE statement per request, so a multi-statement string (a migration
 // missing a `--> statement-breakpoint`) errors here as it would in production.
 function runQuery(client, { query, params }) {
+  countSessionRead(query, params)
   return client.query({
     text: query,
     values: params ?? [],
@@ -115,6 +128,10 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify(body))
   }
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true })
+  if (req.method === 'GET' && req.url?.startsWith('/session-reads?')) {
+    const token = new URL(req.url, 'http://127.0.0.1').searchParams.get('token')
+    return send(200, { count: sessionReads.get(token) ?? 0 })
+  }
   if (req.method !== 'POST' || !req.url?.startsWith('/sql'))
     return send(404, { message: 'not found' })
 

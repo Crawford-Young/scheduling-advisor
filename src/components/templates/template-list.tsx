@@ -1,6 +1,7 @@
 'use client'
 import * as React from 'react'
-import { Plus } from 'lucide-react'
+import { LayoutTemplate, Plus } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -180,13 +181,14 @@ export function TemplateList({
       </div>
       <div ref={rootRef}>
         {list.length === 0 ? (
-          <p
-            data-focus-key={EMPTY_KEY}
-            tabIndex={-1}
-            className="text-muted-foreground py-2 text-sm outline-none"
-          >
-            No templates yet. Choose New template, or Save as template on an event.
-          </p>
+          <div data-focus-key={EMPTY_KEY} tabIndex={-1} className="outline-none">
+            <EmptyPanel
+              icon={LayoutTemplate}
+              title="No templates yet"
+              description="Choose New template, or Save as template on an event."
+              className="py-6"
+            />
+          </div>
         ) : (
           <ul className="divide-border divide-y">
             {list.map((template) => (

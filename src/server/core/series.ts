@@ -21,7 +21,7 @@ import {
   type UpdateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { NOT_FOUND } from '@/lib/refusals'
+import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { keepStoredShared } from '@/lib/changed-sharing'
@@ -65,6 +65,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -117,6 +118,8 @@ export const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
 /** Lives in the pure `src/lib/fixed-refusals.ts`, so the client can toast it (#888). */
 export { SERIES_FIXED }
+/** Lives in the import-free `src/lib/refusals.ts`; the MCP write tools take it from here. */
+export { SERIES_MERGED }
 export const CREATE_FAILED = "Couldn't create this series. Try again."
 
 const OCCURRENCES_UPDATE_ERROR =
@@ -284,6 +287,33 @@ function fixedOccurrences(seriesId: string, userId: string): SQL {
 /** This series' own row. */
 function ownSeriesRow(seriesId: string, userId: string): SQL {
   return allOf(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+}
+
+/**
+ * This series' own row while it stands on its own: a series merged into
+ * another (cybond-specs#57) takes no write, so a merge that lands between a
+ * writer's read and its write leaves the row as the merge wrote it.
+ */
+function standingSeriesRow(seriesId: string, userId: string): SQL {
+  return allOf(ownSeriesRow(seriesId, userId), sql`${eventSeries.mergedIntoId} is null`)
+}
+
+const SHARING_FIELDS = ['visibility', 'locationVisible', 'descriptionVisible'] as const
+
+/**
+ * The last statement of a batch whose series write changes the sharing of
+ * `read` (cybond-specs#57): the mark on the merge that made it, if one did.
+ * None when `values` keeps the sharing as read.
+ */
+function sharingMarks(
+  userId: string,
+  read: SeriesRow,
+  values: PgUpdateSetSource<typeof eventSeries>,
+): BatchItem<'pg'>[] {
+  const changed = SHARING_FIELDS.some(
+    (field) => values[field] !== undefined && values[field] !== read[field],
+  )
+  return changed ? [sharingSetMark(userId, read.id)] : []
 }
 
 /** The rule columns a series writer reads and writes back (#851). */
@@ -1455,6 +1485,7 @@ async function editRule(
       // (cybond-specs#46), on that weekday alone even when the whole rule was
       // rebuilt, and the series' own new one on the rest (#888).
       ...fillWrites(upcoming, zone, fills, now),
+      ...sharingMarks(userId, current, values),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
     // nothing. With rows, the series FK refuses the INSERT and the batch throws.
@@ -1515,13 +1546,14 @@ async function carryToOccurrences(
       .update(eventSeries)
       .set({ ...values, updatedAt: SERIES_STAMP })
       .where(
+        // A rule as read holds `until`, which a merge ends: it covers a merge too.
         asRead
           ? allOf(
               ownSeriesRow(seriesId, userId),
               ruleAsRead(read),
               ...(variantsWritten ? [seriesSharingAsRead(read)] : []),
             )
-          : ownSeriesRow(seriesId, userId),
+          : standingSeriesRow(seriesId, userId),
       )
       .returning()
     const held = asRead ? [ruleWriteHeld(seriesId, userId)] : []
@@ -1540,6 +1572,7 @@ async function carryToOccurrences(
       ...retracked,
       ...unshared,
       ...filled,
+      ...sharingMarks(userId, read, values),
     ])
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
@@ -1561,6 +1594,8 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
   if (!current) return { error: NOT_FOUND }
+  // cybond-specs#57: a merged-away series keeps its past; changes go to the merged series.
+  if (current.mergedIntoId) return { error: SERIES_MERGED }
 
   // A form's blocks keep the stored Shared where the person did not change it.
   const storedDetails = parseStoredDetails(current.details, 'series')
@@ -1831,11 +1866,13 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       if ('error' in carriedSave) return carriedSave
       updated = carriedSave.data
     } else {
-      const [row] = await db
+      const write = db
         .update(eventSeries)
         .set({ ...values, updatedAt: SERIES_STAMP })
-        .where(ownSeriesRow(id, userId))
+        .where(standingSeriesRow(id, userId))
         .returning()
+      const marks = sharingMarks(userId, current, values)
+      const [row] = marks.length > 0 ? (await db.batch([write, ...marks]))[0] : await write
       if (!row) return { error: NOT_FOUND }
       updated = row
     }
@@ -1929,7 +1966,9 @@ export async function countKeptFixedOccurrencesFor(
  * whose statements each see what another transaction committed before it ran)
  * keeps the series row. When the occurrences' DELETE took rows first, the call
  * answers `SERIES_PARTLY_DELETED`, either way, since those rows are gone
- * (#281); otherwise the refusal. A write that throws
+ * (#281); otherwise the refusal. A series merged into another
+ * (cybond-specs#57) is never deleted: it answers `SERIES_MERGED`, and its
+ * upcoming rows already went to the merged series. A write that throws
  * deleted nothing (one statement, or one batch) and answers
  * `SERIES_DELETE_FAILED`, logged by the error's class name.
  */
@@ -1945,9 +1984,11 @@ export async function deleteSeriesFor(
   const now = new Date()
   const guarded = options.unlessFixed === true
   const seriesRow = ownSeriesRow(id, userId)
+  // A series merged into another keeps its row, its past and its merge record.
+  const standing = standingSeriesRow(id, userId)
   const upcoming = futurePendingOccurrences(id, userId, now)
   let occurrences: SQL
-  let series = seriesRow
+  let series = standing
   if (guarded) {
     const noFixedOccurrence = notExists(
       db.select({ id: events.id }).from(events).where(fixedOccurrences(id, userId)),
@@ -1962,7 +2003,7 @@ export async function deleteSeriesFor(
       noFixedSeries,
       noFixedOccurrence,
     )
-    series = allOf(seriesRow, eq(eventSeries.fixed, false), noFixedOccurrence)
+    series = allOf(standing, eq(eventSeries.fixed, false), noFixedOccurrence)
   } else {
     occurrences = allOf(
       upcoming,
@@ -2026,14 +2067,16 @@ export async function deleteSeriesFor(
       logger.info({ userId, seriesId: id, mode }, 'Series partly deleted')
       return { error: SERIES_PARTLY_DELETED }
     }
-    if (!guarded) return { error: NOT_FOUND }
-    // A series row that is still there was kept by the condition above.
+    // A series row that is still there was kept by the condition above: it
+    // was merged into another, or (guarded) something of it is fixed.
     const [kept] = await db
-      .select({ id: eventSeries.id })
+      .select({ mergedIntoId: eventSeries.mergedIntoId })
       .from(eventSeries)
       .where(seriesRow)
       .limit(1)
-    return { error: kept ? SERIES_FIXED : NOT_FOUND }
+    if (!kept) return { error: NOT_FOUND }
+    if (kept.mergedIntoId) return { error: SERIES_MERGED }
+    return { error: guarded ? SERIES_FIXED : NOT_FOUND }
   }
 
   revalidatePath('/calendar')

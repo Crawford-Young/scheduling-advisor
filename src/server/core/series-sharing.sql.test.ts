@@ -253,6 +253,8 @@ describe('"All in series" and what the other sessions keep', () => {
       if (sql.startsWith('select "freq"')) {
         return [[...rule, ...sharingAnswer({ ...SHARED, ...series })]]
       }
+      // The commit point answers the standing series.
+      if (sql.startsWith('select 1 /')) return [[1]]
       return sql.startsWith('update') ? [[EVENT]] : []
     }
   }
@@ -394,7 +396,7 @@ describe('"All in series" and what the other sessions keep', () => {
     ['than the series', {}],
     ['than the edited row alone', { series: { visibility: 'private', details: [note(false)] } }],
     ['than the series alone', { edited: { visibility: 'private', details: [note(false)] } }],
-  ] as const)('stricter %s: the cut follows onto every row, last in the batch', async (_, from) => {
+  ] as const)('stricter %s: the cut follows onto every row, the mark after it', async (_, from) => {
     stored(from as Stored)
     await save({ visibility: 'busy', details: [note(false)] })
 
@@ -406,6 +408,7 @@ describe('"All in series" and what the other sessions keep', () => {
       'select 1 /',
       'update "events" set',
       'update "events" set',
+      'update "series_merges" set',
     ])
     const { call } = occurrenceUpdates()[1]!
     const where = call.sql.split('"updated_at" = ? where ')[1]!

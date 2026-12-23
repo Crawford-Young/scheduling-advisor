@@ -10,12 +10,14 @@
 // plain and import-only for the same reason.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, isNotNull, lt, or } from 'drizzle-orm'
+import { and, eq, gte, inArray, isNotNull, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { mergeRoots } from '@/lib/series-merge'
 import { hasCheckIn } from '@/server/check-in-kept'
 import { importedSkipSlots, keptInstanceStarts } from '@/server/google-import/skip-slots'
 import { writeGuardedGenerations, type GuardedWrite } from '@/server/guarded-generation'
+import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -153,7 +155,10 @@ export interface GenerationOptions {
  * Dedupe guard: an existing event within the window, of any status, counts
  * as "already generated" when it carries this series' `seriesId` (#797: a
  * completed one was missed while the read took pending rows alone, so a rule
- * edit put a second row on its slot). (The old
+ * edit put a second row on its slot), or that of a series merged into it, at
+ * any depth (cybond-specs#57): a merge leaves a source's upcoming event that
+ * is done or checked in on the source, so the merged series' rebuild gives
+ * its slot no twin. The same family is read for `skipStartedDay`. (The old
  * 0021-transition `activityId` arm went with the column in migration 0028:
  * rows from the retired activity-schedule sweep all lie months in the past,
  * outside any window this generates into.)
@@ -176,7 +181,7 @@ export async function planSeriesGeneration(
         eq(events.userId, series.userId),
         gte(events.startAt, window.from),
         lt(events.startAt, window.to),
-        eq(events.seriesId, series.id),
+        inArray(events.seriesId, seriesFamilyOf([series.id], series.userId)),
       ),
     )
   const started =
@@ -205,7 +210,7 @@ async function readStartedRows(
     .where(
       and(
         eq(events.userId, series.userId),
-        eq(events.seriesId, series.id),
+        inArray(events.seriesId, seriesFamilyOf([series.id], series.userId)),
         lt(events.startAt, window.from),
         or(
           gte(events.startAt, dayStart),
@@ -322,11 +327,15 @@ function planFromRows(
 /**
  * Every one of `userId`'s series' rows in the window, in one read, by series
  * (cybond-specs#53): each series plans from its own, as its own read would
- * have returned them.
+ * have returned them. A row of a series merged into another goes to the
+ * series it was merged up into (`rootOf`, cybond-specs#57), as the family
+ * read of `planSeriesGeneration` returns it; a merged-away series has ended,
+ * so it plans nothing either way.
  */
 async function seriesWindowRows(
   userId: string,
   window: GenerationWindow,
+  rootOf: ReadonlyMap<string, string>,
 ): Promise<Map<string, WindowRow[]>> {
   const rows = await db
     .select({ seriesId: events.seriesId, ...windowColumns() })
@@ -342,8 +351,9 @@ async function seriesWindowRows(
   const bySeries = new Map<string, WindowRow[]>()
   for (const { seriesId, ...row } of rows) {
     if (seriesId === null) continue
-    const own = bySeries.get(seriesId)
-    if (own === undefined) bySeries.set(seriesId, [row])
+    const planner = rootOf.get(seriesId) ?? seriesId
+    const own = bySeries.get(planner)
+    if (own === undefined) bySeries.set(planner, [row])
     else own.push(row)
   }
   return bySeries
@@ -394,7 +404,7 @@ export async function generateEvents(userId: string): Promise<number> {
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
   const [windowRows, skipSlots, kept] = await Promise.all([
-    seriesWindowRows(userId, window),
+    seriesWindowRows(userId, window, mergeRoots(rows)),
     importedSkipSlots(userId),
     keptInstanceStarts(userId),
   ])

@@ -14,7 +14,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { CalendarRange, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { Button } from '@/lib/ui'
+import { Button, Skeleton } from '@/lib/ui'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
 import {
@@ -171,6 +171,9 @@ function keyOf(row: EventsListRowData): string {
   return `${row.kind}-${row.kind === 'series' ? row.series.id : row.event.id}`
 }
 
+/** Placeholder rows shown while Past loads. */
+const PAST_SKELETON_ROWS = [1, 2, 3]
+
 interface GroupSectionProps extends Omit<EventsListProps, 'groups' | 'view' | 'openSeries'> {
   readonly group: GroupKey
   readonly data: EventRowGroup
@@ -243,9 +246,12 @@ function GroupSection({
       </h2>
       <div id={regionId} hidden={!open} className="space-y-2">
         {loading ? (
-          <p role="status" className="text-muted-foreground text-sm">
-            Loading past events…
-          </p>
+          <div role="status" className="space-y-2">
+            <span className="sr-only">Loading past events…</span>
+            {PAST_SKELETON_ROWS.map((row) => (
+              <Skeleton key={row} className="h-14 w-full rounded-lg" />
+            ))}
+          </div>
         ) : (
           <ul ref={listRef} aria-labelledby={toggleId}>
             {shown.map((row) => (
