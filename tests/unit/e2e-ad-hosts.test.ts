@@ -1,3 +1,5 @@
+// @vitest-environment node
+// Importing Playwright under happy-dom makes it request localhost:3000.
 import { describe, it, expect } from 'vitest'
 import { isAdHost } from '../e2e/support/test'
 

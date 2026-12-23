@@ -24,8 +24,9 @@ export function isAdHost(hostname: string): boolean {
 }
 
 /**
- * Playwright's `test` for signed-in specs: no page ever loads the real ad
- * script, so no run depends on the network or on a live ad's box.
+ * Playwright's `test` for signed-in specs: no page of the test's own `context`
+ * loads the real ad script, so no run depends on the network or on a live ad's
+ * box. A context a spec opens itself (`browser.newContext()`) is not covered.
  */
 export const test = base.extend({
   context: async ({ context }, provide) => {
