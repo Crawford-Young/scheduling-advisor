@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, TriangleAlert, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { createEvent } from '@/server/actions/events'
@@ -360,6 +361,8 @@ export function EventProposalCard({
     )
   }
 
+  const confirm = useTrackedSave(handleConfirm)
+
   function handleDenyClick(): void {
     setState('denying')
   }
@@ -426,7 +429,7 @@ export function EventProposalCard({
                   variant="ghost"
                   size="icon"
                   aria-label={`Confirm: ${title}`}
-                  onClick={handleConfirm}
+                  onClick={confirm}
                   disabled={submitting}
                   className={CONFIRM_BUTTON_CLASS}
                 >
@@ -457,7 +460,7 @@ export function EventProposalCard({
               variant="outline"
               size="sm"
               aria-label="Retry"
-              onClick={handleConfirm}
+              onClick={confirm}
               disabled={submitting}
               className="shrink-0"
             >

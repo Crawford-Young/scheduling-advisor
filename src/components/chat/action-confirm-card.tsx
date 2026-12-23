@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import {
@@ -86,6 +87,8 @@ export function ActionConfirmCard({
     settle(outcome)
   }
 
+  const confirm = useTrackedSave(handleConfirm)
+
   function handleDenyClick(): void {
     setRefusal(null)
     setState('denying')
@@ -132,7 +135,7 @@ export function ActionConfirmCard({
                 variant="ghost"
                 size="icon"
                 aria-label={`Confirm: ${action}`}
-                onClick={handleConfirm}
+                onClick={confirm}
                 disabled={submitting || bulk?.busy === true}
                 className={CONFIRM_BUTTON_CLASS}
               >

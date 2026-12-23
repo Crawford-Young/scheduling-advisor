@@ -22,6 +22,7 @@ import { isStoppedEarlyMessage, STOPPED_EARLY_NOTE } from '@/lib/chat/turn-endin
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_PAYMENT_REQUIRED } from '@/lib/chat/final-error'
+import { confirmedRows } from '@/lib/chat/confirmed-record'
 import { SIGN_IN_AGAIN_LABEL, SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
@@ -245,7 +246,8 @@ export interface ChatMessagesPanelProps {
   readonly composerError?: string
   // Said above the composer, or above what replaces it (cybond-specs#50).
   readonly notice?: string
-  readonly append: (message: ChatAppendMessage) => void
+  /** `replyId` is the reply whose card sent the line; a carried card has none. */
+  readonly append: (message: ChatAppendMessage, replyId?: string) => void
   readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
   readonly onItemConfirmed?: (
     action: string,
@@ -397,6 +399,13 @@ export function ChatMessagesPanel({
     scrollToLatest()
   }
 
+  // Retry's button unmounts on press too. Called bare, so the click event never
+  // reaches regenerate (#486).
+  function retryFromRow(): void {
+    logRef.current?.focus({ preventScroll: true })
+    onRetry?.()
+  }
+
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -438,8 +447,7 @@ export function ChatMessagesPanel({
                     <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
                       <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
                       {retryable && (
-                        // A bare call: the click event must never reach regenerate (#486).
-                        <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
+                        <Button type="button" variant="ghost" size="sm" onClick={retryFromRow}>
                           {RETRY_LABEL}
                         </Button>
                       )}
@@ -447,7 +455,21 @@ export function ChatMessagesPanel({
                   </div>
                 )
               }
+              const confirmed = confirmedRows(message)
+              if (confirmed !== undefined) {
+                return (
+                  <div key={message.id} className="flex justify-start gap-2">
+                    <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                    <div className="bg-surface-raised flex min-w-0 flex-col gap-1 rounded-lg px-3 py-2 break-words">
+                      {confirmed.map((row, i) => (
+                        <LiveNote key={i} text={row} />
+                      ))}
+                    </div>
+                  </div>
+                )
+              }
               const text = extractText(message.parts)
+              const appendFromReply = (line: ChatAppendMessage): void => append(line, message.id)
               if (message.role === 'user' && isHiddenSignal(text)) return null
               // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
               const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
@@ -479,7 +501,7 @@ export function ChatMessagesPanel({
                       <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
                     )}
                     {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
-                    <ActionCardBatch append={append} onItemConfirmed={onItemConfirmed}>
+                    <ActionCardBatch append={appendFromReply} onItemConfirmed={onItemConfirmed}>
                       {message.parts.map((part) => {
                         const toolResult = toToolResultPart(part)
                         if (!toolResult) return null
@@ -487,7 +509,7 @@ export function ChatMessagesPanel({
                           <ToolResultRenderer
                             key={toolResult.toolCallId}
                             toolInvocation={toolResult}
-                            append={append}
+                            append={appendFromReply}
                             onScheduleUpdate={onScheduleUpdate}
                             onItemConfirmed={onItemConfirmed}
                             onEventProposed={onEventProposed}
@@ -549,7 +571,9 @@ export function ChatMessagesPanel({
                       size="sm"
                       // Bare calls: the click event must never reach regenerate (#486).
                       onClick={() =>
-                        (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
+                        (recovery.action?.reload
+                          ? onReload
+                          : (recovery.action?.run ?? retryFromRow))()
                       }
                     >
                       {recovery.action?.label ?? RETRY_LABEL}

@@ -440,7 +440,10 @@ describe('ChatMessagesPanel', () => {
     const batches = screen.getAllByTestId('card-batch')
     expect(batches).toHaveLength(1)
     expect(within(batches[0]!).getByTestId('tool-result')).toBeInTheDocument()
-    expect(capturedBatchProps?.append).toBe(append)
+    // The line reaches the caller with the id of the reply its card came from.
+    const line = { role: 'user', content: '[CONFIRMED] Delete Gym' }
+    ;(capturedBatchProps?.append as (message: object) => void)(line)
+    expect(append).toHaveBeenCalledWith(line, '2')
     expect(capturedBatchProps?.onItemConfirmed).toBe(onItemConfirmed)
   })
 

@@ -9,8 +9,10 @@ import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/to
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
-import { isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
+import { isHiddenSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
+import { withConfirmedRecords, type ConfirmedRecord } from '@/lib/chat/confirmed-record'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
@@ -35,6 +37,8 @@ const MIN_TITLE_MESSAGE_COUNT = 2
 const REFUSED_REPLY_ERROR = new Error(CHAT_STREAM_ERROR_MESSAGE)
 // Beside the loading dots while a reply started before a reload is still coming.
 const STILL_REPLYING_NOTE = 'Cy is still replying…'
+// Beside the loading dots while a Retry waits for a card's save to answer.
+const SAVING_FIRST_NOTE = 'Saving what you confirmed first…'
 // At the composer when the popup's lazy create fails: nothing was sent (#266).
 // It claims no restore: text typed during the create stays in place of it.
 const START_FAILED_NOTE = "Couldn't start the chat, so your message wasn't sent. Try again."
@@ -209,6 +213,27 @@ export function ChatSurface({
     [],
   )
 
+  // Card saves whose server action has not answered. A turn that answers the
+  // question again reads what was saved before it draws a card, so it waits for
+  // them: sent sooner, it would offer the same change twice.
+  const savesRef = React.useRef(new Set<Promise<void>>())
+  const [savingCount, setSavingCount] = React.useState(0)
+  const [retryHeld, setRetryHeld] = React.useState(false)
+  const trackSave = React.useCallback<TrackSave>((save) => {
+    savesRef.current.add(save)
+    setSavingCount(savesRef.current.size)
+    void save.finally(() => {
+      savesRef.current.delete(save)
+      setSavingCount(savesRef.current.size)
+    })
+  }, [])
+
+  // What the person confirmed in a reply that then failed: its cards go with
+  // it, the changes are made. The lines each reply's cards sent are kept by its
+  // id, so a card that is still on screen gets no second row.
+  const confirmedRef = React.useRef(new Map<string, readonly string[]>())
+  const [droppedReplies, setDroppedReplies] = React.useState<readonly ConfirmedRecord[]>([])
+
   // The id of the last message when a reply was refused. A refusal ends the
   // stream normally (no useChat error) and its reply is often empty, so the
   // panel would otherwise show nothing at all. Keyed to the last message, so a
@@ -259,6 +284,9 @@ export function ChatSurface({
           const last = finished.at(-1)
           if (last?.role === 'assistant') {
             kept = finished.slice(0, -1)
+            const afterId = kept.at(-1)?.id
+            const lines = confirmedRef.current.get(last.id) ?? []
+            setDroppedReplies((current) => [...current, { id: last.id, afterId, lines }])
             // #897: a turn its deadline cut shows the row a reload would show,
             // in place of the error row.
             const cut = isError && isCutOffMessage(last)
@@ -380,7 +408,14 @@ export function ChatSurface({
   }, [sendAfterUnmount])
 
   const append = React.useCallback(
-    (message: ChatAppendMessage): void => {
+    (message: ChatAppendMessage, replyId?: string): void => {
+      if (replyId !== undefined && isHiddenSignal(message.content)) {
+        const lines = [...(confirmedRef.current.get(replyId) ?? []), message.content]
+        confirmedRef.current.set(replyId, lines)
+        setDroppedReplies((current) =>
+          current.map((reply) => (reply.id === replyId ? { ...reply, lines } : reply)),
+        )
+      }
       heldRef.current.push(message.content)
       if (!mountedRef.current) return sendAfterUnmount()
       // sendingRef: a submit (its lazy create) that has not rendered yet.
@@ -414,20 +449,30 @@ export function ChatSurface({
       setLineDropped(true)
       return
     }
-    if (stopped && !pressedPast) return
+    if (stopped && (!pressedPast || savingCount > 0)) return
     heldRef.current.shift()
     setHeldCount(heldRef.current.length)
     setPressedPast(false)
     unsentRef.current = { composerText: null }
     void runTurn(() => sendMessage({ text: next })).catch(reportError)
-  }, [heldCount, inFlight, finalError, stopped, pressedPast, runTurn, sendMessage])
+  }, [heldCount, inFlight, finalError, stopped, pressedPast, savingCount, runTurn, sendMessage])
   const lineWaiting = heldCount > 0 && stopped && !inFlight && !finalError
   const waitingNote = heldCount === 1 ? CARD_LINE_WAITING_NOTE : CARD_LINES_WAITING_NOTE
 
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
     unsentRef.current = null
-    void runTurn(() => regenerate(), true).catch(reportError)
+    const turn = async (): Promise<void> => {
+      if (savesRef.current.size > 0) {
+        setRetryHeld(true)
+        while (savesRef.current.size > 0) await Promise.allSettled(savesRef.current)
+        setRetryHeld(false)
+        // Closed meanwhile: nobody would see the reply. The held lines still go.
+        if (!mountedRef.current) return
+      }
+      await regenerate()
+    }
+    void runTurn(turn, true).catch(reportError)
   }, [regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
@@ -520,6 +565,11 @@ export function ChatSurface({
     }
   }
 
+  const shownMessages = React.useMemo(
+    () => withConfirmedRecords(messages, droppedReplies),
+    [messages, droppedReplies],
+  )
+
   const zeroBalanceCta = (
     <div className="border-border bg-background flex flex-col items-center gap-3 border-t p-6 text-center">
       <h2 className="text-foreground text-sm font-semibold">You&apos;re out of tokens</h2>
@@ -542,18 +592,20 @@ export function ChatSurface({
   )
 
   return (
-    <>
+    <CardSavesContext.Provider value={trackSave}>
       {/* The error row this replaces was an alert; mounted empty so its text is read out. */}
       <span role="status" className="sr-only">
         {cutOff && lastMessage.id === liveCutId ? CUT_OFF_NOTE : ''}
       </span>
       <ChatMessagesPanel
-        messages={messages}
+        messages={shownMessages}
         input={input}
         setInput={setInput}
         handleSubmit={submit}
-        isLoading={isLoading || isSending}
-        loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
+        isLoading={isLoading || isSending || retryHeld}
+        loadingNote={
+          awaitingReply ? STILL_REPLYING_NOTE : retryHeld ? SAVING_FIRST_NOTE : undefined
+        }
         composerError={startFailed ? START_FAILED_NOTE : undefined}
         notice={lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? waitingNote : undefined}
         append={append}
@@ -564,11 +616,11 @@ export function ChatSurface({
         carriedProposals={carriedProposals}
         inlineDayPreview={inlineDayPreview}
         inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
-        error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
+        error={retryHeld ? undefined : (error ?? (refused ? REFUSED_REPLY_ERROR : undefined))}
         onRetry={retry}
         retryRefused={isRetry}
         onReload={reloadKeepingDraft}
       />
-    </>
+    </CardSavesContext.Provider>
   )
 }
