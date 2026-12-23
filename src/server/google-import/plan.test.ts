@@ -4327,6 +4327,49 @@ describe('planSync: RDATE occurrences (#756)', () => {
       expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2'])
     })
 
+    it('leaves the slot of a dropped RDATE to the rule, and holds one that stays (#1116)', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited(['RRULE:FREQ=WEEKLY;BYDAY=SA,SU,MO,TU,WE,TH', 'RDATE:20261106T140000Z'])],
+          ...imported({
+            // Tuesday's row the person fixed; Wednesday's they deleted.
+            events: [['m3', event('m3', { seriesId: 'sw', startAt: nov(3, 14), fixed: true })]],
+            links: [[instanceId(nov(4, 14)), sentinel(nov(4, 14), null)]],
+          }),
+        }),
+      )
+      expect([...p.linkDeletes].sort()).toEqual([nov(2, 14), nov(5, 14)].map(instanceId).sort())
+      expect(linkOf(p, instanceId(nov(4, 14)))).toMatchObject({
+        state: 'suppressed',
+        suppression: 'deleted',
+      })
+      const skipped = p.generations[0]!.skipStartAtMs
+      expect(MORNINGS.filter((at) => skipped.has(at.getTime()))).toEqual(
+        [3, 4, 6].map((day) => nov(day, 14)),
+      )
+    })
+
+    it.each([
+      ['the expected id', instanceId(nov(3, 14))],
+      ['another id', 'weekend0001_other'],
+    ])('a dropped RDATE a listed child holds goes on as that child, under %s (#1116)', (_n, id) => {
+      const recurrence = ['RRULE:FREQ=WEEKLY;BYDAY=SA,SU,MO,TU,WE,TH,FR']
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited(recurrence), child(nov(3, 14), { id })],
+          ...imported(),
+        }),
+      )
+      expect([...p.eventDeletes].sort()).toEqual(['m2', 'm4', 'm5', 'm6'])
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['m3'])
+      expect(linkOf(p, id)).toMatchObject({ state: 'active', eventId: 'm3', etag: '"c1"' })
+      expect(p.generations[0]!.skipStartAtMs.has(nov(3, 14).getTime())).toBe(true)
+    })
+
     it('adds no RDATE on the instant of a checked-in row the clear keeps (#771)', () => {
       const p = planSync(
         state({

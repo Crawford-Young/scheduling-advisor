@@ -4317,3 +4317,173 @@ describe('#377 deselect moves the link', () => {
     expect(await calendarState(OTHER_CAL)).toMatchObject({ selected: false, lastError: null })
   })
 })
+
+// #1116: Google replaces an extra date (an RDATE) by a weekly rule that covers
+// the same start. The run drops the RDATE's row and link, so its slot is the
+// rule's to fill in that same run: skipped as a held one, the day stayed empty
+// until the series next changed in Google. A row that stays, or one the person
+// deleted, still holds the slot.
+describe('#1116: an RDATE a rule at the same start replaces keeps its session', () => {
+  const MASTER = 'rdate1116'
+  const FIRST_AT = new Date('2026-12-22T09:00:00Z')
+  const FRIDAY = new Date('2027-01-08T09:00:00Z')
+  const FRIDAY_ID = `${MASTER}_20270108T090000Z`
+  const HALF_HOUR_MS = 30 * 60_000
+  const EXTRA_MINUTES = 15 * 60
+  const TUESDAYS = 'RRULE:FREQ=WEEKLY;BYDAY=TU'
+  const TUESDAYS_AND_FRIDAYS = 'RRULE:FREQ=WEEKLY;BYDAY=TU,FR'
+  const RDATE = 'RDATE:20270108T090000Z'
+  const utc = (at: Date) => ({ dateTime: at.toISOString(), timeZone: 'UTC' })
+  const master = (etag: string, recurrence: readonly string[]): GoogleEvent => ({
+    id: MASTER,
+    iCalUID: `${MASTER}@google.com`,
+    etag,
+    status: 'confirmed',
+    summary: 'Swim',
+    start: utc(FIRST_AT),
+    end: utc(new Date(FIRST_AT.getTime() + HALF_HOUR_MS)),
+    recurrence: [...recurrence],
+  })
+
+  async function run(items: readonly GoogleEvent[], token: string, now = LATER): Promise<void> {
+    read.listGoogleEvents.mockResolvedValueOnce(listed(items, token))
+    expect(await syncGoogleCalendar(OWNER, CAL, now)).toMatchObject({ kind: 'synced' })
+  }
+
+  /** The starts of the person's rows on the UTC day `date`, in order. */
+  async function startsOn(date: string): Promise<string[]> {
+    return (await eventsOf())
+      .map((row) => row.startAt!.toISOString())
+      .filter((at) => at.startsWith(date))
+      .sort()
+  }
+
+  /** The series with its RDATE imported; the RDATE's link, naming its row. */
+  async function importRdate(recurrence: readonly string[] = [TUESDAYS, RDATE], id = FRIDAY_ID) {
+    await run([master('"m1"', recurrence)], TOKEN_1, NOW)
+    const link = await linkOf(id)
+    expect(link).toMatchObject({ kind: 'override', state: 'active' })
+    expect(await eventById(link!.eventId)).toBeDefined()
+    return link!
+  }
+
+  it('the day keeps one session through the change, the same etag again and a later change', async () => {
+    await importRdate()
+    expect(await startsOn('2027-01-08')).toEqual([FRIDAY.toISOString()])
+
+    for (const [etag, token] of [
+      ['"m2"', TOKEN_2],
+      ['"m2"', 'token-3'],
+      ['"m3"', 'token-4'],
+    ] as const) {
+      await run([master(etag, [TUESDAYS_AND_FRIDAYS])], token)
+      expect(await startsOn('2027-01-08')).toEqual([FRIDAY.toISOString()])
+      expect(await startsOn('2027-01-12')).toHaveLength(1)
+      expect(await startsOn('2027-01-15')).toHaveLength(1)
+      expect(await linkOf(FRIDAY_ID)).toBeUndefined()
+    }
+  })
+
+  it('an RDATE at another time of that day gives way to the rule’s session', async () => {
+    await importRdate([TUESDAYS, 'RDATE:20270108T150000Z'], `${MASTER}_20270108T150000Z`)
+
+    await run([master('"m2"', [TUESDAYS_AND_FRIDAYS])], TOKEN_2)
+
+    expect(await startsOn('2027-01-08')).toEqual([FRIDAY.toISOString()])
+  })
+
+  it('a series with a second time a day gets each of that day’s times once', async () => {
+    // An extra time added while Google did not write the series (cybond-specs#58)
+    // comes back with it: here the RDATE stood at that second time.
+    const link = await importRdate(
+      [TUESDAYS, 'RDATE:20270108T150000Z'],
+      `${MASTER}_20270108T150000Z`,
+    )
+    const { seriesId } = (await eventById(link.eventId))!
+    await db
+      .update(eventSeries)
+      .set({ slots: [{ slot: 1, startMinutes: EXTRA_MINUTES, durationMin: 30 }] })
+      .where(eq(eventSeries.id, seriesId!))
+
+    await run([master('"m2"', [TUESDAYS_AND_FRIDAYS])], TOKEN_2)
+
+    const friday = (await eventsOf())
+      .filter((row) => row.startAt!.toISOString().startsWith('2027-01-08'))
+      .map((row) => [row.startAt!.toISOString(), row.seriesSlot])
+      .sort()
+    expect(friday).toEqual([
+      ['2027-01-08T09:00:00.000Z', 0],
+      ['2027-01-08T15:00:00.000Z', 1],
+    ])
+  })
+
+  it('an RDATE still wanted beside the wider rule keeps its row, with no second one', async () => {
+    const saturday = 'RDATE:20270109T090000Z'
+    const link = await importRdate([TUESDAYS, saturday], `${MASTER}_20270109T090000Z`)
+
+    await run([master('"m2"', [TUESDAYS_AND_FRIDAYS, saturday])], TOKEN_2)
+
+    expect(await startsOn('2027-01-09')).toEqual(['2027-01-09T09:00:00.000Z'])
+    expect(await eventById(link.eventId)).toBeDefined()
+    expect(await startsOn('2027-01-08')).toEqual([FRIDAY.toISOString()])
+  })
+
+  for (const why of ['fixed', 'completed', 'checked in'] as const) {
+    it(`a row the person ${why} stays alone on its slot, through a later change too`, async () => {
+      const link = await importRdate()
+      const row = (await eventById(link.eventId))!
+      if (why === 'checked in') {
+        await db.insert(checkIns).values({
+          userId: OWNER,
+          seriesId: row.seriesId,
+          eventId: row.id,
+          occurredAt: FRIDAY,
+          results: [],
+        })
+      } else {
+        const change = why === 'fixed' ? { fixed: true } : { status: 'completed' as const }
+        await db.update(events).set(change).where(eq(events.id, row.id))
+      }
+
+      for (const etag of ['"m2"', '"m3"']) {
+        await run([master(etag, [TUESDAYS_AND_FRIDAYS])], etag)
+        expect(await startsOn('2027-01-08')).toEqual([FRIDAY.toISOString()])
+        expect(await eventById(row.id)).toBeDefined()
+        expect(await linkOf(FRIDAY_ID)).toMatchObject({ state: 'detached', eventId: row.id })
+      }
+    })
+  }
+
+  it('a session the person deleted stays deleted, through a later change too', async () => {
+    const link = await importRdate()
+    await db.delete(events).where(eq(events.id, link.eventId!))
+
+    for (const etag of ['"m2"', '"m3"']) {
+      await run([master(etag, [TUESDAYS_AND_FRIDAYS])], etag)
+      expect(await startsOn('2027-01-08')).toEqual([])
+      expect(await startsOn('2027-01-15')).toHaveLength(1)
+      expect(await linkOf(FRIDAY_ID)).toMatchObject({ state: 'suppressed', suppression: 'deleted' })
+    }
+  })
+
+  it('an exception of that session listed in the same run takes the RDATE’s row over', async () => {
+    const link = await importRdate()
+    const moved = new Date(FRIDAY.getTime() + HOUR_MS)
+    const exception: GoogleEvent = {
+      id: FRIDAY_ID,
+      iCalUID: `${MASTER}@google.com`,
+      etag: '"c1"',
+      status: 'confirmed',
+      summary: 'Swim (late)',
+      recurringEventId: MASTER,
+      originalStartTime: utc(FRIDAY),
+      start: utc(moved),
+      end: utc(new Date(moved.getTime() + HALF_HOUR_MS)),
+    }
+
+    await run([master('"m2"', [TUESDAYS_AND_FRIDAYS]), exception], TOKEN_2)
+
+    expect(await startsOn('2027-01-08')).toEqual([moved.toISOString()])
+    expect(await linkOf(FRIDAY_ID)).toMatchObject({ state: 'active', eventId: link.eventId })
+  })
+})

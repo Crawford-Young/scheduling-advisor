@@ -1419,21 +1419,29 @@ export function planSync(input: SyncState): SyncPlan {
       return row && !plan.eventDeletes.includes(row.id) ? [row] : []
     })
 
+  /** The original slots of a master's children this run lists. */
+  const listedSlots = (masterId: string): Set<number> =>
+    new Set(
+      items.flatMap((item) => {
+        const original = instantOf(item.originalStartTime, timeZone)
+        return item.recurringEventId === masterId && original ? [original.getTime()] : []
+      }),
+    )
+
   /**
    * The original slots of a master's listed children and of its stored
    * `override` and `cancelled` links, the import's own RDATE links only with
    * `withRdates`, and the slots its adopted `instance` rows hold (`heldSlots`).
+   * A link this run drops holds none (#1116): its RDATE is gone, so a rule that
+   * covers the same start fills it.
    */
   const instanceSlots = (masterId: string, withRdates: boolean): Set<number> => {
-    const slots = new Set<number>(heldSlots.get(masterId))
+    const slots = new Set<number>([...(heldSlots.get(masterId) ?? []), ...listedSlots(masterId)])
     for (const link of state.links.values()) {
       const slotKind = link.kind === 'override' || link.kind === 'cancelled'
       if (!slotKind || link.recurringEventId !== masterId || !link.originalStartAt) continue
+      if (plan.linkDeletes.includes(link.googleEventId)) continue
       if (withRdates || !isRdateLink(link)) slots.add(link.originalStartAt.getTime())
-    }
-    for (const item of items) {
-      const original = instantOf(item.originalStartTime, timeZone)
-      if (item.recurringEventId === masterId && original) slots.add(original.getTime())
     }
     return slots
   }
@@ -1487,7 +1495,11 @@ export function planSync(input: SyncState): SyncPlan {
    */
   const generations: Omit<SeriesGeneration, 'keptStartAtMs'>[] = []
 
-  /** Asks sync.ts for a series' occurrences over the rule-edit window, skipping Google's missing slots. */
+  /**
+   * Asks sync.ts for a series' occurrences over the rule-edit window, skipping
+   * Google's missing slots. Called after `applyRdates`, so the slot of an RDATE
+   * link this run drops is no longer skipped (#1116).
+   */
   const generate = (
     series: PlannedSeries,
     item: Item,
@@ -1524,7 +1536,6 @@ export function planSync(input: SyncState): SyncPlan {
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)
-    generate(row, item, mapped, false)
     plan.seriesInserts.push(row)
     counts.created++
     write(
@@ -1534,6 +1545,7 @@ export function planSync(input: SyncState): SyncPlan {
       }),
     )
     applyRdates(item, mapped, id)
+    generate(row, item, mapped, false)
   }
 
   /** An RDATE occurrence's end: as long as the series' slots, from `at`. */
@@ -1656,9 +1668,12 @@ export function planSync(input: SyncState): SyncPlan {
    * released series' kept row fills (`releasedStarts`, #735). A stored RDATE link is
    * rewritten from the master (a target-less one marked suppressed, a detached
    * or suppressed one left), and one Google dropped goes with its row, or is
-   * detached when the row must stay. A past one is never touched, nor one an
-   * adopted fallback instance holds (`adoptRows`), nor one a row of the
-   * master's `instance` links stands on (`instanceRows`, #904).
+   * detached when the row must stay, or suppressed when the person deleted the
+   * row, so a rule that now covers the start never brings it back (#1116). One
+   * a child listed in this run holds is that child's to rewrite. A past one is
+   * never touched, nor one an adopted fallback instance holds (`adoptRows`),
+   * nor one a row of the master's `instance` links stands on (`instanceRows`,
+   * #904).
    */
   const applyRdates = (item: Item, mapped: MappedGoogleSeries, seriesId: string): void => {
     const held = instanceSlots(item.id, false)
@@ -1680,12 +1695,14 @@ export function planSync(input: SyncState): SyncPlan {
         else updateEvent(prior, RDATE_ETAG, rdateFields(item, mapped, at))
       }
     }
-    const wanted = new Set(mapped.rdates.map((d) => d.getTime()))
+    const wanted = listedSlots(item.id)
+    for (const at of mapped.rdates) wanted.add(at.getTime())
     for (const link of state.links.values()) {
       if (link.recurringEventId !== item.id || !isRdateLink(link) || link.state !== 'active')
         continue
       if (wanted.has(link.originalStartAt?.getTime() ?? Number.NaN)) continue
-      if (removeEvent(link.eventId)) plan.linkDeletes.push(link.googleEventId)
+      if (link.eventId === null) write(linkWrite(link, DELETED))
+      else if (removeEvent(link.eventId)) plan.linkDeletes.push(link.googleEventId)
       else write(linkWrite(link, { state: 'detached' }))
     }
   }
@@ -1711,15 +1728,16 @@ export function planSync(input: SyncState): SyncPlan {
     const fields = seriesFields(item, mapped)
     const exdates = mapped.exdates.map((d) => d.toISOString())
     const donated = merge.donated.has(link.googleEventId)
-    if (!donated || !importedAs(current, fields, link.exdates, exdates)) {
+    const rewritten = !donated || !importedAs(current, fields, link.exdates, exdates)
+    if (rewritten) {
       rewrittenSeries.add(current.id)
       clearSeries(current.id)
-      generate({ ...current, ...fields }, item, mapped, true)
       plan.seriesUpdates.push({ id: current.id, fields })
       counts.updated++
     }
     write(linkWrite(link, { exdates }, item.etag))
     applyRdates(item, mapped, current.id)
+    if (rewritten) generate({ ...current, ...fields }, item, mapped, true)
   }
 
   /**
