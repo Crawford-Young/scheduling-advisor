@@ -1,12 +1,15 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
+import { backGuardGone } from '../support/back-guard'
 import {
   createSession,
   deleteEventOf,
   deleteSession,
   deleteUser,
   eventsWithDetailsOf,
+  executeRaw,
+  seedGearSeries,
   seedGoalsUser,
   seedTemplates,
   seedTemplateSourceEvent,
@@ -42,6 +45,12 @@ const START_HOUR_UTC = 10
 const CHIP_GRIP_INSET_PX = 12
 const EVENT_TITLE = 'Dentist appointment'
 const TEMPLATE_NAME = 'Clinic visit'
+const SERIES_TITLE = 'Evening swim'
+// `seedGearSeries` puts the series' one event a week from today.
+const SERIES_DAYS_AHEAD = 7
+const DISCARD_QUESTION = 'Discard your changes?'
+// The page before the one with the editor: where Back leads once nothing is open.
+const PAGE_BEFORE = '/goals'
 
 type Theme = (typeof THEMES)[number]
 type EntryPoint = 'calendar' | 'events'
@@ -119,11 +128,16 @@ async function settle(page: Page): Promise<void> {
 }
 
 /** Opens the editor the way each page does: the chip's popover, or the row's Edit button. */
-async function openEditor(page: Page, from: EntryPoint): Promise<Locator> {
+async function openEditor(
+  page: Page,
+  from: EntryPoint,
+  title: string = EVENT_TITLE,
+  day: number = eventDay(),
+): Promise<Locator> {
   const sheet = page.getByRole('dialog', { name: 'Edit event' })
   if (from === 'events') {
     await page.goto('/events')
-    const edit = page.getByRole('button', { name: `Edit event: ${EVENT_TITLE}` })
+    const edit = page.getByRole('button', { name: `Edit event: ${title}` })
     await expect(edit).toBeVisible()
     await settle(page)
     // A press before hydration is lost.
@@ -133,16 +147,16 @@ async function openEditor(page: Page, from: EntryPoint): Promise<Locator> {
     }).toPass()
     return sheet
   }
-  const date = new Date(eventDay()).toISOString().slice(0, 10)
+  const date = new Date(day).toISOString().slice(0, 10)
   await page.goto(`/calendar?view=day&date=${date}`)
-  const chip = page.getByRole('button', { name: new RegExp(`^${EVENT_TITLE}\\s*, \\d`) })
+  const chip = page.getByRole('button', { name: new RegExp(`^${title}\\s*, \\d`) })
   await expect(chip).toBeVisible()
   await settle(page)
   await chip.scrollIntoViewIfNeeded()
   const box = await chip.boundingBox()
-  if (box === null) throw new Error(`${EVENT_TITLE} has no box`)
+  if (box === null) throw new Error(`${title} has no box`)
   await page.mouse.click(box.x + CHIP_GRIP_INSET_PX, box.y + box.height / 2)
-  const popover = page.getByRole('dialog', { name: EVENT_TITLE, exact: true })
+  const popover = page.getByRole('dialog', { name: title, exact: true })
   await popover.getByRole('button', { name: 'Edit', exact: true }).click()
   await popover.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(sheet).toBeVisible()
@@ -227,6 +241,132 @@ for (const viewport of VIEWPORTS) {
   })
 }
 
+for (const viewport of VIEWPORTS) {
+  test.describe(`the browser's Back at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    for (const from of ENTRY_POINTS) {
+      test(`closes an unchanged editor on ${from}, then leaves`, async ({ page }) => {
+        await openEditor(page, from)
+        await page.keyboard.press('Escape')
+        await expect(page.locator('[data-form-sheet]')).toHaveCount(0)
+        await backGuardGone(page)
+        await settle(page)
+        const focusAfterEscape = await focused(page)
+        if (from === 'events') expect(focusAfterEscape).toBe(`BUTTON Edit event: ${EVENT_TITLE}`)
+        await page.goto(PAGE_BEFORE)
+        const sheet = await openEditor(page, from)
+        await restingBox(sheet)
+        const url = page.url()
+        await page.goBack()
+        await expect(sheet).toHaveCount(0)
+        await expect(discardQuestion(page)).toHaveCount(0)
+        expect(page.url()).toBe(url)
+        await backGuardGone(page)
+        await settle(page)
+        expect(await focused(page)).toBe(focusAfterEscape)
+        await expectBackLeaves(page)
+      })
+
+      test(`asks before a change on ${from} is lost`, async ({ page }) => {
+        const typed = `${EVENT_TITLE} at noon`
+        await page.goto(PAGE_BEFORE)
+        const sheet = await openEditor(page, from)
+        await restingBox(sheet)
+        const url = page.url()
+        const title = page.locator('[data-form-sheet]').getByLabel('Title', { exact: true })
+        await title.fill(typed)
+        await countRouterWrites(page)
+        const question = discardQuestion(page)
+        const keep = question.getByRole('button', { name: 'Keep editing' })
+
+        await page.goBack()
+        await expect(question).toBeVisible()
+        await expect(keep).toBeFocused()
+        expect(await axeViolations(page)).toEqual([])
+        // Back on the question, Escape on it and its own button all keep editing.
+        for (const answer of [
+          () => page.goBack(),
+          () => page.keyboard.press('Escape'),
+          () => keep.click(),
+        ]) {
+          await expect(question).toBeVisible()
+          await answer()
+          await expect(question).toHaveCount(0)
+          await expect(title).toHaveValue(typed)
+          await expect(title).toBeFocused()
+          await page.goBack()
+        }
+        // Neither the router nor a listener of the page heard any of it.
+        expect(await routerWrites(page)).toBe(0)
+        await question.getByRole('button', { name: 'Discard' }).click()
+        await expect(page.locator('[data-form-sheet]')).toHaveCount(0)
+        expect(page.url()).toBe(url)
+        expect(await storedTitles()).toEqual([EVENT_TITLE])
+        await expectBackLeaves(page)
+      })
+
+      test(`leaves once after a save on ${from}, which showed`, async ({ page }) => {
+        const renamed = `${EVENT_TITLE}, moved`
+        await page.goto(PAGE_BEFORE)
+        const sheet = await openEditor(page, from)
+        await restingBox(sheet)
+        const url = page.url()
+        await sheet.getByRole('textbox', { name: 'Title' }).fill(renamed)
+        await sheet.getByRole('button', { name: 'Save', exact: true }).click()
+        await expect(sheet).toHaveCount(0)
+        await expect(
+          page.getByRole('button', {
+            name: from === 'events' ? `Edit event: ${renamed}` : new RegExp(`^${renamed}\\s*, \\d`),
+          }),
+        ).toBeVisible()
+        expect(page.url()).toBe(url)
+        await expectBackLeaves(page)
+      })
+    }
+
+    test('answers "This event repeats" as Cancel does', async ({ page }) => {
+      if (userId === null) throw new Error('No signed-in user; beforeEach did not run')
+      const seriesId = await seedGearSeries(userId, SERIES_TITLE, false)
+      // Its 07:00 lies in the hours the calendar folds away as sleep.
+      await executeRaw(
+        `UPDATE events SET start_at = start_at + interval '4 hours', end_at = end_at + interval '4 hours' WHERE series_id = '${seriesId}'`,
+      )
+      await page.goto(PAGE_BEFORE)
+      const day = eventDay() + (SERIES_DAYS_AHEAD - DAYS_AHEAD) * DAY_MS
+      const sheet = await openEditor(page, 'calendar', SERIES_TITLE, day)
+      await restingBox(sheet)
+      const url = page.url()
+      await sheet.getByRole('textbox', { name: 'Title' }).fill(`${SERIES_TITLE}, longer`)
+      await sheet.getByRole('button', { name: 'Save', exact: true }).click()
+      const question = page.getByRole('alertdialog', { name: 'This event repeats' })
+      await expect(question).toBeVisible()
+      await page.goBack()
+      await expect(question).toHaveCount(0)
+      expect(page.url()).toBe(url)
+      expect(await storedTitles()).toEqual([EVENT_TITLE, SERIES_TITLE])
+      await expectBackLeaves(page)
+    })
+
+    test('closes an editor opened by its link, through a reload', async ({ page }) => {
+      if (userId === null) throw new Error('No signed-in user; beforeEach did not run')
+      const seriesId = await seedGearSeries(userId, SERIES_TITLE, false)
+      await page.goto(PAGE_BEFORE)
+      await page.goto(`/events?edit=${seriesId}`)
+      const sheet = page.getByRole('dialog', { name: 'Edit event' })
+      await expect(sheet).toBeVisible()
+      await settle(page)
+      await page.reload()
+      await expect(sheet).toBeVisible()
+      await settle(page)
+      await page.goBack()
+      await expect(sheet).toHaveCount(0)
+      await expect(page).toHaveURL(/\/events$/)
+      await expectBackLeaves(page)
+    })
+  })
+}
+
 test('Escape closes the sheet and hands focus back to the row', async ({ page }) => {
   const sheet = await openEditor(page, 'events')
   await restingBox(sheet)
@@ -262,4 +402,47 @@ async function expectClearOf(notice: Locator, target: Locator): Promise<void> {
 
 async function setTheme(page: Page, theme: Theme): Promise<void> {
   await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+}
+
+function discardQuestion(page: Page): Locator {
+  return page.getByRole('alertdialog', { name: DISCARD_QUESTION })
+}
+
+/** One Back leads to the page before: the editor left no history entry behind. */
+async function expectBackLeaves(page: Page): Promise<void> {
+  await backGuardGone(page)
+  await settle(page)
+  await page.goBack()
+  await expect(page).toHaveURL(new RegExp(`${PAGE_BEFORE}$`))
+}
+
+/** What has focus: its tag and its name. */
+function focused(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const element = document.activeElement
+    return `${element?.tagName} ${element?.getAttribute('aria-label') ?? ''}`
+  })
+}
+
+/**
+ * Counts the router's own writes to the history from now on: on a popstate it
+ * hears, it writes its state to the entry it restores, without the guard's mark.
+ */
+async function countRouterWrites(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const counted = window as { routerWrites?: number }
+    counted.routerWrites = 0
+    const replace = window.history.replaceState.bind(window.history)
+    window.history.replaceState = (...args) => {
+      counted.routerWrites = (counted.routerWrites ?? 0) + 1
+      replace(...args)
+    }
+    window.addEventListener('popstate', () => {
+      counted.routerWrites = (counted.routerWrites ?? 0) + 1
+    })
+  })
+}
+
+function routerWrites(page: Page): Promise<number | undefined> {
+  return page.evaluate(() => (window as { routerWrites?: number }).routerWrites)
 }

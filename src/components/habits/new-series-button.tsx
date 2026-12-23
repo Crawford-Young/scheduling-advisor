@@ -13,6 +13,7 @@ import {
 } from '@/components/forms/event-form-submit'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
+import { useBackGuardSweep } from '@/lib/use-back-closes'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import type { Visibility } from '@/lib/schemas/visibility'
 
@@ -41,6 +42,8 @@ export function NewSeriesButton({
   const [seed, setSeed] = useState<Partial<EventFormValues> | null>(null)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
+  // Always on the Events page, whose editors mount only as they open.
+  useBackGuardSweep()
 
   function openDialog(): void {
     returnFocus.remember()

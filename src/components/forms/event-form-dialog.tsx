@@ -43,6 +43,7 @@ import { FormSheet } from './form-sheet'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { templateEndTime, type EventTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
+import { useDiscardOnBack } from './discard-changes'
 import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
@@ -876,6 +877,44 @@ export function EventFormDialog({
     (!showTracking && baseline?.tracked === true) ||
     details.some((block) => block.kind === 'exercise') ||
     baseline?.remindMinutesBefore != null
+
+  // What the browser's Back would lose (#799): every field's value, without the
+  // parts of a repeat rule that are not in force (switching Repeat on and off
+  // again changes nothing). Compared with what the form opened on.
+  const draftKey = JSON.stringify({
+    title,
+    taskDate,
+    startTime,
+    endTime,
+    allDay,
+    color,
+    visibility,
+    location,
+    locationVisible,
+    description,
+    descriptionVisible,
+    fixed,
+    freq,
+    weekdays: freq === 'weekly' ? sortedKey(weekdays) : null,
+    monthly: freq === 'monthly' ? [monthlyMode, nthOrdinal, nthWeekday] : null,
+    untilDate: repeats ? untilDate : null,
+    dayVariants,
+    repeatOn,
+    tracked,
+    weeklyTarget: isHabit ? weeklyTarget : null,
+    usesGear,
+    details,
+    remindMinutesBefore,
+  })
+  const [openedDraftKey] = React.useState(draftKey)
+  const discardQuestion = useDiscardOnBack({
+    open,
+    // A draft kept from a refused save (#49) opens on typed text that is stored nowhere.
+    changed:
+      draftKey !== openedDraftKey ||
+      (baselineValues !== undefined && baselineValues !== initialValues),
+    onClose: () => onOpenChange(false),
+  })
 
   function handleDetailsChange(next: DetailBlock[]): void {
     setDetails(next)
@@ -1738,6 +1777,7 @@ export function EventFormDialog({
           <SaveAsTemplate onSave={onSaveAsTemplate} defaultName={initialValues?.title ?? ''} />
         )}
       </div>
+      {discardQuestion}
     </FormSheet>
   )
 }
