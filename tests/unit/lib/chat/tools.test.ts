@@ -2716,7 +2716,7 @@ describe('buildChatTools (habits model)', () => {
     it('says in the count field when 1 is right', () => {
       expect(
         CHAT_TOOL_DEFINITIONS.proposeEvent.inputSchema.shape.recurrenceCount.description,
-      ).toMatch(/\b1\b[^.]*weekly[^.]*7 days from `date`.*leave it out/i)
+      ).toMatch(/\b1\b[^.]*weekly[^.]*7 days from `date`.*this calendar week only.*leave it out/i)
     })
 
     it('rejects a recurrenceCount above the maximum of 52', () => {

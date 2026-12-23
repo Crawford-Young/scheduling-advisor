@@ -398,12 +398,16 @@ describe('buildSystemPrompt', () => {
 
     it('puts the plan of such a habit in the description, as its card holds no exercises', () => {
       const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
-      expect(rule).toMatch(/`proposeEvent`[^.]*plan in `description`[^.]*no exercises/i)
+      expect(rule).toMatch(
+        /`proposeEvent`[^.]*plan in `description`[^.]*no exercises[^.]*template/i,
+      )
     })
 
     it('says what neither card can hold, and offers the nearest', () => {
       const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
-      expect(rule).toMatch(/every other week[^.]*nearest/i)
+      expect(rule).toMatch(
+        /any other rhythm or length[^.]*every other day or week[^.]*yearly[^.]*first Monday of a month[^.]*nearest/i,
+      )
       expect(rule).toMatch(/at most 52/)
     })
 
@@ -429,9 +433,10 @@ describe('buildSystemPrompt', () => {
     it('says a count of 1 is seven days from date, and date is still to come', () => {
       const line = sys.split('\n').find((text) => text.startsWith('- `proposeEvent(')) ?? ''
       expect(line).toMatch(/1 = the 7 days from `date`[^)]*leave out[^)]*past/i)
-      expect(line).toMatch(/`date` to the first occurrence still to come/i)
+      expect(line).toMatch(/for a repeat, set `date` to the first occurrence still to come/i)
+      expect(line).toMatch(/for this calendar week only, leave out a weekday already past/i)
       expect(CHAT_TOOL_DEFINITIONS.proposeEvent.description).toMatch(
-        /`date` is the first occurrence still to come/i,
+        /for a repeat, `date` is the first occurrence still to come/i,
       )
     })
 
