@@ -1,0 +1,125 @@
+import { and, eq, not, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
+import type { BatchItem } from 'drizzle-orm/batch'
+import type { PgColumn } from 'drizzle-orm/pg-core'
+import { db } from '@/db'
+import { authSessions, recoveryCodes, users } from '@/db/schema'
+import { hashRecoveryCode, newRecoveryCodes } from './recovery-code'
+import { hasSecondStepSql } from './state'
+
+// The writes every second step shares (docs/agents/mfa.md). A plain
+// server-only module. neon-http has no interactive transaction, so each rule
+// that must hold together is one statement or one batch: a code is never spent
+// without the session it opens, and a session never opened without the code.
+
+/** A column as the target of an insert or a `set`, where a qualified name is a syntax error. */
+const bare = (column: PgColumn): SQL => sql`${sql.identifier(column.name)}`
+
+/** A write that returns `user_id` for the one row it accepted, or nothing. */
+export type Accepting = SQLWrapper
+
+/** Marks this session's second step as passed, only if `accepting` accepted something of its owner's. */
+export async function passSession(accepting: Accepting, sessionId: string): Promise<boolean> {
+  const { rowCount } = await db.execute(sql`
+    with accepted as ${accepting}
+    update ${authSessions} set ${bare(authSessions.mfaPassedAt)} = now() from accepted
+    where ${authSessions.id} = ${sessionId} and ${authSessions.userId} = accepted.user_id`)
+  return rowCount === 1
+}
+
+/** Makes changes to one person's second steps wait for each other. First in every batch below. */
+function lockPerson(userId: string) {
+  return db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update')
+}
+
+export interface Added {
+  /** Ten new recovery codes, shown this once; null when unused ones were left. */
+  readonly recoveryCodes: readonly string[] | null
+}
+
+/**
+ * Adds a way to pass the second step, or answers null when `accepting` took
+ * nothing. The session it was added from counts as passed; every other session
+ * has it to pass from now on. Someone left with no recovery code gets ten.
+ */
+export async function addSecondStep(
+  userId: string,
+  sessionId: string,
+  accepting: Accepting,
+): Promise<Added | null> {
+  const codes = newRecoveryCodes()
+  const [, { rows }] = await db.batch([
+    lockPerson(userId),
+    db.execute<{ added: number; made: number }>(sql`
+      with accepted as ${accepting},
+      passed as (
+        update ${authSessions} set ${bare(authSessions.mfaPassedAt)} = now() from accepted
+        where ${authSessions.id} = ${sessionId} and ${authSessions.userId} = accepted.user_id
+      ),
+      made as (
+        insert into ${recoveryCodes} (${bare(recoveryCodes.codeHash)}, ${bare(recoveryCodes.userId)})
+        select code_hash, accepted.user_id from accepted, unnest(${hashes(userId, codes)}) as code_hash
+        where not exists (select 1 from ${recoveryCodes} where ${recoveryCodes.userId} = ${userId})
+        returning 1
+      )
+      select (select count(*)::int from accepted) as added, (select count(*)::int from made) as made`),
+  ])
+  const { added, made } = rows[0]!
+  if (added === 0) return null
+  return { recoveryCodes: made === 0 ? null : codes }
+}
+
+/**
+ * Takes a way to pass the second step away. With the last one go the recovery
+ * codes and every session's mark, so nothing counts as passed when a new one
+ * is added later.
+ */
+export async function dropSecondStep(
+  userId: string,
+  removal: BatchItem<'pg'> & Promise<readonly unknown[]>,
+): Promise<boolean> {
+  const none = not(hasSecondStepSql(userId))
+  const [, removed] = await db.batch([
+    lockPerson(userId),
+    removal,
+    db.delete(recoveryCodes).where(and(eq(recoveryCodes.userId, userId), none)),
+    db
+      .update(authSessions)
+      .set({ mfaPassedAt: null })
+      .where(and(eq(authSessions.userId, userId), none)),
+  ])
+  return removed.length > 0
+}
+
+/** Ten new recovery codes in place of every earlier one, or null for someone with no second step. */
+export async function replaceRecoveryCodes(userId: string): Promise<readonly string[] | null> {
+  const codes = newRecoveryCodes()
+  const [, , { rowCount }] = await db.batch([
+    lockPerson(userId),
+    db.delete(recoveryCodes).where(eq(recoveryCodes.userId, userId)),
+    db.execute(sql`
+      insert into ${recoveryCodes} (${bare(recoveryCodes.codeHash)}, ${bare(recoveryCodes.userId)})
+      select code_hash, ${userId} from unnest(${hashes(userId, codes)}) as code_hash
+      where ${hasSecondStepSql(userId)}`),
+  ])
+  return rowCount === codes.length ? codes : null
+}
+
+/** Spends a recovery code to pass this session's second step. */
+export async function spendRecoveryCode(
+  userId: string,
+  sessionId: string,
+  typed: string,
+): Promise<boolean> {
+  const codeHash = hashRecoveryCode(userId, typed)
+  if (codeHash === null) return false
+  const spent = db
+    .delete(recoveryCodes)
+    .where(and(eq(recoveryCodes.codeHash, codeHash), eq(recoveryCodes.userId, userId)))
+    .returning({ userId: recoveryCodes.userId })
+  return passSession(spent, sessionId)
+}
+
+function hashes(userId: string, codes: readonly string[]): SQL {
+  const list = codes.map((code) => sql`${hashRecoveryCode(userId, code)}`)
+  return sql`array[${sql.join(list, sql`, `)}]::text[]`
+}
