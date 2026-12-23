@@ -71,7 +71,9 @@ describe('PrivacyPage', () => {
     expect(screen.getByText('Account information.').parentElement!.textContent).toMatch(
       /Signing in with your Google account gives Cybond only your name, email address, and profile image/,
     )
-    expect(googleSection().textContent).toMatch(/three cases: when you sign in with Google,/)
+    expect(googleSection().textContent).toMatch(
+      /four cases: when you sign in with Google, when you link a Google account/,
+    )
     expect(bullet('Data accessed.')).toMatch(/Signing in with Google gives Cybond your name/)
   })
 

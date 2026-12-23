@@ -4,10 +4,13 @@ import { openSession } from '@/auth'
 import { BackLink } from '@/components/layout/back-link'
 import { AuthenticatorSetup } from '@/components/security/authenticator-setup'
 import { DeviceList } from '@/components/security/device-list'
+import { GoogleSignIn } from '@/components/security/google-sign-in'
 import { PasskeyList } from '@/components/security/passkey-list'
 import { RecoveryCodes } from '@/components/security/recovery-codes'
 import { BACK_TO_SETTINGS } from '@/lib/back-link'
+import { googleLinkErrorMessage } from '@/lib/login-error'
 import { StaggerReveal } from '@/lib/ui'
+import { googleSignInState } from '@/server/auth/google-link'
 import { redirectToLoginAt } from '@/server/login-redirect'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { signedInDevices } from '@/server/mfa/devices'
@@ -26,15 +29,23 @@ const TURNS_ON =
   'Once you add a passkey or an app, signing in asks for it too. Your other devices ask for it the next time you use them.'
 const ONLY_A_PASSKEY = 'Your passkey is your only second step. Add an app too, in case you lose it.'
 
+interface SecurityPageProps {
+  readonly searchParams: Promise<{ readonly error?: string | string[] }>
+}
+
 /**
  * How this person signs in, and where they are signed in (docs/agents/mfa.md).
  * It reads the session itself, not `auth()`, to know which device this is.
  */
-export default async function SecurityPage(): Promise<React.JSX.Element> {
+export default async function SecurityPage({
+  searchParams,
+}: SecurityPageProps): Promise<React.JSX.Element> {
   const { session, pending } = await openSession()
   if (session === null || pending) redirectToLoginAt('/settings/security')
   const userId = session.user.id
-  const [passkeys, authenticator, codes, devices, timeZone] = await Promise.all([
+  const [{ error }, google, passkeys, authenticator, codes, devices, timeZone] = await Promise.all([
+    searchParams,
+    googleSignInState(userId),
     listPasskeys(userId),
     authenticatorSince(userId),
     recoveryCodesHeld(userId),
@@ -56,6 +67,19 @@ export default async function SecurityPage(): Promise<React.JSX.Element> {
           <h1 className="text-foreground text-2xl font-bold tracking-tight">Security</h1>
           {steps === 0 && <p className="text-muted-foreground text-sm">{TURNS_ON}</p>}
         </div>
+        {/* First, because the way back from Google ends at the top of the page. */}
+        <SettingsSection
+          id="google-sign-in"
+          title="Google sign-in"
+          description="Sign in with a Google account. This does not connect your calendar."
+        >
+          <GoogleSignIn
+            linked={google.linked}
+            held={google.held}
+            email={session.user.email}
+            notice={googleLinkErrorMessage(error)}
+          />
+        </SettingsSection>
         <SettingsSection
           id="passkeys"
           title="Passkeys"

@@ -335,8 +335,8 @@ export async function endResetWait(userId: string): Promise<number> {
 }
 
 /** Marks a user's address as proven theirs, as signing in with Google does. */
-export async function proveEmail(userId: string): Promise<void> {
-  await db.update(schema.users).set({ emailIsVerified: true }).where(eq(schema.users.id, userId))
+export async function proveEmail(userId: string, proven = true): Promise<void> {
+  await db.update(schema.users).set({ emailIsVerified: proven }).where(eq(schema.users.id, userId))
 }
 
 /** Leaves a user with no Google sign-in, as someone who signed up by email has none. */

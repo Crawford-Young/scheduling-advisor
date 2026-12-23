@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession } from '@/auth'
+import { googleSignInState } from '@/server/auth/google-link'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { signedInDevices } from '@/server/mfa/devices'
 import { listPasskeys } from '@/server/mfa/passkeys'
@@ -26,6 +27,7 @@ vi.mock('@/server/login-redirect', () => ({
 vi.mock('@/server/viewer-zone', () => ({
   getViewerTimeZone: vi.fn(async () => 'America/New_York'),
 }))
+vi.mock('@/server/auth/google-link', () => ({ googleSignInState: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
 vi.mock('@/server/mfa/devices', () => ({ signedInDevices: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
@@ -36,6 +38,9 @@ vi.mock('@/components/security/passkey-list', () => ({
 }))
 vi.mock('@/components/security/authenticator-setup', () => ({
   AuthenticatorSetup: (props: object) => <output data-testid="app">{JSON.stringify(props)}</output>,
+}))
+vi.mock('@/components/security/google-sign-in', () => ({
+  GoogleSignIn: (props: object) => <output data-testid="google">{JSON.stringify(props)}</output>,
 }))
 vi.mock('@/components/security/recovery-codes', () => ({
   RecoveryCodes: (props: object) => <output data-testid="codes">{JSON.stringify(props)}</output>,
@@ -50,12 +55,16 @@ const PASSKEY = { id: 'p1', name: 'Chrome on Mac', createdAt: WHEN, lastUsedAt: 
 const propsOf = (id: string): Record<string, unknown> =>
   JSON.parse(screen.getByTestId(id).textContent)
 
+const securityPage = (error?: string): Promise<React.JSX.Element> =>
+  SecurityPage({ searchParams: Promise.resolve(error === undefined ? {} : { error }) })
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(openSession).mockResolvedValue({
-    session: { id: 's1', user: { id: 'u1' } },
+    session: { id: 's1', user: { id: 'u1', email: 'ada@example.test' } },
     pending: false,
   } as Awaited<ReturnType<typeof openSession>>)
+  vi.mocked(googleSignInState).mockResolvedValue({ linked: false, held: null })
   vi.mocked(listPasskeys).mockResolvedValue([])
   vi.mocked(authenticatorSince).mockResolvedValue(null)
   vi.mocked(recoveryCodesHeld).mockResolvedValue({ left: 0, saved: true })
@@ -69,17 +78,17 @@ describe('SecurityPage', () => {
       pending: false,
       mustSetUp: false,
     })
-    await expect(SecurityPage()).rejects.toThrow('login from /settings/security')
+    await expect(securityPage()).rejects.toThrow('login from /settings/security')
     vi.mocked(openSession).mockResolvedValueOnce({
       session: { id: 's1', user: { id: 'u1' } },
       pending: true,
     } as Awaited<ReturnType<typeof openSession>>)
-    await expect(SecurityPage()).rejects.toThrow('login from /settings/security')
+    await expect(securityPage()).rejects.toThrow('login from /settings/security')
     expect(listPasskeys).not.toHaveBeenCalled()
   })
 
   it('offers both second steps, and no recovery codes before there is one', async () => {
-    const { container } = render(await SecurityPage())
+    const { container } = render(await securityPage())
     expect(screen.getByRole('heading', { level: 1, name: 'Security' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'href',
@@ -87,11 +96,28 @@ describe('SecurityPage', () => {
     )
     expect(screen.getByText(/signing in asks for it too/)).toBeInTheDocument()
     expect(screen.getByText(/asked for when you sign in without a passkey\./)).toBeInTheDocument()
-    expect(container.textContent).not.toMatch(/Google/)
+    // Not everyone signs in with Google, so only its own section names it.
+    const google = screen.getByRole('region', { name: 'Google sign-in' })
+    expect(container.textContent.replace(google.textContent, '')).not.toMatch(/Google/)
     expect(propsOf('passkeys')).toMatchObject({ passkeys: [] })
     expect(propsOf('app')).toMatchObject({ detail: null })
     expect(screen.queryByRole('region', { name: 'Recovery codes' })).not.toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('hands on how Google stands, and only words of its own about a refused link', async () => {
+    vi.mocked(googleSignInState).mockResolvedValue({ linked: true, held: 'calendar' })
+    const { unmount } = render(await securityPage())
+    expect(googleSignInState).toHaveBeenCalledExactlyOnceWith('u1')
+    expect(propsOf('google')).toEqual({
+      linked: true,
+      held: 'calendar',
+      email: 'ada@example.test',
+      notice: null,
+    })
+    unmount()
+    render(await securityPage('<b>Call this number</b>'))
+    expect(propsOf('google')['notice']).toBe('Google was not linked. Try again.')
   })
 
   it('says each date as the viewer has it, and marks the device in hand', async () => {
@@ -102,7 +128,7 @@ describe('SecurityPage', () => {
       { id: 's1', label: 'Chrome on Mac', signedInAt: WHEN, passedAt: WHEN },
       { id: 's2', label: null, signedInAt: WHEN, passedAt: null },
     ])
-    render(await SecurityPage())
+    render(await securityPage())
     expect(propsOf('passkeys')['passkeys']).toEqual([
       { id: 'p1', name: 'Chrome on Mac', detail: 'Added Dec 1, 2026 · Not used yet' },
       { id: 'p2', name: 'Chrome on Mac', detail: 'Added Dec 1, 2026 · Last used Dec 1, 2026' },
@@ -125,30 +151,30 @@ describe('SecurityPage', () => {
     vi.mocked(signedInDevices).mockResolvedValue([
       { id: 's1', label: 'Chrome on Mac', signedInAt: WHEN, passedAt: null },
     ])
-    render(await SecurityPage())
+    render(await securityPage())
     expect(propsOf('devices')['devices']).toMatchObject([{ detail: 'Signed in Dec 1, 2026' }])
   })
 
   it('suggests an app beside a lone passkey, and stops once there is more', async () => {
     const lone = /Add an app too, in case you lose it/
     vi.mocked(listPasskeys).mockResolvedValue([PASSKEY])
-    const { unmount } = render(await SecurityPage())
+    const { unmount } = render(await securityPage())
     expect(screen.getByText(lone)).toBeInTheDocument()
     expect(screen.queryByText(/asks for it too/)).not.toBeInTheDocument()
     unmount()
     vi.mocked(authenticatorSince).mockResolvedValue(WHEN)
-    render(await SecurityPage())
+    render(await securityPage())
     expect(screen.queryByText(lone)).not.toBeInTheDocument()
   })
 
   it('warns that the last second step takes the recovery codes with it', async () => {
     vi.mocked(listPasskeys).mockResolvedValue([PASSKEY])
-    const { unmount } = render(await SecurityPage())
+    const { unmount } = render(await securityPage())
     expect(propsOf('passkeys')['removal']).toMatch(/only second step.*recovery codes stop working/)
     expect(propsOf('passkeys')['removal']).not.toMatch(/Google/)
     unmount()
     vi.mocked(authenticatorSince).mockResolvedValue(WHEN)
-    render(await SecurityPage())
+    render(await securityPage())
     expect(propsOf('passkeys')['removal']).toMatch(/^You can no longer sign in with it\./)
     expect(propsOf('app')['removal']).toMatch(/Devices signed in now stay signed in\./)
   })

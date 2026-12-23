@@ -10,7 +10,7 @@ import { eq } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import pino from 'pino'
 import { db } from '@/db'
-import { accounts, authSessions, authenticatorApps, users } from '@/db/schema'
+import { accounts, authSessions, authenticatorApps, mfaResets, users } from '@/db/schema'
 import { GOOGLE_CALENDAR_SCOPES } from '@/lib/google-calendar-scopes'
 import { createAuthEngine, type AuthEngine } from '@/server/auth/engine'
 import {
@@ -19,7 +19,17 @@ import {
   unlinkGoogleAccount,
 } from '@/server/auth/google-link'
 import { createAuthPool } from '@/server/auth/pool'
+import { deleteGoogleConnection } from '@/server/connections/store'
 import { emailIsOn } from '@/server/email/send'
+import { checkEmailCode, issueEmailCode, type EmailCodeFor } from '@/server/mfa/email-code'
+import {
+  finishReset,
+  openResetOf,
+  prepareReset,
+  RESET_WAIT_HOURS,
+  resetNeedsGoogle,
+  startReset,
+} from '@/server/mfa/reset'
 import { resetDatabase } from '../e2e/support/database'
 import { E2E_PG_URL } from '../e2e/support/e2e-config'
 import {
@@ -95,6 +105,19 @@ const googleRow = (userId: string, more: Partial<typeof accounts.$inferInsert> =
     ...more,
   })
 
+/** The code a reset asks for by email, typed right. */
+async function typedCode(purpose: EmailCodeFor['purpose']) {
+  const [session] = await readSessions()
+  const asked = { userId: ADA, sessionId: session!.id, purpose }
+  return (await checkEmailCode(asked, (await issueEmailCode(asked)).code))!
+}
+
+/** Ada's reset, started just now, from the session she has open. */
+async function openReset(): Promise<void> {
+  const id = await prepareReset(ADA, await typedCode('reset-start'), 'cancel-token')
+  expect(await startReset(id!)).not.toBeNull()
+}
+
 describe('linking', () => {
   it('asks for a sign-in alone, and lets the person pick the account', async () => {
     const { url } = await engine.startGoogleLink((await signedIn()).headers(), SECURITY)
@@ -159,6 +182,19 @@ describe('linking', () => {
     expect((await comeBack(browser, query)).error).toBe('unable_to_link_account')
     expect(await readAccounts()).toEqual([])
     expect(await readSessions()).toEqual(sessions)
+  })
+
+  it('adds nothing when a reset is finished on the way', async () => {
+    const browser = await signedIn()
+    await openReset()
+    const waited = new Date(Date.now() - (RESET_WAIT_HOURS + 1) * 3_600_000)
+    await db.update(mfaResets).set({ startedAt: waited })
+    const query = await leaveForGoogle(browser)
+    expect(await finishReset(ADA, await typedCode('reset-finish'))).not.toBeNull()
+    expect(await readSessions()).toEqual([])
+    expect((await comeBack(browser, query)).error).toBe('unable_to_link_account')
+    expect(await readAccounts()).toEqual([])
+    expect(await readSessions()).toEqual([])
   })
 
   it('forgets the trip altogether at sign-out', async () => {
@@ -284,5 +320,22 @@ describe('unlinking', () => {
     expect(await googleSignInState(ADA)).toEqual({ linked: true, held: 'calendar' })
     expect(await unlinkGoogleAccount(ADA)).toBe('calendar')
     expect(await readAccounts()).toHaveLength(1)
+
+    await deleteGoogleConnection(ADA)
+    expect(await readAccounts()).toHaveLength(1)
+    expect(await googleSignInState(ADA)).toEqual({ linked: true, held: null })
+    expect(await unlinkGoogleAccount(ADA)).toBeNull()
+    expect(await readAccounts()).toEqual([])
+  })
+
+  it('leaves an open reset as it was', async () => {
+    const { session } = await engine.readSession((await signedIn()).headers())
+    await googleRow(ADA)
+    await openReset()
+    const before = [await db.select().from(mfaResets), await openResetOf(ADA)]
+    expect(await resetNeedsGoogle(session!)).toBe(true)
+    expect(await unlinkGoogleAccount(ADA)).toBeNull()
+    expect([await db.select().from(mfaResets), await openResetOf(ADA)]).toEqual(before)
+    expect(await resetNeedsGoogle(session!)).toBe(false)
   })
 })

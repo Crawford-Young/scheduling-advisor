@@ -138,27 +138,30 @@ export default function PrivacyPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Google user data</h2>
           <p>
-            Cybond receives information from your Google account in three cases: when you sign in
-            with Google, when you choose to connect Google Calendar, and when you choose to import
-            events from it. Connecting Google Calendar and importing from it are both optional.
+            Cybond receives information from your Google account in four cases: when you sign in
+            with Google, when you link a Google account so you can sign in with it, when you choose
+            to connect Google Calendar, and when you choose to import events from it. All but the
+            first are optional.
           </p>
           <ul className="mt-3 list-disc space-y-3 pl-5">
             <li>
               <strong className="text-foreground">Data accessed.</strong> Signing in with Google
-              gives Cybond your name, email address, and profile image. If you connect Google
-              Calendar, Cybond asks Google for permission to see, create, change, and delete events
-              on Google calendars you own. If you also choose to import events, Cybond asks for two
-              more permissions, both read-only: to view events on all your calendars, and to see the
-              list of Google calendars you&apos;re subscribed to. Cybond lists your calendars so you
-              can pick which ones to import, and reads events only from the calendars you pick. When
-              you first load the list, your primary calendar is picked for you; you can untick it.
-              From each calendar you pick, Cybond copies each event&apos;s title, start and end
-              time, location, and description, and for a repeating event its repeat pattern. The
-              first import reaches back 30 days; later syncs pick up the events Google reports as
-              new or changed. On the first sync, a one-time event whose title and start time exactly
-              match one of your Cybond events is not copied. Google returns other fields too, such
-              as guests, the organizer, and meeting links; Cybond does not store them. Cybond does
-              not access your contacts, email, files, or any other Google data.
+              gives Cybond your name, email address, and profile image. Linking a Google account
+              gives it the same, and Cybond keeps only Google&apos;s identifier for that account,
+              until you unlink it or your Cybond account is deleted. If you connect Google Calendar,
+              Cybond asks Google for permission to see, create, change, and delete events on Google
+              calendars you own. If you also choose to import events, Cybond asks for two more
+              permissions, both read-only: to view events on all your calendars, and to see the list
+              of Google calendars you&apos;re subscribed to. Cybond lists your calendars so you can
+              pick which ones to import, and reads events only from the calendars you pick. When you
+              first load the list, your primary calendar is picked for you; you can untick it. From
+              each calendar you pick, Cybond copies each event&apos;s title, start and end time,
+              location, and description, and for a repeating event its repeat pattern. The first
+              import reaches back 30 days; later syncs pick up the events Google reports as new or
+              changed. On the first sync, a one-time event whose title and start time exactly match
+              one of your Cybond events is not copied. Google returns other fields too, such as
+              guests, the organizer, and meeting links; Cybond does not store them. Cybond does not
+              access your contacts, email, files, or any other Google data.
             </li>
             <li>
               <strong className="text-foreground">How it is used.</strong> Your name, email address,

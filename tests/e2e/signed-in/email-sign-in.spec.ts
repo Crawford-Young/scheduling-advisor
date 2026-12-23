@@ -9,7 +9,7 @@ import {
   proveEmail,
   userIdByEmail,
 } from '../support/database'
-import { emailsTo, refuseEmails } from '../support/emails'
+import { emailsTo, newestSignInCode, refuseEmails, SIGN_IN_CODE_SUBJECT } from '../support/emails'
 import {
   enterCode,
   expect,
@@ -27,18 +27,11 @@ const SIZES = [
   { width: 375, height: 812 },
   { width: 1280, height: 900 },
 ] as const
-const SUBJECT = 'Your Cybond sign-in code'
 // The first visit to a page also compiles it here.
 const OPEN_TIMEOUT_MS = 60_000
 
 const addressOf = (userId: string): string => `${userId}@example.test`
 const newAddress = (): string => `e2e-new-${randomUUID()}@example.test`
-
-async function newestCode(address: string): Promise<string> {
-  const emails = await emailsTo(address)
-  const text = emails.findLast((email) => email.subject === SUBJECT)?.text ?? ''
-  return /\b\d{6}\b/.exec(text)?.[0] ?? ''
-}
 
 /** Presses the button of the address form on the page in view. */
 async function sendCode(page: Page): Promise<void> {
@@ -63,7 +56,7 @@ test('a new address gets a code, and an account once it is typed', async ({ page
     await askFromLogin(page, address.toUpperCase())
     await expect(page.getByText(`We sent a code to ${address}.`)).toBeVisible()
     expect(await userIdByEmail(address)).toBeNull()
-    await typeCode(page, await newestCode(address))
+    await typeCode(page, await newestSignInCode(address))
     await expect(page).toHaveURL(/\/goals$/, { timeout: OPEN_TIMEOUT_MS })
     const userId = await userIdByEmail(address)
     expect(userId).not.toBeNull()
@@ -77,7 +70,7 @@ test('a new address gets a code, and an account once it is typed', async ({ page
 test('someone with an account signs in to it, after a wrong code', async ({ page, userId }) => {
   await proveEmail(userId)
   await askFromLogin(page, addressOf(userId))
-  const code = await newestCode(addressOf(userId))
+  const code = await newestSignInCode(addressOf(userId))
   await typeCode(page, code === '000000' ? '111111' : '000000')
   await expect(page.getByRole('main').getByRole('alert')).toHaveText(
     'That code did not work. Type the newest one, or ask for another.',
@@ -91,7 +84,7 @@ test('someone with an account signs in to it, after a wrong code', async ({ page
 
 test('an account whose address was never proven is sent to Google', async ({ page, userId }) => {
   await askFromLogin(page, addressOf(userId))
-  await typeCode(page, await newestCode(addressOf(userId)))
+  await typeCode(page, await newestSignInCode(addressOf(userId)))
   await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible({
     timeout: SETTLE_TIMEOUT_MS,
   })
@@ -105,7 +98,7 @@ test('an account whose address was never proven is sent to Google', async ({ pag
 
 test('an email the provider refuses is said so, and no code is asked for', async ({ page }) => {
   const address = newAddress()
-  await refuseEmails(address, SUBJECT)
+  await refuseEmails(address, SIGN_IN_CODE_SUBJECT)
   await page.goto('/login')
   await page.waitForLoadState('networkidle')
   await page.getByLabel('Email address').fill(address)
@@ -148,7 +141,7 @@ for (const theme of THEMES) {
     await check('code')
 
     // Signed in by email while the account has Google: only Google goes further.
-    await typeCode(page, await newestCode(addressOf(userId)))
+    await typeCode(page, await newestSignInCode(addressOf(userId)))
     await expect(page).toHaveURL('/login/setup?callbackUrl=%2Fgoals', { timeout: OPEN_TIMEOUT_MS })
     await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible()
     await check('setup-google')
@@ -171,7 +164,7 @@ for (const theme of THEMES) {
     await expect(page.getByRole('button', { name: /Google/ })).toHaveCount(0)
     await check('verify')
     await sendCode(page)
-    await typeCode(page, await newestCode(addressOf(userId)))
+    await typeCode(page, await newestSignInCode(addressOf(userId)))
     await expect(page).toHaveURL(/\/goals$/, { timeout: OPEN_TIMEOUT_MS })
   })
 }
