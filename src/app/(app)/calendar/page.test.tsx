@@ -175,6 +175,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     detailViews,
     seriesInfo,
     shareDetailsByDefault,
+    newEventTemplateKey,
     myTemplates,
     saveEventAsTemplate,
     calendarConnected,
@@ -184,6 +185,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     view?: string
     date?: string
     shareDetailsByDefault?: boolean
+    newEventTemplateKey?: string
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
     detailViews?: Readonly<Record<string, readonly unknown[]>>
@@ -220,6 +222,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-events-json={JSON.stringify(events)}
       data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
       data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
+      data-new-event-template={newEventTemplateKey ?? 'none'}
       data-share-details-by-default={String(shareDetailsByDefault ?? '')}
     />
   ),
@@ -276,6 +279,17 @@ describe('CalendarPage', () => {
       unfixedSeriesIds: new Set(),
     })
     importedColorsMock.mockReset().mockResolvedValue({ events: new Map(), series: new Map() })
+  })
+
+  // Use on /templates/browse links here; only a known key reaches the client.
+  it.each([
+    ['team-meeting', 'team-meeting'],
+    ['no-such-template', 'none'],
+    [undefined, 'none'],
+    [['team-meeting', 'birthday'], 'none'],
+  ])('hands the client the official template %j names as %s', async (template, key) => {
+    render(await CalendarPage({ searchParams: Promise.resolve({ template }) }))
+    expect(screen.getByTestId('calendar-client')).toHaveAttribute('data-new-event-template', key)
   })
 
   // #674 C: an imported event shows its Google calendar's colour on the

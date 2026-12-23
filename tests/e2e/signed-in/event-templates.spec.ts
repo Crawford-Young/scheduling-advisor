@@ -55,7 +55,7 @@ const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
 const ALL_DAY_TEMPLATE_NAME = 'Leg day, all day'
 const EMPTY_TITLE = 'No templates yet'
-const EMPTY_HINT = 'Choose New template, or Save as template on an event.'
+const EMPTY_HINT = 'Choose New template or Browse templates, or Save as template on an event.'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 // The template the Templates page test makes, then edits.
 const MADE_NAME = 'Evening stretch'
@@ -74,6 +74,14 @@ const OWNED_GEAR = 'Yoga mat'
 const MISSING_GEAR = 'Bench'
 const GEAR_MARKER = `Needs: ${MISSING_GEAR}`
 const MIN_TARGET_PX = 44
+// The official template the Browse tests use (src/lib/official-templates.ts).
+const OFFICIAL_NAME = 'Dumbbell full body'
+const OFFICIAL_TITLE = 'Full-body strength'
+const OFFICIAL_USE_PATH = '/calendar?template=dumbbell-full-body'
+const OFFICIAL_CHECKLIST = 'Circuit'
+const OFFICIAL_ITEM = 'Goblet squat, 3 × 10'
+const OFFICIAL_MARKER = 'Needs: Dumbbells'
+const OFFICIAL_LENGTH = 45
 const UNBROKEN_NAME = 'W'.repeat(60)
 const UNBROKEN_PLAIN_NAME = 'M'.repeat(60)
 const NOTE_TEXT = 'Warm up for ten minutes'
@@ -214,6 +222,19 @@ async function openTemplatesPage(page: Page): Promise<Locator> {
   await expect(main.getByRole('heading', { level: 1, name: 'Templates' })).toBeVisible()
   await settle(page)
   return main
+}
+
+async function openBrowsePage(page: Page): Promise<Locator> {
+  await page.goto('/templates/browse')
+  const main = page.getByRole('main')
+  await expect(main.getByRole('heading', { level: 1, name: 'Browse templates' })).toBeVisible()
+  await settle(page)
+  return main
+}
+
+async function openPreview(page: Page): Promise<Locator> {
+  const trigger = page.getByRole('main').getByRole('button', { name: `Preview ${OFFICIAL_NAME}` })
+  return openTemplateDialog(page, trigger, OFFICIAL_NAME)
 }
 
 /** Opens a template dialog by pressing `trigger`, retried: a press before hydration is lost. */
@@ -718,6 +739,161 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
         // The rename field too, since it replaces the row.
         await section.getByRole('button', { name: `Rename ${TEMPLATE_NAME}` }).click()
         await expect(section.getByRole('textbox', { name: 'Template name' })).toBeFocused()
+        await expectNoAxeViolations(page)
+      })
+    }
+  })
+}
+
+for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
+  test.describe(`Browse templates at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    test('is reached from an empty Templates page, searched, previewed, and saves a copy', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+      const main = await openTemplatesPage(page)
+      await expect(main.getByText(EMPTY_HINT)).toBeVisible()
+      const browse = main.getByRole('link', { name: 'Browse templates' })
+      await expectTapTarget(browse)
+      await expectTapTarget(main.getByRole('button', { name: 'New template' }))
+      await browse.click()
+      await expect(page).toHaveURL('/templates/browse')
+      await expect(main.getByRole('heading', { level: 1, name: 'Browse templates' })).toBeVisible()
+      await settle(page)
+      // The sidebar keeps Templates lit on its child page.
+      if (viewport === DESKTOP_VIEWPORT) {
+        await expect(
+          page.locator(SIDEBAR).getByRole('link', { name: 'Templates' }),
+        ).toHaveAttribute('aria-current', 'page')
+      }
+
+      const search = main.getByRole('searchbox', { name: 'Search templates' })
+      await expectTapTarget(search)
+      // Retried: a fill before hydration filters nothing.
+      await expect(async () => {
+        await search.fill('')
+        await search.fill('goblet')
+        await expect(main.getByRole('listitem')).toHaveCount(1, { timeout: 2_000 })
+      }).toPass()
+      await expect(main.getByText(OFFICIAL_NAME, { exact: true })).toBeVisible()
+      await search.fill('nothing like this')
+      await expect(main.getByRole('status').filter({ hasText: 'No templates found' })).toBeVisible()
+      await search.fill('')
+
+      const preview = await openPreview(page)
+      await expect(preview.getByText(`${OFFICIAL_TITLE} · ${OFFICIAL_LENGTH} min`)).toBeVisible()
+      await expect(
+        preview.getByRole('list', { name: OFFICIAL_CHECKLIST }).getByText(OFFICIAL_ITEM),
+      ).toBeVisible()
+      await expectTapTarget(preview.getByRole('link', { name: 'Use' }))
+      const save = preview.getByRole('button', { name: 'Save to my templates' })
+      await expectTapTarget(save)
+      await save.click()
+      await expect(preview.getByRole('status')).toHaveText('Saved to your templates.')
+      await page.keyboard.press('Escape')
+      await expect(main.getByRole('button', { name: `Preview ${OFFICIAL_NAME}` })).toBeFocused()
+
+      await main.getByRole('link', { name: 'Templates', exact: true }).click()
+      await expect(page).toHaveURL('/templates')
+      await expect(main.getByRole('button', { name: `Edit ${OFFICIAL_NAME}` })).toBeVisible()
+      const saved = await templatesOf(me())
+      expect(saved.map((row) => row.name)).toEqual([OFFICIAL_NAME])
+    })
+
+    test('Use opens the filled-in form once, writes nothing, and closing it focuses Add', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+      await openBrowsePage(page)
+      const form = page.getByRole('dialog', { name: 'New event' })
+      const add = page.getByRole('button', { name: 'Add', exact: true })
+      const use = async (): Promise<void> => {
+        await (await openPreview(page)).getByRole('link', { name: 'Use' }).click()
+        await expect(form).toBeVisible()
+        await expect(page).toHaveURL('/calendar')
+      }
+
+      await use()
+      // Whatever the page still loads or refreshes, the form stays open and filled.
+      await settle(page)
+      await expect(form.getByRole('textbox', { name: 'Title' })).toHaveValue(OFFICIAL_TITLE)
+      await expect(form.getByRole('textbox', { name: 'Checklist 1 label' })).toHaveValue(
+        OFFICIAL_CHECKLIST,
+      )
+      await page.keyboard.press('Escape')
+      await expect(form).toBeHidden()
+      await expect(add).toBeFocused()
+
+      await page.reload()
+      await settle(page)
+      await expect(add).toBeVisible()
+      await expect(form).toBeHidden()
+
+      // Back to Browse, use it again, then Back and Forward: Forward finds no param.
+      await page.goBack()
+      await expect(page).toHaveURL('/templates/browse')
+      await settle(page)
+      await use()
+      await form.getByRole('button', { name: 'Cancel' }).click()
+      await expect(add).toBeFocused()
+      await page.goBack()
+      await expect(page).toHaveURL('/templates/browse')
+      await page.goForward()
+      await expect(page).toHaveURL('/calendar')
+      await settle(page)
+      await expect(add).toBeVisible()
+      await expect(form).toBeHidden()
+      expect(await eventsWithDetailsOf(me())).toEqual([])
+    })
+
+    test('a saved Use keeps the other params, makes the event and focuses Add', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+      await page.goto(`${OFFICIAL_USE_PATH}&view=day`)
+      const form = page.getByRole('dialog', { name: 'New event' })
+      await expect(form).toBeVisible()
+      await expect(page).toHaveURL('/calendar?view=day')
+      await settle(page)
+      await form.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(form).toBeHidden()
+      await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeFocused()
+      await expect
+        .poll(async () => (await eventsWithDetailsOf(me())).map((event) => event.title))
+        .toEqual([OFFICIAL_TITLE])
+      const [event] = await eventsWithDetailsOf(me())
+      expect(Number(event?.endAt) - Number(event?.startAt)).toBe(OFFICIAL_LENGTH * MINUTE_MS)
+    })
+
+    test('marks missing gear only for a person who lists gear', async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const main = await openBrowsePage(page)
+      await expect(main.getByText(OFFICIAL_NAME, { exact: true })).toBeVisible()
+      await expect(main.getByText(/^Needs:/)).toHaveCount(0)
+      await seedGear(me(), [{ name: OWNED_GEAR }])
+      await page.reload()
+      await expect(main.getByText(/^Needs:/)).toHaveCount(2)
+      await settle(page)
+      await expect((await openPreview(page)).getByText(OFFICIAL_MARKER)).toBeVisible()
+    })
+
+    for (const theme of THEMES) {
+      test(`the list, the preview and the empty search have no WCAG AA axe violations in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await seedGear(me(), [{ name: OWNED_GEAR }])
+        await setTheme(page, theme)
+        const main = await openBrowsePage(page)
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+        await expectNoAxeViolations(page)
+        await openPreview(page)
+        await expectNoAxeViolations(page)
+        await page.keyboard.press('Escape')
+        await main.getByRole('searchbox').fill('nothing like this')
+        await expect(main.getByText('No templates found')).toBeVisible()
         await expectNoAxeViolations(page)
       })
     }

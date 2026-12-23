@@ -2538,6 +2538,110 @@ describe('CalendarClient — header Add menu', () => {
   })
 })
 
+// ── Use on /templates/browse ────────────────────────────────────────────────
+
+describe('CalendarClient — opened from an official template', () => {
+  const NOW = new Date('2026-01-06T14:22:00.000Z')
+  const USE_URL = '/calendar?view=week&template=dumbbell-full-body&date=2026-01-06#top'
+
+  beforeEach(() => {
+    resetMocks()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    window.history.replaceState(null, '', USE_URL)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    window.history.replaceState(null, '', '/')
+  })
+
+  function clientFor(
+    newEventTemplateKey?: string,
+    shareDetailsByDefault = false,
+  ): React.JSX.Element {
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault={shareDetailsByDefault}
+        newEventTemplateKey={newEventTemplateKey}
+      />
+    )
+  }
+
+  function detailsOf(dialog: HTMLElement): readonly { shared: boolean; kind: string }[] {
+    return JSON.parse(dialog.dataset.initialDetails ?? 'null')
+  }
+
+  it('opens the new-event form filled in, saves nothing, and drops only its own param', () => {
+    render(<React.StrictMode>{clientFor('dumbbell-full-body')}</React.StrictMode>)
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog).toHaveAttribute('data-mode', 'create')
+    expect(dialog).toHaveAttribute('data-initial-title', 'Full-body strength')
+    expect(dialog).toHaveAttribute('data-initial-color', 'green')
+    expect(dialog).toHaveAttribute('data-initial-all-day', 'false')
+    expect(dialog).toHaveAttribute('data-initial-start', '2026-01-06T15:00:00.000Z')
+    expect(dialog).toHaveAttribute('data-initial-end', '2026-01-06T15:45:00.000Z')
+    expect(detailsOf(dialog).map(({ kind, shared }) => [kind, shared])).toEqual([
+      ['checklist', false],
+      ['note', false],
+    ])
+    expect(createEventMock).not.toHaveBeenCalled()
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(
+      '/calendar?view=week&date=2026-01-06#top',
+    )
+  })
+
+  it('leaves no question mark behind when template was the only param', () => {
+    window.history.replaceState(null, '', '/calendar?template=birthday')
+    render(clientFor('birthday'))
+    expect(window.location.href.endsWith('/calendar')).toBe(true)
+  })
+
+  it('opens an all-day template as an all-day event, shared as the account default says', () => {
+    window.history.replaceState(null, '', '/calendar?template=birthday')
+    render(clientFor('birthday', true))
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog).toHaveAttribute('data-initial-all-day', 'true')
+    expect(dialog).toHaveAttribute('data-initial-start', '2026-01-06T15:00:00.000Z')
+    expect(dialog).toHaveAttribute('data-initial-end', '2026-01-06T16:00:00.000Z')
+    expect(detailsOf(dialog).every((block) => block.shared)).toBe(true)
+  })
+
+  it('stays closed once closed, though the page still hands down the key', async () => {
+    const user = userEvent.setup()
+    const { rerender, unmount } = render(clientFor('dumbbell-full-body'))
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    rerender(clientFor('dumbbell-full-body'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // Back to a page the router kept from before the param was dropped.
+    unmount()
+    render(clientFor('dumbbell-full-body'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([undefined, 'no-such-template'])('opens nothing for the key %j', (key) => {
+    render(clientFor(key))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each(['event-form-close', 'event-form-save-min'])(
+    'hands focus to the Add button on %s',
+    async (button) => {
+      const user = userEvent.setup()
+      render(clientFor('dumbbell-full-body'))
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus())
+    },
+  )
+})
+
 // ── Add menu: Event ─────────────────────────────────────────────────────────
 
 describe('CalendarClient — Add menu Event', () => {

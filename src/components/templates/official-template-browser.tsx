@@ -1,0 +1,262 @@
+'use client'
+import * as React from 'react'
+import Link from 'next/link'
+import { SearchX } from 'lucide-react'
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  Input,
+  eventColorVariants,
+  toast,
+} from '@/lib/ui'
+import { EventDetailsView } from '@/components/calendar/event-details-view'
+import { EmptyPanel } from '@/components/common/empty-panel'
+import { Row } from '@/components/ui-shims/row'
+import { noticeActionError } from '@/lib/action-error-notice'
+import { toDetailViews } from '@/lib/detail-views'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { missingGear, needsMarker, type SaveTemplateResult } from '@/lib/event-templates'
+import {
+  OFFICIAL_TEMPLATES,
+  OFFICIAL_TEMPLATE_GROUPS,
+  matchesOfficialTemplate,
+  type OfficialTemplate,
+} from '@/lib/official-templates'
+import { formatDuration } from '@/lib/units'
+import { cn } from '@/lib/utils'
+import { knownColor } from './template-color'
+
+// The Browse templates page's list: search, preview, save a copy, use. The save
+// is the person's own `createTemplate`, handed in by the page; Use only opens the
+// calendar's new-event form (`?template=`) and writes nothing.
+
+const SAVE_FAILURE = 'Could not save. Try again.'
+
+interface OfficialTemplateBrowserProps {
+  /** Names of the gear the person lists; with none, no template is marked. */
+  readonly ownedGear: readonly string[]
+  readonly createTemplate: (input: unknown) => Promise<SaveTemplateResult>
+}
+
+export function OfficialTemplateBrowser({
+  ownedGear,
+  createTemplate,
+}: OfficialTemplateBrowserProps): React.JSX.Element {
+  const baseId = React.useId()
+  const [query, setQuery] = React.useState('')
+  const found = OFFICIAL_TEMPLATES.filter((template) => matchesOfficialTemplate(template, query))
+
+  return (
+    <div className="space-y-6">
+      <Input
+        type="search"
+        aria-label="Search templates"
+        placeholder="Search templates"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        className="h-11"
+      />
+      {OFFICIAL_TEMPLATE_GROUPS.map((group) => {
+        const templates = found.filter((template) => template.group === group)
+        if (templates.length === 0) return null
+        const headingId = `${baseId}-${group}`
+        return (
+          <section key={group} aria-labelledby={headingId}>
+            <h2 id={headingId} className="text-foreground text-lg font-semibold">
+              {group}
+            </h2>
+            <ul aria-labelledby={headingId} className="divide-border divide-y">
+              {templates.map((template) => (
+                <li key={template.key}>
+                  <OfficialTemplateRow
+                    template={template}
+                    missing={missingGear(template.needs, ownedGear)}
+                    createTemplate={createTemplate}
+                  />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )
+      })}
+      {/* Always mounted, so a screen reader hears the message arrive. */}
+      <div role="status">
+        {found.length === 0 && (
+          <EmptyPanel
+            icon={SearchX}
+            title="No templates found"
+            description="Try another word, or clear the search."
+            className="py-6"
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function lengthText({ allDay, durationMinutes }: OfficialTemplate): string {
+  return allDay ? 'All day' : formatDuration(durationMinutes)
+}
+
+function counted(count: number, noun: string): string[] {
+  return count === 0 ? [] : [`${count} ${noun}${count === 1 ? '' : 's'}`]
+}
+
+/** What is inside: "1 checklist, 1 note". */
+function contentsText(template: OfficialTemplate): string {
+  const kinds = template.build().map((block) => block.kind)
+  return [
+    ...counted(kinds.filter((kind) => kind === 'checklist').length, 'checklist'),
+    ...counted(kinds.filter((kind) => kind === 'note').length, 'note'),
+  ].join(', ')
+}
+
+interface OfficialTemplateProps {
+  readonly template: OfficialTemplate
+  /** Gear it needs that the person doesn't list. */
+  readonly missing: readonly string[]
+  readonly createTemplate: OfficialTemplateBrowserProps['createTemplate']
+}
+
+function OfficialTemplateRow(props: OfficialTemplateProps): React.JSX.Element {
+  const { template, missing } = props
+  return (
+    <Row
+      leading={
+        <span
+          aria-hidden="true"
+          className={cn(
+            eventColorVariants({ color: knownColor(template.color) }),
+            'size-3 shrink-0 rounded-full p-0',
+          )}
+        />
+      }
+      label={template.name}
+      description={
+        <>
+          {`${lengthText(template)} · ${contentsText(template)}`}
+          {missing.length > 0 && (
+            <span className="text-foreground block">{needsMarker(missing)}</span>
+          )}
+        </>
+      }
+      trailing={
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11"
+              aria-label={`Preview ${template.name}`}
+            >
+              Preview
+            </Button>
+          </DialogTrigger>
+          <DialogContent className={DIALOG_GUTTER_CLASS}>
+            <TemplatePreview {...props} />
+          </DialogContent>
+        </Dialog>
+      }
+    />
+  )
+}
+
+type SaveState = 'idle' | 'pending' | 'saved'
+
+const SAVE_LABELS: Readonly<Record<SaveState, string>> = {
+  idle: 'Save to my templates',
+  pending: 'Saving…',
+  saved: 'Saved',
+}
+
+/** The open preview: mounted per opening, so each one starts unsaved. */
+function TemplatePreview({
+  template,
+  missing,
+  createTemplate,
+}: OfficialTemplateProps): React.JSX.Element {
+  const [views] = React.useState(() => toDetailViews(template.build()))
+  const [save, setSave] = React.useState<SaveState>('idle')
+  const [error, setError] = React.useState<string | null>(null)
+  const started = React.useRef(false)
+  const open = React.useRef(false)
+
+  React.useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
+
+  function refuse(text: string | null): void {
+    started.current = false
+    setSave('idle')
+    setError(text)
+    // Closed while it was saving: nothing here is on screen any more.
+    if (!open.current && text !== null) toast.error(text)
+  }
+
+  async function handleSave(): Promise<void> {
+    if (started.current) return
+    started.current = true
+    setSave('pending')
+    setError(null)
+    const { name, title, durationMinutes, allDay, color, needs, build } = template
+    try {
+      const result = await createTemplate({
+        name,
+        title,
+        durationMinutes,
+        allDay,
+        color,
+        needs,
+        details: build(),
+      })
+      if ('error' in result) {
+        refuse(result.code === 'cap' ? result.error : SAVE_FAILURE)
+        return
+      }
+      setSave('saved')
+      if (!open.current) toast.success(`Saved ${name} to your templates.`)
+    } catch (thrown) {
+      refuse(noticeActionError(thrown) ? null : SAVE_FAILURE)
+    }
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{template.name}</DialogTitle>
+        <DialogDescription>{`${template.title} · ${lengthText(template)}`}</DialogDescription>
+      </DialogHeader>
+      {missing.length > 0 && <p className="text-foreground text-sm">{needsMarker(missing)}</p>}
+      <EventDetailsView views={views} />
+      <p role="status" className="text-foreground text-sm empty:hidden">
+        {save === 'saved' && 'Saved to your templates.'}
+      </p>
+      <p role="alert" className="text-destructive-text text-sm empty:hidden">
+        {error}
+      </p>
+      <DialogFooter className="gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          className="h-11"
+          aria-disabled={save !== 'idle'}
+          onClick={() => void handleSave()}
+        >
+          {SAVE_LABELS[save]}
+        </Button>
+        <Button asChild className="h-11">
+          <Link href={`/calendar?template=${template.key}`}>Use</Link>
+        </Button>
+      </DialogFooter>
+    </>
+  )
+}

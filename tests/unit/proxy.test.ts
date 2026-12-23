@@ -93,6 +93,7 @@ const PROTECTED_PATHS = [
   '/settings',
   // The templates page (#828).
   '/templates',
+  '/templates/browse',
   '/tokens',
   '/u/someone',
   '/upgrade',

@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import Link from 'next/link'
 import { LayoutTemplate, Plus } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import {
@@ -178,8 +179,11 @@ export function TemplateList({
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <Button type="button" onClick={() => openDialog(null)}>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button asChild variant="outline" className="h-11">
+          <Link href="/templates/browse">Browse templates</Link>
+        </Button>
+        <Button type="button" className="h-11" onClick={() => openDialog(null)}>
           <Plus aria-hidden="true" />
           New template
         </Button>
@@ -190,7 +194,7 @@ export function TemplateList({
             <EmptyPanel
               icon={LayoutTemplate}
               title="No templates yet"
-              description="Choose New template, or Save as template on an event."
+              description="Choose New template or Browse templates, or Save as template on an event."
               className="py-6"
             />
           </div>

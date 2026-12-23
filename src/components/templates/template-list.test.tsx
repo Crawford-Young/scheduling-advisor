@@ -96,7 +96,9 @@ describe('TemplateList', () => {
     renderList([])
     expect(within(list()).getByText('No templates yet')).toBeInTheDocument()
     expect(
-      within(list()).getByText('Choose New template, or Save as template on an event.'),
+      within(list()).getByText(
+        'Choose New template or Browse templates, or Save as template on an event.',
+      ),
     ).toBeInTheDocument()
     expect(within(list()).queryByRole('list')).toBeNull()
   })
@@ -110,6 +112,17 @@ describe('TemplateList', () => {
     expect(items[1]).toHaveTextContent('Reading')
     expect(items[1]).toHaveTextContent('Read · 30 min')
     expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+  })
+
+  it.each([
+    ['no templates', []],
+    ['a template', TEMPLATES],
+  ])('links to Browse templates with %s', (_name, templates) => {
+    renderList(templates)
+    const browse = screen.getByRole('link', { name: 'Browse templates' })
+    expect(browse).toHaveAttribute('href', '/templates/browse')
+    expect(browse).toHaveClass('h-11')
+    expect(screen.getByRole('button', { name: 'New template' })).toHaveClass('h-11')
   })
 
   describe('the gear marker', () => {

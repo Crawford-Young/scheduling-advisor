@@ -28,6 +28,7 @@ const WARM_ROUTES = [
   '/events',
   // Templates (#828): the owner's list, with the a11y fixture's template once seeded.
   '/templates',
+  '/templates/browse',
   '/friends',
   '/settings',
   '/tokens',

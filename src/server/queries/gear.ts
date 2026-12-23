@@ -7,7 +7,7 @@ import { mergeRoots } from '@/lib/series-merge'
 
 // Plain module, not `'use server'`: `getMyGear` is called from the /me
 // server component and Cy's summary (src/lib/chat/gear-summary.ts), and
-// `getMyGearNames` from the /goals/new, /templates and /calendar ones; never
+// `getMyGearNames` from the /goals/new, /templates, /templates/browse and /calendar ones; never
 // client-reachable. OWNER-ONLY: identity comes from `auth()` and every read binds
 // the session user; nothing here takes a user id, so no friend, profile, search,
 // chat or MCP path can reach another person's gear
