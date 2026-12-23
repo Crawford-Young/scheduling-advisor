@@ -473,6 +473,31 @@ function walkFixture(source: string): Walk {
   }
 }
 
+// The signed ticket behind the MCP consent cookie and the Outlook connect
+// cookie. It derives its key from AUTH_SECRET, and it sits outside the
+// directories the scans above cover, so it is held to the same rule by name.
+const SIGNED_TICKET = path.join(SRC, 'server', 'signed-ticket.ts')
+
+describe('src/server/signed-ticket.ts boundary', () => {
+  it('the scan is not vacuous: the walk reaches it through both cookies', () => {
+    expect(allFiles).toContain(SIGNED_TICKET)
+    for (const cookie of ['oauth/consent-cookie', 'outlook/connect-cookie']) {
+      const walk = walkFixture(`import '@/server/${cookie}'`)
+      expect([...walk.bundled]).toContain(SIGNED_TICKET)
+    }
+  })
+
+  it('is not a server-action or a client module', () => {
+    expect(hasDirective(read(SIGNED_TICKET), 'use server')).toBe(false)
+    expect(hasDirective(read(SIGNED_TICKET), 'use client')).toBe(false)
+  })
+
+  it('no client module reaches it through value imports', () => {
+    const offending = clientFiles.filter((file) => walkFrom(file).bundled.has(SIGNED_TICKET))
+    expect(offending.map(relative)).toEqual([])
+  })
+})
+
 describe('the scan helpers', () => {
   it.each([
     ["'use client'\nimport x from 'y'", 'use client'],

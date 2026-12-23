@@ -122,6 +122,7 @@ vi.mock('@/db/schema', () => ({
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
+    mergedIntoId: 'eventSeries.mergedIntoId',
   },
 }))
 
@@ -146,6 +147,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
+import { SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { localDayKeys } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
@@ -171,6 +173,11 @@ const SERIES_OWNED_BY_B = {
     { op: 'eq', col: 'eventSeries.id', val: SERIES_ID },
     { op: 'eq', col: 'eventSeries.userId', val: USER_B },
   ],
+}
+// The caller's series while it stands on its own: never one merged into another (cybond-specs#57).
+const STANDING_OF_B = {
+  op: 'and',
+  args: [SERIES_OWNED_BY_B, { op: 'sql', text: '? is null', values: ['eventSeries.mergedIntoId'] }],
 }
 
 /** The future-pending-occurrences predicate, bound to the given user. */
@@ -238,6 +245,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     until: null,
     startsAt: null,
     generatedThrough: null,
+    mergedIntoId: null,
     ...overrides,
   }
 }
@@ -718,6 +726,30 @@ describe('updateSeriesFor', () => {
 
     expect(result).toEqual({ error: 'Not found' })
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#57: every change goes to the series it was merged into.
+  it.each([{ title: 'Renamed' }, { color: '#2563eb' }, { durationMin: 45 }])(
+    'refuses %j on a series merged into another, and writes nothing',
+    async (change) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ mergedIntoId: 'merged-series' })])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+      expect(result).toEqual({ error: SERIES_MERGED })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockBatch).not.toHaveBeenCalled()
+    },
+  )
+
+  it('answers Not found when a save with no rule finds the series merged since its read', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, color: '#2563eb' })
+
+    expect(result).toEqual({ error: 'Not found' })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(STANDING_OF_B)
   })
 
   it('refuses a rule change on a fixed series unless the same call un-fixes it', async () => {
@@ -2132,7 +2164,7 @@ describe('updateSeriesFor: the "Uses gear" switch (#758)', () => {
       expect(mockUpdateSet).toHaveBeenCalledWith(
         expect.objectContaining({ usesGear, updatedAt: SERIES_STAMP }),
       )
-      expect(mockUpdateWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
+      expect(mockUpdateWhere).toHaveBeenCalledWith(STANDING_OF_B)
       // One statement on the series row: no occurrence, and never a gear row
       // (switching it off leaves the person's items where they are, under Other).
       expect(mockUpdate).toHaveBeenCalledTimes(1)
@@ -2703,7 +2735,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
       expect.objectContaining({ tracked: true, updatedAt: SERIES_STAMP }),
     )
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
     // No time bound: a pending row earlier today joins tonight's check-in.
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))
   })
@@ -2806,7 +2838,7 @@ describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
       expect.objectContaining({ fixed: true, updatedAt: SERIES_STAMP }),
     )
     expect(mockUpdateSet.mock.calls[1]![0]).toEqual({ fixed: true, updatedAt: expect.any(Date) })
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, FUTURE_PENDING_OF_B)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
@@ -2918,7 +2950,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow({ color: '#2563eb' }) })
     expect(ruleColumnsWritten()).toEqual([])
     expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ color: '#2563eb' }))
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
     expect(mockSelect).toHaveBeenCalledTimes(1)
   })
 
@@ -2934,7 +2966,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
 
     expect(result).toEqual({ data: seriesRow(change) })
     expect(ruleColumnsWritten()).toEqual([])
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
     expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
     expect(mockSelect).toHaveBeenCalledTimes(1)
   })
@@ -3078,7 +3110,7 @@ describe('deleteSeriesFor', () => {
 
     expect(result).toEqual({ data: { success: true } })
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(1, KEPT_OUT_FUTURE_PENDING_OF_B)
-    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
     expect(mockAuth).not.toHaveBeenCalled()
   })
 
@@ -3100,7 +3132,7 @@ describe('deleteSeriesFor', () => {
     expect(mockDeleteReturning).toHaveBeenNthCalledWith(1, { id: 'events.id' })
     await expect(queries[1]).resolves.toEqual([])
     // Last, the series row's own DELETE, answering the id it took.
-    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
     expect(mockDeleteReturning).toHaveBeenCalledTimes(2)
     expect(mockDeleteReturning).toHaveBeenNthCalledWith(2, { id: 'eventSeries.id' })
     await expect(queries[2]).resolves.toEqual([{ id: SERIES_ID }])
@@ -3108,11 +3140,37 @@ describe('deleteSeriesFor', () => {
 
   it('answers Not found when the batch’s series DELETE took no row', async () => {
     answerDeletes([])
+    mockSelectLimit.mockResolvedValueOnce([])
 
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
     expect(result).toEqual({ error: 'Not found' })
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#57: a merged-away series keeps its past events and its merge
+  // record; its DELETE takes no row, and the row read after it says why.
+  it.each<[string, WriteOptions]>([
+    ['the app', {}],
+    ['unlessFixed', { unlessFixed: true }],
+  ])('refuses a series merged into another (%s) and says so', async (_who, options) => {
+    answerDeletes([])
+    mockSelectLimit.mockResolvedValueOnce([{ mergedIntoId: 'merged-series' }])
+
+    const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' }, options)
+
+    expect(result).toEqual({ error: SERIES_MERGED })
+    expect(mockSelectWhere).toHaveBeenLastCalledWith(SERIES_OWNED_BY_B)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('answers Not found when the app’s DELETE took no row of a series still standing', async () => {
+    answerDeletes([])
+    mockSelectLimit.mockResolvedValueOnce([{ mergedIntoId: null }])
+
+    const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
+
+    expect(result).toEqual({ error: 'Not found' })
   })
 
   it('"keep" sends the series row’s DELETE alone, with no batch and no lock', async () => {
@@ -3124,7 +3182,7 @@ describe('deleteSeriesFor', () => {
     expect(mockBatch).not.toHaveBeenCalled()
     expect(mockSelectFor).not.toHaveBeenCalled()
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
-    expect(mockDeleteWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
+    expect(mockDeleteWhere).toHaveBeenCalledWith(STANDING_OF_B)
   })
 
   it('keeps an occurrence fixed on its own when future events go too (#285)', async () => {
@@ -3147,7 +3205,7 @@ describe('deleteSeriesFor', () => {
     expect(mockSelectWhere).toHaveBeenNthCalledWith(1, FIXED_SERIES_OF_B)
     expect(mockSelectWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
     // The series row's own DELETE is what it was.
-    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
   })
 
   // #795, owner ruling: "Keep checked-in rows". Such a row stays, as one fixed
@@ -3163,6 +3221,7 @@ describe('deleteSeriesFor', () => {
 
   it('answers Not found when the user owns no such series', async () => {
     mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([])
 
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'keep' })
 
@@ -3266,7 +3325,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [
-        SERIES_OWNED_BY_B,
+        STANDING_OF_B,
         { op: 'eq', col: 'eventSeries.fixed', val: false },
         NO_FIXED_OCCURRENCE,
       ],
@@ -3278,7 +3337,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
   it('reports the refusal when the series row is still there: something was fixed', async () => {
     tagSubqueries()
     answerDeletes([])
-    mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
+    mockSelectLimit.mockResolvedValueOnce([{ mergedIntoId: null }])
 
     const result = await deleteSeriesFor(
       USER_B,
@@ -3296,7 +3355,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
   it('says the upcoming events went when only the series row’s DELETE was refused', async () => {
     tagSubqueries()
     answerDeletes([], [{ id: 'upcoming-1' }, { id: 'upcoming-2' }])
-    mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
+    mockSelectLimit.mockResolvedValueOnce([{ mergedIntoId: null }])
 
     const result = await deleteSeriesFor(
       USER_B,
@@ -3359,21 +3418,21 @@ describe('deleteSeriesFor with unlessFixed', () => {
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
       args: [
-        SERIES_OWNED_BY_B,
+        STANDING_OF_B,
         { op: 'eq', col: 'eventSeries.fixed', val: false },
         NO_FIXED_OCCURRENCE,
       ],
     })
   })
 
-  it('without it, the series row’s DELETE is unconditional and no row is read: the app’s delete', async () => {
-    answerDeletes([])
+  it('without it, the series row’s DELETE has no fixed condition: the app’s delete', async () => {
+    answerDeletes([{ id: SERIES_ID }])
 
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' }, {})
 
-    expect(result).toEqual({ error: 'Not found' })
+    expect(result).toEqual({ data: { success: true } })
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(1, KEPT_OUT_FUTURE_PENDING_OF_B)
-    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
     // The one select is the occurrences' EXISTS subquery; no statement reads a row.
     expect(mockSelectLimit).not.toHaveBeenCalled()
   })

@@ -7,7 +7,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { dropMarks, markEdited, sameContent } from '@/lib/edited-marks'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { NOT_FOUND, NO_TIME } from '@/lib/refusals'
+import { NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
 import { logger } from '@/lib/logger'
 import {
   MAX_DETAIL_BLOCKS,
@@ -539,11 +539,15 @@ export async function updateSeriesOccurrencesFor(
       dayVariants: eventSeries.dayVariants,
       fixed: eventSeries.fixed,
       details: eventSeries.details,
+      mergedIntoId: eventSeries.mergedIntoId,
     })
     .from(eventSeries)
     .where(seriesWhere)
     .limit(1)
   if (!series) return { error: NOT_FOUND }
+  // cybond-specs#57: a merged-away series keeps its past; changes go to the
+  // merged series. Its writes below hold the rule as read, whose end a merge sets.
+  if (series.mergedIntoId) return { error: SERIES_MERGED }
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
   const variants = series.dayVariants
 
@@ -940,6 +944,8 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
   const [series] = await db.select().from(eventSeries).where(seriesWhere).limit(1)
   if (!series) return { error: NOT_FOUND }
+  // cybond-specs#57, as in `updateSeriesOccurrencesFor`.
+  if (series.mergedIntoId) return { error: SERIES_MERGED }
   if (series.freq !== 'weekly' && series.freq !== 'daily') return { error: SERIES_DAY_FREQ_ERROR }
   if (edited.startAt === null) return { error: NO_TIME }
 

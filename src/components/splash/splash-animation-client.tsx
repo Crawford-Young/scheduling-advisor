@@ -13,6 +13,10 @@ import {
   subscribeIntroWithdraw,
 } from '@/lib/intro-preference'
 
+// On <html> while the handoff runs. With the cover and the splash's own mark,
+// globals.css reads it to keep the floating surfaces from painting over them.
+const HANDOFF_ATTRIBUTE = 'data-brand-handoff'
+
 /**
  * The intro splash, gated by `@/lib/intro-preference` (#128): it plays on a
  * browser's first app page load, and again only after Settings turns it back
@@ -71,9 +75,11 @@ export function SplashAnimationClient(): React.JSX.Element | null {
 
   if (splashActive) {
     const handleComplete = (): void => {
+      const root = document.documentElement
+      root.setAttribute(HANDOFF_ATTRIBUTE, '')
       void startBrandHandoff(() => {
         flushSync(() => endSplash())
-      })
+      }).finally(() => root.removeAttribute(HANDOFF_ATTRIBUTE))
     }
     return <IntroSplash onComplete={handleComplete} />
   }

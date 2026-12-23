@@ -14,10 +14,10 @@ vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'UTC' })
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }))
 
-import { and, asc, eq, gt } from 'drizzle-orm'
+import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, users } from '@/db/schema'
+import { checkIns, events, eventSeries, seriesMerges, users } from '@/db/schema'
 import { wholeEventResults } from '@/lib/day-check-in'
 import { logger } from '@/lib/logger'
 import {
@@ -32,6 +32,11 @@ import { saveCheckIn } from '@/server/actions/check-ins'
 import { updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import {
+  mergeSeriesFor,
+  SERIES_MERGE_UNDO_CLOSED,
+  undoSeriesMergeFor,
+} from '@/server/core/series-merge'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, recordSql, restoreFetch, statementsOf } from './support/race'
@@ -119,7 +124,9 @@ beforeEach(async () => {
   vi.mocked(logger.error).mockClear()
   for (const userId of [OWNER, OTHER]) {
     await db.delete(checkIns).where(eq(checkIns.userId, userId))
+    await db.delete(seriesMerges).where(eq(seriesMerges.userId, userId))
     await db.delete(events).where(eq(events.userId, userId))
+    await db.update(eventSeries).set({ mergedIntoId: null }).where(eq(eventSeries.userId, userId))
     await db.delete(eventSeries).where(eq(eventSeries.userId, userId))
   }
 })
@@ -1700,6 +1707,177 @@ describe('at most one step in seven days', () => {
     await save(ids[3]!, [plankDone(30)])
 
     expect(plankIn(await templateOf(seriesId))).toBe(33)
+  })
+})
+
+describe('a series merged into another', () => {
+  interface Halves {
+    /** The Monday and Wednesday series: the merged series' own plan. */
+    readonly gym: string
+    /** The Friday series: a weekday plan of the merged series. */
+    readonly pull: string
+    /** One event id per entry of DAYS, in order, on the series of its day. */
+    readonly ids: readonly string[]
+  }
+
+  const PULL = details({ plank: 60, press: '40 lb' })
+
+  async function seedHalves(): Promise<Halves> {
+    const gym = await addSeries({ weekdays: [MONDAY, WEDNESDAY] })
+    const pull = await addSeries({ weekdays: [FRIDAY], template: PULL })
+    const ids: string[] = []
+    for (const [index, day] of DAYS.entries()) {
+      const isPull = isFriday(index)
+      ids.push(await addRow(isPull ? pull : gym, startOf(day), isPull ? PULL : details()))
+    }
+    return { gym, pull, ids }
+  }
+
+  /** The person merges these series, `day` days and three hours after the first session. */
+  async function mergeOn(
+    day: number,
+    seriesIds: readonly string[],
+  ): Promise<{ readonly id: string; readonly mergeId: string }> {
+    playAt(new Date(startOf(day).getTime() + 3 * MS_PER_HOUR))
+    const result = await mergeSeriesFor(OWNER, { seriesIds: [...seriesIds], title: 'Gym' })
+    if (!('data' in result)) throw new Error(`the merge was refused: ${JSON.stringify(result)}`)
+    return { id: result.data.seriesId, mergeId: result.data.mergeId }
+  }
+
+  /** Answers once another connection sleeps inside its transaction; throws when none ever does. */
+  async function untilAsleep(): Promise<void> {
+    const ATTEMPTS = 40
+    const POLL_MS = 20
+    for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+      const { rows } = await db.execute(
+        sql`select 1 from pg_stat_activity where wait_event = 'PgSleep' and datname = current_database()`,
+      )
+      if (rows.length > 0) return
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+    }
+    throw new Error('the merge never held its row')
+  }
+
+  const later = (day: number): SaveOptions => ({
+    at: new Date(startOf(day).getTime() + 4 * MS_PER_HOUR),
+  })
+
+  it('a late check-in on a session it kept moves the merged series, not the merged-away one', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const { id } = await mergeOn(0, [gym, pull])
+    const sources = [await seriesOf(gym), await seriesOf(pull)]
+    expect((await rowOf(ids[0]!)).seriesId).toBe(gym)
+    expect((await rowOf(ids[1]!)).seriesId).toBe(id)
+
+    await save(ids[0]!, MET, later(0))
+
+    expect(await templateOf(id)).toEqual(details({ plank: 33, press: '22.5 lb' }))
+    expect(await planks(others(ids))).toEqual([33, 33, 33, 33, 33])
+    expect(await fridayOf(id)).toEqual(PULL)
+    expect(await planks(fridays(ids))).toEqual([60, 60, 60])
+    expect([await seriesOf(gym), await seriesOf(pull)]).toEqual(sources)
+  })
+
+  it("a late check-in moves the weekday plan its own series became, and no other day's", async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const { id } = await mergeOn(4, [gym, pull])
+
+    await save(ids[2]!, [plankDone(60)], later(4))
+
+    expect(plankIn(await fridayOf(id))).toBe(66)
+    expect(await planks(fridays(ids))).toEqual([60, 66, 66])
+    expect(await templateOf(id)).toEqual(details())
+  })
+
+  it('reaches the series a merged series was itself merged into', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const first = await mergeOn(0, [gym, pull])
+    const run = await addSeries({ weekdays: [2] })
+    const second = await mergeOn(0, [first.id, run])
+    const middle = await seriesOf(first.id)
+
+    await save(ids[0]!, MET, later(0))
+
+    expect(plankIn(await templateOf(second.id))).toBe(33)
+    expect(await plankOf(ids[1]!)).toBe(33)
+    expect(await seriesOf(first.id)).toEqual(middle)
+  })
+
+  it('counts the week the merged-away series trained: no second step in seven days', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    await save(ids[0]!, [plankDone(30)])
+    const { id } = await mergeOn(0, [gym, pull])
+
+    await save(ids[1]!, [plankDone(33)])
+
+    expect(plankIn(await templateOf(id))).toBe(33)
+    expect(await planks(others(ids))).toEqual([33, 33, 33, 33, 33])
+  })
+
+  it('a later session the merged-away series kept still stops an older one', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    await save(ids[1]!, [plankDone(30)])
+    const { id } = await mergeOn(2, [gym, pull])
+
+    await save(ids[0]!, [plankDone(10)], later(2))
+
+    expect(plankIn(await templateOf(id))).toBe(33)
+    expect(await planks(ids.slice(3, 5))).toEqual([33, 33])
+  })
+
+  it('a merge that lands between the read and the write takes the step', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    let id = ''
+    const landed = justBefore(SERIES_WRITE, async () => {
+      ;({ id } = await mergeOn(0, [gym, pull]))
+    })
+
+    await save(ids[0]!, MET)
+
+    expect(landed()).toBe(true)
+    expect(plankIn(await templateOf(gym))).toBe(30)
+    expect(plankIn(await templateOf(id))).toBe(33)
+    expect(await planks(others(ids))).toEqual([33, 33, 33, 33, 33])
+  })
+
+  it('a write that waited for a merge to commit leaves the merged-away series alone', async () => {
+    const { gym, ids } = await seedHalves()
+    const target = await addSeries({ weekdays: [MONDAY, WEDNESDAY] })
+    // What a merge writes on a source, held uncommitted while the progression's write waits.
+    let inFlight: Promise<unknown> = Promise.resolve()
+    const landed = justBefore(SERIES_WRITE, async () => {
+      inFlight = db.batch([
+        db.update(eventSeries).set({ mergedIntoId: target }).where(eq(eventSeries.id, gym)),
+        db.execute(sql`select pg_sleep(1)`),
+      ])
+      await untilAsleep()
+    })
+
+    await save(ids[0]!, [plankDone(30)])
+    await inFlight
+
+    expect(landed()).toBe(true)
+    expect(plankIn(await templateOf(gym))).toBe(30)
+    expect(plankIn(await templateOf(target))).toBe(33)
+  })
+
+  it('a step on the merged series closes Undo, a check-in that moves nothing does not', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const { id, mergeId } = await mergeOn(0, [gym, pull])
+
+    await save(ids[0]!, SKIPPED, later(0))
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+    expect((await rowOf(ids[1]!)).seriesId).toBe(gym)
+
+    const again = await mergeOn(0, [gym, pull])
+    expect(again.id).not.toBe(id)
+    await save(ids[0]!, MET, later(0))
+    const moved = await snapshot(ids[0]!)
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId: again.mergeId })).toEqual({
+      error: SERIES_MERGE_UNDO_CLOSED,
+    })
+    expect(await snapshot(ids[0]!)).toEqual(moved)
   })
 })
 

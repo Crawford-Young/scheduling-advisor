@@ -4,12 +4,13 @@
 // writes. A plain module that takes the userId from its caller: never
 // 'use server', never client-reachable. The rules are in
 // docs/agents/sessions-and-check-ins.md.
-import { and, eq, exists, gte, inArray, ne } from 'drizzle-orm'
+import { and, eq, exists, gte, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, eventSeries, events } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import { noCheckIn } from '@/server/check-in-kept'
+import { seriesFamily, seriesRoot } from '@/server/queries/series-family'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { planProgression, type PlannedSession } from './session-progression-plan'
 
@@ -55,15 +56,19 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
     eq(checkIns.routeId, input.routeId),
     eq(checkIns.results, input.results),
   )
+  // A series merged into another keeps its past sessions and takes no writes: a
+  // late check-in on one of them moves the series it was merged up into.
+  const root = seriesRoot(sql`${seriesId}`, userId)
   // No row once another save has replaced this check-in: that one moves the plan.
   const theSeries = and(
-    eq(eventSeries.id, seriesId),
+    inArray(eventSeries.id, root),
     eq(eventSeries.userId, userId),
     exists(db.select({ id: checkIns.id }).from(checkIns).where(isStillSaved)),
   )
   const [[series], sessions] = await Promise.all([
     db
       .select({
+        id: eventSeries.id,
         timeZone: eventSeries.timeZone,
         weekdays: eventSeries.weekdays,
         startMinutes: eventSeries.startMinutes,
@@ -86,7 +91,8 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
       .where(
         and(
           eq(events.userId, userId),
-          eq(events.seriesId, seriesId),
+          // The sessions a merged-away series kept count for the week as well.
+          inArray(events.seriesId, seriesFamily(root, userId)),
           ne(events.id, eventId),
           gte(events.startAt, new Date(startAt.getTime() - LOOK_BACK_MS)),
         ),
@@ -102,8 +108,16 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
   )
   const details = planned.details as typeof series.details
   const { dayVariants } = planned
+  // `merged_into_id` by itself: a write that waited for a merge to commit checks the
+  // row's own columns again, not what `root` had answered.
   const holds = (own: typeof series.details, days: typeof series.dayVariants) =>
-    and(theSeries, eq(eventSeries.details, own), eq(eventSeries.dayVariants, days))
+    and(
+      theSeries,
+      eq(eventSeries.id, series.id),
+      isNull(eventSeries.mergedIntoId),
+      eq(eventSeries.details, own),
+      eq(eventSeries.dayVariants, days),
+    )
 
   // Each write holds only on the values read above, so an edit made meanwhile
   // wins, and a session never goes ahead of a series that did not move.
@@ -146,8 +160,8 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
 
 /**
  * Moves the plan of the series, and of the upcoming sessions that follow it, to
- * what the check-in earned. A series edited between the read and the write is
- * read once more. Throws when that is not enough or a query fails: the caller
+ * what the check-in earned. A series edited, or merged into another, between the
+ * read and the write is read once more. Throws when that is not enough or a query fails: the caller
  * logs it, the check-in is already saved, and saving it again heals it.
  */
 export async function progressUpcomingSessions(input: ProgressionInput): Promise<void> {

@@ -1,12 +1,15 @@
 'use client'
 import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
 import { noticeActionError, noticeElse, noticeThen, NOTICED } from '@/lib/action-error-notice'
+import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
 
 /**
  * How turning push on ended: only `subscribed` means this device can be
- * reminded. `unavailable` means the service worker never became ready;
- * `noticed` means the failure already showed its notice (an older build or an
- * ended session), so the caller adds no message of its own.
+ * reminded. `unsupported` means the browser has no push, or uses a push service
+ * the server does not send to (src/lib/push-endpoint.ts). `unavailable` means
+ * the service worker never became ready; `noticed` means the failure already
+ * showed its notice (an older build or an ended session), so the caller adds no
+ * message of its own.
  */
 export type PushSubscribeOutcome =
   'subscribed' | 'denied' | 'unsupported' | 'unavailable' | 'failed' | 'noticed'
@@ -14,7 +17,8 @@ export type PushSubscribeOutcome =
 /**
  * What this device can do right now, apart from the account's reminders flag:
  * `active` is permitted and subscribed; `denied` is blocked in the browser;
- * `inactive` needs a (re)subscribe; `unsupported` cannot show push at all;
+ * `inactive` needs a (re)subscribe; `unsupported` cannot show push at all, or
+ * its renewal was refused because the server does not send to its push service;
  * `unavailable` has no ready service worker (none registered, or it hung).
  */
 export type PushDeviceState = 'active' | 'denied' | 'inactive' | 'unsupported' | 'unavailable'
@@ -23,7 +27,7 @@ export interface PushSubscriptionControls {
   readonly isSupported: boolean
   /** Call straight from the user's tap (see the function's own note). */
   readonly subscribe: (vapidPublicKey: string) => Promise<PushSubscribeOutcome>
-  /** Removes this device's subscription, if it has one; rejects when the server removal fails. */
+  /** Removes this device's subscription, if it has one; rejects when either half fails. */
   readonly unsubscribe: () => Promise<void>
   /**
    * Never prompts, so it is safe to call on mount. A subscription made under
@@ -71,16 +75,23 @@ async function readyRegistration(): Promise<ServiceWorkerRegistration | null> {
   }
 }
 
+/** How saving a new browser subscription ended; `NOTICED` when it failed with the notice shown. */
+type SaveOutcome = 'subscribed' | 'unsupported' | 'failed' | typeof NOTICED
+
+function saveOutcome(result: Awaited<ReturnType<typeof subscribeToPush>>): SaveOutcome {
+  if ('data' in result) return 'subscribed'
+  return result.error === UNSUPPORTED_PUSH_SERVICE ? 'unsupported' : 'failed'
+}
+
 /**
- * Subscribes this device under `vapidPublicKey`; true once the server saved it,
- * `NOTICED` when the save failed with the notice shown. An unsaved browser
+ * Subscribes this device under `vapidPublicKey` and saves it. An unsaved browser
  * subscription (the save refused or rejected) is dropped: kept, the next load
  * would match its key and report the device active with no row to send to.
  */
 async function subscribeAndSave(
   registration: ServiceWorkerRegistration,
   vapidPublicKey: string,
-): Promise<boolean | typeof NOTICED> {
+): Promise<SaveOutcome> {
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: base64UrlToBytes(vapidPublicKey),
@@ -91,10 +102,10 @@ async function subscribeAndSave(
     endpoint: subscription.endpoint,
     p256dh: json.keys?.p256dh ?? '',
     auth: json.keys?.auth ?? '',
-  }).then((result) => 'data' in result, noticeElse(false))
+  }).then(saveOutcome, noticeElse('failed' as const))
   // A failed drop changes nothing the caller can act on: the save still failed.
   // It is retried once, because a subscription that survives reads `active` next load.
-  if (saved !== true)
+  if (saved !== 'subscribed')
     await subscription.unsubscribe().catch(() => subscription.unsubscribe().catch(() => false))
   return saved
 }
@@ -105,6 +116,12 @@ async function subscribeAndSave(
  * unsubscribe and subscribe, racing on the same browser subscription.
  */
 let deviceStateInFlight: Promise<PushDeviceState> | null = null
+
+/** Deletes this device's server row; a refusal is thrown, the caller's to report. */
+async function removeRow(endpoint: string): Promise<void> {
+  const removed = await unsubscribeFromPush(endpoint)
+  if ('error' in removed) throw new Error('Could not remove this device from reminders')
+}
 
 export function usePushSubscription(): PushSubscriptionControls {
   const isSupported =
@@ -127,8 +144,7 @@ export function usePushSubscription(): PushSubscriptionControls {
       const registration = await readyRegistration()
       if (!registration) return 'unavailable'
       const saved = await subscribeAndSave(registration, vapidPublicKey)
-      if (saved === NOTICED) return 'noticed'
-      return saved ? 'subscribed' : 'failed'
+      return saved === NOTICED ? 'noticed' : saved
     } catch (error) {
       return noticeActionError(error) ? 'noticed' : 'failed'
     }
@@ -159,7 +175,9 @@ export function usePushSubscription(): PushSubscriptionControls {
       // refused or rejected removal is left as an orphan row (the server prunes
       // 404/410 rows when it sends) and must not strand the device without push.
       await unsubscribeFromPush(subscription.endpoint).catch(noticeThen(undefined))
-      return (await subscribeAndSave(registration, vapidPublicKey)) === true ? 'active' : 'inactive'
+      const saved = await subscribeAndSave(registration, vapidPublicKey)
+      if (saved === 'unsupported') return 'unsupported'
+      return saved === 'subscribed' ? 'active' : 'inactive'
     } catch (error) {
       noticeActionError(error)
       return 'inactive'
@@ -173,10 +191,12 @@ export function usePushSubscription(): PushSubscriptionControls {
     const subscription = await registration?.pushManager.getSubscription()
     if (!subscription) return
 
-    await subscription.unsubscribe()
-    const removed = await unsubscribeFromPush(subscription.endpoint)
-    // The browser is already unsubscribed; a refused server removal is the caller's to report.
-    if ('error' in removed) throw new Error('Could not remove this device from reminders')
+    try {
+      await subscription.unsubscribe()
+    } finally {
+      // Also when the browser refuses its half: with no row, nothing is sent here.
+      await removeRow(subscription.endpoint)
+    }
   }
 
   return { isSupported, subscribe, unsubscribe, deviceState }

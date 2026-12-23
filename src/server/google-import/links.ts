@@ -5,7 +5,7 @@
 // client-reachable: it takes the caller's `userId`, and only a boolean and a
 // colour per row leave the server, for the owner's own calendar page. Model:
 // docs/agents/google-import.md.
-import { and, eq, gt, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars } from '@/db/schema'
@@ -87,6 +87,42 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
     }
   }
   return { eventIds, keptEventIds, seriesIds, unfixedSeriesIds }
+}
+
+/**
+ * Which of `seriesIds` a Google Calendar link names (cybond-specs#57): a link
+ * to the series itself or to one of its events, of any kind or state, since
+ * the import owns a linked series' rule and its rows. A merge refuses such a
+ * series. `userId`'s own links only, each event joined on `id` AND
+ * `user_id`; it returns the asked series ids alone. One statement.
+ */
+export async function googleLinkedSeries(
+  userId: string,
+  seriesIds: readonly string[],
+): Promise<Set<string>> {
+  if (seriesIds.length === 0) return new Set()
+  const rows = await db
+    .select({ linkSeriesId: googleEventLinks.seriesId, eventSeriesId: events.seriesId })
+    .from(googleEventLinks)
+    .leftJoin(
+      events,
+      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
+    )
+    .where(
+      and(
+        eq(googleEventLinks.userId, userId),
+        or(
+          inArray(googleEventLinks.seriesId, [...seriesIds]),
+          inArray(events.seriesId, [...seriesIds]),
+        ),
+      ),
+    )
+  const asked = new Set(seriesIds)
+  const linked = new Set<string>()
+  for (const { linkSeriesId, eventSeriesId } of rows) {
+    for (const id of [linkSeriesId, eventSeriesId]) if (id !== null && asked.has(id)) linked.add(id)
+  }
+  return linked
 }
 
 /**

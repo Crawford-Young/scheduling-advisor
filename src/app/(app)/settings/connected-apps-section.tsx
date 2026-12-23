@@ -2,6 +2,8 @@
 import * as React from 'react'
 import { useId, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import { Unplug } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -95,7 +97,7 @@ export function ConnectedAppsSection({
       description="Apps you let use your Cybond account."
     >
       {connections.length === 0 ? (
-        <p className="text-muted-foreground py-2 text-sm">No apps are connected.</p>
+        <EmptyPanel icon={Unplug} title="No apps are connected." className="py-6" />
       ) : (
         <ul className="divide-border divide-y">
           {connections.map((connection) => (

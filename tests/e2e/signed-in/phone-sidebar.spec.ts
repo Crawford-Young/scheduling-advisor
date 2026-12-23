@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { TAB_BAR_HEIGHT_REM } from '@/lib/tab-bar'
-import { CHAT_FIXTURE_ID } from '../support/database'
+import { CHAT_FIXTURE_ID, seedTokenHistory } from '../support/database'
 import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 import { waitForHydration as waitForHydrated } from '../support/hydration'
 
@@ -177,5 +177,26 @@ test('/tokens: offers are compact rows with 44px buttons', async ({ page }) => {
     expect(box?.height ?? Infinity).toBeLessThanOrEqual(OFFER_ROW_MAX_HEIGHT_PX)
     const button = await row.getByRole('button').boundingBox()
     expect(button?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX - SUBPIXEL_PX)
+  }
+})
+
+// The table scrolls inside its own wrapper, so the page overflow sweep above
+// passes even when a column is cut off.
+test('/tokens: a token history row shows its type, amount and date', async ({ page }) => {
+  await seedTokenHistory()
+  await page.goto('/tokens')
+  const history = page.getByRole('region', { name: 'Token history' })
+  const cells = history
+    .getByRole('row', { name: /Cy chat/ })
+    .first()
+    .getByRole('cell')
+  await expect(cells).toHaveCount(3)
+  await cells.first().scrollIntoViewIfNeeded()
+  await expect(cells.nth(0)).toHaveText('Cy chat')
+  await expect(cells.nth(1)).toHaveText(/^-\d+$/)
+  // The server formats the date in its own locale, so only the day and year are fixed.
+  await expect(cells.nth(2)).toHaveText(/\b\d{1,2}\b.*\b\d{4}$/)
+  for (const cell of await cells.all()) {
+    await expect(cell).toBeInViewport({ ratio: 1 })
   }
 })

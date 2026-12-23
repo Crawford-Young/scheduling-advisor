@@ -46,7 +46,7 @@ vi.mock('@/db', async () => {
     }
     if (sql.startsWith('update')) return { rows: [] }
     const columns = /^select (?:distinct )?([^]*?) from "/.exec(sql)?.[1] ?? ''
-    const rows = sql.includes('from "event_series"') ? fake.series : fake.sessions
+    const rows = sql.includes('from "events" left join') ? fake.sessions : fake.series
     return { rows: rows.map((row) => answer(row, columns)) }
   })
   // neon-http has `batch`, pg-proxy does not: run the queries one by one.
