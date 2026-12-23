@@ -15,6 +15,8 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/login/verify-step', () => ({
   VerifyStep: (props: object) => <output>{JSON.stringify(props)}</output>,
 }))
+vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
+vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
 

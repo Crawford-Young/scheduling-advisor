@@ -515,8 +515,8 @@ describe('signed-in devices', () => {
       .where(eq(authSessions.id, THERE))
     const devices = await signedInDevices(ADA)
     expect(devices).toEqual([
-      { id: HERE, label: 'Chrome on Mac', signedInAt: expect.any(Date) },
-      { id: THERE, label: null, signedInAt: expect.any(Date) },
+      { id: HERE, label: 'Chrome on Mac', signedInAt: expect.any(Date), passedAt: null },
+      { id: THERE, label: null, signedInAt: expect.any(Date), passedAt: null },
     ])
     await db.update(authSessions).set({ expiresAt: new Date(Date.now() - 1000) })
     expect(await signedInDevices(ADA)).toEqual([])
