@@ -208,8 +208,9 @@ const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$
  * (2026-02-30), which `Date` would otherwise roll over.
  */
 function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
-  const date = ISO_DATE.exec(weekStart)
-  const instant = new Date(weekStart)
+  const iso = weekStart.trim().toUpperCase()
+  const date = ISO_DATE.exec(iso)
+  const instant = new Date(iso)
   if (date === null || Number.isNaN(instant.getTime())) return null
   const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
   const probe = new Date(Date.UTC(day.year, day.month, day.day))
