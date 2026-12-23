@@ -449,6 +449,13 @@
       "when": 1797978559879,
       "tag": "0063_series_slots",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1798005262032,
+      "tag": "0064_event_template_needs",
+      "breakpoints": true
     }
   ]
 }
