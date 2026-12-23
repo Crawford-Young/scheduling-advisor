@@ -48,6 +48,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -192,6 +193,24 @@ function ownSeriesRow(seriesId: string, userId: string): SQL {
  */
 function standingSeriesRow(seriesId: string, userId: string): SQL {
   return allOf(ownSeriesRow(seriesId, userId), sql`${eventSeries.mergedIntoId} is null`)
+}
+
+const SHARING_FIELDS = ['visibility', 'locationVisible', 'descriptionVisible'] as const
+
+/**
+ * The last statement of a batch whose series write changes the sharing of
+ * `read` (cybond-specs#57): the mark on the merge that made it, if one did.
+ * None when `values` keeps the sharing as read.
+ */
+function sharingMarks(
+  userId: string,
+  read: SeriesRow,
+  values: Partial<SeriesInsert>,
+): BatchItem<'pg'>[] {
+  const changed = SHARING_FIELDS.some(
+    (field) => values[field] !== undefined && values[field] !== read[field],
+  )
+  return changed ? [sharingSetMark(userId, read.id)] : []
 }
 
 /** The rule columns a series writer reads and writes back (#851). */
@@ -1155,6 +1174,7 @@ async function editRule(
       // (cybond-specs#46), on that weekday alone even when the whole rule was
       // rebuilt, and the series' own new one on the rest (#888).
       ...fillWrites(upcoming, zone, fills, now),
+      ...sharingMarks(userId, current, values),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
     // nothing. With rows, the series FK refuses the INSERT and the batch throws.
@@ -1223,7 +1243,14 @@ async function carryToOccurrences(
     const retracked =
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
     const filled = fillWrites(upcoming, change.zone, change.fills, now)
-    const [[updated]] = await db.batch([seriesWrite, ...held, ...carried, ...retracked, ...filled])
+    const [[updated]] = await db.batch([
+      seriesWrite,
+      ...held,
+      ...carried,
+      ...retracked,
+      ...filled,
+      ...sharingMarks(userId, read, values),
+    ])
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
     logger.error(
@@ -1485,11 +1512,13 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       if ('error' in carriedSave) return carriedSave
       updated = carriedSave.data
     } else {
-      const [row] = await db
+      const write = db
         .update(eventSeries)
         .set({ ...values, updatedAt: SERIES_STAMP })
         .where(standingSeriesRow(id, userId))
         .returning()
+      const marks = sharingMarks(userId, current, values)
+      const [row] = marks.length > 0 ? (await db.batch([write, ...marks]))[0] : await write
       if (!row) return { error: NOT_FOUND }
       updated = row
     }

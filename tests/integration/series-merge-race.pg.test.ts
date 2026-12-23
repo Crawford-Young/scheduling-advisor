@@ -14,7 +14,9 @@ import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, seriesMergeEvents, seriesMerges, users } from '@/db/schema'
 import { updateEventFor } from '@/server/core/events'
+import { NOT_FOUND } from '@/lib/refusals'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
   SERIES_MERGE_STALE,
@@ -38,6 +40,8 @@ const WEEKS_GENERATED_BEHIND = 3
 const MERGE_GUARD = 'with "ended"'
 /** Undo's batch: its guard claims the merge record. */
 const UNDO_GUARD = 'with "claimed"'
+/** The "All in series" batch: its first statement writes the series row. */
+const SERIES_EDIT = 'update "event_series" set "visibility"'
 /** How long the in-flight generation write holds its rows uncommitted. */
 const IN_FLIGHT_SECONDS = 1
 const POLL_MS = 20
@@ -166,6 +170,38 @@ describe('mergeSeriesFor against a write before its batch (cybond-specs#57)', ()
       error: SERIES_MERGE_STALE,
     })
     expect(ran()).toBe(true)
+    expect(await snapshot()).toEqual(before)
+  })
+})
+
+describe('an "All in series" edit against an Undo before its batch (cybond-specs#57)', () => {
+  it.each([
+    ['the app', {}],
+    ['MCP, refusing fixed events', { unlessFixed: true }],
+  ])('through %s, answers Not found and writes nothing', async (_through, options) => {
+    const { push, pull } = await seedSources()
+    const { id, mergeId } = await merged([push, pull])
+    const [edited] = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(eq(events.seriesId, id))
+      .orderBy(asc(events.startAt))
+      .limit(1)
+    let undone: unknown
+    let before: unknown
+    justBefore(SERIES_EDIT, async () => {
+      undone = await undoSeriesMergeFor(OWNER, { mergeId })
+      before = await snapshot()
+    })
+
+    const result = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: edited!.id, fields: { visibility: 'private' } },
+      options,
+    )
+
+    expect(undone).toHaveProperty('data')
+    expect(result).toEqual({ error: NOT_FOUND })
     expect(await snapshot()).toEqual(before)
   })
 })

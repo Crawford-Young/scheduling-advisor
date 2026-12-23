@@ -53,6 +53,7 @@ import {
   type SeriesRow,
 } from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
@@ -773,8 +774,15 @@ export async function updateSeriesOccurrencesFor(
     ...(lists === undefined ? {} : { details: lists.series }),
     ...rule,
   }
+  // Sharing set through a merged series is marked on its merge, last in the batch (cybond-specs#57).
+  const sharingSent =
+    fields.visibility !== undefined ||
+    fields.locationVisible !== undefined ||
+    fields.descriptionVisible !== undefined
+  const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
   let updated: { id: string }[]
   let seriesWritten = true
+  let seriesGone = false
   try {
     if (Object.keys(seriesValues).length > 0) {
       // ONE batch (one transaction), the series row FIRST (#446): a sweep that
@@ -784,22 +792,20 @@ export async function updateSeriesOccurrencesFor(
       // row is written only while it holds the rule as read (#851), and
       // `ruleWriteHeld` fails the batch before the occurrences' UPDATE when a
       // rule edited since then refused it.
-      const write = db
-        .update(eventSeries)
-        .set({ ...seriesValues, updatedAt: SERIES_STAMP })
-        .where(and(seriesWritable, ruleAsRead(series)))
-      if (guarded) {
-        const [written, , moved] = await db.batch([
-          write.returning({ id: eventSeries.id }),
-          // A row the fixed condition refused still holds the rule as read.
-          ruleWriteHeld(seriesId, userId, ruleAsRead(series)),
-          occurrences,
-        ])
-        updated = moved
-        seriesWritten = written.length > 0
-      } else {
-        ;[, , updated] = await db.batch([write, ruleWriteHeld(seriesId, userId), occurrences])
-      }
+      const [written, standing, moved] = await db.batch([
+        db
+          .update(eventSeries)
+          .set({ ...seriesValues, updatedAt: SERIES_STAMP })
+          .where(and(seriesWritable, ruleAsRead(series)))
+          .returning({ id: eventSeries.id }),
+        // A row the fixed condition refused still holds the rule as read.
+        ruleWriteHeld(seriesId, userId, guarded ? ruleAsRead(series) : undefined),
+        occurrences,
+        ...marks,
+      ])
+      updated = moved
+      seriesWritten = written.length > 0
+      seriesGone = standing.length === 0
     } else {
       updated = await occurrences
     }
@@ -807,6 +813,9 @@ export async function updateSeriesOccurrencesFor(
     logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'All in series update failed')
     return { error: SERIES_EDIT_FAILED }
   }
+  // The series went after the read, and its events with it: deleted, or taken
+  // back by the Undo of its merge (cybond-specs#57). Nothing was written.
+  if (seriesGone) return { error: NOT_FOUND }
   // The edited row was read above and is always a target, so with the
   // condition on, nothing written means the condition refused.
   if (guarded && updated.length === 0) return { error: FIXED_EVENT_ERROR }

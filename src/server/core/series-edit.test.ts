@@ -17,8 +17,12 @@ const mockUpdateSet = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
 // The series row's UPDATE and the occurrences' go in one db.batch (#446): its
 // statements are the builders above, so it answers their results in order.
+// The one select in a batch is its commit point (`ruleWriteHeld`): it answers
+// a row, as Postgres does while the series stands.
 const mockBatch = vi.hoisted(() =>
-  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+  vi.fn((queries: readonly (PromiseLike<unknown> | { readonly limit?: unknown })[]) =>
+    Promise.all(queries.map((query) => (query && 'limit' in query ? [{ held: 1 }] : query))),
+  ),
 )
 
 const mockAuth = vi.hoisted(() => vi.fn())
@@ -68,7 +72,7 @@ import { events, eventSeries } from '@/db/schema'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { SERIES_MERGED } from '@/lib/refusals'
+import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { revalidatePath } from 'next/cache'
 import {
@@ -111,7 +115,9 @@ describe('updateSeriesOccurrencesFor', () => {
         },
       ])
       .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [] }])
-    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }, { id: 'later' }])
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }, { id: 'later' }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
 
     const result = await updateSeriesOccurrencesFor(USER_B, {
       eventId: EVENT_ID,
@@ -549,7 +555,9 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
 
   it('without it, a fixed series’ title still changes: the app’s behaviour', async () => {
     readEditedAndSeries({ ...EDITED, fixed: true })
-    mockUpdateReturning.mockResolvedValueOnce([])
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
@@ -557,15 +565,35 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       {},
     )
 
-    expect(result).toEqual({ data: { count: 0 } })
+    expect(result).toEqual({ data: { count: 1 } })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     expect(mockUpdate).toHaveBeenCalledTimes(2)
-    // The app's series write is as it was: by id and owner, and nothing read
-    // back, but only while it holds the rule as read (#851).
+    // The app's series write: by id and owner alone, but only while it holds
+    // the rule as read (#851).
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [SERIES_OWNED_BY_B, RULE_AS_READ],
     })
-    expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['with unlessFixed', { unlessFixed: true }],
+    ['without it', {}],
+  ])(
+    '%s, a series gone since the read, its events with it, is Not found',
+    async (_mode, options) => {
+      readEditedAndSeries(EDITED)
+      // The series row's write, the read that the row stands, the occurrences'.
+      mockBatch.mockResolvedValueOnce([[], [], []])
+
+      expect(
+        await updateSeriesOccurrencesFor(
+          USER_B,
+          { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+          options,
+        ),
+      ).toEqual({ error: NOT_FOUND })
+      expect(revalidatePath).not.toHaveBeenCalled()
+    },
+  )
 })
