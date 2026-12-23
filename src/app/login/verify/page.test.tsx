@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession, signInWithGoogle, signOut } from '@/auth'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
+import { canReset } from '@/server/mfa/reset-notices'
 import VerifyPage, { metadata } from './page'
 
 vi.mock('@/auth', () => ({ openSession: vi.fn(), signInWithGoogle: vi.fn(), signOut: vi.fn() }))
@@ -17,6 +18,7 @@ vi.mock('@/components/login/verify-step', () => ({
 }))
 vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
 vi.mock('@/db', () => ({ db: {} }))
+vi.mock('@/server/mfa/reset-notices', () => ({ canReset: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
 
@@ -46,6 +48,33 @@ describe('VerifyPage', () => {
   it('sends a signed-out person to sign in, keeping where they were going', async () => {
     vi.mocked(openSession).mockResolvedValue({ session: null, pending: false, mustSetUp: false })
     await expect(page('/goals')).rejects.toThrow('redirect /login?callbackUrl=%2Fgoals')
+  })
+
+  it('has a session whose second step was reset set up a new one', async () => {
+    vi.mocked(openSession).mockResolvedValue({
+      session: { id: 's1', user: {} },
+      pending: true,
+      mustSetUp: true,
+    } as Awaited<ReturnType<typeof openSession>>)
+    await expect(page('/goals')).rejects.toThrow('redirect /login/setup?callbackUrl=%2Fgoals')
+  })
+
+  it('offers a reset only to a session that still owes the step, and only when one can run', async () => {
+    const lost = { name: 'Lost your device and your codes?' }
+    vi.mocked(listPasskeys).mockResolvedValue([{ id: 'p' } as never])
+    vi.mocked(canReset).mockReturnValue(true)
+    reads({ pending: true })
+    const first = render(await page('/goals'))
+    expect(screen.getByRole('link', lost)).toHaveAttribute('href', '/login/reset')
+    first.unmount()
+    reads({ mfaPassedAt: LONG_AGO })
+    const second = render(await page('/goals'))
+    expect(screen.queryByRole('link', lost)).not.toBeInTheDocument()
+    second.unmount()
+    vi.mocked(canReset).mockReturnValue(false)
+    reads({ pending: true })
+    render(await page('/goals'))
+    expect(screen.queryByRole('link', lost)).not.toBeInTheDocument()
   })
 
   it('passes on whoever proved themselves a moment ago', async () => {

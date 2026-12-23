@@ -10,6 +10,7 @@ import { dismissReminder, isReminderDismissed } from '@/lib/reminder-dismissals'
 import type { DueReminder } from '@/lib/session-reminders'
 import { REMINDER_DOCK_TOP_VAR } from '@/lib/tab-bar'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { focusMain } from '@/lib/focus-main'
 import { fetchDueReminders } from '@/server/actions/reminders'
 
 const TIME_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
@@ -75,14 +76,6 @@ function whenLabel(startAt: string, started: boolean): string {
 /** A click Next leaves to the browser (new tab, window or download): modified, or not the primary button. */
 function opensNewTab(event: React.MouseEvent): boolean {
   return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0
-}
-
-/** Focus `main` (made focusable without joining the tab order) so focus never drops to body. */
-function focusMain(): void {
-  const main = document.querySelector('main')
-  if (main === null) return
-  if (!main.hasAttribute('tabindex')) main.tabIndex = -1
-  main.focus()
 }
 
 /**

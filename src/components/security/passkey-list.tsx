@@ -18,8 +18,8 @@ export interface PasskeyRow {
 
 interface PasskeyListProps {
   readonly passkeys: readonly PasskeyRow[]
-  /** What removing one means, said before it goes. */
-  readonly removal: string
+  /** What removing one means, said before it goes. Without it, none can be removed here. */
+  readonly removal?: string
 }
 
 async function newPasskey(): ReturnType<typeof addPasskey> {
@@ -50,19 +50,21 @@ export function PasskeyList({ passkeys, removal }: PasskeyListProps): React.JSX.
               title={name}
               meta={detail}
               trailing={
-                <ConfirmButton
-                  action="Remove"
-                  label={`Remove passkey ${name}`}
-                  title="Remove this passkey?"
-                  description={removal}
-                  disabled={busy}
-                  onConfirm={() =>
-                    change(
-                      () => deletePasskey(id),
-                      () => void toast.success('Passkey removed.'),
-                    )
-                  }
-                />
+                removal !== undefined && (
+                  <ConfirmButton
+                    action="Remove"
+                    label={`Remove passkey ${name}`}
+                    title="Remove this passkey?"
+                    description={removal}
+                    disabled={busy}
+                    onConfirm={() =>
+                      change(
+                        () => deletePasskey(id),
+                        () => void toast.success('Passkey removed.'),
+                      )
+                    }
+                  />
+                )
               }
             />
           ))}

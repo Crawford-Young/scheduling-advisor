@@ -16,7 +16,7 @@ export interface Addressee {
 /** Who cancelled: a device by its coarse name, null when that is unknown, or the emailed link. */
 export type CancelledBy = 'link' | { readonly device: string | null }
 
-function when(at: Date, timeZone: string): string {
+export function when(at: Date, timeZone: string): string {
   const options: Intl.DateTimeFormatOptions = {
     weekday: 'long',
     month: 'long',

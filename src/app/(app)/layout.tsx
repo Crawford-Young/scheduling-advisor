@@ -23,6 +23,7 @@ import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
 import { env } from '@/env'
 import { SessionReminders } from '@/components/reminders/session-reminders'
 import { ConfirmedNotice } from '@/components/security/confirmed-notice'
+import { ResetNotice } from '@/components/security/reset-notice'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { LogOut } from 'lucide-react'
@@ -178,6 +179,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
               {/* Under the top bar and outside the scroller, so it never scrolls
                   away; absent on focused flows (cybond-specs#35). */}
               <QuoteLine />
+              <ResetNotice />
             </>
           }
         >

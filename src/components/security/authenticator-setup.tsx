@@ -26,8 +26,8 @@ import { useSecurityChange } from './use-security-change'
 interface AuthenticatorSetupProps {
   /** "Set up Dec 1, 2026", in the viewer's zone, or null when there is none. */
   readonly detail: string | null
-  /** What removing it means, said before it goes. */
-  readonly removal: string
+  /** What removing it means, said before it goes. Without it, none can be removed here. */
+  readonly removal?: string
 }
 
 /** Blank modules around the code, so a camera finds its edge. */
@@ -66,7 +66,7 @@ export function AuthenticatorSetup({
         >
           {detail === null ? 'Set up an app' : 'Move to another app'}
         </Button>
-        {detail !== null && (
+        {detail !== null && removal !== undefined && (
           <ConfirmButton
             action="Remove"
             label="Remove authenticator app"

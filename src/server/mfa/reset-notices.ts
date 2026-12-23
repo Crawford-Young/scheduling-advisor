@@ -3,7 +3,8 @@ import { db } from '@/db'
 import { pushSubscriptions, users } from '@/db/schema'
 import { env } from '@/env'
 import { CANCEL_RESET_PATH } from '@/lib/login-callback'
-import { sendEmail } from '@/server/email/send'
+import type { OpenSession } from '@/server/auth/session'
+import { emailIsOn, sendEmail } from '@/server/email/send'
 import { getNotificationService } from '@/server/services'
 import { withdrawEmailCode, type EmailCodePurpose, type IssuedCode } from './email-code'
 import type { Reset } from './reset'
@@ -19,6 +20,9 @@ import {
 
 // Telling someone about their reset (docs/agents/mfa.md). A plain server-only
 // module: it writes to whoever the user id names, so it is never `'use server'`.
+
+/** A reset rests on the account's email, so it needs one that was proven and a way to write to it. */
+export const canReset = ({ user }: OpenSession): boolean => emailIsOn() && user.emailVerified
 
 export async function addresseeOf(userId: string): Promise<Addressee> {
   const [row] = await db

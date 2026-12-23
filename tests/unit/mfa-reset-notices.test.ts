@@ -10,14 +10,15 @@ vi.mock('@/env', () => ({
   env: { NEXT_PUBLIC_APP_URL: 'https://cybond.example', AUTH_SECRET: 'only-for-tests' },
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
-vi.mock('@/server/email/send', () => ({ sendEmail: vi.fn() }))
+vi.mock('@/server/email/send', () => ({ emailIsOn: vi.fn(), sendEmail: vi.fn() }))
 const sendPush = vi.hoisted(() => vi.fn())
 vi.mock('@/server/services', () => ({ getNotificationService: async () => ({ sendPush }) }))
 
 import * as database from '@/db'
-import { sendEmail } from '@/server/email/send'
+import { emailIsOn, sendEmail } from '@/server/email/send'
 import {
   addresseeOf,
+  canReset,
   pushReset,
   sendCode,
   tellCancelled,
@@ -39,6 +40,15 @@ beforeEach(() => {
   neon.reset()
   sendPush.mockReset().mockResolvedValue(undefined)
   vi.mocked(sendEmail).mockReset().mockResolvedValue(true)
+})
+
+it.each([
+  [true, true, true],
+  [true, false, false],
+  [false, true, false],
+])('with email on %s and the address proven %s, a reset is %s', (on, emailVerified, able) => {
+  vi.mocked(emailIsOn).mockReturnValue(on)
+  expect(canReset({ user: { emailVerified } } as Parameters<typeof canReset>[0])).toBe(able)
 })
 
 it('writes to the account address, in the zone of the account', async () => {

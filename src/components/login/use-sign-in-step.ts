@@ -22,31 +22,43 @@ interface Asked {
 type StepResult = Passed | Failed
 type AskResult = Asked | Failed
 
-export interface SignInStep {
+interface StepState {
   readonly busy: boolean
   readonly error: string | null
   readonly ended: boolean
+  readonly clearError: () => void
+}
+
+export interface Step extends StepState {
+  /** Runs one try; `onDone` gets what it gave, unless that was a refusal. */
+  readonly attempt: <T extends object>(
+    run: () => Promise<T | Failed>,
+    onDone: (result: T) => void,
+  ) => void
+  /** A full load, so nothing rendered before the step stays on screen. */
+  readonly leaveFor: (address: string) => void
+}
+
+export interface SignInStep extends StepState {
   /** Runs one try; passing it opens `target`. */
   readonly attempt: (run: () => Promise<StepResult>) => void
-  readonly clearError: () => void
 }
 
 const FAILED = 'Something went wrong. Try again.'
 
-/** One step of signing in: its try, what to say when it fails, and where passing it leads. */
-export function useSignInStep(target: string): SignInStep {
+/** One step on the way in: its try, and what to say when it fails. */
+export function useStep(): Step {
   const [failed, setFailed] = useState<Failed | null>(null)
   const [trying, startTransition] = useTransition()
   const { leaving, leaveFor } = useLeaving()
 
-  function attempt(run: () => Promise<StepResult>): void {
+  const attempt: Step['attempt'] = (run, onDone) => {
     setFailed(null)
     startTransition(async () => {
       try {
         const result = await run()
-        // A full load, so nothing rendered before the step stays on screen.
-        if ('passed' in result) leaveFor(target)
-        else setFailed(result)
+        if ('error' in result) setFailed(result)
+        else onDone(result)
       } catch (caught) {
         if (!noticeActionError(caught)) setFailed({ error: FAILED })
       }
@@ -58,8 +70,15 @@ export function useSignInStep(target: string): SignInStep {
     error: failed?.error ?? null,
     ended: failed?.ended === true,
     attempt,
+    leaveFor,
     clearError: () => setFailed(null),
   }
+}
+
+/** One step of signing in: passing it leads to `target`. */
+export function useSignInStep(target: string): SignInStep {
+  const { attempt, leaveFor, ...state } = useStep()
+  return { ...state, attempt: (run) => attempt(run, () => leaveFor(target)) }
 }
 
 /** Asks the server what to sign, the device to sign it, and the server to check it. */

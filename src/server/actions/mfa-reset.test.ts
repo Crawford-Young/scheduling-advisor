@@ -1,10 +1,8 @@
 // @vitest-environment node
 import { sql } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession } from '@/auth'
 import { revokeForgotten } from '@/server/connections/forget'
-import { emailIsOn } from '@/server/email/send'
 import { disconnectImport } from '@/server/google-import/manage'
 import { securityActor } from '@/server/mfa/actor'
 import { checkEmailCode, issueEmailCode } from '@/server/mfa/email-code'
@@ -24,7 +22,6 @@ const { later, error } = vi.hoisted(() => ({
   later: [] as (() => Promise<void>)[],
   error: vi.fn(),
 }))
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('next/server', () => ({ after: (run: () => Promise<void>) => void later.push(run) }))
 vi.mock('next/headers', () => ({
   headers: async () => new Headers({ 'user-agent': 'Windows NT 10.0 Chrome/140' }),
@@ -34,7 +31,6 @@ vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
 vi.mock('@/lib/logger', () => ({ logger: { error } }))
 vi.mock('@/server/connections/forget', () => ({ revokeForgotten: vi.fn() }))
 vi.mock('@/server/google-import/manage', () => ({ disconnectImport: vi.fn() }))
-vi.mock('@/server/email/send', () => ({ emailIsOn: vi.fn() }))
 vi.mock('@/server/mfa/actor', () => ({ securityActor: vi.fn() }))
 vi.mock('@/server/mfa/email-code', () => ({ checkEmailCode: vi.fn(), issueEmailCode: vi.fn() }))
 vi.mock('@/server/mfa/limits', () => ({
@@ -55,6 +51,7 @@ vi.mock('@/server/mfa/reset', () => ({
 }))
 vi.mock('@/server/mfa/reset-notices', () => ({
   addresseeOf: vi.fn(),
+  canReset: vi.fn(),
   pushReset: vi.fn(),
   sendCode: vi.fn(),
   tellCancelled: vi.fn(),
@@ -102,7 +99,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   later.length = 0
   read({})
-  vi.mocked(emailIsOn).mockReturnValue(true)
+  vi.mocked(notices.canReset).mockReturnValue(true)
   for (const limit of [cancelLinkLimit, codeLimit, emailLimit]) {
     vi.mocked(limit).mockResolvedValue('ok')
   }
@@ -156,11 +153,8 @@ describe('the emailed code', () => {
     expect(issueEmailCode).not.toHaveBeenCalled()
   })
 
-  it('goes only to an address known to be theirs, and only when email is on', async () => {
-    read({ session: { ...SESSION, user: { ...SESSION.user, emailVerified: false } } })
-    await expect(emailResetCode()).resolves.toEqual(NOT_SENT)
-    read({})
-    vi.mocked(emailIsOn).mockReturnValue(false)
+  it('is not sent to an account that cannot be reset by email', async () => {
+    vi.mocked(notices.canReset).mockReturnValue(false)
     await expect(emailResetCode()).resolves.toEqual(NOT_SENT)
     expect(emailLimit).not.toHaveBeenCalled()
   })
@@ -217,7 +211,6 @@ describe('starting', () => {
     expect(vi.mocked(notices.warnOfReset).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(resets.startReset).mock.invocationCallOrder[0]!,
     )
-    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/login/reset')
     await runLater()
     expect(notices.pushReset).toHaveBeenCalledExactlyOnceWith('ada', RESET, 'UTC')
   })

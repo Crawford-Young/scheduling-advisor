@@ -1,0 +1,74 @@
+import type { Metadata } from 'next'
+import { redirect } from 'next/navigation'
+import { openSession } from '@/auth'
+import { GoogleAgain, UseAnotherAccount } from '@/components/login/sign-in-again'
+import { StepPage } from '@/components/login/step-page'
+import { AuthenticatorSetup } from '@/components/security/authenticator-setup'
+import { PasskeyList } from '@/components/security/passkey-list'
+import { loginCallbackTarget, loginPath, verifyPath } from '@/lib/login-callback'
+import { Button } from '@/lib/ui'
+import { provenAt } from '@/server/mfa/actor'
+import { authenticatorSince } from '@/server/mfa/authenticator'
+import { listPasskeys } from '@/server/mfa/passkeys'
+import { isFresh } from '@/server/mfa/state'
+
+export const metadata: Metadata = {
+  title: 'Set up your second step | Cybond',
+  robots: { index: false, follow: false },
+}
+
+interface SetUpPageProps {
+  readonly searchParams: Promise<Record<string, string | string[] | undefined>>
+}
+
+/**
+ * Where a session goes whose account must have a second step and has none
+ * (docs/agents/mfa.md). Adding the first one opens the session and draws this
+ * page again, so it stays put: the new recovery codes are still on screen.
+ */
+export default async function SetUpPage({
+  searchParams,
+}: SetUpPageProps): Promise<React.JSX.Element> {
+  const target = loginCallbackTarget((await searchParams).callbackUrl)
+  const { session, pending, mustSetUp } = await openSession()
+  if (session === null) redirect(loginPath(target))
+  if (pending && !mustSetUp) redirect(verifyPath(target))
+  if (mustSetUp && !isFresh(provenAt(session))) {
+    return (
+      <StepPage
+        title="Set up your second step"
+        intro={`Signed in as ${session.user.email}. It has been a while, so sign in once more first.`}
+      >
+        <GoogleAgain target={target} />
+        <UseAnotherAccount />
+      </StepPage>
+    )
+  }
+  const [passkeys, authenticator] = await Promise.all([
+    listPasskeys(session.user.id),
+    authenticatorSince(session.user.id),
+  ])
+  const added = passkeys.length > 0 || authenticator !== null
+  if (!added && !mustSetUp) redirect(target)
+
+  return (
+    <StepPage
+      title="Set up your second step"
+      intro={
+        added
+          ? 'You are all set. Add another one if you like, in case you lose this one.'
+          : `Signed in as ${session.user.email}. Add a passkey or an authenticator app to open your account.`
+      }
+    >
+      <PasskeyList passkeys={passkeys.map(({ id, name }) => ({ id, name, detail: 'Added' }))} />
+      <AuthenticatorSetup detail={authenticator === null ? null : 'Your app is set up.'} />
+      {added ? (
+        <Button asChild className="min-h-11 w-full">
+          <a href={target}>Continue</a>
+        </Button>
+      ) : (
+        <UseAnotherAccount />
+      )}
+    </StepPage>
+  )
+}

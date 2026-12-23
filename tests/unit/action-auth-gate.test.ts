@@ -72,7 +72,7 @@ const INLINE: Readonly<Record<string, number>> = {
   'src/app/(app)/layout.tsx': 1,
   'src/app/(app)/me/page.tsx': 1,
   'src/app/login/page.tsx': 1,
-  'src/app/login/verify/page.tsx': 2,
+  'src/components/login/sign-in-again.tsx': 2,
 }
 
 /** What a refusal says, whether returned as `error` or thrown. */

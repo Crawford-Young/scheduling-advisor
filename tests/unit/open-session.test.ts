@@ -12,6 +12,8 @@ import { ROOT, TEST_FILE, allFiles, descendants, parse } from './support/source-
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   'src/app/login/page.tsx': ['openSession'],
   'src/app/(app)/settings/security/page.tsx': ['openSession'],
+  'src/app/login/reset/page.tsx': ['openSession'],
+  'src/app/login/setup/page.tsx': ['openSession'],
   'src/app/login/verify/page.tsx': ['openSession'],
   'src/app/page.tsx': ['openSession'],
   'src/server/actions/mfa-reset.ts': ['openSession'],

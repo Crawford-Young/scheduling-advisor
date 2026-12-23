@@ -8,12 +8,12 @@ import { UNAVAILABLE_MESSAGE, type RateLimitOutcome } from '@/lib/rate-limit-gua
 import type { OpenSession } from '@/server/auth/session'
 import { revokeForgotten } from '@/server/connections/forget'
 import { disconnectImport } from '@/server/google-import/manage'
-import { emailIsOn } from '@/server/email/send'
 import { securityActor, type ConfirmFirst, type Refusal } from '@/server/mfa/actor'
 import { checkEmailCode, issueEmailCode, type EmailCodePurpose } from '@/server/mfa/email-code'
 import { cancelLinkLimit, codeLimit, emailLimit } from '@/server/mfa/limits'
 import {
   addresseeOf,
+  canReset,
   pushReset,
   sendCode,
   tellCancelled,
@@ -33,7 +33,6 @@ import {
 } from '@/server/mfa/reset'
 import type { Accepting } from '@/server/mfa/statements'
 import { randomToken } from '@/server/oauth/crypto'
-import { revalidatePath } from 'next/cache'
 import { headers } from 'next/headers'
 import { after } from 'next/server'
 import { z } from 'zod'
@@ -43,7 +42,6 @@ import { z } from 'zod'
 // device that passed it, or the secret from the warning email. Every one of
 // them says itself who may call it.
 
-const PAGE = '/login/reset'
 const SECURITY_PAGE = '/settings/security'
 const MAX_LENGTH = 64
 
@@ -75,7 +73,7 @@ export async function emailResetCode(): Promise<Done | Failed> {
   const session = await owingSession()
   if (session === null) return SIGNED_OUT
   const { user } = session
-  if (!emailIsOn() || !user.emailVerified) return NOT_SENT
+  if (!canReset(session)) return NOT_SENT
   const reset = await openResetOf(user.id)
   if (reset !== null && !isReady(reset)) return WAITING
   const limit = await emailLimit(user.id)
@@ -102,7 +100,6 @@ export async function beginReset(code: unknown): Promise<Done | Failed> {
   }
   const reset = await startReset(id)
   if (reset !== null) inBackground(userId, () => pushReset(userId, reset, to.timeZone))
-  revalidatePath(PAGE)
   return DONE
 }
 
