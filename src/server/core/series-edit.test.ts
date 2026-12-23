@@ -498,18 +498,27 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('with unlessFixed, a target gone since the read counts none and is not called fixed', async () => {
-    // The commit points passed: the series row and its earlier sessions were written.
+  it.each([
+    ['is fixed when a target still stands', [{ id: EVENT_ID }], FIXED_EVENT_ERROR],
+    ['is a failed edit when none is left', [], SERIES_EDIT_FAILED],
+  ])('with unlessFixed, unchanged times that wrote no row: %s', async (_what, still, error) => {
     readEditedAndSeries()
-    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: SERIES_ID }])
+    mockSelectLimit.mockResolvedValueOnce(still)
+    mockUpdateReturning.mockResolvedValueOnce([])
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
-      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      {
+        eventId: EVENT_ID,
+        startAt: EDITED.startAt.toISOString(),
+        endAt: EDITED.endAt.toISOString(),
+      },
       { unlessFixed: true },
     )
 
-    expect(result).toEqual({ data: { count: 0 } })
+    expect(result).toEqual({ error })
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('without it, a fixed series’ title still changes: the app’s behaviour', async () => {

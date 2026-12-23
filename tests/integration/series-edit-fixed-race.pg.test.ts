@@ -5,8 +5,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // its batch runs. Each statement of a batch reads afresh, so its series row and
 // its occurrences can answer the fixed condition differently: then nothing of
 // the batch is left. A statement trigger holds the batch between two of its
-// statements while another connection commits the change. Only `next/cache` and
-// `server-only` are mocked. Invented fixtures only.
+// statements while another connection commits the change. Then the same edit
+// whose event left the series after its read. Only `next/cache` and `server-only`
+// are mocked. Invented fixtures only.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -14,8 +15,10 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { SERIES_EDIT_FAILED, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { resetDatabase } from '../e2e/support/database'
+import { justBefore, restoreFetch } from './support/race'
 
 const OWNER = '44600000-0000-4000-8000-000000000446'
 const MS_PER_DAY = 86_400_000
@@ -56,6 +59,7 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
+  restoreFetch()
   await db.execute(sql`drop trigger if exists held on event_series`)
   await db.execute(sql`drop trigger if exists held on events`)
   await db.delete(events).where(eq(events.userId, OWNER))
@@ -162,5 +166,97 @@ describe('an "All in series" edit that refuses fixed rows, with one changed whil
       'private',
       'private',
     ])
+  })
+})
+
+describe('an "All in series" edit that refuses fixed rows, its event gone since the read', () => {
+  const remove = (id: string) => () => db.delete(events).where(eq(events.id, id))
+  const takeOut = (id: string) => () =>
+    db.update(events).set({ seriesId: null }).where(eq(events.id, id))
+
+  /** The event's own times, sent back: they change nothing, so only the sessions are written. */
+  async function sameTimes(id: string): Promise<{ startAt: string; endAt: string }> {
+    const [row] = await db.select().from(events).where(eq(events.id, id))
+    return { startAt: row!.startAt!.toISOString(), endAt: row!.endAt!.toISOString() }
+  }
+
+  it.each([
+    ['a new title', { title: 'Changed' }],
+    // The past session would take the stricter level: that alone is not the edit.
+    ['a stricter level', { title: 'Changed', visibility: 'private' }],
+  ])('with %s and no session left to change, writes nothing', async (_what, fields) => {
+    const { named, past } = await seedSeries(false)
+    const [left] = await db.select().from(events).where(eq(events.id, past))
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+    const raced = justBefore('update "event_series"', remove(named))
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, { eventId: named, fields }, { unlessFixed: true }),
+    ).toEqual({ error: SERIES_EDIT_FAILED })
+
+    expect(raced()).toBe(true)
+    expect(await rows()).toEqual({ series: [series], events: [left] })
+  })
+
+  it.each([
+    ['deleted', remove],
+    ['taken out of its series', takeOut],
+  ])('answers the same for one %s when only the sessions would be written', async (_how, go) => {
+    const { named } = await seedSeries(false)
+    const times = await sameTimes(named)
+    let left: unknown
+    const raced = justBefore('update "events"', async () => {
+      await go(named)()
+      left = await rows()
+    })
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, { eventId: named, ...times }, { unlessFixed: true }),
+    ).toEqual({ error: SERIES_EDIT_FAILED })
+
+    expect(raced()).toBe(true)
+    expect(await rows()).toEqual(left)
+  })
+
+  it('still names a fixed session when only the sessions would be written', async () => {
+    const { named } = await seedSeries(true)
+    const before = await rows()
+
+    expect(
+      await updateSeriesOccurrencesFor(
+        OWNER,
+        { eventId: named, ...(await sameTimes(named)) },
+        { unlessFixed: true },
+      ),
+    ).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(await rows()).toEqual(before)
+  })
+
+  it('changes the sessions still left', async () => {
+    const { seriesId, named } = await seedSeries(false)
+    const startAt = new Date(Date.now() + 2 * MS_PER_DAY)
+    const [later] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        seriesId,
+        title: 'Walk',
+        startAt,
+        endAt: new Date(startAt.getTime() + MS_PER_HOUR),
+      })
+      .returning({ id: events.id })
+    const raced = justBefore('update "event_series"', remove(named))
+
+    expect(
+      await updateSeriesOccurrencesFor(
+        OWNER,
+        { eventId: named, fields: { title: 'Changed' } },
+        { unlessFixed: true },
+      ),
+    ).toEqual({ data: { count: 1 } })
+
+    expect(raced()).toBe(true)
+    const [row] = await db.select().from(events).where(eq(events.id, later!.id))
+    expect(row!.title).toBe('Changed')
   })
 })

@@ -303,9 +303,11 @@ describe('each series write carries the rule itself (a row fixed after the read)
     ])
   })
 
-  /** The series row and its events written with no row fixed, or neither: else 1 / 0. */
-  const EVENTS_WRITTEN = `exists (select "id" from "events" where (("events"."user_id" = ? and "events"."series_id" = ?) and "events".xmin = pg_current_xact_id()::xid))`
-  const ANSWERED_ALIKE = `select 1 / (case when "event_series".xmin = pg_current_xact_id()::xid then ${EVENTS_WRITTEN} and ${NO_FIXED_OCCURRENCE_IN_EDIT} else not ${EVENTS_WRITTEN} end)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
+  /** One of `rows` written by this transaction. */
+  const written = (rows: string): string =>
+    `exists (select "id" from "events" where (${rows} and "events".xmin = pg_current_xact_id()::xid))`
+  /** The series row and a target written with no row fixed, or no row at all: else 1 / 0. */
+  const ANSWERED_ALIKE = `select 1 / (case when "event_series".xmin = pg_current_xact_id()::xid then ${written(EDIT_TARGETS)} and ${NO_FIXED_OCCURRENCE_IN_EDIT} else not ${written('"events"."user_id" = ?')} end)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
 
   it('edit: a row unfixed between the two UPDATEs fails the batch, and nothing is written', async () => {
     proxy.respond = (call) => {

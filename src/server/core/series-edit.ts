@@ -459,22 +459,27 @@ function revalidateCalendar(): void {
  * condition afresh, so a row fixed or unfixed by another request between two of
  * them parts their answers. Like `ruleWriteHeld` it raises 22012 then, which
  * rolls the batch back: it passes when this transaction wrote the series row
- * and its events with no row fixed, or neither. A series gone since the read
- * selects no row and passes.
+ * and one of its `targets` with no row fixed, or neither the row nor any event.
+ * A series gone since the read selects no row and passes; one with no target
+ * left, its event deleted since the read, fails.
+ *
+ * An edit that sets `fixed` itself would always fail here, on its own rows. No
+ * `unlessFixed` caller sends it: the MCP tools have no such input.
  */
 function fixedAnsweredAlike(
   seriesId: string,
   userId: string,
+  targets: SQL | undefined,
   noFixedOccurrence: SQL,
 ): BatchItem<'pg'> {
-  const ownEvents = and(eq(events.userId, userId), eq(events.seriesId, seriesId))
-  const eventsWritten = exists(
-    db
-      .select({ id: events.id })
-      .from(events)
-      .where(and(ownEvents, sql`${events}.xmin = pg_current_xact_id()::xid`)),
-  )
-  const alike = sql`case when ${eventSeries}.xmin = pg_current_xact_id()::xid then ${eventsWritten} and ${noFixedOccurrence} else not ${eventsWritten} end`
+  const written = (rows: SQL | undefined): SQL =>
+    exists(
+      db
+        .select({ id: events.id })
+        .from(events)
+        .where(and(rows, sql`${events}.xmin = pg_current_xact_id()::xid`)),
+    )
+  const alike = sql`case when ${eventSeries}.xmin = pg_current_xact_id()::xid then ${written(targets)} and ${noFixedOccurrence} else not ${written(eq(events.userId, userId))} end`
   return db
     .select({ alike: sql<number>`1 / (${alike})::int` })
     .from(eventSeries)
@@ -836,7 +841,7 @@ export async function updateSeriesOccurrencesFor(
     writable = and(targets, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
     seriesWritable = and(seriesWhere, eq(eventSeries.fixed, false), noFixedOccurrence)
     noneFixed = and(eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
-    alike.push(fixedAnsweredAlike(seriesId, userId, noFixedOccurrence))
+    alike.push(fixedAnsweredAlike(seriesId, userId, targets, noFixedOccurrence))
   }
   const occurrences = db
     .update(events)
@@ -876,7 +881,7 @@ export async function updateSeriesOccurrencesFor(
     fields.descriptionVisible !== undefined
   const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
   let updated: { id: string }[]
-  let seriesWritten = false
+  let refused = false
   let seriesGone = false
   try {
     if (Object.keys(seriesValues).length > 0) {
@@ -915,10 +920,18 @@ export async function updateSeriesOccurrencesFor(
         ...marks,
       ])
       updated = moved
-      seriesWritten = written.length > 0
       seriesGone = standing.length === 0
+      // Past both commit points, only the fixed condition leaves the row as it was.
+      refused = guarded && written.length === 0
     } else {
       updated = await occurrences
+      if (guarded && updated.length === 0) {
+        // A target still there means the condition refused. With none left, the
+        // edited row went since the read: it answers as the batch does then.
+        const [still] = await db.select({ id: events.id }).from(events).where(targets).limit(1)
+        if (!still) return { error: SERIES_EDIT_FAILED }
+        refused = true
+      }
     }
   } catch (err) {
     logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'All in series update failed')
@@ -927,10 +940,7 @@ export async function updateSeriesOccurrencesFor(
   // The series went after the read, and its events with it: deleted, or taken
   // back by the Undo of its merge (cybond-specs#57). Nothing was written.
   if (seriesGone) return { error: NOT_FOUND }
-  // The edited row was read above and is always a target, so with the
-  // condition on, nothing written means the condition refused. A series row
-  // written with no target means that row went since the read.
-  if (guarded && !seriesWritten && updated.length === 0) return { error: FIXED_EVENT_ERROR }
+  if (refused) return { error: FIXED_EVENT_ERROR }
 
   revalidateCalendar()
   logger.info({ userId, seriesId, count: updated.length }, 'Series occurrences updated')

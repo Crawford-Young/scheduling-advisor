@@ -13,6 +13,7 @@ import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, seriesMerges, users } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { mergeSeriesFor, undoSeriesMergeFor } from '@/server/core/series-merge'
@@ -265,6 +266,31 @@ describe('sharing set on a merged series and the sessions left on its sources', 
     // A looser level is for the merged series' own sessions.
     expect(await PATHS[path](seriesId, { visibility: 'public' })).toHaveProperty('data')
     expect(await session(hidden)).toEqual(before)
+  })
+
+  it('leaves them alone when the edit refuses a fixed session', async () => {
+    const push = await seedSeries('Push', MONDAY)
+    const pull = await seedSeries('Pull', TUESDAY)
+    const past = await seedPast(push, MONDAY)
+    const { seriesId } = await merged([push, pull])
+    const [next] = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(and(eq(events.seriesId, seriesId), gt(events.startAt, new Date())))
+      .orderBy(asc(events.startAt))
+      .limit(1)
+    await seedPast(seriesId, TUESDAY, { fixed: true })
+    const before = await session(past)
+
+    expect(
+      await updateSeriesOccurrencesFor(
+        OWNER,
+        { eventId: next!.id, fields: { visibility: 'private' } },
+        { unlessFixed: true },
+      ),
+    ).toEqual({ error: FIXED_EVENT_ERROR })
+
+    expect(await session(past)).toEqual(before)
   })
 
   it('keeps it on them after Undo', async () => {

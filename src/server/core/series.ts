@@ -206,7 +206,9 @@ function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: D
  * sharing. The second reaches the ones left on the series merged into it, at
  * any depth (cybond-specs#57): they are its sessions too, and those series take
  * no save of their own. `onlyWhen` is the MCP mode's own condition
- * (`unlessFixed`), for "All in series" (src/server/core/series-edit.ts).
+ * (`unlessFixed`), for "All in series" (src/server/core/series-edit.ts). Both
+ * read weekdays in `zone`, the series' own now: a merge takes only series of
+ * one zone, and no screen, tool or sync changes a merged series' zone after it.
  */
 export function sharingCarries(
   seriesId: string,
