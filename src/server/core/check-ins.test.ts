@@ -48,6 +48,11 @@ vi.mock('@/server/check-in-writes', () => ({
     userId,
     eventIds,
   }),
+  lockedInOrder: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockedInOrder',
+    userId,
+    eventIds,
+  }),
   currentSeriesId: (userId: string, eventId: string) => ({
     op: 'currentSeriesId',
     userId,
@@ -91,7 +96,7 @@ vi.mock('drizzle-orm', () => ({
   sql: { raw: vi.fn((text: string) => ({ op: 'raw', text })) },
 }))
 
-import { notExists } from 'drizzle-orm'
+import { inArray, notExists } from 'drizzle-orm'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { calendarPrefs, checkIns, events, goals } from '@/db/schema'
@@ -222,7 +227,7 @@ describe('saveDayCheckInFor', () => {
     })
   })
 
-  it('sends one batch: the lock on the series of its events, then the check-ins', async () => {
+  it('sends the check-ins in one batch, after the lock on the series of its events', async () => {
     const written = Promise.resolve([{ id: 'c1' }])
     mockReturning.mockReturnValueOnce(written)
 
@@ -233,6 +238,32 @@ describe('saveDayCheckInFor', () => {
     expect(lock).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds: [EVENT_ID] })
     expect(insert).toBe(written)
     expect(rest).toEqual([])
+  })
+
+  it('locks and writes its events in id order, whatever order the entries came in', async () => {
+    const [low, middle, high] = [1, 2, 3].map((n) => `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${n}`)
+    const entries = [high, low, middle].map((eventId) => ({ eventId, answer: 'did' }))
+    const sent = structuredClone(entries)
+    const row = { startAt: new Date('2026-08-29T10:00:00.000Z'), endAt: null }
+    mockEventWhere.mockResolvedValueOnce(entries.map(({ eventId }) => ({ id: eventId, ...row })))
+    mockReturning.mockResolvedValueOnce([{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }])
+
+    expect(await saveDayCheckInFor(USER_B, { entries })).toEqual({
+      data: { savedAt: expect.any(String) },
+    })
+
+    const eventIds = [low, middle, high]
+    const [[lock]] = mockBatch.mock.calls[0] as [unknown[]]
+    expect(lock).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds })
+    expect(inArray).toHaveBeenLastCalledWith('events.id', {
+      op: 'lockedInOrder',
+      userId: USER_B,
+      eventIds,
+    })
+    const [values] = mockValues.mock.calls[0] as [{ readonly eventId: string }[]]
+    expect(values.map(({ eventId }) => eventId)).toEqual(eventIds)
+    // The caller's own list keeps its order.
+    expect(entries).toEqual(sent)
   })
 
   it('answers Event not found for another user’s event id, and writes nothing', async () => {

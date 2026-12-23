@@ -39,6 +39,11 @@ vi.mock('@/server/check-in-writes', () => ({
     userId,
     eventIds,
   }),
+  lockedInOrder: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockedInOrder',
+    userId,
+    eventIds,
+  }),
   currentSeriesId: (userId: string, eventId: string) => ({
     op: 'currentSeriesId',
     userId,
@@ -88,8 +93,8 @@ import { NO_TOKENS_ERROR, SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/
 import { saveDayCheckIn, startReflectionChat } from './day-reflection'
 
 const USER_ID = 'user-1'
-const EVENT_A = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
-const EVENT_B = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
+const EVENT_A = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
+const EVENT_B = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const SERIES_ID = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d'
 const START_A = new Date('2026-12-07T14:00:00Z')
 const START_B = new Date('2026-12-07T19:00:00Z')

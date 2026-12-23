@@ -19,7 +19,7 @@ vi.mock('@/db', async () => {
 })
 
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { currentSeriesId, lockSeriesOfEvents } from './check-in-writes'
+import { currentSeriesId, lockedInOrder, lockSeriesOfEvents } from './check-in-writes'
 
 const USER = 'user-a'
 const EVENT = '11111111-1111-4111-8111-aaaaaaaaaaaa'
@@ -43,6 +43,20 @@ describe('lockSeriesOfEvents', () => {
         params: [USER, USER, EVENT, OTHER],
       },
     ])
+  })
+})
+
+describe('lockedInOrder', () => {
+  it("names the caller's own events, locked in id order as a status update locks them", () => {
+    const { sql, params } = new PgDialect().sqlToQuery(lockedInOrder(USER, [EVENT, OTHER]).getSQL())
+
+    expect(sql).toBe(
+      [
+        'select "id" from "events" where ("events"."user_id" = $1',
+        ' and "events"."id" in ($2, $3)) order by "events"."id" for no key update',
+      ].join(''),
+    )
+    expect(params).toEqual([USER, EVENT, OTHER])
   })
 })
 

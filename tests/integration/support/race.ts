@@ -98,20 +98,20 @@ const HOLD_POLL_SECONDS = 0.02
 const HOLD_POLLS = 400
 
 /**
- * Waits inside Postgres until another connection to this database waits on a
- * lock, whichever statement it is in; raises when none ever does, so a race
- * that was not played fails instead of passing.
+ * Waits inside Postgres until `waiters` other connections to this database wait
+ * on a lock, whichever statement they are in; raises when they never do, so a
+ * race that was not played fails instead of passing.
  */
-const HOLD_SQL = `${HOLD_STATEMENT}
+const holdSql = (waiters: number): string => `${HOLD_STATEMENT}
   declare polls integer := 0;
   begin
-    while not exists (
-      select 1 from pg_stat_activity
+    while (
+      select count(*) from pg_stat_activity
       where datname = current_database() and pid <> pg_backend_pid() and wait_event_type = 'Lock'
-    ) loop
+    ) < ${waiters} loop
       polls := polls + 1;
       if polls > ${HOLD_POLLS} then
-        raise exception 'no other connection ever waited on a lock';
+        raise exception 'fewer than ${waiters} other connections ever waited on a lock';
       end if;
       perform pg_sleep(${HOLD_POLL_SECONDS});
       -- pg_stat_activity is read once per transaction unless the snapshot is cleared.
@@ -130,11 +130,15 @@ interface HeldTransaction {
  * Holds one transaction of the app's own open in its middle. The first request
  * with a statement that begins with `request` keeps every statement it has,
  * and right after the first one `after` picks it waits, its locks held, until
- * another connection waits on a lock (`HOLD_SQL`). A single query is sent as a
- * batch of one. The results of what was added are taken out of the answer, so
+ * `waiters` other connections wait on a lock (`holdSql`). A single query is
+ * sent as a batch of one. The results of what was added are taken out of the answer, so
  * the app reads its own.
  */
-export function holdAfter(request: string, after: (sql: string) => boolean): HeldTransaction {
+export function holdAfter(
+  request: string,
+  after: (sql: string) => boolean,
+  waiters = 1,
+): HeldTransaction {
   let sent = false
   const refused: string[] = []
   const recorded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -160,7 +164,7 @@ export function holdAfter(request: string, after: (sql: string) => boolean): Hel
         params: [],
       },
       ...own.slice(0, at + 1),
-      { query: HOLD_SQL, params: [] },
+      { query: holdSql(waiters), params: [] },
       ...own.slice(at + 1),
     ]
     const response = await recorded(input, { ...init, body: JSON.stringify({ queries }) })

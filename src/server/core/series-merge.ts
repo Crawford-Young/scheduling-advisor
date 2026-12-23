@@ -622,7 +622,7 @@ export async function undoableMergesFor(
  * series' row locked (`for update`), first, as a generation claim and a
  * series edit take it before its events, so an in-flight claim commits
  * before the guard reads and neither deadlocks with Undo; its events locked,
- * so none changes before the end; the guard (the merge record marked undone,
+ * in id order, so none changes before the end; the guard (the merge record marked undone,
  * only while it was not and the merged series still has the stamp and the
  * events' fingerprint read here); the events moved back; their
  * check-ins after them; the merged series' untouched upcoming rows deleted;
@@ -632,9 +632,9 @@ export async function undoableMergesFor(
  *
  * A refused guard, or a deadlock Postgres breaks by aborting this batch,
  * answers `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads
- * again. A check-in takes the series first too, so it waits instead. What is
- * left is a write of several events at once (a bulk move or delete): it locks
- * event rows without the series, in an order of its own.
+ * again. A check-in takes the series first too, and a bulk write locks events
+ * in id order as Undo does, so those wait instead. What is left is the expiry
+ * sweep (`deleteExpiredEvents`): its one DELETE locks rows as it meets them.
  */
 export async function undoSeriesMergeFor(
   userId: string,
@@ -739,7 +739,7 @@ export async function undoSeriesMergeFor(
       .from(eventSeries)
       .where(and(eq(eventSeries.id, target.id), eq(eventSeries.userId, userId)))
       .for('update'),
-    db.select({ id: events.id }).from(events).where(onTarget).for('update'),
+    db.select({ id: events.id }).from(events).where(onTarget).orderBy(events.id).for('update'),
     db
       .with(claimed)
       .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })

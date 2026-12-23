@@ -427,7 +427,7 @@ describe('undoSeriesMergeFor', () => {
     expect(seriesLock!.params).toEqual([TARGET, USER])
     // Then its events, so none changes between the guard and the end.
     expect(shape(lock!.sql)).toBe(
-      'select "id" from "events" where ("events"."user_id" = ? and "events"."series_id" = ?) for update',
+      'select "id" from "events" where ("events"."user_id" = ? and "events"."series_id" = ?) order by "events"."id" for update',
     )
     expect(lock!.params).toEqual([USER, TARGET])
     // The goal links follow what the merged series holds now: one it lost
@@ -540,8 +540,8 @@ describe('undoSeriesMergeFor', () => {
     await expect(undoSeriesMergeFor(USER, { mergeId: MERGE })).rejects.toThrow()
   })
 
-  // A bulk move or delete locks several events without their series, in an order
-  // of its own, so Postgres may abort Undo to free the two.
+  // The expiry sweep deletes several events in one statement, locked in no set
+  // order, so Postgres may abort Undo to free the two.
   const driverError = (code: string): Error =>
     Object.assign(new Error('the batch failed'), { code })
 

@@ -27,7 +27,7 @@ import {
 } from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
 import { NO_TIME } from '@/lib/refusals'
-import { currentSeriesId, lockSeriesOfEvents } from '@/server/check-in-writes'
+import { currentSeriesId, lockedInOrder, lockSeriesOfEvents } from '@/server/check-in-writes'
 
 // The day check-in core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: the function takes
@@ -321,7 +321,8 @@ function reopenConditions(rules: UnattendedRules): (SQL | undefined)[] {
  * window, on the event holding no session check-in and (unless lifted) on no
  * goal naming it as its done event, and on the fixed and completed rules
  * when it sets `pending`, and answers whether every row was
- * written; without them it always answers true.
+ * written; without them it always answers true. Several rows are
+ * locked in id order.
  */
 async function updateStatus(
   userId: string,
@@ -333,7 +334,9 @@ async function updateStatus(
   if (ids.length === 0) return true
   const write = db.update(events).set({ status, updatedAt: now })
   const owner = eq(events.userId, userId)
-  const named = inArray(events.id, [...ids])
+  // One event has no order to keep.
+  const named =
+    ids.length === 1 ? inArray(events.id, [...ids]) : inArray(events.id, lockedInOrder(userId, ids))
   if (rules === null) {
     await write.where(and(owner, named))
     return true
@@ -436,7 +439,9 @@ export async function saveDayCheckInFor(
 ): Promise<SaveDayCheckInResult> {
   const parsed = saveDayCheckInSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const { entries } = parsed.data
+  // In event id order, the order every write of several events locks them in:
+  // two saves, or a save and a bulk write, then wait for each other in turn.
+  const entries = [...parsed.data.entries].sort((a, b) => (a.eventId < b.eventId ? -1 : 1))
   const ids = entries.map((e) => e.eventId)
   const now = new Date()
 
