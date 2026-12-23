@@ -209,8 +209,11 @@ vi.mock('@/server/queries/chat-retry', () => ({
       return row === undefined ? null : { ...row, endAt: null, allDay: false, seriesId: null }
     },
   ),
+  eventUpdatedAt: vi.fn(
+    async (_userId: string, id: string) =>
+      store.calendar.find((saved) => saved.id === id)?.updatedAt ?? null,
+  ),
 }))
-// No measure entry here: `getCyEntriesSince` has its own tests.
 vi.mock('@/server/queries/cy-goals', () => ({
   getCyEntriesSince: vi.fn(async () => []),
   getCyGoals: vi.fn(),
@@ -334,6 +337,7 @@ import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { ratelimit } from '@/lib/redis'
 import { readResentTurn } from '@/server/queries/chat-turns'
 import { readChangesSince } from '@/server/queries/chat-retry'
+import { getCyEntriesSince, getCyMeasure } from '@/server/queries/cy-goals'
 import { POST } from '@/app/api/chat/route'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 
@@ -1176,6 +1180,7 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     changes: { location: 'Park' },
   }
   const SWIM_CONFIRMED = '[CONFIRMED] Swim — 2026-06-09 07:00–08:00'
+  const LUNCH_DENIED = '[DENY] Lunch — 2026-06-09 12:00–13:00 reason: make it 1pm'
   const NOTE = 'This is a second try at the newest message'
 
   type Call = readonly [toolName: string, input: object]
@@ -1244,6 +1249,7 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     store.seq = 0
     store.calendar = []
     model.calls = 0
+    vi.mocked(getCyEntriesSince).mockResolvedValue([])
     vi.mocked(streamText).mockClear()
     charges.mockClear()
     lockRelease.mockClear()
@@ -1332,6 +1338,109 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     await send(SWIM_CONFIRMED, 'submit-message', id)
 
     expect(outputs(await send(SWIM_CONFIRMED, 'regenerate-message', id))).toEqual([DONE])
+  })
+
+  it('a reasoned denial past the cut question: its line runs as the Retry too', async () => {
+    const both = [
+      ['proposeEvent', SWIM],
+      ['proposeEvent', { ...LUNCH, start: '13:00', end: '14:00' }],
+    ] as const
+    model.plan = [cutAfter(['proposeEvent', SWIM], ['proposeEvent', LUNCH]), step(...both)]
+    await send(QUESTION, 'submit-message', randomUUID())
+    save(SWIM)
+
+    const denied = await send(LUNCH_DENIED, 'submit-message', randomUUID())
+
+    expect(outputs(denied)).toEqual([DONE, both[1][1]])
+    expect(sentContext()).toContain(NOTE)
+  })
+
+  it('a reasoned denial of an answered question is no Retry', async () => {
+    const later = { ...LUNCH, start: '13:00', end: '14:00' }
+    model.plan = [step(['proposeEvent', LUNCH]), step(['proposeEvent', later])]
+    await send(QUESTION, 'submit-message', randomUUID())
+
+    const denied = await send(LUNCH_DENIED, 'submit-message', randomUUID())
+
+    expect(outputs(denied)).toEqual([later])
+    expect(sentContext()).toBe('test-context-block')
+  })
+
+  it('typed again and cut again: its Retry looks back to the first question', async () => {
+    const id = randomUUID()
+    model.plan = [
+      cutAfter(['proposeEvent', SWIM]),
+      ABORTED,
+      step(['proposeEvent', SWIM], ['proposeEvent', LUNCH]),
+    ]
+    await send(QUESTION, 'submit-message', randomUUID())
+    save(SWIM)
+    await send('please try again', 'submit-message', id)
+
+    const retried = await send('please try again', 'regenerate-message', id)
+
+    expect(outputs(retried)).toEqual([DONE, LUNCH])
+    expect(sentContext()).toContain('Swim · 2026-06-09 07:00 — added')
+  })
+
+  it('cut after a delete: the row and its ref are gone, so its Retry is no error', async () => {
+    const id = randomUUID()
+    const remove = { ...RUN_AT_PARK, operation: 'delete', changes: undefined }
+    const removeMany = { delete: [{ ref: 'e1', title: 'Run' }] }
+    save({ title: 'Run', date: '2026-06-10', start: '07:00', end: '08:00' })
+    model.plan = [
+      ABORTED,
+      step(['proposeAction', remove], ['proposeChanges', removeMany]),
+      ANSWERED,
+    ]
+    await send('Remove the run', 'submit-message', id)
+    store.calendar = []
+
+    const retried = await send('Remove the run', 'regenerate-message', id)
+
+    const gone = {
+      error: expect.stringMatching(/not on the calendar.*may already be deleted/),
+      alreadyDone: true,
+    }
+    expect(outputs(retried)).toEqual([gone, gone])
+    expect(retried.body).toContain('Here is your plan.')
+  })
+
+  it('cut after a move: named by its old start, the event is already there', async () => {
+    const id = randomUUID()
+    const startAt = new Date('2026-06-10T08:00:00Z')
+    const move = { ...RUN_AT_PARK, changes: { startAt: startAt.toISOString() } }
+    save({ title: 'Run', date: '2026-06-10', start: '07:00', end: '08:00' })
+    model.plan = [ABORTED, step(['proposeAction', move]), ANSWERED]
+    await send('Run at 8', 'submit-message', id)
+    store.calendar = store.calendar.map((row) => ({ ...row, startAt, updatedAt: now() }))
+
+    expect(outputs(await send('Run at 8', 'regenerate-message', id))).toEqual([
+      { error: expect.stringContaining('already has every change'), alreadyDone: true },
+    ])
+  })
+
+  it('two equal entries asked for, one logged before the cut: its Retry draws the other', async () => {
+    const id = randomUUID()
+    const today = new Date().toISOString().slice(0, 'YYYY-MM-DD'.length)
+    const measureId = randomUUID()
+    const entry = { measureId, value: 2, date: today }
+    const water = { id: measureId, name: 'Water', dimension: 'count', freeUnit: null } as const
+    const logged = {
+      measureId,
+      measureName: 'Water',
+      value: 2,
+      localDate: today,
+      amount: '2',
+    }
+    vi.mocked(getCyMeasure).mockResolvedValue(water as never)
+    vi.mocked(getCyEntriesSince).mockResolvedValue([logged])
+    model.plan = [ABORTED, step(['proposeMeasureEntry', entry], ['proposeMeasureEntry', entry])]
+    await send('Log 2 at lunch and 2 at dinner', 'submit-message', id)
+
+    const retried = await send('Log 2 at lunch and 2 at dinner', 'regenerate-message', id)
+
+    expect(outputs(retried)).toEqual([DONE, expect.objectContaining({ measureName: 'Water' })])
   })
 
   it('a killed process left only the stored question: its Retry repeats nothing', async () => {

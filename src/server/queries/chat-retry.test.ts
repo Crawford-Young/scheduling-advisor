@@ -109,6 +109,7 @@ describe('savedSeriesSince', () => {
     title: 'Run',
     freq: 'daily',
     weekdays: null,
+    dayOfMonth: null,
     startMinutes: 420,
     startsAt: START,
   } as const
@@ -120,6 +121,16 @@ describe('savedSeriesSince', () => {
     expect(await savedSeriesSince(OWNER, SINCE, daily)).toEqual(row)
     expect(conditions()[0]!.sql).toContain('"event_series"."user_id" = $1')
     expect(conditions()[0]!.sql).toContain('series_not_linked')
+  })
+
+  it('matches the day of the month only when the pattern has one', async () => {
+    chain.answers.push([], [])
+    await savedSeriesSince(OWNER, SINCE, daily)
+    await savedSeriesSince(OWNER, SINCE, { ...daily, freq: 'monthly', dayOfMonth: 9 })
+
+    expect(conditions()[0]!.sql).not.toContain('"day_of_month"')
+    expect(conditions()[1]!.sql).toContain('"event_series"."day_of_month" = $')
+    expect(conditions()[1]!.params).toContain(9)
   })
 
   it('compares weekdays as a set', async () => {

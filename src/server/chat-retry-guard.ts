@@ -6,6 +6,7 @@ import {
   contextData,
   formatContextStart,
 } from '@/lib/chat/context-format'
+import { startMatches, titleMatches, type EventTargetExpectation } from '@/lib/chat/event-target'
 import type { MeasureEntryProposal, ProposalMeasure } from '@/lib/chat/measure-proposal'
 import { missingDetails } from '@/lib/chat/retry-details'
 import { formatRetryNote } from '@/lib/chat/retry-note'
@@ -117,12 +118,12 @@ async function savedSeries(
     title: proposal.title,
     freq,
     weekdays: freq === 'weekly' ? weekdays : null,
+    // The card's monthly series is by day of the month, never by nth weekday.
+    dayOfMonth: freq === 'monthly' ? day.getUTCDate() : null,
     startMinutes,
     startsAt: anchor,
   })
   if (saved === null) return null
-  // The card's monthly series is by day of the month, never by nth weekday.
-  if (freq === 'monthly' && saved.dayOfMonth !== day.getUTCDate()) return null
   const label = formatSeriesLabel(saved, SERIES_LABEL_USE_24H)
   return alreadyDone(
     `Already on the calendar: the series [${refs.series.refFor(saved.id)}] ${contextData(saved.title)} — ${contextData(label)}, first on ${startLabel(anchor, timeZone)}. ${NOT_AGAIN} If its length or its end is not what the person asked for, tell them.`,
@@ -149,21 +150,34 @@ export interface EntrySince {
   readonly amount: string
 }
 
-/** The entry `proposeMeasureEntry` was asked for, when it is among those logged since. */
+/** How many calls of the turn the saved entries have answered, by what they log. */
+export type AnsweredEntries = Map<string, number>
+
+/**
+ * The entry `proposeMeasureEntry` was asked for, when it is among those logged
+ * since. Each saved entry answers one call of the turn, counted in `answered`:
+ * with "2 at lunch and 2 at dinner" and one of them saved, the second call
+ * still draws its card. Nothing is awaited between the count and its update,
+ * so parallel calls of one step never share an entry.
+ */
 export function savedEntry(
   entries: readonly EntrySince[],
+  answered: AnsweredEntries,
   { dimension }: ProposalMeasure,
   { measureId, measureName, value, unit, date, amount }: MeasureEntryProposal,
 ): AlreadyDone | null {
   const canonical = canonicalEntryValue(dimension, value, unit)
   if ('error' in canonical) return null
-  const logged = entries.some(
+  const logged = entries.filter(
     (entry) =>
       entry.measureId === measureId && entry.value === canonical.value && entry.localDate === date,
-  )
-  if (!logged) return null
+  ).length
+  const key = JSON.stringify([measureId, canonical.value, date])
+  const used = answered.get(key) ?? 0
+  if (used >= logged) return null
+  answered.set(key, used + 1)
   return alreadyDone(
-    `Already logged: ${contextData(amount)} for ${contextData(measureName)} on ${date}. ${NOT_AGAIN}`,
+    `Already logged: ${contextData(amount)} for ${contextData(measureName)} on ${date}. Propose another like it only if the person asked for more of them than are logged.`,
   )
 }
 
@@ -186,19 +200,58 @@ function holdsAll(row: ChatTargetRow, changes: Omit<ActionCardChanges, 'addDetai
   return pairs.every(([asked, stored]) => asked === undefined || asked === (stored ?? ''))
 }
 
+/** Whether the event was created or changed since the question. */
+export async function writtenSince(
+  { userId, since }: Pick<RetryTurn, 'userId' | 'since'>,
+  id: string,
+): Promise<boolean> {
+  const updatedAt = await eventUpdatedAt(userId, id)
+  return updatedAt !== null && updatedAt >= since
+}
+
+/** The caller's own event: its id and its stored row. */
+interface RetryTarget {
+  readonly id: string
+  readonly row: ChatTargetRow
+}
+
+/**
+ * Whether a call names the event as it was before the very change it asks for,
+ * so the row is still the event it means: each part that does not match (the
+ * title, the start) already has the value asked for, and the event was written
+ * since the question. A mismatch the change does not account for is another
+ * event, and stays refused.
+ */
+export async function namedBeforeChange(
+  turn: RetryTurn,
+  { id, row }: RetryTarget,
+  { expectedTitle, expectedStart }: EventTargetExpectation,
+  { title, startAt, allDay }: ActionCardChanges,
+): Promise<boolean> {
+  const renamed = title !== undefined && holdsAll(row, { title })
+  const moved = startAt !== undefined && holdsAll(row, { startAt })
+  const startNamed = (shown: ChatTargetRow): boolean =>
+    startMatches(shown, expectedStart, turn.timeZone)
+  const accounted =
+    (renamed || titleMatches(row.title, expectedTitle)) &&
+    (moved ||
+      startNamed(row) ||
+      (allDay === row.allDay && startNamed({ ...row, allDay: !row.allDay })))
+  return accounted && (await writtenSince(turn, id))
+}
+
 /**
  * The blocks to add that the event does not hold yet. Only an event written
  * since the question can hold the cut reply's own, so on any other all of them
  * are added; a stored list that cannot be read is left to the append's refusal.
  */
 async function detailsToAdd(
-  { userId, since }: RetryTurn,
+  turn: RetryTurn,
   id: string,
   stored: unknown,
   requested: readonly DetailBlock[],
 ): Promise<readonly DetailBlock[]> {
-  const updatedAt = await eventUpdatedAt(userId, id)
-  if (updatedAt === null || updatedAt < since) return requested
+  if (!(await writtenSince(turn, id))) return requested
   return missingDetails(parseStoredDetails(stored, 'event'), requested)
 }
 
@@ -211,7 +264,7 @@ export interface UpdateLeft<T> {
 /** What is left of a `proposeAction` update of the caller's own event. */
 export async function updateLeft<T extends ActionCardChanges>(
   turn: RetryTurn,
-  target: { readonly id: string; readonly row: ChatTargetRow },
+  target: RetryTarget,
   changes: T,
   details: readonly DetailBlock[] | undefined,
 ): Promise<UpdateLeft<Omit<T, 'addDetails'>> | AlreadyDone> {
@@ -230,6 +283,15 @@ export async function updateLeft<T extends ActionCardChanges>(
 
 /** The answer for a delete whose event is gone. */
 export const ALREADY_DELETED = alreadyDone('That event is already deleted. Nothing is left to do.')
+
+/**
+ * The answer for a delete whose ref this turn never gave: a deleted event is
+ * on no context line, so it has none. The ref may also be a wrong one, so this
+ * never says the event was deleted.
+ */
+export const NOT_ON_CALENDAR = alreadyDone(
+  'No event has that ref: it is not on the calendar and may already be deleted, so there is nothing to remove. If the event the person means is still listed, name it by its own ref.',
+)
 
 /**
  * What changed since the question, as the note a Retry opens with

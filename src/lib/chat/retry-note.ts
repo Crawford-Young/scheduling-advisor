@@ -18,6 +18,10 @@ import {
 /** Changes listed before "+N more". */
 export const MAX_RETRY_NOTE_LINES = 20
 const NO_START = 'no start'
+const NOT_TWICE =
+  "Don't propose the same addition or the same change again. An event or series listed here may still lack part of what was asked: propose that part."
+const ENTRIES_COUNT_ONCE =
+  'Each logged entry counts once: when the person asked for more like it than are listed, propose the rest.'
 const CHANGED_HEADING = 'Changed on the calendar since this question'
 
 export interface RetryNoteEvent {
@@ -71,21 +75,23 @@ function changeLines({ timeZone, events, series, measureEntries }: RetryNoteInpu
   ]
 }
 
-function changedSection(lines: readonly string[]): string[] {
+function changedSection(input: RetryNoteInput): string[] {
+  const lines = changeLines(input)
   if (lines.length === 0) return [`${CHANGED_HEADING}: none.`]
   const hidden = lines.length - MAX_RETRY_NOTE_LINES
   return [
     `${CHANGED_HEADING} (your first reply, the person or another tab may have made these):`,
     ...lines.slice(0, MAX_RETRY_NOTE_LINES),
     ...(hidden > 0 ? [`  +${hidden} more`] : []),
-    "Don't propose these again.",
+    NOT_TWICE,
+    ...(input.measureEntries.length > 0 ? [ENTRIES_COUNT_ONCE] : []),
   ]
 }
 
 export function formatRetryNote(input: RetryNoteInput): string {
   return [
     'This is a second try at the newest message: the first reply to it was cut off.',
-    ...changedSection(changeLines(input)),
+    ...changedSection(input),
     'Propose only what is missing from what the newest message asks for. If nothing is missing, say what is done.',
     'An event the person asked to remove that is not listed anywhere may already be gone.',
   ].join('\n')

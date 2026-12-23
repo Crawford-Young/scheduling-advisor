@@ -20,7 +20,7 @@ import {
   type ToolSet,
   type UIMessageChunk,
 } from 'ai'
-import { isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { isCardLine, isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
@@ -265,8 +265,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   let recordOnly = false
   // The turn runs a question again whose reply was cut off, so the first try
   // may have saved some of what it asked: a Retry that finds its message
-  // stored, or a card line that takes the paid path because the question
-  // before it was never answered. A new message is never one, whatever its words.
+  // stored, or a card line (a reasoned denial too) whose reply also answers
+  // the question before it. A typed message is never one, whatever its words.
   let retrying = false
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
@@ -288,9 +288,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     // miss a turn that ended in between and spent the last credit. It still
     // runs before anything is stored or run. A read that throws refuses the
     // turn, like a store that fails below.
-    recordOnly =
-      isRecordOnlySignal(lastMessage.content) &&
-      !endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
+    const pastUnanswered =
+      isCardLine(lastMessage.content) &&
+      endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
+    recordOnly = isRecordOnlySignal(lastMessage.content) && !pastUnanswered
     if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
@@ -310,7 +311,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(MESSAGE_STORED_BODY, { status: HTTP_CONFLICT })
     }
-    retrying = resent === 'stored' || isRecordOnlySignal(lastMessage.content)
+    retrying = resent === 'stored' || pastUnanswered
   } catch (err) {
     await lock.release()
     throw err

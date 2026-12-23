@@ -361,6 +361,7 @@ describe('savedSeriesSince', () => {
     title: 'morning RUN',
     freq: 'weekly',
     weekdays: [3, 1],
+    dayOfMonth: null,
     startMinutes: 420,
     startsAt: START,
   } as const
@@ -380,6 +381,17 @@ describe('savedSeriesSince', () => {
     await addSeries({ createdAt: JUST_BEFORE, updatedAt: LATER })
 
     expect(await savedSeriesSince(OWNER, SINCE, wanted)).toBeNull()
+  })
+
+  it('finds the monthly series by its day, past an older one on an nth weekday', async () => {
+    const monthly = { freq: 'monthly', weekdays: null } as const
+    await addSeries({ ...monthly, nthOrdinal: 2, nthWeekday: 1 })
+    await addSeries({ ...monthly, dayOfMonth: 10 })
+    const wantedMonthly = { ...wanted, ...monthly, dayOfMonth: 9 }
+    expect(await savedSeriesSince(OWNER, SINCE, wantedMonthly)).toBeNull()
+
+    const id = await addSeries({ ...monthly, dayOfMonth: 9, createdAt: LATER })
+    expect(await savedSeriesSince(OWNER, SINCE, wantedMonthly)).toMatchObject({ id })
   })
 
   it('answers null when any part of the rule, the title or the person differs', async () => {

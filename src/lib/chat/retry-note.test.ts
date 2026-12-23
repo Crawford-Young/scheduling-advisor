@@ -51,9 +51,23 @@ describe('formatRetryNote', () => {
 
   it('tells Cy to propose only what is missing and what to say when nothing is', () => {
     const note = formatRetryNote({ ...NOTHING, events: [event()] })
-    expect(note).toMatch(/don't propose these again/i)
     expect(note).toMatch(/only what is missing/i)
     expect(note).toMatch(/if nothing is missing/i)
+  })
+
+  it('rules out only the same addition or change: the rest of a partial one is proposed', () => {
+    const note = formatRetryNote({ ...NOTHING, events: [event({ change: 'changed' })] })
+    expect(note).toMatch(/don't propose the same addition or the same change again/i)
+    expect(note).toMatch(/listed here.*still lack part.*propose that part/i)
+    expect(note).not.toMatch(/propose these again/i)
+    expect(note).not.toMatch(/logged entry/i)
+  })
+
+  it('says a logged entry counts once, so a second one like it is still proposed', () => {
+    const entry = { measureName: 'Water', amount: '2', localDate: '2031-03-14' }
+    expect(formatRetryNote({ ...NOTHING, measureEntries: [entry] })).toMatch(
+      /each logged entry counts once.*propose the rest/i,
+    )
   })
 
   it('says an event asked to be removed that is not listed may already be gone', () => {
@@ -62,7 +76,7 @@ describe('formatRetryNote', () => {
 
   it('says so when nothing changed', () => {
     expect(formatRetryNote(NOTHING)).toContain('Changed on the calendar since this question: none')
-    expect(formatRetryNote(NOTHING)).not.toMatch(/don't propose these again/i)
+    expect(formatRetryNote(NOTHING)).not.toMatch(/don't propose/i)
     expect(formatRetryNote(NOTHING)).toMatch(/only what is missing/i)
     expect(listed({})).toEqual([])
   })

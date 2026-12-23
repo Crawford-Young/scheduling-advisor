@@ -54,6 +54,8 @@ export interface WantedSeries {
   readonly freq: SeriesLabelInput['freq']
   /** Weekly only, in any order; null for any other pattern. */
   readonly weekdays: readonly number[] | null
+  /** Monthly only: the day it repeats on, never an nth weekday; null for any other pattern. */
+  readonly dayOfMonth: number | null
   readonly startMinutes: number
   /** The first start, stored as the series' anchor. */
   readonly startsAt: Date
@@ -188,6 +190,7 @@ export async function savedSeriesSince(
         eq(eventSeries.freq, wanted.freq),
         eq(eventSeries.startMinutes, wanted.startMinutes),
         eq(eventSeries.startsAt, wanted.startsAt),
+        wanted.dayOfMonth === null ? undefined : eq(eventSeries.dayOfMonth, wanted.dayOfMonth),
         seriesNotLinked(),
       ),
     )

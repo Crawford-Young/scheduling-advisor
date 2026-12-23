@@ -23,9 +23,12 @@ import { alreadyDoneForModel } from '@/lib/chat/already-done'
 import {
   ALREADY_DELETED,
   buildRetryNote,
+  NOT_ON_CALENDAR,
+  namedBeforeChange,
   savedEntry,
   savedProposal,
   updateLeft,
+  type AnsweredEntries,
   type RetryTurn,
 } from '@/server/chat-retry-guard'
 import { getSharingDefaults } from '@/server/sharing-defaults'
@@ -138,6 +141,7 @@ function toEventToolResult(
 }
 
 const NOT_FOUND: ToolError = { error: 'Not found' }
+const UNKNOWN_REF: ToolError = { error: UNKNOWN_EVENT_REF }
 const NOT_SIGNED_IN: ToolError = { error: 'Not signed in' }
 const MEASURE_NOT_FOUND: ToolError = { error: 'Measure not found' }
 const TEMPLATE_NOT_FOUND: ToolError = { error: 'Template not found' }
@@ -256,7 +260,8 @@ interface CheckedTarget {
  * (cybond-specs#51, `event-target.ts`), or a tool error. A ref resolves only
  * through this turn's table (cybond-specs#52): any other text, a raw id
  * included, is refused before any read. Then Not found when the id is not the
- * caller's, the mismatch naming the stored event, or the fixed refusal.
+ * caller's, the mismatch naming the stored event (unless `accounted` answers
+ * that the change asked for is why), or the fixed refusal.
  * Nothing is written on any error. The write still carries the fixed check in
  * its own WHERE: read and write are two requests (neon-http has no
  * transactions), so an event fixed or edited in the app between them is caught
@@ -268,15 +273,16 @@ async function checkedTarget(
   ref: string,
   expected: EventTargetExpectation,
   timeZone: string,
+  accounted: (target: CheckedTarget) => Promise<boolean> = async () => false,
 ): Promise<CheckedTarget | ToolError> {
   const id = refs.events.idFor(ref)
-  if (id === undefined) return { error: UNKNOWN_EVENT_REF }
+  if (id === undefined) return UNKNOWN_REF
   // Still read as the caller's own: the table holds only ids shown to this
   // caller, and the read binds the user too.
   const row = await readChatTarget(userId, id)
   if (row === undefined) return NOT_FOUND
   const mismatch = targetMismatch(row, expected, timeZone)
-  if (mismatch !== null) return { error: mismatch }
+  if (mismatch !== null && !(await accounted({ id, row }))) return { error: mismatch }
   if (row.fixed) return { error: CHAT_FIXED_REFUSAL }
   return { id, row }
 }
@@ -344,6 +350,7 @@ export function buildChatTools(
   // result (a refusal or a write that failed). A throw keeps it: it can come
   // after the row committed (a lost response, the revalidate, the reported shape).
   let changeTaken = false
+  const answeredEntries: AnsweredEntries = new Map()
   const confirmedWrite = async <T extends object>(
     write: () => Promise<T>,
   ): Promise<T | ToolError> => {
@@ -433,16 +440,23 @@ export function buildChatTools(
             ? undefined
             : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
         if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
+        const expected = { expectedTitle, expectedStart }
+        // On a Retry, the event may be named as it was before a change that is saved.
         const checked = await checkedTarget(
           userId,
           refs,
           entityId,
-          { expectedTitle, expectedStart },
+          expected,
           timeZone,
+          async (found) =>
+            retry !== null &&
+            changes !== undefined &&
+            namedBeforeChange(retry, found, expected, changes),
         )
         if (isToolError(checked)) {
-          const gone = retry !== null && operation === 'delete' && checked === NOT_FOUND
-          return gone ? ALREADY_DELETED : checked
+          if (retry === null || operation !== 'delete') return checked
+          if (checked === NOT_FOUND) return ALREADY_DELETED
+          return checked === UNKNOWN_REF ? NOT_ON_CALENDAR : checked
         }
         const target = checked.row
         const card = { entityType: 'event', entityId: checked.id, operation }
@@ -482,7 +496,7 @@ export function buildChatTools(
           timeZone,
           clock,
           confirmed: turn.confirmed,
-          retry: retry !== null,
+          retry: turn.retry,
         }),
       toModelOutput: ({ output }) => ({
         type: 'json',
@@ -523,7 +537,8 @@ export function buildChatTools(
         if (measure === null) return MEASURE_NOT_FOUND
         const proposal = buildMeasureProposal(measure, input, localDateKey(new Date(), timeZone))
         if (retry === null || isToolError(proposal)) return proposal
-        return savedEntry(await getCyEntriesSince(retry.since), measure, proposal) ?? proposal
+        const entries = await getCyEntriesSince(retry.since)
+        return savedEntry(entries, answeredEntries, measure, proposal) ?? proposal
       },
       toModelOutput: ({ output }) => ({
         type: 'json',

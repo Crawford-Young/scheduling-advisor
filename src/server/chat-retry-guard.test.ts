@@ -100,6 +100,6 @@ describe('savedEntry', () => {
       amount: '80',
     }
 
-    expect(savedEntry([WEIGHT], measure, proposal)).toBeNull()
+    expect(savedEntry([WEIGHT], new Map(), measure, proposal)).toBeNull()
   })
 })

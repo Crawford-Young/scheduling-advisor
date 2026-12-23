@@ -1,4 +1,5 @@
 import { eventVersion, readChatTargets, type ChatTargetRow } from '@/server/chat-action-writes'
+import { writtenSince } from '@/server/chat-retry-guard'
 import {
   deleteCardView,
   invalidChange,
@@ -35,8 +36,8 @@ interface ProposalOptions {
   readonly clock: ActionCardClock
   /** The summaries of the cards confirmed in this chat's replayed history. */
   readonly confirmed: readonly string[]
-  /** A Retry of a cut-off reply: a delete whose event is gone is done, not unknown. */
-  readonly retry?: boolean
+  /** Set on a Retry of a cut-off reply: when the question it retries was asked. */
+  readonly retry?: { readonly since: Date } | undefined
 }
 
 /** One event the call names: deleted, or started at `to`. */
@@ -47,7 +48,7 @@ interface Named {
 }
 
 const NO_CHANGE_LEFT = 'No change left to propose.'
-const COUNTED_REASONS = ['done', 'unknown', 'mismatch', 'conflict', 'invalid'] as const
+const COUNTED_REASONS = ['done', 'gone', 'unknown', 'mismatch', 'conflict', 'invalid'] as const
 
 /** Every event the call names, in its order: the deletes, then each move group. */
 function named(input: ChangeProposalInput): Named[] {
@@ -87,16 +88,37 @@ function moveCard(
   }
 }
 
+/**
+ * Whether a move that names the event by another title is one already made: on
+ * a Retry, the event starts at `to` and was written since the question, so the
+ * cut reply may have renamed it too.
+ */
+async function movedAndRenamed(
+  userId: string,
+  id: string,
+  { startAt, endAt, allDay }: ChatTargetRow,
+  to: string | undefined,
+  { retry, timeZone }: ProposalOptions,
+): Promise<boolean> {
+  if (retry === undefined || to === undefined || startAt === null || allDay) return false
+  const there = movedTimes(to, startAt, endAt, timeZone)?.startAt === startAt.toISOString()
+  return there && (await writtenSince({ userId, since: retry.since }, id))
+}
+
 /** The card one named ref draws, or why it draws none. */
-function judged(
+async function judged(
+  userId: string,
   id: string | undefined,
   row: ChatTargetRow | undefined,
   { title, to }: Named,
   options: ProposalOptions,
-): ProposedChangeCard | LeftOutReason {
-  if (id === undefined) return 'unknown'
-  if (row === undefined) return options.retry && to === undefined ? 'done' : 'unknown'
-  if (!titleMatches(row.title, title)) return 'mismatch'
+): Promise<ProposedChangeCard | LeftOutReason> {
+  if (id === undefined || row === undefined) {
+    return options.retry !== undefined && to === undefined ? 'gone' : 'unknown'
+  }
+  if (!titleMatches(row.title, title) && !(await movedAndRenamed(userId, id, row, to, options))) {
+    return 'mismatch'
+  }
   if (row.fixed) return 'fixed'
   if (to !== undefined) return moveCard(id, row, to, options)
   return {
@@ -113,8 +135,8 @@ function judged(
  * order, and what was left out; an error naming what was left out when no card
  * is left. A ref named twice is judged once, by its first mention: a later one
  * is a conflict when the first drew a card, and is not counted again when the
- * first was left out. On a Retry, a call whose every change is already made is
- * answered as done.
+ * first was left out. On a Retry, a call whose every change is already made, or
+ * deletes an event that is not there, is answered as done.
  */
 export async function proposeChatChanges(
   userId: string,
@@ -128,6 +150,7 @@ export async function proposeChatChanges(
   const leftOut: Record<LeftOutReason, string[]> = {
     fixed: [],
     done: [],
+    gone: [],
     unknown: [],
     mismatch: [],
     conflict: [],
@@ -142,7 +165,7 @@ export async function proposeChatChanges(
     const first = drew.get(ref)
     if (first === false) continue
     const row = id === undefined ? undefined : rows.get(id)
-    const card = first === true ? 'conflict' : judged(id, row, item, options)
+    const card = first === true ? 'conflict' : await judged(userId, id, row, item, options)
     if (first === undefined) drew.set(ref, typeof card !== 'string')
     if (typeof card !== 'string') cards.push(card)
     else leftOut[card].push(ref)
@@ -156,8 +179,10 @@ export async function proposeChatChanges(
   ]
   if (cards.length === 0) {
     const text = [NO_CHANGE_LEFT, ...notes].join(' ')
-    const allDone = items.every(({ ref }) => leftOut.done.includes(ref))
-    return options.retry && allDone ? alreadyDone(text) : { error: text }
+    const done = new Set([...leftOut.done, ...leftOut.gone])
+    const allDone = items.every(({ ref }) => done.has(ref))
+    return options.retry !== undefined && allDone ? alreadyDone(text) : { error: text }
   }
-  return { cards, notes, leftOut }
+  const { gone, ...rest } = leftOut
+  return { cards, notes, leftOut: gone.length > 0 ? leftOut : rest }
 }
