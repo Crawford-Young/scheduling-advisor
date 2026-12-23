@@ -1075,6 +1075,8 @@ test.describe('the merge dialog on a 375px phone', () => {
     const back = dialog.getByRole('button', { name: 'Back', exact: true })
     const merge = dialog.getByRole('button', { name: 'Merge', exact: true })
     for (const button of [back, merge]) await expectTapTargetInView(page, button)
+    // Nothing in the dialog reaches past its side.
+    expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
     // Stacked with Merge on top, and not touching.
     const [backBox, mergeBox] = [await back.boundingBox(), await merge.boundingBox()]
     expect(backBox!.y).toBeGreaterThan(mergeBox!.y + mergeBox!.height + LAYOUT_ROUNDING_PX)

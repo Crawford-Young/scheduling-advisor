@@ -102,7 +102,7 @@ function changedSettings({ places, reminders }: ReplacedSettings): string | null
 /** Where later sessions take their settings from, and which series that changes, if any. */
 function settingsLine(replaced: ReplacedSettings): string {
   const changed = changedSettings(replaced)
-  const from = `Sessions that move keep their colour, place and reminder. Later ones take them from ${replaced.base}.`
+  const from = `Sessions already planned keep their colour, place and reminder. Ones planned after the merge take them from ${replaced.base}.`
   return changed === null ? from : `${from} That changes ${changed}.`
 }
 
@@ -200,9 +200,9 @@ export function UndoMergeButton({
           <AlertDialogTitle>{`Undo merge of “${title}”?`}</AlertDialogTitle>
           <AlertDialogDescription>
             The series you merged come back. Sessions moved in the merge go back to their own series
-            with your changes, except looser sharing. Upcoming sessions the merged series made are
-            made again without your changes, unless done or checked in. Check-ins go back with their
-            sessions.
+            with your changes. One you changed keeps the stricter of its sharing now and before the
+            merge. Upcoming sessions the merged series made are made again without your changes,
+            unless done or checked in. Check-ins go back with their sessions.
             {usesGear && ` Gear you added to “${title}” moves to Other.`}
           </AlertDialogDescription>
         </AlertDialogHeader>

@@ -216,7 +216,8 @@ describe('MergeSeriesButton', () => {
     // Nothing differs, so nothing changes on any series.
     expect(
       screen.getByText(
-        'Sessions that move keep their colour, place and reminder. Later ones take them from ' +
+        'Sessions already planned keep their colour, place and reminder. Ones planned after ' +
+          'the merge take them from ' +
           '“Gym push”.',
       ),
     ).toBeInTheDocument()
@@ -270,7 +271,7 @@ describe('MergeSeriesButton', () => {
     await preview(user)
     expect(
       screen.getByText(
-        `Sessions that move keep their colour, place and reminder. Later ones take them from “Gym” (Monday). ${line}`,
+        `Sessions already planned keep their colour, place and reminder. Ones planned after the merge take them from “Gym” (Monday). ${line}`,
       ),
     ).toBeInTheDocument()
   })
@@ -421,7 +422,7 @@ describe('MergeSeriesButton', () => {
     expect(alert.compareDocumentPosition(name)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(screen.getByRole('list', { name: 'The merged week' })).toBeInTheDocument()
     expect(
-      screen.queryByText(/upcoming session|fixed|Past sessions|Later sessions|Sharing|check-in/),
+      screen.queryByText(/upcoming session|fixed|Past sessions|already planned|Sharing|check-in/),
     ).toBeNull()
     expect(dialog()).toHaveAccessibleDescription(
       'Nothing changes. Go back to pick other series, or change these first.',
@@ -726,8 +727,9 @@ describe('UndoMergeButton', () => {
     const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
-        'series with your changes, except looser sharing. Upcoming sessions the merged series ' +
-        'made are made again without your changes, unless done or checked in. Check-ins go back ' +
+        'series with your changes. One you changed keeps the stricter of its sharing now and ' +
+        'before the merge. Upcoming sessions the merged series made are made again without your ' +
+        'changes, unless done or checked in. Check-ins go back ' +
         'with their sessions.',
     )
     expect(within(confirm).getByRole('button', { name: 'Undo merge' })).toBeInTheDocument()
@@ -742,8 +744,9 @@ describe('UndoMergeButton', () => {
     const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
-        'series with your changes, except looser sharing. Upcoming sessions the merged series ' +
-        'made are made again without your changes, unless done or checked in. Check-ins go back ' +
+        'series with your changes. One you changed keeps the stricter of its sharing now and ' +
+        'before the merge. Upcoming sessions the merged series made are made again without your ' +
+        'changes, unless done or checked in. Check-ins go back ' +
         'with their sessions. Gear you added to “Gym” moves to Other.',
     )
   })
