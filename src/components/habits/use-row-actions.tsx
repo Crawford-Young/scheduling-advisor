@@ -11,6 +11,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  ConfirmDialog,
   toast,
 } from '@/lib/ui'
 import {
@@ -44,43 +45,6 @@ const DELETE_EVENT_TITLE = 'Delete this event?'
 const DELETE_EVENT_DESCRIPTION = 'This cannot be undone.'
 
 type EventStatus = 'pending' | 'completed'
-
-interface ConfirmDeleteDialogProps {
-  readonly open: boolean
-  readonly onOpenChange: (open: boolean) => void
-  readonly title: string
-  readonly description: string
-  readonly onConfirm: () => void
-  /** Returns focus to the button that opened it (the dialog has no Trigger). */
-  readonly onCloseAutoFocus: (event: Event) => void
-}
-
-/** Confirm dialog for a single event delete. */
-function ConfirmDeleteDialog({
-  open,
-  onOpenChange,
-  title,
-  description,
-  onConfirm,
-  onCloseAutoFocus,
-}: ConfirmDeleteDialogProps): React.JSX.Element {
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction aria-label="Confirm delete" onClick={onConfirm}>
-            Delete
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
 
 interface SharingFields {
   readonly locationVisible?: boolean
@@ -288,7 +252,6 @@ export function useEventActions({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
-  const returnFocus = useReturnFocus()
 
   const isComplete = event.status === 'completed'
   const completeLabel = isComplete ? 'Mark pending' : 'Mark complete'
@@ -359,7 +322,6 @@ export function useEventActions({
     // One delete at a time: a second request while one runs would repeat it.
     if (isPending) return
     if (!event.fixed) {
-      returnFocus.remember()
       setDeleteOpen(true)
       return
     }
@@ -406,13 +368,14 @@ export function useEventActions({
           }}
         />
       )}
-      <ConfirmDeleteDialog
+      <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
+        tone="destructive"
         title={DELETE_EVENT_TITLE}
         description={DELETE_EVENT_DESCRIPTION}
+        confirmLabel="Delete"
         onConfirm={handleConfirmDelete}
-        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       />
       {fixedConfirm.dialog}
     </>

@@ -120,6 +120,52 @@ for (const theme of THEMES) {
   })
 }
 
+// The two library pieces no route sweep sees at rest: a destructive confirm and
+// the copy button's announced result.
+for (const theme of THEMES) {
+  test(`the delete confirm on /reflections has no WCAG AA axe violations in the ${theme} theme`, async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await page.goto('/reflections')
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    const opener = page.getByRole('button', { name: 'Delete conversation: Planning the week' })
+    const dialog = page.getByRole('alertdialog', { name: 'Delete this conversation?' })
+    // A press before hydration does nothing.
+    await expect(async () => {
+      await opener.click()
+      await expect(dialog).toBeVisible({ timeout: 2_000 })
+    }).toPass()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(opener).toBeFocused()
+  })
+
+  test(`/me with "Copied" showing has no WCAG AA axe violations in the ${theme} theme`, async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL })
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await page.goto('/me')
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    // The result shows for two seconds, so press again until axe has read it in time.
+    await expect(async () => {
+      await page.getByRole('button', { name: 'Copy link' }).click()
+      const result = page.getByRole('status').filter({ hasText: 'Copied' })
+      await expect(result).toBeVisible({ timeout: 1_000 })
+      expect(await axeViolations(page)).toEqual([])
+      await expect(result).toBeVisible({ timeout: 1 })
+    }).toPass()
+  })
+}
+
 // #828: the Templates page at 1440 px, then its create dialog (fields, colour
 // swatches and the details editor) open over it, in both themes.
 for (const theme of THEMES) {

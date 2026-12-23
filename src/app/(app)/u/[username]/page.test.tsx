@@ -41,7 +41,8 @@ vi.mock('react', async (importOriginal) => {
   }
 })
 
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async () => ({
+  Progress: (await vi.importActual<typeof import('@/lib/ui')>('@/lib/ui')).Progress,
   StaggerReveal: ({
     children,
     className,

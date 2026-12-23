@@ -518,6 +518,16 @@ test.describe('at 1280px', () => {
 
     await selectChips(page, region, [first, second])
     await expect(chip(region, first)).toHaveAccessibleName(/, selected$/)
+
+    // Escape in the toolbar's own dialog closes that dialog only.
+    await toolbar(page).getByRole('button', { name: 'Delete' }).click()
+    const confirm = page.getByRole('alertdialog', { name: 'Delete 2 events?' })
+    await expect(confirm).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(confirm).toBeHidden()
+    await expect(toolbar(page)).toContainText('2 selected')
+    await expect(toolbar(page).getByRole('button', { name: 'Delete' })).toBeFocused()
+
     await page.keyboard.press('Escape')
     await expect(toolbar(page)).toBeHidden()
     await expect(chip(region, first)).not.toHaveAccessibleName(/, selected$/)

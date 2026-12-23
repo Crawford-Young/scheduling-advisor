@@ -19,6 +19,7 @@ import {
   PopoverContent,
   PopoverTrigger,
   Switch,
+  useMatchMedia,
 } from '@/lib/ui'
 import {
   anchorFromUrlDate,
@@ -41,7 +42,6 @@ import {
 } from '@/lib/calendar-view'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
-import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
 
@@ -242,7 +242,7 @@ export function CalendarNavigator({
   children,
 }: CalendarNavigatorProps): React.JSX.Element {
   const router = useRouter()
-  const phone = useMediaQuery(PHONE_QUERY)
+  const phone = useMatchMedia(PHONE_QUERY)
   const [view, setView] = React.useState<CalendarView>(() => {
     const phoneWidth = isPhoneWidth()
     return initialView(urlView, readStoredView(phoneWidth), phoneWidth)

@@ -14,11 +14,18 @@ import {
 } from 'lucide-react'
 import { PanelHeading } from '@/components/common/panel-heading'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
-import { Badge, Button, EmptyPanel, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
+import {
+  Badge,
+  Button,
+  EmptyPanel,
+  Toggle,
+  ToggleGroup,
+  ToggleGroupItem,
+  useMatchMedia,
+} from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { formatDay, formatDose, formatItemCount } from '@/lib/session-plan-format'
 import { useIsClient } from '@/hooks/use-is-client'
-import { useMediaQuery } from '@/hooks/use-media-query'
 import { useIsScrollable } from '@/hooks/use-is-scrollable'
 import {
   buildTimerSegments,
@@ -250,7 +257,7 @@ export function SessionPlanView({
 }: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
   const isClient = useIsClient()
-  const isWide = useMediaQuery(WIDE_QUERY)
+  const isWide = useMatchMedia(WIDE_QUERY)
   const [detailsRef, detailsScroll] = useIsScrollable()
   const savedRoute = savedRouteOf(plan, checkIn)
   // Open on the saved check-in's route; else the first (sessionPlanSchema
@@ -422,9 +429,6 @@ export function SessionPlanView({
   }
 
   function chooseRoute(value: string): void {
-    // A single ToggleGroup lets the pressed item un-press; a route must always
-    // be chosen, so ignore the empty value.
-    if (value === '') return
     setRouteId(value)
     setOpenTimer(null)
     setOpenDetail(undefined)
@@ -476,6 +480,7 @@ export function SessionPlanView({
           <div className="space-y-2">
             <ToggleGroup
               type="single"
+              disallowDeselect
               role="radiogroup"
               aria-label="Route"
               aria-describedby={helpId}

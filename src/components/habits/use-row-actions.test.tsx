@@ -255,7 +255,8 @@ const SERIES_SUBMIT_ALL_DAY_NORMAL: MockEventValues = {
   recurrence: { freq: 'daily' },
 }
 
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async () => ({
+  ConfirmDialog: (await vi.importActual<typeof import('@/lib/ui')>('@/lib/ui')).ConfirmDialog,
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
@@ -818,7 +819,7 @@ describe('useEventActions (one-off events)', () => {
     const user = userEvent.setup()
     render(<EventHarness event={makeEvent()} />)
     await user.click(screen.getByRole('button', { name: 'delete-event' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(deleteEventMock).toHaveBeenCalledWith({ id: 'evt-1' }))
     expect(refreshMock).toHaveBeenCalled()
   })
@@ -828,7 +829,7 @@ describe('useEventActions (one-off events)', () => {
     const user = userEvent.setup()
     render(<EventHarness event={makeEvent()} />)
     await user.click(screen.getByRole('button', { name: 'delete-event' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete event'))
     expect(refreshMock).not.toHaveBeenCalled()
   })
@@ -836,7 +837,7 @@ describe('useEventActions (one-off events)', () => {
   it.each([
     ['the edit', updateEventMock, ['edit-event', 'event-save']],
     ['the complete toggle', updateEventMock, ['Mark complete']],
-    ['the delete', deleteEventMock, ['delete-event', 'Confirm delete']],
+    ['the delete', deleteEventMock, ['delete-event', 'Delete']],
   ])('shows only the update notice when an older build runs %s', async (_, mock, clicks) => {
     mock.mockRejectedValueOnce(STALE())
     const user = userEvent.setup()

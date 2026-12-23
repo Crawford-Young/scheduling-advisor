@@ -164,6 +164,15 @@ describe('EventCard — a series', () => {
     expect(card()).toHaveTextContent('4-week streak')
   })
 
+  it('reads a week over its target as a full bar', () => {
+    renderCard(seriesTableRow({ completedThisWeek: 5 }))
+    const bar = within(card()).getByRole('progressbar', {
+      name: 'Morning run: 5 of 3 sessions this week',
+    })
+    expect(bar).toHaveAttribute('aria-valuenow', '3')
+    expect(bar).toHaveAttribute('aria-valuemax', '3')
+  })
+
   it('counts sessions with no bar when there is no weekly target', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ weeklyTarget: null }) }))
     expect(card()).toHaveTextContent('2 done')

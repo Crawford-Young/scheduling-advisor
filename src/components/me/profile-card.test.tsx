@@ -1,18 +1,40 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FriendCounts, ProfileCard } from './profile-card'
 
 vi.mock('@/components/layout/nav-progress', () => ({ LinkPendingReporter: () => null }))
-vi.mock('./copy-link-button', () => ({
-  CopyLinkButton: ({ url }: { readonly url: string }) => (
-    <button type="button" data-url={url}>
-      Copy link
-    </button>
-  ),
-}))
-
 const MAYA = { name: 'Maya Rivera', username: 'maya_4821', image: null, bio: 'Runs at dawn.' }
+
+function setClipboard(value: unknown): void {
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value })
+}
+
+describe('ProfileCard: Copy link', () => {
+  afterEach(() => setClipboard(undefined))
+
+  /** Render the card, then press Copy link against the given clipboard. */
+  async function pressCopy(clipboard: unknown): Promise<void> {
+    const user = userEvent.setup()
+    render(<ProfileCard {...MAYA} />)
+    // userEvent installs its own clipboard on setup; put the test's one back.
+    setClipboard(clipboard)
+    await user.click(screen.getByRole('button', { name: 'Copy link' }))
+  }
+
+  it('copies the full profile URL on the canonical origin and says so', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    await pressCopy({ writeText })
+    expect(writeText).toHaveBeenCalledWith('https://cybond.crawfordyoung.dev/u/maya_4821')
+    expect(await screen.findByRole('status')).toHaveTextContent('Copied')
+  })
+
+  it('says so when the browser refuses the copy', async () => {
+    await pressCopy({ writeText: vi.fn().mockRejectedValue(new Error('denied')) })
+    expect(await screen.findByRole('status')).toHaveTextContent('Copy failed')
+  })
+})
 
 describe('ProfileCard', () => {
   it('names the member in an h2 under the page h1, with their initials as the avatar', () => {
@@ -28,13 +50,11 @@ describe('ProfileCard', () => {
     expect(edit.className.split(/\s+/)).toContain('h-11')
   })
 
-  it('shows the handle and copies the full profile URL on the canonical origin', () => {
+  it('shows the handle, with a 44px Copy link beside it', () => {
     render(<ProfileCard {...MAYA} />)
     expect(screen.getByText('@maya_4821')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Copy link' })).toHaveAttribute(
-      'data-url',
-      'https://cybond.crawfordyoung.dev/u/maya_4821',
-    )
+    const copy = screen.getByRole('button', { name: 'Copy link' })
+    expect(copy.className.split(/\s+/)).toContain('h-11')
   })
 
   it('shows the bio, and nothing for an empty one', () => {

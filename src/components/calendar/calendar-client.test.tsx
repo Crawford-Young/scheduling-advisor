@@ -5,7 +5,6 @@ import { UnrecognizedActionError } from 'next/dist/client/components/unrecognize
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
@@ -32,8 +31,6 @@ const moveEventsMock = vi.fn()
 const updateSeriesOccurrencesMock = vi.fn()
 const updateSeriesDayMock = vi.fn()
 const toastErrorMock = vi.fn()
-
-const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
 
 // ── module mocks ───────────────────────────────────────────────────────────
 
@@ -484,13 +481,17 @@ const STUB_TRACKED_RECURRING_VALUES: MockEventFormValues = {
   remindMinutesBefore: 60,
 }
 
-vi.mock('@/lib/ui', () => {
+vi.mock('@/lib/ui', async () => {
+  const { ConfirmDialog, useMatchMedia } =
+    await vi.importActual<typeof import('@/lib/ui')>('@/lib/ui')
   const AlertClose = React.createContext<(open: boolean) => void>(() => {})
   const MenuState = React.createContext<{
     readonly open: boolean
     readonly setOpen: (open: boolean) => void
   }>({ open: false, setOpen: () => {} })
   return {
+    ConfirmDialog,
+    useMatchMedia,
     WeekCalendarView: (props: WeekCalendarViewProps) => (
       <div
         data-testid="week-calendar-view"
@@ -908,10 +909,7 @@ vi.mock('@/lib/ui', () => {
       onOpenChange?: (open: boolean) => void
       children: React.ReactNode
     }) => {
-      // Each dialog's Cancel / Action close THAT dialog (the page renders
-      // several: the delete confirm, the fixed confirm, the toolbar's own).
       const close = (next: boolean): void => {
-        onOpenChangeSpy(next)
         onOpenChange?.(next)
       }
       return open ? (
@@ -920,17 +918,7 @@ vi.mock('@/lib/ui', () => {
         </AlertClose.Provider>
       ) : null
     },
-    AlertDialogContent: ({
-      children,
-      className,
-    }: {
-      children: React.ReactNode
-      className?: string
-    }) => (
-      <div data-testid="alert-content" className={className}>
-        {children}
-      </div>
-    ),
+    AlertDialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
@@ -1200,7 +1188,6 @@ function resetMocks(): void {
   updateSeriesDayMock.mockClear()
   updateSeriesDayMock.mockResolvedValue({ data: { weekday: 2 } })
   toastErrorMock.mockClear()
-  onOpenChangeSpy.mockClear()
   lockedAnswers.length = 0
   toolbar.props = null
 }
@@ -1328,12 +1315,6 @@ describe('CalendarClient — event mapping', () => {
     expect(view.dataset.colorHexes).toBe('#0b8043,-,-')
     // The named colour still rides along: the library paints the hex over it.
     expect(view.dataset.evt0Color).toBe('default')
-  })
-
-  it('keeps the phone gutter on the delete confirm dialog', () => {
-    renderClient()
-    fireEvent.click(screen.getByRole('button', { name: 'trigger-delete' }))
-    expect(screen.getByTestId('alert-content')).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
   })
 
   it('names the chip lock for what it does to a fixed event', () => {
@@ -2352,7 +2333,7 @@ describe('CalendarClient — delete', () => {
     await waitFor(() => expect(refreshMock).toHaveBeenCalled())
     await waitFor(() => expect(beforeNode.dataset.resyncToken).toBe('1'))
     // The confirmed close must NOT add a second immediate bump.
-    expect(onOpenChangeSpy).toHaveBeenCalledWith(false)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(toastErrorMock).not.toHaveBeenCalled()
   })
 

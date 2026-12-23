@@ -95,7 +95,7 @@ describe('useEventActions: deleting a fixed event (issue #178)', () => {
     expect(dialog).toHaveAccessibleName('This is a fixed event')
     expect(dialog).toHaveAccessibleDescription('Delete "Work" anyway?')
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
-    expect(screen.queryByRole('button', { name: 'Confirm delete' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
     expect(deleteEventMock).not.toHaveBeenCalled()
   })
 
@@ -167,7 +167,7 @@ describe('useEventActions: deleting a fixed event (issue #178)', () => {
     const dialog = await screen.findByRole('alertdialog')
     expect(dialog).toHaveAccessibleName('Delete this event?')
     expect(screen.queryByRole('button', { name: 'Delete anyway' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(deleteEventMock).toHaveBeenCalledWith({ id: 'evt-1' }))
   })
 })
@@ -367,7 +367,7 @@ describe('openDelete while a delete is in flight (issue #258)', () => {
     const user = userEvent.setup()
     render(<Harness event={makeEvent({ fixed: false })} />)
     await user.click(screen.getByRole('button', { name: 'delete-event' }))
-    await user.click(await screen.findByRole('button', { name: 'Confirm delete' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(deleteEventMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
 

@@ -68,14 +68,14 @@ describe('TargetCard', () => {
     ).toBeInTheDocument()
   })
 
-  it('fills the bar in the warning tone near the cap, and the primary tone otherwise (#238)', () => {
+  it('fills the bar in the warning tone near the cap, and the default tone otherwise (#238)', () => {
     const { unmount } = render(<TargetCard target={NEAR_CAP} />)
     const fill = (): Element | null => screen.getByRole('progressbar').firstElementChild
     expect(fill()).toHaveClass('bg-warning-text')
-    expect(fill()).not.toHaveClass('bg-primary')
+    expect(fill()).not.toHaveClass('bg-accent-text')
     unmount()
     render(<TargetCard target={WEEKLY} />)
-    expect(fill()).toHaveClass('bg-primary')
+    expect(fill()).toHaveClass('bg-accent-text')
     expect(fill()).not.toHaveClass('bg-warning-text')
   })
 

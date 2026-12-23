@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { useMatchMedia } from '@/lib/ui'
 import { DEFAULT_THEME, THEME_STORAGE_KEY, type ResolvedTheme } from '@/lib/theme'
 
 function readStoredTheme(): string {
@@ -21,7 +21,7 @@ const serverTheme = (): string => DEFAULT_THEME
  */
 export function useResolvedTheme(): ResolvedTheme {
   const stored = useSyncExternalStore(subscribeToNothing, readStoredTheme, serverTheme)
-  const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
+  const systemDark = useMatchMedia('(prefers-color-scheme: dark)')
   if (stored === 'system') return systemDark ? 'dark' : 'light'
   return stored === 'light' || stored === 'dark' ? stored : DEFAULT_THEME
 }

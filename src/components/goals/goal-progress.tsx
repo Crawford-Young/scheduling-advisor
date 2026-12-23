@@ -3,46 +3,6 @@ import type { TargetStatus } from '@/lib/goals/status'
 import { STATUS_LABEL, STATUS_TONE_CLASS } from '@/lib/goals/view'
 import { cn } from '@/lib/utils'
 
-const PERCENT_MAX = 100
-
-interface ProgressBarProps {
-  readonly percent: number
-  readonly label: string
-  /** What the value means when a bare percent would mislead: "90% used" (#238). */
-  readonly valueText?: string
-  /** Fill in the warning tone: an "at most" limit near its cap (#238). */
-  readonly warning?: boolean
-}
-
-/**
- * A thin progress track. Server-safe (no client hooks), so pages render it
- * directly. The warning fill is the AA text token, which also clears 3:1 as a
- * graphic on the muted track in both themes; the plain warning token does not.
- */
-export function ProgressBar({
-  percent,
-  label,
-  valueText,
-  warning = false,
-}: ProgressBarProps): React.JSX.Element {
-  return (
-    <div
-      role="progressbar"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={PERCENT_MAX}
-      aria-valuenow={percent}
-      aria-valuetext={valueText}
-      className="bg-muted h-2 w-full overflow-hidden rounded-full"
-    >
-      <div
-        className={cn('h-full rounded-full', warning ? 'bg-warning-text' : 'bg-primary')}
-        style={{ width: `${percent}%` }}
-      />
-    </div>
-  )
-}
-
 interface GoalStatusLineProps {
   readonly status: TargetStatus
   /** Null: no percent to show (limits only, or no targets, #238): the status word stands alone. */

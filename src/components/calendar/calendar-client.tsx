@@ -7,14 +7,7 @@ import { CalendarPlus, Lock, Plus } from 'lucide-react'
 import {
   Button,
   toast,
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogAction,
-  AlertDialogCancel,
+  ConfirmDialog,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -47,7 +40,6 @@ import {
   type CalendarView,
 } from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   editTimeFields,
   newHabitDefaults,
@@ -1308,22 +1300,17 @@ export function CalendarClient({
         />
       )}
 
-      <AlertDialog open={deleteTarget !== null} onOpenChange={handleDeleteOpenChange}>
-        <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete event</AlertDialogTitle>
-            <AlertDialogDescription>
-              {`Delete "${deleteTarget?.title ?? ''}"? This removes the event.`}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => deleteTarget && handleConfirmDelete(deleteTarget)}>
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={handleDeleteOpenChange}
+        tone="destructive"
+        title="Delete event"
+        description={`Delete "${deleteTarget?.title ?? ''}"? This removes the event.`}
+        confirmLabel="Delete"
+        onConfirm={() => {
+          if (deleteTarget !== null) handleConfirmDelete(deleteTarget)
+        }}
+      />
 
       {fixed.dialog}
       {seriesScope.dialog}

@@ -6,7 +6,6 @@ import { checkInFieldGroup, type ItemDraft } from '@/lib/check-in-draft'
 import {
   MAX_NOTE_LENGTH,
   MAX_WEIGHT_LENGTH,
-  checkInStatusSchema,
   type CheckInStatus,
   type SessionItem,
 } from '@/lib/schemas/session-plan'
@@ -41,17 +40,14 @@ export function CheckInResultChoice({
   return (
     <ToggleGroup
       type="single"
+      disallowDeselect
       role="radiogroup"
       aria-label={`Result, ${itemName}`}
       aria-describedby={describedBy}
       variant="outline"
       size="lg"
       value={status ?? ''}
-      onValueChange={(value) => {
-        // A result, once chosen, stays chosen: ignore the un-press.
-        const parsed = checkInStatusSchema.safeParse(value)
-        if (parsed.success) onChange(parsed.data)
-      }}
+      onValueChange={(value) => onChange(value as CheckInStatus)}
       className="flex-wrap justify-start"
     >
       {STATUS_OPTIONS.map((option) => (

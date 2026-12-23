@@ -132,10 +132,6 @@ interface MeasureWrite {
   readonly sent: MeasureDrafts
 }
 
-function isAnswer(value: string): value is DayAnswer {
-  return value === 'did' || value === 'didnt'
-}
-
 /** The draft for an event: the user's edit, else the event's current server values. */
 function draftFor(drafts: Drafts, event: DayReflectionEvent): Draft {
   return drafts[event.id] ?? { answer: event.answer, note: event.note }
@@ -186,14 +182,13 @@ function AnswerChoice({ title, answer, onChange }: AnswerChoiceProps): React.JSX
   return (
     <ToggleGroup
       type="single"
+      disallowDeselect
       role="radiogroup"
       aria-label={`Did you do it? ${title}`}
       variant="outline"
       size="lg"
       value={answer ?? ''}
-      onValueChange={(value) => {
-        if (isAnswer(value)) onChange(value)
-      }}
+      onValueChange={(value) => onChange(value as DayAnswer)}
     >
       {ANSWER_OPTIONS.map((option) => (
         <ToggleGroupItem key={option.value} value={option.value} className="px-4">

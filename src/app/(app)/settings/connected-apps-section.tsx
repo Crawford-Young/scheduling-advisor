@@ -3,15 +3,7 @@ import * as React from 'react'
 import { useId, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
+  ConfirmDialog,
   Button,
   Collapsible,
   CollapsibleContent,
@@ -20,7 +12,6 @@ import {
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { scopeCopyOf } from '@/components/oauth/scope-copy'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { revokeConnection } from '@/server/actions/oauth-connections'
 import type { ToolOutcome } from '@/server/mcp/tool'
 import type { Connection, ConnectionActivity } from '@/server/oauth/store'
@@ -197,8 +188,8 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
   }
 
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
+    <ConfirmDialog
+      trigger={
         <Button
           variant="outline"
           disabled={isPending}
@@ -206,19 +197,12 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
         >
           Disconnect
         </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{`Disconnect ${connection.clientName}?`}</AlertDialogTitle>
-          <AlertDialogDescription>
-            It can no longer see or change your calendar. It loses access within a few seconds.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={disconnect}>Disconnect</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      }
+      tone="destructive"
+      title={`Disconnect ${connection.clientName}?`}
+      description="It can no longer see or change your calendar. It loses access within a few seconds."
+      confirmLabel="Disconnect"
+      onConfirm={disconnect}
+    />
   )
 }

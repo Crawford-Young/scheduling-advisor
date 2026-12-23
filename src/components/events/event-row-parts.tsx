@@ -22,7 +22,6 @@ import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
 import type { EventListRowData, SeriesListRowData } from './event-table-rows'
 
-const PERCENT_MAX = 100
 const NO_TIME_SET = 'No time set'
 const NOT_TRACKED = 'Not tracked'
 const SINGLE_WEEK = 1
@@ -57,10 +56,6 @@ function formatDateTime(iso: string, use24h: boolean, timeZone: string): string 
     hour12: !use24h,
     timeZone,
   })
-}
-
-function fitPercent(completed: number, target: number): number {
-  return Math.min(PERCENT_MAX, Math.round((completed / target) * PERCENT_MAX))
 }
 
 function streakLabel(weeks: number): string {
@@ -328,7 +323,9 @@ export function SeriesProgress({
         <>
           <span className="text-xs tabular-nums">{`${completed} of ${target}`}</span>
           <Progress
-            value={fitPercent(completed, target)}
+            // Over target is a full bar: a value above `max` is invalid and would read as unknown.
+            value={Math.min(completed, target)}
+            max={target}
             aria-label={`${title}: ${completed} of ${target} sessions this week`}
           />
         </>

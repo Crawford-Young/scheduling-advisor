@@ -8,20 +8,13 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { EntryView } from '@/lib/goals/view'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
   Button,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  ConfirmDialog,
   toast,
 } from '@/lib/ui'
 import { MeasureLogForm, type LoggedMeasure } from './measure-log-form'
@@ -57,7 +50,8 @@ export function EntryList({
   const [saving, setSaving] = React.useState(false)
   const [pendingDelete, setPendingDelete] = React.useState<EntryView | null>(null)
   const [deleting, startTransition] = React.useTransition()
-  // Neither dialog has a Trigger, so each hands focus back to its row's button itself.
+  // The edit dialog has no Trigger, so it hands focus back to its row's button itself;
+  // the library's ConfirmDialog does so on its own.
   const returnFocus = useReturnFocus()
 
   function openEdit(entry: EntryView): void {
@@ -68,11 +62,6 @@ export function EntryList({
   function closeEdit(): void {
     setSaving(false)
     setEditing(null)
-  }
-
-  function openDelete(entry: EntryView): void {
-    returnFocus.remember()
-    setPendingDelete(entry)
   }
 
   function handleConfirm(): void {
@@ -127,7 +116,7 @@ export function EntryList({
               variant="ghost"
               size="icon"
               aria-label={`Delete ${describeEntry(entry)}`}
-              onClick={() => openDelete(entry)}
+              onClick={() => setPendingDelete(entry)}
             >
               <Trash2 aria-hidden="true" />
             </Button>
@@ -169,28 +158,19 @@ export function EntryList({
           )}
         </DialogContent>
       </Dialog>
-      <AlertDialog
+      <ConfirmDialog
         open={pendingDelete !== null}
         // No trigger: the trash buttons open it, so any change is a close.
         onOpenChange={() => setPendingDelete(null)}
-      >
-        <AlertDialogContent
-          className={DIALOG_GUTTER_CLASS}
-          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
-        >
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this entry?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingDelete !== null &&
-                `${describeEntry(pendingDelete)} leaves the log and every target re-reads without it.`}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleConfirm}>Delete</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        tone="destructive"
+        title="Delete this entry?"
+        description={
+          pendingDelete !== null &&
+          `${describeEntry(pendingDelete)} leaves the log and every target re-reads without it.`
+        }
+        confirmLabel="Delete"
+        onConfirm={handleConfirm}
+      />
     </div>
   )
 }

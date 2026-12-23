@@ -1,6 +1,7 @@
 import * as React from 'react'
 import type { TargetView } from '@/lib/goals/view'
-import { GoalStatusLine, ProgressBar } from './goal-progress'
+import { Progress } from '@/lib/ui'
+import { GoalStatusLine } from './goal-progress'
 import { TargetChart } from './target-chart'
 
 interface TargetCardProps {
@@ -22,11 +23,12 @@ export function TargetCard({ target }: TargetCardProps): React.JSX.Element {
           detail={target.progressLabel}
         />
       </div>
-      <ProgressBar
-        percent={target.progressPercent}
-        label={`${target.label} progress`}
-        valueText={target.progressLabel}
-        warning={target.nearCap}
+      <Progress
+        size="lg"
+        tone={target.nearCap ? 'warning' : 'default'}
+        value={target.progressPercent}
+        aria-label={`${target.label} progress`}
+        aria-valuetext={target.progressLabel}
       />
       <div className="space-y-1 text-sm">
         <p>{target.rule}</p>

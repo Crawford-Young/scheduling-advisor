@@ -52,13 +52,6 @@ vi.mock('@/db', () => ({
   db: { query: { users: { findFirst: (...args: unknown[]) => findUserMock(...args) } } },
 }))
 vi.mock('@/components/layout/nav-progress', () => ({ LinkPendingReporter: () => null }))
-vi.mock('@/components/me/copy-link-button', () => ({
-  CopyLinkButton: ({ url }: { readonly url: string }) => (
-    <button type="button" data-url={url}>
-      Copy link
-    </button>
-  ),
-}))
 // The controls are a client component saving through a server action; the
 // page only decides which values seed them, so the stub renders those values.
 vi.mock('@/components/me/friends-see-controls', () => ({

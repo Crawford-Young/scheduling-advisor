@@ -3,7 +3,7 @@ import { axe } from 'jest-axe'
 import { describe, expect, it } from 'vitest'
 import type { GoalView, TargetView } from '@/lib/goals/view'
 import { GoalList } from './goal-list'
-import { GoalStatusLine, ProgressBar } from './goal-progress'
+import { GoalStatusLine } from './goal-progress'
 
 const TARGET: TargetView = {
   id: 't1',
@@ -61,15 +61,6 @@ const LIMITS_ONLY: GoalView = {
   habits: [],
 }
 
-describe('ProgressBar', () => {
-  it('exposes its value to assistive tech and fills to it', () => {
-    render(<ProgressBar percent={60} label="Run more progress" />)
-    const bar = screen.getByRole('progressbar', { name: 'Run more progress' })
-    expect(bar).toHaveAttribute('aria-valuenow', '60')
-    expect(bar.firstElementChild).toHaveStyle({ width: '60%' })
-  })
-})
-
 describe('GoalStatusLine', () => {
   it('names the status in its tone and the percent there', () => {
     render(<GoalStatusLine status="behind" percent={40} />)
@@ -95,7 +86,10 @@ describe('GoalList', () => {
     )
     expect(first.getByText('On track')).toHaveClass('text-success-text')
     expect(first.getByText('Weekly running: 18 of 30 km this week')).toBeInTheDocument()
-    expect(first.getByRole('progressbar', { name: 'Run more progress' })).toBeInTheDocument()
+    expect(first.getByRole('progressbar', { name: 'Run more progress' })).toHaveAttribute(
+      'aria-valuenow',
+      '60',
+    )
     expect(within(items[1] as HTMLElement).getByText('Breached')).toBeInTheDocument()
   })
 

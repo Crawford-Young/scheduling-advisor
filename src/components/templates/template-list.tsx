@@ -1,24 +1,9 @@
 'use client'
 import * as React from 'react'
 import { Plus } from 'lucide-react'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-  Button,
-  Input,
-  eventColorVariants,
-  type CalendarEventColor,
-} from '@/lib/ui'
+import { ConfirmDialog, Button, Input, eventColorVariants, type CalendarEventColor } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { noticeActionError } from '@/lib/action-error-notice'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
 import {
@@ -287,8 +272,8 @@ function TemplateRow({
           >
             Rename
           </Button>
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
+          <ConfirmDialog
+            trigger={
               <Button
                 type="button"
                 variant="outline"
@@ -297,20 +282,13 @@ function TemplateRow({
               >
                 Delete
               </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
-              <AlertDialogHeader>
-                <AlertDialogTitle>{`Delete "${template.name}"?`}</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Events made from it stay as they are.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={onDelete}>Delete</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+            }
+            tone="destructive"
+            title={`Delete "${template.name}"?`}
+            description="Events made from it stay as they are."
+            confirmLabel="Delete"
+            onConfirm={onDelete}
+          />
         </div>
       }
     />

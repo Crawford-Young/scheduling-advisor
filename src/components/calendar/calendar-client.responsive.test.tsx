@@ -48,6 +48,7 @@ vi.mock('@/lib/ui', () => ({
     <button {...props}>{children}</button>
   ),
   toast: { error: vi.fn() },
+  ConfirmDialog: () => null,
   AlertDialog: () => null,
   AlertDialogContent: () => null,
   AlertDialogHeader: () => null,

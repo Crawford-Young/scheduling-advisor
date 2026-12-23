@@ -1,7 +1,8 @@
 import * as React from 'react'
 import Link from 'next/link'
 import type { GoalView } from '@/lib/goals/view'
-import { GoalStatusLine, ProgressBar } from './goal-progress'
+import { Progress } from '@/lib/ui'
+import { GoalStatusLine } from './goal-progress'
 
 interface GoalListProps {
   readonly goals: readonly GoalView[]
@@ -29,7 +30,11 @@ export function GoalList({ goals }: GoalListProps): React.JSX.Element {
             )}
           </div>
           {goal.progressPercent !== null && (
-            <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+            <Progress
+              size="lg"
+              value={goal.progressPercent}
+              aria-label={`${goal.title} progress`}
+            />
           )}
           {goal.targets.length > 0 && (
             <ul className="text-muted-foreground space-y-1 text-sm">

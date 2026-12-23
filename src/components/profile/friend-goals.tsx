@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { ProgressBar } from '@/components/goals/goal-progress'
 import { formatLocalDate } from '@/lib/goals/view'
+import { Progress } from '@/lib/ui'
 
 const HEADING_ID = 'profile-goals'
 
@@ -49,7 +49,11 @@ export function FriendGoals({ goals }: FriendGoalsProps): React.JSX.Element | nu
               )}
             </p>
             {goal.progressPercent !== null && (
-              <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+              <Progress
+                size="lg"
+                value={goal.progressPercent}
+                aria-label={`${goal.title} progress`}
+              />
             )}
           </li>
         ))}

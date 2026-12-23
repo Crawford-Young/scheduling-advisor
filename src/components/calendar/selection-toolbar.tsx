@@ -1,14 +1,7 @@
 'use client'
 import * as React from 'react'
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
+  ConfirmDialog,
   Button,
   DatePicker,
   Dialog,
@@ -65,7 +58,7 @@ const KEEP = 'keep'
 const DEFAULT_COLOR = 'default'
 const FIXED_ON = 'fixed'
 const FIXED_OFF = 'flexible'
-// Phone-sized hit area (44px) on every control.
+// Phone-sized hit area (44px) on the toolbar's own controls; ConfirmDialog sizes its buttons.
 const CONTROL_CLASS = 'h-11 min-w-11'
 
 function plural(count: number): string {
@@ -267,27 +260,15 @@ export function SelectionToolbar({
         Clear
       </Button>
 
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent
-          className={DIALOG_GUTTER_CLASS}
-          // Escape closes this dialog only, never the calendar's selection.
-          onEscapeKeyDown={(e) => {
-            e.preventDefault()
-            setDeleteOpen(false)
-          }}
-        >
-          <AlertDialogHeader>
-            <AlertDialogTitle>{`Delete ${plural(selected.length)}?`}</AlertDialogTitle>
-            <AlertDialogDescription>This removes them from your calendar.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className={CONTROL_CLASS}>Cancel</AlertDialogCancel>
-            <AlertDialogAction className={CONTROL_CLASS} onClick={() => void remove()}>
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        tone="destructive"
+        title={`Delete ${plural(selected.length)}?`}
+        description="This removes them from your calendar."
+        confirmLabel="Delete"
+        onConfirm={() => void remove()}
+      />
 
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent

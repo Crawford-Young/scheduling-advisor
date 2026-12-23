@@ -6,62 +6,11 @@ import { useRouter } from 'next/navigation'
 import { Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
 import { archiveGoal, deleteGoal } from '@/server/actions/goals'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-  Button,
-  toast,
-} from '@/lib/ui'
+import { Button, ConfirmDialog, toast } from '@/lib/ui'
 
 // 44 px: the smallest comfortable touch target (WCAG 2.5.5).
 const TAP_CLASS = 'min-h-11'
-
-interface ConfirmProps {
-  readonly trigger: React.ReactNode
-  readonly title: string
-  readonly description: string
-  readonly action: string
-  readonly disabled: boolean
-  readonly onConfirm: () => void
-}
-
-function ConfirmButton({
-  trigger,
-  title,
-  description,
-  action,
-  disabled,
-  onConfirm,
-}: ConfirmProps): React.JSX.Element {
-  return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button type="button" variant="outline" className={TAP_CLASS} disabled={disabled}>
-          {trigger}
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>{action}</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
 
 interface GoalActionsProps {
   readonly goalId: string
@@ -113,45 +62,43 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
         </Button>
       )}
       {archived ? (
-        <ConfirmButton
+        <ConfirmDialog
           trigger={
-            <>
+            <Button type="button" variant="outline" className={TAP_CLASS} disabled={pending}>
               <ArchiveRestore aria-hidden="true" />
               Restore
-            </>
+            </Button>
           }
           title={`Restore “${title}”?`}
           description="It returns to your goals list."
-          action="Restore"
-          disabled={pending}
+          confirmLabel="Restore"
           onConfirm={() => setArchived(false)}
         />
       ) : (
-        <ConfirmButton
+        <ConfirmDialog
           trigger={
-            <>
+            <Button type="button" variant="outline" className={TAP_CLASS} disabled={pending}>
               <Archive aria-hidden="true" />
               Archive
-            </>
+            </Button>
           }
           title={`Archive “${title}”?`}
           description="It leaves your goals list. Its targets and entries stay, and you can restore it here."
-          action="Archive"
-          disabled={pending}
+          confirmLabel="Archive"
           onConfirm={() => setArchived(true)}
         />
       )}
-      <ConfirmButton
+      <ConfirmDialog
         trigger={
-          <>
+          <Button type="button" variant="outline" className={TAP_CLASS} disabled={pending}>
             <Trash2 aria-hidden="true" />
             Delete
-          </>
+          </Button>
         }
+        tone="destructive"
         title={`Delete “${title}”?`}
         description="The goal and its targets are deleted. Its measures and their entries stay."
-        action="Delete"
-        disabled={pending}
+        confirmLabel="Delete"
         onConfirm={remove}
       />
     </div>

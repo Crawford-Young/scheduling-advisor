@@ -1,11 +1,10 @@
 import * as React from 'react'
 import Link from 'next/link'
-import { Eye, Pencil } from 'lucide-react'
-import { Avatar, AvatarFallback, AvatarImage, Button } from '@/lib/ui'
+import { Eye, Link2, Pencil } from 'lucide-react'
+import { Avatar, AvatarFallback, AvatarImage, Button, CopyButton } from '@/lib/ui'
 import { LinkPendingReporter } from '@/components/layout/nav-progress'
 import { computeInitials } from '@/components/profile/profile-header'
 import { friendPreviewHref, profileShareUrl } from '@/lib/profile-preview'
-import { CopyLinkButton } from './copy-link-button'
 
 const PROFILE_SETTINGS_HREF = '/settings?from=me#profile'
 const INLINE_LINK_CLASS =
@@ -51,7 +50,15 @@ export function ProfileCard({ name, username, image, bio }: ProfileCardProps): R
           {username !== null ? (
             <div className="-my-1 flex flex-wrap items-center gap-x-2">
               <p className="text-muted-foreground min-w-0 text-sm wrap-anywhere">@{username}</p>
-              <CopyLinkButton url={profileShareUrl(username)} />
+              <CopyButton
+                value={profileShareUrl(username)}
+                variant="ghost"
+                size="sm"
+                className="h-11 px-2"
+              >
+                <Link2 aria-hidden="true" />
+                Copy link
+              </CopyButton>
             </div>
           ) : (
             <Link href={PROFILE_SETTINGS_HREF} className={INLINE_LINK_CLASS}>

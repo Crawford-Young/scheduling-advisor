@@ -130,7 +130,7 @@ test.describe('at 375px', () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL })
     await openMe(page)
     await page.getByRole('button', { name: 'Copy link' }).click()
-    await expect(page.getByText('Profile link copied.')).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'Copied' })).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
       profileShareUrl(ME_PROFILE_USER.username),
     )

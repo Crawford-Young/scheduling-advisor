@@ -68,7 +68,8 @@ vi.mock('react', async (importOriginal) => {
     ViewTransition: ({ children }: { readonly children: React.ReactNode }) => <>{children}</>,
   }
 })
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async () => ({
+  Progress: (await vi.importActual<typeof import('@/lib/ui')>('@/lib/ui')).Progress,
   StaggerReveal: ({ children }: { readonly children: React.ReactNode }) => <div>{children}</div>,
 }))
 vi.mock('@/server/queries/profile', () => ({

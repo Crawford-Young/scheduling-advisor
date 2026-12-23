@@ -9,11 +9,11 @@ import { localDateKey } from '@/lib/check-in-prompt'
 import { DoneEvent } from '@/components/goals/done-event'
 import { LinkedHabits } from '@/components/goals/linked-habits'
 import { buildGoalView, buildMeasureViews, formatLocalDate } from '@/lib/goals/view'
-import { StaggerReveal } from '@/lib/ui'
+import { Progress, StaggerReveal } from '@/lib/ui'
 import { EntryList } from '@/components/goals/entry-list'
 import { GoalActions } from '@/components/goals/goal-actions'
 import { GoalSharing } from '@/components/goals/goal-sharing'
-import { GoalStatusLine, ProgressBar } from '@/components/goals/goal-progress'
+import { GoalStatusLine } from '@/components/goals/goal-progress'
 import { MeasureLogForm } from '@/components/goals/measure-log-form'
 import { TargetCard } from '@/components/goals/target-card'
 
@@ -75,7 +75,11 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             <GoalActions goalId={goal.id} title={goal.title} archived={goal.archived} />
           </div>
           {goal.progressPercent !== null && (
-            <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+            <Progress
+              size="lg"
+              value={goal.progressPercent}
+              aria-label={`${goal.title} progress`}
+            />
           )}
         </section>
         {milestoneDate !== null && (

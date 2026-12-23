@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { Button, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
 import { cn } from '@/lib/utils'
-import { DAY_RATINGS, MAX_DAY_RATING, isDayRating, type DayRating } from '@/lib/day-rating'
+import { DAY_RATINGS, MAX_DAY_RATING, type DayRating } from '@/lib/day-rating'
 import { RATING_CHOSEN_CLASSES, RATING_ICONS } from './rating-styles'
 
 // The 1-5 day rating (cybond-specs#34) as a radio group: each item shows its
@@ -44,16 +44,14 @@ export function RatingChoice({
     <div ref={ref} className="flex flex-wrap items-center gap-2">
       <ToggleGroup
         type="single"
+        disallowDeselect
         role="radiogroup"
         aria-label={label}
         aria-busy={busy}
         variant="outline"
         size="lg"
         value={value === null ? '' : String(value)}
-        onValueChange={(next) => {
-          const rating = Number(next)
-          if (next !== '' && isDayRating(rating)) onChange(rating)
-        }}
+        onValueChange={(next) => onChange(Number(next) as DayRating)}
         className="flex-wrap justify-start"
       >
         {DAY_RATINGS.map((rating) => {

@@ -7,16 +7,8 @@ import type { ConversationRow } from '@/server/queries/conversations'
 import { MessageSquare, SearchX, Trash2 } from 'lucide-react'
 import { clearComposerDraft } from '@/lib/chat/composer-draft'
 import { cn } from '@/lib/utils'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
+  ConfirmDialog,
   Badge,
   Button,
   EmptyPanel,
@@ -80,10 +72,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const rows = conversations.filter((r) => !deletedIds.has(r.id))
 
-  function handleConfirmDelete(): void {
-    // A second click while the dialog animates closed finds no pending id.
-    const id = pendingDeleteId
-    if (id === null) return
+  function handleConfirmDelete(id: string): void {
     setPendingDeleteId(null)
     setDeletedIds((prev) => new Set(prev).add(id))
     startTransition(async () => {
@@ -110,22 +99,19 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
   // The dialog sits outside the table: React events bubble through portals,
   // so a dialog inside a row would hand its button clicks to the row's onClick.
   const confirmDialog = (
-    <AlertDialog
+    <ConfirmDialog
       open={pendingDeleteId !== null}
-      // No AlertDialogTrigger: the trash button opens it, so a change is always a close.
+      // No trigger: the trash button opens it, so a change is always a close.
       onOpenChange={() => setPendingDeleteId(null)}
-    >
-      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{DELETE_TITLE}</AlertDialogTitle>
-          <AlertDialogDescription>{DELETE_DESCRIPTION}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={handleConfirmDelete}>Delete</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      tone="destructive"
+      title={DELETE_TITLE}
+      description={DELETE_DESCRIPTION}
+      confirmLabel="Delete"
+      // ConfirmDialog runs this once per opening, even on a double click.
+      onConfirm={() => {
+        if (pendingDeleteId !== null) handleConfirmDelete(pendingDeleteId)
+      }}
+    />
   )
 
   if (rows.length === 0) {
