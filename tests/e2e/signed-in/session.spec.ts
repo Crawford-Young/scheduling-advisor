@@ -70,12 +70,15 @@ test('at 1280px the Cy fab covers neither Start session nor Save check-in', asyn
   await openSession(page)
   const bar = page.getByRole('group', { name: 'Session actions' })
   await expect(bar).toBeVisible()
-  expect(await buttonAtCentreOf(page, 'Start session')).toBe('Start session')
-  expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
+  // Polled: the bar rides the page's reveal, and starts below the fold on a cold load.
+  await expect.poll(() => buttonAtCentreOf(page, 'Start session')).toBe('Start session')
+  await expect.poll(() => buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
   // The fab rests above the bar, never across it.
-  const fab = await boxOf(page, '[data-testid="chat-fab-wrapper"] button')
-  const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
-  expect(fab.bottom).toBeLessThanOrEqual(barBox.top)
+  await expect(async () => {
+    const fab = await boxOf(page, '[data-testid="chat-fab-wrapper"] button')
+    const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
+    expect(fab.bottom).toBeLessThanOrEqual(barBox.top)
+  }).toPass({ timeout: SETTLE_TIMEOUT_MS })
 })
 
 test('at 375px the fab is hidden and the bar sits above the tab bar', async ({ page }) => {
