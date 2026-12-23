@@ -49,6 +49,7 @@ vi.mock('@/db', () => ({
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', seriesId: 'events.seriesId' },
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId' },
+  checkIns: { eventId: 'checkIns.eventId' },
   calendarPrefs: {
     userId: 'calendarPrefs.userId',
     defaultVisibility: 'calendarPrefs.defaultVisibility',
@@ -59,6 +60,8 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
     op: 'sql',
     text: strings.join('?'),
@@ -238,7 +241,7 @@ describe('createEvents (Cy bulk) — same fallbacks as createEvent', () => {
   })
 })
 
-describe('updateSeries — location/description visibility are fill-only', () => {
+describe('updateSeries — location/description visibility rebuild nothing', () => {
   it('writes the flags without deleting events or regenerating', async () => {
     const current = {
       id: SERIES_ID,
@@ -280,9 +283,10 @@ describe('updateSeries — location/description visibility are fill-only', () =>
     )
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
-    // The series row and its merge's mark alone (cybond-specs#57).
-    expect(mockBatch.mock.calls).toEqual([
-      [[expect.anything(), { op: 'mark', userId: 'user-123', seriesId: SERIES_ID }]],
-    ])
+    // The series row, its commit point, the upcoming sessions it opens and its
+    // merge's mark (cybond-specs#57).
+    const mark = { op: 'mark', userId: 'user-123', seriesId: SERIES_ID }
+    const write = expect.not.objectContaining({ op: 'mark' })
+    expect(mockBatch.mock.calls).toEqual([[[write, write, write, mark]]])
   })
 })

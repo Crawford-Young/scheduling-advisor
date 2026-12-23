@@ -290,6 +290,33 @@ describe('sharing set on a merged series and the sessions left on its sources', 
     expect(await session(hidden)).toEqual(before)
   })
 
+  it.each(EACH_PATH)('a looser level through %s moves its own upcoming ones', async (path) => {
+    const push = await seedSeries('Push', MONDAY)
+    const pull = await seedSeries('Pull', TUESDAY)
+    const past = await seedPast(push, MONDAY)
+    const { seriesId } = await merged([push, pull])
+    expect(await updateSeriesFor(OWNER, { id: seriesId, visibility: 'busy' })).toHaveProperty(
+      'data',
+    )
+    const upcoming = () =>
+      db
+        .select()
+        .from(events)
+        .where(and(eq(events.seriesId, seriesId), gt(events.startAt, new Date())))
+        .orderBy(asc(events.startAt))
+    const [, byHand, ...rest] = await upcoming()
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, byHand!.id))
+
+    expect(await PATHS[path](seriesId, { visibility: 'friends' })).toHaveProperty('data')
+
+    expect((await upcoming()).map(({ visibility }) => visibility)).toEqual([
+      'friends',
+      'private',
+      ...rest.map(() => 'friends'),
+    ])
+    expect(await session(past)).toMatchObject({ seriesId: push, visibility: 'busy' })
+  })
+
   it('leaves them alone when the edit refuses a fixed session', async () => {
     const push = await seedSeries('Push', MONDAY)
     const pull = await seedSeries('Pull', TUESDAY)

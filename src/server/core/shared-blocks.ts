@@ -21,6 +21,11 @@ export function withBlocksUnshared(list: Column | SQL, unshared: SQL, shared?: S
   return sql`(select jsonb_agg(case when ${unshared} then block || '{"shared": false}'::jsonb${on} else block end order by place) from jsonb_array_elements(${list}) with ordinality as listed(block, place))`
 }
 
+/** The blocks of `list` (jsonb) in their order, `shared` on on each `block` that `shared` holds for. */
+export function withBlocksShared(list: Column | SQL, shared: SQL): SQL {
+  return withBlocksUnshared(list, sql`false`, shared)
+}
+
 /** The blocks of `sent` as jsonb. */
 export function blocksSql(sent: readonly DetailBlock[]): SQL {
   return sql`${JSON.stringify(sent)}::jsonb`

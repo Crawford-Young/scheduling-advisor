@@ -271,9 +271,10 @@ describe('a rule change that also changes what the series shares', () => {
 
 /** Why a rule change leaves a session where it is, though it takes no day from the new rule. */
 const KEPT = [
-  { name: 'one with a check-in', seeded: { checkedIn: [HAND] }, row: {} },
-  { name: 'one linked to Google', seeded: { linked: [HAND] }, row: {} },
-  { name: 'one already completed', seeded: {}, row: { status: 'completed' as const } },
+  // `opened`: what the kept row shares once the save opens n1 on its weekday.
+  { name: 'one with a check-in', seeded: { checkedIn: [HAND] }, row: {}, opened: ' n1' },
+  { name: 'one linked to Google', seeded: { linked: [HAND] }, row: {}, opened: ' n1' },
+  { name: 'one already completed', seeded: {}, row: { status: 'completed' as const }, opened: '' },
 ] as const
 
 /** Every session on `day`, first to last: its hour in New York and what it shares. */
@@ -283,7 +284,7 @@ async function rowsOn(seriesId: string, day: number): Promise<string[]> {
     .map((row) => `${HOUR.format(row.startAt!)}: ${shares(row)}`)
 }
 
-describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) => {
+describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row, opened }) => {
   const strict = { visibility: 'private' as const, details: [note('n1', false), note('n2', true)] }
   const STRICT = 'private location description n2'
 
@@ -342,8 +343,10 @@ describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) =>
     })
 
     expect(await rowsOn(seriesId, HAND)).toEqual([
+      // n1 was off on that weekday, so the save opens it on an upcoming row there;
+      // n2 was on, so it stays off as set by hand.
       '18: private location description n1',
-      '22: private location description',
+      `22: private location description${opened}`,
     ])
   })
 })

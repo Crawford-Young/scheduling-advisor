@@ -726,20 +726,53 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     expect(statements()).toEqual(['select "id",', BATCH, 'update "event_series"', 'select 1'])
   })
 
-  it('a save that shares more, or drops a block, writes no session', async () => {
+  it('a save that drops a block writes no session', async () => {
     proxy.respond = ruleChangeOf({ ...SHARED, visibility: 'busy', locationVisible: false })
+
+    await updateSeriesFor(USER, { id: SERIES, details: [] })
+
+    expect(occurrenceUpdates()).toEqual([])
+    expect(statements()).toEqual(['select "id",', 'update "event_series"'])
+  })
+
+  it('a save that shares more writes the upcoming sessions at the old sharing alone, none fixed', async () => {
+    proxy.respond = ruleChangeOf({
+      ...SHARED,
+      visibility: 'busy',
+      locationVisible: false,
+      details: [note(false)],
+    })
 
     await updateSeriesFor(USER, {
       id: SERIES,
       visibility: 'friends',
       locationVisible: true,
-      details: [],
+      details: [note(true)],
     })
 
+    const stillOff = `("events"."details" @> ?::jsonb and not ${HAS_SHARED})`
+    const has = JSON.stringify([{ id: 'n1' }])
+    const [opened, ...others] = occurrenceUpdates()
+    expect(others).toEqual([])
+    expect(opened!.sql).toContain(
+      'set "visibility" = case when "events"."visibility" = ? then ? else "events"."visibility" end, "location_visible" = ?, "details" = case when',
+    )
+    expect(opened!.sql).toContain(
+      `where (${UPCOMING_PENDING} and "events"."fixed" = ? and ("events"."visibility" = ? or "events"."location_visible" = ? or ${stillOff}))`,
+    )
+    expect(opened!.params.slice(0, 5)).toEqual(['busy', 'friends', true, has, SHARED_N1])
+    expect(opened!.params.slice(-5)).toEqual([false, 'busy', false, has, SHARED_N1])
+    // The series row holds the sharing the save was worked out from.
+    const series = proxy.calls.find((call) => call.sql.startsWith('update "event_series"'))!
+    expect(shape(series.sql)).toContain(
+      '"event_series"."visibility" = ? and "event_series"."location_visible" = ? and not "event_series"."details" @> ?::jsonb',
+    )
     expect(statements()).toEqual([
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
+      'update "events"',
       'update "series_merges"',
     ])
   })

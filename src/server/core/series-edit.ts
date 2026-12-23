@@ -58,9 +58,11 @@ import {
   ruleAsRead,
   ruleWriteHeld,
   seriesWriteFailure,
+  sharingOpensAsRead,
   sharingCarries,
   type DayFill,
   type SeriesRow,
+  whileHeld,
 } from '@/server/core/series'
 import {
   isOneOf,
@@ -655,7 +657,9 @@ function fixedAnsweredAlike(
  * in their sharing alone (`sharingCarries`), and a block it switches off goes off
  * in every weekday variant's own copy (`variantsUnshared`). When the save names
  * the blocks whose Shared it changed (`detailsSharedChanged`), the others keep
- * the flag each row and the series have stored.
+ * the flag each row and the series have stored. The series row is written only
+ * while its stored sharing is one this save may write over
+ * (`sharingOpensAsRead`), so a series made stricter since the read stays so.
  * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
  * transaction: all or nothing), the series row first, so a generation sweep
  * cannot put old-time occurrences beside the moved ones (#446). A batch that
@@ -977,6 +981,12 @@ export async function updateSeriesOccurrencesFor(
     others: listedWith(sentAs.others, seriesBlocks),
     series: listedWith(sentAs.series, eventSeries.details),
   }
+  // The rule as read, and the sharing where this save opens it: the rows below
+  // are compared with the series as read.
+  const seriesAsRead = whileHeld(
+    ruleAsRead(series),
+    sharingOpensAsRead(seriesSharing, fields, detailsSharedChanged),
+  )
   const occurrences = db
     .update(events)
     .set({
@@ -1030,10 +1040,10 @@ export async function updateSeriesOccurrencesFor(
         db
           .update(eventSeries)
           .set({ ...seriesValues, updatedAt: SERIES_STAMP })
-          .where(and(seriesWritable, ruleAsRead(series)))
+          .where(and(seriesWritable, seriesAsRead))
           .returning({ id: eventSeries.id }),
         // A row the fixed condition refused still holds the rule as read.
-        ruleWriteHeld(seriesId, userId, guarded ? ruleAsRead(series) : undefined),
+        ruleWriteHeld(seriesId, userId, guarded ? seriesAsRead : undefined),
         occurrences,
         // The cut reaches every other row too, past and completed ones included.
         // It goes after the targets' UPDATE, which leaves none of them looser, so

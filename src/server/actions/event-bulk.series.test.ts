@@ -65,6 +65,9 @@ vi.mock('@/db/schema', () => ({
   eventSeries: {
     _: 'eventSeries',
     details: 'eventSeries.details',
+    visibility: 'eventSeries.visibility',
+    locationVisible: 'eventSeries.locationVisible',
+    descriptionVisible: 'eventSeries.descriptionVisible',
     id: 'eventSeries.id',
     userId: 'eventSeries.userId',
     freq: 'eventSeries.freq',
@@ -1079,7 +1082,7 @@ describe('updateSeriesOccurrences — fields', () => {
   })
 
   it('writes the fields to the target rows and to the series row, both user-scoped', async () => {
-    reads()
+    reads(edited(), 'America/New_York', [], { locationVisible: false })
     const fields = {
       title: 'Gym',
       color: null,
@@ -1137,7 +1140,27 @@ describe('updateSeriesOccurrences — fields', () => {
             { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
           ],
         },
-        ruleAsRead('America/New_York'),
+        // And only while its level is no stricter than the one sent, and its
+        // location is off as read, since the save switches that on.
+        {
+          op: 'and',
+          args: [
+            ruleAsRead('America/New_York'),
+            {
+              op: 'and',
+              args: [
+                {
+                  op: 'or',
+                  args: [
+                    { op: 'eq', col: 'eventSeries.visibility', val: 'public' },
+                    { op: 'eq', col: 'eventSeries.visibility', val: 'friends' },
+                  ],
+                },
+              ],
+            },
+            { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+          ],
+        },
       ],
     })
   })

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { neon } from '@neondatabase/serverless'
 import { asc, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import * as schema from '@/db/schema'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -17,6 +17,7 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 import { openAfterFirstLoad } from '../support/first-load'
+import { test as base, expect } from '../support/test'
 
 // Sharing changes reach a series' sessions: a series saved on /events with a
 // stricter level, or a share switched off, passes that on to every session it
@@ -427,13 +428,32 @@ test('a stricter level and a share off reach the sessions a new start time keeps
   )
 })
 
-test('a looser level at /events touches no existing session', async ({ page, owner }) => {
+test('a looser level at /events moves the upcoming sessions at the old level alone', async ({
+  page,
+  owner,
+}) => {
   const before = await rowsOf(owner)
 
   await editSeries(page, owner, (dialog) => pickLevel(page, dialog, 'Public'))
   await expectSeries(owner, { visibility: 'public' })
 
-  expect(await rowsOf(owner)).toEqual(before)
+  const after = await rowsOf(owner)
+  expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual({
+    pastPending: 'friends',
+    pastCompleted: 'friends',
+    plain: 'public',
+    fixed: 'friends',
+    checkedIn: 'public',
+    completedAhead: 'friends',
+    openedByHand: 'public',
+    hiddenByHand: 'private',
+  })
+  expect([...after.values()].map(unshared)).toEqual([...before.values()].map(unshared))
+  // Every session but the two it opens, and an event in no series, are not written at all.
+  const opened = [owner.sessions.plain, owner.sessions.checkedIn]
+  for (const [id, row] of before) {
+    if (!opened.includes(id)) expect(rowOf(after, id)).toEqual(row)
+  }
 })
 
 test('a new start time keeps the session made more private by hand that way', async ({

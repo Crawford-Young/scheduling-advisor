@@ -794,9 +794,10 @@ describe('updateSeries', () => {
 
       expect(await updateSeries({ id: VALID_ID, ...sent })).toHaveProperty('data')
 
-      expect(mockBatch.mock.calls).toEqual([
-        [[expect.anything(), { op: 'mark', userId: 'user-123', seriesId: VALID_ID }]],
-      ])
+      // The series row, its commit point, the sessions it opens, then the mark.
+      const mark = { op: 'mark', userId: 'user-123', seriesId: VALID_ID }
+      const write = expect.not.objectContaining({ op: 'mark' })
+      expect(mockBatch.mock.calls).toEqual([[[write, write, write, mark]]])
     },
   )
 
