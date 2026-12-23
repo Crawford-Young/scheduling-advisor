@@ -32,6 +32,7 @@ import {
 } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
+import { setImportCalendarSelected } from '@/server/google-import/manage'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import { resetDatabase } from '../e2e/support/database'
@@ -857,4 +858,68 @@ describe('a Google zone change holds back one row per kept session', () => {
       expect.objectContaining({ startAt: new Date('2027-01-14T05:00:00Z'), visibility: 'private' }),
     ])
   })
+})
+
+const OTHER_CAL = 'sharing-other@example.com'
+/** The daily master's 7 January session, moved two hours later in Google. */
+const OVERRIDE: GoogleEvent = {
+  id: `${MASTER_ID}_20270107T070000Z`,
+  etag: '"o1"',
+  status: 'confirmed',
+  summary: 'Run',
+  iCalUID: MASTER.iCalUID,
+  recurringEventId: MASTER_ID,
+  originalStartTime: { dateTime: '2027-01-07T07:00:00Z', timeZone: 'UTC' },
+  start: { dateTime: '2027-01-07T09:00:00Z', timeZone: 'UTC' },
+  end: { dateTime: '2027-01-07T10:00:00Z', timeZone: 'UTC' },
+}
+
+async function selectCalendar(calendarId: string): Promise<void> {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId,
+    summary: calendarId,
+    timeZone: 'UTC',
+    accessRole: 'owner',
+    selected: true,
+  })
+}
+
+describe("Google's private flag wins when a deselected calendar's series moves", () => {
+  // At 'friends' the flag makes the move rewrite the series; at 'private' the series
+  // is still as imported and stays unwritten, and the override row is reached anyway.
+  it.each(['friends', 'private'] as const)(
+    'a %s series and its hand-loosened override row end up private',
+    async (level) => {
+      await selectCalendar(CAL)
+      read.listGoogleEvents.mockResolvedValueOnce(listed([MASTER, OVERRIDE], 'token-1'))
+      expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+      const seriesId = await seriesIdOf(MASTER_ID)
+      const overrideAt = new Date(OVERRIDE.start!.dateTime!)
+      const override = await rowAt(seriesId, overrideAt)
+      await db.update(eventSeries).set({ visibility: level }).where(eq(eventSeries.id, seriesId))
+      await db
+        .update(events)
+        .set({ visibility: level })
+        .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+      await db
+        .update(events)
+        .set({ visibility: 'public', updatedAt: new Date(NOW.getTime() + MS_PER_HOUR / 2) })
+        .where(eq(events.id, override.id))
+      await setImportCalendarSelected(OWNER, CAL, false, LATER)
+
+      await selectCalendar(OTHER_CAL)
+      const changed = { ...MASTER, etag: '"2"', visibility: 'private' }
+      read.listGoogleEvents.mockResolvedValueOnce(listed([changed, OVERRIDE], 'token-b'))
+      expect(await syncGoogleCalendar(OWNER, OTHER_CAL, AFTER)).toMatchObject({ kind: 'synced' })
+
+      // The same series moved here: no second one beside it.
+      const series = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+      expect(series.map((s) => [s.id, s.visibility])).toEqual([[seriesId, 'private']])
+      const rows = await upcomingOf(seriesId)
+      expect(rows.length).toBeGreaterThan(CHANGES.length)
+      expect(rows.filter((row) => row.visibility !== 'private')).toEqual([])
+      expect(rows.find((row) => row.id === override.id)).toMatchObject({ visibility: 'private' })
+    },
+  )
 })

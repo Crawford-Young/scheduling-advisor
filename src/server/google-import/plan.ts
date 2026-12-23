@@ -599,8 +599,8 @@ const DAY_AROUND_MS = 2 * MS_PER_DAY
 function repeatsOnDayOf(series: PlannedSeries, at: number): boolean {
   const [day] = localDayKeys(series.timeZone, [at])
   const window = { from: new Date(at - DAY_AROUND_MS), to: new Date(at + DAY_AROUND_MS) }
-  return generateSeriesSeeds({ series: { ...series, generatedThrough: null }, window }).some(
-    (seed) => localDayKeys(series.timeZone, [seed.startAt.getTime()]).has(day!),
+  return generateSeriesSeeds({ series, window }).some((seed) =>
+    localDayKeys(series.timeZone, [seed.startAt.getTime()]).has(day!),
   )
 }
 
