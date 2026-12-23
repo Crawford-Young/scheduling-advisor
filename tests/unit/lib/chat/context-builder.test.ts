@@ -200,6 +200,18 @@ describe('buildContextBlock (habits model)', () => {
     expect(repeating).not.toContain('[s1]')
   })
 
+  it('names every time of a series and a habit with several a day, titles as data', async () => {
+    const slots = [{ slot: 1, startMinutes: 1080, durationMin: 45, title: 'Late\nclub' }]
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      series({ id: 'club', title: 'Book club', slots }),
+      series({ id: 'run', tracked: true, slots }),
+    ] as never)
+    const ctx = await build('UTC', NOW)
+    const times = 'Mon · 7:00 · 30m + 18:00 · 45m Late club'
+    expect(ctx).toContain(`Morning Run — ${times} · `)
+    expect(ctx).toContain(`Book club — ${times}`)
+  })
+
   it('never lists a series merged into another in either block (cybond-specs#57)', async () => {
     vi.mocked(getSeriesForUser).mockResolvedValueOnce([
       series({ id: 'club', title: 'Book club', mergedIntoId: null }),

@@ -358,6 +358,7 @@ function seriesRow(overrides: Row): Row {
     visibility: 'private',
     color: '#00ff00',
     dayVariants: [],
+    slots: [],
     mergedIntoId: null,
     ...overrides,
   }
@@ -1472,6 +1473,7 @@ describe('listSeriesFor', () => {
     'nextOccurrence',
     'occurrenceCount',
     'pattern',
+    'slots',
     'tracked',
     'variants',
   ]
@@ -1482,7 +1484,13 @@ describe('listSeriesFor', () => {
     vi.setSystemTime(new Date('2026-12-08T14:00:00Z'))
     fake.tables.eventSeries = [
       seriesRow({
-        dayVariants: [{ weekday: 1, title: `Long${RLO} run`, startMinutes: 545 }, { weekday: 5 }],
+        slots: [
+          { slot: 2, startMinutes: 1080, durationMin: 45, title: `Late${RLO} run`, weekdays: [1] },
+        ],
+        dayVariants: [
+          { weekday: 1, title: `Long${RLO} run`, startMinutes: 545 },
+          { weekday: 1, slot: 2, startMinutes: 1110 },
+        ],
       }),
       // Merged into A's run: shown only under it.
       seriesRow({ id: A_JOG, title: `Jog\nnow`, mergedIntoId: A_SERIES }),
@@ -1508,14 +1516,18 @@ describe('listSeriesFor', () => {
         {
           id: A_SERIES,
           name: 'Run',
-          pattern: 'Mon, Wed, Fri: 2 variants',
+          pattern: 'Mon, Wed, Fri at 7:00, 18:00 (Mon): 2 variants',
           tracked: true,
           nextOccurrence: '2026-12-09T12:00:00.000Z',
           occurrenceCount: 2,
           mergedFrom: [{ id: A_JOG, name: 'Jog now' }],
+          slots: [
+            { slot: 0, title: null, time: '07:00', durationMin: 30, weekdays: null },
+            { slot: 2, title: 'Late run', time: '18:00', durationMin: 45, weekdays: [1] },
+          ],
           variants: [
-            { weekday: 1, title: 'Long run', time: '09:05' },
-            { weekday: 5, title: null, time: null },
+            { weekday: 1, slot: 0, title: 'Long run', time: '09:05' },
+            { weekday: 1, slot: 2, title: null, time: '18:30' },
           ],
         },
         {
@@ -1526,11 +1538,12 @@ describe('listSeriesFor', () => {
           nextOccurrence: null,
           occurrenceCount: 0,
           mergedFrom: [],
+          slots: [{ slot: 0, title: null, time: '07:00', durationMin: 30, weekdays: null }],
           variants: [],
         },
       ],
       nextCursor: null,
-      untrustedFields: ['name', 'mergedFrom.name', 'variants.title'],
+      untrustedFields: ['name', 'mergedFrom.name', 'slots.title', 'variants.title'],
     })
     for (const series of result.series) expect(Object.keys(series).sort()).toEqual(SERIES_KEYS)
     expectEveryQueryBound(USER_A)
@@ -1624,7 +1637,7 @@ describe('listSeriesFor', () => {
     expect(data(await listSeriesFor(USER_A))).toEqual({
       series: [],
       nextCursor: null,
-      untrustedFields: ['name', 'mergedFrom.name', 'variants.title'],
+      untrustedFields: ['name', 'mergedFrom.name', 'slots.title', 'variants.title'],
     })
     expect(fake.queries.map((q) => q.table)).toEqual(['eventSeries'])
   })

@@ -231,3 +231,45 @@ describe('weekdayName', () => {
     ])
   })
 })
+
+// cybond-specs#58: the words name every time of the day once a reader gives the
+// clock to write them in, and count them when it does not.
+describe('describeSeriesPattern: several times a day', () => {
+  const twice: SeriesPatternInput = {
+    ...weekly([MON, WED]),
+    startMinutes: 540,
+    slots: [
+      { startMinutes: 1080, weekdays: [MON] },
+      { startMinutes: 720, weekdays: undefined },
+    ],
+  }
+
+  it('names each time, in time order, with its own weekdays', () => {
+    expect(describeSeriesPattern(twice, { use24h: true })).toBe(
+      'Mon, Wed at 9:00, 12:00, 18:00 (Mon)',
+    )
+    expect(describeSeriesPattern(twice, { use24h: false })).toBe(
+      'Mon, Wed at 9:00 AM, 12:00 PM, 6:00 PM (Mon)',
+    )
+  })
+
+  it('counts the times when no clock is given, and puts the variants last', () => {
+    expect(describeSeriesPattern(twice)).toBe('Mon, Wed: 3 times')
+    expect(describeSeriesPattern({ ...twice, dayVariants: [{}] })).toBe(
+      'Mon, Wed: 3 times, 1 variant',
+    )
+    expect(describeSeriesPattern({ ...twice, dayVariants: [{}, {}] }, { use24h: true })).toBe(
+      'Mon, Wed at 9:00, 12:00, 18:00 (Mon): 2 variants',
+    )
+  })
+
+  it('names no time for a series with one a day', () => {
+    const once = { ...weekly([MON]), startMinutes: 540, slots: [] }
+    expect(describeSeriesPattern(once, { use24h: true })).toBe('Every Monday')
+  })
+
+  it('writes the calendar’s links in the viewer’s clock', () => {
+    const links = buildSeriesLinks([{ ...twice, id: 's' }], { use24h: false })
+    expect(links['s']!.pattern).toBe('Mon, Wed at 9:00 AM, 12:00 PM, 6:00 PM (Mon)')
+  })
+})

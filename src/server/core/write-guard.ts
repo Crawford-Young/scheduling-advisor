@@ -9,6 +9,7 @@ import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import {
   NOT_FOUND,
   READ_FAILED,
+  MCP_PATTERN_CLOCK,
   SERIES_PATTERN_COLUMNS,
   type ReadResult,
 } from '@/server/core/reads'
@@ -78,7 +79,8 @@ export async function getWriteTargetFor(
       .from(eventSeries)
       .where(and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId)))
       .limit(SINGLE_ROW_LIMIT)
-    const seriesPattern = series === undefined ? null : describeSeriesPattern(series)
+    const seriesPattern =
+      series === undefined ? null : describeSeriesPattern(series, MCP_PATTERN_CLOCK)
     // One event is changed alone: its series row and its other occurrences are not.
     if (scope === 'this') return { data: { seriesId, fixed: false, seriesPattern } }
     if (series === undefined) return { error: NOT_FOUND }

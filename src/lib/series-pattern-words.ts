@@ -2,9 +2,12 @@
 // "Weekends", "Mon, Wed, Fri", "Monthly on the 3rd". Pure and client-safe: the
 // calendar page builds the popover's map with it on the server, and the Events
 // list calls it in the browser. Rule only, no time or length: those sit on the
-// event itself. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
+// event itself. A series with several times a day (cybond-specs#58) is the
+// exception: its words name each time, or count them for a reader that shows
+// them itself. Titles are typed text and never go in the words. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
+import { formatTimeOfDay, slotDaysSuffix } from '@/lib/pattern-label'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
@@ -75,6 +78,19 @@ export interface SeriesPatternInput {
   readonly month: number | null
   readonly dayVariants?: readonly unknown[]
   readonly timeZone?: string | null
+  /** The series' own time and its other times of the day, for the words of a series with several. */
+  readonly startMinutes?: number
+  readonly slots?: readonly PatternSlot[]
+}
+
+interface PatternSlot {
+  readonly startMinutes: number
+  readonly weekdays?: readonly number[]
+}
+
+/** The clock to name a series' times in; without it they are only counted. */
+export interface PatternClock {
+  readonly use24h: boolean
 }
 
 /** A series' words and the link that opens it. */
@@ -145,16 +161,31 @@ function ruleWords(series: SeriesPatternInput): string {
   }
 }
 
+/** " at 9:00, 18:00 (Mon)": every time of the day, in time order. */
+function timesWords(startMinutes: number, slots: readonly PatternSlot[], use24h: boolean): string {
+  const times: readonly PatternSlot[] = [{ startMinutes }, ...slots]
+  return ` at ${[...times]
+    .sort((a, b) => a.startMinutes - b.startMinutes)
+    .map((t) => `${formatTimeOfDay(t.startMinutes, use24h)}${slotDaysSuffix(t.weekdays)}`)
+    .join(DAY_LIST_SEPARATOR)}`
+}
+
 /**
  * The series' pattern in words: "Every day", "Every weekday", "Weekends",
  * "Every Tuesday", "Mon, Wed, Fri", "Monthly on the 3rd", "Monthly on the last
- * Sunday", "Yearly on March 5"; with per-day variants, ": N variants" after it.
+ * Sunday", "Yearly on March 5"; with several times a day, " at 9:00, 18:00"
+ * (": 2 times" with no `clock`); with per-day variants, ": N variants" last.
  */
-export function describeSeriesPattern(series: SeriesPatternInput): string {
-  const words = ruleWords(series)
+export function describeSeriesPattern(series: SeriesPatternInput, clock?: PatternClock): string {
+  const { slots = [], startMinutes } = series
+  const several = slots.length > 0
+  const named = several && clock !== undefined && startMinutes !== undefined
+  const times = named ? timesWords(startMinutes, slots, clock.use24h) : ''
+  const words = `${ruleWords(series)}${times}`
+  const notes = several && !named ? [`${slots.length + 1} times`] : []
   const variants = series.dayVariants?.length ?? 0
-  if (variants === 0) return words
-  return `${words}: ${variants} ${variants === 1 ? 'variant' : 'variants'}`
+  if (variants > 0) notes.push(`${variants} ${variants === 1 ? 'variant' : 'variants'}`)
+  return notes.length === 0 ? words : `${words}: ${notes.join(DAY_LIST_SEPARATOR)}`
 }
 
 /** Where "View series" goes: the series' editor on the Events page (`?edit=`). */
@@ -171,12 +202,13 @@ function ruleDays(series: SeriesPatternInput): readonly number[] {
 /** Series id → its words and link, for the calendar's popover and edit dialog. */
 export function buildSeriesLinks(
   series: readonly (SeriesPatternInput & { readonly id: string })[],
+  clock?: PatternClock,
 ): Readonly<Record<string, SeriesPatternLink>> {
   return Object.fromEntries(
     series.map((s) => [
       s.id,
       {
-        pattern: describeSeriesPattern(s),
+        pattern: describeSeriesPattern(s, clock),
         href: seriesHref(s.id),
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
         timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
