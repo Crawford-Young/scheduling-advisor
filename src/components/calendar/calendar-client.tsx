@@ -1180,12 +1180,15 @@ export function CalendarClient({
         <Button
           type="button"
           size="icon"
-          className="h-11 w-11 shrink-0"
+          // The word joins the icon once the header has room (53rem, the
+          // navigator's widest tier); the name is that word at every width.
+          className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
           aria-label="Add"
           onPointerDown={rememberAddTrigger}
           onKeyDown={rememberAddTrigger}
         >
           <Plus className="size-5" aria-hidden="true" />
+          <span className="@max-[53rem]:hidden">Add</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
