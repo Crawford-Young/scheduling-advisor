@@ -175,7 +175,10 @@ describe('mergeSeriesFor against a write before its batch (cybond-specs#57)', ()
 })
 
 describe('an "All in series" edit against an Undo before its batch (cybond-specs#57)', () => {
-  it('answers Not found, never done, when the merged series is gone', async () => {
+  it.each([
+    ['the app', {}],
+    ['MCP, refusing fixed events', { unlessFixed: true }],
+  ])('through %s, answers Not found and writes nothing', async (_through, options) => {
     const { push, pull } = await seedSources()
     const { id, mergeId } = await merged([push, pull])
     const [edited] = await db
@@ -185,17 +188,21 @@ describe('an "All in series" edit against an Undo before its batch (cybond-specs
       .orderBy(asc(events.startAt))
       .limit(1)
     let undone: unknown
+    let before: unknown
     justBefore(SERIES_EDIT, async () => {
       undone = await undoSeriesMergeFor(OWNER, { mergeId })
+      before = await snapshot()
     })
 
-    const result = await updateSeriesOccurrencesFor(OWNER, {
-      eventId: edited!.id,
-      fields: { visibility: 'private' },
-    })
+    const result = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: edited!.id, fields: { visibility: 'private' } },
+      options,
+    )
 
     expect(undone).toHaveProperty('data')
     expect(result).toEqual({ error: NOT_FOUND })
+    expect(await snapshot()).toEqual(before)
   })
 })
 

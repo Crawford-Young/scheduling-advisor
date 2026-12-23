@@ -936,6 +936,22 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
     expect(await sharingOf(tuesday.id)).toEqual(PRIVATE_SHOWN)
   })
 
+  it('gives a moved session its own looser sharing back beside a done one it holds', async () => {
+    const { push, pull } = await seedPair(FRIENDS_NO_PLACE, PRIVATE_SHOWN)
+    const [opened] = await eventsOf(push)
+    await editAlone(opened!.id, PUBLIC_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const made = await regenerated(id)
+    const monday = made.find((row) => zonedWeekday(row.startAt!) === MONDAY)!
+    await editAlone(monday.id, PUBLIC_SHOWN)
+    await db.update(events).set({ status: 'completed' }).where(eq(events.id, monday.id))
+
+    await undone(mergeId)
+
+    expect(await sharingOf(opened!.id)).toEqual(PUBLIC_SHOWN)
+    expect(await sharingOf(monday.id)).toEqual(FRIENDS_NO_PLACE)
+  })
+
   it('gives a public source back as public after only a rename in the series form', async () => {
     const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
     const { id, mergeId } = await merged([push, pull])

@@ -542,16 +542,24 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     })
   })
 
-  it('without it, a series gone since the read, its events with it, is Not found', async () => {
-    readEditedAndSeries(EDITED)
-    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+  it.each([
+    ['with unlessFixed', { unlessFixed: true }],
+    ['without it', {}],
+  ])(
+    '%s, a series gone since the read, its events with it, is Not found',
+    async (_mode, options) => {
+      readEditedAndSeries(EDITED)
+      // The series row's write, the read that the row stands, the occurrences'.
+      mockBatch.mockResolvedValueOnce([[], [], []])
 
-    expect(
-      await updateSeriesOccurrencesFor(USER_B, {
-        eventId: EVENT_ID,
-        fields: { title: 'Renamed' },
-      }),
-    ).toEqual({ error: NOT_FOUND })
-    expect(revalidatePath).not.toHaveBeenCalled()
-  })
+      expect(
+        await updateSeriesOccurrencesFor(
+          USER_B,
+          { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+          options,
+        ),
+      ).toEqual({ error: NOT_FOUND })
+      expect(revalidatePath).not.toHaveBeenCalled()
+    },
+  )
 })
