@@ -7,18 +7,19 @@ import { db } from '@/db'
 import { checkIns, events, googleEventLinks } from '@/db/schema'
 import { DESELECTED_ETAG } from '@/lib/google-import'
 
-const released = alias(googleEventLinks, 'released')
-const override = alias(googleEventLinks, 'override')
-
 /** The released master links of the meeting a series master imports: one user, one iCalUID. */
-const endedCopy = and(
-  eq(released.userId, googleEventLinks.userId),
-  eq(released.icalUid, googleEventLinks.icalUid),
-  eq(released.kind, 'series'),
-  isNotNull(released.releasedAt),
-  ne(released.etag, DESELECTED_ETAG),
-  ne(released.seriesId, googleEventLinks.seriesId),
-)
+function endedCopy() {
+  const released = alias(googleEventLinks, 'released')
+  const on = and(
+    eq(released.userId, googleEventLinks.userId),
+    eq(released.icalUid, googleEventLinks.icalUid),
+    eq(released.kind, 'series'),
+    isNotNull(released.releasedAt),
+    ne(released.etag, DESELECTED_ETAG),
+    ne(released.seriesId, googleEventLinks.seriesId),
+  )
+  return { released, on }
+}
 
 /** Adds each row's start to its series' set in `into`. */
 export function addStarts(
@@ -37,6 +38,7 @@ export function addStarts(
  * any series now. `fixed` reads the fixed ones alone, which hold their whole day.
  */
 export function releasedRowStarts(userId: string, only?: 'fixed') {
+  const { released, on } = endedCopy()
   const checkedIn = db
     .select({ id: checkIns.id })
     .from(checkIns)
@@ -50,7 +52,7 @@ export function releasedRowStarts(userId: string, only?: 'fixed') {
   return db
     .select({ seriesId: googleEventLinks.seriesId, startAt: events.startAt })
     .from(googleEventLinks)
-    .innerJoin(released, endedCopy)
+    .innerJoin(released, on)
     .innerJoin(
       events,
       and(
@@ -65,10 +67,12 @@ export function releasedRowStarts(userId: string, only?: 'fixed') {
 
 /** By imported series id, the original slots of the overrides an ended copy of its meeting kept. */
 export function releasedOverrideSlots(userId: string) {
+  const { released, on } = endedCopy()
+  const override = alias(googleEventLinks, 'override')
   return db
     .select({ seriesId: googleEventLinks.seriesId, startAt: override.originalStartAt })
     .from(googleEventLinks)
-    .innerJoin(released, endedCopy)
+    .innerJoin(released, on)
     .innerJoin(
       override,
       and(
