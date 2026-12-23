@@ -1,7 +1,7 @@
 'use client'
-// One entry of the Events list (#802), one DOM at every width: below `sm` a
+// One entry of the Events list (#802), one DOM at every width: below `lg` a
 // stacked card (title and Track switch, then type and timing, then the
-// week's progress beside the actions); from `sm` one row (title | timing |
+// week's progress beside the actions); from `lg` one row (title | timing |
 // progress | switch | actions) whose fixed tracking and actions columns line
 // up from row to row. Grid placement moves the parts; the DOM order (title,
 // switch, timing, progress, actions) keeps the focus order the same in both.
@@ -80,9 +80,12 @@ function CardShell({
         data-part="title"
         className="col-start-1 row-start-1 min-w-0 lg:col-start-1 lg:row-start-1"
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <ColorDot color={color} />
-          <h3 className="min-w-0 text-sm font-medium wrap-anywhere">{title}</h3>
+        {/* A mark or badge with no room beside the title goes under it, never squeezing it. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <ColorDot color={color} />
+            <h3 className="min-w-0 text-sm font-medium wrap-anywhere">{title}</h3>
+          </div>
           {suffix}
         </div>
         {below}
@@ -227,7 +230,7 @@ function OneOffCard({
   )
 }
 
-/** One entry of the Events list: a series or a one-off, a card on phones and a row from `sm`. */
+/** One entry of the Events list: a series or a one-off, a card below `lg` and a row from `lg`. */
 export function EventCard({ row, seriesEvents, ...display }: EventCardProps): React.JSX.Element {
   return row.kind === 'series' ? (
     <SeriesCard row={row} seriesEvents={seriesEvents} {...display} />

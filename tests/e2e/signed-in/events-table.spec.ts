@@ -759,6 +759,18 @@ for (const viewport of [TABLET, SMALL_LAPTOP]) {
       expect(title!.width).toBeGreaterThan(MIN_TITLE_PX)
       expect(await fitsWidth(page)).toEqual([true, true])
     })
+
+    test('a completed badge does not squeeze the title', async ({ page }) => {
+      await openEvents(page, '/events?past=1')
+      const completed = entry(page, EVENTS_TABLE_PAST_TITLES.swap)
+      await expect(completed.getByText('completed', { exact: true })).toBeVisible()
+      const gaps = await titleGaps(page, EVENTS_TABLE_PAST_TITLES.swap)
+      const title = await completed.getByRole('heading', { level: 3 }).boundingBox()
+      expect(title).not.toBeNull()
+      // Either on one line, or wrapped with most of the column to itself.
+      expect(gaps.lines === 1 || title!.width > MIN_TITLE_PX).toBe(true)
+      expect(await fitsWidth(page)).toEqual([true, true])
+    })
   })
 }
 

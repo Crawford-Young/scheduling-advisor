@@ -135,7 +135,10 @@ describe('EventsList — groups', () => {
     render(<EventsList {...props()} />)
     for (const heading of screen.getAllByRole('heading', { level: 2 })) {
       expect(heading.closest('section')).toHaveClass('bg-card', 'rounded-xl', 'border', 'shadow')
-      expect(within(heading).getByRole('button')).toHaveClass('dark:hover:bg-border')
+      const button = within(heading).getByRole('button')
+      expect(button).toHaveClass('group', 'hover:bg-border/60', 'dark:hover:bg-border')
+      // Muted text on the light hover fill is below AA, so the count darkens with it.
+      expect(within(button).getByText(/^\d+$/)).toHaveClass('group-hover:text-foreground')
     }
   })
 
@@ -648,6 +651,7 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
     render(<EventsList {...props({ groups: groups({ recurring }) })} />)
 
     for (const name of [/^Events, Morning run$/, /^Events, Evening swim$/]) {
+      expect(toggle(name)).toHaveClass('hover:bg-border/60', 'dark:hover:bg-border')
       expect(toggle(name)).toHaveAttribute('aria-expanded', 'false')
       expect(listOf(name)).not.toBeVisible()
     }
