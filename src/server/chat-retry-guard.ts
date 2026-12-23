@@ -12,20 +12,17 @@ import { formatRetryNote } from '@/lib/chat/retry-note'
 import type { TurnRefs } from '@/lib/chat/turn-refs'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { formatSeriesLabel } from '@/lib/pattern-label'
-import { parseModelDetailBlocks, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { canonicalEntryValue } from '@/lib/schemas/goals'
 import { wallClockToUtc } from '@/lib/series-generation'
-import { formatMeasureValue } from '@/lib/units'
 import type { ChatTargetRow } from '@/server/chat-action-writes'
 import {
   eventUpdatedAt,
   readChangesSince,
   savedEventSince,
-  savedMeasureEntrySince,
   savedSeriesSince,
 } from '@/server/queries/chat-retry'
-import { getUnitPrefs } from '@/server/queries/goals'
 
 // What a Retry of a cut-off Cy reply checks before it draws a card, and the
 // note it opens with (docs/agents/chat.md). A PLAIN module, never a server
@@ -142,20 +139,29 @@ export async function savedProposal(
     : savedSeries(turn, proposal, proposal.recurrence)
 }
 
-/** The entry `proposeMeasureEntry` was asked for, when it is logged since the question. */
-export async function savedEntry(
-  { userId, since }: RetryTurn,
+/** A measure entry logged since the question: `getCyEntriesSince` reads it for the chat tools. */
+export interface EntrySince {
+  readonly measureId: string
+  readonly measureName: string
+  /** In the measure's canonical unit. */
+  readonly value: number
+  readonly localDate: string
+  readonly amount: string
+}
+
+/** The entry `proposeMeasureEntry` was asked for, when it is among those logged since. */
+export function savedEntry(
+  entries: readonly EntrySince[],
   { dimension }: ProposalMeasure,
   { measureId, measureName, value, unit, date, amount }: MeasureEntryProposal,
-): Promise<AlreadyDone | null> {
+): AlreadyDone | null {
   const canonical = canonicalEntryValue(dimension, value, unit)
   if ('error' in canonical) return null
-  const saved = await savedMeasureEntrySince(userId, since, {
-    measureId,
-    value: canonical.value,
-    localDate: date,
-  })
-  if (saved === null) return null
+  const logged = entries.some(
+    (entry) =>
+      entry.measureId === measureId && entry.value === canonical.value && entry.localDate === date,
+  )
+  if (!logged) return null
   return alreadyDone(
     `Already logged: ${contextData(amount)} for ${contextData(measureName)} on ${date}. ${NOT_AGAIN}`,
   )
@@ -193,8 +199,7 @@ async function detailsToAdd(
 ): Promise<readonly DetailBlock[]> {
   const updatedAt = await eventUpdatedAt(userId, id)
   if (updatedAt === null || updatedAt < since) return requested
-  const parsed = parseModelDetailBlocks(stored ?? [], () => {})
-  return parsed.success ? missingDetails(parsed.data, requested) : requested
+  return missingDetails(parseStoredDetails(stored, 'event'), requested)
 }
 
 /** What is left of an update to propose: its changes, and the blocks to add when it has any. */
@@ -231,15 +236,11 @@ export const ALREADY_DELETED = alreadyDone('That event is already deleted. Nothi
  * (`formatRetryNote`). Call it once the context block is built: it takes refs
  * from the same table, and the context's own must keep their numbers.
  */
-export async function buildRetryNote({
-  userId,
-  since,
-  timeZone,
-  refs,
-}: RetryTurn): Promise<string> {
+export async function buildRetryNote(
+  { userId, since, timeZone, refs }: RetryTurn,
+  measureEntries: readonly EntrySince[],
+): Promise<string> {
   const changes = await readChangesSince(userId, since)
-  // The person's own units, read only when there is an entry to word.
-  const prefs = changes.measureEntries.length === 0 ? null : await getUnitPrefs()
   return formatRetryNote({
     timeZone,
     events: changes.events.map((event) => ({ ...event, ref: refs.events.refFor(event.id) })),
@@ -248,10 +249,6 @@ export async function buildRetryNote({
       title: series.title,
       label: formatSeriesLabel(series, SERIES_LABEL_USE_24H),
     })),
-    measureEntries: changes.measureEntries.map((entry) => ({
-      measureName: entry.measureName,
-      amount: formatMeasureValue(entry.dimension, entry.value, prefs!, entry.freeUnit),
-      localDate: entry.localDate,
-    })),
+    measureEntries,
   })
 }

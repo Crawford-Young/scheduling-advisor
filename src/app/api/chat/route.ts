@@ -25,7 +25,7 @@ import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
-import { buildChatTools, pickTools } from '@/lib/chat/tools'
+import { buildChatTools, retryNote, pickTools } from '@/lib/chat/tools'
 import { retrySince } from '@/lib/chat/retry-since'
 import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
@@ -48,7 +48,6 @@ import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, storeChargedReply } from '@/server/queries/tokens'
-import { buildRetryNote } from '@/server/chat-retry-guard'
 import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
@@ -383,7 +382,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     const opening =
       since === undefined
         ? contextBlock
-        : `${contextBlock}\n\n${await buildRetryNote({ userId, since, timeZone, refs })}`
+        : `${contextBlock}\n\n${await retryNote({ userId, since, timeZone, refs })}`
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
       // cybond-specs#52: the context block, built for this request only and

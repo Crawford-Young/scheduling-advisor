@@ -23,10 +23,13 @@ import {
   eventUpdatedAt,
   readChangesSince,
   savedEventSince,
-  savedMeasureEntrySince,
   savedSeriesSince,
 } from '@/server/queries/chat-retry'
+import { getEntriesLoggedSince } from '@/server/queries/goals'
 import { resetDatabase } from '../e2e/support/database'
+
+// The measure read binds the session user.
+vi.mock('@/auth', () => ({ auth: async () => ({ user: { id: OWNER } }) }))
 
 const OWNER = '7a000000-0000-4000-8000-00000000007a'
 const OTHER = '7b000000-0000-4000-8000-00000000007b'
@@ -293,16 +296,16 @@ describe('readChangesSince: series', () => {
   })
 })
 
-describe('readChangesSince: measure entries', () => {
+describe('getEntriesLoggedSince', () => {
   it('lists one created exactly at `since`, not one 1 ms before or another person’s', async () => {
     const measureId = await addMeasure()
-    const id = await addEntry(measureId)
+    await addEntry(measureId)
     await addEntry(measureId, { createdAt: JUST_BEFORE, updatedAt: LATER })
     await addEntry(await addMeasure(OTHER), { userId: OTHER })
 
-    expect((await readChangesSince(OWNER, SINCE)).measureEntries).toEqual([
+    expect(await getEntriesLoggedSince(SINCE)).toEqual([
       {
-        id,
+        measureId,
         measureName: 'Pages read',
         dimension: 'free',
         freeUnit: 'pages',
@@ -390,30 +393,6 @@ describe('savedSeriesSince', () => {
     await importSeries(await addSeries())
 
     expect(await savedSeriesSince(OWNER, SINCE, wanted)).toBeNull()
-  })
-})
-
-describe('savedMeasureEntrySince', () => {
-  it('finds the entry created exactly at `since`', async () => {
-    const measureId = await addMeasure()
-    const id = await addEntry(measureId)
-
-    expect(
-      await savedMeasureEntrySince(OWNER, SINCE, { measureId, value: 12.5, localDate: DAY }),
-    ).toEqual({ id, measureId, value: 12.5, localDate: DAY })
-  })
-
-  it('answers null for an earlier entry, another value or day, and another person’s', async () => {
-    const measureId = await addMeasure()
-    const theirs = await addMeasure(OTHER)
-    await addEntry(measureId, { createdAt: JUST_BEFORE })
-    await addEntry(measureId, { value: 12 })
-    await addEntry(measureId, { localDate: '2031-03-11' })
-    await addEntry(theirs, { userId: OTHER })
-    const wanted = { value: 12.5, localDate: DAY }
-
-    expect(await savedMeasureEntrySince(OWNER, SINCE, { measureId, ...wanted })).toBeNull()
-    expect(await savedMeasureEntrySince(OWNER, SINCE, { measureId: theirs, ...wanted })).toBeNull()
   })
 })
 

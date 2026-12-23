@@ -1,9 +1,8 @@
 import { and, asc, eq, gte, isNull, lt, or } from 'drizzle-orm'
 import { db } from '@/db'
-import { eventSeries, events, measureEntries, measures } from '@/db/schema'
+import { eventSeries, events } from '@/db/schema'
 import { titleMatches } from '@/lib/chat/event-target'
 import type { SeriesLabelInput } from '@/lib/pattern-label'
-import type { MeasureDimension } from '@/lib/units'
 import { notLinked, seriesNotLinked } from '@/server/google-import/skip-slots'
 
 // What a Retry of a cut-off Cy reply reads (docs/agents/chat.md): what changed
@@ -31,20 +30,9 @@ export interface ChangedSeries extends SeriesLabelInput {
   readonly title: string
 }
 
-export interface ChangedMeasureEntry {
-  readonly id: string
-  readonly measureName: string
-  readonly dimension: MeasureDimension
-  readonly freeUnit: string | null
-  /** In the measure's canonical unit. */
-  readonly value: number
-  readonly localDate: string
-}
-
 export interface ChangesSince {
   readonly events: readonly ChangedEvent[]
   readonly series: readonly ChangedSeries[]
-  readonly measureEntries: readonly ChangedMeasureEntry[]
 }
 
 export interface WantedEvent {
@@ -73,17 +61,6 @@ export interface WantedSeries {
 
 export interface SavedSeries extends ChangedSeries {
   readonly startsAt: Date | null
-}
-
-export interface WantedMeasureEntry {
-  readonly measureId: string
-  /** In the measure's canonical unit, as `canonicalEntryValue` gives it. */
-  readonly value: number
-  readonly localDate: string
-}
-
-export interface SavedMeasureEntry extends WantedMeasureEntry {
-  readonly id: string
 }
 
 const SERIES_COLUMNS = {
@@ -150,36 +127,13 @@ async function newSeriesSince(userId: string, since: Date): Promise<readonly Cha
     .orderBy(asc(eventSeries.createdAt), asc(eventSeries.id))
 }
 
-async function newMeasureEntriesSince(
-  userId: string,
-  since: Date,
-): Promise<readonly ChangedMeasureEntry[]> {
-  return db
-    .select({
-      id: measureEntries.id,
-      measureName: measures.name,
-      dimension: measures.dimension,
-      freeUnit: measures.freeUnit,
-      value: measureEntries.value,
-      localDate: measureEntries.localDate,
-    })
-    .from(measureEntries)
-    .innerJoin(
-      measures,
-      and(eq(measures.id, measureEntries.measureId), eq(measures.userId, measureEntries.userId)),
-    )
-    .where(and(eq(measureEntries.userId, userId), gte(measureEntries.createdAt, since)))
-    .orderBy(asc(measureEntries.createdAt), asc(measureEntries.id))
-}
-
-/** The person's calendar and measure changes since the question, for the Retry note. */
+/** The person's calendar changes since the question, for the Retry note. */
 export async function readChangesSince(userId: string, since: Date): Promise<ChangesSince> {
-  const [changedEvents, series, entries] = await Promise.all([
+  const [changedEvents, series] = await Promise.all([
     changedEventsSince(userId, since),
     newSeriesSince(userId, since),
-    newMeasureEntriesSince(userId, since),
   ])
-  return { events: changedEvents, series, measureEntries: entries }
+  return { events: changedEvents, series }
 }
 
 /** The event created since with this title and start, or null. Its end may differ. */
@@ -243,32 +197,6 @@ export async function savedSeriesSince(
       (row) => titleMatches(row.title, wanted.title) && sameWeekdays(row.weekdays, wanted.weekdays),
     ) ?? null
   )
-}
-
-/** The measure entry logged since with this value on this day, or null. */
-export async function savedMeasureEntrySince(
-  userId: string,
-  since: Date,
-  wanted: WantedMeasureEntry,
-): Promise<SavedMeasureEntry | null> {
-  const [row] = await db
-    .select({
-      id: measureEntries.id,
-      measureId: measureEntries.measureId,
-      value: measureEntries.value,
-      localDate: measureEntries.localDate,
-    })
-    .from(measureEntries)
-    .where(
-      and(
-        eq(measureEntries.userId, userId),
-        gte(measureEntries.createdAt, since),
-        eq(measureEntries.measureId, wanted.measureId),
-        eq(measureEntries.value, wanted.value),
-        eq(measureEntries.localDate, wanted.localDate),
-      ),
-    )
-  return row ?? null
 }
 
 /** When the event was last written, or null when the person has no such row. */

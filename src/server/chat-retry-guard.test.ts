@@ -4,19 +4,22 @@ vi.mock('@/server/queries/chat-retry', () => ({
   readChangesSince: vi.fn(),
   savedEventSince: vi.fn(),
   savedSeriesSince: vi.fn(),
-  savedMeasureEntrySince: vi.fn(),
   eventUpdatedAt: vi.fn(),
 }))
-vi.mock('@/server/queries/goals', () => ({ getUnitPrefs: vi.fn() }))
 
 import { createTurnRefs } from '@/lib/chat/turn-refs'
-import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { buildRetryNote, savedEntry } from '@/server/chat-retry-guard'
-import { readChangesSince, savedMeasureEntrySince } from '@/server/queries/chat-retry'
-import { getUnitPrefs } from '@/server/queries/goals'
+import { readChangesSince } from '@/server/queries/chat-retry'
 
 const SINCE = new Date('2026-06-08T11:55:00Z')
-const NONE = { events: [], series: [], measureEntries: [] }
+const WEIGHT = {
+  measureId: 'm1',
+  measureName: 'Weight',
+  value: 80,
+  localDate: '2026-06-08',
+  amount: '80 kg',
+}
+const NONE = { events: [], series: [] }
 
 function turn() {
   const refs = createTurnRefs()
@@ -31,8 +34,7 @@ beforeEach(() => {
 })
 
 describe('buildRetryNote', () => {
-  it('lists each change since the question by its ref in the turn, amounts in the own units', async () => {
-    vi.mocked(getUnitPrefs).mockResolvedValue({ ...DEFAULT_UNIT_PREFS, massUnit: 'kg' })
+  it('lists each change since the question by its ref in the turn', async () => {
     vi.mocked(readChangesSince).mockResolvedValue({
       events: [
         {
@@ -67,39 +69,28 @@ describe('buildRetryNote', () => {
           until: null,
         },
       ],
-      measureEntries: [
-        {
-          id: 'm1',
-          measureName: 'Weight',
-          dimension: 'mass',
-          freeUnit: null,
-          value: 80,
-          localDate: '2026-06-08',
-        },
-      ],
     })
     const retry = turn()
 
-    const note = await buildRetryNote(retry)
+    const note = await buildRetryNote(retry, [WEIGHT])
 
     expect(readChangesSince).toHaveBeenCalledWith('u1', SINCE)
     expect(note).toContain('[e1] Lunch · 2026-06-08 12:00 — changed')
     expect(note).toContain('[e2] Swim · 2026-06-09 07:00 — added')
     expect(note).toMatch(/\[s2\] Reading — .*20:00.* — added/)
-    expect(note).toMatch(/Weight: 80(\.0)? kg on 2026-06-08 — logged/)
+    expect(note).toMatch(/Weight: 80 kg on 2026-06-08 — logged/)
     expect(retry.refs.events.idFor('e2')).toBe('new-event')
   })
 
-  it('says so when nothing changed, and reads no units', async () => {
+  it('says so when nothing changed', async () => {
     vi.mocked(readChangesSince).mockResolvedValue(NONE)
 
-    expect(await buildRetryNote(turn())).toContain('since this question: none.')
-    expect(getUnitPrefs).not.toHaveBeenCalled()
+    expect(await buildRetryNote(turn(), [])).toContain('since this question: none.')
   })
 })
 
 describe('savedEntry', () => {
-  it('looks for nothing when the value has no canonical form', async () => {
+  it('is no repeat when the value has no canonical form', () => {
     const measure = { id: 'm1', name: 'Weight', dimension: 'mass', freeUnit: null } as const
     const proposal = {
       measureId: 'm1',
@@ -109,7 +100,6 @@ describe('savedEntry', () => {
       amount: '80',
     }
 
-    expect(await savedEntry(turn(), measure, proposal)).toBeNull()
-    expect(savedMeasureEntrySince).not.toHaveBeenCalled()
+    expect(savedEntry([WEIGHT], measure, proposal)).toBeNull()
   })
 })

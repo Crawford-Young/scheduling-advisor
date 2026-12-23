@@ -9,8 +9,11 @@ import type { ChatTargetRow } from '@/server/chat-action-writes'
 vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
-vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
-vi.mock('@/server/queries/goals', () => ({ getUnitPrefs: vi.fn() }))
+vi.mock('@/server/queries/cy-goals', () => ({
+  getCyEntriesSince: vi.fn(),
+  getCyGoals: vi.fn(),
+  getCyMeasure: vi.fn(),
+}))
 vi.mock('@/server/queries/cy-templates', () => ({
   getCyTemplates: vi.fn(),
   applyCyTemplate: vi.fn(),
@@ -31,7 +34,6 @@ vi.mock('@/server/queries/chat-retry', () => ({
   readChangesSince: vi.fn(),
   savedEventSince: vi.fn(),
   savedSeriesSince: vi.fn(),
-  savedMeasureEntrySince: vi.fn(),
   eventUpdatedAt: vi.fn(),
 }))
 vi.mock('@/server/chat-action-writes', async (importOriginal) => ({
@@ -44,13 +46,8 @@ import { createEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { readChatTarget, readChatTargets } from '@/server/chat-action-writes'
 import { deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
-import { getCyMeasure } from '@/server/queries/cy-goals'
-import {
-  eventUpdatedAt,
-  savedEventSince,
-  savedMeasureEntrySince,
-  savedSeriesSince,
-} from '@/server/queries/chat-retry'
+import { getCyEntriesSince, getCyMeasure } from '@/server/queries/cy-goals'
+import { eventUpdatedAt, savedEventSince, savedSeriesSince } from '@/server/queries/chat-retry'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { buildChatTools, type ChatToolSet } from '@/lib/chat/tools'
 import { createTurnRefs, type TurnRefs } from '@/lib/chat/turn-refs'
@@ -124,7 +121,7 @@ beforeEach(() => {
   vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'private', shareDetails: false })
   vi.mocked(savedEventSince).mockResolvedValue(null)
   vi.mocked(savedSeriesSince).mockResolvedValue(null)
-  vi.mocked(savedMeasureEntrySince).mockResolvedValue(null)
+  vi.mocked(getCyEntriesSince).mockResolvedValue([])
   vi.mocked(eventUpdatedAt).mockResolvedValue(BEFORE)
 })
 
@@ -462,6 +459,24 @@ describe('proposeChanges on a Retry', () => {
 })
 
 describe('proposeMeasureEntry on a Retry', () => {
+  const LOGGED = {
+    measureId: MEASURE_ID,
+    measureName: 'Reading',
+    value: 30,
+    localDate: '2026-06-08',
+    amount: '30',
+  }
+
+  it.each([
+    ['another value', { value: 31 }],
+    ['another day', { localDate: '2026-06-07' }],
+    ['another measure', { measureId: 'other' }],
+  ])('an entry logged since with %s is no repeat: the card is drawn', async (_what, other) => {
+    vi.mocked(getCyEntriesSince).mockResolvedValue([{ ...LOGGED, ...other }])
+
+    expect(await onRetry('proposeMeasureEntry', INPUT)).not.toHaveProperty('alreadyDone')
+  })
+
   const INPUT = { measureId: MEASURE_ID, value: 30, date: '2026-06-08' }
   const PROPOSAL = {
     measureId: MEASURE_ID,
@@ -483,12 +498,7 @@ describe('proposeMeasureEntry on a Retry', () => {
   })
 
   it('repeat: the same value on the same day is already logged', async () => {
-    vi.mocked(savedMeasureEntrySince).mockResolvedValue({
-      id: SAVED_ID,
-      measureId: MEASURE_ID,
-      value: 30,
-      localDate: '2026-06-08',
-    })
+    vi.mocked(getCyEntriesSince).mockResolvedValue([LOGGED])
 
     const text = expectDone(
       'proposeMeasureEntry',
@@ -496,11 +506,7 @@ describe('proposeMeasureEntry on a Retry', () => {
       await onRetry('proposeMeasureEntry', INPUT),
     )
 
-    expect(savedMeasureEntrySince).toHaveBeenCalledWith(USER, SINCE, {
-      measureId: MEASURE_ID,
-      value: 30,
-      localDate: '2026-06-08',
-    })
+    expect(getCyEntriesSince).toHaveBeenCalledWith(SINCE)
     expect(text).toContain('Reading')
   })
 
@@ -517,11 +523,11 @@ describe('proposeMeasureEntry on a Retry', () => {
     const result = await onRetry('proposeMeasureEntry', { ...INPUT, date: '2020-01-01' })
 
     expect(result).toEqual({ error: expect.any(String) })
-    expect(savedMeasureEntrySince).not.toHaveBeenCalled()
+    expect(getCyEntriesSince).not.toHaveBeenCalled()
   })
 
   it('a fresh message never looks', async () => {
     expect(await onFreshTurn('proposeMeasureEntry', INPUT)).toEqual(PROPOSAL)
-    expect(savedMeasureEntrySince).not.toHaveBeenCalled()
+    expect(getCyEntriesSince).not.toHaveBeenCalled()
   })
 })

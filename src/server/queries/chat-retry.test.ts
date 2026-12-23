@@ -26,13 +26,7 @@ vi.mock('@/server/google-import/skip-slots', () => ({
   seriesNotLinked: () => sql.raw('series_not_linked'),
 }))
 
-import {
-  eventUpdatedAt,
-  readChangesSince,
-  savedEventSince,
-  savedMeasureEntrySince,
-  savedSeriesSince,
-} from './chat-retry'
+import { eventUpdatedAt, readChangesSince, savedEventSince, savedSeriesSince } from './chat-retry'
 
 const OWNER = 'user-1'
 const SINCE = new Date('2031-03-12T15:30:00.000Z')
@@ -50,21 +44,19 @@ beforeEach(() => {
 })
 
 describe('readChangesSince', () => {
-  it('scopes all three reads to the person and leaves out imported rows', async () => {
+  it('scopes both reads to the person and leaves out imported rows', async () => {
     expect(await readChangesSince(OWNER, SINCE)).toEqual({
       events: [],
       series: [],
-      measureEntries: [],
     })
 
-    const [events, series, entries] = conditions()
+    const [events, series] = conditions()
     expect(events!.sql).toContain('"events"."user_id" = $1')
     expect(events!.sql).toContain('event_not_linked')
     expect(events!.sql).toContain('series_not_linked')
     expect(series!.sql).toContain('"event_series"."user_id" = $1')
     expect(series!.sql).toContain('series_not_linked')
-    expect(entries!.sql).toContain('"measure_entries"."user_id" = $1')
-    for (const condition of [events!, series!, entries!]) {
+    for (const condition of [events!, series!]) {
       expect(condition.params[0]).toBe(OWNER)
     }
   })
@@ -138,18 +130,6 @@ describe('savedSeriesSince', () => {
     expect(await savedSeriesSince(OWNER, SINCE, wanted)).toEqual(row)
     expect(await savedSeriesSince(OWNER, SINCE, wanted)).toBeNull()
     expect(await savedSeriesSince(OWNER, SINCE, wanted)).toBeNull()
-  })
-})
-
-describe('savedMeasureEntrySince', () => {
-  const wanted = { measureId: 'm', value: 80, localDate: '2031-03-12' }
-
-  it('answers the row or null, scoped to the person', async () => {
-    chain.answers.push([{ id: 'x', ...wanted }], [])
-
-    expect(await savedMeasureEntrySince(OWNER, SINCE, wanted)).toEqual({ id: 'x', ...wanted })
-    expect(await savedMeasureEntrySince(OWNER, SINCE, wanted)).toBeNull()
-    expect(conditions()[0]!.sql).toContain('"measure_entries"."user_id" = $1')
   })
 })
 

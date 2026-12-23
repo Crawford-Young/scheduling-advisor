@@ -197,7 +197,6 @@ vi.mock('@/server/queries/chat-retry', () => ({
         change: createdAt >= since ? 'added' : 'changed',
       })),
     series: [],
-    measureEntries: [],
   })),
   savedEventSince: vi.fn(
     async (_userId: string, since: Date, wanted: { title: string; startAt: Date }) => {
@@ -210,6 +209,12 @@ vi.mock('@/server/queries/chat-retry', () => ({
       return row === undefined ? null : { ...row, endAt: null, allDay: false, seriesId: null }
     },
   ),
+}))
+// No measure entry here: `getCyEntriesSince` has its own tests.
+vi.mock('@/server/queries/cy-goals', () => ({
+  getCyEntriesSince: vi.fn(async () => []),
+  getCyGoals: vi.fn(),
+  getCyMeasure: vi.fn(),
 }))
 vi.mock('@/server/chat-action-writes', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/chat-action-writes')>()),
@@ -308,7 +313,6 @@ vi.mock('@/server/actions/events', () => ({
   deleteEvent: vi.fn(),
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
-vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 // #886: reading a finished reply's text (its parts array; stored rows are
 // strings) throws while `failExtract` is set.

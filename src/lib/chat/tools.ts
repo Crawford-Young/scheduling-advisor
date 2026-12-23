@@ -6,7 +6,7 @@ import { zonedWeekBounds, zonedWeekBoundsForDay, type WeekBounds } from '@/lib/w
 import { listTrackedSeries, toHabitToolSummary } from '@/lib/habits'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
-import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
+import { getCyEntriesSince, getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { createEvent } from '@/server/actions/events'
 import { CHAT_FIXED_REFUSAL, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
@@ -22,6 +22,7 @@ import { cleanModelDetails } from '@/lib/chat/model-details'
 import { alreadyDoneForModel } from '@/lib/chat/already-done'
 import {
   ALREADY_DELETED,
+  buildRetryNote,
   savedEntry,
   savedProposal,
   updateLeft,
@@ -289,6 +290,14 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
 }
 
 /**
+ * The note a Retry opens with. Built here, since only this module reads goal
+ * data for Cy (tests/unit/goals-privacy.test.ts).
+ */
+export async function retryNote(turn: RetryTurn): Promise<string> {
+  return buildRetryNote(turn, await getCyEntriesSince(turn.since))
+}
+
+/**
  * Chat tool factory. `userId` is the route's already-authenticated session id
  * (never client-supplied). It scopes the reads (getWeekSchedule, getHabits,
  * updateEvent's and deleteEvent's read of their target, and the user's
@@ -514,7 +523,7 @@ export function buildChatTools(
         if (measure === null) return MEASURE_NOT_FOUND
         const proposal = buildMeasureProposal(measure, input, localDateKey(new Date(), timeZone))
         if (retry === null || isToolError(proposal)) return proposal
-        return (await savedEntry(retry, measure, proposal)) ?? proposal
+        return savedEntry(await getCyEntriesSince(retry.since), measure, proposal) ?? proposal
       },
       toModelOutput: ({ output }) => ({
         type: 'json',
