@@ -2,12 +2,13 @@ import type { Metadata } from 'next'
 import { Bell, CalendarClock, Users } from 'lucide-react'
 import Link from 'next/link'
 
-import { signIn } from '@/auth'
+import { auth, signIn, signOut } from '@/auth'
 import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
 import { loginCallbackTarget } from '@/lib/login-callback'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
-import { MagneticButton } from '@/lib/ui'
+import { Button, MagneticButton } from '@/lib/ui'
+import { ensureDefaultUsername } from '@/server/default-username'
 
 export const metadata: Metadata = publicPageMetadata({
   path: '/login',
@@ -46,10 +47,64 @@ interface LoginPageProps {
  * signs in to the home page. It rides in a hidden field, and the action
  * checks it again: a forged POST can put anything there.
  */
+/**
+ * What to call someone already signed in: their display name, else their
+ * username, never their email. None when the session has no person behind it.
+ */
+async function signedInName(): Promise<string | null> {
+  const user = (await auth())?.user
+  if (!user?.id) return null
+  return user.name || (await ensureDefaultUsername(user.id))
+}
+
+interface SignedInProps {
+  readonly name: string
+  readonly callbackUrl: string
+  readonly connectRefused: boolean
+}
+
+/**
+ * One Google account per person at sign-in (docs/agents/auth-and-google.md):
+ * someone already signed in gets Continue and Sign out, never the Google
+ * button. A refused link lands here too (`src/server/google-link-refusal.ts`),
+ * from a calendar connect with `?google=connect`.
+ */
+function SignedIn({ name, callbackUrl, connectRefused }: SignedInProps): React.JSX.Element {
+  return (
+    <div className="flex w-full flex-col items-center gap-3 text-center">
+      {connectRefused && (
+        <p role="status" className="text-foreground text-sm font-medium">
+          Connect the Google account you sign in with.
+        </p>
+      )}
+      <p className="text-muted-foreground text-sm leading-relaxed">
+        {`You're signed in as ${name}. Sign out first to use another Google account.`}
+      </p>
+      {/* Never buttonVariants() here: the ui barrel is a client module. */}
+      <Button asChild size="lg" className="w-full">
+        <Link href={callbackUrl}>Continue</Link>
+      </Button>
+      <form
+        className="w-full"
+        action={async () => {
+          'use server'
+          await signOut({ redirectTo: '/login' })
+        }}
+      >
+        <Button type="submit" variant="outline" size="lg" className="w-full">
+          Sign out
+        </Button>
+      </form>
+    </div>
+  )
+}
+
 export default async function LoginPage({
   searchParams,
 }: LoginPageProps): Promise<React.JSX.Element> {
-  const callbackUrl = loginCallbackTarget((await searchParams).callbackUrl)
+  const params = await searchParams
+  const callbackUrl = loginCallbackTarget(params.callbackUrl)
+  const name = await signedInName()
   return (
     <main className="bg-background relative flex min-h-dvh flex-col items-center justify-center px-4">
       <LoginAmbient />
@@ -72,51 +127,59 @@ export default async function LoginPage({
           ))}
         </ul>
 
-        <form
-          className="flex w-full flex-col items-center gap-3"
-          action={async (formData: FormData) => {
-            'use server'
-            const back = formData.get('callbackUrl')
-            await signIn('google', {
-              redirectTo: loginCallbackTarget(typeof back === 'string' ? back : undefined),
-            })
-          }}
-        >
-          <input type="hidden" name="callbackUrl" value={callbackUrl} />
-          <MagneticButton
-            type="submit"
-            variant="outline"
-            size="lg"
-            className="flex w-full items-center justify-center gap-3"
+        {name ? (
+          <SignedIn
+            name={name}
+            callbackUrl={callbackUrl}
+            connectRefused={params.google === 'connect'}
+          />
+        ) : (
+          <form
+            className="flex w-full flex-col items-center gap-3"
+            action={async (formData: FormData) => {
+              'use server'
+              const back = formData.get('callbackUrl')
+              await signIn('google', {
+                redirectTo: loginCallbackTarget(typeof back === 'string' ? back : undefined),
+              })
+            }}
           >
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor">
-              <path
-                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                fill="#4285F4"
-              />
-              <path
-                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                fill="#34A853"
-              />
-              <path
-                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                fill="#FBBC05"
-              />
-              <path
-                d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                fill="#EA4335"
-              />
-            </svg>
-            Continue with Google
-          </MagneticButton>
-          {/* True to the code: sign-in asks only for `openid email profile`;
+            <input type="hidden" name="callbackUrl" value={callbackUrl} />
+            <MagneticButton
+              type="submit"
+              variant="outline"
+              size="lg"
+              className="flex w-full items-center justify-center gap-3"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor">
+                <path
+                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                  fill="#4285F4"
+                />
+                <path
+                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  fill="#34A853"
+                />
+                <path
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                  fill="#FBBC05"
+                />
+                <path
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  fill="#EA4335"
+                />
+              </svg>
+              Continue with Google
+            </MagneticButton>
+            {/* True to the code: sign-in asks only for `openid email profile`;
               calendar access is the separate connect flow
               (docs/agents/auth-and-google.md). Change this when that changes. */}
-          <p className="text-muted-foreground text-center text-xs leading-relaxed">
-            Signing in shares your name, email address and profile photo. Google asks about your
-            calendar only if you connect it later.
-          </p>
-        </form>
+            <p className="text-muted-foreground text-center text-xs leading-relaxed">
+              Signing in shares your name, email address and profile photo. Google asks about your
+              calendar only if you connect it later.
+            </p>
+          </form>
+        )}
 
         {/*
           A signed-out visitor or crawler reaches the policy pages by following

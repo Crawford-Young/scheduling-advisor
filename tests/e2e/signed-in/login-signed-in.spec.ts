@@ -1,0 +1,59 @@
+import { SEEDED_USER } from '../support/e2e-config'
+import { axeViolations } from '../support/axe'
+import { expect, test } from '../support/signed-in'
+
+// One Google account per person at sign-in (docs/agents/auth-and-google.md):
+// /login for someone already signed in offers Continue and Sign out, never the
+// Google button, at phone width and with no axe violations in either theme.
+const PHONE_VIEWPORT = { width: 375, height: 812 }
+const THEMES = ['light', 'dark'] as const
+const SETTLE_TIMEOUT_MS = 10_000
+const SIGNED_IN_AS = `You're signed in as ${SEEDED_USER.name}. Sign out first to use another Google account.`
+
+test('/login signed in offers Continue to the page it was sent from, and no Google button', async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE_VIEWPORT)
+  await page.goto('/login?callbackUrl=%2Fevents')
+
+  await expect(page.getByText(SIGNED_IN_AS)).toBeVisible()
+  await expect(page.getByText(SEEDED_USER.email)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Continue with Google' })).toHaveCount(0)
+  const continueLink = page.getByRole('link', { name: 'Continue' })
+  await expect(continueLink).toHaveAttribute('href', '/events')
+
+  await continueLink.click()
+  await expect(page).toHaveURL(/\/events$/)
+})
+
+test('/login signed in shows the connect message after a calendar connect', async ({ page }) => {
+  await page.goto('/login?google=connect')
+
+  await expect(page.getByRole('status')).toHaveText('Connect the Google account you sign in with.')
+  await expect(page.getByText(SIGNED_IN_AS)).toBeVisible()
+})
+
+test('Sign out on /login signs out and offers Google again', async ({ page }) => {
+  await page.goto('/login')
+
+  await page.getByRole('button', { name: 'Sign out' }).click()
+
+  await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible()
+  await expect(page.getByText(SIGNED_IN_AS)).toHaveCount(0)
+  await expect(page).toHaveURL(/\/login$/)
+})
+
+for (const theme of THEMES) {
+  test(`/login signed in has no WCAG AA axe violations at 375px in the ${theme} theme`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(PHONE_VIEWPORT)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await page.goto('/login?google=connect')
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
+}

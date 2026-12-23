@@ -8,12 +8,14 @@ const { mockHandleFeedback, mockHandlers } = vi.hoisted(() => ({
 vi.mock('@/server/feedback', () => ({ handleFeedbackRequest: mockHandleFeedback }))
 vi.mock('@/auth', () => ({ handlers: mockHandlers }))
 
+import { NextRequest } from 'next/server'
 import manifest from '@/app/manifest'
 import sitemap from '@/app/sitemap'
 import { GET as health } from '@/app/api/health/route'
 import { POST as feedback } from '@/app/api/feedback/route'
 import * as nextAuthRoute from '@/app/api/auth/[...nextauth]/route'
 import { webAppManifest } from '@/lib/web-app-manifest'
+import { noteGoogleRefusal } from '@/server/google-link-refusal'
 import { SITE_URL, STATIC_ROUTES } from '@/lib/site-routes'
 
 describe('small app routes', () => {
@@ -42,8 +44,31 @@ describe('small app routes', () => {
     expect(mockHandleFeedback).toHaveBeenCalledWith(req)
   })
 
-  it('the Auth.js route re-exports the handlers GET and POST', () => {
-    expect(nextAuthRoute.GET).toBe(mockHandlers.GET)
-    expect(nextAuthRoute.POST).toBe(mockHandlers.POST)
+  // One Google account per person at sign-in: the handlers run inside the
+  // refusal wrapper (src/server/google-link-refusal.ts, tested there).
+  it('the Auth.js route hands GET and POST to the handlers and returns their response', async () => {
+    const got = new Response('get')
+    const posted = new Response('post')
+    mockHandlers.GET.mockResolvedValueOnce(got)
+    mockHandlers.POST.mockResolvedValueOnce(posted)
+    const get = new NextRequest('http://localhost/api/auth/session')
+    const post = new NextRequest('http://localhost/api/auth/signout', { method: 'POST' })
+
+    expect(await nextAuthRoute.GET(get)).toBe(got)
+    expect(await nextAuthRoute.POST(post)).toBe(posted)
+    expect(mockHandlers.GET).toHaveBeenCalledWith(get)
+    expect(mockHandlers.POST).toHaveBeenCalledWith(post)
+  })
+
+  it('the Auth.js callback lands a refused Google link on /login', async () => {
+    mockHandlers.GET.mockImplementationOnce(async () => {
+      noteGoogleRefusal('sign-in')
+      return Response.redirect('http://localhost/api/auth/error?error=Configuration')
+    })
+    const callback = new NextRequest('http://localhost/api/auth/callback/google')
+
+    const response = await nextAuthRoute.GET(callback)
+
+    expect(response.headers.get('location')).toBe('http://localhost/login')
   })
 })
