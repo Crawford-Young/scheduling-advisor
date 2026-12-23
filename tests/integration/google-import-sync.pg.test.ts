@@ -4454,6 +4454,54 @@ describe('#1116: an RDATE a rule at the same start replaces keeps its session', 
     })
   }
 
+  // The plan read the row as removable, so it also fills the slot from the rule:
+  // the delete then spares the row, and both would stand at one time.
+  for (const why of ['checked in', 'edited'] as const) {
+    it(`a row the person ${why} mid-run rolls the run back, and the next one leaves one session`, async () => {
+      const link = await importRdate()
+      const row = (await eventById(link.eventId))!
+      const before = await calendarState()
+      read.listGoogleEvents.mockResolvedValueOnce(
+        listed([master('"m2"', [TUESDAYS_AND_FRIDAYS])], TOKEN_2),
+      )
+      const changed = justBefore('with "guard"', () =>
+        why === 'checked in'
+          ? db.insert(checkIns).values({
+              userId: OWNER,
+              seriesId: row.seriesId,
+              eventId: row.id,
+              occurredAt: FRIDAY,
+              results: [],
+            })
+          : db
+              .update(events)
+              .set({ title: 'Swim, my way', updatedAt: new Date(LATER.getTime() + 60_000) })
+              .where(eq(events.id, row.id)),
+      )
+
+      expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({ kind: 'lost-lease' })
+
+      expect(changed()).toBe(true)
+      expect(await startsOn('2027-01-08')).toEqual([FRIDAY.toISOString()])
+      expect(await startsOn('2027-01-15')).toEqual([])
+      expect(await linkOf(FRIDAY_ID)).toMatchObject({ state: 'active', eventId: row.id })
+      expect((await calendarState())!.syncToken).toBe(before!.syncToken)
+
+      const next = new Date(LATER.getTime() + HOUR_MS)
+      await run([master('"m2"', [TUESDAYS_AND_FRIDAYS])], TOKEN_2, next)
+      expect(await startsOn('2027-01-08')).toEqual([FRIDAY.toISOString()])
+      expect(await startsOn('2027-01-15')).toHaveLength(1)
+      if (why === 'checked in') {
+        expect(await eventById(row.id)).toBeDefined()
+        expect(await linkOf(FRIDAY_ID)).toMatchObject({ state: 'detached', eventId: row.id })
+      } else {
+        // As an edit between runs: Google's change wins, the rule's session replaces it.
+        expect(await eventById(row.id)).toBeUndefined()
+        expect(await linkOf(FRIDAY_ID)).toBeUndefined()
+      }
+    })
+  }
+
   it('a session the person deleted stays deleted, through a later change too', async () => {
     const link = await importRdate()
     await db.delete(events).where(eq(events.id, link.eventId!))

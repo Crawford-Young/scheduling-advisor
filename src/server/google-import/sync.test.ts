@@ -3517,14 +3517,14 @@ describe('the batch', () => {
     const statements = batchCalls().map((call) => shape(call.sql))
     // After the event delete and the detach of the links of rows it spared (#399),
     // and after the event inserts, before the upsert that may hand the row to another id.
-    expect(statements[9]).toBe(
+    expect(statements[10]).toBe(
       'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
         ' and "google_event_links"."google_event_id" in (?)' +
         ' and "google_event_links"."kind" in (?, ?)' +
         ' and "google_event_links"."state" = ?)',
     )
-    expect(batchCalls()[9]!.params).toEqual([
+    expect(batchCalls()[10]!.params).toEqual([
       USER,
       CAL,
       'weekend_20261103T140000Z',
@@ -3532,7 +3532,7 @@ describe('the batch', () => {
       'override',
       'active',
     ])
-    expect(statements[10]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('retags the deleted rows’ instance links after the drops, before the upsert (#765)', async () => {
@@ -3545,10 +3545,10 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const statements = batchCalls().map((call) => shape(call.sql))
-    expect(statements[9]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[10]).toMatch(/^delete from "google_event_links"/)
     // Only this calendar's target-less instance links the person's delete left:
     // a link Google's delete released follows Google, and an active one is the upsert's.
-    expect(statements[10]).toBe(
+    expect(statements[11]).toBe(
       'update "google_event_links" set "kind" = ?, "state" = ?, "suppression" = ?, "updated_at" = ?' +
         ' where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
@@ -3558,7 +3558,7 @@ describe('the batch', () => {
         ' and "google_event_links"."event_id" is null' +
         ' and "google_event_links"."released_at" is null)',
     )
-    expect(batchCalls()[10]!.params).toEqual([
+    expect(batchCalls()[11]!.params).toEqual([
       'override',
       'suppressed',
       'deleted',
@@ -3570,7 +3570,7 @@ describe('the batch', () => {
       'suppressed',
       'detached',
     ])
-    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[12]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('moves adopted rows into their series after the series, before the link writes (#756)', async () => {
@@ -3594,22 +3594,22 @@ describe('the batch', () => {
     // The series rows exist first (the foreign key), the event inserts have run, and the
     // dropped links go after: the adopted row is still linked while it moves.
     expect(statements[1]).toMatch(/^insert into "event_series"/)
-    expect(statements[8]).toMatch(/^insert into "events"/)
+    expect(statements[9]).toMatch(/^insert into "events"/)
     const adopt =
       'update "events" set "series_id" = ? where ("events"."user_id" = ?' +
       ' and "events"."id" in (?, ?) and "events"."series_id" is null' +
       ' and "events"."id" in (select "event_id" from "google_event_links"' +
       ' where ("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)))'
-    expect(statements[9]).toBe(adopt)
-    expect(batchCalls()[9]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
-    expect(statements[10]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
-    expect(batchCalls()[10]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
+    expect(statements[10]).toBe(adopt)
+    expect(batchCalls()[10]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
+    expect(statements[11]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
+    expect(batchCalls()[11]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
     // The row's own stamp stays: adopting it is not an edit of it.
-    expect(statements[9]).not.toContain('updated_at')
-    expect(statements[11]).toMatch(/^delete from "google_event_links"/)
-    expect(statements[12]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[10]).not.toContain('updated_at')
+    expect(statements[12]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[13]).toMatch(/^insert into "google_event_links"/)
     // An adoption's update is the series' text: its link stays as the plan wrote it (#419).
-    expect(statements[13]).toMatch(/^update "events" set .*"updated_at" = \?/)
+    expect(statements[14]).toMatch(/^update "events" set .*"updated_at" = \?/)
     expect(callsMatching(/^update "google_event_links" set "state" = .* not exists /)).toEqual([])
   })
 
@@ -3707,7 +3707,7 @@ describe('the batch', () => {
     ' where (("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)' +
     ' and "google_event_links"."google_event_id" in '
 
-  it('detaches, right after the delete, an active link still naming a row the delete spared (#399)', async () => {
+  it('detaches, after the delete and its checks, an active link still naming a row the delete spared (#399)', async () => {
     const plan = everyWrite()
     const [dentist] = plan.links
     vi.mocked(planSync).mockReturnValueOnce({
@@ -3728,12 +3728,12 @@ describe('the batch', () => {
     // SET NULL), so only a spared row's link (fixed, completed, started, checked in
     // or edited mid-run) still names it, and stays detached, owning it, unreleased:
     // the upsert below leaves a link no longer active alone.
-    expect(statements[deleted + 1]).toBe(
+    expect(statements[deleted + 2]).toBe(
       DETACH_SPARED +
         '(?, ?) and "google_event_links"."state" = ?' +
         ' and "google_event_links"."event_id" in (?))',
     )
-    expect(batchCalls()[deleted + 1]!.params).toEqual([
+    expect(batchCalls()[deleted + 2]!.params).toEqual([
       'detached',
       NOW.toISOString(),
       USER,
@@ -3743,7 +3743,7 @@ describe('the batch', () => {
       'active',
       EVENT,
     ])
-    expect(statements[deleted + 2]).toMatch(/^insert into "events"/)
+    expect(statements[deleted + 3]).toMatch(/^insert into "events"/)
   })
 
   it.each<[string, (plan: SyncPlan) => Partial<SyncPlan>]>([
@@ -3933,6 +3933,35 @@ describe('the batch', () => {
     expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
   })
 
+  it('rolls the batch back when a dropped RDATE’s row was spared mid-run (cybond-specs#1116)', async () => {
+    const plan = everyWrite()
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      linkDeletes: ['weekend_20261103T140000Z'],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const deleted = statements.findIndex((sql) =>
+      sql.startsWith('delete from "events" where ("events"."user_id" = ? and "events"."id" in'),
+    )
+    // Before the spared rows' links are detached, or it would never see one. Only
+    // an RDATE's own link: a dropped instance or exception keeps its spared row.
+    expect(statements[deleted + 1]).toBe(
+      SPARED_RETARGET.replace(/\)$/, ' and "google_event_links"."etag" = ?)'),
+    )
+    expect(batchCalls()[deleted + 1]!.params).toEqual([
+      USER,
+      CAL,
+      'weekend_20261103T140000Z',
+      'active',
+      EVENT,
+      'rdate',
+    ])
+    expect(statements[deleted + 2]).toMatch(/^update "google_event_links" set "state" = \?/)
+  })
+
   // #407 round 4: the lease guard, the batch's first statement, passed, so the
   // batch ran within the lease; only that guard's division by zero can be read as
   // LeaseExpired. A spared row's own SQLSTATE always ends as a lost lease.
@@ -3963,6 +3992,7 @@ describe('the batch', () => {
 
   it.each<[string, (plan: SyncPlan) => Partial<SyncPlan>]>([
     ['the plan deletes no row', (plan) => ({ eventDeletes: [], links: retargeted(plan) })],
+    ['no row goes with a dropped link', () => ({ eventDeletes: [], linkDeletes: ['weekend_1'] })],
     ['the active link names the deleted row', () => ({})],
     [
       'the link is written target-less',

@@ -61,6 +61,7 @@ import {
   planSync,
   FIRST_TIME_WALK_MS,
   seriesMatchKey,
+  RDATE_ETAG,
   seriesTimes,
   uidKey,
   uidKeyOf,
@@ -1502,20 +1503,26 @@ function batchOf(
         ? [link.googleEventId]
         : [],
     )
-    for (const ids of chunks(retargeted)) {
-      writes.push(
-        db
-          .select({ matched: sql<number>`ln((count(*) = 0)::int)` })
-          .from(googleEventLinks)
-          .where(
-            and(
-              ownLinks(userId, calendarId),
-              inArray(googleEventLinks.googleEventId, ids),
-              eq(googleEventLinks.state, 'active'),
-              inArray(googleEventLinks.eventId, plan.eventDeletes),
-            ),
+    const noneSpared = (ids: string[], ...only: SQL[]) =>
+      db
+        .select({ matched: sql<number>`ln((count(*) = 0)::int)` })
+        .from(googleEventLinks)
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.googleEventId, ids),
+            eq(googleEventLinks.state, 'active'),
+            inArray(googleEventLinks.eventId, plan.eventDeletes),
+            ...only,
           ),
-      )
+        )
+    for (const ids of chunks(retargeted)) writes.push(noneSpared(ids))
+    // The same for an RDATE Google dropped (cybond-specs#1116): the plan counted
+    // its row as gone and may fill that slot from the rule, so a row the delete
+    // spared would stand beside its replacement. The next run reads it afresh: a
+    // kept row holds the slot, its link detached.
+    for (const ids of chunks(plan.linkDeletes)) {
+      writes.push(noneSpared(ids, eq(googleEventLinks.etag, RDATE_ETAG)))
     }
     // The links of rows that delete spared (#399): a row it removed took its
     // link's `event_id` with it (ON DELETE SET NULL), so an active link the plan
