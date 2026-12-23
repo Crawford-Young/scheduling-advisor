@@ -435,6 +435,16 @@ describe('days that are not rebuilt one for one', () => {
     expect(new Set(upcoming.map((row) => row.visibility))).toEqual(new Set(['friends']))
   })
 
+  it('the last planned session is as private as the one 22 hours after it on its day', async () => {
+    const seriesId = await seedSeries({ byHand: { [HAND]: { visibility: 'private' } } })
+
+    // Nothing is planned after 00:00 on that day, so only the reach finds its 22:00.
+    await changeRule(seriesId, { startMinutes: 0, until: at(HAND, 12) })
+
+    expect(await rowsOn(seriesId, HAND)).toEqual(['00: private location description n1 n2'])
+    expect(dayOf((await sessionsOf(seriesId)).at(-1)!.startAt!)).toBe(HAND)
+  })
+
   it('"Every <Weekday>" leaves the other weekdays’ sessions as they were', async () => {
     const seriesId = await seedSeries({ byHand: { [DAY_AFTER]: { visibility: 'private' } } })
     const before = await sessionOn(seriesId, DAY_AFTER)

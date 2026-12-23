@@ -24,6 +24,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { waitForFirstLoadSettled } from '../support/first-load'
 
 // cybond-specs#30, #53, #802: /events lists every series and one-off in one
 // scrolling list of three groups (Recurring, Upcoming, Past), each under an h2
@@ -164,7 +165,7 @@ async function openEvents(page: Page, path = '/events'): Promise<void> {
   await waitForHydration(page, 'h2 > button[aria-expanded]')
   // A first load refreshes once for the time zone, and that commit writes the
   // page's own address back: a jump made before it loses its hash.
-  await page.waitForSelector('html[data-tz-sync="settled"]', { state: 'attached' })
+  await waitForFirstLoadSettled(page)
 }
 
 /** Picks a toolbar Select option, retried until hydration makes the trigger live. */

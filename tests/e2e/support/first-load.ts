@@ -51,18 +51,32 @@ export function assertRefreshBodyLanded(failure: Error | null, pathname: string)
 }
 
 /**
+ * Resolves once a loaded page's time-zone refresh has COMMITTED (at once when
+ * none was needed) and no view transition is running.
+ *
+ * `ViewerTimeZoneSync` sets `data-tz-sync="settled"` on `<html>` from an
+ * effect, after its refresh transition has committed, so waiting for it is
+ * waiting for the commit. A view transition the commit starts has begun by
+ * then, so `activeViewTransition == null` afterwards is a true idle check: no
+ * press hits `<html>` (#822).
+ */
+export async function waitForFirstLoadSettled(page: Page): Promise<void> {
+  await page.waitForSelector(SETTLED_SELECTOR, { state: 'attached', timeout: SETTLE_TIMEOUT_MS })
+  await page.waitForFunction(
+    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
+    undefined,
+    { timeout: SETTLE_TIMEOUT_MS },
+  )
+}
+
+/**
  * Opens `url` (a first load of a fresh context, the only one that refreshes)
  * and resolves once the time-zone refresh has COMMITTED and no view
  * transition is running.
  *
  * Reading the response body (`refresh.finished()`) is before React commits the
  * refresh, and `networkidle` does not re-arm on the same document, so neither
- * says the refresh is on screen. `ViewerTimeZoneSync` sets
- * `data-tz-sync="settled"` on `<html>` from an effect, after its refresh
- * transition has committed (at once when no refresh is needed), so waiting for
- * it is waiting for the commit. A view transition the commit starts has begun
- * by then, so `activeViewTransition == null` afterwards is a true idle check:
- * no press hits `<html>` (#822).
+ * says the refresh is on screen: `waitForFirstLoadSettled` does.
  */
 export async function openAfterFirstLoad(
   page: Page,
@@ -79,10 +93,5 @@ export async function openAfterFirstLoad(
     page.goto(url, { timeout }),
   ])
   assertRefreshBodyLanded(await refresh.finished(), target.pathname)
-  await page.waitForSelector(SETTLED_SELECTOR, { state: 'attached', timeout: SETTLE_TIMEOUT_MS })
-  await page.waitForFunction(
-    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
-    undefined,
-    { timeout: SETTLE_TIMEOUT_MS },
-  )
+  await waitForFirstLoadSettled(page)
 }

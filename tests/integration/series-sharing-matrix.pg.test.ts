@@ -119,16 +119,6 @@ const PATHS: readonly Path[] = [
       saveSeries(seriesId, { ...change, startMinutes: NEW_START_MINUTES }),
   },
   {
-    path: 'an /events save with a new time in another zone',
-    write: (seriesId, change) =>
-      saveSeries(seriesId, {
-        ...change,
-        startMinutes: NEW_START_MINUTES,
-        // 22:00 in New York is already the next day there.
-        timeZone: 'Europe/Berlin',
-      }),
-  },
-  {
     path: 'an /events save with a new time and a weekday with its own blocks',
     write: (seriesId, change) =>
       saveSeries(seriesId, {
