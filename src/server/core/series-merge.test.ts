@@ -544,6 +544,37 @@ describe('undoSeriesMergeFor', () => {
     }
   })
 
+  it('holds the kept events the merged series made to the source each goes back to', async () => {
+    stored({ merge: { sources: sources.map((source) => ({ ...source, sharingBefore: [] })) } })
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    const statements = batched()
+    const made = statements.findIndex((call) =>
+      /^update "events" set "visibility" .* from "event_series"/.test(call.sql),
+    )
+    const passedOn = statements.findIndex((call) =>
+      call.sql.includes('update "series_merges" set "sources"'),
+    )
+    // After the sources have their own sharing back; never the moved event, which has its own.
+    expect(made).toBe(passedOn + 1)
+    expect(statements[made]!.sql).not.toContain('"updated_at" =')
+    expect(shape(statements[made]!.sql)).toContain(
+      'where ("events"."user_id" = ? and "events"."id" in (?) and "event_series"."id" = "events"."series_id" and "event_series"."user_id" = ?)',
+    )
+    expect(statements[made]!.params).toEqual([USER, KEPT, USER])
+  })
+
+  it('holds none of them for a merge recorded without its events’ sharing', async () => {
+    stored()
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(batched().some((call) => call.sql.includes('update "events" set "visibility"'))).toBe(
+      false,
+    )
+  })
+
   it('answers Not found for a merge that is not the caller’s or was undone', async () => {
     stored({ merge: null })
 

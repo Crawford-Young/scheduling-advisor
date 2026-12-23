@@ -28,6 +28,7 @@ import {
   seriesMerges,
   users,
 } from '@/db/schema'
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { SERIES_MERGED } from '@/lib/refusals'
 import { VISIBILITY_STRICTNESS } from '@/lib/series-merge'
 import { unlinkSeries } from '@/server/actions/goal-links'
@@ -409,6 +410,11 @@ function zonedDay(at: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: ZONE }).format(at)
 }
 
+/** The local weekday of `at` in ZONE, Sunday 0. */
+function zonedWeekday(at: Date): number {
+  return new Date(`${zonedDay(at)}T00:00:00Z`).getUTCDay()
+}
+
 /**
  * Merges `first` and `second`, then has generation write the merged series'
  * later weeks again, as it does once time passes: the rows after the cut
@@ -679,6 +685,12 @@ async function setAllVisibility(
   ).toHaveProperty('data')
 }
 
+/** Whether the merge record says the person set the sharing through the merged series. */
+async function marked(mergeId: string): Promise<boolean> {
+  const [record] = await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId))
+  return record!.sources.some((source) => source.sharingSet === true)
+}
+
 async function undone(mergeId: string): Promise<void> {
   expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
 }
@@ -841,6 +853,88 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
       await noSessionLooserThan(push)
     },
   )
+
+  it('keeps no mark from an edit that was refused, so Undo gives each source its own back', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const [first, second] = await eventsOf(id)
+    await db.update(events).set({ fixed: true }).where(eq(events.id, first!.id))
+
+    const refused = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: second!.id, fields: { visibility: 'private' } },
+      { unlessFixed: true },
+    )
+
+    expect(refused).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(await marked(mergeId)).toBe(false)
+    await undone(mergeId)
+    expect(await seriesSharing(push)).toEqual(PUBLIC_SHOWN)
+    expect(await seriesSharing(pull)).toEqual(PRIVATE_SHOWN)
+  })
+
+  it.each([
+    'all in series',
+    'all in series, unless fixed',
+    'the series form',
+    'the series form, with a new title',
+    'the series form, with a new time',
+  ] as const)('marks the merge when an edit through %s is written', async (path) => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const [row] = await eventsOf(id)
+    const all = { eventId: row!.id, fields: { visibility: 'friends' } }
+    const form = { id, visibility: 'friends' }
+    expect(await marked(mergeId)).toBe(false)
+
+    const edits: Record<typeof path, () => Promise<unknown>> = {
+      'all in series': () => updateSeriesOccurrencesFor(OWNER, all),
+      'all in series, unless fixed': () =>
+        updateSeriesOccurrencesFor(OWNER, all, { unlessFixed: true }),
+      'the series form': () => updateSeriesFor(OWNER, form),
+      'the series form, with a new title': () =>
+        updateSeriesFor(OWNER, { ...form, title: 'Training' }),
+      'the series form, with a new time': () =>
+        updateSeriesFor(OWNER, { ...form, startMinutes: LATER_HOUR * MINUTES_PER_HOUR }),
+    }
+    expect(await edits[path]()).toHaveProperty('data')
+
+    expect(await marked(mergeId)).toBe(true)
+  })
+
+  it('holds a done session the merged series made to the source it goes back to', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const made = await regenerated(id)
+    await setAllVisibility(id, 'friends')
+    const done = made.slice(0, 2).map((row) => row.id)
+    await db.update(events).set({ status: 'completed' }).where(inArray(events.id, done))
+    await setAllVisibility(id, 'private')
+    expect((await sharingOf(done[0]!)).visibility).toBe('friends')
+
+    await undone(mergeId)
+
+    for (const eventId of done) expect((await sharingOf(eventId)).visibility).toBe('private')
+    await noSessionLooserThan(push)
+    await noSessionLooserThan(pull)
+  })
+
+  it('holds a done session opened up by itself to its source, with no sharing set since', async () => {
+    const { push, pull } = await seedPair(FRIENDS_NO_PLACE, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const made = await regenerated(id)
+    const monday = made.find((row) => zonedWeekday(row.startAt!) === MONDAY)!
+    const tuesday = made.find((row) => zonedWeekday(row.startAt!) === TUESDAY)!
+    for (const row of [monday, tuesday]) {
+      await editAlone(row.id, PUBLIC_SHOWN)
+      await db.update(events).set({ status: 'completed' }).where(eq(events.id, row.id))
+    }
+
+    await undone(mergeId)
+
+    expect(await sharingOf(monday.id)).toEqual(FRIENDS_NO_PLACE)
+    expect(await sharingOf(tuesday.id)).toEqual(PRIVATE_SHOWN)
+  })
 
   it('gives a public source back as public after only a rename in the series form', async () => {
     const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)

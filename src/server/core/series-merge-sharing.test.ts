@@ -18,26 +18,27 @@ vi.mock('@/db', async () => {
   }
 })
 
-import { hasSharingRecord, noteSharingSet } from '@/server/series-merge-sharing'
+import { hasSharingRecord, sharingSetMark } from '@/server/core/series-merge-sharing'
 
 const USER = 'user-a'
 const SERIES = 'aaaaaaaa-0000-4000-8000-000000000001'
 const LEGACY = { seriesId: SERIES, untilBefore: null, updatedAtBefore: '2026-03-01T00:00:00.000Z' }
 
 beforeEach(() => {
+  vi.resetAllMocks()
   calls.length = 0
 })
 
-describe('noteSharingSet', () => {
-  it('marks only the caller’s own standing merges into the series, in one statement', async () => {
-    await noteSharingSet(USER, SERIES)
+describe('sharingSetMark', () => {
+  it('marks only the caller’s own standing merges into a series this transaction wrote', async () => {
+    await (sharingSetMark(USER, SERIES) as unknown as PromiseLike<unknown>)
 
     expect(calls).toHaveLength(1)
     expect(calls[0]!.sql).toContain(`'{"sharingSet": true}'::jsonb`)
     expect(calls[0]!.sql).toContain(
-      'where ("series_merges"."user_id" = $1 and "series_merges"."undone_at" is null and "series_merges"."target_series_id" in ($2))',
+      'where ("series_merges"."user_id" = $1 and "series_merges"."undone_at" is null and "series_merges"."target_series_id" in ($2) and exists (select "id" from "event_series" where ("event_series"."id" = $3 and "event_series"."user_id" = $4 and "event_series".xmin = pg_current_xact_id()::xid)))',
     )
-    expect(calls[0]!.params).toEqual([USER, SERIES])
+    expect(calls[0]!.params).toEqual([USER, SERIES, SERIES, USER])
   })
 })
 

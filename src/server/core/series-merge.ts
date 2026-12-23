@@ -49,9 +49,10 @@ import { googleLinkedSeries } from '@/server/google-import/links'
 import {
   eventSharingBack,
   hasSharingRecord,
+  madeEventsHeld,
   moveWithSharing,
   sourceSharingKept,
-} from '@/server/series-merge-sharing'
+} from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // Merging series (cybond-specs#57, slice 2, docs/agents/series-and-habits.md):
@@ -632,10 +633,11 @@ export async function undoableMergesFor(
  * with its edits.
  *
  * Sharing goes back too, never looser than the person last set it: a moved
- * event untouched since has its own again (`eventSharingBack`), and a source
+ * event untouched since has its own again (`eventSharingBack`), a source
  * and its moved events are held to the merged series' only when it was set
- * through that series since (`sourceSharingKept`). A merge recorded without its events' sharing undoes
- * without either.
+ * through that series since (`sourceSharingKept`), and an event the merged
+ * series made is held to the source it goes to (`madeEventsHeld`). A merge
+ * recorded without its events' sharing undoes without any of these.
  *
  * ONE `db.batch`, so it applies fully or not at all. In order: the merged
  * series' row locked (`for update`), first, as a generation claim and a
@@ -646,7 +648,8 @@ export async function undoableMergesFor(
  * events' fingerprint read here); the moved events' sharing back; the events
  * moved back; their check-ins after them; the merged series' untouched
  * upcoming rows deleted; the sources restored, then their sharing where it was
- * set since; their goal links brought in line with the merged series'
+ * set since; the kept events the merged series made held to their source's;
+ * the sources' goal links brought in line with the merged series'
  * (`goalLinksBack`); the merged series deleted, which takes the merge record,
  * its event records and its own goal links with it.
  *
@@ -752,6 +755,9 @@ export async function undoSeriesMergeFor(
       .returning({ id: seriesMerges.id }),
   )
   const recorded = hasSharingRecord(merge.sources)
+  // The merged series' own events that Undo keeps: every one it moves that the merge did not.
+  const reparented = new Set(states.filter((row) => row.kind === 'reparented').map((row) => row.id))
+  const made = [...moves.values()].flat().filter((id) => !reparented.has(id))
   const statements: BatchItem<'pg'>[] = [
     db
       .select({ id: eventSeries.id })
@@ -802,6 +808,7 @@ export async function undoSeriesMergeFor(
         ),
     ),
     ...(recorded ? sourceSharingKept(userId, merge.id, sourceIds, plan.sharing) : []),
+    ...(recorded && made.length > 0 ? [madeEventsHeld(userId, made)] : []),
     ...goalLinksBack(userId, target.id, sourceIds),
     db
       .delete(eventSeries)

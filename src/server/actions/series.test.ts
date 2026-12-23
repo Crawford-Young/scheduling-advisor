@@ -96,7 +96,9 @@ vi.mock('drizzle-orm', () => ({
   })),
 }))
 
-vi.mock('@/server/series-merge-sharing', () => ({ noteSharingSet: vi.fn() }))
+vi.mock('@/server/core/series-merge-sharing', () => ({
+  sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+}))
 vi.mock('@/server/generation', () => ({
   planSeriesGeneration: mockPlanSeriesGeneration,
 }))
@@ -129,7 +131,7 @@ import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, exists, gt, or } from 'drizzle-orm'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { noteSharingSet } from '@/server/series-merge-sharing'
+import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { nextGeneratedThrough, type GenerationWindow } from '@/lib/series-generation'
 
@@ -758,28 +760,29 @@ describe('updateSeries', () => {
     ['visibility', { visibility: 'public' as const }],
     ['whether the place shows', { locationVisible: true }],
     ['whether the description shows', { descriptionVisible: true }],
-  ])('notes that its sharing was set when %s changes, before the write', async (_what, sent) => {
-    const stored = { visibility: 'private', locationVisible: false, descriptionVisible: false }
-    mockSelectLimit.mockResolvedValueOnce([seriesRow(stored)])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow(sent)])
-    mockUpdateSet.mockClear()
-    vi.mocked(noteSharingSet).mockImplementationOnce(async () => {
-      expect(mockUpdateSet).not.toHaveBeenCalled()
-    })
+  ])(
+    'marks that its sharing was set when %s changes, in the write’s batch and after it',
+    async (_what, sent) => {
+      const stored = { visibility: 'private', locationVisible: false, descriptionVisible: false }
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(stored)])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow(sent)])
+      mockBatch.mockClear()
 
-    expect(await updateSeries({ id: VALID_ID, ...sent })).toHaveProperty('data')
+      expect(await updateSeries({ id: VALID_ID, ...sent })).toHaveProperty('data')
 
-    expect(vi.mocked(noteSharingSet).mock.calls).toEqual([['user-123', VALID_ID]])
-    expect(mockUpdateSet).toHaveBeenCalled()
-  })
+      expect(mockBatch.mock.calls).toEqual([
+        [[expect.anything(), { op: 'mark', userId: 'user-123', seriesId: VALID_ID }]],
+      ])
+    },
+  )
 
-  it('notes no sharing when a save sends the level the series already has', async () => {
+  it('marks no sharing when a save sends the level the series already has', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ visibility: 'private' })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ title: 'Swim' })])
 
     await updateSeries({ id: VALID_ID, title: 'Swim', visibility: 'private' })
 
-    expect(noteSharingSet).not.toHaveBeenCalled()
+    expect(sharingSetMark).not.toHaveBeenCalled()
   })
 
   it('fill-only edit (tracking) updates the row, touches no events, and does not regenerate', async () => {

@@ -15,8 +15,9 @@ import { VISIBILITY_STRICTNESS, type MergedSharing } from '@/lib/series-merge'
 // The sharing half of a series merge and its Undo (cybond-specs#57,
 // docs/agents/series-and-habits.md): moved sessions take the merged series'
 // sharing, never a looser one, and Undo gives each its own back. A PLAIN
-// module like the merge's core (src/server/core/series-merge.ts), which runs
-// these statements inside its batches: every one binds `user_id = userId`.
+// module (docs/agents/mcp-core.md) of statements the merge (series-merge.ts)
+// and the series writes (series.ts, series-edit.ts) run inside their batches:
+// every one binds `user_id = userId`.
 
 /**
  * The stricter of two visibility levels. A level's rank is its place in the
@@ -40,12 +41,23 @@ function movedEvents(userId: string, mergeId: string): SQL | undefined {
   return and(eq(events.userId, userId), inArray(events.id, recorded))
 }
 
-/** An event's sharing, held to a series' (`sharing`): the stricter of the two, field by field. */
-function heldTo(sharing: MergedSharing): Record<keyof Omit<MergedSharing, 'mixed'>, SQL> {
+type SharingField = keyof Omit<MergedSharing, 'mixed'>
+
+/** An event's sharing, held to `sharing`: the stricter of the two, field by field. */
+function heldTo(sharing: Record<SharingField, SQL | AnyColumn>): Record<SharingField, SQL> {
   return {
-    visibility: stricter(events.visibility, sql`${sharing.visibility}::text`),
+    visibility: stricter(events.visibility, sharing.visibility),
     locationVisible: sql`${events.locationVisible} and ${sharing.locationVisible}`,
     descriptionVisible: sql`${events.descriptionVisible} and ${sharing.descriptionVisible}`,
+  }
+}
+
+/** The merged series' sharing, as the values `heldTo` holds an event to. */
+function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> {
+  return {
+    visibility: sql`${sharing.visibility}::text`,
+    locationVisible: sql`${sharing.locationVisible}`,
+    descriptionVisible: sql`${sharing.descriptionVisible}`,
   }
 }
 
@@ -84,7 +96,7 @@ export function moveWithSharing(
       .where(and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))),
     db
       .update(events)
-      .set({ seriesId: targetId, ...heldTo(sharing) })
+      .set({ seriesId: targetId, ...heldTo(mergedValues(sharing)) })
       .where(moved),
   ]
 }
@@ -113,11 +125,23 @@ function sharingMark(userId: string, seriesIds: readonly string[], when?: SQL): 
 /**
  * Records that `userId` set the sharing of `seriesId` themselves, when it is a
  * merged series: Undo then brings its sources back no looser than that. Its
- * caller writes the series row AFTER this, so an Undo in between either sees
- * the mark or leaves that write no series to change. Not a merged series: no row.
+ * caller runs it in the SAME batch as the series row's write, after it (Undo's
+ * lock order: the series, then the merge), and it writes only when that write
+ * did (the row's `xmin` is this transaction), so a refused or failed edit
+ * leaves no mark. Not a merged series: no row.
  */
-export async function noteSharingSet(userId: string, seriesId: string): Promise<void> {
-  await sharingMark(userId, [seriesId])
+export function sharingSetMark(userId: string, seriesId: string): BatchItem<'pg'> {
+  const written = db
+    .select({ id: eventSeries.id })
+    .from(eventSeries)
+    .where(
+      and(
+        eq(eventSeries.id, seriesId),
+        eq(eventSeries.userId, userId),
+        sql`${eventSeries}.xmin = pg_current_xact_id()::xid`,
+      ),
+    )
+  return sharingMark(userId, [seriesId], exists(written))
 }
 
 /** Whether the merge recorded its events' sharing: one made before that undoes without it. */
@@ -166,7 +190,7 @@ export function eventSharingBack(
 
 /**
  * Undo's sources, once sharing was set through the merged series
- * (`noteSharingSet`): each takes the merged series' sharing, the strictest of
+ * (`sharingSetMark`): each takes the merged series' sharing, the strictest of
  * them all while Undo is open, so what it generates later is no looser than
  * the person set it, and the sessions the merge moved are held to it with
  * their series. A source that is itself a merged series passes the mark on to
@@ -201,8 +225,29 @@ export function sourceSharingKept(
       .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...sourceIds]), set)),
     db
       .update(events)
-      .set(heldTo(sharing))
+      .set(heldTo(mergedValues(sharing)))
       .where(and(movedEvents(userId, mergeId), set)),
     sharingMark(userId, sourceIds, set),
   ]
+}
+
+/**
+ * Undo's events the merged series made and Undo keeps (`eventIds`: done,
+ * checked in or past), once back on their sources and those have their
+ * sharing: none has a sharing of its own from before, so each is held to its
+ * source's, and ends no looser than the series it goes back to.
+ */
+export function madeEventsHeld(userId: string, eventIds: readonly string[]): BatchItem<'pg'> {
+  return db
+    .update(events)
+    .set(heldTo(eventSeries))
+    .from(eventSeries)
+    .where(
+      and(
+        eq(events.userId, userId),
+        inArray(events.id, [...eventIds]),
+        eq(eventSeries.id, events.seriesId),
+        eq(eventSeries.userId, userId),
+      ),
+    )
 }
