@@ -1499,6 +1499,23 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     })
   })
 
+  // The two zones differ only when the same save changes the series' zone.
+  it('a save that changes the zone and a variant’s title fills the weekday in the new zone', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/Chicago' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      timeZone: 'Asia/Tokyo',
+      dayVariants: [{ weekday: 1, title: 'Arms' }],
+    })
+
+    expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Asia/Tokyo', 1)],
+    })
+  })
+
   // #903 rules on the Events page's Per day fills alone: "Every <Weekday>" from
   // the calendar fills its weekday's kept rows, checked-in ones included, as its
   // title-only edit does (`updateSeriesDayFor`).
