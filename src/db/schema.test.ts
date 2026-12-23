@@ -1,4 +1,4 @@
-import { getTableName } from 'drizzle-orm'
+import { getTableName, type SQL } from 'drizzle-orm'
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core'
 import * as schema from '@/db/schema'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
@@ -9,6 +9,7 @@ import {
   eventSeries,
   calendarPrefs,
   friendships,
+  pushSubscriptions,
   seriesMergeEvents,
   seriesMerges,
   userGear,
@@ -105,7 +106,7 @@ it('events carries a visibility column with the enum values and a private defaul
   expect(events.visibility.enumValues).toEqual(['public', 'friends', 'busy', 'private'])
 })
 
-it('events is indexed for the per-user start read, the per-series slot reads, the series FK and the due reminder read (#373, #599, #659, #657)', () => {
+it('events is indexed for the per-user start read, the per-series slot reads, the series FK, the due reminder read and the push reminder read (#373, #599, #659, #657)', () => {
   const indexes = getTableConfig(events).indexes.map((index) => [
     index.config.name,
     index.config.columns.map((column) => ('name' in column ? column.name : null)),
@@ -117,7 +118,26 @@ it('events is indexed for the per-user start read, the per-series slot reads, th
     ['events_user_series_start_idx', ['user_id', 'series_id', 'start_at'], false, true],
     ['events_series_id_idx', ['series_id'], false, true],
     ['events_user_end_idx', ['user_id', 'end_at'], false, true],
+    ['events_push_due_idx', ['start_at'], false, false],
   ])
+})
+
+it('the push reminder index holds only timed events with a lead, whatever their status', () => {
+  const index = getTableConfig(events).indexes.find((i) => i.config.name === 'events_push_due_idx')
+  expect(new PgDialect().sqlToQuery(index?.config.where as SQL)).toMatchObject({
+    sql: 'not "events"."all_day" and "events"."remind_minutes_before" is not null',
+    params: [],
+  })
+})
+
+it('push_subscriptions is indexed for the per-person device reads and the user FK', () => {
+  const indexes = getTableConfig(pushSubscriptions).indexes.map((index) => [
+    index.config.name,
+    index.config.columns.map((column) => ('name' in column ? column.name : null)),
+    index.config.unique,
+    index.config.where === undefined,
+  ])
+  expect(indexes).toEqual([['push_subscriptions_user_id_idx', ['user_id'], false, true]])
 })
 
 it('check_ins is indexed for the per-person week read and the series FK (#686)', () => {
