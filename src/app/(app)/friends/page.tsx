@@ -18,6 +18,7 @@ export default async function FriendsPage(): Promise<React.JSX.Element> {
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-5xl">
+        <h1 className="sr-only">Friends</h1>
         <FriendsTabs friends={friends} incoming={incoming} outgoing={outgoing} />
       </div>
     </ViewTransition>

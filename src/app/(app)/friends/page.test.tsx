@@ -107,6 +107,14 @@ describe('FriendsPage', () => {
     expect(tabs).toHaveAttribute('data-outgoing-count', '2')
   })
 
+  it('names the page for screen readers with a level-1 heading', async () => {
+    authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+
+    render(await FriendsPage())
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Friends' })).toBeInTheDocument()
+  })
+
   it('wraps the page in a reveal ViewTransition with a single-section container', async () => {
     authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
 
