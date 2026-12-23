@@ -14,7 +14,7 @@ const getTokenBalanceMock = vi.fn()
 const getActiveSignupDealMock = vi.fn()
 const getDayReflectionMock = vi.fn()
 const getDayNoteMock = vi.fn()
-const getViewerTimeZoneMock = vi.fn()
+const getKnownViewerTimeZoneMock = vi.fn()
 const getMyTemplatesMock = vi.fn()
 const saveEventAsTemplateMock = vi.hoisted(() => vi.fn())
 
@@ -98,7 +98,7 @@ vi.mock('@/server/queries/day-ratings', () => ({
 }))
 
 vi.mock('@/server/viewer-zone', () => ({
-  getViewerTimeZone: () => getViewerTimeZoneMock(),
+  getKnownViewerTimeZone: () => getKnownViewerTimeZoneMock(),
 }))
 
 vi.mock('@/server/queries/event-templates', () => ({
@@ -175,9 +175,11 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     myTemplates,
     saveEventAsTemplate,
     calendarConnected,
+    asleepRows,
     ...rest
   }: {
     calendarConnected?: boolean
+    asleepRows?: unknown
     view?: string
     date?: string
     shareDetailsByDefault?: boolean
@@ -191,6 +193,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     <div
       data-testid="calendar-client"
       data-calendar-connected={String(calendarConnected)}
+      data-asleep-rows={JSON.stringify(asleepRows)}
       data-my-templates={JSON.stringify(myTemplates?.map((t) => t.name) ?? null)}
       data-save-is-the-action={String(saveEventAsTemplate === saveEventAsTemplateMock)}
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
@@ -260,7 +263,7 @@ describe('CalendarPage', () => {
     getActiveSignupDealMock.mockReset().mockResolvedValue(null)
     getDayReflectionMock.mockReset().mockResolvedValue(null)
     getDayNoteMock.mockReset().mockResolvedValue(null)
-    getViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
+    getKnownViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
     getMyTemplatesMock.mockReset().mockResolvedValue([])
     afterMock.mockReset()
     syncIfStaleMock.mockReset()
@@ -419,6 +422,36 @@ describe('CalendarPage', () => {
         ['ovr-kept', false],
         ['occ-open', true],
       ])
+    })
+
+    // #819: the skeleton holds a place for the rows the grid opens with.
+    it('works out the asleep rows in the zone, hours, view and date of this request', async () => {
+      getCalendarPrefsMock.mockResolvedValue({
+        workingHoursStart: 540,
+        workingHoursEnd: 1020,
+        dayOverrides: null,
+      })
+      getUserEventsMock.mockResolvedValue([
+        // 08:00–08:30 in New York on 7 March 2028: before the 09:00 wake.
+        upcoming({
+          startAt: new Date('2028-03-07T13:00:00.000Z'),
+          endAt: new Date('2028-03-07T13:30:00.000Z'),
+        }),
+      ])
+      const searchParams = Promise.resolve({ view: 'day', date: '2028-03-07' })
+      render(await CalendarPage({ searchParams }))
+      const row = { before: true, after: false }
+      expect(JSON.parse(screen.getByTestId('calendar-client').dataset.asleepRows!)).toEqual({
+        phone: row,
+        desktop: row,
+      })
+    })
+
+    it('names no asleep rows before the browser has told the server its zone', async () => {
+      getKnownViewerTimeZoneMock.mockResolvedValue(null)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      // Rows worked out in UTC would be another zone's, a resize of their own.
+      expect(screen.getByTestId('calendar-client').dataset.asleepRows).toBeUndefined()
     })
 
     it('reads the links at the instant it judges each event by', async () => {
@@ -860,7 +893,7 @@ describe('CalendarPage', () => {
         getPendingFirstRunMock,
         getUserEventsMock,
         getDayReflectionMock,
-        getViewerTimeZoneMock,
+        getKnownViewerTimeZoneMock,
         getMyTemplatesMock,
         getDayNoteMock,
       ]) {
@@ -925,7 +958,7 @@ describe('CalendarPage', () => {
 
     it('hands the day read the session user and the one zone lookup, so it repeats neither', async () => {
       await CalendarPage({ searchParams: Promise.resolve({}) })
-      expect(getViewerTimeZoneMock).toHaveBeenCalledTimes(1)
+      expect(getKnownViewerTimeZoneMock).toHaveBeenCalledTimes(1)
       expect(getDayReflectionMock).toHaveBeenCalledWith({
         userId: 'user-1',
         timeZone: 'America/New_York',
