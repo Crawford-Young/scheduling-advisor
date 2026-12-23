@@ -24,7 +24,11 @@ import {
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
-import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import {
+  findExerciseBlock,
+  parseStoredDetails,
+  type DetailBlock,
+} from '@/lib/schemas/detail-blocks'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
@@ -57,7 +61,8 @@ import {
   keptBlockIds,
   withBlocksShared,
   withBlocksUnshared,
-  withoutPlans,
+  withoutSteppedDetails,
+  withoutSteppedDoses,
   withStoredShared,
 } from '@/server/core/shared-blocks'
 import { createSharingFor } from '@/server/duplicate-sharing'
@@ -261,7 +266,10 @@ function rowsWithBlock(blocks: readonly BlockCut[], zone: string, holds: (id: st
  * switched on) to the series' `upcoming` rows, none of them fixed. Each part
  * is compared on the row as the statement finds it: one that sits where the
  * series sat moves with it, and one a person made stricter stays. Only the
- * rows with a part to open are written, so the others keep their stamp.
+ * rows with a part to open are written, so the others keep their stamp. A
+ * private row a Google link names is left whole: Google's own private flag is
+ * stored as that level alone, so it can't be told from one the row was given
+ * with its series (docs/agents/google-import.md).
  */
 function openingCarry(
   upcoming: SQL,
@@ -305,7 +313,14 @@ function openingCarry(
   return db
     .update(events)
     .set(set)
-    .where(allOf(upcoming, eq(events.fixed, false), toOpen))
+    .where(
+      allOf(
+        upcoming,
+        eq(events.fixed, false),
+        or(sql`${events.visibility} <> 'private'`, notLinked()),
+        toOpen,
+      ),
+    )
 }
 
 /**
@@ -452,18 +467,24 @@ export function ruleAsRead(read: SeriesRule): SQL {
  * The series row still holds the sharing as `read`, for a write that copies it
  * onto rebuilt rows or a weekday's first own blocks. Beside `ruleAsRead`, so
  * `ruleWriteHeld` fails the batch on either. A save that writes no blocks
- * (`keepsBlocks`) lets a check-in step their plan meanwhile: the sessions it
- * rebuilds from the older plan catch up at the next check-in.
+ * (`keepsBlocks`) lets a check-in step the doses of their plan meanwhile, and
+ * nothing else of it: an exercise added or removed would be missing from, or
+ * left in, every session rebuilt from the older plan for good. Those sessions
+ * keep the older doses until a check-in on one of them records something; the
+ * ones after that one then take the series' doses (`planProgression`). A dose
+ * set by hand in between can't be told from a step, so it passes the same way.
  */
 function seriesSharingAsRead(read: SeriesRow, keepsBlocks = false): SQL {
   const { details } = read
-  const planMayStep = keepsBlocks && details.some(({ kind }) => kind === 'exercise')
+  // Read as a check-in reads it: a list that does not parse is never stepped.
+  const planMayStep =
+    keepsBlocks && findExerciseBlock(parseStoredDetails(details, 'series')) !== null
   return allOf(
     eq(eventSeries.visibility, read.visibility),
     eq(eventSeries.locationVisible, read.locationVisible),
     eq(eventSeries.descriptionVisible, read.descriptionVisible),
     planMayStep
-      ? sql`${withoutPlans(eventSeries.details)} = ${withoutPlans(blocksSql(details))}`
+      ? sql`${withoutSteppedDoses(eventSeries.details)} = ${withoutSteppedDoses(blocksSql(details))}`
       : eq(eventSeries.details, details),
   )
 }
@@ -1111,7 +1132,8 @@ async function withHandCuts(
  * without the change. It goes right before the DELETE and locks the rows that
  * takes (`removed`): an edit made meanwhile either is seen here or finds its
  * row gone. A row the DELETE does not take, removed or kept, passes, and so does
- * one whose plan alone moved: a planned row takes the plan of the series.
+ * one where only a dose a check-in steps moved: a planned row takes the plan of
+ * the series.
  */
 function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
@@ -1120,12 +1142,13 @@ function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'p
       { visibility, locationVisible, descriptionVisible, details },
     ]),
   )
-  // `withoutPlans` of what was read: `plan` is a key of the exercise block alone.
-  const sent = JSON.stringify(asRead, (key, value: unknown) => (key === 'plan' ? undefined : value))
-  const stored = sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible}, 'details', ${withoutPlans(events.details)})`
+  const sent = sql`${JSON.stringify(asRead)}::jsonb -> ${events.id}::text`
+  const stored = sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible}, 'details', ${events.details})`
   const standing = db
     .select({
-      changed: sql<boolean>`${sent}::jsonb -> ${events.id}::text <> ${stored}`.as('changed'),
+      changed: sql<boolean>`${withoutSteppedDetails(sent)} <> ${withoutSteppedDetails(stored)}`.as(
+        'changed',
+      ),
     })
     .from(events)
     .where(removed)

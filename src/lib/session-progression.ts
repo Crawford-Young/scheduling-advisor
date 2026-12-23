@@ -21,6 +21,19 @@ type SetsDose = Extract<Dose, { kind: 'sets' }>
 /** The doses that grow by one number: seconds, minutes or rounds. */
 type AmountDose = Extract<Dose, { kind: 'hold' | 'duration' | 'intervals' }>
 
+/**
+ * The one field of each kind of dose a step changes; a circuit never steps. A
+ * move up or down a ladder leaves the dose and changes the item instead.
+ */
+export const STEPPED_DOSE_FIELDS = {
+  sets: 'weight',
+  hold: 'holdSec',
+  duration: 'minutes',
+  intervals: 'rounds',
+} as const satisfies {
+  readonly [Kind in Dose['kind']]?: keyof Extract<Dose, { kind: Kind }>
+}
+
 /** What floating-point subtraction can add to a difference that is exactly one step. */
 const ROUNDING_SLACK = 1e-9
 

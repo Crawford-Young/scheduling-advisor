@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PUSH_UP_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import {
+  doseSchema,
   sessionItemSchema,
   type CheckInActual,
   type CheckInResult,
@@ -12,7 +13,13 @@ import {
   type SessionRoute,
 } from '@/lib/schemas/session-plan'
 import { BODYWEIGHT_LADDERS } from './bodyweight-ladders'
-import { isRecorded, isWithinOneStep, progressItem, progressRoute } from './session-progression'
+import {
+  isRecorded,
+  isWithinOneStep,
+  progressItem,
+  progressRoute,
+  STEPPED_DOSE_FIELDS,
+} from './session-progression'
 
 type SetsDose = Extract<Dose, { kind: 'sets' }>
 
@@ -698,6 +705,35 @@ describe('progressItem: badly missed goes down', () => {
       sets({ weight: '27.5 lb' }),
       weekWith(press, sets({ weight: '20 lb' })),
     )
+  })
+})
+
+describe('STEPPED_DOSE_FIELDS', () => {
+  const STEPS = {
+    sets: { dose: sets({ weight: '100 lb' }), met: reps([10, 10, 10], '100 lb') },
+    hold: { dose: hold(30), met: held([30, 30]) },
+    duration: { dose: duration(20), met: ran(20) },
+    intervals: { dose: intervals(6), met: rounds(6) },
+  }
+
+  it.each(Object.entries(STEPPED_DOSE_FIELDS))(
+    'a step of %s changes its %s alone',
+    (kind, field) => {
+      const { dose, met } = STEPS[kind as keyof typeof STEPS]
+      const subject = item(dose)
+
+      const stepped = next(subject, met)
+
+      expect(stepped).not.toEqual(subject)
+      const planned = dose[field as keyof Dose]
+      expect(stepped.dose[field as keyof Dose]).not.toEqual(planned)
+      expect({ ...stepped, dose: { ...stepped.dose, [field]: planned } }).toEqual(subject)
+    },
+  )
+
+  it('names every kind of dose but a circuit, which never steps', () => {
+    const kinds = doseSchema.options.map((option) => option.shape.kind.value)
+    expect([...Object.keys(STEPPED_DOSE_FIELDS), 'circuit'].sort()).toEqual([...kinds].sort())
   })
 })
 

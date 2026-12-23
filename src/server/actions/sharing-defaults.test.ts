@@ -33,6 +33,9 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 // The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
+vi.mock('@/server/google-import/skip-slots', () => ({
+  notLinked: () => ({ op: 'notLinked' }),
+}))
 vi.mock('@/server/core/series-merge-sharing', () => ({
   sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
 }))

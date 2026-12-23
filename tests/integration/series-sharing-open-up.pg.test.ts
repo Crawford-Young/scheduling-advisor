@@ -106,6 +106,7 @@ beforeAll(resetOwner)
 afterEach(restoreFetch)
 
 describe.each(PATHS)('opening a series up through $name', ({ open }) => {
+  // The linked one sits at busy: a private one is ruled on in its own describe below.
   it('moves the upcoming sessions that sat at its old sharing', async () => {
     const seriesId = await seedSeries({
       series: CLOSED,
@@ -220,6 +221,30 @@ describe('opening a series up through the series form', () => {
     await save(seriesId, { ...OPEN, fixed: true })
 
     expect(await sessionOn(seriesId, PLAIN)).toMatchObject({ fixed: true, visibility: 'friends' })
+  })
+
+  // Google's own private flag is stored as that level alone, so the row may be
+  // one its owner marked private there: the stricter reading holds.
+  it.each([
+    ['a series that was private too', { ...CLOSED, visibility: 'private' as const }, {}],
+    ['a series that was not', CLOSED, {}],
+    ['a series given a new time by the same save', CLOSED, { startMinutes: NEW_START_MINUTES }],
+  ])('leaves a private session linked to Google, on %s', async (_, series, change) => {
+    const seriesId = await seedSeries({
+      series,
+      byHand: { [LINKED]: { visibility: 'private' }, [HAND]: { visibility: 'private' } },
+      linked: [LINKED],
+    })
+    const rowsBefore = await sessionsOf(seriesId)
+    const linked = rowsBefore.find(({ startAt }) => dayOf(startAt!) === LINKED)!
+
+    await save(seriesId, { ...OPEN, ...change })
+
+    expect((await sessionsOf(seriesId)).find(({ id }) => id === linked.id)).toEqual(linked)
+    // One nothing links moves, part by part.
+    expect(shares(await sessionOn(seriesId, HAND))).toBe(
+      series.visibility === 'private' ? OPENED : 'private location description n1 n2',
+    )
   })
 
   it('leaves a session a person had opened further than the series', async () => {

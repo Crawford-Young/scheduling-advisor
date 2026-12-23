@@ -271,9 +271,10 @@ describe('a rule change that also changes what the series shares', () => {
 
 /** Why a rule change leaves a session where it is, though it takes no day from the new rule. */
 const KEPT = [
-  // `opened`: what the kept row shares once the save opens n1 on its weekday.
+  // `opened`: what the kept row, a private one, shares once the save opens n1 on its
+  // weekday. One linked to Google is left whole.
   { name: 'one with a check-in', seeded: { checkedIn: [HAND] }, row: {}, opened: ' n1' },
-  { name: 'one linked to Google', seeded: { linked: [HAND] }, row: {}, opened: ' n1' },
+  { name: 'one linked to Google', seeded: { linked: [HAND] }, row: {}, opened: '' },
   { name: 'one already completed', seeded: {}, row: { status: 'completed' as const }, opened: '' },
 ] as const
 

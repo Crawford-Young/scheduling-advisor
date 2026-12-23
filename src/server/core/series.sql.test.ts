@@ -383,6 +383,62 @@ describe('the rule change is one batch (#295)', () => {
     expect(proxy.calls[6]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
   })
 
+  // What the steps are and what still refuses the save is held on Postgres:
+  // tests/integration/series-sharing-race.pg.test.ts.
+  describe('beside an exercise plan', () => {
+    const PLAN = {
+      id: 'ex',
+      kind: 'exercise',
+      shared: false,
+      plan: {
+        routes: [
+          {
+            id: 'main',
+            name: 'Main',
+            items: [
+              {
+                id: 'plank',
+                name: 'Plank',
+                dose: { kind: 'hold', holds: 3, holdSec: 30 },
+                cues: [],
+              },
+            ],
+          },
+        ],
+      },
+    }
+    const WHOLE = '"event_series"."details" = ?))'
+
+    /** How the series row's UPDATE takes the seconds of a hold out, once per side it does so on. */
+    async function heldSecondsLeftOut(
+      details: readonly unknown[],
+      save: Partial<Parameters<typeof updateSeriesFor>[1]> = {},
+    ): Promise<{ readonly times: number; readonly whole: boolean }> {
+      proxy.respond = ruleChangeOf({ details })
+      expect(
+        await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, ...save }),
+      ).toHaveProperty('data')
+      const { sql } = proxy.calls.find((call) => call.sql.startsWith('update "event_series"'))!
+      const condition = shape(sql).split(' where ')[1]!
+      return {
+        times: condition.split("when 'hold' then part.value - 'holdSec'").length - 1,
+        whole: condition.includes(WHOLE),
+      }
+    }
+
+    it('a save that sends no blocks leaves the steps of a check-in out of both lists', async () => {
+      expect(await heldSecondsLeftOut([PLAN])).toEqual({ times: 2, whole: false })
+    })
+
+    it.each([
+      ['a stored list without a plan', [], {}],
+      ['a stored list that does not parse', [PLAN, 1], {}],
+      ['a save that sends its blocks', [PLAN], { details: [] }],
+    ])('%s: the lists are compared whole', async (_, details, save) => {
+      expect(await heldSecondsLeftOut(details, save)).toEqual({ times: 0, whole: true })
+    })
+  })
+
   it('with nothing to rebuild, the batch is the series row, its commit point and the DELETE', async () => {
     proxy.respond = ruleChangeOf({})
 
@@ -758,7 +814,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'set "visibility" = case when "events"."visibility" = ? then ? else "events"."visibility" end, "location_visible" = ?, "details" = case when',
     )
     expect(opened!.sql).toContain(
-      `where (${UPCOMING_PENDING} and "events"."fixed" = ? and ("events"."visibility" = ? or "events"."location_visible" = ? or ${stillOff}))`,
+      `where (${UPCOMING_PENDING} and "events"."fixed" = ? and ("events"."visibility" <> 'private' or ${NOT_LINKED}) and ("events"."visibility" = ? or "events"."location_visible" = ? or ${stillOff}))`,
     )
     expect(opened!.params.slice(0, 5)).toEqual(['busy', 'friends', true, has, SHARED_N1])
     expect(opened!.params.slice(-5)).toEqual([false, 'busy', false, has, SHARED_N1])

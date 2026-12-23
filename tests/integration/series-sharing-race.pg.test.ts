@@ -178,6 +178,134 @@ describe('a rule change', () => {
     expect(await seriesRow(seriesId)).toMatchObject({ startMinutes: NEW_START_MINUTES })
   })
 
+  /** One exercise per kind of dose. */
+  const SETS = { kind: 'sets', sets: 3, repsMin: 8, repsMax: 10, restSec: 60, weight: '20 lb' }
+  const HOLD = { kind: 'hold', holds: 3, holdSec: 30, restSec: 20 }
+  const RUN = { kind: 'duration', minutes: 20, effort: 'easy' }
+  const SPRINTS = { kind: 'intervals', rounds: 6, workSec: 30, restSec: 30 }
+  const CIRCUIT = { kind: 'circuit', rounds: 3, parts: [{ id: 'p', name: 'Part', dose: HOLD }] }
+  const itemOf = (dose: object, over: object = {}) => ({
+    id: 'one',
+    name: 'One',
+    dose,
+    cues: ['Breathe'],
+    ...over,
+  })
+  const TWO = itemOf(HOLD, { id: 'two', name: 'Two' })
+  const planOf = (items: readonly object[], route: object = {}): DetailBlock[] => [
+    note('n1', true),
+    {
+      id: 'ex',
+      kind: 'exercise',
+      shared: true,
+      plan: { routes: [{ id: 'main', name: 'Main', items, ...route }] },
+    } as unknown as DetailBlock,
+  ]
+
+  const TARGETS = [
+    { where: 'the series', write: rewrite },
+    {
+      where: 'a session',
+      write: (seriesId: string, details: DetailBlock[]) => change(seriesId, HAND, { details }),
+    },
+  ]
+  const STEPS = [
+    ['a weight', planOf([itemOf(SETS)]), planOf([itemOf({ ...SETS, weight: '22.5 lb' })])],
+    [
+      'a first weight',
+      planOf([itemOf({ ...SETS, weight: undefined })]),
+      planOf([itemOf({ ...SETS, weight: '20 lb' })]),
+    ],
+    ['the length of a hold', planOf([itemOf(HOLD)]), planOf([itemOf({ ...HOLD, holdSec: 33 })])],
+    ['the minutes of a run', planOf([itemOf(RUN)]), planOf([itemOf({ ...RUN, minutes: 22 })])],
+    [
+      'the rounds of intervals',
+      planOf([itemOf(SPRINTS)]),
+      planOf([itemOf({ ...SPRINTS, rounds: 7 })]),
+    ],
+    [
+      'the mark of a hand-set dose',
+      planOf([itemOf(HOLD, { edited: true })]),
+      planOf([itemOf({ ...HOLD, holdSec: 33 })]),
+    ],
+  ] as const
+  const EDITS = [
+    ['an exercise added', planOf([itemOf(HOLD)]), planOf([itemOf(HOLD), TWO])],
+    ['an exercise removed', planOf([itemOf(HOLD), TWO]), planOf([itemOf(HOLD)])],
+    ['the exercises in another order', planOf([itemOf(HOLD), TWO]), planOf([TWO, itemOf(HOLD)])],
+    ['another name', planOf([itemOf(HOLD)]), planOf([itemOf(HOLD, { name: 'Other' })])],
+    ['another move', planOf([itemOf(SETS)]), planOf([itemOf(SETS, { variant: 'Incline' })])],
+    ['other cues', planOf([itemOf(HOLD)]), planOf([itemOf(HOLD, { cues: ['Slowly'] })])],
+    ['more sets', planOf([itemOf(SETS)]), planOf([itemOf({ ...SETS, sets: 4 })])],
+    ['more reps', planOf([itemOf(SETS)]), planOf([itemOf({ ...SETS, repsMax: 12 })])],
+    ['another rest', planOf([itemOf(HOLD)]), planOf([itemOf({ ...HOLD, restSec: 40 })])],
+    ['more holds', planOf([itemOf(HOLD)]), planOf([itemOf({ ...HOLD, holds: 4 })])],
+    ['another effort', planOf([itemOf(RUN)]), planOf([itemOf({ ...RUN, effort: 'hard' })])],
+    ['a longer sprint', planOf([itemOf(SPRINTS)]), planOf([itemOf({ ...SPRINTS, workSec: 40 })])],
+    ['another kind of dose', planOf([itemOf(HOLD)]), planOf([itemOf(RUN)])],
+    [
+      'more rounds of a circuit',
+      planOf([itemOf(CIRCUIT)]),
+      planOf([itemOf({ ...CIRCUIT, rounds: 4 })]),
+    ],
+    ['another route name', planOf([TWO]), planOf([TWO], { name: 'Other' })],
+  ] as const
+
+  describe.each(TARGETS)('beside the plan of $where changed after it was read', ({ write }) => {
+    it.each(STEPS)('goes through when a check-in may step it: %s', async (_, details, to) => {
+      const seriesId = await seedSeries({ series: { details } })
+      const ran = justBefore(SERIES_ROW_UPDATE, () => write(seriesId, to))
+
+      expect(await save(seriesId)).toHaveProperty('data')
+
+      expect(ran()).toBe(true)
+      expect((await sessionOn(seriesId, HAND)).startAt).toEqual(at(HAND, NEW_HOUR))
+    })
+
+    it.each(EDITS)('writes nothing when only a person changes it: %s', async (_, details, to) => {
+      const seriesId = await seedSeries({ series: { details } })
+      let written: unknown
+      const read = async () => [await seriesRow(seriesId), await sessionsOf(seriesId)]
+      const ran = justBefore(SERIES_ROW_UPDATE, async () => {
+        await write(seriesId, to)
+        written = await read()
+      })
+
+      expect(await save(seriesId)).toEqual({
+        error: expect.stringContaining('Save again to retry'),
+      })
+
+      expect(ran()).toBe(true)
+      expect(await read()).toEqual(written)
+    })
+  })
+
+  // A list no form can write any more. It reads as empty, and stops no save.
+  describe.each(TARGETS)('with a list on $where that does not read', ({ write }) => {
+    it.each([
+      ['an object', {}],
+      ['a text', 'x'],
+      ['a number in a list', [1]],
+      ['a null in a list', [null]],
+      ['an exercise beside a number', [exercise(30, true), 1]],
+      ['an exercise with no plan', [{ id: 'ex', kind: 'exercise', shared: true }]],
+      ['an exercise with a plan of text', [{ ...exercise(30, true), plan: 'x' }]],
+      ['routes that are no list', [{ ...exercise(30, true), plan: { routes: {} } }]],
+      ['a null for an item', [{ ...exercise(30, true), plan: { routes: [{ items: [null] }] } }]],
+      [
+        'a null for a dose',
+        [{ ...exercise(30, true), plan: { routes: [{ items: [{ dose: null }] }] } }],
+      ],
+    ])('goes through: %s', async (_, stored) => {
+      const seriesId = await seedSeries()
+      await write(seriesId, stored as unknown as DetailBlock[])
+
+      expect(await save(seriesId)).toHaveProperty('data')
+
+      expect((await sessionOn(seriesId, HAND)).startAt).toEqual(at(HAND, NEW_HOUR))
+    })
+  })
+
   it('that writes the blocks too writes nothing over ones changed meanwhile', async () => {
     const seriesId = await seedSeries({ series: { details: [exercise(30, true)] } })
     const details = [exercise(33, true)]
