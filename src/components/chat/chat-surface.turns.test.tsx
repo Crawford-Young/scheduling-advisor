@@ -419,6 +419,15 @@ describe('ChatSurface card lines against the real useChat', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('reads out a failed Retry as failed alone, not as cut off beside its error row', async () => {
+    const history = [question, marker('m2')]
+    const view = render(surface({ history, awaitingReply: true }))
+    view.rerender(surface({ history: [...history] }))
+    await settle()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(announced()).not.toContain('Cy was cut off.')
+  })
+
   it('shows a Retry that was cut off again as cut off, not failed', async () => {
     const view = render(surface({ history: [question, marker('m2')], awaitingReply: true }))
     expect(announced()).not.toContain('Cy was cut off.')
