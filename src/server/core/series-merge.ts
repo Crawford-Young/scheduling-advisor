@@ -64,7 +64,7 @@ const INCLUSIVE_END_MS = 1
 
 /** The merge's guard: the sources changed (or were merged) since they were read. */
 const MERGE_STALE_MARKER = 'series_merge_stale'
-/** Undo's guard: the merge was undone, or its series changed, since it was read. */
+/** Undo's guard: the merge was undone, or its series or their events changed, since it was read. */
 const UNDO_STALE_MARKER = 'series_merge_undo_stale'
 /** SQLSTATE invalid_text_representation: a guard's marker cast to an integer. */
 const INVALID_TEXT_REPRESENTATION = '22P02'
@@ -72,6 +72,8 @@ const INVALID_TEXT_REPRESENTATION = '22P02'
 export const SERIES_MERGE_STALE = 'These series changed since you looked. Try the merge again.'
 export const SERIES_MERGE_UNDO_CLOSED =
   'This merge can no longer be undone: the merged series was changed since.'
+/** Undo's guard refused: something it read changed before its batch, so a retry reads again. */
+export const SERIES_MERGE_UNDO_MOVED = 'This merge changed while undoing. Try again.'
 
 const seriesIdsSchema = z
   .array(z.uuid())
@@ -140,6 +142,33 @@ function sameMillisecond(column: PgColumn, value: Date | null): SQL {
 /** A guard statement: refuses the batch with `marker` unless `ok` holds over `cte`. */
 function guardSelect(marker: string, ok: SQL): SQL<null> {
   return sql<null>`(case when ${ok} then null else ${sql.raw(`'${marker}'`)} end)::int`
+}
+
+/** A second name for the events table, for the fingerprint's own scan inside a read of it. */
+const fingerprinted = alias(events, 'fingerprinted')
+/** Joins a fingerprinted event's parts, and the events in one fingerprint. */
+const PART_SEPARATOR = '|'
+const EVENT_SEPARATOR = ','
+
+/**
+ * What Undo plans from, of the merged series' events, as one value: each
+ * event's id, status, start (in epoch milliseconds, so the session's time
+ * zone does not matter) and whether a check-in names it, in id order, hashed;
+ * null when it has none. Read in the same statement as the events Undo plans
+ * with, and compared again in its guard, so a write to any of them in between
+ * (one completed, checked in, moved, added or deleted) refuses the batch.
+ */
+function undoFingerprint(userId: string, targetId: string): SQL<string | null> {
+  const parts = sql`concat_ws(${PART_SEPARATOR}, ${fingerprinted.id}, ${fingerprinted.status}, coalesce((extract(epoch from ${fingerprinted.startAt}) * 1000)::bigint::text, ${''}), ${exists(
+    db.select({ id: checkIns.id }).from(checkIns).where(eq(checkIns.eventId, fingerprinted.id)),
+  )})`
+  // Nested, so the select list keeps the column's table name: `id` alone would be ambiguous.
+  const byId = sql`${fingerprinted.id}`
+  // Drizzle puts the subquery in brackets.
+  return sql<string | null>`${db
+    .select({ fingerprint: sql`md5(string_agg(${parts}, ${EVENT_SEPARATOR} order by ${byId}))` })
+    .from(fingerprinted)
+    .where(and(eq(fingerprinted.userId, userId), eq(fingerprinted.seriesId, targetId)))}`
 }
 
 /** Whether the batch was refused by `marker`'s guard; drizzle may wrap the driver's error. */
@@ -631,6 +660,7 @@ export async function undoSeriesMergeFor(
       checkedIn: sql<boolean>`${hasCheckIn()}`,
       kind: seriesMergeEvents.kind,
       fromSeriesId: seriesMergeEvents.fromSeriesId,
+      fingerprint: undoFingerprint(userId, target.id),
     })
     .from(events)
     .leftJoin(
@@ -655,6 +685,9 @@ export async function undoSeriesMergeFor(
     },
   )
 
+  // The fingerprint every row carries, as read with them; none when there are none.
+  const read = states[0]?.fingerprint ?? null
+  const onTarget = and(eq(events.userId, userId), eq(events.seriesId, target.id))
   const claimed = db.$with('claimed').as(
     db
       .update(seriesMerges)
@@ -674,6 +707,7 @@ export async function undoSeriesMergeFor(
                   eq(eventSeries.userId, userId),
                   isNull(eventSeries.mergedIntoId),
                   sameMillisecond(eventSeries.updatedAt, target.updatedAt),
+                  sql`${undoFingerprint(userId, target.id)} is not distinct from ${read}`,
                 ),
               ),
           ),
@@ -681,8 +715,8 @@ export async function undoSeriesMergeFor(
       )
       .returning({ id: seriesMerges.id }),
   )
-  const onTarget = and(eq(events.userId, userId), eq(events.seriesId, target.id))
   const statements: BatchItem<'pg'>[] = [
+    db.select({ id: events.id }).from(events).where(onTarget).for('update'),
     db
       .with(claimed)
       .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })
@@ -733,7 +767,7 @@ export async function undoSeriesMergeFor(
   try {
     await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]])
   } catch (error) {
-    if (isGuardRefusal(error, UNDO_STALE_MARKER)) return { error: SERIES_MERGE_UNDO_CLOSED }
+    if (isGuardRefusal(error, UNDO_STALE_MARKER)) return { error: SERIES_MERGE_UNDO_MOVED }
     throw error
   }
   revalidatePath('/calendar')

@@ -51,6 +51,7 @@ import {
   previewSeriesMergeFor,
   SERIES_MERGE_STALE,
   SERIES_MERGE_UNDO_CLOSED,
+  SERIES_MERGE_UNDO_MOVED,
   undoableMergesFor,
   undoSeriesMergeFor,
 } from '@/server/core/series-merge'
@@ -77,6 +78,8 @@ const PAST_MONDAY = '2026-02-23T09:00:00.000Z'
 const NEXT_TUESDAY = '2026-03-03T09:00:00.000Z'
 const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
+/** What Undo read of the merged series' events, as its fingerprint. */
+const FINGERPRINT = 'fingerprint-as-read'
 const MARKER_MESSAGE = (marker: string): string =>
   `invalid input syntax for type integer: "${marker}"`
 
@@ -374,9 +377,9 @@ describe('undoSeriesMergeFor', () => {
       }
       if (sql.startsWith('select') && sql.includes('left join "series_merge_events"')) {
         return [
-          [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL],
-          [MADE, NEXT_TUESDAY, 'pending', false, null, null],
-          [KEPT, PAST_MONDAY, 'completed', true, null, null],
+          [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL, FINGERPRINT],
+          [MADE, NEXT_TUESDAY, 'pending', false, null, null, FINGERPRINT],
+          [KEPT, PAST_MONDAY, 'completed', true, null, null, FINGERPRINT],
         ]
       }
       if (sql.startsWith('with "claimed"')) return [[null]]
@@ -393,6 +396,7 @@ describe('undoSeriesMergeFor', () => {
 
     const statements = batched()
     expect(statements.map((call) => shape(call.sql).slice(0, 40))).toEqual([
+      'select "id" from "events" where ("events',
       'with "claimed" as (update "series_merges',
       'update "events" set "series_id" = ? wher',
       'update "events" set "series_id" = ? wher',
@@ -406,7 +410,12 @@ describe('undoSeriesMergeFor', () => {
       'delete from "event_series" where ("event',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
-    const [guard, toPull, toPush, , orphans, removed, restorePush, restorePull] = statements
+    const [lock, guard, toPull, toPush, , orphans, removed, restorePush, restorePull] = statements
+    // The merged series' events are locked first, so none changes between the guard and the end.
+    expect(shape(lock!.sql)).toBe(
+      'select "id" from "events" where ("events"."user_id" = ? and "events"."series_id" = ?) for update',
+    )
+    expect(lock!.params).toEqual([USER, TARGET])
     // The goal links follow what the merged series holds now: one it lost
     // leaves every source, one it gained goes to each in ONE statement (a
     // later statement of the batch would see the first source's new link),
@@ -468,7 +477,37 @@ describe('undoSeriesMergeFor', () => {
     expect(batched()).toEqual([])
   })
 
-  it('answers a refused guard as closed, and throws any other failure', async () => {
+  it('refuses unless the merged series’ events are as read, by their fingerprint', async () => {
+    stored()
+
+    await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    const fingerprint =
+      '(select md5(string_agg(concat_ws(?, "fingerprinted"."id", "fingerprinted"."status", ' +
+      'coalesce((extract(epoch from "fingerprinted"."start_at") * 1000)::bigint::text, ?), ' +
+      'exists (select "id" from "check_ins" where "check_ins"."event_id" = "fingerprinted"."id")), ' +
+      '? order by "fingerprinted"."id")) from "events" "fingerprinted" ' +
+      'where ("fingerprinted"."user_id" = ? and "fingerprinted"."series_id" = ?))'
+    const read = proxy.calls.find((call) => call.sql.includes('left join "series_merge_events"'))
+    expect(shape(read!.sql)).toContain(fingerprint)
+    const guard = batched().find((call) => call.sql.startsWith('with "claimed"'))
+    expect(shape(guard!.sql)).toContain(`${fingerprint} is not distinct from ?`)
+    expect(guard!.params).toEqual(expect.arrayContaining([USER, TARGET, FINGERPRINT]))
+  })
+
+  it('compares with no events when the merged series had none as read', async () => {
+    stored()
+    const respond = proxy.respond
+    proxy.respond = (call) =>
+      call.sql.includes('left join "series_merge_events"') ? [] : respond(call)
+
+    await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    const guard = batched().find((call) => call.sql.startsWith('with "claimed"'))
+    expect(guard!.params.at(-1)).toBeNull()
+  })
+
+  it('answers a refused guard as a change while undoing, and throws any other failure', async () => {
     stored()
     const respond = proxy.respond
     proxy.respond = (call) => {
@@ -477,7 +516,7 @@ describe('undoSeriesMergeFor', () => {
     }
 
     expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toEqual({
-      error: SERIES_MERGE_UNDO_CLOSED,
+      error: SERIES_MERGE_UNDO_MOVED,
     })
 
     proxy.respond = (call) => {
