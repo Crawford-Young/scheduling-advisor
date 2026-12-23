@@ -2412,17 +2412,22 @@ const GOOGLE_TOKEN_TTL_SECONDS = 24 * 60 * 60
 
 /**
  * A fresh user (finished first run, answered sharing step) whose Google
- * account row holds encrypted placeholder tokens, a future expiry and the
+ * account row holds encrypted placeholder tokens, an expiry and the
  * import connect's scopes (insert plus both read scopes), so Settings shows the
  * import picker and every Google call goes to the fake Google. Delete it with
  * `deleteUser` (accounts and every import row cascade). The grant is in the
- * `accounts` row alone, as every calendar connected before `connections` is, so
- * the app's first read copies it and refreshes its access token.
+ * `accounts` row alone, as every calendar that a sign-in connected is. With
+ * `expired`, the first call to Google has to refresh the access token.
  */
 export async function seedGoogleImportUser({
   scope = CALENDAR_IMPORT_CONNECT_SCOPE,
   refreshToken = 'e2e-fake-refresh-token',
-}: { readonly scope?: string; readonly refreshToken?: string | null } = {}): Promise<string> {
+  expired = false,
+}: {
+  readonly scope?: string
+  readonly refreshToken?: string | null
+  readonly expired?: boolean
+} = {}): Promise<string> {
   const id = `e2e-gimport-${randomUUID()}`
   const now = new Date()
   await db.insert(schema.users).values({
@@ -2440,7 +2445,7 @@ export async function seedGoogleImportUser({
     providerAccountId: googleAccountOf(id),
     access_token: encryptForDevServer('e2e-fake-access-token'),
     refresh_token: refreshToken === null ? null : encryptForDevServer(refreshToken),
-    expires_at: Math.floor(now.getTime() / 1000) + GOOGLE_TOKEN_TTL_SECONDS,
+    expires_at: Math.floor(now.getTime() / 1000) + (expired ? -1 : 1) * GOOGLE_TOKEN_TTL_SECONDS,
     token_type: 'Bearer',
     scope,
   })
@@ -2462,6 +2467,15 @@ export async function googleConnectionOf(
     .from(schema.connections)
     .where(and(eq(schema.connections.userId, userId), eq(schema.connections.provider, 'google')))
   return row ?? null
+}
+
+/** Whether `userId`'s Google sign-in still holds a calendar's refresh token. */
+export async function signInHoldsCalendar(userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ refreshToken: schema.accounts.refresh_token })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.provider, 'google')))
+  return rows.some(({ refreshToken }) => refreshToken !== null)
 }
 
 /** When one of `userId`'s import calendars last synced, or null when it never has. */

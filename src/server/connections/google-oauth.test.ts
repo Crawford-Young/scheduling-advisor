@@ -132,11 +132,22 @@ describe('exchangeGoogleCode', () => {
   })
 
   it.each([
-    ['the calendar was left unticked', { scope: 'openid email profile' }],
-    ['there is no refresh token', { refresh_token: undefined }],
-  ])('refuses with no-access when %s', async (_case, change) => {
+    [
+      'the calendar was left unticked',
+      { scope: 'openid email profile' },
+      { providerAccountId: 'google-1', token: 'the-refresh-token' },
+    ],
+    [
+      'there is no refresh token',
+      { refresh_token: undefined },
+      { providerAccountId: 'google-1', token: 'the-access-token' },
+    ],
+  ])('refuses with no-access when %s', async (_case, change, unwanted) => {
     send.mockResolvedValue(Response.json({ ...answer, ...change }))
-    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'no-access' })
+    expect(await exchangeGoogleCode(args)).toEqual({
+      refused: 'no-access',
+      unwanted,
+    })
     expect(logger.error).not.toHaveBeenCalled()
   })
 

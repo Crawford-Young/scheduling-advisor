@@ -84,18 +84,15 @@ async function readRow() {
 }
 
 const reconnect = () =>
-  saveConnection(
-    {
-      userId: OWNER,
-      provider: 'google',
-      providerAccountId: 'google-193',
-      accessToken: 'fresh-access',
-      refreshToken: 'fresh-refresh',
-      expiresAt: FRESH_EXPIRY,
-      scopes: CONNECTED_SCOPE,
-    },
-    { replaceAccount: false },
-  )
+  saveConnection({
+    userId: OWNER,
+    provider: 'google',
+    providerAccountId: 'google-193',
+    accessToken: 'fresh-access',
+    refreshToken: 'fresh-refresh',
+    expiresAt: FRESH_EXPIRY,
+    scopes: CONNECTED_SCOPE,
+  })
 const RECONNECTED = {
   accessToken: 'fresh-access',
   refreshToken: 'fresh-refresh',
@@ -149,25 +146,21 @@ describe('a revoked grant (invalid_grant)', () => {
   })
 })
 
-describe('undecryptable tokens (a rotated TOKEN_ENC_KEY)', () => {
-  const CASES = [
-    ['refresh token', encryptToken('stale-access'), encryptUnderOtherKey('rt')],
-    ['access token', encryptUnderOtherKey('at'), encryptToken('stale-refresh')],
-  ] as const
+describe('tokens that cannot be read (a rotated TOKEN_ENC_KEY)', () => {
+  const readStored = () => db.select().from(connections).where(eq(connections.userId, OWNER))
 
-  it.each(CASES)('asks for a reconnect over an undecryptable %s', async (_case, at, rt) => {
-    await storeStale(at, rt)
+  it('asks for a reconnect over the refresh token, and leaves the row as it was', async () => {
+    await storeStale(encryptToken('stale-access'), encryptUnderOtherKey('rt'))
+    const before = await readStored()
     await expectNotConnected()
     expect(google.insert).not.toHaveBeenCalled()
-    expect(await readRow()).toEqual(RECONNECT_NEEDED)
+    expect(await readStored()).toEqual(before)
   })
 
-  it.each(CASES)('leaves a reconnect over an undecryptable %s untouched', async (_case, at, rt) => {
-    await storeStale(at, rt)
-    const ran = justBefore(MARK_UPDATE, reconnect)
-    await expectNotConnected()
-    expect(ran()).toBe(true)
-    expect(google.insert).not.toHaveBeenCalled()
-    expect(await readRow()).toEqual(RECONNECTED)
+  it('goes on without the access token, which the refresh token replaces', async () => {
+    await storeStale(encryptUnderOtherKey('at'), encryptToken('stale-refresh'))
+    google.insert.mockResolvedValue({ data: { id: 'g1' } })
+    await googleCalendarService.createEvent(OWNER, INPUT)
+    expect(google.insert).toHaveBeenCalledOnce()
   })
 })

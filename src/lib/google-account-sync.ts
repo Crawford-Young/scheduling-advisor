@@ -4,9 +4,7 @@ import { db } from '@/db'
 import { accounts } from '@/db/schema'
 import { encryptToken } from '@/lib/token-crypto'
 import { hasCalendarScopes, mergeScopes } from '@/lib/google-calendar-scopes'
-import { saveConnection } from '@/server/connections/store'
-
-const MS_PER_SECOND = 1000
+import { takeSignInCalendar } from '@/server/connections/store'
 
 export function encryptAccountTokenFields<
   T extends { access_token?: string | null; refresh_token?: string | null },
@@ -20,8 +18,9 @@ export function encryptAccountTokenFields<
 
 /**
  * Keeps the stored sign-in current. While a calendar connect is still a sign-in
- * with more scopes (cybond-specs#63), one that granted the calendar also becomes
- * the connection, whichever account it is for. A plain sign-in never touches it.
+ * with more scopes (cybond-specs#63), the row also holds the calendar's grant:
+ * a plain sign-in leaves that alone, because its tokens cannot reach the
+ * calendar, and a sign-in that granted the calendar becomes the one in use.
  */
 export async function syncGoogleAccount(account: Account): Promise<void> {
   const existing = await db.query.accounts.findFirst({
@@ -31,6 +30,8 @@ export async function syncGoogleAccount(account: Account): Promise<void> {
     ),
   })
   if (!existing) return
+  const grantsCalendar = hasCalendarScopes(account.scope)
+  if (hasCalendarScopes(existing.scope) && !grantsCalendar) return
 
   const updates: Partial<typeof accounts.$inferInsert> = {
     scope: mergeScopes(existing.scope, account.scope),
@@ -49,18 +50,7 @@ export async function syncGoogleAccount(account: Account): Promise<void> {
       ),
     )
 
-  const { access_token: accessToken, refresh_token: refreshToken, scope } = account
-  if (!accessToken || !refreshToken || !scope || !hasCalendarScopes(scope)) return
-  await saveConnection(
-    {
-      userId: existing.userId,
-      provider: 'google',
-      providerAccountId: account.providerAccountId,
-      accessToken,
-      refreshToken,
-      expiresAt: account.expires_at ? new Date(account.expires_at * MS_PER_SECOND) : null,
-      scopes: scope,
-    },
-    { replaceAccount: true },
-  )
+  if (grantsCalendar && account.refresh_token) {
+    await takeSignInCalendar(existing.userId, account.providerAccountId)
+  }
 }

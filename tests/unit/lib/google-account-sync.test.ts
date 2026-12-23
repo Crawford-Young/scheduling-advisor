@@ -13,8 +13,8 @@ vi.mock('@/db', () => ({
   },
 }))
 
-const mockSaveConnection = vi.hoisted(() => vi.fn())
-vi.mock('@/server/connections/store', () => ({ saveConnection: mockSaveConnection }))
+const mockTake = vi.hoisted(() => vi.fn())
+vi.mock('@/server/connections/store', () => ({ takeSignInCalendar: mockTake }))
 
 import { syncGoogleAccount, encryptAccountTokenFields } from '@/lib/google-account-sync'
 import { decryptToken, isEncrypted } from '@/lib/token-crypto'
@@ -23,7 +23,6 @@ import type { Account } from 'next-auth'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
-const FREEBUSY = 'https://www.googleapis.com/auth/calendar.freebusy'
 
 function makeAccount(overrides: Partial<Account>): Account {
   return {
@@ -56,20 +55,13 @@ describe('syncGoogleAccount', () => {
     mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
   })
 
-  it('merges scope union and keeps existing refresh_token when payload lacks one (base re-login)', async () => {
-    mockFindFirst.mockResolvedValue({
-      scope: `openid email profile ${EVENTS} ${FREEBUSY}`,
-      refresh_token: 'v1:keep',
-    })
+  it('keeps the refresh token when a sign-in brings none', async () => {
+    mockFindFirst.mockResolvedValue({ scope: 'openid email', refresh_token: 'v1:keep' })
     await syncGoogleAccount(
-      makeAccount({
-        access_token: 'fresh-at',
-        expires_at: 1753500000,
-        scope: 'openid email profile',
-      }),
+      makeAccount({ access_token: 'fresh-at', expires_at: 1753500000, scope: 'openid profile' }),
     )
     const setArg = mockSet.mock.calls[0]![0]
-    expect(setArg.scope).toBe(`openid email profile ${EVENTS} ${FREEBUSY}`)
+    expect(setArg.scope).toBe('openid email profile')
     expect(setArg.refresh_token).toBeUndefined() // not overwritten
     expect(decryptToken(setArg.access_token)).toBe('fresh-at')
     expect(setArg.expires_at).toBe(1753500000)
@@ -122,43 +114,37 @@ describe('syncGoogleAccount', () => {
     await syncGoogleAccount(makeAccount({ access_token: 'x' }))
     expect(mockUpdate).not.toHaveBeenCalled()
   })
-  describe('the calendar connection', () => {
+
+  describe('the calendar', () => {
     const connect = {
       access_token: 'at',
       refresh_token: 'rt',
-      expires_at: 1753500001,
       scope: `openid email profile ${OWNED}`,
     }
 
-    it.each([
-      ['with an expiry', connect, new Date(1753500001000)],
-      ['without one', { ...connect, expires_at: undefined }, null],
-    ])('is saved by a sign-in that granted the calendar, %s', async (_case, fields, expiresAt) => {
+    it('becomes the one in use when the sign-in granted it', async () => {
       mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: 'openid', refresh_token: null })
-      await syncGoogleAccount(makeAccount(fields))
-      expect(mockSaveConnection).toHaveBeenCalledExactlyOnceWith(
-        {
-          userId: 'user-1',
-          provider: 'google',
-          providerAccountId: 'gid-1',
-          accessToken: 'at',
-          refreshToken: 'rt',
-          expiresAt,
-          scopes: connect.scope,
-        },
-        { replaceAccount: true },
+      await syncGoogleAccount(makeAccount(connect))
+      expect(mockTake).toHaveBeenCalledExactlyOnceWith('user-1', 'gid-1')
+      expect(mockTake.mock.invocationCallOrder[0]!).toBeGreaterThan(
+        mockWhere.mock.invocationCallOrder[0]!,
       )
     })
 
+    it('is not taken when the sign-in brought no refresh token', async () => {
+      mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: 'openid', refresh_token: null })
+      await syncGoogleAccount(makeAccount({ ...connect, refresh_token: undefined }))
+      expect(mockTake).not.toHaveBeenCalled()
+    })
+
     it.each([
-      ['no access token', { ...connect, access_token: undefined }],
-      ['no refresh token', { ...connect, refresh_token: undefined }],
-      ['no calendar scope, though the stored row has it', { ...connect, scope: 'openid' }],
-      ['no scope at all', { ...connect, scope: undefined }],
-    ])('is left alone by a sign-in with %s', async (_case, fields) => {
+      ['without it', 'openid email profile'],
+      ['with no scopes', undefined],
+    ])('keeps its own tokens through a sign-in %s', async (_case, scope) => {
       mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: connect.scope })
-      await syncGoogleAccount(makeAccount(fields))
-      expect(mockSaveConnection).not.toHaveBeenCalled()
+      await syncGoogleAccount(makeAccount({ ...connect, scope }))
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockTake).not.toHaveBeenCalled()
     })
   })
 })

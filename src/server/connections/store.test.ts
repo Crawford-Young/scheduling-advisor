@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -8,8 +9,10 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 const db = vi.hoisted(() => ({
-  query: { connections: { findFirst: vi.fn() }, accounts: { findMany: vi.fn() } },
-  execute: vi.fn(),
+  query: {
+    connections: { findFirst: vi.fn() },
+    accounts: { findFirst: vi.fn(), findMany: vi.fn() },
+  },
   insert: vi.fn(),
   update: vi.fn(),
   select: vi.fn(),
@@ -23,37 +26,38 @@ import { accounts, connections } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
+  ConnectionStoreError,
   deleteGoogleConnection,
   getConnection,
+  isGoogleAccountHeld,
   markReconnectNeeded,
   saveAccessToken,
   saveConnection,
+  takeSignInCalendar,
 } from './store'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const CONNECTED_SCOPE = `openid email profile ${OWNED}`
-const stored = { id: 'connection-1', status: 'active' }
+const UNREADABLE = 'v1:AAAA:AAAA:AAAA'
 const signIn = {
+  userId: 'user-1',
+  provider: 'google',
   providerAccountId: 'google-1',
-  scope: CONNECTED_SCOPE,
+  scope: CONNECTED_SCOPE as string | null,
+  access_token: null as string | null,
   refresh_token: null as string | null,
+  expires_at: null as number | null,
 }
+const fingerprint = (token: string): string => createHash('sha256').update(token).digest('hex')
 const dialect = new PgDialect()
 const set = vi.fn()
 const where = vi.fn()
 
-/** The answers of the two reads of Google accounts still in use: `accounts`, then `connections`. */
-function inUse(uncopied: readonly object[], connected: readonly object[]): void {
-  const answers = [uncopied, connected]
-  // The subquery is built between them and is never awaited, so only an awaited read takes an answer.
+/** The answers of the two reads of Google accounts in use: `accounts`, then `connections`. */
+function inUse(signIns: readonly object[], connected: readonly object[]): void {
+  const answers = [signIns, connected]
   const read = { then: (resolve: (rows: unknown) => void) => resolve(answers.shift()) }
   db.select.mockReturnValue({ from: () => ({ where: () => read }) })
-}
-
-/** The copy's status and refresh token, as bound. */
-function copied(): { status: unknown; refreshToken: unknown } {
-  const { params } = dialect.sqlToQuery(db.execute.mock.lastCall![0] as SQL)
-  return { refreshToken: params[0], status: params[1] }
 }
 
 beforeEach(() => {
@@ -65,10 +69,37 @@ beforeEach(() => {
 })
 
 describe('getConnection', () => {
-  it('answers the stored row without looking at the sign-ins', async () => {
-    db.query.connections.findFirst.mockResolvedValue(stored)
-    expect(await getConnection('user-1', 'google')).toBe(stored)
+  const stored = {
+    id: 'connection-1',
+    userId: 'user-1',
+    provider: 'google',
+    providerAccountId: 'google-1',
+    accessToken: null as string | null,
+    refreshToken: null as string | null,
+    expiresAt: null as Date | null,
+    scopes: CONNECTED_SCOPE,
+    status: 'active',
+  }
+  const gone = { accessToken: null, refreshToken: null, expiresAt: null }
+  const readable = encryptToken('rt')
+  const EXPIRY_SECONDS = 1_800_000_000
+  const expiresAt = new Date('2027-01-15T08:00:00.000Z')
+
+  it('answers a connection that works without looking at the sign-ins', async () => {
+    const row = { ...stored, accessToken: encryptToken('at'), refreshToken: readable, expiresAt }
+    db.query.connections.findFirst.mockResolvedValue(row)
+    expect(await getConnection('user-1', 'google')).toEqual(row)
     expect(db.query.accounts.findMany).not.toHaveBeenCalled()
+  })
+
+  it('drops an access token it cannot read, so the next call refreshes it', async () => {
+    const row = { ...stored, accessToken: UNREADABLE, refreshToken: readable, expiresAt }
+    db.query.connections.findFirst.mockResolvedValue(row)
+    expect(await getConnection('user-1', 'google')).toEqual({
+      ...row,
+      accessToken: null,
+      expiresAt: null,
+    })
   })
 
   it('never looks for Outlook among the sign-ins', async () => {
@@ -78,44 +109,121 @@ describe('getConnection', () => {
 
   it.each([
     ['no Google sign-in', []],
-    ['a sign-in without the calendar', [{ ...signIn, scope: 'openid' }]],
-  ])('is null and copies nothing for %s', async (_case, rows) => {
+    ['a sign-in without the calendar', [{ ...signIn, scope: 'openid', refresh_token: 'rt' }]],
+    ['a sign-in with no scopes', [{ ...signIn, scope: null, refresh_token: 'rt' }]],
+    ['a sign-in with an empty token', [{ ...signIn, refresh_token: '' }]],
+  ])('is null for %s', async (_case, rows) => {
     db.query.accounts.findMany.mockResolvedValue(rows)
     expect(await getConnection('user-1', 'google')).toBeNull()
-    expect(db.execute).not.toHaveBeenCalled()
   })
 
-  it('copies the sign-in that holds a refresh token, encrypted, then reads the row', async () => {
-    db.query.connections.findFirst.mockResolvedValueOnce(undefined).mockResolvedValueOnce(stored)
-    db.query.accounts.findMany.mockResolvedValue([signIn, { ...signIn, refresh_token: 'plain' }])
-    expect(await getConnection('user-1', 'google')).toBe(stored)
-    const { refreshToken, status } = copied()
-    expect(status).toBe('active')
-    expect(refreshToken).not.toBe('plain')
-    expect(decryptToken(refreshToken as string)).toBe('plain')
+  it('reads a calendar a sign-in connected where it is, and writes nothing', async () => {
+    db.query.accounts.findMany.mockResolvedValue([
+      { ...signIn, access_token: 'at', refresh_token: readable, expires_at: EXPIRY_SECONDS },
+    ])
+    expect(await getConnection('user-1', 'google')).toEqual({
+      ...stored,
+      id: null,
+      accessToken: 'at',
+      refreshToken: readable,
+      expiresAt,
+    })
+    expect(db.insert).not.toHaveBeenCalled()
+    expect(db.update).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['is missing', null],
-    ['cannot be read', 'v1:AAAA:AAAA:AAAA'],
-  ])('copies a grant whose refresh token %s as reconnect_needed', async (_case, token) => {
-    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: token }])
-    await getConnection('user-1', 'google')
-    expect(copied()).toEqual({ status: 'reconnect_needed', refreshToken: null })
+    ['is missing', null, 0],
+    ['cannot be read', UNREADABLE, 1],
+  ])('asks for a reconnect when the refresh token %s', async (_case, token, warnings) => {
+    db.query.accounts.findMany.mockResolvedValue([
+      { ...signIn, access_token: 'at', refresh_token: token, expires_at: EXPIRY_SECONDS },
+    ])
+    expect(await getConnection('user-1', 'google')).toEqual({
+      ...stored,
+      ...gone,
+      id: null,
+      status: 'reconnect_needed',
+    })
+    expect(db.update).not.toHaveBeenCalled()
+    expect(logger.warn).toHaveBeenCalledTimes(warnings)
     expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain('AAAA')
   })
 
-  it('copies nothing and throws when TOKEN_ENC_KEY is misconfigured', async () => {
+  it.each([
+    ['one with no token', null],
+    ['one that cannot be read', UNREADABLE],
+  ])('prefers the sign-in that works to %s, in either order', async (_case, token) => {
+    const broken = { ...signIn, refresh_token: token }
+    const works = { ...signIn, providerAccountId: 'google-2', refresh_token: readable }
+    for (const rows of [
+      [broken, works],
+      [works, broken],
+    ]) {
+      db.query.accounts.findMany.mockResolvedValue(rows)
+      expect(await getConnection('user-1', 'google')).toMatchObject({
+        providerAccountId: 'google-2',
+        status: 'active',
+      })
+    }
+  })
+
+  it('answers the same one of two sign-ins that work, in either order', async () => {
+    const first = { ...signIn, refresh_token: readable }
+    const second = { ...first, providerAccountId: 'google-2' }
+    for (const rows of [
+      [first, second],
+      [second, first],
+    ]) {
+      db.query.accounts.findMany.mockResolvedValue(rows)
+      expect((await getConnection('user-1', 'google'))?.providerAccountId).toBe('google-1')
+    }
+  })
+
+  it.each([
+    ['works', readable, { id: null, status: 'active' }],
+    ['does not either', null, { id: 'connection-1', status: 'reconnect_needed' }],
+  ])(
+    'when the connection stopped working and the sign-in %s',
+    async (_case, refresh_token, expected) => {
+      db.query.connections.findFirst.mockResolvedValue({ ...stored, status: 'reconnect_needed' })
+      db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token }])
+      expect(await getConnection('user-1', 'google')).toMatchObject(expected)
+    },
+  )
+
+  it('throws when TOKEN_ENC_KEY is misconfigured', async () => {
     const mutableEnv = env as { TOKEN_ENC_KEY: string }
     const good = mutableEnv.TOKEN_ENC_KEY
-    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: encryptToken('rt') }])
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: readable }])
     mutableEnv.TOKEN_ENC_KEY = Buffer.alloc(16, 7).toString('base64')
     try {
       await expect(getConnection('user-1', 'google')).rejects.toThrow('TOKEN_ENC_KEY must decode')
     } finally {
       mutableEnv.TOKEN_ENC_KEY = good
     }
-    expect(db.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('a query that fails', () => {
+  const SECRET = 'refresh-token-in-the-clear'
+  const quoting = (cause: unknown): Error =>
+    new Error(`Failed query: insert … params: ${SECRET}`, { cause })
+
+  it.each([
+    ['its SQLSTATE', quoting(Object.assign(new Error(SECRET), { code: '23514' })), '23514'],
+    ['no SQLSTATE', quoting(Object.assign(new Error(SECRET), { code: SECRET })), null],
+    ['no cause', new Error(SECRET), null],
+    ['nothing at all', null, null],
+  ])('leaves here with %s and none of its values', async (_case, thrown, code) => {
+    db.query.connections.findFirst.mockRejectedValue(thrown)
+    const error: unknown = await getConnection('user-1', 'google').catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ConnectionStoreError)
+    expect(error).toMatchObject({ code })
+    expect((error as Error).cause).toBeUndefined()
+    expect(`${String(error)} ${(error as Error).stack} ${JSON.stringify(error)}`).not.toContain(
+      SECRET,
+    )
   })
 })
 
@@ -135,11 +243,15 @@ describe('saveConnection', () => {
   beforeEach(() => {
     db.insert.mockReturnValue({ values })
     values.mockReturnValue({ onConflictDoUpdate })
+    db.query.accounts.findMany.mockResolvedValue([])
   })
 
-  it('encrypts both tokens and refuses another account in its WHERE', async () => {
-    onConflictDoUpdate.mockReturnValue({ returning: () => Promise.resolve([]) })
-    expect(await saveConnection(grant, { replaceAccount: false })).toBe(false)
+  it.each([
+    ['stored', [{ id: 'connection-1' }], true],
+    ['refused by its WHERE, for another account connected since the read', [], false],
+  ])('encrypts both tokens, and says when it was %s', async (_case, rows, saved) => {
+    onConflictDoUpdate.mockReturnValue({ returning: () => Promise.resolve(rows) })
+    expect(await saveConnection(grant)).toBe(saved)
     const row = values.mock.lastCall![0] as Record<string, string>
     expect([row.accessToken, row.refreshToken].map((token) => decryptToken(token!))).toEqual([
       'at',
@@ -149,19 +261,29 @@ describe('saveConnection', () => {
     expect(dialect.sqlToQuery(setWhere).params).toEqual(['google-1'])
   })
 
-  it('takes over another account when told to', async () => {
-    onConflictDoUpdate.mockReturnValue({ returning: () => Promise.resolve([{ id: 'c' }]) })
-    expect(await saveConnection(grant, { replaceAccount: true })).toBe(true)
-    expect(onConflictDoUpdate.mock.lastCall![0]).not.toHaveProperty('setWhere')
+  it('refuses another account a sign-in has connected, and writes nothing', async () => {
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, providerAccountId: 'google-2' }])
+    expect(await saveConnection(grant)).toBe(false)
+    expect(db.insert).not.toHaveBeenCalled()
   })
 })
 
 describe('writes after a read', () => {
-  const read = { id: 'connection-1', refreshToken: 'v1:as-read' }
+  const read = {
+    id: 'connection-1',
+    userId: 'user-1',
+    providerAccountId: 'google-1',
+    refreshToken: 'as-read',
+  }
+  const fromSignIn = { ...read, id: null }
   const guard = (): unknown[] => dialect.sqlToQuery(where.mock.lastCall![0] as SQL).params
+  const CONNECTION_GUARD = ['connection-1', fingerprint('as-read')]
+  const SIGN_IN_GUARD = ['user-1', 'google', 'google-1', fingerprint('as-read')]
+  const expiresAt = new Date('2027-01-04T13:00:00.900Z')
 
-  it('markReconnectNeeded drops the tokens only while the row holds the one read', async () => {
+  it('markReconnectNeeded drops a connection’s tokens while it holds the one read', async () => {
     await markReconnectNeeded(read)
+    expect(db.update).toHaveBeenCalledExactlyOnceWith(connections)
     expect(set).toHaveBeenCalledWith({
       accessToken: null,
       refreshToken: null,
@@ -169,20 +291,69 @@ describe('writes after a read', () => {
       status: 'reconnect_needed',
       updatedAt: expect.any(Date),
     })
-    expect(guard()).toEqual(['connection-1', 'v1:as-read'])
+    expect(guard()).toEqual(CONNECTION_GUARD)
+  })
+
+  it('markReconnectNeeded drops a sign-in’s tokens and keeps its scopes', async () => {
+    await markReconnectNeeded(fromSignIn)
+    expect(db.update).toHaveBeenCalledExactlyOnceWith(accounts)
+    expect(set).toHaveBeenCalledWith({ access_token: null, refresh_token: null, expires_at: null })
+    expect(guard()).toEqual(SIGN_IN_GUARD)
   })
 
   it('saveAccessToken encrypts, under the same guard', async () => {
-    const expiresAt = new Date('2027-01-04T13:00:00Z')
     await saveAccessToken(read, 'refreshed', expiresAt)
     const change = set.mock.lastCall![0] as { accessToken: string; expiresAt: Date }
     expect(decryptToken(change.accessToken)).toBe('refreshed')
     expect(change.expiresAt).toBe(expiresAt)
-    expect(guard()).toEqual(['connection-1', 'v1:as-read'])
+    expect(guard()).toEqual(CONNECTION_GUARD)
+  })
+
+  it.each([
+    ['in whole seconds', expiresAt, 1_799_067_600],
+    ['not known', null, null],
+  ])('saveAccessToken on a sign-in, with an expiry %s', async (_case, expiry, seconds) => {
+    await saveAccessToken(fromSignIn, 'refreshed', expiry)
+    const change = set.mock.lastCall![0] as { access_token: string; expires_at: number }
+    expect(decryptToken(change.access_token)).toBe('refreshed')
+    expect(change.expires_at).toBe(seconds)
+    expect(guard()).toEqual(SIGN_IN_GUARD)
+  })
+})
+
+describe('takeSignInCalendar', () => {
+  it('drops the connection and the calendar of every other sign-in, tokens kept', async () => {
+    db.query.accounts.findMany.mockResolvedValue([
+      signIn,
+      { ...signIn, providerAccountId: 'google-2' },
+      { ...signIn, providerAccountId: 'google-3', scope: 'openid' },
+    ])
+    where.mockReturnValueOnce('forget').mockReturnValueOnce('strip google-2')
+    await takeSignInCalendar('user-1', 'google-1')
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['forget', 'strip google-2'])
+    expect(set).toHaveBeenCalledExactlyOnceWith({ scope: 'openid email profile' })
+    expect(dialect.sqlToQuery(where.mock.lastCall![0] as SQL).params).toEqual([
+      'user-1',
+      'google',
+      'google-2',
+    ])
+  })
+})
+
+describe('isGoogleAccountHeld', () => {
+  it.each([
+    ['nobody', undefined, undefined, false],
+    ['a sign-in', { userId: 'user-2' }, undefined, true],
+    ['a connection', undefined, { id: 'connection-2' }, true],
+  ])('is right when it is held by %s', async (_case, account, connection, held) => {
+    db.query.accounts.findFirst.mockResolvedValue(account)
+    db.query.connections.findFirst.mockResolvedValue(connection)
+    expect(await isGoogleAccountHeld('google-1')).toBe(held)
   })
 })
 
 describe('deleteGoogleConnection', () => {
+  const NOTHING = { tokens: [], unknown: false }
   const forget = vi.fn()
   /** The connection as the delete answers it: alone, or last in a batch. */
   function connected(rows = [{ account: 'google-1', token: 'v1:connection' as string | null }]) {
@@ -202,7 +373,7 @@ describe('deleteGoogleConnection', () => {
     where.mockReturnValueOnce('clear 1').mockReturnValueOnce('clear 2')
     const statement = Promise.resolve([])
     forget.mockReturnValue(statement)
-    expect(await deleteGoogleConnection('user-1')).toEqual([])
+    expect(await deleteGoogleConnection('user-1')).toEqual(NOTHING)
     expect(db.batch).toHaveBeenCalledWith(['clear 1', 'clear 2', statement])
     expect(db.update.mock.calls).toEqual([[accounts], [accounts]])
     expect(db.delete).toHaveBeenCalledWith(connections)
@@ -217,7 +388,10 @@ describe('deleteGoogleConnection', () => {
 
   it('deletes the connection alone when there is no Google sign-in', async () => {
     connected()
-    expect(await deleteGoogleConnection('user-1')).toEqual(['v1:connection'])
+    expect(await deleteGoogleConnection('user-1')).toEqual({
+      tokens: ['v1:connection'],
+      unknown: false,
+    })
     expect(db.batch).not.toHaveBeenCalled()
     expect(db.delete).toHaveBeenCalledWith(connections)
   })
@@ -228,32 +402,40 @@ describe('deleteGoogleConnection', () => {
       { ...signIn, refresh_token: 'v1:sign-in' },
       { ...signIn, providerAccountId: 'google-2', refresh_token: 'v1:second' },
     ])
-    expect(await deleteGoogleConnection('user-1')).toEqual(['v1:connection', 'v1:second'])
+    expect(await deleteGoogleConnection('user-1')).toEqual({
+      tokens: ['v1:connection', 'v1:second'],
+      unknown: false,
+    })
+  })
+
+  it('hands back nothing for an empty token', async () => {
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: '' }])
+    expect(await deleteGoogleConnection('user-1')).toEqual(NOTHING)
   })
 
   it('hands back nothing for a connection that had stopped working', async () => {
     connected([{ account: 'google-1', token: null }])
-    expect(await deleteGoogleConnection('user-1')).toEqual([])
+    expect(await deleteGoogleConnection('user-1')).toEqual(NOTHING)
     expect(db.select).not.toHaveBeenCalled()
   })
 
-  it('logs, and hands back nothing, when who else is connected cannot be read', async () => {
+  it('logs, hands back nothing and says so, when who else is connected cannot be read', async () => {
     connected()
-    const err = new Error('db down')
-    db.select.mockImplementation(() => {
-      throw err
-    })
-    expect(await deleteGoogleConnection('user-1')).toEqual([])
-    expect(logger.error).toHaveBeenCalledWith({ err, userId: 'user-1' }, expect.any(String))
+    db.select.mockReturnValue({ from: () => ({ where: () => Promise.reject(new Error('down')) }) })
+    expect(await deleteGoogleConnection('user-1')).toEqual({ tokens: [], unknown: true })
+    expect(logger.error).toHaveBeenCalledWith(
+      { err: new ConnectionStoreError(null), userId: 'user-1' },
+      expect.any(String),
+    )
   })
 
   it.each([
     ['connected', [], [{ id: 'google-1' }], []],
-    ['connected and not copied yet', [{ id: 'google-1', scope: CONNECTED_SCOPE }], [], []],
+    ['connected through a sign-in', [{ id: 'google-1', scope: CONNECTED_SCOPE }], [], []],
     ['only a sign-in', [{ id: 'google-1', scope: 'openid' }], [], ['v1:connection']],
-  ])('for an account that is elsewhere %s', async (_case, uncopied, others, revoked) => {
+  ])('for an account that is elsewhere %s', async (_case, signIns, others, tokens) => {
     connected()
-    inUse(uncopied, others)
-    expect(await deleteGoogleConnection('user-1')).toEqual(revoked)
+    inUse(signIns, others)
+    expect(await deleteGoogleConnection('user-1')).toEqual({ tokens, unknown: false })
   })
 })
