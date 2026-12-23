@@ -5,7 +5,7 @@ import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { NOT_FOUND, NO_TIME } from '@/lib/refusals'
+import { NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
 import { logger } from '@/lib/logger'
 import {
   NOT_ON_SERIES_DAY,
@@ -58,6 +58,7 @@ import {
   type SeriesRow,
 } from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
@@ -567,11 +568,15 @@ export async function updateSeriesOccurrencesFor(
       locationVisible: eventSeries.locationVisible,
       descriptionVisible: eventSeries.descriptionVisible,
       details: eventSeries.details,
+      mergedIntoId: eventSeries.mergedIntoId,
     })
     .from(eventSeries)
     .where(seriesWhere)
     .limit(1)
   if (!series) return { error: NOT_FOUND }
+  // cybond-specs#57: a merged-away series keeps its past; changes go to the
+  // merged series. Its writes below hold the rule as read, whose end a merge sets.
+  if (series.mergedIntoId) return { error: SERIES_MERGED }
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
   const variants = series.dayVariants
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
@@ -823,8 +828,15 @@ export async function updateSeriesOccurrencesFor(
   // Over the variants a new time or length has already rewritten.
   const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
   const seriesValues = { ...fields, ...rule, ...(dayVariants === null ? {} : { dayVariants }) }
+  // Sharing set through a merged series is marked on its merge, last in the batch (cybond-specs#57).
+  const sharingSent =
+    fields.visibility !== undefined ||
+    fields.locationVisible !== undefined ||
+    fields.descriptionVisible !== undefined
+  const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
   let updated: { id: string }[]
   let seriesWritten = true
+  let seriesGone = false
   try {
     if (Object.keys(seriesValues).length > 0) {
       // ONE batch (one transaction), the series row FIRST (#446): a sweep that
@@ -834,16 +846,20 @@ export async function updateSeriesOccurrencesFor(
       // row is written only while it holds the rule as read (#851), and
       // `ruleWriteHeld` fails the batch before the occurrences' UPDATE when a
       // rule edited since then refused it.
-      const write = db
-        .update(eventSeries)
-        .set({ ...seriesValues, updatedAt: SERIES_STAMP })
-        .where(and(seriesWritable, ruleAsRead(series)))
-      // The cut reaches every other row too, past and completed ones included.
-      // After the targets' UPDATE, which leaves none of them looser, so it finds
-      // the rest. A block is unshared on every weekday that has it, one with its
-      // own blocks too.
-      const carry =
-        cut === null
+      const [written, standing, moved] = await db.batch([
+        db
+          .update(eventSeries)
+          .set({ ...seriesValues, updatedAt: SERIES_STAMP })
+          .where(and(seriesWritable, ruleAsRead(series)))
+          .returning({ id: eventSeries.id }),
+        // A row the fixed condition refused still holds the rule as read.
+        ruleWriteHeld(seriesId, userId, guarded ? ruleAsRead(series) : undefined),
+        occurrences,
+        // The cut reaches every other row too, past and completed ones included.
+        // After the targets' UPDATE, which leaves none of them looser, so it finds
+        // the rest. A block is unshared on every weekday that has it, one with its
+        // own blocks too.
+        ...(cut === null
           ? []
           : [
               sharingCarry(
@@ -860,25 +876,12 @@ export async function updateSeriesOccurrencesFor(
                 now,
                 noneFixed,
               ),
-            ]
-      if (guarded) {
-        const [written, , moved] = await db.batch([
-          write.returning({ id: eventSeries.id }),
-          // A row the fixed condition refused still holds the rule as read.
-          ruleWriteHeld(seriesId, userId, ruleAsRead(series)),
-          occurrences,
-          ...carry,
-        ])
-        updated = moved
-        seriesWritten = written.length > 0
-      } else {
-        ;[, , updated] = await db.batch([
-          write,
-          ruleWriteHeld(seriesId, userId),
-          occurrences,
-          ...carry,
-        ])
-      }
+            ]),
+        ...marks,
+      ])
+      updated = moved
+      seriesWritten = written.length > 0
+      seriesGone = standing.length === 0
     } else {
       updated = await occurrences
     }
@@ -886,6 +889,9 @@ export async function updateSeriesOccurrencesFor(
     logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'All in series update failed')
     return { error: SERIES_EDIT_FAILED }
   }
+  // The series went after the read, and its events with it: deleted, or taken
+  // back by the Undo of its merge (cybond-specs#57). Nothing was written.
+  if (seriesGone) return { error: NOT_FOUND }
   // The edited row was read above and is always a target, so with the
   // condition on, nothing written means the condition refused.
   if (guarded && updated.length === 0) return { error: FIXED_EVENT_ERROR }
@@ -1023,6 +1029,8 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
   const [series] = await db.select().from(eventSeries).where(seriesWhere).limit(1)
   if (!series) return { error: NOT_FOUND }
+  // cybond-specs#57, as in `updateSeriesOccurrencesFor`.
+  if (series.mergedIntoId) return { error: SERIES_MERGED }
   if (series.freq !== 'weekly' && series.freq !== 'daily') return { error: SERIES_DAY_FREQ_ERROR }
   if (edited.startAt === null) return { error: NO_TIME }
 

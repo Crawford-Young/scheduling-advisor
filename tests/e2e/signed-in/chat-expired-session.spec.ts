@@ -56,11 +56,12 @@ function isSessionBound(url: URL, origin: string): boolean {
 interface SessionGate {
   /**
    * Ends the session between requests, never under one. The app shell keeps
-   * calling server actions after load (reminders, the stored zone), and a
-   * session that ends under one already past the proxy is a different case:
-   * its re-render redirects to a bare /login from the app layout. So new
-   * requests are held in the browser, the ones in the air are awaited, the
-   * session row goes, and the held requests then meet the proxy signed out.
+   * calling the server after load (the due reminders read, the stored zone's
+   * action), and a session that ends under an action already past the proxy is
+   * a different case: its re-render redirects to a bare /login from the app
+   * layout. So new requests are held in the browser, the ones in the air are
+   * awaited, the session row goes, and the held requests then meet the proxy
+   * signed out.
    */
   readonly endSessionAtRest: (sessionToken: string) => Promise<void>
 }

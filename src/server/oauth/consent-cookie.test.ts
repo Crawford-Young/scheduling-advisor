@@ -48,6 +48,15 @@ function signedOver(payload: string): string {
   return `${body}.${mac}`
 }
 
+describe('the seal', () => {
+  it('has not changed since the first cookie was issued: same key, same MAC', () => {
+    const fixed = { userId: 'user-1', nonce: 'n-1', expiresAt: 1_800_000_600 } as ConsentTicket
+    expect(sealConsent(fixed, KEY).split('.')[1]).toBe(
+      's9567essvsX4UcRH0dBtuytJ2bmXtBNw9CAvuk01UYI',
+    )
+  })
+})
+
 describe('consentKey', () => {
   it('derives 32 bytes, stable for one secret', () => {
     expect(consentKey(SECRET)).toHaveLength(32)
