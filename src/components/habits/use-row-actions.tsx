@@ -853,6 +853,8 @@ export function useSeriesActions({
       if (result === NOTICED) return
       if ('error' in result) {
         toast.error(seriesSaveRefusal(result.error))
+        // Merged away since the page loaded: show the series to change instead.
+        if (result.error === SERIES_MERGED) router.refresh()
         return
       }
       setEditOpen(false)
@@ -873,6 +875,7 @@ export function useSeriesActions({
             ? error
             : 'Could not delete series',
         )
+        if (error === SERIES_MERGED) router.refresh()
         return
       }
       router.refresh()

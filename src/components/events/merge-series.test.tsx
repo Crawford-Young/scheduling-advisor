@@ -44,7 +44,6 @@ const CANDIDATES: readonly MergeCandidate[] = [
 
 const PREVIEW: SeriesMergePreview = {
   name: 'Gym',
-  baseTitle: 'Gym push',
   days: [
     {
       weekday: MONDAY,
@@ -66,7 +65,7 @@ const PREVIEW: SeriesMergePreview = {
   moving: 3,
   fixedMoving: 1,
   refusals: [],
-  replaced: { places: [], reminders: [] },
+  replaced: { base: '“Gym push”', places: [], reminders: [] },
   keptMeasures: [],
   sharing: {
     visibility: 'private',
@@ -205,25 +204,27 @@ describe('MergeSeriesButton', () => {
     ).toEqual(['Monday: Gym push, 6:00 PM · 60m', 'Wednesday: Gym pull, 7:30 AM · 45m'])
     expect(
       screen.getByText(
-        '3 upcoming sessions move to the merged series. Sessions already done or checked in stay.',
+        '3 upcoming sessions move to the merged series. 1 is fixed and keeps its day and time.',
       ),
     ).toBeInTheDocument()
     expect(
-      screen.getByText('1 of the moving sessions is fixed. Merging confirms its move.'),
-    ).toBeInTheDocument()
-    expect(
       screen.getByText(
-        'Past sessions and check-ins stay where they are and count toward the merged series.',
+        'Past sessions, and ones already done or checked in, stay where they are and count toward ' +
+          'the merged series.',
       ),
     ).toBeInTheDocument()
-    expect(screen.getByText('Colour, place and reminder come from “Gym push”.')).toBeInTheDocument()
+    // Nothing differs, so nothing changes on any series.
     expect(
       screen.getByText(
-        'Tracking, fixed and gear are each on for the whole merged series if any of these series ' +
-          `has it. If any has a weekly target, the targets add up (to at most ${MAX_WEEKLY_TARGET}), ` +
-          'and a series without one adds its number of days. Sessions that move keep their ' +
-          'own colour, place and reminder, and turn on tracking and fixed if the merged series ' +
-          'has them.',
+        'Sessions that move keep their colour, place and reminder. Later ones take them from ' +
+          '“Gym push”.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Tracking, fixed and gear are each on for the whole merged series, moving sessions ' +
+          'included, if any of these series has it. If any has a weekly target, the targets add ' +
+          `up (to at most ${MAX_WEEKLY_TARGET}), and a series without one adds its number of days.`,
       ),
     ).toBeInTheDocument()
     expect(
@@ -233,60 +234,59 @@ describe('MergeSeriesButton', () => {
       'Check the merged series, then merge. You can undo it until you change it, or a check-in ' +
         'changes its plan.',
     )
-    expect(screen.queryByText(/ replaced\.$/)).toBeNull()
+    expect(screen.queryByText(/That changes/)).toBeNull()
     expect(screen.queryByText(/\bevents?\b/i)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it.each([
     {
-      places: ['Pull day'],
-      reminders: ['Pull day', 'Leg day'],
-      line: 'The place on “Pull day” and the reminder on “Pull day” and “Leg day” are replaced for new sessions.',
+      places: ['“Pull day”'],
+      reminders: ['“Pull day”', '“Leg day”'],
+      line: 'That changes the place on “Pull day” and the reminder on “Pull day” and “Leg day”.',
     },
     {
-      places: ['Pull day'],
-      reminders: [],
-      line: 'The place on “Pull day” is replaced for new sessions.',
+      places: ['“Pull day”', '“Leg day”'],
+      reminders: ['“Pull day”', '“Leg day”'],
+      line: 'That changes the place and reminder on “Pull day” and “Leg day”.',
     },
+    { places: ['“Pull day”'], reminders: [], line: 'That changes the place on “Pull day”.' },
     {
-      places: ['Pull day', 'Leg day'],
+      places: ['“Gym” (Wednesday)', '“Leg day”'],
       reminders: [],
-      line: 'The place on “Pull day” and “Leg day” is replaced for new sessions.',
+      line: 'That changes the place on “Gym” (Wednesday) and “Leg day”.',
     },
+    { places: [], reminders: ['“Leg day”'], line: 'That changes the reminder on “Leg day”.' },
     {
       places: [],
-      reminders: ['Leg day'],
-      line: 'The reminder on “Leg day” is replaced for new sessions.',
+      reminders: ['“Pull day”', '“Leg day”', '“Swim”'],
+      line: 'That changes the reminder on “Pull day”, “Leg day” and “Swim”.',
     },
-    {
-      places: [],
-      reminders: ['Pull day', 'Leg day', 'Swim'],
-      line: 'The reminder on “Pull day”, “Leg day” and “Swim” is replaced for new sessions.',
-    },
-  ])('names what the first series replaces: $line', async ({ places, reminders, line }) => {
+  ])('names what the first series changes: $line', async ({ places, reminders, line }) => {
     vi.mocked(previewSeriesMerge).mockResolvedValue({
-      data: { ...PREVIEW, replaced: { places, reminders } },
+      data: { ...PREVIEW, replaced: { base: '“Gym” (Monday)', places, reminders } },
     })
     const user = renderButton()
     await preview(user)
-    const base = screen.getByText('Colour, place and reminder come from “Gym push”.')
-    expect(base.nextElementSibling).toHaveTextContent(line)
-    expect(screen.getByText(line)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        `Sessions that move keep their colour, place and reminder. Later ones take them from “Gym” (Monday). ${line}`,
+      ),
+    ).toBeInTheDocument()
   })
 
   it.each([
     { name: 'no line when no goal is asked two measures', keptMeasures: [], lines: [] },
     {
       name: 'one line for one goal',
-      keptMeasures: [{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }],
+      keptMeasures: [{ goal: 'Strength', measure: 'Push reps', from: '“Push day”' }],
       lines: ['“Strength” asks for “Push reps” at check-in, from “Push day”.'],
     },
     {
       name: 'a line each, in the order given, for two goals of one title',
       keptMeasures: [
-        { goal: 'Strength', measure: 'Push reps', from: 'Push day' },
-        { goal: 'Strength', measure: 'Chin-ups', from: 'Pull day' },
+        { goal: 'Strength', measure: 'Push reps', from: '“Push day”' },
+        { goal: 'Strength', measure: 'Chin-ups', from: '“Pull day”' },
       ],
       lines: [
         '“Strength” asks for “Push reps” at check-in, from “Push day”.',
@@ -370,45 +370,39 @@ describe('MergeSeriesButton', () => {
     ).toBeInTheDocument()
   })
 
-  it('says so when nothing, or nothing fixed, moves, and in 24-hour time when asked', async () => {
+  it('says so when nothing moves, and in 24-hour time when asked', async () => {
     vi.mocked(previewSeriesMerge).mockResolvedValue({
       data: { ...PREVIEW, moving: 0, fixedMoving: 0 },
     })
     const user = renderButton(CANDIDATES, true)
     await preview(user)
-    expect(
-      screen.getByText('No upcoming sessions move. Sessions already done or checked in stay.'),
-    ).toBeInTheDocument()
-    expect(screen.getByText('No fixed sessions move.')).toBeInTheDocument()
+    expect(screen.getByText('No upcoming sessions move.')).toBeInTheDocument()
     expect(screen.getByText('Monday: Gym push, 18:00 · 60m')).toBeInTheDocument()
   })
 
-  it('counts one upcoming session and several fixed ones in their own words', async () => {
-    vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
-      data: { ...PREVIEW, moving: 1, fixedMoving: 0 },
-    })
-    const user = renderButton()
-    await preview(user)
-    expect(
-      screen.getByText(
-        '1 upcoming session moves to the merged series. Sessions already done or checked in stay.',
-      ),
-    ).toBeInTheDocument()
-
-    vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
-      data: { ...PREVIEW, moving: 4, fixedMoving: 2 },
-    })
-    await user.click(screen.getByRole('button', { name: 'Back' }))
-    await user.click(screen.getByRole('button', { name: 'Preview' }))
-    expect(
-      await screen.findByText('2 of the moving sessions are fixed. Merging confirms their move.'),
-    ).toBeInTheDocument()
+  it.each([
+    { moving: 1, fixedMoving: 0, line: '1 upcoming session moves to the merged series.' },
+    {
+      moving: 1,
+      fixedMoving: 1,
+      line: '1 upcoming session moves to the merged series. It is fixed and keeps its day and time.',
+    },
+    { moving: 4, fixedMoving: 0, line: '4 upcoming sessions move to the merged series.' },
+    {
+      moving: 4,
+      fixedMoving: 2,
+      line: '4 upcoming sessions move to the merged series. 2 are fixed and keep their day and time.',
+    },
+  ])('counts $moving moving, $fixedMoving fixed', async ({ moving, fixedMoving, line }) => {
+    vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, moving, fixedMoving } })
+    await preview(renderButton())
+    expect(screen.getByText(line)).toBeInTheDocument()
   })
 
   it('refuses, and says why, when the series cannot merge', async () => {
     const refusals = [
       '“Gym push” and “Gym pull” both fall on Monday.',
-      '“Gym pull” follows Google Calendar.',
+      '“Gym pull” comes from Google Calendar.',
       '“Gym pull” hasn’t started yet. Merge it once it starts.',
     ]
     vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, refusals } })
@@ -422,6 +416,48 @@ describe('MergeSeriesButton', () => {
         .map((item) => item.textContent),
     ).toEqual(refusals)
     expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled()
+    // The reasons come first, and nothing describes a merge that cannot happen.
+    const name = screen.getByRole('textbox', { name: 'Name' })
+    expect(alert.compareDocumentPosition(name)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.getByRole('list', { name: 'The merged week' })).toBeInTheDocument()
+    expect(
+      screen.queryByText(/upcoming session|fixed|Past sessions|Later sessions|Sharing|check-in/),
+    ).toBeNull()
+    expect(dialog()).toHaveAccessibleDescription(
+      'Nothing changes. Go back to pick other series, or change these first.',
+    )
+  })
+
+  it('lists each session of a refused week, and each reason, though two read the same', async () => {
+    const [monday] = PREVIEW.days
+    const twice = '“Gym” (Monday) comes from Google Calendar.'
+    vi.mocked(previewSeriesMerge).mockResolvedValue({
+      data: {
+        ...PREVIEW,
+        days: [monday!, { ...monday!, sourceId: PULL, startMinutes: HALF_PAST_SEVEN }],
+        refusals: [twice, twice],
+      },
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const user = renderButton()
+    await preview(user)
+    expect(
+      within(screen.getByRole('list', { name: 'The merged week' })).getAllByRole('listitem'),
+    ).toHaveLength(2)
+    expect(within(screen.getByRole('alert')).getAllByRole('listitem')).toHaveLength(2)
+    // React warns when two keys match.
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('shows no week heading when a refused merge has no days', async () => {
+    vi.mocked(previewSeriesMerge).mockResolvedValue({
+      data: { ...PREVIEW, days: [], refusals: ['“Gym push” doesn’t repeat on set weekdays.'] },
+    })
+    const user = renderButton()
+    await preview(user)
+    expect(screen.queryByText('The merged week')).toBeNull()
+    expect(screen.queryByRole('list', { name: 'The merged week' })).toBeNull()
   })
 
   it('merges under the name given, closes, and offers Undo in its toast', async () => {
@@ -595,6 +631,41 @@ describe('MergeSeriesButton', () => {
     await waitFor(() => expect(mergeSeries).toHaveBeenCalledOnce())
   })
 
+  it('puts focus on the preview, so a second Enter does not merge, and Back on the picks', async () => {
+    const user = renderButton()
+    await pick(user, 'Gym push', 'Gym pull')
+    screen.getByRole('button', { name: 'Preview' }).focus()
+    await user.keyboard('{Enter}')
+    await screen.findByRole('textbox', { name: 'Name' })
+    expect(screen.getByRole('group', { name: 'Merge preview' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(mergeSeries).not.toHaveBeenCalled()
+    await user.tab()
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus()
+
+    screen.getByRole('button', { name: 'Back' }).focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('group', { name: 'Series to merge' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(dialog()).toBeInTheDocument()
+    await user.tab()
+    expect(screen.getByRole('checkbox', { name: 'Gym push' })).toHaveFocus()
+  })
+
+  it('scrolls inside itself when it is taller than the screen, each step from its top', async () => {
+    const user = renderButton()
+    await pick(user, 'Gym push', 'Gym pull')
+    dialog().scrollTop = 100
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByRole('textbox', { name: 'Name' })
+    expect(dialog().scrollTop).toBe(0)
+    dialog().scrollTop = 100
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(dialog().scrollTop).toBe(0)
+    expect(dialog()).toHaveClass('max-h-[85dvh]', 'overflow-y-auto', 'max-w-[calc(100vw-2rem)]')
+    expect(dialog()).toHaveClass('sm:max-w-md')
+  })
+
   it('gives every control a 44px target', async () => {
     const user = renderButton()
     expect(screen.getByRole('button', { name: 'Merge series' })).toHaveClass('min-h-11')
@@ -614,8 +685,8 @@ describe('MergeSeriesButton', () => {
     vi.mocked(previewSeriesMerge).mockResolvedValue({
       data: {
         ...PREVIEW,
-        keptMeasures: [{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }],
-        refusals: ['“Gym pull” follows Google Calendar.'],
+        keptMeasures: [{ goal: 'Strength', measure: 'Push reps', from: '“Push day”' }],
+        refusals: ['“Gym pull” comes from Google Calendar.'],
       },
     })
     const user = renderButton()
@@ -655,11 +726,13 @@ describe('UndoMergeButton', () => {
     const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
-        'series, changes included. Upcoming sessions the merged series made are made again, so ' +
-        'changes to those are lost. Check-ins go back with their sessions.',
+        'series with your changes, except looser sharing. Upcoming sessions the merged series ' +
+        'made are made again without your changes, unless done or checked in. Check-ins go back ' +
+        'with their sessions.',
     )
     expect(within(confirm).getByRole('button', { name: 'Undo merge' })).toBeInTheDocument()
     expect(within(confirm).getByRole('button', { name: 'Keep merged' })).toBeInTheDocument()
+    expect(confirm).toHaveClass('max-h-[85dvh]', 'overflow-y-auto')
     expect(undoSeriesMerge).not.toHaveBeenCalled()
   })
 
@@ -669,9 +742,9 @@ describe('UndoMergeButton', () => {
     const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
-        'series, changes included. Upcoming sessions the merged series made are made again, so ' +
-        'changes to those are lost. Check-ins go back with their sessions. Gear you added ' +
-        'to it moves to Other.',
+        'series with your changes, except looser sharing. Upcoming sessions the merged series ' +
+        'made are made again without your changes, unless done or checked in. Check-ins go back ' +
+        'with their sessions. Gear you added to “Gym” moves to Other.',
     )
   })
 

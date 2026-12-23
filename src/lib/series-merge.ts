@@ -205,7 +205,7 @@ export function suggestedMergeName(titles: readonly string[]): string {
 }
 
 /** A source's weekdays; none for a series that repeats on no set weekdays. */
-function daysOf(row: MergeSourceRow): readonly number[] {
+function daysOf(row: Pick<MergeSourceRow, 'weekdays'>): readonly number[] {
   return row.weekdays ?? []
 }
 
@@ -215,8 +215,35 @@ export function inWeekOrder<S extends MergeSourceRow>(sources: readonly S[]): S[
   return [...sources].sort((a, b) => firstDay(a) - firstDay(b))
 }
 
-/** The titles of the series whose own setting gives way to the base's, in week order. */
+/** Words as a sentence lists them: "A", "A and B", "A, B and C". */
+export function wordList(words: readonly string[]): string {
+  const rest = words.slice(0, -1)
+  const last = words.at(-1)!
+  return rest.length === 0 ? last : `${rest.join(', ')} and ${last}`
+}
+
+/**
+ * How the preview and the refusals name each of `sources`, by id: its title in
+ * quotes, with its weekdays after it when another one has the same title.
+ */
+function sourceNames(
+  sources: readonly Pick<MergeSourceRow, 'id' | 'title' | 'weekdays'>[],
+): ReadonlyMap<string, string> {
+  return new Map(
+    sources.map((row) => {
+      const days = [...daysOf(row)].sort((a, b) => a - b).map(weekdayName)
+      const shared = sources.some((other) => other.id !== row.id && other.title === row.title)
+      return [
+        row.id,
+        shared && days.length > 0 ? `“${row.title}” (${wordList(days)})` : `“${row.title}”`,
+      ]
+    }),
+  )
+}
+
+/** The base, and the series whose own setting gives way to its, in week order, as `sourceNames` has them. */
 export interface ReplacedSettings {
+  readonly base: string
   readonly places: readonly string[]
   readonly reminders: readonly string[]
 }
@@ -228,16 +255,19 @@ export interface ReplacedSettings {
  * the start.
  */
 export function replacedByBase(
-  sources: readonly Pick<MergeSourceRow, 'title' | 'location' | 'remindMinutesBefore'>[],
+  sources: readonly Pick<
+    MergeSourceRow,
+    'id' | 'title' | 'weekdays' | 'location' | 'remindMinutesBefore'
+  >[],
 ): ReplacedSettings {
   const base = sources[0]!
   const placeOf = ({ location }: Pick<MergeSourceRow, 'location'>): string => location?.trim() ?? ''
-  const titles = (rows: typeof sources): string[] => rows.map((row) => row.title)
+  const nameById = sourceNames(sources)
+  const names = (rows: typeof sources): string[] => rows.map((row) => nameById.get(row.id)!)
   return {
-    places: titles(sources.filter((row) => placeOf(row) !== placeOf(base))),
-    reminders: titles(
-      sources.filter((row) => row.remindMinutesBefore !== base.remindMinutesBefore),
-    ),
+    base: nameById.get(base.id)!,
+    places: names(sources.filter((row) => placeOf(row) !== placeOf(base))),
+    reminders: names(sources.filter((row) => row.remindMinutesBefore !== base.remindMinutesBefore)),
   }
 }
 
@@ -250,7 +280,7 @@ export interface AskedMeasure {
   readonly seriesId: string
 }
 
-/** The measure a goal keeps where the sources ask for different ones, and the title of its source. */
+/** The measure a goal keeps where the sources ask for different ones, and its source as `sourceNames` has it. */
 export interface KeptMeasure {
   readonly goal: string
   readonly measure: string
@@ -263,8 +293,9 @@ export interface KeptMeasure {
  */
 export function keptMeasuresOf(
   asked: readonly AskedMeasure[],
-  sources: readonly Pick<MergeSourceRow, 'id' | 'title'>[],
+  sources: readonly Pick<MergeSourceRow, 'id' | 'title' | 'weekdays'>[],
 ): KeptMeasure[] {
+  const nameById = sourceNames(sources)
   const kept = new Map<string, AskedMeasure>()
   const differing = new Set<string>()
   for (const row of asked) {
@@ -277,7 +308,7 @@ export function keptMeasuresOf(
     .map(({ goal, measure, seriesId }) => ({
       goal,
       measure,
-      from: sources.find((row) => row.id === seriesId)!.title,
+      from: nameById.get(seriesId)!,
     }))
 }
 
@@ -353,9 +384,10 @@ export function mergeRefusals(
   { now, googleLinked }: MergeRefusalContext,
 ): string[] {
   const refusals: string[] = []
-  const owners = new Map<number, MergeSourceRow>()
+  const nameById = sourceNames(sources)
+  const owners = new Map<number, string>()
   for (const row of inWeekOrder(sources)) {
-    const name = `“${row.title}”`
+    const name = nameById.get(row.id)!
     if (row.mergedIntoId !== null) {
       refusals.push(`${name} is already merged into another series.`)
       continue
@@ -373,15 +405,15 @@ export function mergeRefusals(
     }
     for (const weekday of daysOf(row)) {
       const owner = owners.get(weekday)
-      if (owner === undefined) owners.set(weekday, row)
-      else refusals.push(`“${owner.title}” and ${name} both fall on ${weekdayName(weekday)}.`)
+      if (owner === undefined) owners.set(weekday, name)
+      else refusals.push(`${owner} and ${name} both fall on ${weekdayName(weekday)}.`)
     }
   }
   if (new Set(sources.map(zoneOf)).size > 1) {
     refusals.push('The series are in different time zones.')
   }
   if (new Set(sources.map((row) => row.until?.getTime() ?? null)).size > 1) {
-    refusals.push('The series end on different dates.')
+    refusals.push('The series don’t all end on the same date.')
   }
   return refusals
 }

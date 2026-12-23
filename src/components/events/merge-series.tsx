@@ -41,10 +41,12 @@ import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import {
   MAX_MERGE_SOURCES,
   MIN_MERGE_SOURCES,
+  wordList,
   type MergedSharing,
   type ReplacedSettings,
 } from '@/lib/series-merge'
 import { weekdayName } from '@/lib/series-pattern-words'
+import { cn } from '@/lib/utils'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
@@ -65,41 +67,43 @@ const PREVIEW_FAILED = 'Could not preview this merge.'
 const MERGE_FAILED = 'Could not merge these series.'
 const UNDO_FAILED = 'Could not undo the merge.'
 const TARGET_CLASS = 'min-h-11'
+/** A dialog taller than the screen scrolls inside itself, so its buttons can be reached. */
+const DIALOG_CLASS = cn(DIALOG_GUTTER_CLASS, 'max-h-[85dvh] overflow-y-auto')
+/** Space between the buttons where a phone stacks them; the row has its own. */
+const FOOTER_CLASS = 'gap-2 sm:gap-0'
 /** Marks "Merge series", for a row's Undo merge to hand focus to. */
 const MERGE_SERIES_ATTRIBUTE = 'data-merge-series'
 /** Marks a row's Undo merge with its merge, for "Merge series" to hand focus to. */
 const UNDO_MERGE_ATTRIBUTE = 'data-undo-merge'
 
-function movingLine(moving: number): string {
-  const stay = 'Sessions already done or checked in stay.'
-  if (moving === 0) return `No upcoming sessions move. ${stay}`
-  return moving === 1
-    ? `1 upcoming session moves to the merged series. ${stay}`
-    : `${moving} upcoming sessions move to the merged series. ${stay}`
+function movingLine({ moving, fixedMoving }: SeriesMergePreview): string {
+  if (moving === 0) return 'No upcoming sessions move.'
+  const moves =
+    moving === 1
+      ? '1 upcoming session moves to the merged series.'
+      : `${moving} upcoming sessions move to the merged series.`
+  if (fixedMoving === 0) return moves
+  if (fixedMoving > 1) return `${moves} ${fixedMoving} are fixed and keep their day and time.`
+  return `${moves} ${moving === 1 ? 'It' : '1'} is fixed and keeps its day and time.`
 }
 
-function fixedLine(fixed: number): string {
-  if (fixed === 0) return 'No fixed sessions move.'
-  return fixed === 1
-    ? '1 of the moving sessions is fixed. Merging confirms its move.'
-    : `${fixed} of the moving sessions are fixed. Merging confirms their move.`
+/** What the base's place and reminder change, or null when every series has the same. */
+function changedSettings({ places, reminders }: ReplacedSettings): string | null {
+  if (places.length === 0 && reminders.length === 0) return null
+  if (places.length === 0) return `the reminder on ${wordList(reminders)}`
+  if (reminders.length === 0) return `the place on ${wordList(places)}`
+  const onPlaces = wordList(places)
+  const onReminders = wordList(reminders)
+  return onPlaces === onReminders
+    ? `the place and reminder on ${onPlaces}`
+    : `the place on ${onPlaces} and the reminder on ${onReminders}`
 }
 
-/** Titles as a sentence names them: “A”, “B” and “C”. */
-function titleList(titles: readonly string[]): string {
-  const quoted = titles.map((title) => `“${title}”`)
-  const last = quoted.pop()!
-  return quoted.length === 0 ? last : `${quoted.join(', ')} and ${last}`
-}
-
-/** Which series' place or reminder the base's replaces, or null when none is. */
-function replacedLine({ places, reminders }: ReplacedSettings): string | null {
-  const parts = [
-    ...(places.length > 0 ? [`place on ${titleList(places)}`] : []),
-    ...(reminders.length > 0 ? [`reminder on ${titleList(reminders)}`] : []),
-  ]
-  if (parts.length === 0) return null
-  return `The ${parts.join(' and the ')} ${parts.length === 1 ? 'is' : 'are'} replaced for new sessions.`
+/** Where later sessions take their settings from, and which series that changes, if any. */
+function settingsLine(replaced: ReplacedSettings): string {
+  const changed = changedSettings(replaced)
+  const from = `Sessions that move keep their colour, place and reminder. Later ones take them from ${replaced.base}.`
+  return changed === null ? from : `${from} That changes ${changed}.`
 }
 
 function sharingLine(sharing: MergedSharing): string {
@@ -155,8 +159,9 @@ export interface UndoMergeButtonProps {
 
 /**
  * A merged series' "Undo merge", on its row while the merge can still be
- * undone. It asks first: sessions the merge moved go back with their changes,
- * and the merged series' own upcoming ones are made again, losing theirs. Gear
+ * undone. It asks first: sessions the merge moved go back with their changes
+ * (looser sharing aside), and the merged series' own upcoming ones are made
+ * again without theirs, unless done or checked in. Gear
  * filed under the merged series shows under Other once the undo deletes it.
  */
 export function UndoMergeButton({
@@ -190,17 +195,18 @@ export function UndoMergeButton({
           Undo merge
         </Button>
       </AlertDialogTrigger>
-      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+      <AlertDialogContent className={DIALOG_CLASS}>
         <AlertDialogHeader>
           <AlertDialogTitle>{`Undo merge of “${title}”?`}</AlertDialogTitle>
           <AlertDialogDescription>
-            The series you merged come back. Sessions moved in the merge go back to their own
-            series, changes included. Upcoming sessions the merged series made are made again, so
-            changes to those are lost. Check-ins go back with their sessions.
-            {usesGear && ' Gear you added to it moves to Other.'}
+            The series you merged come back. Sessions moved in the merge go back to their own series
+            with your changes, except looser sharing. Upcoming sessions the merged series made are
+            made again without your changes, unless done or checked in. Check-ins go back with their
+            sessions.
+            {usesGear && ` Gear you added to “${title}” moves to Other.`}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter className={FOOTER_CLASS}>
           <AlertDialogCancel className={TARGET_CLASS}>Keep merged</AlertDialogCancel>
           <AlertDialogAction
             className={TARGET_CLASS}
@@ -218,17 +224,29 @@ export function UndoMergeButton({
   )
 }
 
+/** Puts focus on a step, from the dialog's top: the step before may have been scrolled. */
+function startStep(step: HTMLElement | null): void {
+  step?.focus({ preventScroll: true })
+  step?.closest('[role="dialog"]')?.scrollTo({ top: 0 })
+}
+
 interface PickStepProps {
   readonly series: readonly MergeCandidate[]
   readonly picked: ReadonlySet<string>
   readonly onPick: (id: string, checked: boolean) => void
+  /** Back from the preview: focus lands here, as the button that had it is gone. */
+  readonly returned: boolean
 }
 
-function PickStep({ series, picked, onPick }: PickStepProps): React.JSX.Element {
+function PickStep({ series, picked, onPick, returned }: PickStepProps): React.JSX.Element {
   const id = React.useId()
+  const step = React.useRef<HTMLFieldSetElement>(null)
+  React.useEffect(() => {
+    if (returned) startStep(step.current)
+  }, [returned])
   const full = picked.size >= MAX_MERGE_SOURCES
   return (
-    <fieldset className="space-y-1">
+    <fieldset ref={step} tabIndex={-1} className="space-y-1 outline-none">
       <legend className="mb-1 text-sm font-medium">Series to merge</legend>
       {series.map((row) => (
         <div key={row.id} className="flex items-center gap-3">
@@ -260,9 +278,33 @@ interface PreviewStepProps {
 function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React.JSX.Element {
   const nameId = React.useId()
   const weekId = React.useId()
-  const replaced = replacedLine(preview.replaced)
+  const headingId = React.useId()
+  const step = React.useRef<HTMLDivElement>(null)
+  const refused = preview.refusals.length > 0
+  // Focus starts on the step, not on its Merge button or its name field.
+  React.useEffect(() => startStep(step.current), [])
   return (
-    <div className="space-y-4 text-sm">
+    <div
+      ref={step}
+      role="group"
+      aria-labelledby={headingId}
+      tabIndex={-1}
+      className="space-y-4 text-sm outline-none"
+    >
+      <h3 id={headingId} className="sr-only">
+        Merge preview
+      </h3>
+      {refused && (
+        <div role="alert" className="text-destructive-text space-y-1">
+          <p className="font-medium">These series can’t be merged:</p>
+          <ul className="list-disc space-y-1 pl-5">
+            {preview.refusals.map((reason, index) => (
+              // Two series named alike can be refused in the same words.
+              <li key={index}>{reason}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="space-y-1">
         <Label htmlFor={nameId}>Name</Label>
         <Input
@@ -272,48 +314,51 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
           onChange={(event) => onName(event.target.value)}
         />
       </div>
-      <div className="space-y-1">
-        <p id={weekId} className="font-medium">
-          The merged week
-        </p>
-        <ul aria-labelledby={weekId} className="space-y-1">
-          {preview.days.map((day) => (
-            <li key={day.weekday}>
-              {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div className="space-y-1">
-        <p>{movingLine(preview.moving)}</p>
-        <p>{fixedLine(preview.fixedMoving)}</p>
-        <p>Past sessions and check-ins stay where they are and count toward the merged series.</p>
-        <p>{`Colour, place and reminder come from “${preview.baseTitle}”.`}</p>
-        {replaced !== null && <p>{replaced}</p>}
-        {preview.keptMeasures.map(({ goal, measure, from }, index) => (
-          // Two goals can share a title, and the list never changes in place.
-          <p key={index}>{`“${goal}” asks for “${measure}” at check-in, from “${from}”.`}</p>
-        ))}
-        <p>
-          Tracking, fixed and gear are each on for the whole merged series if any of these series
-          has it. If any has a weekly target, the targets add up (to at most {MAX_WEEKLY_TARGET}),
-          and a series without one adds its number of days. Sessions that move keep their own
-          colour, place and reminder, and turn on tracking and fixed if the merged series has them.
-        </p>
-        <p>{sharingLine(preview.sharing)}</p>
-      </div>
-      {preview.refusals.length > 0 && (
-        <div role="alert" className="text-destructive-text space-y-1">
-          <p className="font-medium">These series can’t be merged:</p>
-          <ul className="list-disc space-y-1 pl-5">
-            {preview.refusals.map((reason) => (
-              <li key={reason}>{reason}</li>
+      {preview.days.length > 0 && (
+        <div className="space-y-1">
+          <p id={weekId} className="font-medium">
+            The merged week
+          </p>
+          <ul aria-labelledby={weekId} className="space-y-1">
+            {preview.days.map((day) => (
+              // Two series of a refused merge can share a weekday.
+              <li key={`${day.weekday} ${day.sourceId}`}>
+                {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
+              </li>
             ))}
           </ul>
         </div>
       )}
+      {!refused && (
+        <div className="space-y-1">
+          <p>{movingLine(preview)}</p>
+          <p>
+            Past sessions, and ones already done or checked in, stay where they are and count toward
+            the merged series.
+          </p>
+          <p>{settingsLine(preview.replaced)}</p>
+          {preview.keptMeasures.map(({ goal, measure, from }, index) => (
+            // Two goals can share a title, and the list never changes in place.
+            <p key={index}>{`“${goal}” asks for “${measure}” at check-in, from ${from}.`}</p>
+          ))}
+          <p>
+            Tracking, fixed and gear are each on for the whole merged series, moving sessions
+            included, if any of these series has it. If any has a weekly target, the targets add up
+            (to at most {MAX_WEEKLY_TARGET}), and a series without one adds its number of days.
+          </p>
+          <p>{sharingLine(preview.sharing)}</p>
+        </div>
+      )}
     </div>
   )
+}
+
+/** The dialog's description: what this step asks for. */
+function stepDescription(preview: SeriesMergePreview | null): string {
+  if (preview === null) return 'Pick two or more series. Each one’s days become days of one series.'
+  return preview.refusals.length > 0
+    ? 'Nothing changes. Go back to pick other series, or change these first.'
+    : 'Check the merged series, then merge. You can undo it until you change it, or a check-in changes its plan.'
 }
 
 interface MergeFlowProps extends MergeSeriesButtonProps {
@@ -326,6 +371,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   const [picked, setPicked] = React.useState<ReadonlySet<string>>(new Set())
   const [preview, setPreview] = React.useState<SeriesMergePreview | null>(null)
   const [name, setName] = React.useState('')
+  const [returned, setReturned] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [pending, startTransition] = React.useTransition()
   const seriesIds = series.filter((row) => picked.has(row.id)).map((row) => row.id)
@@ -370,20 +416,17 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   const back = (): void => {
     setError(null)
     setPreview(null)
+    setReturned(true)
   }
 
   return (
     <>
       <DialogHeader>
         <DialogTitle>Merge series</DialogTitle>
-        <DialogDescription>
-          {preview === null
-            ? 'Pick two or more series. Each one’s days become days of one series.'
-            : 'Check the merged series, then merge. You can undo it until you change it, or a check-in changes its plan.'}
-        </DialogDescription>
+        <DialogDescription>{stepDescription(preview)}</DialogDescription>
       </DialogHeader>
       {preview === null ? (
-        <PickStep series={series} picked={picked} onPick={onPick} />
+        <PickStep series={series} picked={picked} onPick={onPick} returned={returned} />
       ) : (
         <PreviewStep preview={preview} name={name} onName={setName} use24h={use24h} />
       )}
@@ -392,9 +435,10 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
           {error}
         </p>
       )}
-      <DialogFooter>
+      {/* Keyed: reused for the next step, Preview would keep focus as Merge. */}
+      <DialogFooter className={FOOTER_CLASS}>
         {preview === null ? (
-          <>
+          <React.Fragment key="pick">
             <Button variant="outline" className={TARGET_CLASS} onClick={onDone}>
               Cancel
             </Button>
@@ -405,9 +449,9 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
             >
               Preview
             </Button>
-          </>
+          </React.Fragment>
         ) : (
-          <>
+          <React.Fragment key="preview">
             <Button variant="outline" className={TARGET_CLASS} onClick={back}>
               Back
             </Button>
@@ -418,7 +462,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
             >
               Merge
             </Button>
-          </>
+          </React.Fragment>
         )}
       </DialogFooter>
     </>
@@ -483,7 +527,10 @@ export function MergeSeriesButton({
         Merge series
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-md" onCloseAutoFocus={onCloseAutoFocus}>
+        <DialogContent
+          className={cn(DIALOG_CLASS, 'sm:max-w-md')}
+          onCloseAutoFocus={onCloseAutoFocus}
+        >
           {open && (
             <MergeFlow
               series={series}

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // Merging series against a real Postgres (cybond-specs#57, slice 2,
 // docs/agents/series-and-habits.md): the preview, the merge's one batch and
@@ -16,6 +16,7 @@ import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import {
+  calendarPrefs,
   checkIns,
   events,
   eventSeries,
@@ -32,6 +33,7 @@ import {
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { SERIES_MERGED } from '@/lib/refusals'
 import { VISIBILITY_STRICTNESS } from '@/lib/series-merge'
+import { deleteExpiredEvents } from '@/server/actions/event-ttl'
 import { unlinkSeries } from '@/server/actions/goal-links'
 import { listSeriesFor } from '@/server/core/reads'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
@@ -213,7 +215,6 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     expect(result).toEqual({
       data: {
         name: 'Gym',
-        baseTitle: 'Gym - push',
         days: [
           {
             weekday: MONDAY,
@@ -243,7 +244,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
         moving: pushRows.length + pullRows.length,
         fixedMoving: pushRows.length,
         refusals: [],
-        replaced: { places: [], reminders: [] },
+        replaced: { base: '“Gym - push”', places: [], reminders: [] },
         keptMeasures: [],
         sharing: {
           visibility: 'private',
@@ -464,8 +465,11 @@ describe('the place, colour and reminder a merge replaces on Postgres (cybond-sp
     const preview = await previewSeriesMergeFor(OWNER, { seriesIds: [legs, pull, push] })
     expect(preview).toMatchObject({
       data: {
-        baseTitle: 'Push day',
-        replaced: { places: ['Pull day'], reminders: ['Pull day', 'Leg day'] },
+        replaced: {
+          base: '“Push day”',
+          places: ['“Pull day”'],
+          reminders: ['“Pull day”', '“Leg day”'],
+        },
       },
     })
 
@@ -1411,18 +1415,89 @@ describe('moved sessions’ tracking and fixed on Postgres (cybond-specs#57)', (
     expect(await sharingOfEach(pushRows)).toEqual(pushRows.map(() => sharing))
   })
 
-  it('keeps both flags on Undo for a session checked in while merged, not for its neighbours', async () => {
-    const { push, pull } = await seedFlagged(BOTH, NEITHER)
-    const [checkedIn, ...rest] = await idsOf(pull)
+  const TRACKED: Flags = { tracked: true, fixed: false }
+  const FIXED: Flags = { tracked: false, fixed: true }
+
+  /** A session of `Pull` checked in while merged, and what Undo leaves it with. */
+  interface CheckedInCase {
+    readonly name: string
+    readonly push: Flags
+    readonly pull: Flags
+    /** What else the person did to it while merged. */
+    readonly whileMerged?: Partial<typeof events.$inferInsert>
+    readonly after: Flags
+  }
+
+  // Undo keeps tracking on for it, and keeps fixed only where the TTL sweep
+  // would otherwise delete it: pending and untracked.
+  const CHECKED_IN: readonly CheckedInCase[] = [
+    { name: 'both turned on: tracking stays', push: BOTH, pull: NEITHER, after: TRACKED },
+    { name: 'fixed turned on, its own tracking', push: BOTH, pull: TRACKED, after: TRACKED },
+    { name: 'tracking turned on, its own fixed', push: BOTH, pull: FIXED, after: BOTH },
+    {
+      name: 'only fixed turned on, pending: fixed stays',
+      push: FIXED,
+      pull: NEITHER,
+      after: FIXED,
+    },
+    {
+      name: 'only fixed turned on, completed',
+      push: FIXED,
+      pull: NEITHER,
+      whileMerged: { status: 'completed' },
+      after: NEITHER,
+    },
+    {
+      name: 'both turned on, tracking switched off since: fixed stays',
+      push: BOTH,
+      pull: NEITHER,
+      whileMerged: { tracked: false },
+      after: FIXED,
+    },
+  ]
+
+  it.each(CHECKED_IN)(
+    'gives a checked-in session its flags on Undo ($name), and its neighbours their own',
+    async ({ push: first, pull: second, whileMerged, after }) => {
+      const { push, pull } = await seedFlagged(first, second)
+      const [checkedIn, ...rest] = await idsOf(pull)
+      const { id, mergeId } = await merged([push, pull])
+      await checkInOn(checkedIn!, id)
+      if (whileMerged !== undefined) {
+        await db.update(events).set(whileMerged).where(eq(events.id, checkedIn!))
+      }
+
+      await undone(mergeId)
+
+      expect(await idsOf(pull)).toEqual([checkedIn, ...rest])
+      expect(await flagsOf([checkedIn!])).toEqual(all([checkedIn!], after))
+      expect(await flagsOf(rest)).toEqual(all(rest, second))
+    },
+  )
+
+  it('leaves the TTL sweep no session checked in while merged, once it is past', async () => {
+    const { push, pull } = await seedFlagged(FIXED, NEITHER)
+    const [checkedIn, neighbour] = await idsOf(pull)
     const { id, mergeId } = await merged([push, pull])
-    expect(await flagsOf([checkedIn!, ...rest])).toEqual(all([checkedIn!, ...rest], BOTH))
     await checkInOn(checkedIn!, id)
-
     await undone(mergeId)
+    const endAt = new Date(Date.now() - 2 * DAYS_PER_WEEK * MS_PER_DAY)
+    const startAt = new Date(endAt.getTime() - DURATION_MIN * MS_PER_MINUTE)
+    await db
+      .update(events)
+      .set({ startAt, endAt })
+      .where(inArray(events.id, [checkedIn!, neighbour!]))
+    await db.insert(calendarPrefs).values({ userId: OWNER, ttlDays: DAYS_PER_WEEK })
+    onTestFinished(async () => {
+      await db.delete(calendarPrefs).where(eq(calendarPrefs.userId, OWNER))
+    })
+    vi.mocked(auth).mockResolvedValue({ user: { id: OWNER } } as never)
 
-    expect(await idsOf(pull)).toEqual([checkedIn, ...rest])
-    expect(await flagsOf([checkedIn!])).toEqual(all([checkedIn!], BOTH))
-    expect(await flagsOf(rest)).toEqual(all(rest, NEITHER))
+    expect(await deleteExpiredEvents()).toEqual({ data: { deleted: 1 } })
+
+    const left = await idsOf(pull)
+    expect(left).toContain(checkedIn)
+    expect(left).not.toContain(neighbour)
   })
 
   it('turns them off on Undo for a session edited while merged, its edit and stamp kept', async () => {
@@ -1817,8 +1892,8 @@ describe('the measure a merge keeps for each goal on Postgres (cybond-specs#57)'
     const { previewed, stored } = await previewedAndStored([legs, push, pull])
 
     expect(previewed).toEqual([
-      { goal: 'Mobility', measure: 'Stretches', from: 'Push day' },
-      { goal: 'Strength', measure: 'Chin-ups', from: 'Pull day' },
+      { goal: 'Mobility', measure: 'Stretches', from: '“Push day”' },
+      { goal: 'Strength', measure: 'Chin-ups', from: '“Pull day”' },
     ])
     expect(stored).toEqual(
       (previewed as StoredLink[]).map(({ goal, measure }) => ({ goal, measure })),
@@ -1847,8 +1922,8 @@ describe('the measure a merge keeps for each goal on Postgres (cybond-specs#57)'
     const { previewed, stored } = await previewedAndStored([push, pull])
 
     expect(previewed).toEqual([
-      { goal: 'Strength', measure: 'Push reps', from: 'Push day' },
-      { goal: 'Strength', measure: 'Dips', from: 'Push day' },
+      { goal: 'Strength', measure: 'Push reps', from: '“Push day”' },
+      { goal: 'Strength', measure: 'Dips', from: '“Push day”' },
     ])
     expect(stored).toEqual(
       (previewed as StoredLink[]).map(({ goal, measure }) => ({ goal, measure })),
@@ -1906,7 +1981,7 @@ describe('the measure a merge keeps for each goal on Postgres (cybond-specs#57)'
 
     const { previewed, stored } = await previewedAndStored([push, pull])
 
-    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }])
+    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Push reps', from: '“Push day”' }])
     expect(stored).toEqual([
       { goal: 'Mobility', measure: 'Push reps' },
       { goal: 'Strength', measure: 'Push reps' },
@@ -1960,7 +2035,7 @@ describe('the measure a merge keeps for each goal on Postgres (cybond-specs#57)'
 
     const { previewed, stored } = await previewedAndStored([push, pull])
 
-    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }])
+    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Push reps', from: '“Push day”' }])
     expect(stored).toEqual([{ goal: 'Strength', measure: 'Push reps' }])
   })
 
@@ -1983,7 +2058,7 @@ describe('the measure a merge keeps for each goal on Postgres (cybond-specs#57)'
 
     const { previewed, stored } = await previewedAndStored([push, pull, legs])
 
-    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Chin-ups', from: 'Pull day' }])
+    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Chin-ups', from: '“Pull day”' }])
     expect(stored).toEqual([
       { goal: 'Mobility', measure: 'Chin-ups' },
       { goal: 'Strength', measure: 'Chin-ups' },

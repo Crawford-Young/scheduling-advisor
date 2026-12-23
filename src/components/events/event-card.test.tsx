@@ -163,7 +163,7 @@ describe('EventCard — a series', () => {
     )
     await userEvent.click(within(card()).getByRole('button', { name: 'Undo merge, Gym' }))
     const confirm = await screen.findByRole('alertdialog')
-    const line = within(confirm).queryByText(/Gear you added to it moves to Other\./)
+    const line = within(confirm).queryByText(/Gear you added to “Gym” moves to Other\./)
     expect(line !== null).toBe(usesGear)
   })
 
@@ -253,6 +253,8 @@ describe('EventCard — a series', () => {
     renderCard(seriesTableRow())
     await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
     expect(toast.error).toHaveBeenCalledWith(SERIES_MERGED)
+    // The row is stale: the refresh brings the merged series in its place.
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
   })
 
   it('a refused change toasts and the switch goes back', async () => {
@@ -264,6 +266,7 @@ describe('EventCard — a series', () => {
     await waitFor(() =>
       expect(screen.getByRole('switch', { name: 'Track Morning run' })).toBeChecked(),
     )
+    expect(refreshMock).not.toHaveBeenCalled()
   })
 
   it('a change from an older build shows only the update notice and the switch goes back', async () => {

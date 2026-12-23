@@ -8,6 +8,7 @@ import {
   planSeriesMerge,
   replacedByBase,
   suggestedMergeName,
+  wordList,
   type AskedMeasure,
   type MergeSourceRow,
 } from './series-merge'
@@ -98,6 +99,18 @@ describe('mergeRefusals', () => {
     ])
   })
 
+  it('tells series that share a title apart by their weekdays', () => {
+    const gym = source({ title: 'Gym', weekdays: [MONDAY, WEDNESDAY, FRIDAY] })
+    const twin = source({ id: PULL, title: 'Gym', weekdays: [WEDNESDAY] })
+    const daily = source({ id: LEGS, title: 'Gym', freq: 'daily', weekdays: null })
+    expect(mergeRefusals([gym, twin, daily], { now: NOW, googleLinked: new Set([PULL]) })).toEqual([
+      '“Gym” (Wednesday) comes from Google Calendar.',
+      '“Gym” (Monday, Wednesday and Friday) and “Gym” (Wednesday) both fall on Wednesday.',
+      '“Gym” doesn’t repeat on set weekdays.',
+    ])
+    expect(suggestedMergeName(['Gym', 'Gym'])).toBe('Gym')
+  })
+
   it('refuses a series that comes from Google Calendar', () => {
     expect(mergeRefusals([push, pull], { now: NOW, googleLinked: new Set([PULL]) })).toEqual([
       '“Gym - pull” comes from Google Calendar.',
@@ -115,7 +128,10 @@ describe('mergeRefusals', () => {
     expect(refuse(daily)).toEqual(['“Stretch” doesn’t repeat on set weekdays.'])
     expect(refuse(empty)).toEqual(['“Empty” doesn’t repeat on set weekdays.'])
     expect(refuse(unset)).toEqual(['“Unset” doesn’t repeat on set weekdays.'])
-    expect(refuse(ended)).toEqual(['“Old” has ended.', 'The series end on different dates.'])
+    expect(refuse(ended)).toEqual([
+      '“Old” has ended.',
+      'The series don’t all end on the same date.',
+    ])
     expect(refuse(merged)).toEqual(['“Gone” is already merged into another series.'])
   })
 
@@ -259,7 +275,7 @@ describe('mergeRefusals', () => {
     ])
     const ending = source({ id: PULL, title: 'Gym - pull', weekdays: [TUESDAY], until: LATER })
     expect(mergeRefusals([push, ending], { now: NOW, googleLinked: none })).toEqual([
-      'The series end on different dates.',
+      'The series don’t all end on the same date.',
     ])
   })
 
@@ -489,10 +505,10 @@ describe('planSeriesMerge sharing: the strictest source wins', () => {
 })
 
 describe('replacedByBase', () => {
-  const none = { places: [], reminders: [] }
+  const none = { base: '“Gym - push”', places: [], reminders: [] }
   const legs = source({ id: LEGS, title: 'Leg day', weekdays: [FRIDAY] })
 
-  it('names nothing when every place and reminder is the base’s', () => {
+  it('names only the base when every place and reminder is its', () => {
     expect(replacedByBase([push, pull, legs])).toEqual(none)
   })
 
@@ -503,7 +519,11 @@ describe('replacedByBase', () => {
         { ...pull, location: 'Pool', remindMinutesBefore: 60 },
         { ...legs, remindMinutesBefore: 30 },
       ]),
-    ).toEqual({ places: ['Gym - pull'], reminders: ['Gym - pull', 'Leg day'] })
+    ).toEqual({
+      base: '“Gym - push”',
+      places: ['“Gym - pull”'],
+      reminders: ['“Gym - pull”', '“Leg day”'],
+    })
   })
 
   it('compares with the base, not with each other', () => {
@@ -513,7 +533,11 @@ describe('replacedByBase', () => {
         { ...pull, location: 'Pool', remindMinutesBefore: 60 },
         { ...legs, location: 'Pool', remindMinutesBefore: 60 },
       ]),
-    ).toEqual({ places: ['Gym - pull', 'Leg day'], reminders: ['Gym - pull', 'Leg day'] })
+    ).toEqual({
+      base: '“Gym - push”',
+      places: ['“Gym - pull”', '“Leg day”'],
+      reminders: ['“Gym - pull”', '“Leg day”'],
+    })
   })
 
   it('counts a blank place as no place, on either side', () => {
@@ -530,21 +554,39 @@ describe('replacedByBase', () => {
         { ...pull, location: null },
       ]),
     ).toEqual(none)
-    expect(replacedByBase([{ ...push, location: '' }, pull]).places).toEqual(['Gym - pull'])
-    expect(replacedByBase([push, { ...pull, location: null }]).places).toEqual(['Gym - pull'])
+    expect(replacedByBase([{ ...push, location: '' }, pull]).places).toEqual(['“Gym - pull”'])
+    expect(replacedByBase([push, { ...pull, location: null }]).places).toEqual(['“Gym - pull”'])
   })
 
   it('tells no reminder from one at the start', () => {
     const off = { ...push, remindMinutesBefore: null }
     const atStart = { ...pull, remindMinutesBefore: 0 }
-    expect(replacedByBase([off, atStart]).reminders).toEqual(['Gym - pull'])
+    expect(replacedByBase([off, atStart]).reminders).toEqual(['“Gym - pull”'])
     expect(
       replacedByBase([
         { ...push, remindMinutesBefore: 0 },
         { ...pull, remindMinutesBefore: null },
       ]).reminders,
-    ).toEqual(['Gym - pull'])
+    ).toEqual(['“Gym - pull”'])
     expect(replacedByBase([off, { ...pull, remindMinutesBefore: null }]).reminders).toEqual([])
+  })
+
+  it('names series that share a title with their weekdays, and one of its own title without', () => {
+    const gym = { ...push, title: 'Gym', weekdays: [MONDAY, WEDNESDAY] }
+    const other = { ...pull, title: 'Gym', weekdays: [TUESDAY], location: 'Pool' }
+    expect(replacedByBase([gym, other, { ...legs, location: 'Pool' }])).toEqual({
+      base: '“Gym” (Monday and Wednesday)',
+      places: ['“Gym” (Tuesday)', '“Leg day”'],
+      reminders: [],
+    })
+  })
+})
+
+describe('wordList', () => {
+  it('joins words as a sentence lists them', () => {
+    expect(wordList(['Gym'])).toBe('Gym')
+    expect(wordList(['Gym', 'Pool'])).toBe('Gym and Pool')
+    expect(wordList(['Gym', 'Pool', 'Track'])).toBe('Gym, Pool and Track')
   })
 })
 
@@ -577,8 +619,8 @@ describe('keptMeasuresOf', () => {
         sources,
       ),
     ).toEqual([
-      { goal: 'Goal b', measure: 'Measure 2', from: 'Gym - pull' },
-      { goal: 'Goal a', measure: 'Measure 1', from: 'Gym - push' },
+      { goal: 'Goal b', measure: 'Measure 2', from: '“Gym - pull”' },
+      { goal: 'Goal a', measure: 'Measure 1', from: '“Gym - push”' },
     ])
   })
 
@@ -593,7 +635,14 @@ describe('keptMeasuresOf', () => {
         ],
         sources,
       ),
-    ).toEqual([{ ...named, from: 'Gym - push' }])
+    ).toEqual([{ ...named, from: '“Gym - push”' }])
+  })
+
+  it('names a series that shares its title with its weekday', () => {
+    const twins = sources.map((row) => ({ ...row, title: 'Gym' }))
+    expect(
+      keptMeasuresOf([ask('a', '1', PULL), ask('a', '2', PUSH)], twins).map(({ from }) => from),
+    ).toEqual(['“Gym” (Wednesday)'])
   })
 })
 

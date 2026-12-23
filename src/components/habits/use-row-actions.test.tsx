@@ -1801,7 +1801,8 @@ describe('useSeriesActions', () => {
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_MERGED))
     expect(toastErrorMock).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
-    expect(refreshMock).not.toHaveBeenCalled()
+    // The row is stale: the refresh brings the merged series in its place.
+    expect(refreshMock).toHaveBeenCalledOnce()
   })
 
   it('auto-opens the edit dialog when initialEditOpen is set (?edit= deep link)', () => {
@@ -1969,7 +1970,7 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'Keep events' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_MERGED))
     expect(toastErrorMock).toHaveBeenCalledTimes(1)
-    expect(refreshMock).not.toHaveBeenCalled()
+    expect(refreshMock).toHaveBeenCalledOnce()
   })
 
   it('keeps the edit dialog and shows only the update notice when an older build saves', async () => {

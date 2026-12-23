@@ -64,6 +64,8 @@ test.beforeEach(() => {
 
 const PHONE_HEIGHT = 812
 const PHONE = { width: 375, height: PHONE_HEIGHT } as const
+// A phone's page with the browser's own bars showing.
+const SHORT_PHONE = { width: 375, height: 630 } as const
 // Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
 const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
@@ -271,13 +273,16 @@ async function titleGaps(page: Page, title: string): Promise<TitleGaps> {
   }, title)
 }
 
-/** Asserts `target` lies wholly inside the viewport's width and is at least 44px both ways. */
+/** Asserts `target` can be scrolled wholly inside the viewport and is at least 44px both ways. */
 async function expectTapTargetInView(page: Page, target: Locator): Promise<void> {
+  await target.scrollIntoViewIfNeeded()
   const box = await target.boundingBox()
-  const width = page.viewportSize()?.width ?? 0
+  const { width, height } = page.viewportSize() ?? { width: 0, height: 0 }
   expect(box).not.toBeNull()
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+  expect(box!.y).toBeGreaterThanOrEqual(0)
+  expect(box!.y + box!.height).toBeLessThanOrEqual(height)
   expect(box!.width).toBeGreaterThanOrEqual(MIN_TAP_PX - LAYOUT_ROUNDING_PX)
   expect(box!.height).toBeGreaterThanOrEqual(MIN_TAP_PX - LAYOUT_ROUNDING_PX)
 }
@@ -986,9 +991,8 @@ test('merges two series after a preview, rolls their past up, and undoes from th
   await expect(week).toHaveCount(2)
   await expect(week.nth(0)).toContainText(`Tuesday: ${MERGE_PAIR_TITLES.laps}`)
   await expect(week.nth(1)).toContainText(`Thursday: ${MERGE_PAIR_TITLES.drills}`)
-  await expect(dialog).toContainText('2 upcoming sessions move to the merged series.')
   await expect(dialog).toContainText(
-    '1 of the moving sessions is fixed. Merging confirms its move.',
+    '2 upcoming sessions move to the merged series. 1 is fixed and keeps its day and time.',
   )
   await expect(dialog).toContainText(
     'Tracking, fixed and gear are each on for the whole merged series',
@@ -1048,6 +1052,8 @@ test('refuses, by keyboard, to merge series that share a weekday, and says why',
   await expect(dialog.getByRole('alert')).toContainText(
     `“${EVENTS_TABLE_TITLES.mobility}” and “${EVENTS_TABLE_TITLES.standup}” both fall on Monday.`,
   )
+  // Not on the button that took Preview's place.
+  await expect(dialog.getByRole('group', { name: 'Merge preview' })).toBeFocused()
   await expect(dialog.getByRole('button', { name: 'Merge', exact: true })).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
@@ -1066,9 +1072,33 @@ test.describe('the merge dialog on a 375px phone', () => {
       await expectTapTargetInView(page, dialog.locator('label', { hasText: title }))
     }
     await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+    const back = dialog.getByRole('button', { name: 'Back', exact: true })
+    const merge = dialog.getByRole('button', { name: 'Merge', exact: true })
+    for (const button of [back, merge]) await expectTapTargetInView(page, button)
+    // Stacked with Merge on top, and not touching.
+    const [backBox, mergeBox] = [await back.boundingBox(), await merge.boundingBox()]
+    expect(backBox!.y).toBeGreaterThan(mergeBox!.y + mergeBox!.height + LAYOUT_ROUNDING_PX)
+  })
+})
+
+test.describe('the merge dialog on a short phone', () => {
+  test.use({ viewport: SHORT_PHONE })
+
+  test('starts the preview at its top, and scrolls to Merge, which merges', async ({
+    page,
+    eventsUser,
+  }) => {
+    await seedMergePair(eventsUser.id)
+    await openEvents(page)
+    const dialog = await openMerge(page)
+    await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+    await expect(dialog.getByRole('heading', { name: 'Merge series' })).toBeInViewport()
     for (const name of ['Back', 'Merge']) {
       await expectTapTargetInView(page, dialog.getByRole('button', { name, exact: true }))
     }
+    await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect(titlesOf(page, 'Recurring')).toHaveText([...RECURRING_TITLES, MERGED_NAME])
   })
 })
 

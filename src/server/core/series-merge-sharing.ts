@@ -1,4 +1,15 @@
-import { and, asc, eq, exists, inArray, isNull, sql, type AnyColumn, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  inArray,
+  isNull,
+  ne,
+  sql,
+  type AnyColumn,
+  type SQL,
+} from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
@@ -166,11 +177,13 @@ export function hasSharingRecord(sources: readonly SeriesMergeSource[]): boolean
  * sharing back. One edited since (its stamp moved on) keeps the stricter of
  * that and what it has now, as whatever it holds was written under that.
  *
- * Tracking and fixed go off where the merge turned them on, except on an event
- * with a check-in: a "didn't" leaves it pending, and the TTL sweep
- * (src/server/actions/event-ttl.ts) deletes a past pending event that is
- * neither, its check-in with it. Undo has these events locked, so no check-in
- * can land between this and its end. A merge that recorded no ids turns none off.
+ * Tracking and fixed go off where the merge turned them on. An event with a
+ * check-in keeps tracking, and keeps fixed only while it is pending and not
+ * tracked: the TTL sweep (src/server/actions/event-ttl.ts) deletes a past
+ * event that is pending and neither, and its check-in would lose its session
+ * (`check_ins.event_id` is set to null). Undo has these events locked, so no
+ * check-in can land between this and its end. A merge that recorded no ids
+ * turns none off.
  */
 export function eventSharingBack(
   userId: string,
@@ -191,16 +204,18 @@ export function eventSharingBack(
   const untouched = sql`to_jsonb(${events.updatedAt}) = before.updated_at`
   const shown = (column: AnyColumn, recorded: SQL): SQL =>
     sql`${recorded} and (${untouched} or ${column})`
-  const flag = (column: AnyColumn, turnedOn: SQL): SQL =>
-    sql`${column} and (not ${turnedOn} or ${hasCheckIn()})`
+  const flag = (column: AnyColumn, turnedOn: SQL, kept: SQL): SQL =>
+    sql`${column} and (not ${turnedOn} or (${kept}))`
+  // SET reads the row as it was, and a check-in keeps `tracked` as it was too.
+  const elseSwept = sql`${hasCheckIn()} and not ${events.tracked} and ${ne(events.status, 'completed')}`
   return db
     .update(events)
     .set({
       visibility: sql`case when ${untouched} then before.visibility else ${stricter(events.visibility, sql`before.visibility`)} end`,
       locationVisible: shown(events.locationVisible, sql`before.location_visible`),
       descriptionVisible: shown(events.descriptionVisible, sql`before.description_visible`),
-      tracked: flag(events.tracked, sql`before.tracked_on`),
-      fixed: flag(events.fixed, sql`before.fixed_on`),
+      tracked: flag(events.tracked, sql`before.tracked_on`, hasCheckIn()),
+      fixed: flag(events.fixed, sql`before.fixed_on`, elseSwept),
     })
     .from(before)
     .where(

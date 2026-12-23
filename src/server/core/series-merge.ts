@@ -115,9 +115,7 @@ interface Failure {
 export interface SeriesMergePreview {
   /** The suggested name: the titles' common start. */
   readonly name: string
-  /** The source whose time, length, colour, place and reminder the merge keeps. */
-  readonly baseTitle: string
-  /** The sources whose place or reminder is not the base's, which later sessions take. */
+  /** The source whose colour, place and reminder later sessions take, and the sources whose place or reminder is not its. */
   readonly replaced: ReplacedSettings
   /** Per unarchived goal the sources ask different measures for, by goal title: the one kept. */
   readonly keptMeasures: readonly KeptMeasure[]
@@ -208,6 +206,11 @@ function isGuardRefusal(error: unknown, marker: string): boolean {
     )
   }
   return refused(error) || refused((error as { cause?: unknown } | null)?.cause)
+}
+
+/** Whether Postgres aborted the batch to break a deadlock; drizzle may wrap the driver's error. */
+function isDeadlock(error: unknown): boolean {
+  return sqlStateOf(unwrapQueryError(error)) === DEADLOCK_DETECTED
 }
 
 /** The caller's series named by `ids`, or null when any is missing or someone else's. */
@@ -339,7 +342,6 @@ export async function previewSeriesMergeFor(
   return {
     data: {
       name,
-      baseTitle: sources[0]!.title,
       replaced: replacedByBase(sources),
       keptMeasures: keptMeasuresOf(asked, sources),
       days,
@@ -424,6 +426,9 @@ async function catchUp(
  *   7. the merged series linked to each goal of the sources once, with the
  *      measure of the first source in week order that asks for one of the
  *      user's own (`sourceLinksRead`), the links read as this statement runs.
+ *
+ * A refused guard, or a deadlock Postgres breaks by aborting this batch,
+ * answers `SERIES_MERGE_STALE`: nothing was written, and a retry reads again.
  */
 export async function mergeSeriesFor(userId: string, input: unknown): Promise<SeriesMergeResult> {
   const parsed = mergeSchema.safeParse(input)
@@ -527,7 +532,9 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
   try {
     await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]])
   } catch (error) {
-    if (isGuardRefusal(error, MERGE_STALE_MARKER)) return { error: SERIES_MERGE_STALE }
+    if (isGuardRefusal(error, MERGE_STALE_MARKER) || isDeadlock(error)) {
+      return { error: SERIES_MERGE_STALE }
+    }
     throw error
   }
   revalidatePath('/calendar')
@@ -716,7 +723,8 @@ export async function undoableMergesFor(
  * series made is held to the source it goes to (`madeEventsHeld`). A merge
  * recorded without its events' sharing undoes without any of these. Tracking
  * and fixed go off, with the first of these, on the moved events the merge
- * turned them on for, except one with a check-in.
+ * turned them on for; one with a check-in keeps tracking, and keeps fixed only
+ * where the TTL sweep would otherwise delete it.
  *
  * ONE `db.batch`, so it applies fully or not at all. In order: the merged
  * series' row locked (`for update`), first, as a generation claim and a
@@ -897,10 +905,7 @@ export async function undoSeriesMergeFor(
   try {
     await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]])
   } catch (error) {
-    if (
-      isGuardRefusal(error, UNDO_STALE_MARKER) ||
-      sqlStateOf(unwrapQueryError(error)) === DEADLOCK_DETECTED
-    ) {
+    if (isGuardRefusal(error, UNDO_STALE_MARKER) || isDeadlock(error)) {
       return { error: SERIES_MERGE_UNDO_MOVED }
     }
     throw error

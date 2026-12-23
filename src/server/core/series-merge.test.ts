@@ -148,6 +148,15 @@ function guardRefusal(marker: string): Error {
   return Object.assign(new Error(MARKER_MESSAGE(marker)), { code: '22P02' })
 }
 
+function driverError(code: string): Error {
+  return Object.assign(new Error('the batch failed'), { code })
+}
+
+const DEADLOCKS = [
+  ['as the driver throws it', driverError('40P01')],
+  ['wrapped as a cause', new DrizzleQueryError('batch', [], driverError('40P01'))],
+] as const
+
 beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers({ now: NOW })
@@ -173,7 +182,7 @@ describe('previewSeriesMergeFor', () => {
     const result = await previewSeriesMergeFor(USER, { seriesIds: [PUSH, PULL] })
 
     expect(result).toMatchObject({
-      data: { name: 'Gym', baseTitle: 'Gym - push', moving: 4, fixedMoving: 1, refusals: [] },
+      data: { name: 'Gym', moving: 4, fixedMoving: 1, refusals: [] },
     })
     const [read, counted] = proxy.calls
     expect(shape(read!.sql)).toContain(
@@ -230,8 +239,7 @@ describe('previewSeriesMergeFor', () => {
 
     expect(result).toMatchObject({
       data: {
-        baseTitle: 'Gym - push',
-        replaced: { places: ['Gym - pull'], reminders: ['Gym - pull'] },
+        replaced: { base: '“Gym - push”', places: ['“Gym - pull”'], reminders: ['“Gym - pull”'] },
       },
     })
   })
@@ -450,6 +458,28 @@ describe('mergeSeriesFor', () => {
       mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' }),
     ).rejects.toBeDefined()
   })
+
+  // Another write can hold one of these rows and wait on another, so Postgres
+  // may abort the merge to free the two.
+  it.each(DEADLOCKS)('answers a deadlock %s as a change in between', async (_how, failure) => {
+    mergeable()
+    proxy.batchError = failure
+
+    expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toEqual({
+      error: SERIES_MERGE_STALE,
+    })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('throws a batch failure with another SQLSTATE', async () => {
+    mergeable()
+    const failure = driverError('23503')
+    proxy.batchError = failure
+
+    await expect(mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).rejects.toBe(
+      failure,
+    )
+  })
 })
 
 const sources = [
@@ -592,7 +622,8 @@ describe('undoSeriesMergeFor', () => {
     const held = kept + 1
     expect(shape(statements[held]!.sql)).toMatch(/^update "events" set "visibility" = /)
     expect(passedOn).toBe(held + 1)
-    expect(statements[back]!.params).toEqual([MERGE, USER, USER, TARGET])
+    // The status that lets a checked-in session lose fixed, then whose merge and events.
+    expect(statements[back]!.params).toEqual(['completed', MERGE, USER, USER, TARGET])
     expect(statements[back]!.sql).not.toContain('"updated_at" =')
     expect(statements[kept]!.params).toEqual([
       'private',
@@ -743,13 +774,7 @@ describe('undoSeriesMergeFor', () => {
 
   // A first check-in on an occurrence locks its event and then its series, the
   // other way round from Undo, so Postgres may abort Undo to free the two.
-  const driverError = (code: string): Error =>
-    Object.assign(new Error('the batch failed'), { code })
-
-  it.each([
-    ['as the driver throws it', driverError('40P01')],
-    ['wrapped as a cause', new DrizzleQueryError('batch', [], driverError('40P01'))],
-  ])('answers a deadlock %s as a change while undoing', async (_how, failure) => {
+  it.each(DEADLOCKS)('answers a deadlock %s as a change while undoing', async (_how, failure) => {
     stored()
     proxy.batchError = failure
 

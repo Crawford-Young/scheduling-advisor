@@ -78,8 +78,10 @@ type ActionResult = ActionFailure | object
 /**
  * The track switch's state: flips at once (optimistic) while the save runs,
  * refreshes the page on success, and on a refusal toasts and falls back to
- * the server value (the optimistic state ends with the transition). A tab on
- * an older build shows the shared update notice and falls back the same way.
+ * the server value (the optimistic state ends with the transition); a series
+ * merged away since the page loaded refreshes it too, to show the merged one.
+ * A tab on an older build shows the shared update notice and falls back the
+ * same way.
  */
 function useTrackToggle(
   title: string,
@@ -95,9 +97,9 @@ function useTrackToggle(
       const result = await save(next).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
-        toast.error(
-          result.error === SERIES_MERGED ? SERIES_MERGED : `Could not update tracking for ${title}`,
-        )
+        const merged = result.error === SERIES_MERGED
+        toast.error(merged ? SERIES_MERGED : `Could not update tracking for ${title}`)
+        if (merged) router.refresh()
         return
       }
       router.refresh()
