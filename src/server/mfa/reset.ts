@@ -27,8 +27,8 @@ import { bare, lockPerson, type Accepting } from './statements'
 
 const HOUR_MS = 3_600_000
 const HOURS_PER_DAY = 24
-const RESET_WAIT_HOURS = 72
-const RESET_FINISH_DAYS = 7
+export const RESET_WAIT_HOURS = 72
+export const RESET_FINISH_DAYS = 7
 /** From its warning on, the longest a reset can be open. */
 const RESET_LIFE_HOURS = RESET_WAIT_HOURS + RESET_FINISH_DAYS * HOURS_PER_DAY
 /** After this many cancels from devices within one reset's life, only the emailed link cancels. */
@@ -73,14 +73,20 @@ function resetOf(row: {
   readonly startedAt: Date | null
   readonly deviceCancelAllowed: boolean
 }): Reset {
-  const started = row.startedAt!.getTime()
+  const started = row.startedAt!
   return {
     id: row.id,
-    readyAt: new Date(started + RESET_WAIT_HOURS * HOUR_MS),
-    lapsesAt: new Date(started + RESET_LIFE_HOURS * HOUR_MS),
+    readyAt: readyAfter(started),
+    lapsesAt: new Date(started.getTime() + RESET_LIFE_HOURS * HOUR_MS),
     deviceCancelAllowed: row.deviceCancelAllowed,
   }
 }
+
+/** When a reset started at `start` can be finished. */
+export const readyAfter = (start: Date): Date =>
+  new Date(start.getTime() + RESET_WAIT_HOURS * HOUR_MS)
+
+export const isReady = ({ readyAt }: Reset, now: Date = new Date()): boolean => readyAt <= now
 
 export async function openResetOf(userId: string): Promise<Reset | null> {
   const [row] = await db.select(FIELDS).from(mfaResets).where(openSql(userId))
@@ -150,8 +156,11 @@ export async function dropUnstartedReset(id: string): Promise<void> {
   await db.delete(mfaResets).where(and(eq(mfaResets.id, id), isNull(mfaResets.startedAt)))
 }
 
-/** Cancels from a signed-in device, only if it passed its second step a moment ago. */
-export async function cancelFromDevice(userId: string, sessionId: string): Promise<boolean> {
+/**
+ * Cancels from a signed-in device, only if it passed its second step a moment
+ * ago. The reset's id, or null when there was none to cancel from a device.
+ */
+export async function cancelFromDevice(userId: string, sessionId: string): Promise<string | null> {
   const passedHere = db
     .select({ one: sql`1` })
     .from(authSessions)
@@ -162,12 +171,21 @@ export async function cancelFromDevice(userId: string, sessionId: string): Promi
         sql`${authSessions.mfaPassedAt} > now() - make_interval(secs => ${FRESH_MS / MS_PER_SECOND}::int)`,
       ),
     )
-  const cancelled = await db
+  return cancelByDevice(userId, sql`exists ${passedHere}`)
+}
+
+/** Signing in with the second step cancels too: whoever did has not lost it. */
+export async function cancelBySigningIn(userId: string): Promise<string | null> {
+  return cancelByDevice(userId)
+}
+
+async function cancelByDevice(userId: string, also?: SQL): Promise<string | null> {
+  const [cancelled] = await db
     .update(mfaResets)
     .set({ closedAt: sql`now()`, outcome: 'device-cancelled' })
-    .where(and(openSql(userId), eq(mfaResets.deviceCancelAllowed, true), sql`exists ${passedHere}`))
+    .where(and(openSql(userId), eq(mfaResets.deviceCancelAllowed, true), also))
     .returning({ id: mfaResets.id })
-  return cancelled.length > 0
+  return cancelled?.id ?? null
 }
 
 export interface CancelledReset {

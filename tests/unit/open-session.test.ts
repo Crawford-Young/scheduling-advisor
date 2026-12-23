@@ -14,6 +14,7 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   'src/app/(app)/settings/security/page.tsx': ['openSession'],
   'src/app/login/verify/page.tsx': ['openSession'],
   'src/app/page.tsx': ['openSession'],
+  'src/server/actions/mfa-reset.ts': ['openSession'],
   'src/server/actions/sign-in-mfa.ts': ['openPasskeySession', 'openSession'],
   'src/server/mfa/actor.ts': ['openSession'],
 }

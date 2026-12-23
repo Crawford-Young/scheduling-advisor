@@ -16,8 +16,20 @@ export type FakeRows = readonly Readonly<Record<string, unknown>>[]
 
 const TEXT_OID = 25
 const INTEGER_OID = 23
+const BOOLEAN_OID = 16
+const JSON_OID = 114
 
-const typeOf = (value: unknown): number => (typeof value === 'number' ? INTEGER_OID : TEXT_OID)
+function typeOf(value: unknown): number {
+  if (typeof value === 'number') return INTEGER_OID
+  if (typeof value === 'boolean') return BOOLEAN_OID
+  return Array.isArray(value) ? JSON_OID : TEXT_OID
+}
+
+/** As Postgres writes it down: booleans and JSON arrive as text. */
+function written(value: unknown): unknown {
+  if (typeof value === 'boolean') return value ? 't' : 'f'
+  return Array.isArray(value) ? JSON.stringify(value) : value
+}
 
 export interface FakeNeon {
   readonly db: ReturnType<typeof drizzle<typeof schema>>
@@ -41,7 +53,7 @@ export function fakeNeon(): FakeNeon {
         name,
         dataTypeID: typeOf(value),
       })),
-      rows: rows.map((row) => Object.values(row)),
+      rows: rows.map((row) => Object.values(row).map(written)),
     }
   }
   neonConfig.fetchFunction = async (_url: string, init: { readonly body: string }) => {

@@ -2,12 +2,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import {
+  emailAccountRatelimit,
+  emailCodeRatelimit,
+  emailIpRatelimit,
   mfaAccountRatelimit,
   mfaIpRatelimit,
   mfaRecoveryRatelimit,
   passkeyRatelimit,
 } from '@/lib/redis'
-import { codeLimit, passkeyLimit } from './limits'
+import { cancelLinkLimit, codeLimit, emailLimit, passkeyLimit } from './limits'
 
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => new Headers({ 'x-forwarded-for': '203.0.113.7' })),
@@ -16,6 +19,9 @@ vi.mock('@/lib/client-ip', () => ({
   clientIp: ({ headers }: { headers: Headers }) => headers.get('x-forwarded-for'),
 }))
 vi.mock('@/lib/redis', () => ({
+  emailAccountRatelimit: { name: 'email account' },
+  emailCodeRatelimit: { name: 'email code' },
+  emailIpRatelimit: { name: 'email ip' },
   mfaAccountRatelimit: { name: 'account' },
   mfaIpRatelimit: { name: 'ip' },
   mfaRecoveryRatelimit: { name: 'recovery' },
@@ -46,6 +52,14 @@ describe('codeLimit', () => {
     ])
   })
 
+  it('counts tries at an emailed code apart too', async () => {
+    await codeLimit('email', 'u1')
+    expect(limited.mock.lastCall).toEqual([
+      'mfa:email:u:u1',
+      { failClosed: true, limiter: emailCodeRatelimit },
+    ])
+  })
+
   it.each(['limited', 'unavailable'] as const)(
     'takes nothing from the account when the IP is %s',
     async (outcome) => {
@@ -65,5 +79,30 @@ describe('passkeyLimit', () => {
   it('counts per IP and stays open when the limiter is down', async () => {
     await expect(passkeyLimit()).resolves.toBe('ok')
     expect(limited.mock.calls).toEqual([['passkey:ip:203.0.113.7', { limiter: passkeyRatelimit }]])
+  })
+})
+
+describe('emailLimit', () => {
+  it('counts per IP and per account, sending nothing when the limiter is down', async () => {
+    await expect(emailLimit('u1')).resolves.toBe('ok')
+    expect(limited.mock.calls).toEqual([
+      ['email:ip:203.0.113.7', { failClosed: true, limiter: emailIpRatelimit }],
+      ['email:u:u1', { failClosed: true, limiter: emailAccountRatelimit }],
+    ])
+  })
+
+  it.each(['limited', 'unavailable'] as const)('stops at the IP when it is %s', async (outcome) => {
+    limited.mockResolvedValueOnce(outcome)
+    await expect(emailLimit('u1')).resolves.toBe(outcome)
+    expect(limited).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('cancelLinkLimit', () => {
+  it('counts per IP and stays open when the limiter is down', async () => {
+    await expect(cancelLinkLimit()).resolves.toBe('ok')
+    expect(limited.mock.calls).toEqual([
+      ['cancel-link:ip:203.0.113.7', { limiter: passkeyRatelimit }],
+    ])
   })
 })

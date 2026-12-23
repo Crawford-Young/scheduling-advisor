@@ -9,7 +9,7 @@ import { createAuthEngine } from '@/server/auth/engine'
 import { createAuthPool } from '@/server/auth/pool'
 import type { OpenSession, Session } from '@/server/auth/session'
 import type { PasskeyOwner } from '@/server/mfa/passkeys'
-import { isPending } from '@/server/mfa/state'
+import { stepOwed } from '@/server/mfa/state'
 
 // The app's one door to who is signed in (docs/agents/auth-and-google.md).
 // Never `'use server'`: sign-in and sign-out are called from inside the
@@ -21,6 +21,8 @@ const engine = createAuthEngine(createAuthPool(env.AUTH_DATABASE_URL ?? env.DATA
 export interface OpenRead {
   readonly session: OpenSession | null
   readonly pending: boolean
+  /** Pending because a reset took the second step away: one has to be set up, not passed. */
+  readonly mustSetUp: boolean
 }
 
 interface FullRead extends OpenRead {
@@ -34,7 +36,7 @@ export interface ProxyRead {
   readonly setCookies: readonly string[]
 }
 
-const NOBODY: FullRead = { session: null, pending: false, setCookies: [] }
+const NOBODY: FullRead = { session: null, pending: false, mustSetUp: false, setCookies: [] }
 
 /** A database that cannot be asked opens nothing: the person reads as signed out, their cookie kept. */
 async function readSession(
@@ -43,7 +45,8 @@ async function readSession(
 ): Promise<FullRead> {
   try {
     const { session, setCookies } = await engine.readSession(requestHeaders, options)
-    return { session, pending: session !== null && (await isPending(session)), setCookies }
+    const owed = session === null ? 'nothing' : await stepOwed(session)
+    return { session, pending: owed !== 'nothing', mustSetUp: owed === 'set-up', setCookies }
   } catch {
     // Nothing is known, so nothing opens. The engine logs its own failures
     // (src/server/auth/engine-log.ts).
@@ -73,8 +76,8 @@ export async function auth(): Promise<Session | null> {
  * (tests/unit/open-session.test.ts holds the list); everything else is `auth()`.
  */
 export async function openSession(): Promise<OpenRead> {
-  const { session, pending } = await readSession(await headers(), { refresh: false })
-  return { session, pending }
+  const { session, pending, mustSetUp } = await readSession(await headers(), { refresh: false })
+  return { session, pending, mustSetUp }
 }
 
 /** The proxy's read, which also extends the session once a day: it can answer with the cookie. */

@@ -9,11 +9,11 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(drizzle(vi.fn()), { execute }) }
 })
 
-import { FRESH_MS, isFresh, isPending } from '@/server/mfa/state'
+import { FRESH_MS, isFresh, stepOwed } from '@/server/mfa/state'
 
 const NOW = new Date('2026-12-23T12:00:00Z')
 const session = { id: 's', user: { id: 'u' }, startedAt: NOW } as never as Parameters<
-  typeof isPending
+  typeof stepOwed
 >[0]
 
 describe('isFresh', () => {
@@ -25,14 +25,24 @@ describe('isFresh', () => {
   })
 })
 
-describe('isPending', () => {
+describe('stepOwed', () => {
   it('asks nothing about a session that passed', async () => {
-    expect(await isPending({ ...session, mfaPassedAt: NOW })).toBe(false)
+    expect(await stepOwed({ ...session, mfaPassedAt: NOW })).toBe('nothing')
     expect(execute).not.toHaveBeenCalled()
   })
 
-  it.each([true, false])('is whether there is a second step to pass: %s', async (on) => {
-    execute.mockResolvedValueOnce({ rows: [{ on }] })
-    expect(await isPending({ ...session, mfaPassedAt: null })).toBe(on)
+  it.each([
+    ['pass', { on: true, must: false }],
+    ['pass', { on: true, must: true }],
+    ['set-up', { on: false, must: true }],
+    ['nothing', { on: false, must: false }],
+  ])('is %s for %o', async (owed, row) => {
+    execute.mockResolvedValueOnce({ rows: [row] })
+    expect(await stepOwed({ ...session, mfaPassedAt: null })).toBe(owed)
+  })
+
+  it('lets nobody through whose account is gone', async () => {
+    execute.mockResolvedValueOnce({ rows: [] })
+    expect(await stepOwed({ ...session, mfaPassedAt: null })).toBe('pass')
   })
 })

@@ -1,5 +1,5 @@
 import { openSession } from '@/auth'
-import { confirmPath } from '@/lib/login-callback'
+import { confirmPath, SET_UP_PATH } from '@/lib/login-callback'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import type { OpenSession } from '@/server/auth/session'
 import { isFresh } from './state'
@@ -31,6 +31,20 @@ export async function securityActor(
   if (session === null || pending) return { error: 'Unauthorized' }
   if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
   return isFresh(provenAt(session)) ? session : { confirm: confirmPath(returnTo) }
+}
+
+/**
+ * The same, for adding a way of signing in: also open to a session that a reset
+ * left with nothing but the set-up page. That one signs in again when it is
+ * too old, since there is no second step to pass.
+ */
+export async function settingUpActor(
+  returnTo: string,
+): Promise<OpenSession | Refusal | ConfirmFirst> {
+  const { session, mustSetUp } = await openSession()
+  if (session === null || !mustSetUp) return securityActor(returnTo)
+  if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
+  return isFresh(session.startedAt) ? session : { confirm: SET_UP_PATH }
 }
 
 /**

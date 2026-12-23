@@ -64,7 +64,11 @@ beforeEach(() => {
 
 describe('SecurityPage', () => {
   it('shows nothing to someone signed out, or not through their second step', async () => {
-    vi.mocked(openSession).mockResolvedValueOnce({ session: null, pending: false })
+    vi.mocked(openSession).mockResolvedValueOnce({
+      session: null,
+      pending: false,
+      mustSetUp: false,
+    })
     await expect(SecurityPage()).rejects.toThrow('login from /settings/security')
     vi.mocked(openSession).mockResolvedValueOnce({
       session: { id: 's1', user: { id: 'u1' } },

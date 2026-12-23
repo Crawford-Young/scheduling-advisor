@@ -29,7 +29,7 @@ async function loginPage(
 describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(openSession).mockResolvedValue({ session: null, pending: false })
+    vi.mocked(openSession).mockResolvedValue({ session: null, pending: false, mustSetUp: false })
   })
 
   it('shows the app name, the tagline and the Google sign-in button', async () => {

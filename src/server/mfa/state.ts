@@ -1,6 +1,6 @@
 import { and, count, eq, isNotNull, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
-import { authenticatorApps, passkeys, recoveryCodes } from '@/db/schema'
+import { authenticatorApps, passkeys, recoveryCodes, users } from '@/db/schema'
 import type { OpenSession } from '@/server/auth/session'
 
 // Whether someone has a second step, and whether a session passed it
@@ -32,9 +32,22 @@ export async function hasSecondStep(userId: string): Promise<boolean> {
   return rows[0]!.on
 }
 
-/** Signed in, with a second step still to pass: such a session opens nothing. */
-export async function isPending(session: OpenSession): Promise<boolean> {
-  return session.mfaPassedAt === null && (await hasSecondStep(session.user.id))
+/**
+ * What a session still owes before it opens anything: a second step to pass,
+ * or one to set up again after a reset took the last one away.
+ */
+export type StepOwed = 'nothing' | 'pass' | 'set-up'
+
+export async function stepOwed({ user, mfaPassedAt }: OpenSession): Promise<StepOwed> {
+  if (mfaPassedAt !== null) return 'nothing'
+  const { rows } = await db.execute<{ on: boolean; must: boolean }>(
+    sql`select ${hasSecondStepSql(user.id)} as "on", ${users.mustSetUpMfa} as "must"
+      from ${users} where ${users.id} = ${user.id}`,
+  )
+  // Someone deleted meanwhile has no row, and a session that opens nothing.
+  const { on, must } = rows[0] ?? { on: true, must: false }
+  if (on) return 'pass'
+  return must ? 'set-up' : 'nothing'
 }
 
 export function isFresh(at: Date | null, now: Date = new Date()): boolean {

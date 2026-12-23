@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession, type OpenRead } from '@/auth'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import type { OpenSession } from '@/server/auth/session'
-import { mustConfirm, securityActor } from './actor'
+import { mustConfirm, securityActor, settingUpActor } from './actor'
 import { FRESH_MS } from './state'
 
 vi.mock('@/auth', () => ({ openSession: vi.fn() }))
@@ -32,7 +32,12 @@ function session(over: Partial<OpenSession> = {}): OpenSession {
 }
 
 const read = (over: Partial<OpenRead>): void => {
-  vi.mocked(openSession).mockResolvedValue({ session: session(), pending: false, ...over })
+  vi.mocked(openSession).mockResolvedValue({
+    session: session(),
+    pending: false,
+    mustSetUp: false,
+    ...over,
+  })
 }
 
 beforeEach(() => {
@@ -89,5 +94,26 @@ describe('mustConfirm', () => {
   it('asks a session whose second step is still to pass', async () => {
     read({ session: session({}), pending: true })
     await expect(mustConfirm()).resolves.toBe(true)
+  })
+})
+
+describe('settingUpActor', () => {
+  const PAGE = '/settings/security'
+
+  it('lets in someone who has only a second step left to set up', async () => {
+    read({ pending: true, mustSetUp: true })
+    await expect(settingUpActor(PAGE)).resolves.toMatchObject({ id: 's1' })
+  })
+
+  it('is nobody when signed out, or with a second step still to pass', async () => {
+    read({ session: null })
+    await expect(settingUpActor(PAGE)).resolves.toEqual({ error: 'Unauthorized' })
+    read({ pending: true })
+    await expect(settingUpActor(PAGE)).resolves.toEqual({ error: 'Unauthorized' })
+  })
+
+  it('still wants a recent sign-in', async () => {
+    read({ pending: true, mustSetUp: true, session: session({ startedAt: ago(STALE) }) })
+    await expect(settingUpActor(PAGE)).resolves.toHaveProperty('confirm')
   })
 })

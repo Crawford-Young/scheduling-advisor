@@ -17,6 +17,12 @@ export const DEFAULT_LOGIN_REDIRECT = '/'
 export const LOGIN_PATH = '/login'
 /** The second step of signing in, and where a change that needs it again asks for it. */
 export const VERIFY_PATH = `${LOGIN_PATH}/verify`
+/** Setting a second step up again after a reset, before anything else opens. */
+export const SET_UP_PATH = `${LOGIN_PATH}/setup`
+/** Losing the second step: starting its reset, and coming back to finish it. */
+export const RESET_PATH = `${LOGIN_PATH}/reset`
+/** Cancelling a reset with the secret from its warning email. */
+export const CANCEL_RESET_PATH = `${LOGIN_PATH}/cancel-reset`
 /** What the proxy answers a signed-out API call with (`src/proxy.ts`). */
 export const HTTP_UNAUTHORIZED = 401
 
@@ -102,6 +108,11 @@ export function loginPath(target: string): string {
 /** The second step's address, carrying `target` the way `loginPath` does. */
 export function verifyPath(target: string): string {
   return withCallback(VERIFY_PATH, target)
+}
+
+/** The set-up page's address, carrying `target` the way `loginPath` does. */
+export function setUpPath(target: string): string {
+  return withCallback(SET_UP_PATH, target)
 }
 
 /** Marks an address as returned to from a confirmation (`ConfirmedNotice` reads and clears it). */

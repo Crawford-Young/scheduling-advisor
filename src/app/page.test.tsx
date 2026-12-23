@@ -33,7 +33,11 @@ describe('HomePage', () => {
   })
 
   it('renders the public page for a signed-out visitor', async () => {
-    vi.mocked(openSession).mockResolvedValueOnce({ session: null, pending: false })
+    vi.mocked(openSession).mockResolvedValueOnce({
+      session: null,
+      pending: false,
+      mustSetUp: false,
+    })
     render(await HomePage())
     expect(screen.getByRole('heading', { level: 1, name: 'Cybond' })).toBeInTheDocument()
     expect(redirect).not.toHaveBeenCalled()

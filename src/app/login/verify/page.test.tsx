@@ -44,7 +44,7 @@ beforeEach(() => {
 
 describe('VerifyPage', () => {
   it('sends a signed-out person to sign in, keeping where they were going', async () => {
-    vi.mocked(openSession).mockResolvedValue({ session: null, pending: false })
+    vi.mocked(openSession).mockResolvedValue({ session: null, pending: false, mustSetUp: false })
     await expect(page('/goals')).rejects.toThrow('redirect /login?callbackUrl=%2Fgoals')
   })
 

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The app's side of the sign-in engine (src/auth.ts). The engine itself runs
 // for real, against Postgres, in tests/integration/auth-engine.pg.test.ts.
-const { engine, isPending, createAuthPool, jar, redirect, envMock, REQUEST_HEADERS } = vi.hoisted(
+const { engine, stepOwed, createAuthPool, jar, redirect, envMock, REQUEST_HEADERS } = vi.hoisted(
   () => ({
     engine: {
       readSession: vi.fn(),
@@ -12,7 +12,7 @@ const { engine, isPending, createAuthPool, jar, redirect, envMock, REQUEST_HEADE
       signOut: vi.fn(),
       openPasskeySession: vi.fn(),
     },
-    isPending: vi.fn(),
+    stepOwed: vi.fn(),
     createAuthPool: vi.fn(),
     jar: { set: vi.fn() },
     redirect: vi.fn(),
@@ -23,7 +23,7 @@ const { engine, isPending, createAuthPool, jar, redirect, envMock, REQUEST_HEADE
 vi.mock('@/env', () => ({ env: envMock }))
 vi.mock('@/lib/logger', () => ({ logger: {} }))
 vi.mock('@/server/auth/pool', () => ({ createAuthPool }))
-vi.mock('@/server/mfa/state', () => ({ isPending }))
+vi.mock('@/server/mfa/state', () => ({ stepOwed }))
 vi.mock('@/server/auth/engine', () => ({ createAuthEngine: () => engine }))
 vi.mock('next/headers', () => ({
   headers: async () => REQUEST_HEADERS,
@@ -47,7 +47,7 @@ const OPEN = { ...SESSION, id: 'session-1', startedAt: new Date(0), mfaPassedAt:
 
 beforeEach(() => {
   for (const mock of [...Object.values(engine), jar.set, redirect]) mock.mockReset()
-  isPending.mockReset().mockResolvedValue(false)
+  stepOwed.mockReset().mockResolvedValue('nothing')
   redirect.mockImplementation((url: string) => {
     throw new Error(`redirect ${url}`)
   })
@@ -80,29 +80,33 @@ describe('auth', () => {
 
   it('reads as signed out while the second step is still to pass', async () => {
     engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
-    isPending.mockResolvedValue(true)
+    stepOwed.mockResolvedValue('pass')
     expect(await auth()).toBeNull()
-    expect(isPending).toHaveBeenCalledExactlyOnceWith(OPEN)
+    expect(stepOwed).toHaveBeenCalledExactlyOnceWith(OPEN)
   })
 
   it('reads as signed out when nobody can say whether there is a second step', async () => {
     engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
-    isPending.mockRejectedValue(new Error('db down'))
+    stepOwed.mockRejectedValue(new Error('db down'))
     expect(await auth()).toBeNull()
   })
 })
 
 describe('openSession', () => {
-  it.each([true, false])('hands on the session and whether it is pending: %s', async (pending) => {
+  it.each([
+    ['nothing', false, false],
+    ['pass', true, false],
+    ['set-up', true, true],
+  ])('hands on the session and what it owes: %s', async (owed, pending, mustSetUp) => {
     engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
-    isPending.mockResolvedValue(pending)
-    expect(await openSession()).toEqual({ session: OPEN, pending })
+    stepOwed.mockResolvedValue(owed)
+    expect(await openSession()).toEqual({ session: OPEN, pending, mustSetUp })
   })
 
   it('is nobody for a signed-out browser', async () => {
     engine.readSession.mockResolvedValue({ session: null, setCookies: [] })
-    expect(await openSession()).toEqual({ session: null, pending: false })
-    expect(isPending).not.toHaveBeenCalled()
+    expect(await openSession()).toEqual({ session: null, pending: false, mustSetUp: false })
+    expect(stepOwed).not.toHaveBeenCalled()
   })
 })
 
@@ -121,7 +125,7 @@ describe('proxySession', () => {
 
   it('gives no session while the second step is still to pass, and says so', async () => {
     engine.readSession.mockResolvedValue({ session: OPEN, setCookies: ['a=b'] })
-    isPending.mockResolvedValue(true)
+    stepOwed.mockResolvedValue('pass')
     expect(await proxySession(request)).toEqual({
       session: null,
       pending: true,

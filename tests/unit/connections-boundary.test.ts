@@ -28,6 +28,7 @@ const TABLE = 'connections'
 const IMPORTERS: readonly string[] = [
   'src/app/api/connect/google/callback/route.ts',
   'src/server/actions/google-calendar.ts',
+  'src/server/actions/mfa-reset.ts',
   'src/server/mfa/reset.ts',
   'src/server/outlook/oauth.ts',
   'src/server/queries/google-calendar-connection.ts',

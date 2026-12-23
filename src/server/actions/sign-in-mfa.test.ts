@@ -9,6 +9,8 @@ import {
   startPasskeyCheck,
   startPasskeySignIn,
 } from '@/server/mfa/passkeys'
+import { cancelBySigningIn } from '@/server/mfa/reset'
+import { tellCancelled } from '@/server/mfa/reset-notices'
 import { spendRecoveryCode } from '@/server/mfa/statements'
 import {
   askForMyPasskey,
@@ -21,6 +23,13 @@ import {
 
 vi.mock('@/auth', () => ({ openSession: vi.fn(), openPasskeySession: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
+const error = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/logger', () => ({ logger: { error } }))
+vi.mock('next/headers', () => ({
+  headers: async () => new Headers({ 'user-agent': 'Windows NT 10.0 Chrome/140' }),
+}))
+vi.mock('@/server/mfa/reset', () => ({ cancelBySigningIn: vi.fn() }))
+vi.mock('@/server/mfa/reset-notices', () => ({ tellCancelled: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({ acceptAuthenticatorCode: vi.fn() }))
 vi.mock('@/server/mfa/limits', () => ({ codeLimit: vi.fn(), passkeyLimit: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({
@@ -49,7 +58,7 @@ const PASSKEY_REFUSED = {
 }
 
 const signedOut = (): void => {
-  vi.mocked(openSession).mockResolvedValue({ session: null, pending: false })
+  vi.mocked(openSession).mockResolvedValue({ session: null, pending: false, mustSetUp: false })
 }
 
 beforeEach(() => {
@@ -58,9 +67,11 @@ beforeEach(() => {
   vi.mocked(openSession).mockResolvedValue({
     session: { id: 's1', user: { id: 'u1' } },
     pending: true,
+    mustSetUp: false,
   } as Awaited<ReturnType<typeof openSession>>)
   vi.mocked(passkeyLimit).mockResolvedValue('ok')
   vi.mocked(codeLimit).mockResolvedValue('ok')
+  vi.mocked(cancelBySigningIn).mockResolvedValue(null)
   vi.mocked(startPasskeySignIn).mockResolvedValue(OPTIONS)
   vi.mocked(startPasskeyCheck).mockResolvedValue(OPTIONS)
 })
@@ -166,5 +177,58 @@ describe.each([
     signedOut()
     await expect(pass('123456')).resolves.toEqual(SIGNED_OUT)
     expect(accept).not.toHaveBeenCalled()
+  })
+})
+
+describe('a reset running against whoever signs in', () => {
+  const ways = [
+    ['a passkey alone', () => signInWithPasskey(ANSWER), 'u7'],
+    ['a passkey', () => passWithPasskey(ANSWER), 'u1'],
+    ['a code', () => passWithCode('123456'), 'u1'],
+    ['a recovery code', () => passWithRecoveryCode('abcd'), 'u1'],
+  ] as const
+  const works = (passed: boolean): void => {
+    vi.mocked(finishPasskeySignIn).mockResolvedValue(passed ? OWNER : null)
+    vi.mocked(openPasskeySession).mockResolvedValue(passed)
+    vi.mocked(finishPasskeyCheck).mockResolvedValue(passed)
+    vi.mocked(acceptAuthenticatorCode).mockResolvedValue(passed)
+    vi.mocked(spendRecoveryCode).mockResolvedValue(passed)
+  }
+
+  it.each(ways)('stops, and they are told, after %s', async (_way, signIn, userId) => {
+    works(true)
+    vi.mocked(cancelBySigningIn).mockResolvedValue('r1')
+    await expect(signIn()).resolves.toEqual({ passed: true })
+    expect(cancelBySigningIn).toHaveBeenCalledExactlyOnceWith(userId)
+    expect(tellCancelled).toHaveBeenCalledExactlyOnceWith(userId, 'r1', {
+      device: 'Chrome on Windows',
+    })
+  })
+
+  it.each(ways)('goes on after a wrong try with %s', async (_way, signIn) => {
+    works(false)
+    await expect(signIn()).resolves.toHaveProperty('error')
+    expect(cancelBySigningIn).not.toHaveBeenCalled()
+  })
+
+  it('goes on when someone already in only confirms who they are', async () => {
+    works(true)
+    vi.mocked(openSession).mockResolvedValue({
+      session: { id: 's1', user: { id: 'u1' } },
+      pending: false,
+      mustSetUp: false,
+    } as Awaited<ReturnType<typeof openSession>>)
+    await passWithCode('123456')
+    await passWithPasskey(ANSWER)
+    expect(cancelBySigningIn).not.toHaveBeenCalled()
+  })
+
+  it('says nothing when there is none, and never keeps them out', async () => {
+    works(true)
+    await passWithCode('123456')
+    expect(tellCancelled).not.toHaveBeenCalled()
+    vi.mocked(cancelBySigningIn).mockRejectedValue(new Error('db down'))
+    await expect(passWithCode('123456')).resolves.toEqual({ passed: true })
+    expect(error).toHaveBeenCalledOnce()
   })
 })

@@ -243,16 +243,16 @@ describe('starting a reset', () => {
 describe('cancelling', () => {
   it('takes a second step passed on that device in the last 15 minutes', async () => {
     await begin()
-    expect(await cancelFromDevice(ADA, HERE)).toBe(false)
+    expect(await cancelFromDevice(ADA, HERE)).toBeNull()
     await passedAgo(HERE, 16)
-    expect(await cancelFromDevice(ADA, HERE)).toBe(false)
+    expect(await cancelFromDevice(ADA, HERE)).toBeNull()
     await passedAgo(BOBS, 1)
-    expect(await cancelFromDevice(BOB, BOBS)).toBe(false)
-    expect(await cancelFromDevice(ADA, BOBS)).toBe(false)
+    expect(await cancelFromDevice(BOB, BOBS)).toBeNull()
+    expect(await cancelFromDevice(ADA, BOBS)).toBeNull()
     await passedAgo(THERE, 14)
-    expect(await cancelFromDevice(ADA, THERE)).toBe(true)
+    expect(await cancelFromDevice(ADA, THERE)).toEqual(expect.any(String))
     expect(await openResetOf(ADA)).toBeNull()
-    expect(await cancelFromDevice(ADA, THERE)).toBe(false)
+    expect(await cancelFromDevice(ADA, THERE)).toBeNull()
   })
 
   it('takes nothing but the secret from the email, once', async () => {
@@ -267,11 +267,11 @@ describe('cancelling', () => {
     await passedAgo(HERE, 1)
     for (let cancels = 0; cancels < 3; cancels += 1) {
       await begin(`device-${cancels}`)
-      expect(await cancelFromDevice(ADA, HERE)).toBe(true)
+      expect(await cancelFromDevice(ADA, HERE)).toEqual(expect.any(String))
     }
     await begin('locked')
     expect((await openResetOf(ADA))!.deviceCancelAllowed).toBe(false)
-    expect(await cancelFromDevice(ADA, HERE)).toBe(false)
+    expect(await cancelFromDevice(ADA, HERE)).toBeNull()
     expect(await cancelWithToken('locked')).not.toBeNull()
 
     // A reset's whole life later, devices can cancel again.
@@ -290,7 +290,7 @@ describe('cancelling', () => {
     await begin('locked')
     await hoursPass(2)
     await passedAgo(HERE, 1)
-    expect(await cancelFromDevice(ADA, HERE)).toBe(false)
+    expect(await cancelFromDevice(ADA, HERE)).toBeNull()
   })
 
   it('does not count cancels made with the emailed link', async () => {

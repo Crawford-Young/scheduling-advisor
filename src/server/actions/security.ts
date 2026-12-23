@@ -9,7 +9,7 @@ import {
   startAuthenticator,
   type AuthenticatorSetup,
 } from '@/server/mfa/authenticator'
-import { securityActor, type ConfirmFirst, type Refusal } from '@/server/mfa/actor'
+import { securityActor, settingUpActor, type ConfirmFirst, type Refusal } from '@/server/mfa/actor'
 import { signOutDevice, signOutEverywhere } from '@/server/mfa/devices'
 import {
   finishPasskeyRegistration,
@@ -25,7 +25,7 @@ import { z } from 'zod'
 
 // Settings → Security (docs/agents/mfa.md). Whatever changes how the account
 // is signed in to asks `securityActor`, which also wants a recent proof of who
-// this is. Signing a device out needs none: it only ever takes access away.
+// this is. Adding one also works from the set-up page a reset leads to. Signing a device out needs none: it only ever takes access away.
 
 const PAGE = '/settings/security'
 const MAX_CODE_LENGTH = 64
@@ -38,7 +38,7 @@ const codeSchema = z.string().max(MAX_CODE_LENGTH)
 export async function startAddingPasskey(): Promise<
   Answer<{ readonly options: PublicKeyCredentialCreationOptionsJSON }>
 > {
-  const actor = await securityActor(PAGE)
+  const actor = await settingUpActor(PAGE)
   if (!('user' in actor)) return actor
   const options = await startPasskeyRegistration(actor.user.id, actor.user.email)
   return options === null
@@ -47,7 +47,7 @@ export async function startAddingPasskey(): Promise<
 }
 
 export async function addPasskey(answer: unknown): Promise<Answer<Added>> {
-  const actor = await securityActor(PAGE)
+  const actor = await settingUpActor(PAGE)
   if (!('user' in actor)) return actor
   const parsed = passkeyRegistrationSchema.safeParse(answer)
   const added = parsed.success
@@ -76,13 +76,13 @@ export async function deletePasskey(
 }
 
 export async function startAddingAuthenticator(): Promise<Answer<AuthenticatorSetup>> {
-  const actor = await securityActor(PAGE)
+  const actor = await settingUpActor(PAGE)
   if (!('user' in actor)) return actor
   return startAuthenticator(actor.user.id, actor.user.email)
 }
 
 export async function addAuthenticator(code: unknown): Promise<Answer<Added>> {
-  const actor = await securityActor(PAGE)
+  const actor = await settingUpActor(PAGE)
   if (!('user' in actor)) return actor
   const typed = codeSchema.safeParse(code)
   const added = typed.success

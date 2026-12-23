@@ -60,8 +60,9 @@ vi.mock('@/db', () => ({
   ),
 }))
 
-/** Signing in with a passkey: nobody is signed in yet, and the passkey says who it is. */
+/** Nobody is signed in: the passkey, or the secret from an email, says whose it is. */
 const BEFORE_A_SESSION: readonly string[] = [
+  'mfa-reset.ts cancelResetByLink',
   'sign-in-mfa.ts askForPasskey',
   'sign-in-mfa.ts signInWithPasskey',
 ]
@@ -87,6 +88,7 @@ const EMPTY_ANSWER: Readonly<Record<string, unknown>> = {
   'day-events.ts getEventsForDay': [],
   'event-generation.ts safeGenerateEvents': undefined,
   'event-ttl.ts safeDeleteExpiredEvents': undefined,
+  'mfa-reset.ts fetchMyReset': null,
   'reminders.ts fetchDueReminders': [],
   // Signing out needs nobody to be signed in.
   'security.ts endEveryDevice': undefined,
