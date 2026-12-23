@@ -178,7 +178,7 @@ describe('SettingsPage', () => {
   })
 
   // #407: calendars still selected while Google is not connected (a disconnect
-  // whose import step failed, or a grant Google revoked). Reconnect, and stopping
+  // whose import step failed, or an old refused grant). Reconnect, and stopping
   // the import (keep or remove the imported events), stay reachable.
   describe('Not connected with calendars still selected', () => {
     const STOP = 'Stop the import'

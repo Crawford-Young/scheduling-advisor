@@ -41,9 +41,9 @@ interface IntegrationsSectionProps {
   /** The person has Google calendars in the import picker: Disconnect asks about their events. */
   readonly hasImportedCalendars?: boolean
   /**
-   * Not connected, yet a calendar is still selected for import (#407): a
-   * disconnect whose import step failed, or a grant Google revoked. Offers to
-   * reconnect, or to stop the import.
+   * Not connected, yet a calendar is still selected for import (#407). Offers
+   * to reconnect, then to disconnect when the connection stopped working, or
+   * else to stop the import.
    */
   readonly importWithoutConnection?: boolean
 }
@@ -174,7 +174,8 @@ const DISCONNECT_COPY: DisconnectCopy = {
 
 /**
  * Not connected with calendars still selected (#407): a disconnect whose import
- * step failed. The same action stops the import.
+ * step failed, or a grant refused before connections had their own table. The
+ * same action stops the import.
  */
 const STOP_IMPORT_COPY: DisconnectCopy = {
   trigger: 'Stop the import',

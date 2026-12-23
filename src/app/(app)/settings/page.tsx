@@ -66,9 +66,8 @@ export default async function SettingsPage({
         listImportCalendars(session.user.id),
       ])
     : [false, []]
-  // #407: not connected, yet a calendar is still selected for import (a
-  // disconnect whose import step failed, or a grant Google revoked): Integrations
-  // offers to reconnect or to stop the import.
+  // #407: not connected, yet a calendar is still selected for import:
+  // Integrations offers to reconnect, or to disconnect or stop the import.
   const importWithoutConnection = googleConnected
     ? false
     : await hasSelectedImportCalendars(session.user.id)

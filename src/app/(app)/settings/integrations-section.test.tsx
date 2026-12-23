@@ -261,7 +261,7 @@ describe('IntegrationsSection', () => {
   })
 
   // #407: Google Calendar reads as not connected while calendars are still
-  // selected: a disconnect whose import step failed.
+  // selected: a disconnect whose import step failed, or an old refused grant.
   // Reconnect comes first, then stopping the import with its keep-or-remove question.
   describe('Not connected with calendars still selected', () => {
     const STOP = 'Stop the import'

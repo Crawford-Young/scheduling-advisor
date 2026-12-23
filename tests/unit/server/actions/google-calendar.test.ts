@@ -285,10 +285,12 @@ describe('google-calendar actions', () => {
       expect(mockDisconnectImport).toHaveBeenCalled()
     })
     it('gives a revoke a deadline, so a silent Google never holds the disconnect up', async () => {
-      const timeout = vi.spyOn(AbortSignal, 'timeout')
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort())
       mockDelete.mockResolvedValue([encryptToken('rt')])
       await disconnectGoogleCalendar()
       expect(timeout).toHaveBeenCalledExactlyOnceWith(10_000)
+      const [request] = mockFetch.mock.calls[0]! as [Request]
+      expect(request.signal.aborted).toBe(true)
       timeout.mockRestore()
     })
     it('logs the status alone when Google refuses the revoke, and goes on', async () => {

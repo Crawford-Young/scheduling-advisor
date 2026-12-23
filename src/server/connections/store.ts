@@ -210,7 +210,8 @@ export async function deleteGoogleConnection(userId: string): Promise<string[]> 
         ),
       ),
   )
-  // The rows as deleted, so a reconnect that lands before the delete is revoked too.
+  // The row as deleted, so the token of a reconnect to the same account that
+  // lands before the delete is revoked too.
   const deleted =
     first === undefined
       ? await forget
