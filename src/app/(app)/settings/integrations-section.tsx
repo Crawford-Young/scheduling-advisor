@@ -34,6 +34,8 @@ const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
 
 interface IntegrationsSectionProps {
   readonly status: CalendarConnectionStatus
+  /** Why the connect that led back here did not work, in words. */
+  readonly notice?: string | null
   readonly remindersEnabled: boolean
   readonly vapidPublicKey: string
   /** The person has Google calendars in the import picker: Disconnect asks about their events. */
@@ -48,6 +50,7 @@ interface IntegrationsSectionProps {
 
 export function IntegrationsSection({
   status,
+  notice = null,
   remindersEnabled,
   vapidPublicKey,
   hasImportedCalendars = false,
@@ -56,6 +59,7 @@ export function IntegrationsSection({
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const connected = status === 'connected'
+  const reconnectNeeded = status === 'reconnect_needed'
   const selectedWithoutConnection = !connected && importWithoutConnection
 
   function handleConnect(): void {
@@ -88,6 +92,11 @@ export function IntegrationsSection({
 
   return (
     <SettingsSection id="integrations" title="Integrations">
+      {notice === null ? null : (
+        <p role="alert" className="text-foreground text-sm">
+          {notice}
+        </p>
+      )}
       {/* A list, so later integrations add a Row after this one. */}
       <div className="divide-border divide-y">
         <Row
@@ -95,7 +104,9 @@ export function IntegrationsSection({
           description={
             selectedWithoutConnection
               ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
-              : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
+              : reconnectNeeded
+                ? 'Google Calendar stopped working. Reconnect it so Cy can add the events you accept.'
+                : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
           }
           trailing={
             connected ? (
@@ -110,16 +121,22 @@ export function IntegrationsSection({
                   Disconnect
                 </Button>
               )
-            ) : selectedWithoutConnection ? (
+            ) : selectedWithoutConnection || reconnectNeeded ? (
               <div className="flex flex-wrap justify-end gap-2">
                 <Button onClick={handleConnect} disabled={isPending}>
                   Reconnect
                 </Button>
-                <DisconnectWithImport
-                  onDisconnect={handleDisconnect}
-                  disabled={isPending}
-                  copy={STOP_IMPORT_COPY}
-                />
+                {selectedWithoutConnection ? (
+                  <DisconnectWithImport
+                    onDisconnect={handleDisconnect}
+                    disabled={isPending}
+                    copy={STOP_IMPORT_COPY}
+                  />
+                ) : (
+                  <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
+                    Disconnect
+                  </Button>
+                )}
               </div>
             ) : (
               <Button onClick={handleConnect} disabled={isPending}>

@@ -29,15 +29,11 @@ vi.mock('googleapis', () => {
   }
 })
 
-const mockFindFirst = vi.hoisted(() => vi.fn())
-const mockUpdate = vi.hoisted(() => vi.fn())
-const mockSet = vi.hoisted(() => vi.fn())
-const mockWhere = vi.hoisted(() => vi.fn())
-vi.mock('@/db', () => ({
-  db: {
-    query: { accounts: { findFirst: mockFindFirst } },
-    update: mockUpdate,
-  },
+const mockGetConnection = vi.hoisted(() => vi.fn())
+const mockMarkReconnectNeeded = vi.hoisted(() => vi.fn())
+vi.mock('@/server/connections/store', () => ({
+  getConnection: mockGetConnection,
+  markReconnectNeeded: mockMarkReconnectNeeded,
 }))
 
 import {
@@ -63,6 +59,14 @@ const EVENTS_READ = 'https://www.googleapis.com/auth/calendar.events.readonly'
 const LIST_READ = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
 const IMPORT_SCOPE = `openid email profile ${OWNED} ${EVENTS_READ} ${LIST_READ}`
 const MS_PER_DAY = 86_400_000
+const CONNECTION = {
+  id: 'connection-1',
+  status: 'active',
+  accessToken: encryptToken('at'),
+  refreshToken: encryptToken('rt'),
+  expiresAt: new Date('2027-01-15T08:00:00Z'),
+  scopes: IMPORT_SCOPE,
+}
 
 const userId = 'user-1'
 const calendarId = 'person@example.com'
@@ -78,51 +82,30 @@ function gaxiosError(status: number, data: unknown): Error {
 describe('google-calendar-read', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockFindFirst.mockResolvedValue({
-      access_token: encryptToken('at'),
-      refresh_token: encryptToken('rt'),
-      expires_at: 1_800_000_000,
-      scope: IMPORT_SCOPE,
-    })
-    mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
+    mockGetConnection.mockResolvedValue(CONNECTION)
   })
 
   describe('scopes', () => {
-    it('refuses a connection holding only the insert scope', async () => {
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: 'at',
-        refresh_token: 'rt',
-        scope: `openid email profile ${OWNED}`,
-      })
+    it.each([
+      ['only the insert scope', `openid email profile ${OWNED}`],
+      ['no calendar-list scope', `openid ${OWNED} ${EVENTS_READ}`],
+    ])('refuses a connection holding %s', async (_case, scopes) => {
+      mockGetConnection.mockResolvedValue({ ...CONNECTION, scopes })
       await expect(listGoogleCalendars(userId)).rejects.toBeInstanceOf(CalendarNotConnectedError)
-      expect(mockCalendarListList).not.toHaveBeenCalled()
-    })
-
-    it('refuses a connection missing the calendar-list scope', async () => {
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: 'at',
-        refresh_token: 'rt',
-        scope: `openid ${OWNED} ${EVENTS_READ}`,
-      })
       await expect(
         listGoogleEvents(userId, { calendarId, syncToken: null, now }),
       ).rejects.toBeInstanceOf(CalendarNotConnectedError)
+      expect(mockCalendarListList).not.toHaveBeenCalled()
     })
 
-    it('a revoked grant clears the connection, like the insert path', async () => {
+    it('a revoked grant asks for a reconnect, like the insert path', async () => {
       mockCalendarListList.mockRejectedValueOnce(
         Object.assign(new Error('invalid_grant'), {
           response: { data: { error: 'invalid_grant' } },
         }),
       )
       await expect(listGoogleCalendars(userId)).rejects.toBeInstanceOf(CalendarNotConnectedError)
-      expect(mockSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          access_token: null,
-          refresh_token: null,
-          scope: 'openid email profile',
-        }),
-      )
+      expect(mockMarkReconnectNeeded).toHaveBeenCalledOnce()
     })
   })
 
@@ -150,7 +133,7 @@ describe('google-calendar-read', () => {
         expect((err as GoogleTokenRefreshError).cause).toBe(cause)
         expect(googleErrorFields(err).httpStatus).toBeUndefined()
         // Not a revoked grant: the stored connection stays.
-        expect(mockSet).not.toHaveBeenCalled()
+        expect(mockMarkReconnectNeeded).not.toHaveBeenCalled()
       },
     )
 
@@ -420,11 +403,7 @@ describe('google-calendar-read', () => {
       mockEventsList.mockRejectedValueOnce(gaxiosError(500, {}))
       await expect(listGoogleEventsByUid(userId, { calendarId, iCalUID })).rejects.toThrow()
 
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: 'at',
-        refresh_token: 'rt',
-        scope: `openid ${OWNED}`,
-      })
+      mockGetConnection.mockResolvedValueOnce({ ...CONNECTION, scopes: `openid ${OWNED}` })
       await expect(listGoogleEventsByUid(userId, { calendarId, iCalUID })).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
@@ -451,11 +430,7 @@ describe('google-calendar-read', () => {
       mockEventsGet.mockRejectedValueOnce(gaxiosError(500, {}))
       await expect(getGoogleEvent(userId, { calendarId, eventId })).rejects.toThrow()
 
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: 'at',
-        refresh_token: 'rt',
-        scope: `openid ${OWNED}`,
-      })
+      mockGetConnection.mockResolvedValueOnce({ ...CONNECTION, scopes: `openid ${OWNED}` })
       await expect(getGoogleEvent(userId, { calendarId, eventId })).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )

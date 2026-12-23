@@ -15,6 +15,7 @@ import { BackLink } from '@/components/layout/back-link'
 import { ListRowLink } from '@/components/ui-shims/list-row'
 import { backTargetFor } from '@/lib/back-link'
 import { env } from '@/env'
+import { connectNotice } from '@/lib/connections'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import {
@@ -43,7 +44,7 @@ import {
 export const maxDuration = 60
 
 interface SettingsPageProps {
-  readonly searchParams: Promise<{ from?: string | string[] }>
+  readonly searchParams: Promise<{ from?: string | string[]; connect?: string | string[] }>
 }
 
 export default async function SettingsPage({
@@ -52,7 +53,8 @@ export default async function SettingsPage({
   const session = await auth()
   if (!session?.user?.id) redirectToLoginAt('/settings')
   // #804: a back link only when a link said where it came from.
-  const back = backTargetFor((await searchParams).from)
+  const params = await searchParams
+  const back = backTargetFor(params.from)
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
   const calendarStatus = await getCalendarConnection(session.user.id)
@@ -124,6 +126,7 @@ export default async function SettingsPage({
           </SettingsSection>
           <IntegrationsSection
             status={calendarStatus}
+            notice={connectNotice(params.connect)}
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
             hasImportedCalendars={importCalendars.length > 0}

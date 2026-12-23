@@ -3,7 +3,10 @@ import type { Account } from 'next-auth'
 import { db } from '@/db'
 import { accounts } from '@/db/schema'
 import { encryptToken } from '@/lib/token-crypto'
-import { mergeScopes } from '@/lib/google-calendar-scopes'
+import { hasCalendarScopes, mergeScopes } from '@/lib/google-calendar-scopes'
+import { saveConnection } from '@/server/connections/store'
+
+const MS_PER_SECOND = 1000
 
 export function encryptAccountTokenFields<
   T extends { access_token?: string | null; refresh_token?: string | null },
@@ -15,6 +18,11 @@ export function encryptAccountTokenFields<
   }
 }
 
+/**
+ * Keeps the stored sign-in current. While a calendar connect is still a sign-in
+ * with more scopes (cybond-specs#63), one that granted the calendar also becomes
+ * the connection, whichever account it is for. A plain sign-in never touches it.
+ */
 export async function syncGoogleAccount(account: Account): Promise<void> {
   const existing = await db.query.accounts.findFirst({
     where: and(
@@ -40,4 +48,19 @@ export async function syncGoogleAccount(account: Account): Promise<void> {
         eq(accounts.providerAccountId, account.providerAccountId),
       ),
     )
+
+  const { access_token: accessToken, refresh_token: refreshToken, scope } = account
+  if (!accessToken || !refreshToken || !scope || !hasCalendarScopes(scope)) return
+  await saveConnection(
+    {
+      userId: existing.userId,
+      provider: 'google',
+      providerAccountId: account.providerAccountId,
+      accessToken,
+      refreshToken,
+      expiresAt: account.expires_at ? new Date(account.expires_at * MS_PER_SECOND) : null,
+      scopes: scope,
+    },
+    { replaceAccount: true },
+  )
 }

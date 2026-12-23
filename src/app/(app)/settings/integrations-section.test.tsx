@@ -196,6 +196,43 @@ describe('IntegrationsSection', () => {
     })
   })
 
+  // cybond-specs#63: the grant is gone, and the person is told until they act.
+  describe('A connection that stopped working', () => {
+    it('says so, and offers Reconnect before Disconnect', async () => {
+      mockConnect.mockResolvedValue(undefined)
+      mockDisconnect.mockResolvedValue(undefined)
+      render(<IntegrationsSection {...PROPS} status="reconnect_needed" />)
+      expect(
+        screen.getByText(
+          'Google Calendar stopped working. Reconnect it so Cy can add the events you accept.',
+        ),
+      ).toBeInTheDocument()
+      const [reconnect, disconnect] = screen.getAllByRole('button')
+      expect(reconnect).toHaveTextContent('Reconnect')
+      expect(disconnect).toHaveTextContent('Disconnect')
+      await userEvent.click(reconnect!)
+      expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings')
+      await userEvent.click(disconnect!)
+      await waitFor(() => expect(mockDisconnect).toHaveBeenCalledExactlyOnceWith())
+    })
+
+    it('offers to stop the import when calendars are still selected', () => {
+      render(<IntegrationsSection {...PROPS} status="reconnect_needed" importWithoutConnection />)
+      expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Stop the import' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Disconnect' })).not.toBeInTheDocument()
+    })
+
+    it('has no axe violations, with a connect’s notice above it', async () => {
+      const { container } = render(
+        <IntegrationsSection {...PROPS} status="reconnect_needed" notice="It was not connected." />,
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent('It was not connected.')
+      const { axe } = await import('jest-axe')
+      expect(await axe(container)).toHaveNoViolations()
+    })
+  })
+
   // #407: Google Calendar reads as not connected while calendars are still
   // selected. That is a disconnect whose import step failed, or a grant Google
   // revoked (invalid_grant clears the tokens), so the wording names neither:

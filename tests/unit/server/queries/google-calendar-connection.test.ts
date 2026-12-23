@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const mockFindFirst = vi.hoisted(() => vi.fn())
-vi.mock('@/db', () => ({ db: { query: { accounts: { findFirst: mockFindFirst } } } }))
+const mockGetConnection = vi.hoisted(() => vi.fn())
+vi.mock('@/server/connections/store', () => ({ getConnection: mockGetConnection }))
 
 import {
   getCalendarConnection,
@@ -19,34 +19,28 @@ const IMPORT_SCOPE = `${FULL_SCOPE} ${EVENTS_READ} ${LIST_READ}`
 describe('getCalendarConnection', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('connected when refresh token + the owned-events scope present', async () => {
-    mockFindFirst.mockResolvedValue({ refresh_token: 'v1:x', scope: FULL_SCOPE })
-    expect(await getCalendarConnection('u1')).toBe('connected')
+  it.each([
+    ['connected', 'the owned-events scope', 'active', FULL_SCOPE],
+    [
+      'connected',
+      'a merged grant listing both old and new scopes',
+      'active',
+      `openid email profile ${EVENTS} ${FREEBUSY} ${OWNED}`,
+    ],
+    [
+      'not_connected',
+      'only the old calendar.events scope',
+      'active',
+      `openid email profile ${EVENTS} ${FREEBUSY}`,
+    ],
+    ['reconnect_needed', 'a grant that stopped working', 'reconnect_needed', FULL_SCOPE],
+  ])('%s for %s', async (expected, _case, status, scopes) => {
+    mockGetConnection.mockResolvedValue({ status, scopes })
+    expect(await getCalendarConnection('u1')).toBe(expected)
+    expect(mockGetConnection).toHaveBeenCalledWith('u1', 'google')
   })
-  it('connected after a reconnect whose merged grant lists both old and new scopes', async () => {
-    mockFindFirst.mockResolvedValue({
-      refresh_token: 'v1:x',
-      scope: `openid email profile ${EVENTS} ${FREEBUSY} ${OWNED}`,
-    })
-    expect(await getCalendarConnection('u1')).toBe('connected')
-  })
-  it('not_connected for a grant holding only the old calendar.events scope', async () => {
-    mockFindFirst.mockResolvedValue({
-      refresh_token: 'v1:x',
-      scope: `openid email profile ${EVENTS} ${FREEBUSY}`,
-    })
-    expect(await getCalendarConnection('u1')).toBe('not_connected')
-  })
-  it('not_connected when refresh token missing', async () => {
-    mockFindFirst.mockResolvedValue({ refresh_token: null, scope: FULL_SCOPE })
-    expect(await getCalendarConnection('u1')).toBe('not_connected')
-  })
-  it('not_connected when a calendar scope missing', async () => {
-    mockFindFirst.mockResolvedValue({ refresh_token: 'v1:x', scope: 'openid email profile' })
-    expect(await getCalendarConnection('u1')).toBe('not_connected')
-  })
-  it('not_connected when no google account row', async () => {
-    mockFindFirst.mockResolvedValue(undefined)
+  it('not_connected with no connection', async () => {
+    mockGetConnection.mockResolvedValue(null)
     expect(await getCalendarConnection('u1')).toBe('not_connected')
   })
 })
@@ -54,27 +48,14 @@ describe('getCalendarConnection', () => {
 describe('hasGoogleImportScopes', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('true when a refresh token and both import read scopes are granted', async () => {
-    mockFindFirst.mockResolvedValue({ refresh_token: 'v1:x', scope: IMPORT_SCOPE })
-    expect(await hasGoogleImportScopes('u1')).toBe(true)
-  })
-  it('false when only one import read scope is granted', async () => {
-    mockFindFirst.mockResolvedValue({
-      refresh_token: 'v1:x',
-      scope: `${FULL_SCOPE} ${EVENTS_READ}`,
-    })
-    expect(await hasGoogleImportScopes('u1')).toBe(false)
-  })
-  it('false for the insert-only grant', async () => {
-    mockFindFirst.mockResolvedValue({ refresh_token: 'v1:x', scope: FULL_SCOPE })
-    expect(await hasGoogleImportScopes('u1')).toBe(false)
-  })
-  it('false without a refresh token', async () => {
-    mockFindFirst.mockResolvedValue({ refresh_token: null, scope: IMPORT_SCOPE })
-    expect(await hasGoogleImportScopes('u1')).toBe(false)
-  })
-  it('false with no google account row', async () => {
-    mockFindFirst.mockResolvedValue(undefined)
-    expect(await hasGoogleImportScopes('u1')).toBe(false)
+  it.each([
+    [true, 'both import read scopes', { status: 'active', scopes: IMPORT_SCOPE }],
+    [false, 'one import scope', { status: 'active', scopes: `${FULL_SCOPE} ${EVENTS_READ}` }],
+    [false, 'the insert-only grant', { status: 'active', scopes: FULL_SCOPE }],
+    [false, 'a grant that stopped working', { status: 'reconnect_needed', scopes: IMPORT_SCOPE }],
+    [false, 'no connection', null],
+  ])('%s for %s', async (expected, _case, connection) => {
+    mockGetConnection.mockResolvedValue(connection)
+    expect(await hasGoogleImportScopes('u1')).toBe(expected)
   })
 })

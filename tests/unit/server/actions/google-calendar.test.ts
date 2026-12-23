@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
+const mockEnv = vi.hoisted(() => ({
+  TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64'),
+  AUTH_SECRET: 'a-test-secret-of-at-least-32-characters',
+  AUTH_GOOGLE_ID: 'client-id',
+  NEXT_PUBLIC_APP_URL: 'https://app.example.test',
+  GOOGLE_CALENDAR_OWN_CONNECT: undefined as 'true' | 'false' | undefined,
+}))
+vi.mock('@/env', () => ({ env: mockEnv }))
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockSignIn = vi.hoisted(() => vi.fn())
 vi.mock('@/auth', () => ({ auth: mockAuth, signIn: mockSignIn }))
@@ -10,16 +17,16 @@ vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: mockLimit },
   googleDisconnectRatelimit: { limit: mockDisconnectLimit },
 }))
-const mockFindFirst = vi.hoisted(() => vi.fn())
-const mockUpdate = vi.hoisted(() => vi.fn())
-const mockSet = vi.hoisted(() => vi.fn())
-const mockWhere = vi.hoisted(() => vi.fn())
-vi.mock('@/db', () => ({
-  db: {
-    query: { accounts: { findFirst: mockFindFirst } },
-    update: mockUpdate,
-  },
+const mockGetConnection = vi.hoisted(() => vi.fn())
+const mockDelete = vi.hoisted(() => vi.fn())
+vi.mock('@/server/connections/store', () => ({
+  getConnection: mockGetConnection,
+  deleteGoogleConnection: mockDelete,
 }))
+const mockSetCookie = vi.hoisted(() => vi.fn())
+vi.mock('next/headers', () => ({ cookies: () => Promise.resolve({ set: mockSetCookie }) }))
+const mockRedirect = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', () => ({ redirect: mockRedirect }))
 const mockFetch = vi.fn()
 vi.stubGlobal('fetch', mockFetch)
 const mockDisconnectImport = vi.hoisted(() => vi.fn())
@@ -33,11 +40,15 @@ import {
 } from '@/server/actions/google-calendar'
 import { CALENDAR_CONNECT_SCOPE, CALENDAR_IMPORT_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
+import {
+  CONNECT_COOKIE_OPTIONS,
+  connectCookieName,
+  connectKey,
+  openConnect,
+} from '@/server/connections/connect-cookie'
 import { revalidatePath } from 'next/cache'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
-const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
-const FREEBUSY = 'https://www.googleapis.com/auth/calendar.freebusy'
 const EVENTS_READ = 'https://www.googleapis.com/auth/calendar.events.readonly'
 const LIST_READ = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
 
@@ -47,7 +58,8 @@ describe('google-calendar actions', () => {
     mockAuth.mockResolvedValue({ user: { id: 'u1' } })
     mockLimit.mockResolvedValue({ success: true })
     mockDisconnectLimit.mockResolvedValue({ success: true })
-    mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
+    mockGetConnection.mockResolvedValue(null)
+    mockEnv.GOOGLE_CALENDAR_OWN_CONNECT = undefined
     mockFetch.mockResolvedValue({ ok: true })
     mockDisconnectImport.mockResolvedValue(undefined)
   })
@@ -176,6 +188,7 @@ describe('google-calendar actions', () => {
       ['an object', {}],
       ['an array holding a path', ['/calendar']],
       ['an object that prints as a path', { toString: () => '/calendar' }],
+      ['a path too long for the connect cookie', `/${'a'.repeat(1024)}`],
     ])('refuses %s with Invalid input', async (_label, to) => {
       for (const connect of CONNECTS) {
         const refusal = connect(to as never)
@@ -186,12 +199,60 @@ describe('google-calendar actions', () => {
     })
   })
 
-  describe('disconnectGoogleCalendar', () => {
-    it('revokes decrypted refresh token via POST body and clears fields', async () => {
-      mockFindFirst.mockResolvedValue({
-        refresh_token: encryptToken('rt-plain'),
-        scope: `openid email profile ${EVENTS} ${FREEBUSY} ${OWNED}`,
+  it.each([
+    ['active', 'keeps the import access they gave'],
+    ['reconnect_needed', 'asks for the import access again'],
+  ])('reconnecting an import that is %s %s', async (status) => {
+    mockGetConnection.mockResolvedValue({ status, scopes: CALENDAR_IMPORT_CONNECT_SCOPE })
+    await connectGoogleCalendar('/settings')
+    expect(mockSignIn.mock.calls[0]![2]).toMatchObject({ scope: CALENDAR_IMPORT_CONNECT_SCOPE })
+  })
+
+  describe('the connect that is not a sign-in (GOOGLE_CALENDAR_OWN_CONNECT)', () => {
+    beforeEach(() => {
+      mockEnv.GOOGLE_CALENDAR_OWN_CONNECT = 'true'
+      mockRedirect.mockImplementation(() => {
+        throw new Error('NEXT_REDIRECT')
       })
+    })
+
+    it.each([
+      [connectGoogleCalendar, CALENDAR_CONNECT_SCOPE],
+      [connectGoogleCalendarImport, CALENDAR_IMPORT_CONNECT_SCOPE],
+    ])('writes the signed cookie and goes to Google’s consent', async (connect, scope) => {
+      await expect(connect('/settings#integrations')).rejects.toThrow('NEXT_REDIRECT')
+      expect(mockSignIn).not.toHaveBeenCalled()
+      const url = new URL(mockRedirect.mock.lastCall![0] as string)
+      expect(url.origin).toBe('https://accounts.google.com')
+      expect(url.searchParams.get('scope')).toBe(scope)
+      expect(url.searchParams.get('redirect_uri')).toBe(
+        'https://app.example.test/api/connect/google/callback',
+      )
+      const [name, sealed, options] = mockSetCookie.mock.lastCall! as [string, string, unknown]
+      expect(name).toBe(connectCookieName('google'))
+      expect(options).toBe(CONNECT_COOKIE_OPTIONS)
+      const ticket = openConnect(sealed, {
+        provider: 'google',
+        key: connectKey(mockEnv.AUTH_SECRET, 'google'),
+        nowSeconds: Math.floor(Date.now() / 1000),
+        userId: 'u1',
+        state: url.searchParams.get('state'),
+      })
+      expect(ticket).toMatchObject({ userId: 'u1', returnTo: '/settings#integrations' })
+      expect(url.href).not.toContain(ticket!.verifier)
+    })
+
+    it('keeps the old connect while the switch is false', async () => {
+      mockEnv.GOOGLE_CALENDAR_OWN_CONNECT = 'false'
+      await connectGoogleCalendar('/settings')
+      expect(mockSignIn).toHaveBeenCalledOnce()
+      expect(mockSetCookie).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('disconnectGoogleCalendar', () => {
+    it('revokes decrypted refresh token via POST body and forgets the connection', async () => {
+      mockGetConnection.mockResolvedValue({ refreshToken: encryptToken('rt-plain') })
       await disconnectGoogleCalendar()
       // The repo's MSW server (tests/setup.ts) intercepts the global fetch and,
       // on passthrough for an unhandled request, re-invokes it with a single
@@ -202,54 +263,33 @@ describe('google-calendar actions', () => {
       expect(request.method).toBe('POST')
       expect(await request.text()).toBe(`token=${encodeURIComponent('rt-plain')}`)
       expect(request.url).not.toContain('rt-plain')
-      const setArg = mockSet.mock.calls[0]![0]
-      expect(setArg).toMatchObject({
-        access_token: null,
-        refresh_token: null,
-        expires_at: null,
-        scope: 'openid email profile',
-      })
+      expect(mockDelete).toHaveBeenCalledExactlyOnceWith('u1')
     })
     it('revokes at the e2e fake Google when the test-only root is set', async () => {
       vi.stubEnv('E2E_GOOGLE_API_ROOT', 'http://127.0.0.1:4794/')
-      mockFindFirst.mockResolvedValue({ refresh_token: encryptToken('rt'), scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: encryptToken('rt') })
       await disconnectGoogleCalendar()
       const [request] = mockFetch.mock.calls[0]! as [Request]
       expect(request.url).toBe('http://127.0.0.1:4794/revoke')
       vi.unstubAllEnvs()
     })
-    it('strips the import read scopes too, so a disconnect stops import', async () => {
-      mockFindFirst.mockResolvedValue({
-        refresh_token: encryptToken('rt'),
-        scope: `openid email profile ${OWNED} ${EVENTS_READ} ${LIST_READ}`,
-      })
-      await disconnectGoogleCalendar()
-      expect(mockSet.mock.calls[0]![0]).toMatchObject({ scope: 'openid email profile' })
-    })
     it('clears fields even when revoke fetch rejects', async () => {
-      mockFindFirst.mockResolvedValue({ refresh_token: encryptToken('rt'), scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: encryptToken('rt') })
       mockFetch.mockRejectedValueOnce(new Error('network'))
       await disconnectGoogleCalendar()
-      expect(mockSet).toHaveBeenCalled()
+      expect(mockDelete).toHaveBeenCalled()
     })
     it('clears fields and skips revoke when the stored token is undecryptable (rotated key)', async () => {
-      mockFindFirst.mockResolvedValue({
-        refresh_token: 'v1:AAAA:AAAA:AAAA', // malformed: still clears on disconnect
-        scope: `openid ${OWNED}`,
-      })
+      mockGetConnection.mockResolvedValue({ refreshToken: 'v1:AAAA:AAAA:AAAA' })
       await disconnectGoogleCalendar()
       expect(mockFetch).not.toHaveBeenCalled()
-      expect(mockSet.mock.calls[0]![0]).toMatchObject({
-        access_token: null,
-        refresh_token: null,
-        scope: 'openid',
-      })
+      expect(mockDelete).toHaveBeenCalledOnce()
     })
     it('skips revoke call when no refresh token, still clears', async () => {
-      mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: null })
       await disconnectGoogleCalendar()
       expect(mockFetch).not.toHaveBeenCalled()
-      expect(mockSet).toHaveBeenCalled()
+      expect(mockDelete).toHaveBeenCalled()
     })
     it('rate limits', async () => {
       mockDisconnectLimit.mockResolvedValueOnce({ success: false })
@@ -259,7 +299,7 @@ describe('google-calendar actions', () => {
     // #407: its own window, so a burst of other actions (Sync now, picks) on
     // the shared limiter can never block a person disconnecting.
     it('spends its own limiter, never the shared one (#407)', async () => {
-      mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: null })
       mockLimit.mockResolvedValue({ success: false })
       await disconnectGoogleCalendar()
       expect(mockDisconnectLimit).toHaveBeenCalledExactlyOnceWith('u1')
@@ -267,7 +307,7 @@ describe('google-calendar actions', () => {
       expect(mockDisconnectImport).toHaveBeenCalled()
     })
     it('fails OPEN when its limiter is unreachable', async () => {
-      mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: null })
       mockDisconnectLimit.mockRejectedValueOnce(new Error('upstash down'))
       const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       await disconnectGoogleCalendar()
@@ -279,24 +319,24 @@ describe('google-calendar actions', () => {
       await expect(disconnectGoogleCalendar()).rejects.toThrow('Unauthorized')
       expect(mockDisconnectImport).not.toHaveBeenCalled()
     })
-    it('still clears and stops the import when there is no Google account row', async () => {
-      mockFindFirst.mockResolvedValue(undefined)
+    it('still clears and stops the import when there is no connection', async () => {
+      mockGetConnection.mockResolvedValue(null)
       await disconnectGoogleCalendar()
       expect(mockFetch).not.toHaveBeenCalled()
-      expect(mockSet.mock.calls[0]![0]).toMatchObject({ refresh_token: null })
+      expect(mockDelete).toHaveBeenCalledOnce()
       expect(mockDisconnectImport).toHaveBeenCalledWith('u1', 'keep', expect.any(Date))
     })
     it('keeps the imported rows when no answer is given, after clearing the tokens', async () => {
-      mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: null })
       await disconnectGoogleCalendar()
       expect(mockDisconnectImport).toHaveBeenCalledWith('u1', 'keep', expect.any(Date))
-      expect(mockSet.mock.invocationCallOrder[0]!).toBeLessThan(
+      expect(mockDelete.mock.invocationCallOrder[0]!).toBeLessThan(
         mockDisconnectImport.mock.invocationCallOrder[0]!,
       )
       expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
     })
     it.each(['keep', 'remove'] as const)('passes the %s answer to the import', async (imported) => {
-      mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: null })
       await disconnectGoogleCalendar({ imported })
       expect(mockDisconnectImport).toHaveBeenCalledWith('u1', imported, expect.any(Date))
     })
@@ -305,10 +345,10 @@ describe('google-calendar actions', () => {
       ['an extra key such as a user id', { imported: 'remove', userId: 'u2' }],
       ['a bare string', 'remove'],
     ])('refuses %s before revoking or clearing anything', async (_label, input) => {
-      mockFindFirst.mockResolvedValue({ refresh_token: encryptToken('rt'), scope: 'openid' })
+      mockGetConnection.mockResolvedValue({ refreshToken: encryptToken('rt') })
       await expect(disconnectGoogleCalendar(input)).rejects.toThrow('Invalid input')
       expect(mockFetch).not.toHaveBeenCalled()
-      expect(mockSet).not.toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
       expect(mockDisconnectImport).not.toHaveBeenCalled()
     })
   })

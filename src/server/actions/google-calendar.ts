@@ -1,11 +1,11 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { and, eq } from 'drizzle-orm'
+import { cookies } from 'next/headers'
+import { redirect } from 'next/navigation'
 import { z } from 'zod'
 import { auth, signIn } from '@/auth'
-import { db } from '@/db'
-import { accounts } from '@/db/schema'
+import { env } from '@/env'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
@@ -14,16 +14,39 @@ import { decryptToken } from '@/lib/token-crypto'
 import {
   CALENDAR_CONNECT_SCOPE,
   CALENDAR_IMPORT_CONNECT_SCOPE,
-  stripCalendarScopes,
+  hasImportScopes,
 } from '@/lib/google-calendar-scopes'
 import { disconnectImportSchema } from '@/lib/google-import'
+import {
+  CONNECT_COOKIE_OPTIONS,
+  connectCookieName,
+  connectKey,
+  newConnectTicket,
+  sealConnect,
+} from '@/server/connections/connect-cookie'
+import { googleConnectUrl } from '@/server/connections/google-oauth'
+import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
 import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
 // `redirectTo` is the client's value, so only its type is checked here; which
 // paths are kept is `sameOriginPathOr`'s rule (`src/lib/same-origin-path.ts`).
-const redirectToSchema = z.string()
+// It travels in the connect cookie, and a browser drops one over 4 KB.
+const MAX_REDIRECT_LENGTH = 1024
+const redirectToSchema = z.string().max(MAX_REDIRECT_LENGTH)
+const PROVIDER = 'google'
+const MS_PER_SECOND = 1000
+
+/** Google's consent for a calendar alone (cybond-specs#63): it cannot sign anyone in. */
+async function startConnect(userId: string, returnTo: string, scope: string): Promise<never> {
+  const nowSeconds = Math.floor(Date.now() / MS_PER_SECOND)
+  const ticket = newConnectTicket({ userId, returnTo, nowSeconds })
+  const sealed = sealConnect(ticket, PROVIDER, connectKey(env.AUTH_SECRET, PROVIDER))
+  const jar = await cookies()
+  jar.set(connectCookieName(PROVIDER), sealed, CONNECT_COOKIE_OPTIONS)
+  redirect(googleConnectUrl(ticket, scope))
+}
 
 async function connectWithScope(redirectTo: unknown, scope: string): Promise<void> {
   const session = await auth()
@@ -33,11 +56,18 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   const parsed = redirectToSchema.safeParse(redirectTo)
   if (!parsed.success) throw new Error('Invalid input')
 
+  const returnTo = sameOriginPathOr(parsed.data, '/')
+  // Reconnecting asks again for the import access they already gave, so the import resumes.
+  const held = await getConnection(session.user.id, PROVIDER)
+  const wanted = hasImportScopes(held?.scopes) ? CALENDAR_IMPORT_CONNECT_SCOPE : scope
+  if (env.GOOGLE_CALENDAR_OWN_CONNECT === 'true') {
+    return startConnect(session.user.id, returnTo, wanted)
+  }
   await signIn(
-    'google',
-    { redirectTo: sameOriginPathOr(parsed.data, '/') },
+    PROVIDER,
+    { redirectTo: returnTo },
     {
-      scope,
+      scope: wanted,
       access_type: 'offline',
       prompt: 'consent',
       include_granted_scopes: 'true',
@@ -45,7 +75,7 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   )
 }
 
-/** The insert-only connect: one calendar scope, never the import read scopes. */
+/** The insert-only connect: one calendar scope, and the import read scopes only for a person who already gave them. */
 export async function connectGoogleCalendar(redirectTo: unknown): Promise<void> {
   await connectWithScope(redirectTo, CALENDAR_CONNECT_SCOPE)
 }
@@ -59,8 +89,8 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
 }
 
 /**
- * Disconnects Google Calendar: revokes the grant, clears the tokens and strips
- * the calendar scopes, then stops the import (cybond-specs#44) with the
+ * Disconnects Google Calendar: revokes the grant and forgets the
+ * connection (never the sign-in), then stops the import (cybond-specs#44) with the
  * person's answer: `{ imported: 'keep' }` (the default, also for no input)
  * detaches the imported rows, `{ imported: 'remove' }` deletes the ones the
  * sync could delete. The input is parsed by a strict schema before anything runs.
@@ -77,32 +107,22 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
-  const account = await db.query.accounts.findFirst({
-    where: and(eq(accounts.userId, userId), eq(accounts.provider, 'google')),
-  })
+  const connection = await getConnection(userId, PROVIDER)
 
-  if (account?.refresh_token) {
+  if (connection?.refreshToken) {
     try {
       // Token travels in the POST body — request URLs are not secret-safe.
       await fetch(googleRevokeUrl(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ token: decryptToken(account.refresh_token) }),
+        body: new URLSearchParams({ token: decryptToken(connection.refreshToken) }),
       })
     } catch (err) {
       logger.error({ err, userId }, 'Google token revoke failed; clearing local tokens anyway')
     }
   }
 
-  await db
-    .update(accounts)
-    .set({
-      access_token: null,
-      refresh_token: null,
-      expires_at: null,
-      scope: stripCalendarScopes(account?.scope ?? null),
-    })
-    .where(and(eq(accounts.userId, userId), eq(accounts.provider, 'google')))
+  await deleteGoogleConnection(userId)
   // After the tokens: access stops first, and a failed import step can be retried.
   await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
   revalidatePath('/', 'layout')

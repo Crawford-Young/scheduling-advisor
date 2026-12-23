@@ -95,7 +95,7 @@ afterEach(() => {
 
 async function renderPage(
   user: Record<string, unknown> = {},
-  searchParams: { readonly from?: string } = {},
+  searchParams: { readonly from?: string; readonly connect?: string } = {},
 ): Promise<void> {
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
   findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada', ...user })
@@ -165,6 +165,14 @@ describe('SettingsPage', () => {
         await screen.findByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
       ).toBeInTheDocument()
     })
+  })
+
+  it('says why a connect that led back here did not work, and nothing for a made-up reason', async () => {
+    await renderPage({}, { connect: 'cancelled' })
+    expect(screen.getByRole('alert')).toHaveTextContent('Google Calendar was not connected.')
+    cleanup()
+    await renderPage({}, { connect: 'made-up' })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   // #407: calendars still selected while Google is not connected (a disconnect

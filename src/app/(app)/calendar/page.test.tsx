@@ -621,11 +621,13 @@ describe('CalendarPage', () => {
   })
 
   it.each([
-    ['connected', true],
-    ['not_connected', false],
+    ['connected', true, 0],
+    ['not_connected', false, 0],
+    // Connected still, so no "Connect" is offered: the notice asks for the reconnect.
+    ['reconnect_needed', true, 1],
   ] as const)(
     'tells the calendar whether Google is connected (%s)',
-    async (status, calendarConnected) => {
+    async (status, calendarConnected, notices) => {
       getCalendarConnectionMock.mockResolvedValueOnce(status)
       const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(getCalendarConnectionMock).toHaveBeenCalledExactlyOnceWith('user-1')
@@ -633,6 +635,7 @@ describe('CalendarPage', () => {
         'data-calendar-connected',
         String(calendarConnected),
       )
+      expect(screen.queryAllByText(/^Google Calendar stopped working\./)).toHaveLength(notices)
     },
   )
 
