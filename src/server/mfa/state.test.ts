@@ -9,7 +9,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(drizzle(vi.fn()), { execute }) }
 })
 
-import { FRESH_MS, isFresh, stepOwed } from '@/server/mfa/state'
+import { FRESH_MS, hasSecondStep, isFresh, stepOwed } from '@/server/mfa/state'
 
 const NOW = new Date('2026-12-23T12:00:00Z')
 const session = { id: 's', user: { id: 'u' }, startedAt: NOW } as never as Parameters<
@@ -22,6 +22,13 @@ describe('isFresh', () => {
     expect(isFresh(new Date(NOW.getTime() - FRESH_MS + 1), NOW)).toBe(true)
     expect(isFresh(new Date(NOW.getTime() - FRESH_MS), NOW)).toBe(false)
     expect(isFresh(null, NOW)).toBe(false)
+  })
+})
+
+describe('hasSecondStep', () => {
+  it.each([true, false])('answers what the database says: %s', async (on) => {
+    execute.mockResolvedValueOnce({ rows: [{ on }] })
+    expect(await hasSecondStep('u')).toBe(on)
   })
 })
 

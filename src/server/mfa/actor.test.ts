@@ -123,4 +123,10 @@ describe('settingUpActor', () => {
     await expect(settingUpActor(PAGE)).resolves.toEqual({ confirm: '/login/setup' })
     expect(setUpOwes(session(over))).toBe(owes)
   })
+
+  it('stops at the shared limit on the set-up page too', async () => {
+    read({ pending: true, mustSetUp: true, session: session({ emailPassedAt: ago(RECENT) }) })
+    vi.mocked(checkRateLimit).mockResolvedValue('limited')
+    await expect(settingUpActor(PAGE)).resolves.toEqual({ error: 'Too many requests' })
+  })
 })
