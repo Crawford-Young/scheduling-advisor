@@ -1172,7 +1172,8 @@ async function needsRelist(
  * `released_at`, after the sync's last write; one made before #901 set
  * `updated_at` with it, so `updated_at >= released_at` marks it and the row's
  * stamp no longer tells: it reads as edited and is kept, as the #900 stopgap
- * kept it.
+ * kept it. A run that leaves an edited row as it is while writing its link
+ * keeps the mark for the next one (`beforeRowStamp`, #908).
  */
 async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
   const targets = await db
@@ -1618,7 +1619,7 @@ function batchOf(
         .insert(googleEventLinks)
         // Stamped with the run's `now`, as its rows are, so a later edit of a row shows (#733).
         .values(
-          rows.map((link) => ({
+          rows.map(({ keepsEdit, ...link }) => ({
             ...link,
             // Named on every row, so a link with none writes NULL, never `default` (#406).
             suppression: link.suppression ?? null,
@@ -1626,7 +1627,7 @@ function batchOf(
             exdates: [...link.exdates],
             userId,
             calendarId,
-            updatedAt: now,
+            updatedAt: keepsEdit ? beforeRowStamp(link.eventId!, userId, now) : now,
           })),
         )
         .onConflictDoUpdate({
@@ -1650,7 +1651,7 @@ function batchOf(
             icalUid: sql`coalesce(excluded.ical_uid, ${googleEventLinks.icalUid})`,
             // A release (a deleted series' link, #377) is never undone by a later write.
             releasedAt: sql`coalesce(excluded.released_at, ${googleEventLinks.releasedAt})`,
-            updatedAt: now,
+            updatedAt: sql`excluded.updated_at`,
           },
           // A stored link no longer active (detached by a deselect, or suppressed,
           // since the state read) keeps every column: the sync never writes it.
@@ -1762,6 +1763,17 @@ function standingSeries(seriesId: string, userId: string): SQL {
     eq(eventSeries.id, seriesId),
     eq(eventSeries.userId, userId),
   )})`
+}
+
+/**
+ * A link stamp just before its row's own (#908), so `readTargets` still reads
+ * the row as edited after the sync's last write. `now` once the row is gone.
+ */
+function beforeRowStamp(eventId: string, userId: string, now: Date): SQL {
+  return sql`coalesce((select ${events.updatedAt} - interval '1 millisecond' from ${events} where ${and(
+    eq(events.id, eventId),
+    eq(events.userId, userId),
+  )}), ${sql.param(now, googleEventLinks.updatedAt)})`
 }
 
 /**

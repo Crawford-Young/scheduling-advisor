@@ -240,6 +240,12 @@ export interface LinkWrite {
    * stands for it, which Restore keeps. Every write to `suppressed` names one.
    */
   readonly suppression?: GoogleLinkSuppression
+  /**
+   * The person edited the link's row and this run leaves it as they did (#908):
+   * the link is stamped older than the row, so a later run still reads the edit
+   * (`editedSinceSync`).
+   */
+  readonly keepsEdit?: true
 }
 
 /** A link suppressed because its row is gone (#406): Restore brings the item back. */
@@ -1319,7 +1325,7 @@ export function planSync(input: SyncState): SyncPlan {
       return false
     }
     if (event.editedSinceSync === true && merge.donated.has(link.googleEventId)) {
-      write(linkWrite(link, {}, etag))
+      write(linkWrite(link, { keepsEdit: true }, etag))
       return false
     }
     plan.eventUpdates.push({ id: event.id, fields: { ...fields } })
@@ -1583,7 +1589,8 @@ export function planSync(input: SyncState): SyncPlan {
         row.startAt?.getTime() === at.getTime() &&
         (sameEnd || edited)
       if (!exact) {
-        const override = linkWrite(link, { kind: 'override' })
+        const mark = row.editedSinceSync ? ({ keepsEdit: true } as const) : {}
+        const override = linkWrite(link, { kind: 'override', ...mark })
         retagged.set(link.googleEventId, override)
         write(override)
       } else if (rdates.has(at.getTime())) {

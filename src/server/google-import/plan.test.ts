@@ -3478,6 +3478,8 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
       expect(p.eventInserts).toEqual([])
       expect(linkOf(p, googleEventId)).toMatchObject({ state: 'active', eventId, etag })
       expect(linkOf(p, googleEventId)).not.toHaveProperty('releasedAt')
+      // The link says so, or a later run reads the row as untouched (#908).
+      expect(linkOf(p, googleEventId)).toMatchObject({ keepsEdit: true })
     }
     expect(oneOff.summary).toMatchObject({ updated: 0 })
   })
@@ -3492,6 +3494,7 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     )
     expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
     expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'active', eventId: 'e1' })
+    expect(linkOf(p, 'dentist0001')).not.toHaveProperty('keepsEdit')
   })
 
   it('moves a series donor: a fixed series is detached, an unfixed one rewritten', () => {
@@ -4990,7 +4993,12 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expandedThrough: null,
       icalUid: 'twice0001@google.com',
     })
-    expect(linkOf(p, 'tw_edit')).toMatchObject({ kind: 'override', eventId: 'e_edit' })
+    // The edited row's override carries the edit on, for a later move (#908).
+    expect(linkOf(p, 'tw_edit')).toMatchObject({
+      kind: 'override',
+      eventId: 'e_edit',
+      keepsEdit: true,
+    })
     expect(linkOf(p, 'tw_ex')).toMatchObject({
       state: 'suppressed',
       eventId: null,

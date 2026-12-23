@@ -4034,6 +4034,87 @@ describe('#377 deselect moves the link', () => {
     })
   })
 
+  describe('an edited row’s mark outlives the move (#908)', () => {
+    /** The start the person gave the row in Cybond, a day after Google's. */
+    const DENTIST_MOVED = new Date(DENTIST_START.getTime() + 24 * HOUR_MS)
+    const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', etag: '"b1"' }
+
+    /** The dentist, moved in Cybond when `edit`, then moved to the second calendar. */
+    const moveDentist = async ({ edit = true, legacy = false } = {}) => {
+      await setUp([DENTIST])
+      const row = (await linkOf('dentist0001'))!.eventId!
+      if (edit) {
+        await db
+          .update(events)
+          .set({
+            startAt: DENTIST_MOVED,
+            endAt: new Date(DENTIST_MOVED.getTime() + HOUR_MS / 2),
+            updatedAt: EDITED_AT,
+          })
+          .where(eq(events.id, row))
+      }
+      await setImportCalendarSelected(OWNER, CAL, false, LATER)
+      // As a deselect before #901 stamped it: `updated_at` with `released_at`.
+      if (legacy) await db.update(googleEventLinks).set({ updatedAt: LATER })
+      lookups([COPY])
+      expect(await deltaRun(OTHER_CAL, MOVE_AT)).toMatchObject({ kind: 'synced' })
+      expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({ state: 'active', eventId: row })
+      return row
+    }
+
+    /** The second calendar's 410 resync, whose full list does not hold the dentist. */
+    const resyncWithout = async () => {
+      read.listGoogleEvents
+        .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+        .mockResolvedValueOnce(listed([], 'token-full'))
+      expect(await syncGoogleCalendar(OWNER, OTHER_CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    }
+
+    for (const legacy of [false, true]) {
+      it(`a full list without its item keeps the row${legacy ? ', a legacy release’s too' : ''}`, async () => {
+        const row = await moveDentist({ legacy })
+        await resyncWithout()
+        expect(await eventById(row)).toMatchObject({ startAt: DENTIST_MOVED })
+        expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
+          state: 'active',
+          eventId: row,
+        })
+      })
+    }
+
+    it('a full list without the item of an unedited moved row deletes it', async () => {
+      const row = await moveDentist({ edit: false })
+      await resyncWithout()
+      expect(await eventById(row)).toBeUndefined()
+    })
+
+    it('a second deselect and move leave the row as the person has it', async () => {
+      const row = await moveDentist()
+      await setImportCalendarSelected(OWNER, OTHER_CAL, false, AFTER)
+      await addCalendar(THIRD_CAL)
+      read.listGoogleEvents.mockResolvedValueOnce(listed([{ ...COPY, id: 'dentist-c' }], TOKEN_1))
+      const third = new Date(AFTER.getTime() + HOUR_MS)
+      expect(await syncGoogleCalendar(OWNER, THIRD_CAL, third)).toMatchObject({ kind: 'synced' })
+      expect(await linkOf('dentist-c', THIRD_CAL)).toMatchObject({ state: 'active', eventId: row })
+      expect(await eventById(row)).toMatchObject({ startAt: DENTIST_MOVED })
+    })
+
+    it('a row deleted in Cybond while the move is in flight fails nothing', async () => {
+      await setUp([DENTIST])
+      const row = (await linkOf('dentist0001'))!.eventId!
+      await db.update(events).set({ updatedAt: EDITED_AT }).where(eq(events.id, row))
+      await setImportCalendarSelected(OWNER, CAL, false, LATER)
+      lookups([COPY])
+      const deleted = justBefore('with "guard"', () => db.delete(events).where(eq(events.id, row)))
+      expect(await deltaRun(OTHER_CAL, MOVE_AT)).toMatchObject({ kind: 'synced' })
+      expect(deleted()).toBe(true)
+      expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
+        state: 'suppressed',
+        eventId: null,
+      })
+    })
+  })
+
   describe('an off-rule donor instance when its fallback master maps in the second calendar', () => {
     /** An instance the second calendar's rule excludes (an EXDATE). */
     const OFF_RULE_ID = 'teamsync0001_20270209T150000Z'
