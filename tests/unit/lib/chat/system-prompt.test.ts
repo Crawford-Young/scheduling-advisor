@@ -57,6 +57,26 @@ describe('buildSystemPrompt', () => {
     )
   })
 
+  // cybond-specs#60: moves and deletes of many events go in one compact call, and a
+  // "continue" after some were confirmed proposes again only what is still to do.
+  it('sends many moves and deletes through proposeChanges, and "continue" through it again', () => {
+    const sys = buildSystemPrompt()
+    // Two or three events stay one proposeAction each; four or more go in one call.
+    expect(sys).toMatch(
+      /`proposeAction` — [^\n]*except moves and deletes of four or more events[^\n]*`proposeChanges`/,
+    )
+    // Review of #1097: no "ONLY way …, but" that contradicts itself.
+    expect(sys).not.toMatch(/`proposeAction` — the ONLY way[^\n.]*, but /)
+    expect(sys).toMatch(/- `proposeChanges` — [^\n]*four or more events in one call/)
+    expect(sys).toMatch(/`proposeChanges`[^\n]*"continue"[^\n]*still/)
+    expect(sys).toMatch(/`proposeChanges`[^\n]*leaves out fixed events and moves already made/)
+    // Review of #1097: a relative shift is computed from the time before any
+    // change, and "continue" never names an event a card already confirmed.
+    expect(sys).toMatch(/`proposeChanges`[^\n]*ref and its title/)
+    expect(sys).toMatch(/`proposeChanges`[^\n]*`to` from the event's time before any change/)
+    expect(sys).toMatch(/`proposeChanges`[^\n]*never naming an event on a `\[CONFIRMED\]` line/)
+  })
+
   // Sent on every turn: what the proposeAction description and schema say is not said again.
   it("leaves proposeAction's arguments and card to the tool's own description", () => {
     const sys = buildSystemPrompt()

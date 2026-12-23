@@ -533,6 +533,46 @@ describe('ChatMessagesPanel', () => {
     })
   })
 
+  // cybond-specs#60: a turn that wrote to the calendar and then stopped short
+  // stays answered (its Retry would write twice), so it offers no Retry; its
+  // reply says, in plain text, that Cy stopped early.
+  describe('a reply that stopped early after a calendar write (cybond-specs#60)', () => {
+    const asked = textMessage('u1', 'user', 'Move Morning run to 7 every day next week')
+    const stoppedEarly = { stoppedEarly: true }
+
+    it('says Cy stopped early, from Cy, with no Retry and no alert', async () => {
+      const wrote: UIMessage = { id: 'a1', role: 'assistant', parts: [], metadata: stoppedEarly }
+      const { container } = render(<ChatMessagesPanel messages={[asked, wrote]} {...noopFns} />)
+      const note = screen.getByText('Cy stopped early.')
+      const row = note.closest('.justify-start') as HTMLElement
+      expect(cyAvatars(row)).toHaveLength(1)
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('says so under the text the reply had', () => {
+      const wrote: UIMessage = {
+        ...textMessage('a1', 'assistant', 'Moved Monday.'),
+        metadata: stoppedEarly,
+      }
+      render(<ChatMessagesPanel messages={[asked, wrote]} {...noopFns} />)
+      const text = screen.getByText('Moved Monday.')
+      const note = screen.getByText('Cy stopped early.')
+      expect(text.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('a reply with no such metadata has no note', () => {
+      render(
+        <ChatMessagesPanel
+          messages={[asked, textMessage('a1', 'assistant', 'Moved Monday.')]}
+          {...noopFns}
+        />,
+      )
+      expect(screen.queryByText('Cy stopped early.')).not.toBeInTheDocument()
+    })
+  })
+
   describe('error state', () => {
     it('renders the error message and a Retry button when an error is present', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} error={serverError()} />)

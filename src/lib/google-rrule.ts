@@ -90,6 +90,8 @@ export interface MappedGoogleSeries {
  * - `all-day`: a series has no all-day form.
  * - `start-off-rule`: the master starts on a day its rule does not produce
  *   (Google keeps that first slot; a Cybond series would drop it).
+ * - `until-before-start`: UNTIL is before the master's start. RFC 5545 still
+ *   counts the start as an instance; a Cybond series would generate nothing.
  * - `no-rrule`, `several-rrules`, `time-zone`, `duration`, `malformed`: no
  *   single readable rule, zone or length.
  */
@@ -108,6 +110,7 @@ export type RruleUnsupportedReason =
   | 'rule-part'
   | 'all-day'
   | 'start-off-rule'
+  | 'until-before-start'
   | 'no-rrule'
   | 'several-rrules'
   | 'time-zone'
@@ -624,6 +627,7 @@ function mapMaster(
   if (!startsOnRule(rule, startDay)) return 'start-off-rule'
   const until = untilFor(parts, rule, startDay, zone)
   if (failed(until)) return until
+  if (until !== null && until < startsAt) return 'until-before-start'
   const exdates = exdatesFor(lines.exdates, zone, startMinutes)
   if (failed(exdates)) return exdates
   const rdates = rdatesFor(lines.rdates, zone, rule, { startsAt, until, startMinutes }, exdates)

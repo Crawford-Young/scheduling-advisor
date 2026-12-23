@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
+import { FOLLOW_UP_REPLY, fakeToolReply, type StreamChunk } from '../support/cy-stream'
 import {
   SHORT_CONVERSATION_TITLE,
   addMeasureEntry,
@@ -70,7 +71,6 @@ const SEEDED_KG = 80.3
 const PROPOSED_KG = 79.4
 const PROPOSED_AMOUNT = '79.4 kg'
 const SUMMARY = `Log ${PROPOSED_AMOUNT} for ${MEASURE_NAME}`
-const FOLLOW_UP_REPLY = 'Noted.'
 const REFUSAL_REPLY = 'I could not find that measure.'
 
 /** The UTC day `offset` days from now, as YYYY-MM-DD. */
@@ -124,68 +124,9 @@ async function seedWeightMeasure(userId: string): Promise<SeededMeasure> {
   return { goalId, measureId }
 }
 
-type StreamChunk = Readonly<Record<string, unknown>>
-
-function streamBody(chunks: readonly StreamChunk[]): string {
-  return [...chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`), 'data: [DONE]\n\n'].join('')
-}
-
-function textChunks(id: string, text: string): StreamChunk[] {
-  return [
-    { type: 'text-start', id },
-    { type: 'text-delta', id, delta: text },
-    { type: 'text-end', id },
-  ]
-}
-
-const STREAM_HEADERS = {
-  'content-type': 'text/event-stream',
-  'x-vercel-ai-ui-message-stream': 'v1',
-} as const
-
-/**
- * Answers the next `/api/chat` call with Cy's `proposeMeasureEntry` tool
- * output (plus `replyText` when given) and every later call with plain text.
- * A card's Confirm and Deny each send a transcript line, which is a second
- * call: the returned array collects those later request bodies.
- */
-async function fakeProposalReply(
-  page: Page,
-  output: StreamChunk,
-  replyText?: string,
-): Promise<string[]> {
-  const followUps: string[] = []
-  await page.route('**/api/chat', (route) => {
-    followUps.push(route.request().postData() ?? '')
-    return route.fulfill({
-      status: 200,
-      headers: STREAM_HEADERS,
-      body: streamBody([
-        { type: 'start' },
-        ...textChunks('follow-up', FOLLOW_UP_REPLY),
-        { type: 'finish' },
-      ]),
-    })
-  })
-  const toolCallId = 'call-measure'
-  // Registered last, so it answers first, once.
-  await page.route(
-    '**/api/chat',
-    (route) =>
-      route.fulfill({
-        status: 200,
-        headers: STREAM_HEADERS,
-        body: streamBody([
-          { type: 'start' },
-          { type: 'tool-input-available', toolCallId, toolName: 'proposeMeasureEntry', input: {} },
-          { type: 'tool-output-available', toolCallId, output },
-          ...(replyText === undefined ? [] : textChunks('reply', replyText)),
-          { type: 'finish' },
-        ]),
-      }),
-    { times: 1 },
-  )
-  return followUps
+/** Answers the next `/api/chat` call with Cy's `proposeMeasureEntry` output. */
+function fakeProposalReply(page: Page, output: StreamChunk, replyText?: string): Promise<string[]> {
+  return fakeToolReply(page, 'proposeMeasureEntry', output, replyText)
 }
 
 function proposalFor(measureId: string, date: string): StreamChunk {

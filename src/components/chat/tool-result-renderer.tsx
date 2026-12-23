@@ -356,6 +356,41 @@ function ProposeActionResult({
   )
 }
 
+interface ProposeChangesResultProps extends Omit<ProposeActionResultProps, 'result'> {
+  readonly result: { readonly cards: readonly unknown[]; readonly notes: readonly string[] }
+}
+
+/**
+ * The cards of one `proposeChanges` call (cybond-specs#60): a `proposeAction`
+ * card per change, each joining the message's "Confirm all" under its own
+ * key, then a line for each note on what was left out.
+ */
+function ProposeChangesResult({
+  toolCallId,
+  result,
+  append,
+  onItemConfirmed,
+}: ProposeChangesResultProps): React.JSX.Element {
+  return (
+    <div className="flex flex-col gap-2">
+      {result.cards.map((card, index) => (
+        <ProposeActionResult
+          key={index}
+          toolCallId={`${toolCallId}:${index}`}
+          result={card}
+          append={append}
+          onItemConfirmed={onItemConfirmed}
+        />
+      ))}
+      {result.notes.map((note, index) => (
+        <p key={index} className="text-muted-foreground text-xs">
+          {note}
+        </p>
+      ))}
+    </div>
+  )
+}
+
 /**
  * The subset of an ai@7 `output-available` tool UI part the renderer dispatches
  * on. The panel derives `toolName` via `getToolName` (stripping the `tool-`
@@ -423,6 +458,17 @@ export function ToolResultRenderer({
       <ProposeActionResult
         toolCallId={toolInvocation.toolCallId}
         result={toolInvocation.result}
+        append={append}
+        onItemConfirmed={onItemConfirmed}
+      />
+    )
+  }
+
+  if (toolInvocation.toolName === 'proposeChanges') {
+    return (
+      <ProposeChangesResult
+        toolCallId={toolInvocation.toolCallId}
+        result={toolInvocation.result as ProposeChangesResultProps['result']}
         append={append}
         onItemConfirmed={onItemConfirmed}
       />

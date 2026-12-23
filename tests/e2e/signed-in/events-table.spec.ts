@@ -1,4 +1,5 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { SERIES_EVENTS_FIRST, SERIES_EVENTS_STEP } from '@/lib/events-view'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import { waitForHydration } from '../support/hydration'
@@ -765,6 +766,125 @@ for (const viewport of [PHONE, DESKTOP]) {
         await openEvents(page, '/events?past=1')
         await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
         await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+      })
+    }
+  })
+}
+
+// cybond-specs#57: a series' entry opens to list its own events, the next few
+// upcoming and the last few past, each linking to its session page. Which series
+// is open, and how far each direction is shown, live in the URL. The seeded
+// mobility series has one upcoming session and seven completed past ones.
+const MOBILITY_PAST = 7
+const SESSION_HREF = /^\/sessions\/[0-9a-f-]{36}$/
+
+/** The "Events" toggle on the series entry `title`. */
+function seriesEventsToggle(page: Page, title: string): Locator {
+  return page.getByRole('button', { name: `Events, ${title}`, exact: true })
+}
+
+/** One direction's list in the open series' events. */
+function seriesEvents(page: Page, direction: 'Upcoming' | 'Past'): Locator {
+  return page.getByRole('list', { name: direction, exact: true }).locator(':scope > li')
+}
+
+/** Presses a series' Events toggle until it reads `expanded`: a press before hydration does nothing. */
+async function pressSeriesEvents(page: Page, title: string, expanded: boolean): Promise<void> {
+  await expect(async () => {
+    await seriesEventsToggle(page, title).click()
+    await expect(seriesEventsToggle(page, title)).toHaveAttribute(
+      'aria-expanded',
+      String(expanded),
+      { timeout: HYDRATION_ATTEMPT_TIMEOUT_MS },
+    )
+  }).toPass()
+}
+
+test('a series opens to its own events, shows more past ones, and closes', async ({
+  page,
+  eventsUser,
+}) => {
+  const mobility = EVENTS_TABLE_TITLES.mobility
+  const seriesId = eventsUser.seriesIds.mobility
+  await openEvents(page)
+  await expect(seriesEventsToggle(page, mobility)).toHaveAttribute('aria-expanded', 'false')
+  await expect(seriesEvents(page, 'Past')).toHaveCount(0)
+
+  await pressSeriesEvents(page, mobility, true)
+  await expect(page).toHaveURL(new RegExp(`/events\\?open=${seriesId}$`))
+  const regionId = await seriesEventsToggle(page, mobility).getAttribute('aria-controls')
+  await expect(page.locator(`[id="${regionId}"]`)).toBeVisible()
+  await expect(seriesEvents(page, 'Upcoming')).toHaveCount(1)
+  await expect(seriesEvents(page, 'Past')).toHaveCount(SERIES_EVENTS_FIRST)
+  const latest = seriesEvents(page, 'Past').first()
+  await expect(latest).toContainText('Done')
+  await expect(latest).toContainText('No check-in')
+  await expect(latest.getByRole('link')).toHaveAttribute('href', SESSION_HREF)
+
+  const more = MOBILITY_PAST - SERIES_EVENTS_FIRST
+  await page.getByRole('link', { name: `Show ${more} more past events`, exact: true }).click()
+  await expect(page).toHaveURL(
+    new RegExp(`/events\\?open=${seriesId}&openPast=${SERIES_EVENTS_FIRST + SERIES_EVENTS_STEP}$`),
+  )
+  await expect(seriesEvents(page, 'Past')).toHaveCount(MOBILITY_PAST)
+  await expect(page.getByRole('link', { name: /^Show \d+ more past events$/ })).toHaveCount(0)
+
+  // Another series' entry still opens on its own.
+  await expect(seriesEventsToggle(page, EVENTS_TABLE_TITLES.reading)).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await pressSeriesEvents(page, mobility, false)
+  await expect(page).toHaveURL(/\/events$/)
+  await expect(seriesEvents(page, 'Past')).toHaveCount(0)
+})
+
+test('an ?open= series that is not the viewer’s shows nothing', async ({ page }) => {
+  const other = await seedEventsTableUser()
+  try {
+    await openEvents(page, `/events?open=${other.seriesIds.mobility}`)
+    await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+    for (const title of RECURRING_TITLES) {
+      await expect(seriesEventsToggle(page, title)).toHaveAttribute('aria-expanded', 'false')
+    }
+    await expect(seriesEvents(page, 'Upcoming')).toHaveCount(0)
+    await expect(seriesEvents(page, 'Past')).toHaveCount(0)
+  } finally {
+    await deleteUser(other.id)
+  }
+})
+
+for (const viewport of [PHONE, DESKTOP]) {
+  test.describe(`with a series' events open at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    if (viewport === PHONE) {
+      test('keeps the toggle and every event link in view at 44px', async ({
+        page,
+        eventsUser,
+      }) => {
+        await openEvents(page, `/events?open=${eventsUser.seriesIds.mobility}`)
+        await expect(seriesEvents(page, 'Past')).toHaveCount(SERIES_EVENTS_FIRST)
+        expect(await fitsWidth(page)).toEqual([true, true])
+        await expectTapTargetInView(page, seriesEventsToggle(page, EVENTS_TABLE_TITLES.mobility))
+        for (const link of await seriesEvents(page, 'Past').getByRole('link').all()) {
+          await expect(link).toHaveAttribute('href', SESSION_HREF)
+          const box = await link.boundingBox()
+          expect(box).not.toBeNull()
+          expect(box!.height).toBeGreaterThanOrEqual(MIN_TAP_PX - LAYOUT_ROUNDING_PX)
+        }
+      })
+    }
+
+    for (const theme of THEMES) {
+      test(`has no WCAG AA axe violations in the ${theme} theme`, async ({ page, eventsUser }) => {
+        await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+        await openEvents(page, `/events?open=${eventsUser.seriesIds.mobility}`)
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+        await expect(seriesEvents(page, 'Past')).toHaveCount(SERIES_EVENTS_FIRST)
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })
