@@ -90,7 +90,7 @@ const DEADLOCK_DETECTED = '40P01'
 
 export const SERIES_MERGE_STALE = 'These series changed since you looked. Try the merge again.'
 export const SERIES_MERGE_UNDO_CLOSED =
-  'This merge can no longer be undone: the merged series was changed since.'
+  'This merge can no longer be undone: you changed the merged series, or a check-in changed its plan.'
 /** Undo's guard refused: something it read changed before its batch, so a retry reads again. */
 export const SERIES_MERGE_UNDO_MOVED = 'This merge changed while undoing. Try again.'
 

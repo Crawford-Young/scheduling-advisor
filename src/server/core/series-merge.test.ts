@@ -654,6 +654,12 @@ describe('undoSeriesMergeFor', () => {
     expect(batched()).toEqual([])
   })
 
+  it('names both ways an undo closes', () => {
+    expect(SERIES_MERGE_UNDO_CLOSED).toBe(
+      'This merge can no longer be undone: you changed the merged series, or a check-in changed its plan.',
+    )
+  })
+
   it('refuses unless the merged series’ events are as read, by their fingerprint', async () => {
     stored()
 

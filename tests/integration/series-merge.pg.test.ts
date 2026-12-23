@@ -1260,7 +1260,8 @@ describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     await updateSeriesFor(OWNER, { id: second.id, durationMin: LONGER_MIN })
 
     expect(await undoSeriesMergeFor(OWNER, { mergeId: second.mergeId })).toEqual({
-      error: 'This merge can no longer be undone: the merged series was changed since.',
+      error:
+        'This merge can no longer be undone: you changed the merged series, or a check-in changed its plan.',
     })
     expect((await seriesRow(push))!.mergedIntoId).toBe(second.id)
   })

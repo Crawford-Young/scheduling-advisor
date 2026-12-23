@@ -228,6 +228,10 @@ describe('MergeSeriesButton', () => {
     expect(
       screen.getByText(`Sharing for upcoming sessions: Private, as in each series. ${KEEPS}`),
     ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
+      'Check the merged series, then merge. You can undo it until you change it, or a check-in ' +
+        'changes its plan.',
+    )
     expect(screen.queryByText(/ replaced\.$/)).toBeNull()
     expect(screen.queryByText(/\bevents?\b/i)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
@@ -651,7 +655,7 @@ describe('UndoMergeButton', () => {
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
         'series, changes included. Upcoming sessions the merged series made are made again, so ' +
-        'changes to those are lost.',
+        'changes to those are lost. Check-ins go back with their sessions.',
     )
     expect(within(confirm).getByRole('button', { name: 'Undo merge' })).toBeInTheDocument()
     expect(within(confirm).getByRole('button', { name: 'Keep merged' })).toBeInTheDocument()
@@ -665,7 +669,8 @@ describe('UndoMergeButton', () => {
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
         'series, changes included. Upcoming sessions the merged series made are made again, so ' +
-        'changes to those are lost. Gear you added to it moves to Other.',
+        'changes to those are lost. Check-ins go back with their sessions. Gear you added ' +
+        'to it moves to Other.',
     )
   })
 
@@ -703,13 +708,14 @@ describe('UndoMergeButton', () => {
 
   it('says why when the merge can no longer be undone, or that it failed', async () => {
     vi.mocked(undoSeriesMerge).mockResolvedValueOnce({
-      error: 'This merge can no longer be undone: the merged series was changed since.',
+      error:
+        'This merge can no longer be undone: you changed the merged series, or a check-in changed its plan.',
     })
     const user = renderUndo()
     await undoFromRow(user)
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
-        'This merge can no longer be undone: the merged series was changed since.',
+        'This merge can no longer be undone: you changed the merged series, or a check-in changed its plan.',
       ),
     )
     vi.mocked(undoSeriesMerge).mockRejectedValueOnce(new Error('network'))

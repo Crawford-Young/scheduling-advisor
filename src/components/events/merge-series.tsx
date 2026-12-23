@@ -196,7 +196,7 @@ export function UndoMergeButton({
           <AlertDialogDescription>
             The series you merged come back. Sessions moved in the merge go back to their own
             series, changes included. Upcoming sessions the merged series made are made again, so
-            changes to those are lost.
+            changes to those are lost. Check-ins go back with their sessions.
             {usesGear && ' Gear you added to it moves to Other.'}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -379,7 +379,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
         <DialogDescription>
           {preview === null
             ? 'Pick two or more series. Each one’s days become days of one series.'
-            : 'Check the merged series, then merge. You can undo it until you change it.'}
+            : 'Check the merged series, then merge. You can undo it until you change it, or a check-in changes its plan.'}
         </DialogDescription>
       </DialogHeader>
       {preview === null ? (
