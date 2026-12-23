@@ -118,6 +118,19 @@ async function eventsOn(user: EventsTableUser, day: number): Promise<readonly un
     .map((e) => [e.title, e.startAt, (e.endAt!.getTime() - e.startAt!.getTime()) / MINUTE_MS])
 }
 
+/** How far, in pixels, the furthest button reaches past the dialog's right edge or left edge. */
+function overhang(dialog: Locator): Promise<number> {
+  return dialog.evaluate((node) => {
+    const box = node.getBoundingClientRect()
+    return Math.max(
+      ...Array.from(node.querySelectorAll('button'), (button) => {
+        const { left, right } = button.getBoundingClientRect()
+        return Math.max(right - box.right, box.left - left)
+      }),
+    )
+  })
+}
+
 test.beforeEach(() => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
 })
@@ -150,6 +163,33 @@ test('a second time added to a series puts both events on its days, and removing
   expect(await eventsOn(seriesUser, day)).toEqual([
     [EVENTS_TABLE_TITLES.mobility, new Date(day + MORNING_HOUR * HOUR_MS), MORNING_LENGTH_MIN],
   ])
+})
+
+// The label with the weekday and the time is the widest choice, and all four sit in one row.
+test('the scope question holds all its choices inside it', async ({ page, seriesUser }) => {
+  const day = nextWednesday()
+  const added = await openEdit(page, seriesUser)
+  await addEvening(added)
+  await save(added)
+  // The 12-hour clock has the longer label.
+  await setUse24h(seriesUser.id, false)
+  const region = await openCalendar(page, 'day', day)
+  await chip(region, EVENING_TITLE).press('Enter')
+  const popover = page.getByRole('dialog', { name: EVENING_TITLE, exact: true })
+  await popover.getByRole('button', { name: 'Edit', exact: true }).click()
+  await popover.getByRole('button', { name: 'Save', exact: true }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit event' })
+  await edit.getByLabel('Title').first().fill(`${EVENING_TITLE} longer`)
+  await edit.getByRole('button', { name: 'Save', exact: true }).click()
+  const question = page.getByRole('alertdialog', { name: 'This event repeats' })
+  await expect(question.getByRole('button', { name: 'Every Wednesday, 6:00 PM' })).toBeVisible()
+  await expect(question.getByRole('button')).toHaveCount(4)
+  for (const width of [1280, 640, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    await expect
+      .poll(() => overhang(question), { message: `at ${width}px`, timeout: SETTLE_TIMEOUT_MS })
+      .toBeLessThanOrEqual(0)
+  }
 })
 
 for (const theme of THEMES) {

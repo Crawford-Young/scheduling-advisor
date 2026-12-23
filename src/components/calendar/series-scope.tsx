@@ -11,10 +11,12 @@ import {
   AlertDialogTitle,
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { cn } from '@/lib/utils'
 
 /**
  * "This event", "Every <Weekday>, <time>" (this one and the series' upcoming
- * events on its weekday at its time of the day) or "All in series" (this one and the series' upcoming events).
+ * events on its weekday at its time of the day) or "All in series" (this one and
+ * the series' upcoming events).
  */
 export type SeriesScope = 'one' | 'day' | 'all'
 
@@ -49,6 +51,12 @@ export interface SeriesScopeAsk {
 // Phone-sized hit area (44px) on every button.
 const BUTTON_CLASS = 'h-11'
 
+// "Every <Weekday>, <time>" makes four choices, too wide for the library's dialog in one row.
+const FOUR_CHOICES_CLASS = 'sm:max-w-[min(42rem,calc(100vw-2rem))]'
+
+// A gap in both directions: stacked buttons do not touch, and a row too wide for the dialog wraps.
+const FOOTER_CLASS = 'gap-2 sm:flex-wrap sm:space-x-0'
+
 function question({ title, action, weekday }: SeriesScopeContext): string {
   const upcoming =
     weekday === undefined
@@ -65,10 +73,10 @@ function question({ title, action, weekday }: SeriesScopeContext): string {
  * "This event / All in series" (cybond-specs#26 part 2), asked when a change
  * lands on one occurrence of a series; a series with per-day variants or
  * several times a day adds "Every <Weekday>, <time>" between them
- * (cybond-specs#46, #58). Modelled on
- * `useFixedConfirm`: one AlertDialog whose answer is a Promise. Any close other than the choices
- * (Cancel, Escape, a newer question, unmount) answers null. Escape is kept
- * from the calendar, so declining never also clears a selection.
+ * (cybond-specs#46, #58). Modelled on `useFixedConfirm`: one AlertDialog whose
+ * answer is a Promise. Any close other than the choices (Cancel, Escape, a
+ * newer question, unmount) answers null. Escape is kept from the calendar, so
+ * declining never also clears a selection.
  */
 export function useSeriesScope(): SeriesScopeAsk {
   const [open, setOpen] = React.useState(false)
@@ -97,7 +105,7 @@ export function useSeriesScope(): SeriesScopeAsk {
   const dialog = (
     <AlertDialog open={open} onOpenChange={(next) => !next && settle(null)}>
       <AlertDialogContent
-        className={DIALOG_GUTTER_CLASS}
+        className={cn(DIALOG_GUTTER_CLASS, asked?.weekday !== undefined && FOUR_CHOICES_CLASS)}
         onEscapeKeyDown={(e) => {
           e.preventDefault()
           settle(null)
@@ -107,7 +115,7 @@ export function useSeriesScope(): SeriesScopeAsk {
           <AlertDialogTitle>This event repeats</AlertDialogTitle>
           <AlertDialogDescription>{asked === null ? '' : question(asked)}</AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter className={FOOTER_CLASS}>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>
           <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle('one')}>
             This event
