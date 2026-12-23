@@ -57,10 +57,11 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-  # Branch protection requires a check named exactly `check`, and every later job needs
-  # it. It runs even when a job it needs failed or was skipped (a skipped required check
-  # lets the merge through), passes only when `static` and every unit shard succeeded, and
-  # then merges the shards' reports: the full test summary and the coverage thresholds.
+  # Branch protection requires a check named exactly `check`. It runs even when a job it
+  # needs failed or was skipped (a skipped required check lets the merge through), passes
+  # only when `static` and every unit shard succeeded, and then merges the shards' reports:
+  # the full test summary and the coverage thresholds. Nothing waits on it but the `e2e`
+  # gate: build, integration and the e2e shards start at once beside it.
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -97,7 +98,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: check
     env:
       DATABASE_URL: postgresql://test:test@localhost:5432/test
       AUTH_SECRET: build-placeholder-secret-at-least-32-chars-long
@@ -134,7 +134,6 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: check
     # Same container and service as the browser shards, so E2E_PG_URL names
     # host `postgres` here too.
     container:
@@ -172,7 +171,6 @@ jobs:
     name: e2e-shard (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: check
     strategy:
       # Let every shard finish, so one failure does not hide another's.
       fail-fast: false
@@ -237,16 +235,17 @@ jobs:
 
   # Branch protection requires a check named exactly `e2e`. This job is that
   # check: it runs even when a job it needs failed, was cancelled or was
-  # skipped, and passes only when the integration job, the build job and
-  # every shard succeeded. Without `always()` it would be skipped, and a skipped required
-  # check lets the merge through.
+  # skipped, and passes only when `check`, the integration job, the build job and
+  # every shard succeeded (`check` is here because nothing else waits on it, so a
+  # red unit run still blocks the merge). Without `always()` it would be skipped,
+  # and a skipped required check lets the merge through.
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [integration, build, e2e-shard]
+    needs: [check, integration, build, e2e-shard]
     if: always()
     steps:
-      - name: Require the integration job, the build job and every e2e shard
+      - name: Require check, the integration job, the build job and every e2e shard
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
