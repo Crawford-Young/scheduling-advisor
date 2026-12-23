@@ -27,6 +27,10 @@ const CALENDAR = '/calendar?view=week'
 // A cold dev compile of /api/feedback can take a while on first use.
 const SUBMIT_TIMEOUT_MS = 60_000
 const SETTLE_TIMEOUT_MS = 10_000
+// Before @crawfordyoung/ui 0.56 the dialog opened only after the capture, so the capture had the
+// dialog's 15 s wait; 0.56 opens the dialog first and left the capture a default 5 s. This gives the
+// dense-week capture its 15 s back. Bring it back down once the library's faster style clone lands.
+const DENSE_CAPTURE_TIMEOUT_MS = SUBMIT_TIMEOUT_MS / 4
 const THEMES = ['light', 'dark'] as const
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const MIN_TAP_TARGET_PX = 44
@@ -177,7 +181,9 @@ plain(
         await page.getByRole('button', { name: 'Report', exact: true }).click()
         await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
       }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
-      await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+      await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible({
+        timeout: DENSE_CAPTURE_TIMEOUT_MS,
+      })
       await plainExpect(dialog.getByText('Screenshot unavailable.')).toHaveCount(0)
       // The shell marks the avatar so the capture skips it (no fetch for the CSP to refuse).
       await plainExpect(avatar).toHaveAttribute('data-feedback-widget', '')
