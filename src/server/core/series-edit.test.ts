@@ -17,8 +17,12 @@ const mockUpdateSet = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
 // The series row's UPDATE and the occurrences' go in one db.batch (#446): its
 // statements are the builders above, so it answers their results in order.
+// The one select in a batch is its commit point (`ruleWriteHeld`): it answers
+// a row, as Postgres does while the series stands.
 const mockBatch = vi.hoisted(() =>
-  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+  vi.fn((queries: readonly (PromiseLike<unknown> | { readonly limit?: unknown })[]) =>
+    Promise.all(queries.map((query) => (query && 'limit' in query ? [{ held: 1 }] : query))),
+  ),
 )
 
 const mockAuth = vi.hoisted(() => vi.fn())
