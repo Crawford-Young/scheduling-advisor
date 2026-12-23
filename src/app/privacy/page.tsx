@@ -85,7 +85,18 @@ export default function PrivacyPage(): React.JSX.Element {
             <li>
               <strong className="text-foreground">Session cookie.</strong> Signing in sets an
               HTTP-only <strong className="text-foreground">session cookie</strong> so you stay
-              logged in. It is not used for advertising or tracking.
+              logged in. It is not used for advertising or tracking. With each sign-in Cybond keeps
+              when it happened and the kind of browser and system it came from, such as
+              &ldquo;Chrome on Windows&rdquo;, so you can see your signed-in devices and sign them
+              out. Signing a device out deletes its record.
+            </li>
+            <li>
+              <strong className="text-foreground">Passkeys and sign-in codes.</strong> These are
+              optional. For a passkey, Cybond stores its public key, a name for it, and when it was
+              added and last used. Your face, fingerprint, or PIN never leaves your device. For an
+              authenticator app, Cybond stores the key it shares with the app, encrypted with
+              AES-256. Recovery codes are stored only as hashes, so nobody can read them back.
+              Removing a passkey or the app in Settings deletes what was stored for it.
             </li>
             <li>
               <strong className="text-foreground">Your content.</strong> Habits, events, and chat

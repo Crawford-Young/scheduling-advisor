@@ -14,6 +14,14 @@ export interface NoPasskey {
   readonly error: string
 }
 
+interface PasskeyUsed {
+  readonly answer: AuthenticationResponseJSON
+}
+
+interface PasskeyMade {
+  readonly answer: RegistrationResponseJSON
+}
+
 const NOT_GIVEN = 'No passkey was used. Try again when you are ready.'
 const ALREADY_HERE = 'This device already has a passkey for your account.'
 
@@ -28,7 +36,7 @@ function reason(error: unknown): NoPasskey {
 
 export async function answerWithPasskey(
   optionsJSON: PublicKeyCredentialRequestOptionsJSON,
-): Promise<{ readonly answer: AuthenticationResponseJSON } | NoPasskey> {
+): Promise<PasskeyUsed | NoPasskey> {
   try {
     return { answer: await startAuthentication({ optionsJSON }) }
   } catch (error) {
@@ -38,7 +46,7 @@ export async function answerWithPasskey(
 
 export async function makePasskey(
   optionsJSON: PublicKeyCredentialCreationOptionsJSON,
-): Promise<{ readonly answer: RegistrationResponseJSON } | NoPasskey> {
+): Promise<PasskeyMade | NoPasskey> {
   try {
     return { answer: await startRegistration({ optionsJSON }) }
   } catch (error) {

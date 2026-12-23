@@ -4,9 +4,20 @@ import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/brow
 import { noticeActionError } from '@/lib/action-error-notice'
 import { answerWithPasskey } from '@/lib/passkey-browser'
 
-type StepResult = { readonly passed: true } | { readonly error: string }
-type AskResult =
-  { readonly options: PublicKeyCredentialRequestOptionsJSON } | { readonly error: string }
+interface Failed {
+  readonly error: string
+}
+
+interface Passed {
+  readonly passed: true
+}
+
+interface Asked {
+  readonly options: PublicKeyCredentialRequestOptionsJSON
+}
+
+type StepResult = Passed | Failed
+type AskResult = Asked | Failed
 
 export interface SignInStep {
   readonly busy: boolean

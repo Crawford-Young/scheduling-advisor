@@ -3,6 +3,7 @@ import type { APIRequestContext, APIResponse, BrowserContext, Page } from '@play
 import { ISSUER, MCP_RESOURCE } from '@/server/oauth/config'
 import { axeViolations } from '../support/axe'
 import {
+  ageLastProof,
   createSession,
   deleteOAuthClient,
   deleteUser,
@@ -12,6 +13,7 @@ import {
   type OAuthUserPlan,
 } from '../support/database'
 import { SESSION_COOKIE } from '../support/e2e-config'
+import { addPasskey, plugInDevice } from '../support/passkey-device'
 import { expect, test } from '../support/signed-in'
 
 // The hosted MCP connector end to end (cybond-specs#37, docs/agents/mcp-oauth.md):
@@ -327,6 +329,35 @@ test.describe('MCP OAuth connect', () => {
     expect(back.searchParams.get('code')).toBeNull()
     expect(back.searchParams.get('state')).toBe(state)
     expect(back.searchParams.get('iss')).toBe(ISSUER)
+  })
+
+  test('Allow takes a recent second step from someone who has one, and keeps the request', async ({
+    page,
+    context,
+    request,
+    baseURL,
+  }) => {
+    const me = await asNewUser('pro', context, baseURL!)
+    const client = await registerClient(request)
+    clientIds.push(client.clientId)
+    const state = randomUUID()
+    await plugInDevice(page)
+    await page.goto('/settings/security')
+    await page.waitForLoadState('networkidle')
+    await addPasskey(page)
+    await ageLastProof(me.id)
+
+    await openConsent(page, client, pkce().challenge, state)
+    await page.getByRole('button', { name: 'Allow', exact: true }).click()
+    await expect(page).toHaveURL('/login/verify?callbackUrl=%2Foauth%2Fconsent')
+    await page.waitForLoadState('networkidle')
+    await page.getByRole('button', { name: 'Use your passkey' }).click()
+    await expect(page).toHaveURL(/\/oauth\/consent$/)
+    await page.waitForLoadState('networkidle')
+
+    const back = await decide(page, 'Allow')
+    expect(back.searchParams.get('state')).toBe(state)
+    expect(back.searchParams.get('code')).toBeTruthy()
   })
 
   test('a lapsed plan sees the upgrade notice, no Allow, and the app gets no code', async ({

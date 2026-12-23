@@ -3,7 +3,6 @@ import * as React from 'react'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -56,11 +55,13 @@ export function RecoveryCodesDialog({
             <li key={code}>{code}</li>
           ))}
         </ul>
-        <AlertDialogFooter>
+        <AlertDialogFooter className="gap-2">
           <Button type="button" variant="outline" onClick={copy}>
             Copy codes
           </Button>
-          <AlertDialogAction onClick={onSaved}>I saved them</AlertDialogAction>
+          <Button type="button" onClick={onSaved}>
+            I saved them
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

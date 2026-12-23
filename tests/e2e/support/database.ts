@@ -303,6 +303,17 @@ export async function createSession(userId: string = SEEDED_USER.id): Promise<st
   return signedToken(token)
 }
 
+const LONG_AGO_MS = 60 * 60 * 1000
+
+/** Makes a user's last proof of who they are an hour old, in every session of theirs. */
+export async function ageLastProof(userId: string): Promise<void> {
+  const then = new Date(Date.now() - LONG_AGO_MS)
+  await db
+    .update(schema.authSessions)
+    .set({ createdAt: then, mfaPassedAt: then })
+    .where(eq(schema.authSessions.userId, userId))
+}
+
 /** A user created before generated usernames: no username, no rename stamp. */
 export const LEGACY_USER = {
   id: 'e2e-user-legacy',

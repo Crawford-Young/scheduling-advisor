@@ -61,6 +61,9 @@ describe('a new person', () => {
     const { session } = await engine.readSession(browser.headers())
     const { id } = session!.user
     expect(session).toEqual({
+      id: expect.any(String),
+      mfaPassedAt: null,
+      startedAt: expect.any(Date),
       user: {
         id,
         name: 'Ada Example',
@@ -169,5 +172,23 @@ describe('the trip to Google and the session', () => {
     expect([...browser.cookies.keys()]).not.toContain('cybond.session_token')
     expect((await engine.readSession(headers, { refresh: true })).session).toBeNull()
     expect((await engine.readSession(new Headers())).session).toBeNull()
+  })
+})
+
+describe('a session opened by a passkey', () => {
+  it('has passed the second step from the start', async () => {
+    await signInWithGoogle(engine, ada, new Browser())
+    const userId = String(store.user![0]!.id)
+    store.session!.length = 0
+
+    const browser = new Browser()
+    browser.take(await engine.openPasskeySession(browser.headers(), userId))
+    const { session } = await engine.readSession(browser.headers())
+    expect(session).toMatchObject({ user: { id: userId }, mfaPassedAt: expect.any(Date) })
+  })
+
+  it('is not opened for an account that is gone', async () => {
+    await expect(engine.openPasskeySession(new Headers(), 'nobody')).rejects.toThrow()
+    expect(store.session).toEqual([])
   })
 })

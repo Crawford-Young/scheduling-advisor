@@ -145,7 +145,7 @@ function SetupDialog({ setup, onAdded, onClose }: SetupDialogProps): React.JSX.E
               </p>
             )}
           </div>
-          <DialogFooter>
+          <DialogFooter className="gap-2">
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>

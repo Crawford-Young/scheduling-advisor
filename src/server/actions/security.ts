@@ -117,8 +117,12 @@ export async function makeRecoveryCodes(): Promise<
   return { recoveryCodes }
 }
 
+interface DeviceEnded {
+  readonly ended: true
+}
+
 /** Signs one of this person's devices out, wherever it is. */
-export async function endDevice(sessionId: unknown): Promise<Refusal | { readonly ended: true }> {
+export async function endDevice(sessionId: unknown): Promise<Refusal | DeviceEnded> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
   const id = idSchema.safeParse(sessionId)
