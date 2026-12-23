@@ -34,7 +34,7 @@ import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
 import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
@@ -174,33 +174,48 @@ function changedSeriesFlags(
 /** The fields a weekday's variant may hold besides its weekday and details. */
 const VARIANT_VALUE_KEYS = ['title', 'description', 'startMinutes', 'durationMin'] as const
 
+/** Whether two weekdays' variants hold the same details, or both have none of their own. */
+function sameOwnDetails(a: DayVariant | undefined, b: DayVariant): boolean {
+  if (a?.details === undefined || b.details === undefined) return a?.details === b.details
+  return sameDetails(a.details, b.details)
+}
+
 /** Whether two weekdays' variants (either absent) hold the same fields, key order ignored. */
 function sameVariant(a: DayVariant | undefined, b: DayVariant | undefined): boolean {
   if (a === undefined || b === undefined) return a === b
-  if (!VARIANT_VALUE_KEYS.every((key) => a[key] === b[key])) return false
-  if (a.details === undefined || b.details === undefined) return a.details === b.details
-  return sameDetails(a.details, b.details)
+  return VARIANT_VALUE_KEYS.every((key) => a[key] === b[key]) && sameOwnDetails(a, b)
+}
+
+/** The weekday's fields without its details, which stay as stored. */
+function keepingDetails(variant: DayVariant): SentDayVariant {
+  const sent: SentDayVariant = { ...variant, keepDetails: true }
+  delete sent.details
+  return sent
 }
 
 /**
  * The Per day weekdays a series save changed (#932), compared with the list
  * the dialog opened with, in weekday order: each changed or added weekday's
  * variant whole, and a weekday cleared in the dialog as the bare weekday.
+ * Details the person left alone are not sent, only that they stay
+ * (`keepDetails`): a check-in may have moved the plan in them since.
  * updateSeries merges them over the variants as stored, so another weekday's
  * variant written since the dialog opened (an "Every <Weekday>" edit) stands.
  */
 function changedDayVariants(
   edited: readonly DayVariant[],
   seeded: readonly DayVariant[],
-): DayVariant[] {
+): SentDayVariant[] {
   const on = (variants: readonly DayVariant[], weekday: number): DayVariant | undefined =>
     variants.find((variant) => variant.weekday === weekday)
   const weekdays = new Set([...seeded, ...edited].map((variant) => variant.weekday))
   return [...weekdays]
     .sort((a, b) => a - b)
     .flatMap((weekday) => {
-      const after = on(edited, weekday)
-      return sameVariant(on(seeded, weekday), after) ? [] : [after ?? { weekday }]
+      const [before, after] = [on(seeded, weekday), on(edited, weekday)]
+      if (sameVariant(before, after)) return []
+      if (after === undefined) return [{ weekday }]
+      return [sameOwnDetails(before, after) ? keepingDetails(after) : after]
     })
 }
 

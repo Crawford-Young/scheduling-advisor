@@ -50,6 +50,42 @@ export const dayVariantSchema = z.strictObject({
 export type DayVariant = z.infer<typeof dayVariantSchema>
 
 /**
+ * A weekday as an update of the series sends it. `keepDetails` leaves that
+ * weekday's stored details as they are, whatever `details` says: a page opened
+ * earlier holds old ones, and a check-in may have moved the plan in them since.
+ * Without it an absent `details` clears them. Never stored.
+ */
+export const sentDayVariantSchema = dayVariantSchema.extend({
+  keepDetails: z.literal(true).optional(),
+})
+export type SentDayVariant = z.infer<typeof sentDayVariantSchema>
+
+/** Refuses two variants of one weekday and slot, and variants out of order. */
+function refineVariantOrder(variants: readonly DayVariant[], ctx: z.RefinementCtx): void {
+  variants.forEach(({ weekday, slot = BASE_SLOT }, index) => {
+    const previous = variants[index - 1]
+    if (previous === undefined) return
+    const previousSlot = previous.slot ?? BASE_SLOT
+    const reject = (message: string): void => {
+      ctx.addIssue({ code: 'custom', message, path: [index] })
+    }
+    if (weekday < previous.weekday) {
+      reject('Day variants go in weekday order, Sunday first')
+    } else if (weekday > previous.weekday) {
+      return
+    } else if (slot < previousSlot) {
+      reject("A weekday's variants go in slot order")
+    } else if (slot === previousSlot) {
+      reject(
+        slot === BASE_SLOT
+          ? 'Each weekday takes one variant'
+          : 'Each weekday takes one variant per slot',
+      )
+    }
+  })
+}
+
+/**
  * A series' variants: at most one per weekday and slot, in weekday order
  * (Sunday first) and slot order within a weekday, so one stored list has one
  * spelling and a lookup by weekday and slot is unambiguous.
@@ -57,29 +93,12 @@ export type DayVariant = z.infer<typeof dayVariantSchema>
 export const dayVariantsSchema = z
   .array(dayVariantSchema)
   .max(MAX_DAY_VARIANTS)
-  .superRefine((variants, ctx) => {
-    variants.forEach(({ weekday, slot = BASE_SLOT }, index) => {
-      const previous = variants[index - 1]
-      if (previous === undefined) return
-      const previousSlot = previous.slot ?? BASE_SLOT
-      const reject = (message: string): void => {
-        ctx.addIssue({ code: 'custom', message, path: [index] })
-      }
-      if (weekday < previous.weekday) {
-        reject('Day variants go in weekday order, Sunday first')
-      } else if (weekday > previous.weekday) {
-        return
-      } else if (slot < previousSlot) {
-        reject("A weekday's variants go in slot order")
-      } else if (slot === previousSlot) {
-        reject(
-          slot === BASE_SLOT
-            ? 'Each weekday takes one variant'
-            : 'Each weekday takes one variant per slot',
-        )
-      }
-    })
-  })
+  .superRefine(refineVariantOrder)
+/** The same list as an update sends it (`sentDayVariantSchema`). */
+export const sentDayVariantsSchema = z
+  .array(sentDayVariantSchema)
+  .max(MAX_DAY_VARIANTS)
+  .superRefine(refineVariantOrder)
 export type DayVariants = z.infer<typeof dayVariantsSchema>
 
 /** Whether each number is above the one before it. */

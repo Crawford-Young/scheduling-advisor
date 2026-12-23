@@ -845,6 +845,9 @@ export function EventFormDialog({
   const [details, setDetails] = React.useState<readonly DetailBlock[]>(
     () => initialValues?.details ?? [],
   )
+  // Captured once, like `seeded`: a refresh behind the open form (a check-in moving the
+  // plan on) would otherwise read as an edit and send the list the form opened with.
+  const [storedDetails] = React.useState<readonly DetailBlock[]>(() => baseline?.details ?? [])
   const [detailsError, setDetailsError] = React.useState<DetailsEditorError | null>(null)
   const errorCountRef = React.useRef(0)
 
@@ -1185,9 +1188,7 @@ export function EventFormDialog({
       ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
       ...(variantsChanged ? { dayVariants: savedVariants } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
-      ...(isEdit && sameDetails(savedDetails, baseline?.details ?? [])
-        ? {}
-        : { details: savedDetails }),
+      ...(isEdit && sameDetails(savedDetails, storedDetails) ? {} : { details: savedDetails }),
     })
   }
 
