@@ -277,7 +277,7 @@ function addMinutes(value: unknown, minutes: number): string | null {
   return instant ? moved.toISOString() : moved.toISOString().slice(0, NAIVE_DATE_TIME_LENGTH)
 }
 
-/** Blocks the app builds onto a habit's sessions: on the card, never in the arguments. */
+/** Blocks the app builds onto a `proposeHabit` session: on the card, never in the arguments. */
 const CARD_ONLY_PATH = /^sessions\.\d+\.details\./
 
 /** What each call of the tool has to pass: one list per expected call. */
@@ -301,7 +301,9 @@ function oracleArgs(
   tool: string,
   asserted: readonly ArgAssertion[],
 ): Args | null {
-  const assertions = asserted.filter(({ path }) => !CARD_ONLY_PATH.test(path))
+  const assertions = asserted.filter(
+    ({ path }) => tool !== 'proposeHabit' || !CARD_ONLY_PATH.test(path),
+  )
   const args = baseArgs(evalCase, tool, assertions)
   if (args === null) return null
   if (assertions.some((a) => pathSegments(a.path).includes(WILDCARD))) return null

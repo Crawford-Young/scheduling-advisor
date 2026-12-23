@@ -321,14 +321,14 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   proposeEvent: {
     description:
-      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction. For a new habit (something to build or keep up every week) use proposeHabit instead. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
+      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction. A new habit goes to proposeHabit, except a monthly one, one week only or a set number of days: those come here. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence still to come. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
     inputSchema: z
       .object({
         title: z.string().min(1),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         start: z.string().regex(/^\d{2}:\d{2}$/),
         end: z.string().regex(/^\d{2}:\d{2}$/),
-        description: z.string().optional(),
+        description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
         recurrence: z.enum(['daily', 'weekly', 'monthly']).optional(),
         recurrenceDays: z
           .array(z.enum(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']))
@@ -339,7 +339,9 @@ export const CHAT_TOOL_DEFINITIONS = {
           .min(1)
           .max(MAX_RECURRENCE_COUNT)
           .optional()
-          .describe('1 only when weekly: the chosen days within one week'),
+          .describe(
+            '1 only when weekly: the 7 days from `date`. A weekday already past this week would land next week, so leave it out.',
+          ),
         templateId: z
           .string()
           .optional()

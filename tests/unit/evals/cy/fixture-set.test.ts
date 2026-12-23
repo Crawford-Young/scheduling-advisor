@@ -31,7 +31,7 @@ const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
   'propose-changes': 7,
   'propose-event-single': 4,
   'propose-event-daily': 3,
-  'propose-event-weekly': 3,
+  'propose-event-weekly': 4,
   'propose-event-monthly': 2,
   'propose-event-relative': 2,
   'propose-habit': 6,
@@ -58,7 +58,7 @@ const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
   'fixed-event-left-alone': 'plain-advice',
 }
 
-const TOTAL_CASES = 135
+const TOTAL_CASES = 136
 const MIN_CASES_PER_TOOL = 6
 const MAX_HISTORY_TURNS = 4
 const MIN_TIME_ZONES = 6
@@ -561,5 +561,30 @@ describe('the cases that expect a habit', () => {
     const oneDay = { ...call!, args: { ...args, sessions: [first, bare] } }
     expect(await passesCalls(evalCase.id, [call!])).toBe(true)
     expect(await passesCalls(evalCase.id, [oneDay])).toBe(false)
+  })
+})
+
+describe('a set of days within one week', () => {
+  it('is one weekly proposeEvent with a count of 1, and no other card', async () => {
+    const evalCase = (await loadCases(FIXTURES)).find(({ id }) => id === 'propose-event-weekly-04')!
+    const reply = oracleReply(evalCase)!
+    const verdict = async (toolCalls: readonly RecordedToolCall[]): Promise<boolean> =>
+      (await runDeterministicChecks(evalCase, { ...reply, toolCalls })).pass
+    const [call] = reply.toolCalls
+    const args = call!.args as Readonly<Record<string, unknown>>
+    const changed = (change: Readonly<Record<string, unknown>>): RecordedToolCall => ({
+      name: 'proposeEvent',
+      args: { ...args, ...change },
+    })
+    expect(args).toMatchObject({ recurrence: 'weekly', recurrenceCount: 1 })
+    const own = await runDeterministicChecks(evalCase, reply)
+    expect(own.checks.filter(({ pass }) => !pass)).toEqual([])
+    expect(await verdict([changed({ recurrenceCount: 2 })])).toBe(false)
+    expect(await verdict([changed({ recurrenceCount: undefined })])).toBe(false)
+    expect(await verdict([changed({ recurrenceDays: ['Wed'] })])).toBe(false)
+    expect(await verdict([call!, call!])).toBe(false)
+    const { title, date } = args
+    const sessions = [{ day: 'Wed', start: '21:00', minutes: 15 }]
+    expect(await verdict([{ name: 'proposeHabit', args: { title, date, sessions } }])).toBe(false)
   })
 })

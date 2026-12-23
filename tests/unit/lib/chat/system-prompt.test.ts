@@ -396,8 +396,43 @@ describe('buildSystemPrompt', () => {
       expect(other).toMatch(/one week[^.]*set number of days[^.]*`proposeEvent`/i)
     })
 
-    it('says tracking for such a habit is turned on from the Events page', () => {
-      expect(sys).toMatch(/not tracked[^.]*Events page/i)
+    it('puts the plan of such a habit in the description, as its card holds no exercises', () => {
+      const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
+      expect(rule).toMatch(/`proposeEvent`[^.]*plan in `description`[^.]*no exercises/i)
+    })
+
+    it('says what neither card can hold, and offers the nearest', () => {
+      const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
+      expect(rule).toMatch(/every other week[^.]*nearest/i)
+      expect(rule).toMatch(/at most 52/)
+    })
+
+    it('sends a denied event or habit card to the tool that fits after the change', () => {
+      const after = (card: string): string =>
+        sys.split(/(?<=\.)\s/).find((text) => text.includes(`after ${card}`)) ?? ''
+      const ending = 'if the Confirmation rule picks it after the change'
+      expect(after('a proposed new event')).toContain(
+        `call \`proposeEvent\` again, or \`proposeHabit\` ${ending}`,
+      )
+      expect(after('a habit card')).toContain(
+        `call \`proposeHabit\` again, or \`proposeEvent\` ${ending}`,
+      )
+    })
+
+    it('lets proposeEvent take the habits the rule sends there, in the prompt and the tool', () => {
+      const line = sys.split('\n').find((text) => text.startsWith('- `proposeEvent(')) ?? ''
+      expect(line).toMatch(/or a habit the Confirmation rule sends here/)
+      const { description } = CHAT_TOOL_DEFINITIONS.proposeEvent
+      expect(description).toMatch(/monthly[^.]*one week only[^.]*set number of days[^.]*here/i)
+    })
+
+    it('says a count of 1 is seven days from date, and date is still to come', () => {
+      const line = sys.split('\n').find((text) => text.startsWith('- `proposeEvent(')) ?? ''
+      expect(line).toMatch(/1 = the 7 days from `date`[^)]*leave out[^)]*past/i)
+      expect(line).toMatch(/`date` to the first occurrence still to come/i)
+      expect(CHAT_TOOL_DEFINITIONS.proposeEvent.description).toMatch(
+        /`date` is the first occurrence still to come/i,
+      )
     })
 
     it('leaves room for that exception wherever a habit is proposed or proposed again', () => {

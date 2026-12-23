@@ -417,6 +417,19 @@ describe('smoke replies', () => {
           },
         },
       }),
+      makeCase('card-only-path-of-another-tool', {
+        tools: ['proposeEvent'],
+        args: {
+          proposeEvent: {
+            assert: [
+              { path: 'title', contains: 'run' },
+              { path: 'date', localDate: '2031-06-03' },
+              { path: 'start', localTime: '07:00' },
+              { path: 'sessions.0.details.*.kind', equals: 'exercise' },
+            ],
+          },
+        },
+      }),
       makeCase('length', {
         tools: ['proposeEvent'],
         args: {
