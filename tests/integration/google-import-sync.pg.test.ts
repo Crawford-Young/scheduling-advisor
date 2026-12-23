@@ -42,7 +42,8 @@ import { collapseDuplicates } from '@/server/google-import/collapse'
 import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
 import { logger } from '@/lib/logger'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
-import { updateSeriesFor } from '@/server/core/series'
+import { deleteEventFor } from '@/server/core/events'
+import { deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
 import {
   ADOPT_SETTLE_MS,
@@ -3012,6 +3013,60 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           expect(await allAt(FIXED_SLOT)).toHaveLength(1)
           expect(await allAt(CHECKED_IN_SLOT)).toHaveLength(1)
           expect(await rowsAt(other, original)).toBe(0)
+        })
+
+        /** Every start of `seriesId`'s rows on `day` (UTC, the Gym slots' own date). */
+        const startsOn = async (seriesId: string, day: string): Promise<string[]> =>
+          (await eventsOf())
+            .filter((e) => e.seriesId === seriesId)
+            .map((e) => e.startAt!.toISOString())
+            .filter((iso) => iso.startsWith(day))
+        /** The new series' id, once Google ended the first copy and the other calendar listed its own. */
+        const importOther = async (): Promise<string> => {
+          await endThenImport([shared(GYM, 'gym-b')])
+          return (await linkOf('gym-b', OTHER_CAL))!.seriesId!
+        }
+        const EIGHT = 8 * 60
+        const OVERRIDE_DAY = ORIGINAL_SLOT.slice(0, 10)
+
+        it.each(['deleted in Cybond', 'moved to another day'])(
+          'a new time in Cybond leaves the whole day of a kept override %s',
+          async (as) => {
+            await firstSync()
+            const eventId = (await linkOf(OVERRIDE_ID))!.eventId!
+            const startAt = new Date('2027-01-14T23:00:00Z')
+            const endAt = new Date(startAt.getTime() + HOUR_MS)
+            await db
+              .update(events)
+              .set({ fixed: true, ...(as === 'moved to another day' && { startAt, endAt }) })
+              .where(eq(events.id, eventId))
+            const other = await importOther()
+            if (as === 'deleted in Cybond') await deleteEventFor(OWNER, { id: eventId })
+            expect(await linkOf(OVERRIDE_ID)).toMatchObject({ releasedAt: null })
+
+            const edited = await at(LATEST, () =>
+              updateSeriesFor(OWNER, { id: other, startMinutes: EIGHT }),
+            )
+
+            expect(edited).toHaveProperty('data')
+            expect(await startsOn(other, '2027-01-22')).toEqual(['2027-01-22T13:00:00.000Z'])
+            expect(await startsOn(other, OVERRIDE_DAY)).toEqual([])
+          },
+        )
+
+        it('a kept override still holds its slot once the ended series is deleted in Cybond', async () => {
+          await firstSync()
+          const override = (await linkOf(OVERRIDE_ID))!
+          await db.update(events).set({ fixed: true }).where(eq(events.id, override.eventId!))
+          const ended = (await linkOf('gym0001'))!.seriesId!
+          const other = await importOther()
+          expect(await deleteSeriesFor(OWNER, { id: ended, mode: 'keep' })).toHaveProperty('data')
+          expect(await linkOf('gym0001')).toMatchObject({ seriesId: null })
+
+          await at(LATEST, () => updateSeriesFor(OWNER, { id: other, weekdays: MON_TUE_WED_FRI }))
+
+          expect(await rowsAt(other, '2027-01-19T12:00:00Z')).toBe(1)
+          expect(await startsOn(other, OVERRIDE_DAY)).toEqual([])
         })
       })
     })

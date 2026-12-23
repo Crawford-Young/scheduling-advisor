@@ -15,10 +15,11 @@ const mockFrom = vi.hoisted(() =>
   vi.fn(() => ({ innerJoin: mockInnerJoin, leftJoin: mockLeftJoin, where: mockLinkWhere })),
 )
 const mockReleasedRows = vi.hoisted(() => vi.fn().mockResolvedValue([]))
+const mockReleasedOverrides = vi.hoisted(() => vi.fn().mockResolvedValue([]))
 vi.mock('./released-starts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./released-starts')>()),
   releasedRowStarts: mockReleasedRows,
-  releasedOverrideSlots: vi.fn().mockResolvedValue([]),
+  releasedOverrideSlots: mockReleasedOverrides,
 }))
 vi.mock('@/db', () => ({ db: { select: vi.fn(() => ({ from: mockFrom })) } }))
 
@@ -366,6 +367,29 @@ describe('importedSkipSlots', () => {
     const slots = await importedSkipSlots('user-1')
     expect(slots.get('s1')?.size).toBe(2)
     expect(mockWhere).toHaveBeenCalledTimes(1)
+  })
+
+  it('folds an ended copy’s kept override slots as the new series’ own, moved with it (#900)', async () => {
+    // Google's 12:00 UTC, moved an hour later in Cybond since.
+    mockWhere.mockResolvedValueOnce([
+      row({
+        seriesId: 's1',
+        startsAt: new Date('2027-01-04T13:00:00Z'),
+        startMinutes: 13 * HOUR_MIN,
+        importOffsetMin: HOUR_MIN,
+      }),
+    ])
+    mockReleasedOverrides.mockResolvedValueOnce([
+      { seriesId: 's1', originalStartAt: A, childEventId: null },
+      // Off the new series' rule time: no slot of its rule.
+      { seriesId: 's1', originalStartAt: new Date('2027-01-13T15:00:00Z'), childEventId: 'e1' },
+      // A series no master link read names, or none at all.
+      { seriesId: 's2', originalStartAt: B, childEventId: null },
+      { seriesId: null, originalStartAt: B, childEventId: null },
+    ])
+    expect(await importedSkipSlots('user-1')).toEqual(
+      new Map([['s1', new Set([Date.parse('2027-01-11T13:00:00Z')])]]),
+    )
   })
 
   it("reads each series' zone, offset and rule time, for where the moved rule generates", async () => {

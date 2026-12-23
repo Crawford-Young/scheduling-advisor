@@ -105,8 +105,9 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
  * the original slots of its children whose row still stands (#482,
  * `foldSkipSlots`); of the children only an `instance` one's state is read. One
  * query for the whole sweep, keyed by series id; a series with no master link
- * is absent. The fixed rows an ended copy of the meeting left behind are added
- * where they stand (#900): these slots hold their whole day, as in a sync.
+ * is absent. What an ended copy of the meeting left behind is added (#900): the
+ * original slots of the overrides it kept, folded as the series' own, and its
+ * fixed rows where they stand. A caller holds each slot's whole day (`skippedDays`).
  */
 export async function importedSkipSlots(userId: string): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
@@ -145,8 +146,18 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
       ),
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
-  const [rows, fixed] = await Promise.all([links, releasedRowStarts(userId, 'fixed')])
-  const slots = foldSkipSlots(rows)
+  const [rows, fixed, overrides] = await Promise.all([
+    links,
+    releasedRowStarts(userId, 'fixed'),
+    releasedOverrideSlots(userId),
+  ])
+  // Read on the new series' own rule and offset, as its own overrides' slots are.
+  const masters = new Map(rows.map((row) => [row.seriesId, row]))
+  const ended = overrides.flatMap(({ seriesId, ...slot }): SkipSlotRow[] => {
+    const master = seriesId === null ? undefined : masters.get(seriesId)
+    return master ? [{ ...master, ...slot }] : []
+  })
+  const slots = foldSkipSlots([...rows, ...ended])
   addStarts(slots, fixed)
   return slots
 }
@@ -160,9 +171,9 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
  * beside it from every later generation. Each holds its own instant, never
  * its day (as Google, which shows the rule's own instance on that day when the
  * row stands at another time), whatever its status. Every join is on id AND
- * user_id, the master's in its own calendar. What an ended copy of the
- * meeting still fills is added (#900), by instant too: its rows, and the
- * original slots of the overrides it kept.
+ * user_id, the master's in its own calendar. The rows an ended copy of the
+ * meeting left behind are added (#900), by instant too; its kept overrides'
+ * original slots are `importedSkipSlots`'.
  */
 export async function keptInstanceStarts(userId: string): Promise<Map<string, Set<number>>> {
   const master = alias(googleEventLinks, 'master')
@@ -184,8 +195,8 @@ export async function keptInstanceStarts(userId: string): Promise<Map<string, Se
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'instance')))
   const starts = new Map<string, Set<number>>()
-  const reads = [instances, releasedRowStarts(userId), releasedOverrideSlots(userId)]
-  for (const rows of await Promise.all(reads)) addStarts(starts, rows)
+  for (const rows of await Promise.all([instances, releasedRowStarts(userId)]))
+    addStarts(starts, rows)
   return starts
 }
 

@@ -7,7 +7,11 @@ import { db } from '@/db'
 import { checkIns, events, googleEventLinks } from '@/db/schema'
 import { DESELECTED_ETAG } from '@/lib/google-import'
 
-/** The released master links of the meeting a series master imports: one user, one iCalUID. */
+/**
+ * The released master links of the meeting a series master imports: one user, one
+ * iCalUID. One names no series once the person deleted the ended one; its kept
+ * overrides still hold their slots, as in a sync.
+ */
 function endedCopy() {
   const released = alias(googleEventLinks, 'released')
   const on = and(
@@ -16,7 +20,7 @@ function endedCopy() {
     eq(released.kind, 'series'),
     isNotNull(released.releasedAt),
     ne(released.etag, DESELECTED_ETAG),
-    ne(released.seriesId, googleEventLinks.seriesId),
+    or(isNull(released.seriesId), ne(released.seriesId, googleEventLinks.seriesId)),
   )
   return { released, on }
 }
@@ -65,12 +69,19 @@ export function releasedRowStarts(userId: string, only?: 'fixed') {
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
 }
 
-/** By imported series id, the original slots of the overrides an ended copy of its meeting kept. */
+/**
+ * By imported series id, the original slots of the overrides an ended copy of its
+ * meeting kept, each with its row's id: null once the person deleted that row.
+ */
 export function releasedOverrideSlots(userId: string) {
   const { released, on } = endedCopy()
   const override = alias(googleEventLinks, 'override')
   return db
-    .select({ seriesId: googleEventLinks.seriesId, startAt: override.originalStartAt })
+    .select({
+      seriesId: googleEventLinks.seriesId,
+      originalStartAt: override.originalStartAt,
+      childEventId: override.eventId,
+    })
     .from(googleEventLinks)
     .innerJoin(released, on)
     .innerJoin(
