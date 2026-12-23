@@ -23,10 +23,12 @@ import {
   type RruleUnsupportedReason,
 } from '@/lib/google-rrule'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import type { Visibility } from '@/lib/schemas/visibility'
 import {
   HORIZON_WEEKS,
   MINUTES_PER_HOUR,
   generateSeriesSeeds,
+  localDayKeys,
   ruleEditWindow,
   slotEnd,
   wallClockToUtc,
@@ -150,6 +152,30 @@ export interface TargetEvent {
    * donor's target and its series' occurrences (#901).
    */
   readonly checkedIn?: boolean
+  /**
+   * The row's own sharing, read for a linked series' occurrences: a rebuild
+   * regenerates no session looser than the one it replaces (`SharingFloor`).
+   * Absent (a target read elsewhere): it sets no floor.
+   */
+  readonly visibility?: Visibility
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+  /** The stored detail blocks, read loosely: only each block's `id` and `shared` count. */
+  readonly details?: unknown
+}
+
+/**
+ * The strictest sharing of the loose rows a rebuild's clear removes on one
+ * local day: the row generation writes there again shows no more than they
+ * did. The level is the strictest of theirs; location, description and a
+ * block are shown only where every one of them showed it.
+ */
+export interface SharingFloor {
+  readonly visibility: Visibility
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  /** The ids of the blocks every one of them shared. */
+  readonly sharedBlockIds: ReadonlySet<string>
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -259,7 +285,17 @@ export interface UidFill {
 export type EventFields = Pick<
   EventInsert,
   'title' | 'description' | 'location' | 'startAt' | 'endAt' | 'allDay'
->
+> &
+  GooglePrivacy
+
+/**
+ * Google's own private or confidential flag, as the level it sets: the
+ * stricter of Google's and Cybond's wins, and none is stricter than private,
+ * so Google's sets it and any other Google level leaves the person's own.
+ */
+interface GooglePrivacy {
+  readonly visibility?: 'private'
+}
 
 /**
  * One series whose occurrences sync.ts plans with `planSeriesGeneration`
@@ -279,6 +315,18 @@ export interface SeriesGeneration {
   readonly keptStartAtMs: ReadonlySet<number>
   /** A changed rule: the series' upcoming loose occurrences are replaced by the batch. */
   readonly rebuild: boolean
+  /**
+   * A rebuild's floors, by `localDayKeys` key in the series' zone: the row
+   * generated on a day the clear empties is never looser than what stood
+   * there (`withGenerations`). Absent or empty: no floor.
+   */
+  readonly floors?: ReadonlyMap<string, SharingFloor>
+  /**
+   * A rebuild's kept days, as `localDayKeys` keys in the series' zone: the
+   * days of the upcoming rows its clear keeps (completed, checked in or fixed,
+   * `clearKeptStarts`). No second row lands on one, at any time.
+   */
+  readonly keptDays?: ReadonlySet<string>
 }
 
 /**
@@ -465,7 +513,76 @@ export function generationOptions(generation: SeriesGeneration, now: Date): Gene
     skipStartAtMs,
     skipStartedDay: true,
     replacing: { after: now, keepFixed: true, keptStartAtMs },
+    ...(generation.keptDays && generation.keptDays.size > 0
+      ? { skipLocalDays: generation.keptDays }
+      : {}),
   }
+}
+
+/** Visibility levels, loosest first. */
+const STRICTNESS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
+
+/** The stricter of two visibility levels. */
+export function stricterVisibility(a: Visibility, b: Visibility): Visibility {
+  return STRICTNESS.indexOf(a) >= STRICTNESS.indexOf(b) ? a : b
+}
+
+/** The ids of the stored blocks marked shared; a malformed list shares none. */
+function sharedBlockIds(details: unknown): Set<string> {
+  const ids = new Set<string>()
+  if (!Array.isArray(details)) return ids
+  for (const block of details as unknown[]) {
+    if (typeof block !== 'object' || block === null) continue
+    const { id, shared } = block as { readonly id?: unknown; readonly shared?: unknown }
+    if (shared === true && typeof id === 'string') ids.add(id)
+  }
+  return ids
+}
+
+/** A row's sharing as a floor, or null when the read carried none. */
+function floorOf(row: TargetEvent): SharingFloor | null {
+  if (row.visibility === undefined) return null
+  return {
+    visibility: row.visibility,
+    locationVisible: row.locationVisible === true,
+    descriptionVisible: row.descriptionVisible === true,
+    sharedBlockIds: sharedBlockIds(row.details),
+  }
+}
+
+/** The stricter of two floors: each field the stricter way. */
+function stricterFloor(a: SharingFloor, b: SharingFloor): SharingFloor {
+  return {
+    visibility: stricterVisibility(a.visibility, b.visibility),
+    locationVisible: a.locationVisible && b.locationVisible,
+    descriptionVisible: a.descriptionVisible && b.descriptionVisible,
+    sharedBlockIds: new Set([...a.sharedBlockIds].filter((id) => b.sharedBlockIds.has(id))),
+  }
+}
+
+/** A generated row, shown no more than `floor` allows. */
+function withinFloor(row: EventInsert, floor: SharingFloor): EventInsert {
+  return {
+    ...row,
+    visibility: stricterVisibility(row.visibility ?? 'private', floor.visibility),
+    locationVisible: row.locationVisible === true && floor.locationVisible,
+    descriptionVisible: row.descriptionVisible === true && floor.descriptionVisible,
+    details: (row.details ?? []).map((block) =>
+      block.shared && !floor.sharedBlockIds.has(block.id) ? { ...block, shared: false } : block,
+    ),
+  }
+}
+
+/** A generation's rows, each held to the floor of its local day (`SeriesGeneration.floors`). */
+function flooredRows(generation: SeriesGeneration | undefined, rows: EventInsert[]): EventInsert[] {
+  const floors = generation?.floors
+  if (!floors || floors.size === 0) return rows
+  const timeZone = generation.series.timeZone
+  return rows.map((row) => {
+    const [day] = localDayKeys(timeZone, [row.startAt!.getTime()])
+    const floor = floors.get(day!)
+    return floor ? withinFloor(row, floor) : row
+  })
 }
 
 /** The plan with each series' generated rows appended and its mark stored. */
@@ -484,7 +601,15 @@ export function withGenerations(
       ...u,
       fields: { ...u.fields, ...mark(u.id) },
     })),
-    eventInserts: [...plan.eventInserts, ...[...results.values()].flatMap((r) => r.rows)],
+    eventInserts: [
+      ...plan.eventInserts,
+      ...[...results].flatMap(([id, r]) =>
+        flooredRows(
+          plan.generations.find((g) => g.series.id === id),
+          r.rows,
+        ),
+      ),
+    ],
   }
 }
 
@@ -534,7 +659,15 @@ export function eventFields(item: GoogleEvent, timeZone: string): EventFields | 
     startAt,
     endAt,
     allDay,
+    ...googlePrivacy(item),
   }
+}
+
+/** Google's private or confidential flag as a level (`GooglePrivacy`); nothing for any other. */
+export function googlePrivacy(item: GoogleEvent): GooglePrivacy {
+  return item.visibility === 'private' || item.visibility === 'confidential'
+    ? { visibility: 'private' }
+    : {}
 }
 
 /** What a uid key is built from: a stored link's columns, or a listed item's. */
@@ -1501,6 +1634,7 @@ export function planSync(input: SyncState): SyncPlan {
   /** An RDATE occurrence's row: the master's text, at `at`, as long as the series' slots. */
   const rdateFields = (item: Item, mapped: MappedGoogleSeries, at: Date): EventFields => ({
     ...masterText(item),
+    ...googlePrivacy(item),
     startAt: at,
     endAt: rdateEnd(mapped, at),
     allDay: false,
@@ -1596,7 +1730,7 @@ export function planSync(input: SyncState): SyncPlan {
       // The row is the new series' occurrence: counted with it, not as an update.
       if (exact && edited && changeable(row, now)) {
         const times = sameEnd ? {} : { startAt: at, endAt: end }
-        const fields = { ...masterText(item), ...times }
+        const fields = { ...masterText(item), ...googlePrivacy(item), ...times }
         plan.eventUpdates.push({ id: row.id, fields, adoption: true })
       }
     }
@@ -1664,7 +1798,7 @@ export function planSync(input: SyncState): SyncPlan {
       write(linkWrite(link, current ? { state: 'detached' } : DELETED, item.etag))
       return
     }
-    const fields = seriesFields(item, mapped)
+    const fields = { ...seriesFields(item, mapped), ...googlePrivacy(item) }
     const exdates = mapped.exdates.map((d) => d.toISOString())
     const donated = merge.donated.has(link.googleEventId)
     if (!donated || !importedAs(current, fields, link.exdates, exdates)) {
@@ -2014,6 +2148,28 @@ export function planSync(input: SyncState): SyncPlan {
     return kept
   }
 
+  /**
+   * What a rebuilt series' clear leaves, by local day in its new zone: the
+   * days of the rows it keeps (`keptDays`, so no second row lands beside one
+   * whatever the new time), and the floor of the loose rows it removes
+   * (`floors`: upcoming, pending, unfixed, unchecked and named by no link), so
+   * the session written there again is never looser than the person left it.
+   */
+  const rebuildHolds = (series: PlannedSeries): Pick<SeriesGeneration, 'floors' | 'keptDays'> => {
+    const floors = new Map<string, SharingFloor>()
+    for (const row of state.events.values()) {
+      if (row.seriesId !== series.id || rowLinks.has(row.id) || row.startAt === null) continue
+      if (row.startAt.getTime() <= now.getTime() || row.status !== 'pending') continue
+      if (row.fixed || row.checkedIn === true) continue
+      const floor = floorOf(row)
+      if (floor === null) continue
+      const [day] = localDayKeys(series.timeZone, [row.startAt.getTime()])
+      const prior = floors.get(day!)
+      floors.set(day!, prior ? stricterFloor(prior, floor) : floor)
+    }
+    return { floors, keptDays: localDayKeys(series.timeZone, clearKeptStarts(series.id)) }
+  }
+
   const kept = keptStarts()
   plan.links.push(...written.values())
   // A donor link the plan drops moves here first too (#773): the batch's drop
@@ -2041,6 +2197,7 @@ export function planSync(input: SyncState): SyncPlan {
     generations: generations.map((g) => ({
       ...g,
       keptStartAtMs: kept.get(g.series.id) ?? new Set<number>(),
+      ...(g.rebuild ? rebuildHolds(g.series) : {}),
     })),
     summary: { ...counts },
     unknownKinds,

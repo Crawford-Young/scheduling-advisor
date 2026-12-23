@@ -6,7 +6,7 @@ import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
-import { generateSeriesSeeds, ruleEditWindow } from '@/lib/series-generation'
+import { generateSeriesSeeds, localDayKeys, ruleEditWindow } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import {
@@ -18,12 +18,14 @@ import {
   instantOf,
   listedWhole,
   generationOptions,
+  googlePrivacy,
   matchKey,
   needsAdoptionList,
   needsSlot,
   needsUidBackfill,
   planSync,
   seriesMatchKey,
+  stricterVisibility,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -2039,6 +2041,194 @@ describe('generationOptions and withGenerations', () => {
     const untouched = withGenerations(plan, new Map())
     expect(untouched.seriesInserts[0]!.generatedThrough).toBeNull()
     expect(untouched.seriesUpdates[0]!.fields).not.toHaveProperty('generatedThrough')
+  })
+})
+
+describe('a Google update never loosens a session', () => {
+  const at = (iso: string): Date => new Date(iso)
+  const dayOf = (iso: string): string => [...localDayKeys(TZ, [at(iso).getTime()])][0]!
+  const note = (id: string, shared: boolean) => ({ id, kind: 'note' as const, text: id, shared })
+  const master = link('gym0001', { kind: 'series', seriesId: 's1' })
+  const s1 = (
+    id: string,
+    iso: string,
+    fields: Partial<TargetEvent> = {},
+  ): [string, TargetEvent] => [
+    id,
+    event(id, { seriesId: 's1', startAt: at(iso), endAt: at(iso), ...fields }),
+  ]
+  const shared = { visibility: 'public', locationVisible: true, descriptionVisible: true } as const
+  const rebuilt = (): ReturnType<typeof planSync> =>
+    planSync(
+      state({
+        firstSync: false,
+        items: [{ ...GYM, etag: '"new"' }],
+        links: map<LinkRow>([
+          ['gym0001', master],
+          [
+            'ov',
+            link('ov', {
+              kind: 'override',
+              eventId: 'linked',
+              recurringEventId: 'gym0001',
+              originalStartAt: at('2027-01-25T12:00:00Z'),
+            }),
+          ],
+        ]),
+        series: map([['s1', seriesRow('s1')]]),
+        events: new Map<string, TargetEvent>([
+          // Two loose rows on one local day: the floor is the strictest of each field.
+          s1('busy', '2027-01-11T12:00:00Z', {
+            visibility: 'busy',
+            locationVisible: true,
+            descriptionVisible: true,
+            details: [note('n1', true), note('n2', true)],
+          }),
+          s1('friends', '2027-01-11T23:00:00Z', {
+            visibility: 'friends',
+            locationVisible: false,
+            descriptionVisible: false,
+            details: [note('n1', true), null, 'text', { id: 7, shared: true }, note('n3', false)],
+          }),
+          s1('third', '2027-01-11T20:00:00Z', {
+            ...shared,
+            locationVisible: false,
+            details: [note('n1', true)],
+          }),
+          // Stored details that are no list share no block.
+          s1('malformed', '2027-01-22T12:00:00Z', { ...shared, details: 'oops' }),
+          // A row read without its sharing sets no floor.
+          s1('unread', '2027-01-13T12:00:00Z'),
+          // The rows the clear keeps set no floor: their days are kept instead.
+          s1('done', '2027-01-15T12:00:00Z', { ...shared, status: 'completed' }),
+          s1('checked', '2027-01-18T12:00:00Z', { ...shared, checkedIn: true }),
+          s1('fixed', '2027-01-20T12:00:00Z', { ...shared, fixed: true }),
+          // Neither does a started, linked, unplaced or other series' row.
+          s1('past', '2027-01-04T12:00:00Z', shared),
+          s1('linked', '2027-01-25T12:00:00Z', shared),
+          s1('unplaced', '2027-01-27T12:00:00Z', { ...shared, startAt: null }),
+          [
+            'other',
+            event('other', { ...shared, seriesId: 's2', startAt: at('2027-01-29T12:00Z') }),
+          ],
+        ]),
+      }),
+    )
+
+  it('orders the levels loosest first: the stricter of two always wins', () => {
+    expect(stricterVisibility('public', 'friends')).toBe('friends')
+    expect(stricterVisibility('busy', 'friends')).toBe('busy')
+    expect(stricterVisibility('private', 'busy')).toBe('private')
+    expect(stricterVisibility('public', 'public')).toBe('public')
+  })
+
+  it("reads Google's private and confidential flags as private, and nothing else", () => {
+    expect(googlePrivacy({ visibility: 'private' })).toEqual({ visibility: 'private' })
+    expect(googlePrivacy({ visibility: 'confidential' })).toEqual({ visibility: 'private' })
+    expect(googlePrivacy({ visibility: 'default' })).toEqual({})
+    expect(googlePrivacy({ visibility: 'public' })).toEqual({})
+    expect(googlePrivacy({})).toEqual({})
+    expect(eventFields({ ...DENTIST, visibility: 'confidential' }, TZ)).toMatchObject({
+      visibility: 'private',
+    })
+    expect(eventFields(DENTIST, TZ)).not.toHaveProperty('visibility')
+  })
+
+  it("makes a series private when Google marks its master so, and leaves it when it doesn't", () => {
+    const update = (item: GoogleEvent): SyncPlan['seriesUpdates'] =>
+      planSync(
+        state({
+          firstSync: false,
+          items: [item],
+          links: map<LinkRow>([['gym0001', master]]),
+          series: map([['s1', seriesRow('s1', { visibility: 'public' })]]),
+        }),
+      ).seriesUpdates
+    expect(update({ ...GYM, etag: '"new"', visibility: 'private' })[0]!.fields).toMatchObject({
+      visibility: 'private',
+    })
+    expect(update({ ...GYM, etag: '"new"' })[0]!.fields).not.toHaveProperty('visibility')
+  })
+
+  it("floors each local day a rebuild's clear empties at the strictest row that stood there", () => {
+    const [generation] = rebuilt().generations
+    expect(generation).toMatchObject({ rebuild: true, series: { id: 's1' } })
+    expect(generation!.floors).toEqual(
+      new Map([
+        [
+          dayOf('2027-01-11T12:00:00Z'),
+          {
+            visibility: 'busy',
+            locationVisible: false,
+            descriptionVisible: false,
+            sharedBlockIds: new Set(['n1']),
+          },
+        ],
+        [dayOf('2027-01-22T12:00:00Z'), { ...shared, sharedBlockIds: new Set() }],
+      ]),
+    )
+  })
+
+  it('keeps the days of the rows the clear keeps, so no second row lands on one', () => {
+    const [generation] = rebuilt().generations
+    const keptDays = new Set(
+      ['2027-01-15T12:00:00Z', '2027-01-18T12:00:00Z', '2027-01-20T12:00:00Z'].map(dayOf),
+    )
+    expect(generation!.keptDays).toEqual(keptDays)
+    expect(generationOptions(generation!, NOW)).toMatchObject({ skipLocalDays: keptDays })
+  })
+
+  it('a new series carries neither: it has no rows to replace', () => {
+    const plan = planSync(state({ items: [GYM] }))
+    expect(plan.generations[0]).toMatchObject({ rebuild: false })
+    expect(plan.generations[0]).not.toHaveProperty('floors')
+    expect(plan.generations[0]).not.toHaveProperty('keptDays')
+  })
+
+  it('writes each generated row no looser than its day’s floor, and leaves other days be', () => {
+    const plan = rebuilt()
+    const base = { userId: 'u1', seriesId: 's1', title: 'Gym' }
+    const row = (iso: string, fields: object) => ({
+      ...base,
+      startAt: at(iso),
+      endAt: at(iso),
+      ...fields,
+    })
+    const loose = row('2027-01-11T12:00:00Z', {
+      ...shared,
+      details: [note('n1', true), note('n2', true), note('n4', false)],
+    })
+    const bare = row('2027-01-11T13:00:00Z', {})
+    const friends = row('2027-01-22T12:00:00Z', {
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: false,
+      details: [note('n1', true)],
+    })
+    const free = row('2027-01-13T12:00:00Z', { ...shared, details: [note('n1', true)] })
+    const mark = at('2027-03-02T00:00:00Z')
+    const out = withGenerations(
+      plan,
+      new Map([['s1', { rows: [loose, bare, friends, free], generatedThrough: mark }]]),
+    )
+    expect(out.eventInserts.slice(plan.eventInserts.length)).toEqual([
+      {
+        ...loose,
+        visibility: 'busy',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [note('n1', true), note('n2', false), note('n4', false)],
+      },
+      {
+        ...bare,
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [],
+      },
+      { ...friends, details: [note('n1', false)] },
+      free,
+    ])
   })
 })
 

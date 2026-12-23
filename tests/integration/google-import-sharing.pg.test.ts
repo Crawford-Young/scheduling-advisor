@@ -1,0 +1,351 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// A Google change to an imported series rebuilds it: the sync's series clear
+// deletes its loose upcoming rows and generation writes them again from the
+// series. Run here against a real Postgres, so the clear, generation and the
+// batch all run: a session the person made stricter than its series by hand
+// (visibility, location, description, a block's Shared switch) stays exactly as
+// strict after any kind of Google change, a rebuild puts no second row on a
+// kept session's day, and Google's own private or confidential flag wins over
+// a looser Cybond level. Only the Google read client, `next/cache` and
+// `server-only` are mocked.
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+const read = vi.hoisted(() => ({
+  listGoogleCalendars: vi.fn(),
+  listGoogleEvents: vi.fn(),
+  listGoogleEventsByUid: vi.fn(),
+  listGoogleInstances: vi.fn(),
+}))
+vi.mock('@/server/services/impl/google-calendar-read', () => read)
+
+import { and, asc, eq, gt } from 'drizzle-orm'
+import { db } from '@/db'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { Visibility } from '@/lib/schemas/visibility'
+import { syncGoogleCalendar } from '@/server/google-import/sync'
+import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import { resetDatabase } from '../e2e/support/database'
+
+const OWNER = '77000000-0000-4000-8000-000000001101'
+const CAL = 'sharing@example.com'
+const MASTER_ID = 'share0001'
+const ONE_OFF_ID = 'share0002'
+const MS_PER_HOUR = 3_600_000
+const MS_PER_DAY = 24 * MS_PER_HOUR
+
+/** The first sync's clock, then the Google change's an hour later. */
+const NOW = new Date('2027-01-05T12:00:00Z')
+const LATER = new Date('2027-01-05T13:00:00Z')
+
+/** Upcoming 07:00 UTC sessions of the daily series. */
+const TIGHTENED_SLOT = new Date('2027-01-07T07:00:00Z')
+const SWITCHED_OFF_SLOT = new Date('2027-01-08T07:00:00Z')
+const CHECKED_IN_SLOT = new Date('2027-01-09T07:00:00Z')
+/** The rule change moves every session an hour later. */
+const MOVED_MS = MS_PER_HOUR
+
+const NOTE_ID = 'note-1'
+const SHARED_NOTE: DetailBlock[] = [{ id: NOTE_ID, kind: 'note', text: 'Warm up', shared: true }]
+const HIDDEN_NOTE: DetailBlock[] = [{ id: NOTE_ID, kind: 'note', text: 'Warm up', shared: false }]
+
+/** Strictest last: a row is looser than another when its level comes earlier. */
+const STRICTNESS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
+
+const MASTER: GoogleEvent = {
+  id: MASTER_ID,
+  etag: '"1"',
+  status: 'confirmed',
+  summary: 'Run',
+  description: 'Easy pace',
+  location: 'The park',
+  iCalUID: `${MASTER_ID}@google.com`,
+  start: { dateTime: '2027-01-01T07:00:00Z', timeZone: 'UTC' },
+  end: { dateTime: '2027-01-01T08:00:00Z', timeZone: 'UTC' },
+  recurrence: ['RRULE:FREQ=DAILY'],
+}
+
+const ONE_OFF: GoogleEvent = {
+  id: ONE_OFF_ID,
+  etag: '"1"',
+  status: 'confirmed',
+  summary: 'Dentist',
+  location: 'Main street',
+  iCalUID: `${ONE_OFF_ID}@google.com`,
+  start: { dateTime: '2027-01-12T15:00:00Z' },
+  end: { dateTime: '2027-01-12T16:00:00Z' },
+}
+
+function listed(items: readonly GoogleEvent[], nextSyncToken: string) {
+  return { kind: 'events', events: items, nextSyncToken } as const
+}
+
+beforeAll(async () => {
+  await resetDatabase()
+  await db
+    .insert(users)
+    .values({ id: OWNER, email: 'pg-1101@example.test', name: 'Owner', username: 'pg_1101' })
+})
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  read.listGoogleCalendars.mockResolvedValue([])
+  read.listGoogleEventsByUid.mockResolvedValue([])
+  read.listGoogleInstances.mockResolvedValue([])
+  await db.delete(googleImportCalendars).where(eq(googleImportCalendars.userId, OWNER))
+  await db.delete(checkIns).where(eq(checkIns.userId, OWNER))
+  await db.delete(events).where(eq(events.userId, OWNER))
+  await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+})
+
+interface Sharing {
+  readonly visibility: Visibility
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  readonly details: readonly DetailBlock[]
+}
+
+const SERIES_SHARING: Sharing = {
+  visibility: 'public',
+  locationVisible: true,
+  descriptionVisible: true,
+  details: SHARED_NOTE,
+}
+
+async function seriesIdOf(googleEventId: string): Promise<string> {
+  const [link] = await db
+    .select({ seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(
+      and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.googleEventId, googleEventId)),
+    )
+  return link!.seriesId!
+}
+
+async function rowAt(seriesId: string, startAt: Date) {
+  const [row] = await db
+    .select()
+    .from(events)
+    .where(
+      and(eq(events.userId, OWNER), eq(events.seriesId, seriesId), eq(events.startAt, startAt)),
+    )
+  return row!
+}
+
+async function upcomingOf(seriesId: string) {
+  return db
+    .select()
+    .from(events)
+    .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId), gt(events.startAt, LATER)))
+    .orderBy(asc(events.startAt))
+}
+
+/**
+ * The first sync of the daily master (and a one-off), then the person shares
+ * the series and every session of it (public, place and description shown,
+ * the note shared) and makes two sessions stricter by hand: one busy with its
+ * place hidden, one with its description and note hidden. A third session is
+ * private and checked in.
+ */
+async function importShared() {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId: CAL,
+    summary: CAL,
+    timeZone: 'UTC',
+    accessRole: 'owner',
+    selected: true,
+  })
+  read.listGoogleEvents.mockResolvedValueOnce(listed([MASTER, ONE_OFF], 'token-1'))
+  expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+  const seriesId = await seriesIdOf(MASTER_ID)
+  await db
+    .update(eventSeries)
+    .set({ ...SERIES_SHARING, details: [...SHARED_NOTE] })
+    .where(eq(eventSeries.id, seriesId))
+  await db
+    .update(events)
+    .set({ ...SERIES_SHARING, details: [...SHARED_NOTE] })
+    .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+  const tightened = await rowAt(seriesId, TIGHTENED_SLOT)
+  await db
+    .update(events)
+    .set({ visibility: 'busy', locationVisible: false })
+    .where(eq(events.id, tightened.id))
+  const switchedOff = await rowAt(seriesId, SWITCHED_OFF_SLOT)
+  await db
+    .update(events)
+    .set({ descriptionVisible: false, details: [...HIDDEN_NOTE] })
+    .where(eq(events.id, switchedOff.id))
+  const checkedIn = await rowAt(seriesId, CHECKED_IN_SLOT)
+  await db.update(events).set({ visibility: 'private' }).where(eq(events.id, checkedIn.id))
+  await db.insert(checkIns).values({
+    userId: OWNER,
+    eventId: checkedIn.id,
+    seriesId,
+    occurredAt: CHECKED_IN_SLOT,
+    results: [],
+  })
+  return { seriesId, checkedInId: checkedIn.id }
+}
+
+function sharingOf(row: Sharing): Sharing {
+  return {
+    visibility: row.visibility,
+    locationVisible: row.locationVisible,
+    descriptionVisible: row.descriptionVisible,
+    details: row.details,
+  }
+}
+
+/** True when `row` shows something `than` does not: a looser level, a field or a block. */
+function looser(row: Sharing, than: Sharing): boolean {
+  const sharedIds = new Set(than.details.filter((b) => b.shared).map((b) => b.id))
+  return (
+    STRICTNESS.indexOf(row.visibility) < STRICTNESS.indexOf(than.visibility) ||
+    (row.locationVisible && !than.locationVisible) ||
+    (row.descriptionVisible && !than.descriptionVisible) ||
+    row.details.some((b) => b.shared && !sharedIds.has(b.id))
+  )
+}
+
+/** The day (UTC, the series' zone) of an instant. */
+function dayOf(at: Date): number {
+  return Math.floor(at.getTime() / MS_PER_DAY)
+}
+
+/** The master after each kind of Google change; each gets a new etag. */
+const CHANGES: readonly (readonly [string, GoogleEvent, number])[] = [
+  // A guest added or removed: nothing the import reads changes, but the etag does.
+  ['an attendee-only change', { ...MASTER, etag: '"2"' }, 0],
+  ['a title-only change', { ...MASTER, etag: '"2"', summary: 'Long run' }, 0],
+  [
+    'a rule change (a new time)',
+    {
+      ...MASTER,
+      etag: '"2"',
+      start: { dateTime: '2027-01-01T08:00:00Z', timeZone: 'UTC' },
+      end: { dateTime: '2027-01-01T09:00:00Z', timeZone: 'UTC' },
+    },
+    MOVED_MS,
+  ],
+]
+
+describe('a Google change never loosens a session the person made stricter', () => {
+  it.each(CHANGES)('%s keeps each hand-set session as strict', async (_, changed, shift) => {
+    const { seriesId } = await importShared()
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const tightened = await rowAt(seriesId, new Date(TIGHTENED_SLOT.getTime() + shift))
+    expect(sharingOf(tightened)).toEqual({
+      ...SERIES_SHARING,
+      visibility: 'busy',
+      locationVisible: false,
+    })
+    const switchedOff = await rowAt(seriesId, new Date(SWITCHED_OFF_SLOT.getTime() + shift))
+    expect(sharingOf(switchedOff)).toEqual({
+      ...SERIES_SHARING,
+      descriptionVisible: false,
+      details: HIDDEN_NOTE,
+    })
+    // Google's change itself still lands on the strict sessions.
+    expect(tightened.title).toBe(changed.summary)
+    expect(switchedOff.title).toBe(changed.summary)
+  })
+
+  it.each(CHANGES)('%s adds no second row beside a kept session', async (_, changed) => {
+    const { seriesId, checkedInId } = await importShared()
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    const days = rows.map((row) => dayOf(row.startAt!))
+    expect(new Set(days).size).toBe(days.length)
+    // The checked-in private session is the only row on its day.
+    expect(rows.filter((row) => dayOf(row.startAt!) === dayOf(CHECKED_IN_SLOT))).toEqual([
+      expect.objectContaining({ id: checkedInId, visibility: 'private' }),
+    ])
+  })
+
+  it.each(CHANGES)(
+    '%s leaves no session looser than its series but those set looser by hand',
+    async (_, changed) => {
+      const { seriesId } = await importShared()
+      read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+      expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+      const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
+      const rows = await upcomingOf(seriesId)
+      expect(rows.length).toBeGreaterThan(CHANGES.length)
+      expect(rows.filter((row) => looser(row, series!))).toEqual([])
+    },
+  )
+})
+
+describe("Google's private flag wins over a looser Cybond level", () => {
+  it('a master made private makes its series and every rebuilt session private', async () => {
+    const { seriesId } = await importShared()
+    const changed = { ...MASTER, etag: '"2"', visibility: 'private' }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
+    expect(series!.visibility).toBe('private')
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(CHANGES.length)
+    expect(rows.filter((row) => row.visibility !== 'private')).toEqual([])
+  })
+
+  it('a one-off the person shared becomes private when Google marks it confidential', async () => {
+    await importShared()
+    const [link] = await db
+      .select({ eventId: googleEventLinks.eventId })
+      .from(googleEventLinks)
+      .where(
+        and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.googleEventId, ONE_OFF_ID)),
+      )
+    await db
+      .update(events)
+      .set({ visibility: 'public', locationVisible: true })
+      .where(eq(events.id, link!.eventId!))
+    const changed = { ...ONE_OFF, etag: '"2"', visibility: 'confidential' }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const [row] = await db.select().from(events).where(eq(events.id, link!.eventId!))
+    expect(row!.visibility).toBe('private')
+  })
+
+  it('a Google default level keeps the Cybond level the person set', async () => {
+    await importShared()
+    const [link] = await db
+      .select({ eventId: googleEventLinks.eventId })
+      .from(googleEventLinks)
+      .where(
+        and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.googleEventId, ONE_OFF_ID)),
+      )
+    await db.update(events).set({ visibility: 'friends' }).where(eq(events.id, link!.eventId!))
+    const changed = { ...ONE_OFF, etag: '"2"', visibility: 'default', summary: 'Dentist, moved' }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const [row] = await db.select().from(events).where(eq(events.id, link!.eventId!))
+    expect(row).toMatchObject({ visibility: 'friends', title: 'Dentist, moved' })
+  })
+})

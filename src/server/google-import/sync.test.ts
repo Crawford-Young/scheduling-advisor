@@ -1177,9 +1177,10 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const [occurrences] = callsMatching(OCCURRENCE_READ)
-    // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771).
+    // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771); and each
+    // row's own sharing, the floor of the row a rebuild writes on its day.
     expect(shape(occurrences!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "visibility", "location_visible", "description_visible", "details" from "events" /,
     )
     expect(shape(occurrences!.sql)).toMatch(
       /where \("events"\."user_id" = \? and "events"\."series_id" in \(\?\) and "events"\."start_at" >= \?\)$/,
@@ -4273,9 +4274,10 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(occurrences).toHaveLength(1)
     expect(occurrences[0]!.params).toEqual(expect.arrayContaining([USER, SERIES]))
     expect(occurrences[0]!.params).not.toContain('pending')
-    // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813).
+    // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813),
+    // and their sharing, so a rebuild of the moved series loosens none.
     expect(shape(occurrences[0]!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "visibility", "location_visible", "description_visible", "details" from "events" /,
     )
     expect(callsMatching(DONOR_TARGET_READ)).toEqual([])
     expect(vi.mocked(planSync).mock.calls[0]![0].series.get(SERIES)).toMatchObject({ id: SERIES })
