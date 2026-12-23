@@ -63,7 +63,7 @@ export function codeEmail(to: string, purpose: EmailCodePurpose, { id, code }: I
       `Your code to ${CODE_FOR[purpose]}:`,
       code,
       `It works once, for ${EMAIL_CODE_MINUTES} minutes, on the device that asked for it. Never give it to anyone.`,
-      'If you did not ask for it, someone else can sign in to the Google account you use with Cybond. Change its password.',
+      'If you did not ask for it, someone else can sign in to your Cybond account. Change the password of the Google account or email inbox you sign in with.',
     ),
     idempotencyKey: `code-${id}`,
   }
@@ -83,7 +83,7 @@ export function warningEmail(
       'Someone signed in to your Cybond account and asked to reset its second step, because they no longer have your passkey, authenticator app or recovery codes.',
       `If this was you, come back in ${RESET_WAIT_HOURS} hours, on ${whenFrom(readyAt, timeZone)}. Sign in and finish it within ${RESET_FINISH_DAYS} days. Finishing signs every device out and disconnects your calendars and connected apps. Your events, goals and history stay.`,
       `If this was not you, cancel it now:\n${cancelUrl}`,
-      'Then change the password of the Google account you use with Cybond.',
+      'Then change the password of the Google account or email inbox you sign in with.',
     ),
     idempotencyKey: `reset-warning-${id}`,
   }

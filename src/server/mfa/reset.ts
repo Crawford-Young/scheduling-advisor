@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { and, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import {
-  accounts,
   authSessions,
   authenticatorApps,
   mfaResets,
@@ -12,6 +11,7 @@ import {
   recoveryCodes,
   users,
 } from '@/db/schema'
+import { signsInWithGoogle } from '@/server/auth/google-account'
 import type { OpenSession } from '@/server/auth/session'
 import {
   forgetConnectionsSql,
@@ -58,13 +58,7 @@ export async function resetNeedsGoogle({
   user,
   byEmailCode,
 }: Pick<OpenSession, 'user' | 'byEmailCode'>): Promise<boolean> {
-  if (!byEmailCode) return false
-  const [google] = await db
-    .select({ userId: accounts.userId })
-    .from(accounts)
-    .where(and(eq(accounts.userId, user.id), eq(accounts.provider, 'google')))
-    .limit(1)
-  return google !== undefined
+  return byEmailCode && (await signsInWithGoogle(user.id))
 }
 
 const hours = (n: number): SQL => sql`make_interval(hours => ${n}::int)`

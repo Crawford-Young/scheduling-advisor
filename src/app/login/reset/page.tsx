@@ -6,7 +6,13 @@ import { ResetStep } from '@/components/login/reset-step'
 import { StepPage } from '@/components/login/step-page'
 import { DEFAULT_LOGIN_REDIRECT, LOGIN_PATH, SET_UP_PATH, VERIFY_PATH } from '@/lib/login-callback'
 import { Button } from '@/lib/ui'
-import { isReady, openResetOf, RESET_FINISH_DAYS, RESET_WAIT_HOURS } from '@/server/mfa/reset'
+import {
+  isReady,
+  openResetOf,
+  RESET_FINISH_DAYS,
+  RESET_WAIT_HOURS,
+  resetNeedsGoogle,
+} from '@/server/mfa/reset'
 import { when, whenFrom } from '@/server/mfa/reset-emails'
 import { addresseeOf, canReset } from '@/server/mfa/reset-notices'
 
@@ -30,7 +36,7 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
   if (session === null) redirect(LOGIN_PATH)
   if (mustSetUp) redirect(SET_UP_PATH)
   if (!pending) redirect(DEFAULT_LOGIN_REDIRECT)
-  if (!canReset(session)) redirect(VERIFY_PATH)
+  if (!canReset(session) || (await resetNeedsGoogle(session))) redirect(VERIFY_PATH)
   const [reset, { email, timeZone }] = await Promise.all([
     openResetOf(session.user.id),
     addresseeOf(session.user.id),
@@ -59,7 +65,7 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
   return (
     <StepPage
       title="Your reset has started"
-      intro={`Come back on ${whenFrom(reset.readyAt, timeZone)}. Sign in with Google and choose "Finish your reset". You then have ${RESET_FINISH_DAYS} days. ${FOUND_IT}`}
+      intro={`Come back on ${whenFrom(reset.readyAt, timeZone)}. Sign in and choose "Finish your reset". You then have ${RESET_FINISH_DAYS} days. ${FOUND_IT}`}
     >
       <Button asChild variant="outline" className="min-h-11 w-full">
         <Link href={VERIFY_PATH}>Go back</Link>

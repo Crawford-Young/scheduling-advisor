@@ -1,16 +1,19 @@
 import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import { openSession } from '@/auth'
+import { EmailSignIn } from '@/components/login/email-sign-in'
 import { SetUpEmail } from '@/components/login/set-up-email'
-import { GoogleAgain, UseAnotherAccount } from '@/components/login/sign-in-again'
+import { GoogleAgain, GoogleFirst, UseAnotherAccount } from '@/components/login/sign-in-again'
 import { StepPage } from '@/components/login/step-page'
 import { AuthenticatorSetup } from '@/components/security/authenticator-setup'
 import { PasskeyList } from '@/components/security/passkey-list'
 import { loginCallbackTarget, loginPath, verifyPath } from '@/lib/login-callback'
 import { Button } from '@/lib/ui'
+import { signsInByEmailOnly } from '@/server/auth/google-account'
 import { setUpOwes } from '@/server/mfa/actor'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
+import { resetNeedsGoogle } from '@/server/mfa/reset'
 
 export const metadata: Metadata = {
   title: 'Set up your second step | Cybond',
@@ -34,17 +37,33 @@ export default async function SetUpPage({
   if (session === null) redirect(loginPath(target))
   if (pending && !mustSetUp) redirect(verifyPath(target))
   const owes = mustSetUp ? setUpOwes(session) : null
-  if (owes !== null) {
+  if (owes === 'email') {
+    const googleFirst = await resetNeedsGoogle(session)
     return (
       <StepPage
         title="Set up your second step"
         intro={
-          owes === 'email'
-            ? `Signed in as ${session.user.email}. Your old second step was reset, so first we email a code to that address.`
-            : `Signed in as ${session.user.email}. It has been a while, so sign in once more first.`
+          googleFirst
+            ? `Signed in as ${session.user.email}. Your old second step was reset, so you need to set up a new one.`
+            : `Signed in as ${session.user.email}. Your old second step was reset, so first we email a code to that address.`
         }
       >
-        {owes === 'email' ? <SetUpEmail target={target} /> : <GoogleAgain target={target} />}
+        {googleFirst ? <GoogleFirst target={target} /> : <SetUpEmail target={target} />}
+        <UseAnotherAccount />
+      </StepPage>
+    )
+  }
+  if (owes !== null) {
+    return (
+      <StepPage
+        title="Set up your second step"
+        intro={`Signed in as ${session.user.email}. It has been a while, so sign in once more first.`}
+      >
+        {(await signsInByEmailOnly(session.user.id)) ? (
+          <EmailSignIn target={target} email={session.user.email} />
+        ) : (
+          <GoogleAgain target={target} />
+        )}
         <UseAnotherAccount />
       </StepPage>
     )
