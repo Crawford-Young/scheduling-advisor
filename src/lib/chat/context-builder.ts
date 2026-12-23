@@ -33,9 +33,14 @@ const MAX_STANDALONE_SERIES_LINES = 20
 // must never blow up the context block.
 const MAX_HABIT_LINES = 20
 
-/** The untracked series the block lists, capped for token budget. */
+/**
+ * The untracked series the block lists, capped for token budget. A series merged
+ * into another is listed only as that one.
+ */
 function listedSeries(seriesList: readonly SeriesRowDb[]): readonly SeriesRowDb[] {
-  return seriesList.filter((series) => !series.tracked).slice(0, MAX_STANDALONE_SERIES_LINES)
+  return seriesList
+    .filter((series) => !series.tracked && series.mergedIntoId == null)
+    .slice(0, MAX_STANDALONE_SERIES_LINES)
 }
 
 /** `[ref] Title — <series label>` lines for untracked series. */

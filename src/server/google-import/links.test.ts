@@ -25,7 +25,12 @@ vi.mock('@/db', async () => {
   }
 })
 
-import { importedColors, importedRowIds, importedTargets } from '@/server/google-import/links'
+import {
+  googleLinkedSeries,
+  importedColors,
+  importedRowIds,
+  importedTargets,
+} from '@/server/google-import/links'
 
 const USER = 'user-a'
 const EVENT = '0b6f6a0e-0d1c-4b7e-9a51-4f2f0f5f8a01'
@@ -279,5 +284,37 @@ describe('importedRowIds', () => {
 
   it('answers empty sets for a person with no import', async () => {
     expect(await importedRowIds(USER)).toEqual({ events: new Set(), series: new Set() })
+  })
+})
+
+describe('googleLinkedSeries (cybond-specs#57, merge)', () => {
+  it('reads nothing for no series', async () => {
+    expect(await googleLinkedSeries(USER, [])).toEqual(new Set())
+    expect(proxy.calls).toHaveLength(0)
+  })
+
+  it('reads one person’s links of any kind or state, to the series or to one of its events', async () => {
+    await googleLinkedSeries(USER, [SERIES, FIXED_SERIES])
+    expect(proxy.calls).toHaveLength(1)
+    const { sql, params } = proxy.calls[0]!
+    expect(selected(sql)).toBe('select "google_event_links"."series_id", "events"."series_id"')
+    expect(sql).toContain('"google_event_links"."user_id" = $')
+    expect(sql).toContain('"events"."id" = "google_event_links"."event_id"')
+    expect(sql).toContain('"events"."user_id" = "google_event_links"."user_id"')
+    expect(sql).toContain('"google_event_links"."series_id" in (')
+    expect(sql).toContain('"events"."series_id" in (')
+    expect(sql).not.toContain('"state"')
+    expect(params).toEqual([USER, SERIES, FIXED_SERIES, SERIES, FIXED_SERIES])
+  })
+
+  it('answers the asked series a link names, and no other', async () => {
+    proxy.rows = [
+      [SERIES, null],
+      [null, FIXED_SERIES],
+      [EVENT, null],
+    ]
+    expect(await googleLinkedSeries(USER, [SERIES, FIXED_SERIES])).toEqual(
+      new Set([SERIES, FIXED_SERIES]),
+    )
   })
 })

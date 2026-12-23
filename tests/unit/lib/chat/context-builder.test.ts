@@ -212,6 +212,20 @@ describe('buildContextBlock (habits model)', () => {
     expect(repeating).not.toContain('[s1]')
   })
 
+  it('never lists a series merged into another in either block (cybond-specs#57)', async () => {
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      series({ id: 'club', title: 'Book club', mergedIntoId: null }),
+      series({ id: 'club-tue', title: 'Book club Tue', mergedIntoId: 'club' }),
+      series({ id: 'gym', title: 'Gym', tracked: true, mergedIntoId: null }),
+      series({ id: 'gym-mon', title: 'Gym Mon', tracked: true, mergedIntoId: 'gym' }),
+    ] as never)
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('Book club')
+    expect(ctx).toContain('Gym')
+    expect(ctx).not.toContain('Book club Tue')
+    expect(ctx).not.toContain('Gym Mon')
+  })
+
   it('caps the standalone series block at 20 lines', async () => {
     const many = Array.from({ length: 25 }, (_, i) =>
       series({ id: `s-${i}`, title: `Series ${i}` }),
@@ -616,6 +630,28 @@ describe('buildContextBlock and Google imports', () => {
     rows([], [...own, series({ id: 'g-series', title: 'Zumba from Google', tracked })])
     imported([], ['g-series'])
     const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Zumba from Google')
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  // A merged series is never listed (cybond-specs#57), so leaving one out is no
+  // line missing, and it takes no place under the cap from an imported one.
+  it.each([
+    ['repeating series', false],
+    ['habits', true],
+  ])('counts no merged series toward the %s left out', async (_block, tracked) => {
+    const own = Array.from({ length: 19 }, (_, i) =>
+      series({ id: `own-${i}`, title: `Own ${String(i).padStart(2, '0')}`, tracked }),
+    )
+    const merged = series({ id: 'merged', title: 'Own merged', mergedIntoId: 'own-0', tracked })
+    rows([], [...own, merged])
+    imported([], ['merged'])
+    expect(noteCount(await build('UTC', NOW))).toBe(0)
+
+    rows([], [...own, merged, series({ id: 'g-series', title: 'Zumba from Google', tracked })])
+    imported([], ['g-series'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Own merged')
     expect(ctx).not.toContain('Zumba from Google')
     expect(noteCount(ctx)).toBe(1)
   })

@@ -157,7 +157,8 @@ const EXISTS_TEXTS: readonly string[] = [
  * - #377, director ruling ("#377 collapse guard: allowed, same shape as #667"): `goals` in
  *   `goalDoneTie` and `goal_series_links` in `goalSeriesTie` of
  *   `src/server/google-import/collapse.ts`, each an `EXISTS` over its own table, called from
- *   `readDuplicates`, which folds the bit into the link's one data bit: a row that is a goal's done
+ *   `readDuplicates`, which folds the bit into the link's one data bit (its `edited` column, the
+ *   one ruled in `ALLOWED_CONDITION_COLUMNS`): a row that is a goal's done
  *   event, or a series linked to a goal, is kept or detached, never retired. `readDuplicates` is
  *   called only from `collapseDuplicates`. Only the two tables, no wildcard; the bit reaches no
  *   tool output, Cy context, log or report.
@@ -209,6 +210,24 @@ const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAl
     ],
   ],
 )
+/** A `.select()` column that may hold a condition built from a file's ties (`ALLOWED_CONDITION_COLUMNS`). */
+interface ConditionColumn {
+  /** The top-level function whose own `db.select({ … })`, run where it stands, has the column. */
+  readonly caller: string
+  /** The column's key in that select. */
+  readonly column: string
+}
+
+/**
+ * The one place besides a where, having or join's `on` that a condition built from a guard's bit
+ * may end (#767), by file. The bit alone, folded with nothing, still fails there.
+ *
+ * - #377, director ruling: `edited` in `readDuplicates` of `src/server/google-import/collapse.ts`
+ *   folds both ties with the person's own edits into the link's one data bit.
+ */
+const ALLOWED_CONDITION_COLUMNS: ReadonlyMap<string, ConditionColumn> = new Map([
+  ['src/server/google-import/collapse.ts', { caller: 'readDuplicates', column: 'edited' }],
+])
 /** The core/events guard's allowance (#667). */
 const DONE_EVENT_GUARD = TRANSITIVE_ALLOWED_TABLES.get('src/server/core/events.ts')!.get('goals')!
 
@@ -216,14 +235,14 @@ const DONE_EVENT_GUARD = TRANSITIVE_ALLOWED_TABLES.get('src/server/core/events.t
  * The goal reads of a file the walk does not reach, held on the real file all the same by the
  * walk's own checks (#770): no reference to `table` outside `guard` and `reader`, both declared
  * exactly as pinned over their pinned imports, the guard called only in `caller` with that
- * function's own user id and its bit folded into a condition, `caller` named only as a direct
- * callee, and `caller` and `reader` called only in `entries`, each with that function's own user
+ * function's own user id and its bit ending in a query's condition (`strayOf`), `caller` named only
+ * as a direct callee, and `caller` and `reader` called only in `entries`, each with that function's own user
  * id first.
  */
 interface HeldGoalReads {
   /** The schema table (its export name) the file value-imports. */
   readonly table: string
-  /** The non-exported top-level function whose bit must fold into a condition. */
+  /** The non-exported top-level function whose bit must end in a query's condition. */
   readonly guard: string
   /** The top-level function the guard may be called from, with its own first parameter. */
   readonly caller: string
@@ -2430,64 +2449,17 @@ function isDrizzleCallee(node: ts.Node, name: string): boolean {
   return !rebindsName(node.getSourceFile(), name, isDrizzleModule)
 }
 
-/**
- * drizzle-orm calls that hand back the one value they are given: `not(x)`, `exists(q)`,
- * `notExists(q)`, a lone `and(x)` or `or(x)`.
- */
-function carriesItsArgument(call: ts.CallExpression): boolean {
-  const callee = peeledCallee(call.expression)
-  if (!ts.isIdentifier(callee)) return false
-  const name = callee.text
+/** Whether a drizzle condition builder's call hands back the one value it is given: `not(x)`, `exists(q)`, `notExists(q)`, a lone `and(x)` or `or(x)`. */
+function carriesItsArgument(call: ts.CallExpression, name: string): boolean {
   return (
-    (SQL_CARRYING_CALLEES.has(name) ||
-      ((name === 'and' || name === 'or') && call.arguments.length === 1)) &&
-    isDrizzleCallee(call, name)
+    SQL_CARRYING_CALLEES.has(name) ||
+    ((name === 'and' || name === 'or') && call.arguments.length === 1)
   )
-}
-
-/** The outermost call of the method chain `call` heads (`db.select().from(t).where(c).as('s')`). */
-function outerQuery(call: ts.CallExpression): ts.Expression {
-  let query: ts.Expression = call
-  while (
-    ts.isPropertyAccessExpression(query.parent) &&
-    query.parent.expression === query &&
-    ts.isCallExpression(query.parent.parent) &&
-    query.parent.parent.expression === query.parent
-  )
-    query = query.parent.parent
-  return query
-}
-
-/** Whether a query is run where it stands: returned, awaited or a statement, through casts. */
-function standsAlone(query: ts.Node): boolean {
-  const parent = pastCasts(query).parent
-  return (
-    ts.isReturnStatement(parent) || ts.isAwaitExpression(parent) || ts.isExpressionStatement(parent)
-  )
-}
-
-/**
- * The query a condition holding `folded` filters, when that query is itself a value (a subquery:
- * `exists(db.select()…where(c))`, `.from(q.as('s'))`, a variable); undefined when it is run where
- * it stands (`standsAlone`) or `folded` is in no condition position at all (the search crosses
- * function bodies, which only carries more). A fold into a subquery's condition does not end the
- * carry: the subquery's own value is the bit then (#737).
- */
-function subqueryOf(folded: ts.Node): ts.Expression | undefined {
-  let child = folded
-  for (let node = folded.parent; !ts.isSourceFile(node); node = node.parent) {
-    if (ts.isCallExpression(node) && conditionArgument(node) === child) {
-      const query = outerQuery(node)
-      return standsAlone(query) ? undefined : query
-    }
-    child = node
-  }
-  return undefined
 }
 
 /**
  * The SQL condition builders drizzle-orm exports (`drizzle-orm/sql/expressions/conditions`, pinned
- * by a test): an argument of one is folded into a condition (#737). `not()` and a lone `and()` or
+ * by a test): an argument of one is folded into a condition (#737), itself carried on (#767). `not()` and a lone `and()` or
  * `or()` carry their argument instead (`carriesItsArgument`).
  */
 const SQL_CONDITION_CALLEES: ReadonlySet<string> = new Set([
@@ -2529,24 +2501,66 @@ const SQL_CONDITION_METHODS: ReadonlyMap<string, number> = new Map([
   ['leftJoinLateral', 1],
 ])
 
-/** The argument a query-builder method call takes as a condition (`SQL_CONDITION_METHODS`), if any. */
-function conditionArgument(call: ts.CallExpression): ts.Expression | undefined {
-  const callee = peeledCallee(call.expression)
-  if (!ts.isPropertyAccessExpression(callee)) return undefined
-  const index = SQL_CONDITION_METHODS.get(callee.name.text)
-  return index === undefined ? undefined : call.arguments[index]
+/** Whether a variable is declared by a `const`. */
+function isConst(declaration: ts.VariableDeclaration): boolean {
+  return (declaration.parent.flags & ts.NodeFlags.Const) !== 0
 }
 
 /**
- * Whether `call` folds its `argument` into a condition: a drizzle condition builder by name
- * (`SQL_CONDITION_CALLEES`) or a condition position of a query-builder method
- * (`conditionArgument`). Any other callee, a `.orderBy()`, `max()` or `db.execute()`, does not.
+ * Whether a method chain starts from the `db` of `src/db` (a name the file binds to nothing else),
+ * directly or through a `const` the file binds once (`const write = db.update(events)`).
  */
-function foldsAsCondition(call: ts.CallExpression, argument: ts.Node): boolean {
+function startsFromDb(callee: ts.Expression, bindings: Bindings): boolean {
+  const file = callee.getSourceFile()
+  const seen = new Set<string>()
+  let root = calleeRoot(callee)
+  while (root !== undefined && root.text !== 'db') {
+    const [binding, ...others] = bindings.get(root.text) ?? []
+    if (binding === undefined || others.length > 0 || seen.has(root.text)) return false
+    if (!ts.isVariableDeclaration(binding) || !isConst(binding)) return false
+    seen.add(root.text)
+    root = binding.initializer === undefined ? undefined : calleeRoot(binding.initializer)
+  }
+  return (
+    root !== undefined &&
+    !rebindsName(
+      file,
+      'db',
+      (specifier) =>
+        isRepoSpecifier(specifier) && resolveSpecifier(specifier, file.fileName) === DB_PATH,
+    )
+  )
+}
+
+/** The argument a drizzle query's method call takes as a condition (`SQL_CONDITION_METHODS`), if any. */
+function conditionArgument(call: ts.CallExpression, bindings: Bindings): ts.Expression | undefined {
   const callee = peeledCallee(call.expression)
-  if (ts.isIdentifier(callee))
-    return SQL_CONDITION_CALLEES.has(callee.text) && isDrizzleCallee(call, callee.text)
-  return conditionArgument(call) === argument
+  if (!ts.isPropertyAccessExpression(callee)) return undefined
+  const index = SQL_CONDITION_METHODS.get(callee.name.text)
+  return index === undefined || !startsFromDb(callee, bindings) ? undefined : call.arguments[index]
+}
+
+/** The `db.select({ … })` call `property` is the ruled `column` of, in its own function, if it is. */
+function allowedSelect(
+  property: ts.Node,
+  column: ConditionColumn | null,
+  bindings: Bindings,
+): ts.CallExpression | undefined {
+  if (
+    column === null ||
+    !ts.isPropertyAssignment(property) ||
+    !ts.isIdentifier(property.name) ||
+    property.name.text !== column.column ||
+    enclosingFunction(property) !== topLevelFunction(property.getSourceFile(), column.caller)
+  )
+    return undefined
+  const select = property.parent.parent
+  return ts.isCallExpression(select) &&
+    ts.isPropertyAccessExpression(select.expression) &&
+    select.expression.name.text === 'select' &&
+    startsFromDb(select.expression, bindings)
+    ? select
+    : undefined
 }
 
 /** The function a local binding declares (`function f`, `const f = (…) => …`), or undefined. */
@@ -2560,7 +2574,7 @@ function declaredFunction(binding: ts.Node): ts.FunctionLikeDeclaration | undefi
 /**
  * Whether the bit a local function is handed as `argument` of `call` stays folded inside it: the
  * name binds that one function (else this fails closed), and every use of the matching parameter
- * (plain: no rest, no destructuring) in its body and other parameters is held to `isFoldedBit`,
+ * (plain: no rest, no destructuring) in its body and other parameters is held to `strayOf`,
  * returning it whole included. A function that is not an arrow and names `arguments` anywhere
  * fails closed, as does a spread argument at or before `argument` (#770: a spread array's elements
  * land on parameters past the one checked). The call's own result is then held at the call site too.
@@ -2569,11 +2583,10 @@ function parameterStaysFolded(
   call: ts.CallExpression,
   name: string,
   argument: ts.Node,
-  bindings: ReadonlyMap<string, readonly ts.Node[]>,
+  carry: Carry,
   open: ReadonlySet<ts.Node>,
-  foldsSpreads: boolean,
 ): boolean {
-  const [binding, ...others] = bindings.get(name) ?? []
+  const [binding, ...others] = carry.bindings.get(name) ?? []
   const declared =
     binding === undefined || others.length > 0 ? undefined : declaredFunction(binding)
   if (declared === undefined || open.has(declared)) return false
@@ -2598,7 +2611,7 @@ function parameterStaysFolded(
       node.text === own.text &&
       node !== own &&
       !isNamePosition(node) &&
-      !isFoldedBit(node, bindings, declared, inner, foldsSpreads)
+      strayOf(node, carry, 'bit', declared, inner) !== undefined
     )
       folded = false
     ts.forEachChild(node, visit)
@@ -2607,115 +2620,152 @@ function parameterStaysFolded(
   return folded
 }
 
-/**
- * Whether a guard's bit, from `start`, is folded into a condition (#737). The bit is carried past
- * cast wrappers (`isCastWrapper`), a plain `sql` template whose text does not fold it
- * (`sqlValueFolds`: ``sql`(${tie})::int` ``), a method called on it (`.mapWith(Boolean)`, `.as()`),
- * `not()`, `exists()`, a lone `and()` or `or()`, and a call of a function the file declares, by a
- * callee peeled of brackets, casts, `!` and commas (`(0, f)(tie)`), which is followed into
- * (`parameterStaysFolded`) and whose result is then carried on; an inline function called in place
- * fails closed. It is folded where it then stands as an argument a call folds into a condition
- * (`foldsAsCondition`: `and(writable, tie)`, `.where(tie)`, a join's `on`) or as a value that a
- * `sql` template's text folds (`${a} or ${tie}`, `sqlValueFolds`), unless that condition filters a
- * subquery (`subqueryOf`), whose value is then carried on instead; inside a followed function
- * (`owner`), returning it whole is allowed. With `foldsSpreads` (the held reads only, #770; the
- * walk keeps an array element a value), an array element is held to `spreadStaysFolded` (an array
- * spread into a call, directly or through one `const`). Anywhere else (an object property, so a
- * `.select({ … })` column or a row shape, a variable, another return, an array element, an
- * operand) it is a value of its own.
- */
-function isFoldedBit(
-  start: ts.Node,
-  bindings: ReadonlyMap<string, readonly ts.Node[]>,
-  owner?: ts.FunctionLikeDeclaration,
-  open: ReadonlySet<ts.Node> = new Set(),
-  foldsSpreads = false,
-): boolean {
-  let bit: ts.Node = start
-  for (;;) {
-    const parent = bit.parent
-    let folds = false
-    if (isCastWrapper(parent)) {
-      bit = parent
-    } else if (ts.isTemplateSpan(parent)) {
-      const template = parent.parent
-      const tagged = template.parent
-      if (!ts.isTaggedTemplateExpression(tagged) || !ts.isIdentifier(tagged.tag)) return false
-      if (tagged.tag.text !== 'sql') return false
-      const texts = [template.head.text, ...template.templateSpans.map((s) => s.literal.text)]
-      folds = sqlValueFolds(texts, template.templateSpans.indexOf(parent))
-      if (!folds) bit = tagged
-    } else if (
-      ts.isPropertyAccessExpression(parent) &&
-      parent.expression === bit &&
-      ts.isCallExpression(parent.parent) &&
-      parent.parent.expression === parent
-    ) {
-      bit = parent.parent
-    } else if (ts.isCallExpression(parent) && parent.arguments.some((each) => each === bit)) {
-      const callee = peeledCallee(parent.expression)
-      if (isInlineFunction(callee)) return false
-      const local = ts.isIdentifier(callee) && bindings.has(callee.text) ? callee.text : undefined
-      if (
-        local !== undefined &&
-        !parameterStaysFolded(parent, local, bit, bindings, open, foldsSpreads)
-      )
-        return false
-      folds = local === undefined && !carriesItsArgument(parent)
-      if (folds && !foldsAsCondition(parent, bit)) return false
-      if (!folds) bit = parent
-    } else if (foldsSpreads && ts.isArrayLiteralExpression(parent)) {
-      return spreadStaysFolded(parent, bindings, owner, open)
-    } else
-      return (
-        owner !== undefined &&
-        ((ts.isReturnStatement(parent) && enclosingFunction(parent) === owner) ||
-          (ts.isArrowFunction(parent) && parent === owner && parent.body === bit))
-      )
-    if (folds) {
-      const query = subqueryOf(bit)
-      if (query === undefined) return true
-      bit = query
-    }
-  }
+/** The names a file binds, with what binds each (`localBindings`). */
+type Bindings = ReadonlyMap<string, readonly ts.Node[]>
+
+/** What a carried value is: a guard's `bit` alone, a `condition` that folds it, or a `query` filtered by it. */
+type Held = 'bit' | 'condition' | 'query'
+
+/** What carrying a value reads of its file. */
+interface Carry {
+  readonly bindings: Bindings
+  /** The select column that may hold a condition (`ALLOWED_CONDITION_COLUMNS`), if any. */
+  readonly column: ConditionColumn | null
+  /** Whether an array element folds by its array's spread (`spreadStaysFolded`): the held reads only (#770). */
+  readonly foldsSpreads: boolean
+}
+
+/** Where a carried value strays: the node to name, and what it held there. */
+interface Stray {
+  readonly at: ts.Node
+  readonly held: Held
 }
 
 /**
- * Whether a bit standing as an element of `array` stays folded (#770): the array, past cast
- * wrappers and the branches (not the test) of conditionals, is spread straight into a call's
- * arguments, or is the whole initializer of a `const` whose name the file binds once and uses
- * at least once, each use spread straight into a call's arguments. Each spread is then held to
- * `isFoldedBit`, so a spread into a local function fails closed (`parameterStaysFolded`). An
- * array reached again from its own spread fails closed too.
+ * Where a guard's bit, carried from `start`, strays from ending in a where, a having or a join's
+ * `on` of a drizzle query (`conditionArgument`), or undefined when it does not (#737, #767).
+ *
+ * It is carried past cast wrappers (`isCastWrapper`), the branches of a conditional, a plain
+ * drizzle `sql` template, a method called on it (`.mapWith(Boolean)`, `.as()`), a drizzle condition
+ * builder (`SQL_CONDITION_CALLEES`), a `const` (`constUses`: every use is followed) and a call of a
+ * function the file declares, by a callee peeled of brackets, casts, `!` and commas
+ * (`(0, f)(tie)`), which is followed into (`parameterStaysFolded`); an inline function called in
+ * place fails closed. A template whose text folds it (`sqlValueFolds`) and a builder that joins it
+ * to something else (not `carriesItsArgument`) make it a `condition`, and a function that returns
+ * one is followed to its calls (`callsOf`; a bare bit may not be returned).
+ *
+ * A query it filters is carried on too, since a subquery's own value is the bit again: it ends
+ * where it is awaited, a statement, or returned by a top-level function, whose calls here are
+ * followed. A `condition` may also end in the one ruled select column (`allowedSelect`), whose
+ * query is then carried on the same way.
+ *
+ * Inside a followed function (`owner`), returning the value whole is allowed. With `foldsSpreads`
+ * an array element is held to `spreadStaysFolded`. Anywhere else (an object property, so a
+ * `.select({ … })` column or a row shape, an `.orderBy()`, `max()` or `db.execute()` argument, an
+ * array element, an operand) it strays.
  */
-function spreadStaysFolded(
-  array: ts.ArrayLiteralExpression,
-  bindings: ReadonlyMap<string, readonly ts.Node[]>,
-  owner: ts.FunctionLikeDeclaration | undefined,
-  open: ReadonlySet<ts.Node>,
-): boolean {
-  if (open.has(array)) return false
-  const inner = new Set([...open, array])
-  const spreadFolds = (node: ts.Node): boolean =>
-    ts.isSpreadElement(node) &&
-    ts.isCallExpression(node.parent) &&
-    isFoldedBit(node, bindings, owner, inner, true)
-  let held: ts.Node = array
-  while (
-    isCastWrapper(held.parent) ||
-    (ts.isConditionalExpression(held.parent) && held.parent.condition !== held)
-  )
-    held = held.parent
-  const holder = held.parent
-  if (ts.isSpreadElement(holder)) return spreadFolds(holder)
+function strayOf(
+  start: ts.Node,
+  carry: Carry,
+  startsAs: Held = 'bit',
+  owner?: ts.FunctionLikeDeclaration,
+  open: ReadonlySet<ts.Node> = new Set(),
+): Stray | undefined {
+  const { bindings, column, foldsSpreads } = carry
+  let bit: ts.Node = start
+  let held = startsAs
+  for (;;) {
+    const parent = bit.parent
+    let folds = held === 'condition'
+    if (
+      isCastWrapper(parent) ||
+      (ts.isConditionalExpression(parent) && parent.condition !== bit) ||
+      (ts.isPropertyAccessExpression(parent) &&
+        ts.isCallExpression(parent.parent) &&
+        parent.parent.expression === parent)
+    ) {
+      bit = ts.isPropertyAccessExpression(parent) ? parent.parent : parent
+      continue
+    }
+    if (held === 'query' && (ts.isAwaitExpression(parent) || ts.isExpressionStatement(parent)))
+      return undefined
+    if (ts.isTemplateSpan(parent)) {
+      const template = parent.parent
+      const tagged = template.parent
+      if (!ts.isTaggedTemplateExpression(tagged) || !ts.isIdentifier(tagged.tag)) break
+      if (tagged.tag.text !== 'sql' || !isDrizzleCallee(tagged, 'sql')) break
+      const texts = [template.head.text, ...template.templateSpans.map((s) => s.literal.text)]
+      folds ||= sqlValueFolds(texts, template.templateSpans.indexOf(parent))
+      bit = tagged
+    } else if (ts.isCallExpression(parent) && parent.arguments.some((each) => each === bit)) {
+      const callee = peeledCallee(parent.expression)
+      const name = ts.isIdentifier(callee) ? callee.text : undefined
+      if (conditionArgument(parent, bindings) === bit) {
+        bit = parent
+        held = 'query'
+        continue
+      }
+      if (name === undefined) break
+      if (bindings.has(name)) {
+        if (!parameterStaysFolded(parent, name, bit, carry, open)) break
+      } else if (SQL_CONDITION_CALLEES.has(name) && isDrizzleCallee(parent, name))
+        folds ||= !carriesItsArgument(parent, name)
+      else break
+      bit = parent
+    } else if (foldsSpreads && ts.isArrayLiteralExpression(parent)) {
+      if (spreadStaysFolded(parent, carry, held, owner, open)) return undefined
+      break
+    } else if (ts.isVariableDeclaration(parent)) {
+      const uses = open.has(parent) ? [] : constUses(bit, bindings)
+      if (uses.length === 0) break
+      const inner = new Set([...open, parent])
+      for (const use of uses) {
+        const stray = strayOf(use, carry, held, owner, inner)
+        if (stray !== undefined) return stray.at === use ? { ...stray, at: start } : stray
+      }
+      return undefined
+    } else {
+      const select = held === 'condition' ? allowedSelect(parent, column, bindings) : undefined
+      if (select === undefined) {
+        const returns =
+          ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === bit)
+        const from = returns ? enclosingFunction(bit) : undefined
+        if (from === undefined) break
+        if (from === owner) return undefined
+        if (held === 'bit' || open.has(from)) break
+        const { calls, leaves } = callsOf(from, bindings)
+        if (leaves && !(held === 'query' && ts.isSourceFile(from.parent))) break
+        const inner = new Set([...open, from])
+        for (const call of calls) {
+          const stray = strayOf(call, carry, held, owner, inner)
+          if (stray !== undefined) return stray
+        }
+        return undefined
+      }
+      bit = select
+      held = 'query'
+      continue
+    }
+    held = folds ? 'condition' : 'bit'
+  }
+  return { at: start, held }
+}
+
+/**
+ * The uses of the `const` whose whole initializer is `value`, or none when it is not one, or when
+ * it is exported or the file binds its name more than once.
+ */
+function constUses(value: ts.Node, bindings: Bindings): readonly ts.Identifier[] {
+  const holder = value.parent
   if (
     !ts.isVariableDeclaration(holder) ||
-    holder.initializer !== held ||
+    holder.initializer !== value ||
     !ts.isIdentifier(holder.name) ||
-    (holder.parent.flags & ts.NodeFlags.Const) === 0 ||
+    !isConst(holder) ||
+    (ts.getCombinedModifierFlags(holder) & ts.ModifierFlags.Export) !== 0 ||
     bindings.get(holder.name.text)?.length !== 1
   )
-    return false
+    return []
   const name = holder.name
   const uses: ts.Identifier[] = []
   const visit = (node: ts.Node): void => {
@@ -2724,35 +2774,103 @@ function spreadStaysFolded(
     ts.forEachChild(node, visit)
   }
   visit(holder.getSourceFile())
+  return uses
+}
+
+/**
+ * Every direct call of a function the file declares, and whether its result may leave another way
+ * too: it has no name, the file binds the name again, or it escapes (`escapeLine`).
+ */
+function callsOf(
+  fn: ts.FunctionLikeDeclaration,
+  bindings: Bindings,
+): { readonly calls: readonly ts.CallExpression[]; readonly leaves: boolean } {
+  const name = functionName(fn)
+  const [binding, ...others] = name === undefined ? [] : (bindings.get(name) ?? [])
+  if (name === undefined || binding === undefined || others.length > 0)
+    return { calls: [], leaves: true }
+  if (!ts.isFunctionDeclaration(binding) && !ts.isVariableDeclaration(binding))
+    return { calls: [], leaves: true }
+  const tree = fn.getSourceFile()
+  const leaves = declaredFunction(binding) !== fn || escapeLine(tree, binding, name) !== undefined
+  const calls: ts.CallExpression[] = []
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === name
+    )
+      calls.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return { calls, leaves }
+}
+
+/**
+ * Whether a bit standing as an element of `array` stays folded (#770): the array, past cast
+ * wrappers and the branches (not the test) of conditionals, is spread straight into a call's
+ * arguments, or is the whole initializer of a `const` whose name the file binds once and uses
+ * at least once, each use spread straight into a call's arguments. Each spread is then held to
+ * `strayOf`, so a spread into a local function fails closed (`parameterStaysFolded`). An
+ * array reached again from its own spread fails closed too.
+ */
+function spreadStaysFolded(
+  array: ts.ArrayLiteralExpression,
+  carry: Carry,
+  startsAs: Held,
+  owner: ts.FunctionLikeDeclaration | undefined,
+  open: ReadonlySet<ts.Node>,
+): boolean {
+  if (open.has(array)) return false
+  const inner = new Set([...open, array])
+  const spreadFolds = (node: ts.Node): boolean =>
+    ts.isSpreadElement(node) &&
+    ts.isCallExpression(node.parent) &&
+    strayOf(node, carry, startsAs, owner, inner) === undefined
+  let whole: ts.Node = array
+  while (
+    isCastWrapper(whole.parent) ||
+    (ts.isConditionalExpression(whole.parent) && whole.parent.condition !== whole)
+  )
+    whole = whole.parent
+  if (ts.isSpreadElement(whole.parent)) return spreadFolds(whole.parent)
+  const uses = constUses(whole, carry.bindings)
   return uses.length > 0 && uses.every((use) => spreadFolds(use.parent))
 }
 
 /**
- * The 1-based line of the first call of the guard `functionName` whose bit is not folded
- * (`isFoldedBit`); a spread array counts as folding only when `foldsSpreads` (the held reads, #770).
+ * Why the first call of the guard `functionName` whose bit strays (`strayOf`) does, naming the
+ * call's line, or that of the call which hands on a condition holding it; undefined when none does.
  */
-function unfoldedCallLine(
+function strayReason(
   source: string,
   file: string,
   functionName: string,
-  foldsSpreads = false,
-): number | undefined {
+  {
+    column = ALLOWED_CONDITION_COLUMNS.get(file) ?? null,
+    foldsSpreads = false,
+  }: Partial<Omit<Carry, 'bindings'>> = {},
+): string | undefined {
   const tree = parsed(source, file)
-  const bindings = localBindings(tree)
-  let line: number | undefined
+  const carry: Carry = { bindings: localBindings(tree), column, foldsSpreads }
+  let stray: Stray | undefined
   const visit = (node: ts.Node): void => {
     if (
-      line === undefined &&
+      stray === undefined &&
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
-      node.expression.text === functionName &&
-      !isFoldedBit(node, bindings, undefined, new Set(), foldsSpreads)
+      node.expression.text === functionName
     )
-      line = lineOf(tree, node)
+      stray = strayOf(node, carry)
     ts.forEachChild(node, visit)
   }
   visit(tree)
-  return line
+  if (stray === undefined) return undefined
+  const line = lineOf(tree, stray.at)
+  return stray.held === 'condition'
+    ? `a condition holding ${functionName}'s bit may only reach a where, having or join-on argument, at line ${line}`
+    : `${functionName} may only be folded into a condition, never be a value of its own, at line ${line}`
 }
 
 /** A node's 1-based line. */
@@ -2798,14 +2916,14 @@ function escapingReferences(
 }
 
 /**
- * The 1-based line where the top-level function `declaration` (named `functionName`) escapes: the
+ * The 1-based line where the function `declaration` (named `functionName`) escapes: the
  * declaration when it carries `export` (`export default` too), else the first reference to the
  * name that is not the callee of a direct call (`export { f }`, `export default f`, `const g = f`,
  * `f.bind`, `{ f }`, `g(f)`); undefined when it does not escape.
  */
 function escapeLine(
   tree: ts.SourceFile,
-  declaration: ts.FunctionDeclaration | undefined,
+  declaration: ts.FunctionDeclaration | ts.VariableDeclaration | undefined,
   functionName: string,
 ): number | undefined {
   if (
@@ -2983,9 +3101,6 @@ function heldGoalReadReason(source: string, file: string, held: HeldGoalReads): 
   })
   if (guardLine !== undefined)
     return `${guard} may be called only in ${caller}, with that function's own user id parameter, at line ${guardLine}`
-  const unfolded = unfoldedCallLine(source, file, guard, true)
-  if (unfolded !== undefined)
-    return `${guard} may only be folded into a condition, never be a value of its own, at line ${unfolded}`
   const escaped = functionEscapeLine(source, file, caller)
   if (escaped !== undefined)
     return `${caller} may not be exported, and may be named only as the callee of a direct call, at line ${escaped}`
@@ -3002,7 +3117,7 @@ function heldGoalReadReason(source: string, file: string, held: HeldGoalReads): 
     if (line !== undefined)
       return `${callee} may be called only in ${entryList}, with that function's own user id parameter first, at line ${line}`
   }
-  return undefined
+  return strayReason(source, file, guard, { foldsSpreads: true })
 }
 
 /**
@@ -3792,15 +3907,15 @@ function transitiveGoalReach(
       const callLine = pinnedCallLine(source, file, guardPin(allowance))
       if (callLine !== undefined)
         return `${chain.join(' -> ')} (${guard} may be called only in ${caller}, with that function's own user id parameter, at line ${callLine})`
-      const foldLine = unfoldedCallLine(source, file, guard)
-      if (foldLine !== undefined)
-        return `${chain.join(' -> ')} (${guard} may only be folded into a condition, never be a value of its own, at line ${foldLine})`
       const callerLine = functionEscapeLine(source, file, caller)
       if (callerLine !== undefined)
         return `${chain.join(' -> ')} (${caller} may not be exported, and may be named only as the callee of a direct call, at line ${callerLine})`
       const entryLine = pinnedCallLine(source, file, entryPin(allowance))
       if (entryLine !== undefined)
         return `${chain.join(' -> ')} (${caller} may be called only in ${entries.join(' or ')}, with that function's own user id parameter first, at line ${entryLine})`
+      // Last: the calls a condition is followed to are the pinned ones by now.
+      const stray = strayReason(source, file, guard)
+      if (stray !== undefined) return `${chain.join(' -> ')} (${stray})`
     }
     for (const specifier of specifiers) {
       if (!isRepoSpecifier(specifier)) continue
@@ -4569,6 +4684,16 @@ describe('goals privacy', () => {
     const GOAL_STUB = { 'src/server/queries/goals.ts': 'export const getGoals = 1' }
     const ALL_TABLES = 'goals, measures, goalTargets, measureEntries, goalSeriesLinks'
     const SCHEMA_STUB = { 'src/db/schema.ts': 'export const goals = 1' }
+    /** The walk from the fixture into the real repo, with `source` in place of `file`'s. */
+    const runReal = (file: string, source: string) => {
+      const body = `import { x } from '@/${file.slice('src/'.length, -'.ts'.length)}'`
+      return transitiveGoalReach(consumer, body, (each) =>
+        each === file ? source : each === consumer ? body : readRepoFile(each),
+      )
+    }
+    /** The reason a condition holding `guard`'s bit strays (#767). */
+    const strayCondition = (file: string, guard: string, line: number) =>
+      `${consumer} -> ${file} (a condition holding ${guard}'s bit may only reach a where, having or join-on argument, at line ${line})`
     const VIEW = 'src/lib/goals/view.ts'
     const viaView = (body: string, stubs: Record<string, string>): Record<string, string> => ({
       [consumer]: "import { g } from '@/lib/goals/view'",
@@ -5805,7 +5930,7 @@ describe('goals privacy', () => {
         expect(
           run(
             withImport(
-              `${guardFn}\n${callerFn}\nexport function deleteEventFor(userId: string, id: string) {\n  return deletableEvent(userId, id)\n}`,
+              `${guardFn}\n${callerFn}\nexport function deleteEventFor(userId: string, id: string) {\n  return db.delete(events).where(deletableEvent(userId, id))\n}`,
             ),
           ),
         ).toBeNull()
@@ -6014,7 +6139,7 @@ describe('goals privacy', () => {
         expect(escapingReferences(source, core, 'goals', 'notGoalDoneEvent')).toEqual([])
         const allowance = TRANSITIVE_ALLOWED_TABLES.get(core)?.get('goals') as GuardAllowance
         expect(pinnedCallLine(source, core, guardPin(allowance))).toBeUndefined()
-        expect(unfoldedCallLine(source, core, 'notGoalDoneEvent')).toBeUndefined()
+        expect(strayReason(source, core, 'notGoalDoneEvent')).toBeUndefined()
         expect(functionEscapeLine(source, core, 'deletableEvent')).toBeUndefined()
         expect(pinnedCallLine(source, core, entryPin(allowance))).toBeUndefined()
         expect(source.match(/\bdeletableEvent\(/g)).toHaveLength(2)
@@ -6236,11 +6361,132 @@ describe('goals privacy', () => {
         expect(
           run(
             withImport(
-              `${guardFn}\n${callerFn}\nexport async function deleteEventFor(userId: string, input: unknown, options: WriteOptions = {}) {\n  const id = String(input)\n  const deleted = await remove(deletableEvent(userId, id, options))\n  if (deleted.length === 0) return { error: await undeletedReason(userId, id, options) }\n  logger.info({ userId, eventId: id }, 'Event deleted')\n  return deleted\n}`,
+              `${guardFn}\n${callerFn}\nexport async function deleteEventFor(userId: string, input: unknown, options: WriteOptions = {}) {\n  const id = String(input)\n  const deleted = await db.delete(events).where(deletableEvent(userId, id, options)).returning({ id: events.id })\n  if (deleted.length === 0) return { error: await undeletedReason(userId, id, options) }\n  logger.info({ userId, eventId: id }, 'Event deleted')\n  return deleted\n}`,
             ),
           ),
         ).toBeNull()
       })
+
+      // #767: the condition `deletableEvent` hands back is followed to its calls.
+      it.each([
+        ['a .select() column', 'db.select({ deletable: deletableEvent(userId, id) }).from(events)'],
+        ['a not() column', 'db.select({ kept: not(deletableEvent(userId, id)) }).from(events)'],
+        ['an order key', 'db.select().from(events).orderBy(deletableEvent(userId, id))'],
+        ['an aggregate', 'db.select({ n: max(deletableEvent(userId, id)) }).from(events)'],
+        ['a condition handed out of the module', 'deletableEvent(userId, id)'],
+        ['a column named edited', 'db.select({ edited: deletableEvent(userId, id) }).from(events)'],
+        ["another receiver's where()", 'rows.where(deletableEvent(userId, id))'],
+      ])("fails on deletableEvent's result used as %s, naming the line", (_name, read) => {
+        expect(
+          run(
+            withImport(
+              `${guardFn}\n${callerFn}\nexport function deleteEventFor(userId: string, id: string) {\n  return ${read}\n}`,
+            ),
+          ),
+        ).toBe(strayCondition(core, 'notGoalDoneEvent', 9))
+      })
+
+      it("fails on deletableEvent's subquery selected through exists(), naming the line", () => {
+        const subquery =
+          'function deletableEvent(userId: string, id: string) {\n  return db.select().from(events).where(and(ownedEvent(userId, id), notGoalDoneEvent(userId)))\n}'
+        const entry = (read: string) =>
+          `${guardFn}\n${subquery}\nexport async function deleteEventFor(userId: string, id: string) {\n  return ${read}\n}`
+        expect(
+          run(
+            withImport(entry('db.select({ x: exists(deletableEvent(userId, id)) }).from(events)')),
+          ),
+        ).toBe(
+          `${consumer} -> ${core} (notGoalDoneEvent may only be folded into a condition, never be a value of its own, at line 9)`,
+        )
+        expect(
+          run(
+            withImport(entry('db.select().from(events).where(exists(deletableEvent(userId, id)))')),
+          ),
+        ).toBeNull()
+        expect(run(withImport(entry('await deletableEvent(userId, id)')))).toBeNull()
+      })
+
+      it.each([
+        ['and() in a where', 'db.delete(events).where(and(ok, deletableEvent(userId, id)))'],
+        ['a having()', 'db.select().from(events).having(deletableEvent(userId, id))'],
+        [
+          "a join's on",
+          'db.select().from(events).innerJoin(eventSeries, deletableEvent(userId, id))',
+        ],
+        [
+          'an exists() in a where',
+          'db.select().from(events).where(not(exists(db.select().from(events).where(deletableEvent(userId, id)))))',
+        ],
+      ])("passes deletableEvent's result carried into %s", (_name, read) => {
+        expect(
+          run(
+            withImport(
+              `${guardFn}\n${callerFn}\nexport function deleteEventFor(userId: string, id: string) {\n  return ${read}\n}`,
+            ),
+          ),
+        ).toBeNull()
+      })
+
+      it('fails on a query the exported caller returns, selected through exists() beside it', () => {
+        expect(
+          run(
+            withImport(
+              `${guardFn}\n${callerFn}\nexport function deleteEventFor(userId: string, id: string) {\n  return db.select().from(events).where(deletableEvent(userId, id))\n}\nfunction other(userId: string, id: string) {\n  return db.select({ x: exists(deleteEventFor(userId, id)) }).from(events)\n}`,
+            ),
+          ),
+        ).toBe(
+          `${consumer} -> ${core} (notGoalDoneEvent may only be folded into a condition, never be a value of its own, at line 12)`,
+        )
+      })
+
+      it('fails on an exported const holding a condition, whose other uses are not in the file', () => {
+        const held = (exported: string) =>
+          `import { and } from 'drizzle-orm'\nimport { db } from '@/db'\n${exported}const rule = and(notGoalDoneEvent('u'), ok)\nasync function f() {\n  await db.select().from(events).where(rule)\n}`
+        expect(strayReason(held(''), core, 'notGoalDoneEvent')).toBeUndefined()
+        expect(strayReason(held('export '), core, 'notGoalDoneEvent')).toBe(
+          "a condition holding notGoalDoneEvent's bit may only reach a where, having or join-on argument, at line 3",
+        )
+      })
+
+      it("passes deletableEvent's result held in a const that only a where reads", () => {
+        const entry = (read: string) =>
+          `${guardFn}\n${callerFn}\nexport async function deleteEventFor(userId: string, id: string) {\n  const rule = deletableEvent(userId, id)\n  return ${read}\n}`
+        expect(run(withImport(entry('db.delete(events).where(rule)')))).toBeNull()
+        expect(run(withImport(entry('db.select({ rule }).from(events).where(rule)')))).toBe(
+          strayCondition(core, 'notGoalDoneEvent', 9),
+        )
+      })
+
+      it.each([
+        [
+          'selected',
+          'await db.select({ deletable: deletableEvent(userId, id, options) }).from(events)',
+        ],
+        [
+          'an order key',
+          'await db.select({ id: events.id }).from(events).orderBy(deletableEvent(userId, id, options))',
+        ],
+        [
+          'aggregated',
+          'await db.select({ n: sql`bool_or(${deletableEvent(userId, id, options)})` }).from(events)',
+        ],
+      ])(
+        "fails the real core/events file with deletableEvent's result %s (#767)",
+        (_name, read) => {
+          const real = readFileSync(path.join(ROOT, core), 'utf8')
+          const anchor = '  const deleted = await db\n'
+          expect(real.split(anchor)).toHaveLength(2)
+          const line = (real.split(anchor)[0] as string).split('\n').length
+          expect(runReal(core, real)).toBeNull()
+          expect(
+            runReal(
+              core,
+              real.replace(anchor, () => `  ${read}\n${anchor}`),
+            ),
+          ).toBe(strayCondition(core, 'notGoalDoneEvent', line))
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
 
       it(
         'fails the real core/events file with another function handing deletableEvent a victim id (E2)',
@@ -6335,7 +6581,7 @@ describe('goals privacy', () => {
       const seriesFn =
         'function goalSeriesTie(userId: string) {\n  return sql`exists (select 1 from ${goalSeriesLinks} where ${goalSeriesLinks.seriesId} = ${eventSeries.id} and ${goalSeriesLinks.userId} = ${userId})`\n}'
       const callerFn =
-        'function readDuplicates(userId: string) {\n  return sql`${goalDoneTie(userId)} or ${goalSeriesTie(userId)}`\n}'
+        'function readDuplicates(userId: string) {\n  return db.select().from(events).where(sql`${goalDoneTie(userId)} or ${goalSeriesTie(userId)}`)\n}'
       const IMPORTS = "import { events, eventSeries, goals, goalSeriesLinks } from '@/db/schema'"
       /** The fixture file: its import on line 1, the two ties on lines 2-7, then `rest`. */
       const withTies = (rest: string, imports = IMPORTS) => ({
@@ -7322,6 +7568,290 @@ describe('goals privacy', () => {
         expect(run(withTies(`${caller}\n${entryFn}`))).toBeNull()
       })
 
+      // #767: a condition built from a tie is carried on too, to a where, having or join's `on`.
+      const column = (value: string, ...before: string[]) =>
+        [
+          'function readDuplicates(userId: string) {',
+          ...before.map((line) => `  ${line}`),
+          `  return db.select({ goalTie: ${value} }).from(events)\n}`,
+        ].join('\n')
+      const returning = (value: string, ...before: string[]) =>
+        [
+          'function readDuplicates(userId: string) {',
+          ...before.map((line) => `  ${line}`),
+          `  return ${value}\n}`,
+        ].join('\n')
+      const COND = 'and(ok, goalDoneTie(userId))'
+
+      it.each([
+        ['an and() column', column(COND)],
+        ['an eq() column', column('eq(goalDoneTie(userId), sql`true`)')],
+        ['an inArray() column', column('inArray(goalDoneTie(userId), [true])')],
+        ['a not(and()) column', column(`not(${COND})`)],
+        [
+          'a cast, mapped column',
+          column('sql`${goalDoneTie(userId)} = ${x}`.mapWith(Boolean) as T'),
+        ],
+        ['a filtered count', column('sql`count(*) filter (where ${goalDoneTie(userId)})`')],
+        ['a sql column folding it', column('sql`${goalDoneTie(userId)} or ${events.completed}`')],
+        ['a coalesced sql column', column(`sql\`coalesce(\${${COND}}, false)\``)],
+        ['an aggregate of and()', column(`max(${COND})`)],
+        ['a branch of a column', column(`flag ? ${COND} : ok`)],
+        ['the test of a conditional', column(`${COND} ? a : b`)],
+        ['an order key', returning(`db.select().from(events).orderBy(${COND})`)],
+        ['a sql order key', returning(`db.select().from(events).orderBy(sql\`\${${COND}} desc\`)`)],
+        ['a group key', returning(`db.select().from(events).groupBy(${COND})`)],
+        ['a set() value', returning(`db.update(events).set({ completed: ${COND} })`)],
+        ['a .returning() column', returning(`db.delete(events).returning({ goalTie: ${COND} })`)],
+        ["a join's table argument", returning(`db.select().from(events).leftJoin(${COND}, ok)`)],
+        ['an imported helper argument', whereRead(`helper(${COND})`)],
+        ['an array element', whereRead(`and(...[${COND}])`)],
+        ['a condition handed out by its caller', returning(COND), 12],
+        [
+          'raw sql run by db.execute()',
+          returning(`db.execute(sql\`delete from x where \${${COND}}\`)`),
+        ],
+        ['a const held for a column', column('cond', `const cond = ${COND}`)],
+        [
+          'a const read by a where and an order key',
+          returning('db.select().from(events).where(cond).orderBy(cond)', `const cond = ${COND}`),
+        ],
+        [
+          'a const of a const held for a column',
+          column('both', `const cond = ${COND}`, 'const both = or(cond, ok)'),
+        ],
+        ['a const never read', column('ok', `const cond = ${COND}`)],
+        [
+          'a let (fails closed)',
+          returning('db.select().from(events).where(cond)', `let cond = ${COND}`),
+        ],
+        [
+          'a const bound twice (fails closed)',
+          returning(
+            'db.select().from(events).where(cond)',
+            `const cond = ${COND}`,
+            'const f = (cond: SQL) => cond',
+          ),
+        ],
+        [
+          'a const naming itself (fails closed)',
+          returning('db.select().from(events).where(cond)', `const cond = and(cond, ${COND})`),
+        ],
+        [
+          'a destructured const',
+          returning('db.select().from(events).where(ok)', `const { a } = ${COND}`),
+        ],
+        [
+          "a local function's result as a column",
+          column('cond()', `const cond = () => ${COND}`),
+          10,
+        ],
+        [
+          'the result of a local function passed on by name (fails closed)',
+          returning('helper(cond)', `const cond = () => ${COND}`),
+        ],
+        [
+          'the result of a local function calling itself (fails closed)',
+          returning(
+            'db.select().from(events).where(cond())',
+            `const cond = () => and(cond(), ${COND})`,
+          ),
+        ],
+        ['the result of a callback', returning(`xs.map(() => ${COND})`)],
+        [
+          "a wrapper's local held for a column",
+          whereRead(`and(ok, cols(${COND}))`, 'const cols = (t: SQL) => ({ t: and(ok, t) })'),
+          10,
+        ],
+      ])(
+        'fails on a condition built from a tie used as %s, naming the line',
+        (_name, caller, line = 9) => {
+          expect(run(withTies(`${caller}\n${entryFn}`))).toBe(
+            strayCondition(collapse, 'goalDoneTie', line),
+          )
+        },
+      )
+
+      it.each([
+        ['another where()', 'rows.where(goalDoneTie(userId))'],
+        ['a helper innerJoin()', 'helper.innerJoin(x, goalDoneTie(userId))'],
+        [
+          'a parameter',
+          'qb.select().from(events).where(goalDoneTie(userId))',
+          'const f = (qb: Q) => qb',
+        ],
+        [
+          'awaited rows',
+          'rows.where(goalDoneTie(userId))',
+          'const rows = await db.select().from(events)',
+        ],
+        ['a let query', 'q.where(goalDoneTie(userId))', 'let q = db.select().from(events)'],
+        ['itself', 'q.where(goalDoneTie(userId))', 'const q = q.from(events)'],
+        ["a call's result", 'make().where(goalDoneTie(userId))'],
+        ['a literal', '[].where(goalDoneTie(userId))'],
+        ['a rebound db', 'db.select().where(goalDoneTie(userId))', 'const f = (db: Db) => db'],
+      ])(
+        'fails on a condition method of %s, not a drizzle query, naming the line',
+        (_name, read, ...before) => {
+          expect(run(withTies(`${returning(read, ...before)}\n${entryFn}`))).toBe(
+            `${prefix} (goalDoneTie may only be folded into a condition, never be a value of its own, at line ${9 + before.length})`,
+          )
+        },
+      )
+
+      it('takes a condition method only from the db of src/db', () => {
+        const from = (specifier: string) =>
+          run({
+            ...withTies(CLEAN, `import { db } from '${specifier}'; ${IMPORTS}`),
+            'src/db/index.ts': 'export const db = 1',
+            'src/lib/mine.ts': 'export const db = 1',
+          })
+        expect(from('@/db')).toBeNull()
+        expect(from('../../db')).toBeNull()
+        expect(from('@/lib/mine')).toBe(strayCondition(collapse, 'goalDoneTie', 9))
+      })
+
+      it.each([
+        [
+          'a const in a where',
+          returning('db.select().from(events).where(cond)', `const cond = ${COND}`),
+        ],
+        [
+          'a const of the bit alone in a where',
+          returning(
+            'db.select().from(events).where(and(ok, tie))',
+            'const tie = goalDoneTie(userId)',
+          ),
+        ],
+        [
+          'a const read by a where and a having',
+          returning(
+            'db.select().from(events).where(cond).having(not(cond))',
+            `const cond = ${COND}`,
+          ),
+        ],
+        [
+          'a const of a const in a join',
+          returning(
+            'db.select().from(events).leftJoin(eventSeries, both)',
+            `const cond = ${COND}`,
+            'const both = or(cond, ok)',
+          ),
+        ],
+        [
+          'a branch of a where',
+          returning(`db.select().from(events).where(flag ? ${COND} : undefined)`),
+        ],
+        [
+          "a local arrow's result in a where",
+          returning('db.select().from(events).where(cond())', `const cond = () => ${COND}`),
+        ],
+        [
+          "a local function's returned const in a where",
+          returning(
+            'db.select().from(events).where(or(ok, cond()))',
+            `function cond() {\n    const both = ${COND}\n    return both\n  }`,
+          ),
+        ],
+        [
+          "a wrapper's returned const in a where",
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'function cols(t: SQL) {\n  const both = and(ok, t)\n  return both\n}',
+          ),
+        ],
+        [
+          'a subquery held in a const, in a where',
+          returning(
+            'db.select().from(events).where(exists(sub))',
+            `const sub = db.select().from(events).where(${COND})`,
+          ),
+        ],
+        [
+          'a query held in a const, then run',
+          `async ${returning('rows', `const q = db.select().from(events).where(${COND})`, 'const rows = await q.limit(1)')}`,
+        ],
+        [
+          'the where of a query held in a const',
+          returning(
+            `write.where(${COND})`,
+            'const write = db.update(events).set({ completed: true })',
+          ),
+        ],
+      ])('passes a condition built from a tie carried through %s', (_name, caller) => {
+        expect(run(withTies(`${caller}\n${entryFn}`))).toBeNull()
+      })
+
+      it('allows exactly the ruled edited column, and nothing else, to hold a condition (#377)', () => {
+        expect([...ALLOWED_CONDITION_COLUMNS]).toEqual([
+          [collapse, { caller: 'readDuplicates', column: 'edited' }],
+        ])
+      })
+
+      it.each([
+        ['another column name', `db.select({ editedToo: ${COND} }).from(events)`],
+        ['a row shape', `({ edited: ${COND} })`],
+        ['a .returning() column', `db.delete(events).returning({ edited: ${COND} })`],
+        ["another receiver's select()", `rows.select({ edited: ${COND} })`],
+        ['a nested column', `db.select({ row: { edited: ${COND} } }).from(events)`],
+        ['a computed key', `db.select({ ['edited']: ${COND} }).from(events)`],
+        ['a nested function', `xs.map(() => db.select({ edited: ${COND} }).from(events))`],
+      ])('holds the edited allowance to its own select: fails on %s', (_name, read) => {
+        expect(run(withTies(`${returning(read)}\n${entryFn}`))).toBe(
+          strayCondition(collapse, 'goalDoneTie', 9),
+        )
+      })
+
+      it.each([
+        ['holding the bit alone', 'db.select({ edited: goalDoneTie(userId) }).from(events)'],
+        ['of a subquery', `db.select().from(db.select({ edited: ${COND} }).from(events).as('s'))`],
+      ])('fails on an edited column %s', (_name, read) => {
+        expect(run(withTies(`${returning(read)}\n${entryFn}`))).toBe(
+          `${prefix} (goalDoneTie may only be folded into a condition, never be a value of its own, at line 9)`,
+        )
+      })
+
+      it.each([
+        ['and() as a column', 'column', 'goalTie: and(goalDoneTie(userId), isNotNull(link.id)),'],
+        ['eq() as a column', 'column', 'goalTie: eq(goalDoneTie(userId), sql`true`),'],
+        ['inArray() as a column', 'column', 'goalTie: inArray(goalDoneTie(userId), [true]),'],
+        [
+          'a filtered count',
+          'column',
+          'goalTies: sql`count(*) filter (where ${goalDoneTie(userId)})`,',
+        ],
+        ['an order key', 'order', '.orderBy(and(isNotNull(link.id), goalDoneTie(userId)))'],
+        ['the edited condition under another name', 'column', 'tied: or(ok, goalDoneTie(userId)),'],
+      ])(
+        'fails the real collapse file with a tie condition added as %s (#767)',
+        (_name, place, added) => {
+          const real = readFileSync(path.join(ROOT, collapse), 'utf8')
+          const anchor =
+            place === 'column' ? '      fixed: sql<boolean>' : '    .orderBy(link.icalUid'
+          expect(real.split(anchor)).toHaveLength(2)
+          const line = (real.split(anchor)[0] as string).split('\n').length
+          expect(
+            runReal(
+              collapse,
+              real.replace(anchor, () => `      ${added}\n${anchor}`),
+            ),
+          ).toBe(strayCondition(collapse, 'goalDoneTie', line))
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
+
+      it('needs the edited allowance on the real file for both ties, so it cannot go stale', () => {
+        const source = readFileSync(path.join(ROOT, collapse), 'utf8')
+        expect(source.match(/\bedited:/g)).toHaveLength(1)
+        const line = source.split('\n').findIndex((each) => each.includes('edited:')) + 1
+        for (const guard of ['goalDoneTie', 'goalSeriesTie']) {
+          expect(strayReason(source, collapse, guard)).toBeUndefined()
+          expect(strayReason(source, collapse, guard, { column: null })).toBe(
+            `a condition holding ${guard}'s bit may only reach a where, having or join-on argument, at line ${line}`,
+          )
+        }
+      })
+
       // bindIfParam is drizzle's helper for building a condition, not a condition itself.
       const drizzleConditions = Object.keys(drizzleConditionExports).filter(
         (name) => name !== 'bindIfParam',
@@ -7368,7 +7898,7 @@ describe('goals privacy', () => {
           expect(guardShapeLine(source, collapse, table, guard, pin)).toBeUndefined()
           expect(escapingReferences(source, collapse, table, guard)).toEqual([])
           expect(pinnedCallLine(source, collapse, guardPin(allowance))).toBeUndefined()
-          expect(unfoldedCallLine(source, collapse, guard)).toBeUndefined()
+          expect(strayReason(source, collapse, guard)).toBeUndefined()
           expect(functionEscapeLine(source, collapse, caller)).toBeUndefined()
           expect(pinnedCallLine(source, collapse, entryPin(allowance))).toBeUndefined()
         }
@@ -7658,6 +8188,21 @@ describe('goals privacy', () => {
         ],
       ])('fails on the bit used as %s, naming the line', (_n, caller, rest, line) => {
         expect(check(source(rest, { caller }))).toBe(unfolded(line))
+      })
+
+      it.each([
+        ['and() as a .returning() column', 'and(events.fixed, ...goalRule)'],
+        ['an operand of eq() within and()', 'eq(events.fixed, and(ok, ...goalRule))'],
+      ])('fails on a condition holding the bit used as %s, naming the line (#767)', (_n, value) => {
+        const caller = callerFn(RULE, WHERE, `.returning({ id: events.id, done: ${value} })`)
+        expect(check(source('', { caller }))).toBe(unfolded(12))
+      })
+
+      it("reads a sql template only when the tag is drizzle-orm's (#767)", () => {
+        const caller = callerFn('[]', 'and(ok, sql`${notGoalDoneEvent(userId)} = ${x}`)')
+        const imports = (from: string) => IMPORTS.replace('\n', `; import { sql } from '${from}'\n`)
+        expect(check(source('', { caller, imports: imports('drizzle-orm') }))).toBeUndefined()
+        expect(check(source('', { caller, imports: imports('./mine') }))).toBe(unfolded(13))
       })
 
       it.each([

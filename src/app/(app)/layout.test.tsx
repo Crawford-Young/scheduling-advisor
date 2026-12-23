@@ -1,9 +1,14 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
+import {
+  DEVICE_ENDPOINT,
+  installPushBrowser,
+  removePushBrowser,
+} from '../../../tests/mocks/push-browser'
 import AppLayout from './layout'
 
 const redirectMock = vi.hoisted(() =>
@@ -26,6 +31,11 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
 }))
 const SIGNED_IN = { user: { id: 'user-1', name: 'Ada Lovelace', image: null } }
 const authMock = vi.hoisted(() => vi.fn())
+const unsubscribeFromPush = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/push-subscriptions', () => ({
+  subscribeToPush: vi.fn(),
+  unsubscribeFromPush: (endpoint: string) => unsubscribeFromPush(endpoint),
+}))
 vi.mock('@/auth', () => ({ auth: () => authMock(), signOut: vi.fn() }))
 const pathnameHeader = vi.hoisted(() => ({ value: null as string | null }))
 vi.mock('next/headers', () => ({
@@ -190,6 +200,19 @@ describe('AppLayout sidebar footer', () => {
 
     const signOut = screen.getByRole('button', { name: 'Sign out' })
     expect(hasMinTarget(signOut.className)).toBe(true)
+  })
+
+  it.each([
+    ['expanded', 'false'],
+    ['collapsed', 'true'],
+  ])('takes this device off push when Sign out is pressed (%s)', async (_state, collapsed) => {
+    localStorage.setItem('sidebar-collapsed', collapsed)
+    installPushBrowser()
+    unsubscribeFromPush.mockReset().mockResolvedValue({ data: { success: true } })
+    await renderLayout()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(unsubscribeFromPush).toHaveBeenCalledWith(DEVICE_ENDPOINT))
+    removePushBrowser()
   })
 
   it('keeps avatar, name and Sign out in the expanded sidebar', async () => {
