@@ -107,8 +107,25 @@ export function SignOutForm({
   const [signingOut, setSigningOut] = React.useState(false)
   // The state is a render behind: a second press in the same moment reads this.
   const busy = React.useRef(false)
+  const signedOut = React.useRef(false)
+  // The failure notice's own id, new each time: Sonner loses a toast shown again
+  // under an id that is still fading out, as after a retry that fails at once.
+  const failureNotice = React.useRef<string | number | null>(null)
+
+  function dismissFailure(): void {
+    if (failureNotice.current !== null) toast.dismiss(failureNotice.current)
+  }
+
+  /** `route`'s answer; a sign-out, even one landing after its cap, takes the failure notice away. */
+  async function landed(route: () => Promise<boolean>): Promise<boolean> {
+    if (!(await route())) return false
+    signedOut.current = true
+    dismissFailure()
+    return true
+  }
 
   async function removeThenSignOut(): Promise<void> {
+    dismissFailure()
     let noticed = false
     async function signedOutByAction(): Promise<boolean> {
       try {
@@ -130,11 +147,14 @@ export function SignOutForm({
       : [signedOutDirectly, signedOutByAction]
     for (const route of routes) {
       // Held until the page goes away.
-      if (await inTime(route(), SIGN_OUT_TIMEOUT_MS)) return
+      if (await inTime(landed(route), SIGN_OUT_TIMEOUT_MS)) return
     }
     busy.current = false
     setSigningOut(false)
-    if (!noticed) toast.error('Could not sign you out. Check your connection and try again.')
+    if (noticed || signedOut.current) return
+    failureNotice.current = toast.error(
+      'Could not sign you out. Check your connection and try again.',
+    )
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {

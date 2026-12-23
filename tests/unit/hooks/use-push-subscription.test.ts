@@ -4,13 +4,25 @@ import { renderHook, act } from '@testing-library/react'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
-import { SERVICE_WORKER_READY_TIMEOUT_MS, usePushSubscription } from '@/hooks/use-push-subscription'
+import {
+  DEVICE_CHECK_TIMEOUT_MS,
+  PUSH_LOCK,
+  SERVICE_WORKER_READY_TIMEOUT_MS,
+  UNSUBSCRIBE_LOCK_WAIT_MS,
+  usePushSubscription,
+} from '@/hooks/use-push-subscription'
+import { installWebLocks, removeWebLocks } from '../../mocks/web-locks'
 
-const { mockSubscribeToPush, mockUnsubscribeFromPush } = vi.hoisted(() => ({
+const SAVED = { data: { saved: true, remindersEnabled: true } }
+const NOT_SAVED = { data: { saved: false, remindersEnabled: true } }
+const NOT_SAVED_REMINDERS_OFF = { data: { saved: false, remindersEnabled: false } }
+
+const { mockSubscribeToPush, mockUnsubscribeFromPush, mockPushDeviceStatus } = vi.hoisted(() => ({
   mockSubscribeToPush: vi
     .fn()
     .mockResolvedValue({ data: { endpoint: 'https://push.example.com' } }),
   mockUnsubscribeFromPush: vi.fn().mockResolvedValue({ data: { success: true } }),
+  mockPushDeviceStatus: vi.fn(),
 }))
 
 const toastError = vi.hoisted(() => vi.fn())
@@ -22,6 +34,7 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
 vi.mock('@/server/actions/push-subscriptions', () => ({
   subscribeToPush: mockSubscribeToPush,
   unsubscribeFromPush: mockUnsubscribeFromPush,
+  pushDeviceStatus: mockPushDeviceStatus,
 }))
 
 // base64url (no padding) of the bytes 0x04 0x01 0x02 0xfe 0xff — a stand-in
@@ -100,9 +113,13 @@ async function readState(): Promise<string | undefined> {
 
 /**
  * A granted browser that keeps what it is given, starting from `initial`, so
- * two loads can be compared. `fresh` is what pushManager.subscribe hands out.
+ * two loads can be compared. `fresh` is what pushManager.subscribe hands out,
+ * unless a subscription is held already: then, as in a browser, it is that one.
  */
-function statefulBrowser(initial: PushSubscription | null): { readonly fresh: PushSubscription } {
+function statefulBrowser(initial: PushSubscription | null): {
+  readonly fresh: PushSubscription
+  readonly held: () => PushSubscription | null
+} {
   let held = initial
   const fresh = makePushSubscription('https://push.example.com/new')
   for (const subscription of [initial, fresh]) {
@@ -115,10 +132,10 @@ function statefulBrowser(initial: PushSubscription | null): { readonly fresh: Pu
   const mocks = setupPushManager({ permission: 'granted' })!
   mocks.mockGetSubscription.mockImplementation(async () => held)
   mocks.mockSubscribe.mockImplementation(async () => {
-    held = fresh
-    return fresh
+    held ??= fresh
+    return held
   })
-  return { fresh }
+  return { fresh, held: () => held }
 }
 
 /** The two ways a save does not go through: refused with `{ error }`, or rejected. */
@@ -130,6 +147,7 @@ const SAVE_FAILURES = [
 describe('usePushSubscription', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockPushDeviceStatus.mockReset().mockResolvedValue(SAVED)
   })
 
   it('returns isSupported=false when PushManager unavailable', () => {
@@ -355,6 +373,7 @@ describe('usePushSubscription', () => {
         auth: 'auth456',
       })
       expect(mockUnsubscribeFromPush).toHaveBeenCalledWith(OLD_ENDPOINT)
+      expect(mockPushDeviceStatus).not.toHaveBeenCalled()
     })
 
     it('removes the old row before saving the new one, so a reused endpoint survives', async () => {
@@ -379,17 +398,6 @@ describe('usePushSubscription', () => {
       expect(await readState()).toBe('active')
       expect(old.unsubscribe).toHaveBeenCalledTimes(1)
       expect(mocks.mockSubscribe).toHaveBeenCalledTimes(1)
-    })
-
-    it('leaves a subscription under the current key untouched', async () => {
-      const current = makePushSubscription()
-      const mocks = setupPushManager({ permission: 'granted', subscription: current })!
-
-      expect(await readState()).toBe('active')
-      expect(current.unsubscribe).not.toHaveBeenCalled()
-      expect(mocks.mockSubscribe).not.toHaveBeenCalled()
-      expect(mockSubscribeToPush).not.toHaveBeenCalled()
-      expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -553,6 +561,298 @@ describe('usePushSubscription', () => {
       expect(state).toBe('inactive')
       expect(current.unsubscribe).not.toHaveBeenCalled()
       expect(mocks.mockSubscribe).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('deviceState when the subscription is under the current key', () => {
+    it('leaves a saved subscription untouched', async () => {
+      const current = makePushSubscription()
+      const mocks = setupPushManager({ permission: 'granted', subscription: current })!
+
+      expect(await readState()).toBe('active')
+      expect(mockPushDeviceStatus).toHaveBeenCalledWith('https://push.example.com')
+      expect(current.unsubscribe).not.toHaveBeenCalled()
+      expect(mocks.mockSubscribe).not.toHaveBeenCalled()
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+      expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
+    })
+
+    it('replaces one the server has not saved while reminders are on, and saves the new one', async () => {
+      const current = makePushSubscription()
+      const { fresh, held } = statefulBrowser(current)
+      mockPushDeviceStatus.mockResolvedValue(NOT_SAVED)
+
+      expect(await readState()).toBe('active')
+      expect(current.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(held()).toBe(fresh)
+      expect(mockSubscribeToPush).toHaveBeenCalledTimes(1)
+      expect(mockSubscribeToPush).toHaveBeenCalledWith({
+        endpoint: 'https://push.example.com/new',
+        p256dh: 'key123',
+        auth: 'auth456',
+      })
+    })
+
+    it('drops one the server has not saved while reminders are off, and leaves it at that', async () => {
+      const current = makePushSubscription()
+      const { held } = statefulBrowser(current)
+      mockPushDeviceStatus.mockResolvedValue(NOT_SAVED_REMINDERS_OFF)
+
+      expect(await readState()).toBe('inactive')
+      expect(held()).toBeNull()
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+      expect(await readState()).toBe('inactive')
+      expect(mockPushDeviceStatus).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(SAVE_FAILURES)(
+      'reports inactive and drops the replacement when the server %s',
+      async (_label, failSave) => {
+        const { fresh, held } = statefulBrowser(makePushSubscription())
+        mockPushDeviceStatus.mockResolvedValue(NOT_SAVED)
+        failSave()
+
+        expect(await readState()).toBe('inactive')
+        expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+        expect(held()).toBeNull()
+      },
+    )
+
+    it('reports unsupported when the replacement has a push service the server refuses', async () => {
+      statefulBrowser(makePushSubscription())
+      mockPushDeviceStatus.mockResolvedValue(NOT_SAVED)
+      mockSubscribeToPush.mockResolvedValueOnce({ error: UNSUPPORTED_PUSH_SERVICE })
+
+      expect(await readState()).toBe('unsupported')
+    })
+
+    it('reports inactive, saving nothing, when the browser refuses to drop it', async () => {
+      const current = makePushSubscription()
+      statefulBrowser(current)
+      vi.mocked(current.unsubscribe).mockRejectedValue(new Error('Push service unreachable'))
+      mockPushDeviceStatus.mockResolvedValue(NOT_SAVED)
+
+      expect(await readState()).toBe('inactive')
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+    })
+
+    describe('on a doubtful answer', () => {
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+
+      async function expectUntouched(read: () => Promise<string | undefined>): Promise<void> {
+        const current = makePushSubscription()
+        const { held } = statefulBrowser(current)
+        expect(await read()).toBe('active')
+        expect(held()).toBe(current)
+        expect(current.unsubscribe).not.toHaveBeenCalled()
+        expect(mockSubscribeToPush).not.toHaveBeenCalled()
+        expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
+      }
+
+      it.each([['Too many requests'], ['Unauthorized']])(
+        'changes nothing when the server refuses the check (%s)',
+        async (error) => {
+          mockPushDeviceStatus.mockResolvedValue({ error })
+          await expectUntouched(readState)
+        },
+      )
+
+      it('changes nothing when the check rejects', async () => {
+        mockPushDeviceStatus.mockRejectedValue(new Error('Network error'))
+        await expectUntouched(readState)
+        expect(toastError).not.toHaveBeenCalled()
+      })
+
+      it('changes nothing, and shows the reload notice, when the check is from an older build', async () => {
+        mockPushDeviceStatus.mockRejectedValue(
+          new UnrecognizedActionError('Server Action not found'),
+        )
+        await expectUntouched(readState)
+        expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+      })
+
+      it('changes nothing when the answer takes longer than five seconds, even if it then comes', async () => {
+        vi.useFakeTimers()
+        let answer: (status: typeof NOT_SAVED) => void = () => {}
+        mockPushDeviceStatus.mockReturnValue(
+          new Promise((resolve) => {
+            answer = resolve
+          }),
+        )
+        await expectUntouched(async () => {
+          const { result } = renderHook(() => usePushSubscription())
+          let state: string | undefined
+          void result.current.deviceState(VAPID_KEY).then((value) => {
+            state = value
+          })
+          expect(DEVICE_CHECK_TIMEOUT_MS).toBe(5_000)
+          await vi.advanceTimersByTimeAsync(DEVICE_CHECK_TIMEOUT_MS - 1)
+          expect(state).toBeUndefined()
+          await vi.advanceTimersByTimeAsync(1)
+          answer(NOT_SAVED)
+          await vi.advanceTimersByTimeAsync(0)
+          return state
+        })
+      })
+    })
+
+    it('stays inactive, asking and subscribing nothing, once signing out removed the subscription', async () => {
+      const { held } = statefulBrowser(makePushSubscription())
+      const { result } = renderHook(() => usePushSubscription())
+      await act(() => result.current.unsubscribe())
+      expect(held()).toBeNull()
+
+      expect(await readState()).toBe('inactive')
+      expect(held()).toBeNull()
+      expect(mockPushDeviceStatus).not.toHaveBeenCalled()
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+    })
+  })
+
+  // Another tab is another page with the same browser subscription and the same
+  // locks, which is what two hooks here share.
+  describe('with two tabs at work', () => {
+    let locks: ReturnType<typeof installWebLocks>
+    beforeEach(() => {
+      locks = installWebLocks()
+    })
+    afterEach(() => {
+      removeWebLocks()
+      vi.useRealTimers()
+    })
+
+    /** A server that knows what was saved, whose next `action` waits to be let through. */
+    function serverHolding(action: 'save' | 'check'): { readonly letThrough: () => void } {
+      const saved = new Set<string>()
+      let letThrough = (): void => {}
+      const held = new Promise<void>((resolve) => {
+        letThrough = resolve
+      })
+      mockSubscribeToPush.mockImplementationOnce(async ({ endpoint }: { endpoint: string }) => {
+        if (action === 'save') await held
+        saved.add(endpoint)
+        return { data: { endpoint } }
+      })
+      mockPushDeviceStatus.mockImplementation(async (endpoint: string) => {
+        const status = saved.has(endpoint) ? SAVED : NOT_SAVED_REMINDERS_OFF
+        if (action === 'check') await held
+        return status
+      })
+      return { letThrough: () => letThrough() }
+    }
+
+    /** Lets every step that can run, run. */
+    async function settle(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    it('a check waits for a tap that has subscribed but not saved yet', async () => {
+      const { fresh, held } = statefulBrowser(null)
+      const { letThrough } = serverHolding('save')
+      const tab = renderHook(() => usePushSubscription()).result.current
+      const other = renderHook(() => usePushSubscription()).result.current
+
+      const tapped = tab.subscribe(VAPID_KEY)
+      await settle()
+      expect(held()).toBe(fresh)
+      const state = other.deviceState(VAPID_KEY)
+      await settle()
+      letThrough()
+
+      expect(await tapped).toBe('subscribed')
+      expect(await state).toBe('active')
+      expect(held()).toBe(fresh)
+    })
+
+    it('a tap waits for a check that is about to drop the subscription', async () => {
+      const { fresh, held } = statefulBrowser(makePushSubscription())
+      const { letThrough } = serverHolding('check')
+      const tab = renderHook(() => usePushSubscription()).result.current
+      const other = renderHook(() => usePushSubscription()).result.current
+
+      const state = other.deviceState(VAPID_KEY)
+      await settle()
+      const tapped = tab.subscribe(VAPID_KEY)
+      await settle()
+      letThrough()
+
+      expect(await state).toBe('inactive')
+      expect(await tapped).toBe('subscribed')
+      expect(held()).toBe(fresh)
+      expect(mockSubscribeToPush).toHaveBeenCalledTimes(1)
+      expect(mockSubscribeToPush.mock.calls[0]?.[0]).toMatchObject({ endpoint: fresh.endpoint })
+    })
+
+    it('a tap opens the permission prompt at once, whoever holds the lock', async () => {
+      setupPushManager({ permission: 'granted' })
+      const release = locks.holdElsewhere(PUSH_LOCK)
+      const { result } = renderHook(() => usePushSubscription())
+
+      const tapped = result.current.subscribe(VAPID_KEY)
+      expect(Notification.requestPermission).toHaveBeenCalledTimes(1)
+      await settle()
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+      release()
+      expect(await tapped).toBe('subscribed')
+    })
+
+    it('unsubscribe waits for a check under way, and removes the replacement it made', async () => {
+      const { fresh, held } = statefulBrowser(makePushSubscription())
+      let answer = (): void => {}
+      mockPushDeviceStatus.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = () => resolve(NOT_SAVED)
+        }),
+      )
+      const tab = renderHook(() => usePushSubscription()).result.current
+
+      const state = tab.deviceState(VAPID_KEY)
+      await settle()
+      const removed = tab.unsubscribe()
+      await settle()
+      answer()
+
+      expect(await state).toBe('active')
+      await removed
+      expect(held()).toBeNull()
+      expect(mockUnsubscribeFromPush).toHaveBeenCalledWith(fresh.endpoint)
+    })
+
+    it('unsubscribe goes ahead after a second when the lock stays held', async () => {
+      vi.useFakeTimers()
+      const current = makePushSubscription()
+      setupPushManager({ permission: 'granted', subscription: current })
+      locks.holdElsewhere(PUSH_LOCK)
+      const { result } = renderHook(() => usePushSubscription())
+      const removed = result.current.unsubscribe()
+
+      expect(UNSUBSCRIBE_LOCK_WAIT_MS).toBe(1_000)
+      await vi.advanceTimersByTimeAsync(UNSUBSCRIBE_LOCK_WAIT_MS - 1)
+      expect(current.unsubscribe).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await removed
+      expect(current.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(mockUnsubscribeFromPush).toHaveBeenCalledTimes(1)
+    })
+
+    it('unsubscribe that fails under the lock rejects without a second go, and lets the lock go', async () => {
+      vi.useFakeTimers()
+      const current = makePushSubscription()
+      setupPushManager({ permission: 'granted', subscription: current })
+      mockUnsubscribeFromPush.mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, UNSUBSCRIBE_LOCK_WAIT_MS + 1))
+        return { error: 'Too many requests' }
+      })
+      const { result } = renderHook(() => usePushSubscription())
+
+      const removed = expect(result.current.unsubscribe()).rejects.toThrow('Could not remove')
+      await vi.advanceTimersByTimeAsync(UNSUBSCRIBE_LOCK_WAIT_MS + 1)
+      await removed
+      expect(current.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(await result.current.deviceState(VAPID_KEY)).toBe('active')
+      expect(vi.getTimerCount()).toBe(0)
     })
   })
 

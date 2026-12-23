@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { pushSubscriptions, users } from '@/db/schema'
+import { calendarPrefs, pushSubscriptions, users } from '@/db/schema'
 import {
   isAllowedPushEndpoint,
   pushEndpointHost,
@@ -91,4 +91,37 @@ export async function unsubscribeFromPush(endpoint: string) {
     )
 
   return { data: { success: true } }
+}
+
+/**
+ * Whether `endpoint` is saved for the session user, and whether their reminders
+ * are on. Any endpoint that is not theirs answers `saved: false`, whoever holds it.
+ */
+export async function pushDeviceStatus(endpoint: unknown) {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+  const userId = session.user.id
+  // Fail open: an unreachable limiter must not stop a person managing their own device.
+  if ((await checkRateLimit(userId)) === 'limited') return { error: 'Too many requests' }
+
+  const endpointResult = pushSubscriptionSchema.shape.endpoint.safeParse(endpoint)
+  if (!endpointResult.success) return { error: z.flattenError(endpointResult.error) }
+
+  const [row] = await db
+    .select({
+      deviceId: pushSubscriptions.id,
+      remindersEnabled: calendarPrefs.remindersEnabled,
+    })
+    .from(users)
+    .leftJoin(calendarPrefs, eq(calendarPrefs.userId, users.id))
+    .leftJoin(
+      pushSubscriptions,
+      and(
+        eq(pushSubscriptions.userId, users.id),
+        eq(pushSubscriptions.endpoint, endpointResult.data),
+      ),
+    )
+    .where(eq(users.id, userId))
+
+  return { data: { saved: !!row?.deviceId, remindersEnabled: !!row?.remindersEnabled } }
 }
