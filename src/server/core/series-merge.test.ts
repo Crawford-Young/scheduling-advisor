@@ -19,6 +19,8 @@ const BATCH = vi.hoisted(() => '-- batch')
 const proxy = vi.hoisted(() => ({
   calls: [] as Call[],
   respond: (() => []) as (call: Call) => unknown[][],
+  /** What the batch itself rejects with, unwrapped, as neon-http's transaction does. */
+  batchError: null as Error | null,
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
@@ -34,6 +36,7 @@ vi.mock('@/db', async () => {
   })
   const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
     proxy.calls.push({ sql: BATCH, params: [] })
+    if (proxy.batchError !== null) throw proxy.batchError
     const results: unknown[] = []
     for (const query of queries) results.push(await query)
     return results
@@ -42,6 +45,7 @@ vi.mock('@/db', async () => {
 })
 
 import { getTableColumns } from 'drizzle-orm'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { eventSeries, seriesMerges } from '@/db/schema'
 import { NOT_FOUND } from '@/lib/refusals'
@@ -148,6 +152,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers({ now: NOW })
   proxy.calls.length = 0
+  proxy.batchError = null
   proxy.respond = () => []
   vi.mocked(googleLinkedSeries).mockResolvedValue(new Set())
   vi.mocked(planSeriesGeneration).mockResolvedValue({ rows: [], generatedThrough: MARK })
@@ -533,6 +538,32 @@ describe('undoSeriesMergeFor', () => {
       return respond(call)
     }
     await expect(undoSeriesMergeFor(USER, { mergeId: MERGE })).rejects.toThrow()
+  })
+
+  // A first check-in on an occurrence locks its event and then its series, the
+  // other way round from Undo, so Postgres may abort Undo to free the two.
+  const driverError = (code: string): Error =>
+    Object.assign(new Error('the batch failed'), { code })
+
+  it.each([
+    ['as the driver throws it', driverError('40P01')],
+    ['wrapped as a cause', new DrizzleQueryError('batch', [], driverError('40P01'))],
+  ])('answers a deadlock %s as a change while undoing', async (_how, failure) => {
+    stored()
+    proxy.batchError = failure
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toEqual({
+      error: SERIES_MERGE_UNDO_MOVED,
+    })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('throws a batch failure with another SQLSTATE', async () => {
+    stored()
+    const failure = driverError('23503')
+    proxy.batchError = failure
+
+    await expect(undoSeriesMergeFor(USER, { mergeId: MERGE })).rejects.toBe(failure)
   })
 })
 

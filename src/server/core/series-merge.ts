@@ -25,6 +25,7 @@ import {
   seriesMergeEvents,
   seriesMerges,
 } from '@/db/schema'
+import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
@@ -68,6 +69,8 @@ const MERGE_STALE_MARKER = 'series_merge_stale'
 const UNDO_STALE_MARKER = 'series_merge_undo_stale'
 /** SQLSTATE invalid_text_representation: a guard's marker cast to an integer. */
 const INVALID_TEXT_REPRESENTATION = '22P02'
+/** SQLSTATE deadlock_detected: Postgres aborted this batch to free another statement. */
+const DEADLOCK_DETECTED = '40P01'
 
 export const SERIES_MERGE_STALE = 'These series changed since you looked. Try the merge again.'
 export const SERIES_MERGE_UNDO_CLOSED =
@@ -608,9 +611,12 @@ export async function undoableMergesFor(
  * Undo stays open while the merged series stands as the merge wrote it, its
  * name aside (`mergedTargetMatches`): an edit to its days, times, settings or
  * end, a later merge of it, or its delete closes it, so Undo never throws a
- * series-level edit away. It does delete the merged series' untouched
- * upcoming rows, one edited on its own included; the sources generate them
- * again without that edit.
+ * series-level edit away. It does delete the untouched upcoming rows
+ * (pending, in the future, no check-in) the merged series made itself, at the
+ * merge or since; the sources generate those days again. An occurrence fixed
+ * or edited on its own after the merge is still removed by Undo when it is
+ * one of those. One the merge moved over goes back to its source instead,
+ * with its edits.
  *
  * ONE `db.batch`, so it applies fully or not at all. In order: the merged
  * series' row locked (`for update`), first, as a generation claim and a
@@ -623,6 +629,10 @@ export async function undoableMergesFor(
  * the sources restored; their goal links brought in line with the merged
  * series' (`goalLinksBack`); the merged series deleted, which takes the merge
  * record, its event records and its own goal links with it.
+ *
+ * A refused guard, or a deadlock Postgres breaks by aborting this batch (a
+ * first check-in locks its event, then its series), answers
+ * `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads again.
  */
 export async function undoSeriesMergeFor(
   userId: string,
@@ -778,7 +788,12 @@ export async function undoSeriesMergeFor(
   try {
     await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]])
   } catch (error) {
-    if (isGuardRefusal(error, UNDO_STALE_MARKER)) return { error: SERIES_MERGE_UNDO_MOVED }
+    if (
+      isGuardRefusal(error, UNDO_STALE_MARKER) ||
+      sqlStateOf(unwrapQueryError(error)) === DEADLOCK_DETECTED
+    ) {
+      return { error: SERIES_MERGE_UNDO_MOVED }
+    }
     throw error
   }
   revalidatePath('/calendar')
