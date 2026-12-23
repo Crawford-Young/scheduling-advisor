@@ -12,9 +12,10 @@ export default function EventsLoading(): React.JSX.Element {
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-5xl space-y-6" aria-busy="true">
         <div className="space-y-4">
-          {/* Header row: the h1, then New habit on the right. */}
+          {/* Header row: the h1, then Merge series and New habit on the right. */}
           <div data-skeleton="header" className="flex min-h-11 items-center gap-4">
             <Skeleton className="mr-auto h-6 w-20" />
+            <Skeleton data-skeleton="merge" className="h-11 w-36" />
             <Skeleton className="h-9 w-28" />
           </div>
           {/* Toolbar: search, then the Type, Tracking and Sort filters (a grid on phones). */}

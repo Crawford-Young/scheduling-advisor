@@ -96,7 +96,7 @@ export function GoalSharing({ goalId, shareLevel }: GoalSharingProps): React.JSX
         }
       />
       {failedAttempt !== null && (
-        <p key={failedAttempt} role="alert" className="text-destructive-text text-xs">
+        <p key={failedAttempt} role="alert" className="text-destructive-text text-sm">
           {SAVE_ERROR}
         </p>
       )}

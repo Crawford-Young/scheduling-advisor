@@ -7,10 +7,10 @@ import { usePathname } from 'next/navigation'
 import { BellRing, X } from 'lucide-react'
 import { Button, Card } from '@/lib/ui'
 import { dismissReminder, isReminderDismissed } from '@/lib/reminder-dismissals'
-import type { DueReminder } from '@/lib/session-reminders'
+import { dueRemindersSchema, type DueReminder } from '@/lib/session-reminders'
 import { REMINDER_DOCK_TOP_VAR } from '@/lib/tab-bar'
 import { noticeActionError } from '@/lib/action-error-notice'
-import { fetchDueReminders } from '@/server/actions/reminders'
+import { HTTP_UNAUTHORIZED, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 const TIME_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
 
@@ -41,6 +41,18 @@ const EVENT_REFETCH_DEDUPE_MS = 1_000
 const NO_DOCK_SELECTOR = '[data-no-fab]'
 const DOCK_CLASS =
   '[:root:has([data-no-fab])_&]:hidden inset-x-4 max-md:bottom-[calc(var(--tab-bar-clearance)+var(--sticky-action-bar-height,0px)+--spacing(2))] md:right-6 md:bottom-[calc(var(--fab-clearance)+var(--sticky-action-bar-height,0px))] md:left-auto md:w-md'
+
+/**
+ * The due list from its route. A plain fetch, never a server action (#822):
+ * Next sends actions one at a time, so a save would wait behind this read.
+ * Throws on any failure; a 401 as the error the signed-out notice knows.
+ */
+async function fetchDueReminders(): Promise<readonly DueReminder[]> {
+  const response = await fetch('/api/reminders/due', { cache: 'no-store' })
+  if (response.status === HTTP_UNAUTHORIZED) throw new Error(SIGNED_OUT_ACTION_MESSAGE)
+  if (!response.ok) throw new Error(`The due reminders read answered ${response.status}`)
+  return dueRemindersSchema.parse(await response.json())
+}
 
 /** Which card shows for a due list: the earliest not dismissed on this device. */
 function shownKey(reminders: readonly DueReminder[]): string | undefined {
@@ -165,14 +177,16 @@ export function SessionReminders(): React.JSX.Element {
   const refresh = useCallback(async (): Promise<void> => {
     const request = ++latestRequest.current
     lastStarted.current = Date.now()
-    let next: readonly DueReminder[]
+    let next: readonly DueReminder[] = []
+    let failure: unknown
     try {
       next = await fetchDueReminders()
     } catch (error) {
-      noticeActionError(error)
-      next = []
+      failure = error
     }
+    // A newer read answers for this one, and a card that is gone (signed out) has nothing to say.
     if (request !== latestRequest.current) return
+    if (failure !== undefined) noticeActionError(failure)
     // The card is about to go or change under the reader's focus.
     const focusInside = wrapperRef.current?.contains(document.activeElement) === true
     if (focusInside && shownKey(next) !== shown.current) focusMainOnChange.current = true
@@ -182,6 +196,13 @@ export function SessionReminders(): React.JSX.Element {
   useEffect(() => {
     void refresh()
   }, [pathname, refresh])
+
+  useEffect(
+    () => () => {
+      latestRequest.current += 1
+    },
+    [],
+  )
 
   // Before paint, while the hidden card's control is still the active element:
   // a browser drops focus from a `display: none` subtree to `body` soon after.
