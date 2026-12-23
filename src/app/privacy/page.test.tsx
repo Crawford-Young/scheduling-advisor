@@ -81,6 +81,13 @@ describe('PrivacyPage', () => {
     )
   })
 
+  it('says Cy can be sent the templates the person saved, with the gear they name', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent).toContain(
+      "If you save event templates, Cy can also look them up when it helps answer you: each one's name, title, length, short lines about its details and the gear it needs, which are then sent to Anthropic too.",
+    )
+  })
+
   it('says in the Google section that an imported activity can be named in the gear list', () => {
     render(<PrivacyPage />)
     const google = screen.getByRole('heading', { name: 'Google user data' }).closest('section')

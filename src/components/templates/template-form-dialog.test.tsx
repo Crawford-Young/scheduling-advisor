@@ -210,6 +210,15 @@ describe('TemplateFormDialog (#828)', () => {
     )
   })
 
+  it('a name left typed that is on the gear list is saved as it is listed there', async () => {
+    const user = userEvent.setup()
+    saveMock.mockResolvedValue({ data: LEG_DAY })
+    renderDialog(LEG_DAY)
+    await user.type(field('Gear needed'), 'YOGA MAT')
+    await save(user)
+    expect(saveMock).toHaveBeenCalledWith(expect.objectContaining({ needs: ['Bench', 'Yoga mat'] }))
+  })
+
   it('refuses a typed gear name at its field, and sends nothing', async () => {
     const user = userEvent.setup()
     renderDialog(LEG_DAY)

@@ -519,7 +519,7 @@ export function DetailsEditor({
                         ) : (
                           <span className="flex max-w-64 flex-col">
                             {/* The space parts the two lines in the item's name. */}
-                            <span>{template.name} </span>
+                            <span className="break-words">{template.name} </span>
                             <span className="text-xs break-words">
                               {needsMarker(template.missingGear)}
                             </span>

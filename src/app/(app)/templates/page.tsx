@@ -6,7 +6,7 @@ import { TemplateList } from '@/components/templates/template-list'
 import { backTargetFor } from '@/lib/back-link'
 import { logger } from '@/lib/logger'
 import { getMyTemplates } from '@/server/queries/event-templates'
-import { getMyGear } from '@/server/queries/gear'
+import { getMyGearNames } from '@/server/queries/gear'
 import {
   createTemplate,
   deleteTemplate,
@@ -26,8 +26,7 @@ interface TemplatesPageProps {
  */
 async function ownGearNames(): Promise<string[]> {
   try {
-    const { sections, other } = await getMyGear()
-    return [...sections.flatMap((section) => section.items), ...other].map((item) => item.name)
+    return await getMyGearNames()
   } catch (error) {
     logger.error({ error }, 'templates gear read failed')
     return []

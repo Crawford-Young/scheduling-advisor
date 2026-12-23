@@ -11,7 +11,7 @@ import {
 import TemplatesPage, { metadata } from './page'
 
 const getMyTemplatesMock = vi.hoisted(() => vi.fn())
-const getMyGearMock = vi.hoisted(() => vi.fn())
+const getMyGearNamesMock = vi.hoisted(() => vi.fn())
 const logError = vi.hoisted(() => vi.fn())
 const listProps = vi.hoisted(() => vi.fn())
 
@@ -23,7 +23,7 @@ vi.mock('react', async (importOriginal) => {
   }
 })
 vi.mock('@/server/queries/event-templates', () => ({ getMyTemplates: () => getMyTemplatesMock() }))
-vi.mock('@/server/queries/gear', () => ({ getMyGear: () => getMyGearMock() }))
+vi.mock('@/server/queries/gear', () => ({ getMyGearNames: () => getMyGearNamesMock() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: logError } }))
 vi.mock('@/server/actions/event-templates', () => ({
   saveEventAsTemplate: vi.fn(),
@@ -71,13 +71,7 @@ const LEG_DAY: EventTemplate = {
   details: [],
   needs: ['Bench'],
 }
-const GEAR = {
-  sections: [
-    { seriesId: 's1', title: 'Leg day', items: [{ id: 'g1', name: 'Yoga mat' }] },
-    { seriesId: 's2', title: 'Reading', items: [] },
-  ],
-  other: [{ id: 'g2', name: 'Desk' }],
-}
+const GEAR = ['Yoga mat', 'Desk']
 
 /** The (app) layout supplies the main landmark the page renders into. */
 async function renderPage(from?: string): Promise<void> {
@@ -88,8 +82,8 @@ async function renderPage(from?: string): Promise<void> {
 beforeEach(() => {
   getMyTemplatesMock.mockReset()
   getMyTemplatesMock.mockResolvedValue([LEG_DAY])
-  getMyGearMock.mockReset()
-  getMyGearMock.mockResolvedValue(GEAR)
+  getMyGearNamesMock.mockReset()
+  getMyGearNamesMock.mockResolvedValue(GEAR)
   logError.mockClear()
   listProps.mockClear()
 })
@@ -135,7 +129,7 @@ describe('TemplatesPage (#828)', () => {
 
   it('lists the templates without gear when the gear read fails', async () => {
     const error = new Error('down')
-    getMyGearMock.mockRejectedValue(error)
+    getMyGearNamesMock.mockRejectedValue(error)
     await renderPage()
     expect(screen.getByRole('listitem')).toHaveTextContent('Leg day')
     expect(listProps).toHaveBeenCalledWith(expect.objectContaining({ ownedGear: [] }))

@@ -7,7 +7,7 @@ import { auth } from '@/auth'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { gearKey } from '@/lib/gear'
 import { logger } from '@/lib/logger'
-import { getMyGear } from '@/server/queries/gear'
+import { getMyGearNames } from '@/server/queries/gear'
 import { getMeasureList, getUnitPrefs } from '@/server/queries/goals'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { Button } from '@/lib/ui'
@@ -19,10 +19,7 @@ import { GoalBuilder } from '@/components/goals/goal-builder'
  */
 async function ownGearKeys(): Promise<string[]> {
   try {
-    const { sections, other } = await getMyGear()
-    return [...sections.flatMap((section) => section.items), ...other].map((item) =>
-      gearKey(item.name),
-    )
+    return (await getMyGearNames()).map(gearKey)
   } catch (error) {
     logger.error({ error }, 'new goal gear read failed')
     return []

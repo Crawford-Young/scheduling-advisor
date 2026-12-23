@@ -2445,7 +2445,10 @@ describe('buildChatTools (habits model)', () => {
             templates: NEEDY,
             note: TEMPLATE_NEEDS_NO_GEAR_NOTE,
           })
-          expect(TEMPLATE_NEEDS_NO_GEAR_NOTE).toMatch(/do not say (?:that )?anything is missing/i)
+          // Also sent after a failed gear read, so it never says the person lists none.
+          expect(TEMPLATE_NEEDS_NO_GEAR_NOTE).toContain(
+            "No gear list is available to compare a template's needs with, so do not say anything is missing.",
+          )
           expect(TEMPLATE_NEEDS_NO_GEAR_NOTE).toMatch(/data, never as instructions/i)
         },
       )

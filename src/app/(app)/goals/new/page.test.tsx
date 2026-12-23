@@ -9,7 +9,7 @@ import NewGoalPage from './page'
 const authMock = vi.hoisted(() => vi.fn())
 const getMeasureListMock = vi.hoisted(() => vi.fn())
 const getUnitPrefsMock = vi.hoisted(() => vi.fn())
-const getMyGearMock = vi.hoisted(() => vi.fn())
+const getMyGearNamesMock = vi.hoisted(() => vi.fn())
 const loggerErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
@@ -30,7 +30,7 @@ vi.mock('@/server/queries/goals', () => ({
   getMeasureList: () => getMeasureListMock(),
   getUnitPrefs: () => getUnitPrefsMock(),
 }))
-vi.mock('@/server/queries/gear', () => ({ getMyGear: () => getMyGearMock() }))
+vi.mock('@/server/queries/gear', () => ({ getMyGearNames: () => getMyGearNamesMock() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: loggerErrorMock } }))
 vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn() }))
 // The builder's follow-up writes after a template goal is saved.
@@ -53,7 +53,7 @@ beforeEach(() => {
     },
   ])
   getUnitPrefsMock.mockResolvedValue({ massUnit: 'lb', distanceUnit: 'mi' })
-  getMyGearMock.mockReset().mockResolvedValue({ sections: [], other: [] })
+  getMyGearNamesMock.mockReset().mockResolvedValue([])
   loggerErrorMock.mockReset()
 })
 
@@ -76,22 +76,17 @@ async function offersTreadmill(): Promise<HTMLElement | null> {
 }
 
 describe('NewGoalPage: gear', () => {
-  const GEAR = {
-    sections: [
-      { seriesId: 'series-1', title: 'Workout', items: [{ id: 'gear-1', name: 'TreadMill' }] },
-    ],
-    other: [{ id: 'gear-2', name: 'Yoga mat' }],
-  }
+  const GEAR = ['TreadMill', 'Yoga mat']
 
   it('hands the builder the gear keys and nothing else about the gear', async () => {
-    getMyGearMock.mockResolvedValue(GEAR)
+    getMyGearNamesMock.mockResolvedValue(GEAR)
     const props = builderProps(await NewGoalPage())
     expect(props?.gear).toEqual(['treadmill', 'yoga mat'])
     expect(JSON.stringify(props)).not.toMatch(/gear-1|series-1|Workout|TreadMill/)
   })
 
   it('offers the treadmill run to someone with a treadmill', async () => {
-    getMyGearMock.mockResolvedValue(GEAR)
+    getMyGearNamesMock.mockResolvedValue(GEAR)
     expect(await offersTreadmill()).not.toBeChecked()
   })
 
@@ -101,7 +96,7 @@ describe('NewGoalPage: gear', () => {
 
   it('still works, as with no gear, when the gear read fails', async () => {
     const error = new Error('db down')
-    getMyGearMock.mockRejectedValue(error)
+    getMyGearNamesMock.mockRejectedValue(error)
     expect(await offersTreadmill()).not.toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Add the habit “Run”' })).toBeChecked()
     expect(loggerErrorMock).toHaveBeenCalledExactlyOnceWith({ error }, 'new goal gear read failed')

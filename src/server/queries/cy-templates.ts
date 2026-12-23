@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { freshTemplateBlocks, templateNeeds, type EventTemplate } from '@/lib/event-templates'
+import { cleanPersonText, MAX_GEAR_NAME_CHARACTERS } from '@/lib/chat/person-text'
 import type { DraftDetailBlock } from '@/lib/detail-templates'
 import { summarizeDetailBlock, summarizeDetailBlocks } from '@/lib/chat/detail-summary'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -46,9 +47,18 @@ function blockLine(block: DetailBlock): string {
   return `${block.kind}: ${summarizeDetailBlock(block)}`
 }
 
+/**
+ * What a template needs, checked again and then written as the gear list Cy
+ * reads writes it, so the same item matches. Two that then read the same are
+ * one, and one that reads as nothing is dropped.
+ */
+function readableNeeds(stored: EventTemplate['needs']): readonly string[] {
+  const names = templateNeeds(stored).map((name) => cleanPersonText(name, MAX_GEAR_NAME_CHARACTERS))
+  return [...new Set(names)].filter((name) => name !== '')
+}
+
 function toCyTemplate(template: EventTemplate): CyTemplate {
-  // Checked again here, so only clean gear names can reach the model.
-  const needs = templateNeeds(template.needs)
+  const needs = readableNeeds(template.needs)
   return {
     id: template.id,
     name: template.name,

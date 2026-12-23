@@ -16,7 +16,7 @@ const getDayReflectionMock = vi.fn()
 const getDayNoteMock = vi.fn()
 const getViewerTimeZoneMock = vi.fn()
 const getMyTemplatesMock = vi.fn()
-const getMyGearMock = vi.fn()
+const getMyGearNamesMock = vi.fn()
 const saveEventAsTemplateMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
@@ -106,7 +106,7 @@ vi.mock('@/server/queries/event-templates', () => ({
   getMyTemplates: () => getMyTemplatesMock(),
 }))
 
-vi.mock('@/server/queries/gear', () => ({ getMyGear: () => getMyGearMock() }))
+vi.mock('@/server/queries/gear', () => ({ getMyGearNames: () => getMyGearNamesMock() }))
 
 vi.mock('@/server/actions/event-templates', () => ({
   saveEventAsTemplate: saveEventAsTemplateMock,
@@ -266,7 +266,7 @@ describe('CalendarPage', () => {
     getDayNoteMock.mockReset().mockResolvedValue(null)
     getViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
     getMyTemplatesMock.mockReset().mockResolvedValue([])
-    getMyGearMock.mockReset().mockResolvedValue({ sections: [], other: [] })
+    getMyGearNamesMock.mockReset().mockResolvedValue([])
     afterMock.mockReset()
     syncIfStaleMock.mockReset()
     importedTargetsMock.mockReset().mockResolvedValue({
@@ -534,16 +534,13 @@ describe('CalendarPage', () => {
 
     it('hands down only what is missing, never the gear list or what is owned', async () => {
       getMyTemplatesMock.mockResolvedValue([NEEDY, { id: 't2', name: 'Read', needs: [] }])
-      getMyGearMock.mockResolvedValue({
-        sections: [{ seriesId: 's1', title: 'Work', items: [{ id: 'g1', name: 'Desk' }] }],
-        other: [{ id: 'g2', name: 'Kettle' }],
-      })
+      getMyGearNamesMock.mockResolvedValue(['Desk', 'Kettle'])
       expect(await rows()).toEqual([
         { id: 't1', name: 'Leg day', missingGear: ['Bench'] },
         { id: 't2', name: 'Read' },
       ])
       expect(document.body.innerHTML).not.toContain('Kettle')
-      const read = getMyGearMock.mock.invocationCallOrder[0]!
+      const read = getMyGearNamesMock.mock.invocationCallOrder[0]!
       expect(read).toBeLessThan(afterMock.mock.invocationCallOrder[0]!)
     })
 
@@ -555,13 +552,13 @@ describe('CalendarPage', () => {
     it('reads no gear when no template needs any', async () => {
       getMyTemplatesMock.mockResolvedValue([{ id: 't2', name: 'Read', needs: [] }])
       await rows()
-      expect(getMyGearMock).not.toHaveBeenCalled()
+      expect(getMyGearNamesMock).not.toHaveBeenCalled()
     })
 
     it('keeps the templates, unmarked, when the gear read fails', async () => {
       const error = new Error('down')
       getMyTemplatesMock.mockResolvedValue([NEEDY])
-      getMyGearMock.mockRejectedValue(error)
+      getMyGearNamesMock.mockRejectedValue(error)
       expect(await rows()).toEqual([{ id: 't1', name: 'Leg day' }])
       expect(logger.error).toHaveBeenCalledWith({ error }, 'calendar gear read failed')
     })

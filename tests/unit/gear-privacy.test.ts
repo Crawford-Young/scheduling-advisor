@@ -563,10 +563,22 @@ describe('gear privacy: the schema names the table only where it declares it', (
   })
 })
 
+describe('gear privacy: a page that needs names reads names', () => {
+  it.each(['goals/new', 'templates', 'calendar'])('/%s imports the names read alone', (route) => {
+    const source = read(`src/app/(app)/${route}/page.tsx`)
+    const imports = source.split('\n').filter((line) => line.includes('@/server/queries/gear'))
+    expect(imports).toEqual(["import { getMyGearNames } from '@/server/queries/gear'"])
+  })
+})
+
 describe('gear privacy: no gear server module takes a user id', () => {
   it('each exports exactly its known functions, every one of them `()` or `(input: unknown)`', () => {
     const exported = GEAR_SERVER_MODULES.map((file) => exportedFunctionNames(file, read(file)))
-    expect(exported).toEqual([['getGearSummary'], ['addGear', 'removeGear'], ['getMyGear']])
+    expect(exported).toEqual([
+      ['getGearSummary'],
+      ['addGear', 'removeGear'],
+      ['getMyGear', 'getMyGearNames'],
+    ])
     expect(GEAR_SERVER_MODULES.flatMap((file) => signatureViolations(file, read(file)))).toEqual([])
   })
 

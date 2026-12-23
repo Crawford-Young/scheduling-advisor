@@ -98,7 +98,9 @@ export default function PrivacyPage(): React.JSX.Element {
               that runs Cy, so Cy can reply. That is Anthropic. The Google user data section below
               says what the context holds. If you list gear on your profile page, Cy can look up
               that list, with the activity titles it sits under, when it helps answer you, and it is
-              then sent to Anthropic too.
+              then sent to Anthropic too. If you save event templates, Cy can also look them up when
+              it helps answer you: each one&apos;s name, title, length, short lines about its
+              details and the gear it needs, which are then sent to Anthropic too.
             </li>
             <li>
               <strong className="text-foreground">Server logs.</strong> The hosting provider

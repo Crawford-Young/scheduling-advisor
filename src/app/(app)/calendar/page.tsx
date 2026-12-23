@@ -11,7 +11,7 @@ import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
-import { getMyGear } from '@/server/queries/gear'
+import { getMyGearNames } from '@/server/queries/gear'
 import { getSeriesForUser } from '@/server/queries/series'
 import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
@@ -52,8 +52,7 @@ export const maxDuration = 60
 /** The names of the session user's gear. A failed read marks no template. */
 async function ownGearNames(): Promise<string[]> {
   try {
-    const { sections, other } = await getMyGear()
-    return [...sections.flatMap((section) => section.items), ...other].map((item) => item.name)
+    return await getMyGearNames()
   } catch (error) {
     logger.error({ error }, 'calendar gear read failed')
     return []

@@ -74,6 +74,7 @@ const OWNED_GEAR = 'Yoga mat'
 const MISSING_GEAR = 'Bench'
 const GEAR_MARKER = `Needs: ${MISSING_GEAR}`
 const MIN_TARGET_PX = 44
+const UNBROKEN_NAME = 'W'.repeat(60)
 const NOTE_TEXT = 'Warm up for ten minutes'
 const CHECKLIST_LABEL = 'Kit'
 const CHECKLIST_ITEMS = ['Water', 'Towel'] as const
@@ -604,9 +605,18 @@ test.describe('gear a template needs, at 375px', () => {
         color: 'green',
         details: [],
       },
+      {
+        name: UNBROKEN_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+        needs: [MISSING_GEAR],
+      },
     ])
     const main = await openTemplatesPage(page)
-    await expect(main.getByText(/Needs:/)).toHaveCount(0)
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(1)
 
     const editButton = main.getByRole('button', { name: `Edit ${TEMPLATE_NAME}` })
     const dialog = await openTemplateDialog(page, editButton, 'Edit template')
@@ -615,7 +625,12 @@ test.describe('gear a template needs, at 375px', () => {
     await expect(owned).toHaveAttribute('aria-pressed', 'true')
     const typed = dialog.getByRole('textbox', { name: 'Gear needed' })
     await typed.fill(MISSING_GEAR)
-    await typed.press('Enter')
+    // A held Enter: the second press is the key's repeat, which must not save the dialog.
+    await page.keyboard.down('Enter')
+    await expect(typed).toHaveValue('')
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await expect(dialog.getByRole('status')).toHaveText(`Added ${MISSING_GEAR}`)
     const added = dialog.getByRole('button', { name: MISSING_GEAR })
     await expect(added).toHaveAttribute('aria-pressed', 'true')
     for (const control of [added, owned, typed, dialog.getByRole('button', { name: 'Add gear' })]) {
@@ -625,18 +640,29 @@ test.describe('gear a template needs, at 375px', () => {
     await dialog.getByRole('button', { name: 'Save template' }).click()
     await expect(dialog).toBeHidden()
 
-    await expect(main.getByText(GEAR_MARKER, { exact: true })).toBeVisible()
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(2)
     await expect
-      .poll(async () => (await templatesOf(me()))[0]?.needs)
+      .poll(async () => (await templatesOf(me())).find(({ name }) => name === TEMPLATE_NAME)?.needs)
       .toEqual([OWNED_GEAR, MISSING_GEAR])
     await page.reload()
-    await expect(main.getByText(GEAR_MARKER, { exact: true })).toBeVisible()
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(2)
 
     await openSourceDay(page)
     const menu = await openTemplateMenu(page, await openEditDialog(page))
     const item = menu.getByRole('menuitem', { name: `${TEMPLATE_NAME} ${GEAR_MARKER}` })
     await expect(item).toBeVisible()
     await expect(item).toBeEnabled()
+    // A long name with no break in it wraps inside the item.
+    const long = menu.getByRole('menuitem', { name: `${UNBROKEN_NAME} ${GEAR_MARKER}` })
+    await expect(long).toBeVisible()
+    const overflow = await long.evaluate((element) =>
+      Math.max(
+        ...[element, ...element.querySelectorAll('*')].map(
+          (node) => node.scrollWidth - node.clientWidth,
+        ),
+      ),
+    )
+    expect(overflow).toBeLessThanOrEqual(0)
   })
 })
 

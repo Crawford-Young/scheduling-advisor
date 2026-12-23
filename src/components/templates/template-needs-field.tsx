@@ -39,19 +39,21 @@ export function TemplateNeedsField({
   const errorId = `${inputId}-error`
   const inputRef = React.useRef<HTMLInputElement>(null)
   const [choices, setChoices] = React.useState(() => offeredGear(needs, ownedGear))
+  /** The typed name last added, for screen readers; null once typing starts again. */
+  const [said, setSaid] = React.useState<string | null>(null)
 
-  /** Adds a name, or shows why not. True when it is on the list. */
-  function add(name: string): boolean {
+  /** Adds a name, or shows why not. The needs it left, or null when it was refused. */
+  function add(name: string): readonly string[] | null {
     const added = addTemplateNeed(needs, name, choices)
     if ('error' in added) {
       onError(added.error)
-      return false
+      return null
     }
     onError(undefined)
     onNeedsChange(added.needs)
     // A typed name joins the choices in front, where it is seen.
     setChoices((current) => [...added.needs.filter((need) => !current.includes(need)), ...current])
-    return true
+    return added.needs
   }
 
   function toggle(name: string): void {
@@ -64,14 +66,25 @@ export function TemplateNeedsField({
   }
 
   function addTyped(): void {
-    if (add(text)) onTextChange('')
+    const added = add(text)
+    if (added !== null) {
+      onTextChange('')
+      // Nothing to say when it was on the list already.
+      setSaid(added.find((name) => !needs.includes(name)) ?? null)
+    }
     inputRef.current?.focus()
   }
 
   // Enter adds the typed name rather than saving the dialog; with nothing typed
   // it saves, as in the other fields.
+  // A held Enter repeats: past the first press it must neither add nor save.
   function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>): void {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing || text.trim() === '') return
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    if (event.repeat) {
+      event.preventDefault()
+      return
+    }
+    if (text.trim() === '') return
     event.preventDefault()
     addTyped()
   }
@@ -110,6 +123,7 @@ export function TemplateNeedsField({
           value={text}
           onChange={(event) => {
             onTextChange(event.target.value)
+            setSaid(null)
             onError(undefined)
           }}
           onKeyDown={handleKeyDown}
@@ -134,6 +148,9 @@ export function TemplateNeedsField({
           {error}
         </p>
       )}
+      <p role="status" className="sr-only">
+        {said === null ? '' : `Added ${said}`}
+      </p>
     </div>
   )
 }

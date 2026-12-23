@@ -65,6 +65,37 @@ describe('TemplateNeedsField', () => {
     expect(choices()).toEqual(['Rower:true', 'bench:true', 'Yoga mat:false'])
   })
 
+  it('a held Enter adds once: its repeats neither add nor reach the form', () => {
+    render(<Harness ownedGear={['Bench']} />)
+    fireEvent.change(input(), { target: { value: 'Rower' } })
+    expect(fireEvent.keyDown(input(), { key: 'Enter' })).toBe(false)
+    expect(input()).toHaveValue('')
+    // `fireEvent` answers false when the key's default (the form's submit) was prevented.
+    expect(fireEvent.keyDown(input(), { key: 'Enter', repeat: true })).toBe(false)
+    expect(changeMock).toHaveBeenCalledTimes(1)
+    expect(fireEvent.keyDown(input(), { key: 'Enter' })).toBe(true)
+  })
+
+  it('says a typed item was added, by the name it was added under', async () => {
+    const user = userEvent.setup()
+    render(<Harness ownedGear={['Yoga mat']} />)
+    const status = within(group()).getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    await user.type(input(), 'YOGA MAT{Enter}')
+    expect(status).toHaveTextContent(/^Added Yoga mat$/)
+    // Typed again while it is on the list: nothing was added.
+    await user.type(input(), 'yoga mat{Enter}')
+    expect(input()).toHaveValue('')
+    expect(status).toBeEmptyDOMElement()
+    await user.type(input(), 'Rower{Enter}')
+    expect(status).toHaveTextContent(/^Added Rower$/)
+    // Emptied by the next typing, so adding the same item again is said again.
+    await user.type(input(), '<')
+    expect(status).toBeEmptyDOMElement()
+    await user.type(input(), '{Enter}')
+    expect(status).toBeEmptyDOMElement()
+  })
+
   it('offers no choices while there is nothing to choose', () => {
     render(<Harness />)
     expect(within(group()).queryAllByRole('button')).toHaveLength(1)
