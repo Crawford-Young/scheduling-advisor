@@ -2,34 +2,73 @@
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { pushSubscriptions } from '@/db/schema'
-import { pushSubscriptionSchema } from '@/lib/schemas/push-subscription'
-import { eq, and } from 'drizzle-orm'
+import { pushSubscriptions, users } from '@/db/schema'
+import {
+  isAllowedPushEndpoint,
+  pushEndpointHost,
+  UNSUPPORTED_PUSH_SERVICE,
+} from '@/lib/push-endpoint'
+import { MAX_PUSH_DEVICES, pushSubscriptionSchema } from '@/lib/schemas/push-subscription'
+import { and, desc, eq, inArray, ne } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 
 export async function subscribeToPush(input: unknown) {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
+  const userId = session.user.id
   // Fail open: an unreachable limiter must not stop a person managing their own device.
-  if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
+  if ((await checkRateLimit(userId)) === 'limited') return { error: 'Too many requests' }
 
   const parsed = pushSubscriptionSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  // An endpoint belongs to one browser profile, not one person: on a shared
-  // device the latest signed-in subscriber takes it over, so reminders never
-  // reach the previous user.
-  const [sub] = await db
-    .insert(pushSubscriptions)
-    .values({ userId: session.user.id, ...parsed.data })
-    .onConflictDoUpdate({
-      target: pushSubscriptions.endpoint,
-      set: { userId: session.user.id, p256dh: parsed.data.p256dh, auth: parsed.data.auth },
-    })
-    .returning()
+  const { endpoint, p256dh, auth: authSecret } = parsed.data
+  if (!isAllowedPushEndpoint(endpoint)) {
+    logger.warn({ userId, pushHost: pushEndpointHost(endpoint) }, 'Push service not supported')
+    return { error: UNSUPPORTED_PUSH_SERVICE }
+  }
 
-  logger.info({ userId: session.user.id }, 'Push subscription created')
+  const otherDevices = and(
+    eq(pushSubscriptions.userId, userId),
+    ne(pushSubscriptions.endpoint, endpoint),
+  )
+  // One batch (one transaction on neon-http). The lock on the person's row makes
+  // their saves take turns, so each eviction sees every device saved before it.
+  const [, [sub]] = await db.batch([
+    db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update'),
+    // An endpoint belongs to one browser profile, not one person: on a shared
+    // device the latest signed-in subscriber takes it over, so reminders never
+    // reach the previous user.
+    db
+      .insert(pushSubscriptions)
+      .values({ userId, ...parsed.data })
+      .onConflictDoUpdate({
+        target: pushSubscriptions.endpoint,
+        set: { userId, p256dh, auth: authSecret },
+      })
+      .returning(),
+    // The saved device is left out of the count by its endpoint, not its age: an
+    // upsert keeps the row's old created_at.
+    db.delete(pushSubscriptions).where(
+      and(
+        // Checked again on the locked row, so a device another person has just
+        // taken over is not deleted from them.
+        otherDevices,
+        inArray(
+          pushSubscriptions.id,
+          db
+            .select({ id: pushSubscriptions.id })
+            .from(pushSubscriptions)
+            .where(otherDevices)
+            .orderBy(desc(pushSubscriptions.createdAt), desc(pushSubscriptions.id))
+            .offset(MAX_PUSH_DEVICES - 1),
+        ),
+      ),
+    ),
+  ])
+
+  logger.info({ userId }, 'Push subscription created')
   return { data: sub }
 }
 

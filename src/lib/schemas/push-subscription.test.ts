@@ -43,6 +43,11 @@ describe('pushSubscriptionSchema endpoint', () => {
     expect(parses({ ...valid, endpoint })).toBe(false)
   })
 
+  // unsubscribeFromPush parses with this field, and must reach any stored row.
+  it('leaves the choice of push service to the save', () => {
+    expect(parses({ ...valid, endpoint: 'https://push.example.com/old' })).toBe(true)
+  })
+
   it('caps the endpoint length', () => {
     const base = 'https://fcm.googleapis.com/fcm/send/'
     const atCap = base + 'a'.repeat(MAX_PUSH_ENDPOINT_LENGTH - base.length)
