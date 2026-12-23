@@ -125,6 +125,35 @@ Repeating series (not tracked as habits):
   })
 })
 
+// #429: the builder leaves imported rows out and has the block say so.
+describe('renderContextBlock and left-out imports', () => {
+  const NOTE =
+    'Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
+  const PARTS = {
+    todayStr: '2031-03-12',
+    weekRange: '2031-03-09 – 2031-03-15',
+    timezone: 'UTC',
+    balance: 42,
+    habitLines: '',
+    eventLines: '',
+    seriesLines: '',
+  }
+
+  it('adds one fixed line inside the block when something was left out', () => {
+    const block = renderContextBlock({ ...PARTS, importedLeftOut: true })
+    const lines = block.split('\n')
+    expect(lines.filter((line) => line.trim() === NOTE)).toHaveLength(1)
+    expect(lines.filter((line) => line.trim() !== NOTE)).toEqual(
+      renderContextBlock(PARTS).split('\n'),
+    )
+    expect(lines.at(-1)).toBe('--- End Context ---')
+  })
+
+  it('is byte for byte the same block when nothing was left out', () => {
+    expect(renderContextBlock({ ...PARTS, importedLeftOut: false })).toBe(renderContextBlock(PARTS))
+  })
+})
+
 // Owner ruling (cybond-specs#52): the block rides in the person's own turn, so
 // text the person or an import wrote must never end it early or open a new one.
 describe('text written into the block stays inside it', () => {

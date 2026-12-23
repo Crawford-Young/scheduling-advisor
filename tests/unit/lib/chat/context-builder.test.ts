@@ -5,6 +5,7 @@ vi.mock('@/auth', () => ({ auth: vi.fn().mockResolvedValue({ user: { id: 'user-1
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn().mockResolvedValue(847) }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
+vi.mock('@/server/google-import/links', () => ({ importedRowIds: vi.fn() }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 import { reportMessage } from '@/lib/report-error'
@@ -12,6 +13,7 @@ import { MAX_DETAIL_LINES, MAX_DETAIL_LINES_PER_EVENT } from '@/lib/chat/detail-
 import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser } from '@/server/queries/series'
+import { importedRowIds } from '@/server/google-import/links'
 import { buildContextBlock } from '@/lib/chat/context-builder'
 import { createTurnRefs, type TurnRefs } from '@/lib/chat/turn-refs'
 
@@ -62,6 +64,14 @@ function build(timezone: string, now: Date): Promise<string> {
   return buildContextBlock(timezone, refs, now)
 }
 
+/** Which of the person's rows carry a Google import link, as the reader answers. */
+function imported(eventIds: readonly string[] = [], seriesIds: readonly string[] = []): void {
+  vi.mocked(importedRowIds).mockResolvedValue({
+    events: new Set(eventIds),
+    series: new Set(seriesIds),
+  })
+}
+
 describe('buildContextBlock (habits model)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -69,6 +79,8 @@ describe('buildContextBlock (habits model)', () => {
     vi.mocked(getUserEvents).mockResolvedValue([] as never)
     vi.mocked(getTokenBalance).mockResolvedValue(847)
     vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
+    vi.mocked(importedRowIds).mockReset()
+    imported()
   })
 
   it('marks fixed events with [fixed] on their own line only (cybond-specs#9)', async () => {
@@ -385,4 +397,339 @@ describe('buildContextBlock (habits model)', () => {
       expect(ctx).toContain('Week: 2025-12-28 – 2026-01-03')
     })
   })
+})
+
+// #429: rows imported from Google Calendar stay out of the context block, which
+// goes with every message. Cy reads them through getWeekSchedule instead.
+describe('buildContextBlock and Google imports', () => {
+  const NOTE =
+    'Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    refs = createTurnRefs()
+    vi.mocked(getUserEvents).mockResolvedValue([] as never)
+    vi.mocked(getTokenBalance).mockResolvedValue(847)
+    vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
+    vi.mocked(importedRowIds).mockReset()
+    imported()
+  })
+
+  function rows(events: readonly object[], seriesRows: readonly object[] = []): void {
+    vi.mocked(getUserEvents).mockResolvedValue(events as never)
+    vi.mocked(getSeriesForUser).mockResolvedValue(seriesRows as never)
+  }
+
+  function noteCount(ctx: string): number {
+    return ctx.split('\n').filter((line) => line.trim() === NOTE).length
+  }
+
+  const note = (text: string): object => ({ id: `n-${text}`, kind: 'note', text })
+
+  it("asks which of the session user's rows are imported", async () => {
+    await build('UTC', NOW)
+    // Once beside the rows and once after them.
+    expect(vi.mocked(importedRowIds).mock.calls).toEqual([['user-1'], ['user-1']])
+  })
+
+  it('leaves out an imported event, its title, its detail lines and its ref', async () => {
+    rows([
+      event({
+        id: 'from-google',
+        title: 'Imported standup',
+        details: [note('imported agenda')],
+      }),
+      event({
+        id: 'mine',
+        title: 'Dentist',
+        startAt: new Date(IN_WEEK.getTime() + 60_000),
+        details: [note('own reminder')],
+      }),
+    ])
+    imported(['from-google'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Imported standup')
+    expect(ctx).not.toContain('imported agenda')
+    expect(ctx).toContain('[e1] Dentist')
+    expect(ctx).toContain('own reminder')
+    expect(refs.events.idFor('e1')).toBe('mine')
+    expect(refs.events.idFor('e2')).toBeUndefined()
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  it('leaves out an imported repeating series and every occurrence of it', async () => {
+    rows(
+      [
+        // No link of its own: imported because its series is.
+        event({ id: 'occurrence', seriesId: 'g-series', title: 'Imported yoga' }),
+        // An override has its own link.
+        event({
+          id: 'override',
+          seriesId: 'g-series',
+          title: 'Imported yoga moved',
+          startAt: new Date(IN_WEEK.getTime() + 60_000),
+        }),
+        event({
+          id: 'mine',
+          seriesId: 'own-series',
+          title: 'Book club',
+          startAt: new Date(IN_WEEK.getTime() + 120_000),
+        }),
+      ],
+      [
+        series({ id: 'g-series', title: 'Imported yoga' }),
+        series({ id: 'own-series', title: 'Book club' }),
+      ],
+    )
+    imported(['override'], ['g-series'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Imported yoga')
+    expect(ctx).toContain('[e1] Book club')
+    expect(ctx).toContain('[s1] Book club')
+    expect(refs.events.idFor('e2')).toBeUndefined()
+    expect(refs.series.idFor('s2')).toBeUndefined()
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  // The person can switch tracking on for an imported series (#798), which
+  // would put its Google title in the habits block.
+  it('leaves a tracked imported series out of the habits block', async () => {
+    rows(
+      [],
+      [
+        series({ id: 'g-habit', title: 'Imported swim', tracked: true, weeklyTarget: 2 }),
+        series({ id: 'own-habit', title: 'Morning Run', tracked: true, weeklyTarget: 3 }),
+      ],
+    )
+    imported([], ['g-habit'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Imported swim')
+    expect(ctx).toContain('[s1] Morning Run')
+    expect(refs.series.idFor('s1')).toBe('own-habit')
+    expect(refs.series.idFor('s2')).toBeUndefined()
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  it.each([
+    ['repeating series', false],
+    ['habits', true],
+  ])('spends none of the %s line cap on imported series', async (_block, tracked) => {
+    const fromGoogle = Array.from({ length: 20 }, (_, i) =>
+      series({ id: `g-${i}`, title: `Imported ${String(i).padStart(2, '0')}`, tracked }),
+    )
+    // Sorts after every imported title, so the habits block would cut it first.
+    rows([], [...fromGoogle, series({ id: 'own', title: 'Zumba', tracked })])
+    imported(
+      [],
+      fromGoogle.map((row) => row.id as string),
+    )
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('[s1] Zumba')
+    expect(ctx).not.toContain('Imported 00')
+  })
+
+  it('spends none of the detail line budget on imported events', async () => {
+    const blocks = (prefix: string): object[] =>
+      Array.from({ length: MAX_DETAIL_LINES_PER_EVENT }, (_, i) => note(`${prefix} ${i}`))
+    const fromGoogle = Array.from(
+      { length: Math.ceil(MAX_DETAIL_LINES / MAX_DETAIL_LINES_PER_EVENT) },
+      (_, i) =>
+        event({
+          id: `g-${i}`,
+          title: `Imported ${i}`,
+          startAt: new Date(IN_WEEK.getTime() + i * 60_000),
+          details: blocks(`imported-${i}`),
+        }),
+    )
+    rows([
+      ...fromGoogle,
+      event({
+        id: 'mine',
+        startAt: new Date(IN_WEEK.getTime() + 3_600_000),
+        details: blocks('own'),
+      }),
+    ])
+    imported(fromGoogle.map((row) => row.id as string))
+    const ctx = await build('UTC', NOW)
+    const detailLines = ctx.split('\n').filter((line) => line.startsWith('    · '))
+    expect(detailLines).toHaveLength(MAX_DETAIL_LINES_PER_EVENT)
+    expect(detailLines.every((line) => line.includes('own '))).toBe(true)
+  })
+
+  it('adds only the one fixed line to the block the own rows alone would give', async () => {
+    const mine = event({ id: 'mine' })
+    rows([mine])
+    const alone = await build('UTC', NOW)
+
+    refs = createTurnRefs()
+    rows(
+      [mine, event({ id: 'from-google', title: 'Imported standup' })],
+      [
+        series({ id: 'g-series', title: 'Imported yoga' }),
+        series({ id: 'g-habit', title: 'Imported swim', tracked: true }),
+      ],
+    )
+    imported(['from-google'], ['g-series', 'g-habit'])
+    const ctx = await build('UTC', NOW)
+
+    expect(noteCount(ctx)).toBe(1)
+    expect(ctx.split('\n').filter((line) => line.trim() !== NOTE)).toEqual(alone.split('\n'))
+    expect(ctx.endsWith('--- End Context ---')).toBe(true)
+  })
+
+  it('says so when every row is imported and each block reads (none)', async () => {
+    rows([event({ id: 'from-google', title: 'Imported standup' })])
+    imported(['from-google'])
+    const ctx = await build('UTC', NOW)
+    expect((ctx.match(/\(none\)/g) ?? []).length).toBe(3)
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  it('adds no line when no row of this turn was left out', async () => {
+    rows(
+      [
+        event({ id: 'mine' }),
+        // Imported, but outside the week: the block would not have listed it.
+        event({ id: 'from-google', title: 'Imported later', startAt: OUT_OF_WEEK }),
+      ],
+      [series({ id: 'own-series', title: 'Book club' })],
+    )
+    imported(['from-google', 'gone-event'], ['gone-series'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('[e1] Dentist')
+    expect(ctx).toContain('[s1] Book club')
+    expect(ctx).not.toContain('Google Calendar')
+  })
+
+  // The line says a row the block would have listed is missing, so a linked
+  // series that would not have been listed adds nothing.
+  it.each([
+    ['repeating series', false],
+    ['habits', true],
+  ])('adds no line for an imported series past the %s line cap', async (_block, tracked) => {
+    const own = Array.from({ length: 20 }, (_, i) =>
+      series({ id: `own-${i}`, title: `Own ${String(i).padStart(2, '0')}`, tracked }),
+    )
+    // Sorts last, and stands last: twenty own lines fill the block before it.
+    rows([], [...own, series({ id: 'g-series', title: 'Zumba from Google', tracked })])
+    imported([], ['g-series'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('[s20] Own 19')
+    expect(ctx).not.toContain('Zumba from Google')
+    expect(ctx).not.toContain('Google Calendar')
+  })
+
+  it.each([
+    ['repeating series', false],
+    ['habits', true],
+  ])('adds the line for an imported series the %s block would list', async (_block, tracked) => {
+    const own = Array.from({ length: 19 }, (_, i) =>
+      series({ id: `own-${i}`, title: `Own ${String(i).padStart(2, '0')}`, tracked }),
+    )
+    // The twentieth of twenty: the last one the cap lets in.
+    rows([], [...own, series({ id: 'g-series', title: 'Zumba from Google', tracked })])
+    imported([], ['g-series'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Zumba from Google')
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  // A merged series is never listed (cybond-specs#57), so leaving one out is no
+  // line missing, and it takes no place under the cap from an imported one.
+  it.each([
+    ['repeating series', false],
+    ['habits', true],
+  ])('counts no merged series toward the %s left out', async (_block, tracked) => {
+    const own = Array.from({ length: 19 }, (_, i) =>
+      series({ id: `own-${i}`, title: `Own ${String(i).padStart(2, '0')}`, tracked }),
+    )
+    const merged = series({ id: 'merged', title: 'Own merged', mergedIntoId: 'own-0', tracked })
+    rows([], [...own, merged])
+    imported([], ['merged'])
+    expect(noteCount(await build('UTC', NOW))).toBe(0)
+
+    rows([], [...own, merged, series({ id: 'g-series', title: 'Zumba from Google', tracked })])
+    imported([], ['g-series'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Own merged')
+    expect(ctx).not.toContain('Zumba from Google')
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  // The block lists ended series too, so one left out is a line missing.
+  it('adds the line for an ended imported series', async () => {
+    rows([], [series({ id: 'g-series', title: 'Imported yoga', until: new Date(2026, 4, 1) })])
+    imported([], ['g-series'])
+    const ctx = await build('UTC', NOW)
+    expect(ctx).not.toContain('Imported yoga')
+    expect(noteCount(ctx)).toBe(1)
+  })
+
+  it('adds the line for an imported event of this week alone', async () => {
+    rows([event({ id: 'from-google', title: 'Imported standup' })], [series({ id: 'own-series' })])
+    imported(['from-google'])
+    expect(noteCount(await build('UTC', NOW))).toBe(1)
+  })
+
+  describe('while a sync writes', () => {
+    type RowIds = Awaited<ReturnType<typeof importedRowIds>>
+    const NONE: RowIds = { events: new Set(), series: new Set() }
+    const LINKED: RowIds = { events: new Set(['from-google']), series: new Set(['g-series']) }
+
+    const EVENTS = [
+      event({ id: 'from-google', title: 'Imported standup' }),
+      event({ id: 'occurrence', seriesId: 'g-series', title: 'Imported yoga' }),
+      event({ id: 'mine' }),
+    ]
+    const SERIES = [series({ id: 'g-series', title: 'Imported yoga' })]
+
+    async function expectFiltered(): Promise<void> {
+      const ctx = await build('UTC', NOW)
+      expect(ctx).not.toContain('Imported')
+      expect(ctx).toContain('[e1] Dentist')
+      expect(noteCount(ctx)).toBe(1)
+    }
+
+    // The link was deleted while the rows were read: the later read misses it.
+    it('leaves out rows whose link only the first read finds', async () => {
+      rows(EVENTS, SERIES)
+      vi.mocked(importedRowIds).mockResolvedValueOnce(LINKED).mockResolvedValueOnce(NONE)
+      await expectFiltered()
+    })
+
+    // The link was written while the rows were read: the first read misses it.
+    it('leaves out rows whose link only the second read finds', async () => {
+      rows(EVENTS, SERIES)
+      vi.mocked(importedRowIds).mockResolvedValueOnce(NONE).mockResolvedValueOnce(LINKED)
+      await expectFiltered()
+    })
+
+    // A row and its link are written in one batch, so the later link read must
+    // wait for every row read, whichever of the two is the slow one.
+    it.each(['events', 'series'])('finds a link written before slow %s answer', async (slow) => {
+      let synced = false
+      const answer = async (which: string, found: readonly object[]): Promise<never> => {
+        if (which === slow) {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          synced = true
+        }
+        return found as never
+      }
+      vi.mocked(getUserEvents).mockImplementation(() => answer('events', EVENTS))
+      vi.mocked(getSeriesForUser).mockImplementation(() => answer('series', SERIES))
+      vi.mocked(importedRowIds).mockImplementation(async () => (synced ? LINKED : NONE))
+      await expectFiltered()
+    })
+  })
+
+  it.each(['first', 'second'])(
+    'fails the block when the %s link read fails, rather than sending unfiltered rows',
+    async (which) => {
+      rows([event({ id: 'from-google', title: 'Imported standup' })])
+      const read = vi.mocked(importedRowIds)
+      if (which === 'second') read.mockResolvedValueOnce({ events: new Set(), series: new Set() })
+      read.mockRejectedValueOnce(new Error('link read failed'))
+      await expect(build('UTC', NOW)).rejects.toThrow('link read failed')
+    },
+  )
 })
