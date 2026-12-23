@@ -6,6 +6,7 @@ import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { outlookErrorFields } from '@/lib/outlook-error'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { reportError } from '@/lib/report-error'
 import {
   CONNECT_COOKIE_OPTIONS,
   connectCookieName,
@@ -19,8 +20,9 @@ import { connectRefusalOf, exchangeCode } from '@/server/outlook/oauth'
 // GET /api/connect/outlook/callback (cybond-specs#62): where Microsoft sends the
 // browser back after a calendar consent, under the rules of Google's callback:
 // the answer counts only against the signed cookie the same person's connect
-// wrote, which every answer from here clears. It connects a calendar and never
-// signs anyone in. While Outlook is off there is nothing here.
+// wrote, which every answer from here clears. The proxy answers a signed-out
+// request before it gets here, and that cookie expires on its own. It connects a
+// calendar and never signs anyone in. While Outlook is off there is nothing here.
 
 const PROVIDER = 'outlook'
 const COOKIE = connectCookieName(PROVIDER)
@@ -43,10 +45,15 @@ const backTo = (path: string): NextResponse =>
 const error = (message: string, status: number): NextResponse =>
   cleared(NextResponse.json({ error: message }, { status }))
 
+const notThere = (): NextResponse => error('Not found', HTTP_NOT_FOUND)
+
 const refuse = (reason: OutlookConnectRefusal): NextResponse =>
   backTo(`/settings?${CONNECT_PARAM}=${outlookConnectValue(reason)}#integrations`)
 
-/** Anything that throws answers as a failed connect, so the cookie goes then too. */
+/**
+ * Anything that throws is reported and answers as a failed connect, or as not
+ * there while Outlook is off, so the cookie goes then too.
+ */
 export async function GET(request: NextRequest): Promise<NextResponse> {
   let userId: string | undefined
   try {
@@ -58,13 +65,14 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       { userId, errorName: errorName(err), ...outlookErrorFields(err) },
       'Outlook connect failed',
     )
-    return refuse('failed')
+    reportError(err)
+    return outlookCredentials() === null ? notThere() : refuse('failed')
   }
 }
 
 async function connect(request: NextRequest, userId: string): Promise<NextResponse> {
   const credentials = outlookCredentials()
-  if (credentials === null) return error('Not found', HTTP_NOT_FOUND)
+  if (credentials === null) return notThere()
   if ((await checkRateLimit(userId)) === 'limited') return refuse('failed')
 
   const now = new Date()

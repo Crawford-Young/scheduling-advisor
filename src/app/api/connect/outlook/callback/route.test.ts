@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   exchange: vi.fn(),
   saveConnection: vi.fn(),
   logError: vi.fn(),
+  reportError: vi.fn(),
 }))
 vi.mock('@/env', () => ({
   env: {
@@ -18,6 +19,7 @@ vi.mock('@/env', () => ({
 vi.mock('@/auth', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mocks.checkRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { error: mocks.logError } }))
+vi.mock('@/lib/report-error', () => ({ reportError: mocks.reportError }))
 vi.mock('@/server/outlook/config', () => ({
   OUTLOOK_SCOPES: ['openid', 'email', 'offline_access', 'Calendars.Read'],
   outlookCredentials: mocks.credentials,
@@ -189,19 +191,31 @@ describe('GET /api/connect/outlook/callback', () => {
   })
 
   it.each([
-    [
-      'reading the session',
-      () => mocks.auth.mockRejectedValue(new Error('no database')),
-      undefined,
-    ],
-    ['the save', () => mocks.saveConnection.mockRejectedValue(new Error('no database')), 'user-1'],
-  ])('says failed and clears the cookie when %s throws', async (_case, breakIt, userId) => {
-    breakIt()
-    expectRefused(await call({ ticket: newTicket(), query: { code: 'the-code' } }), 'failed')
-    expect(mocks.logError).toHaveBeenCalledExactlyOnceWith(
-      { userId, errorName: 'Error' },
-      'Outlook connect failed',
-    )
+    ['reading the session', mocks.auth, undefined],
+    ['the save', mocks.saveConnection, 'user-1'],
+  ])(
+    'says failed, clears the cookie and reports the error when %s throws',
+    async (_case, broken, userId) => {
+      const error = new Error('no database')
+      broken.mockRejectedValue(error)
+      expectRefused(await call({ ticket: newTicket(), query: { code: 'the-code' } }), 'failed')
+      expect(mocks.logError).toHaveBeenCalledExactlyOnceWith(
+        { userId, errorName: 'Error' },
+        'Outlook connect failed',
+      )
+      expect(mocks.reportError).toHaveBeenCalledExactlyOnceWith(error)
+    },
+  )
+
+  it('is still not there while Outlook is off when reading the session throws', async () => {
+    const error = new Error('no database')
+    mocks.credentials.mockReturnValue(null)
+    mocks.auth.mockRejectedValue(error)
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Not found' })
+    expectCleared(response)
+    expect(mocks.reportError).toHaveBeenCalledExactlyOnceWith(error)
   })
 
   it('refuses another account than the one connected', async () => {

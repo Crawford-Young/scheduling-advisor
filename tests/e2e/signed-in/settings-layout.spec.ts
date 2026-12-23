@@ -89,8 +89,8 @@ test('the pristine page fits its bound, with and without the Outlook row, with n
   const outlook = integrationRow(page.locator('#integrations'), 'Outlook Calendar')
   await expect(outlook).toHaveCount(1)
   await expect.poll(() => screens(page)).toBeLessThanOrEqual(MAX_SCREENS_WITH_OUTLOOK)
-  // Off, as shipped, the page is the same without that one row, so the bound it
-  // shipped with still holds.
+  // Off, as shipped, the page has no such row, so it must fit the tighter bound
+  // without it.
   await outlook.evaluate((row) => row.remove())
   await expect.poll(() => screens(page)).toBeLessThanOrEqual(MAX_SCREENS)
 })
