@@ -1255,8 +1255,10 @@ export const mcpAuditLog = pgTable(
   (t) => [
     check('mcp_audit_log_outcome_valid', sql`${t.outcome} IN (${sqlLiterals(MCP_AUDIT_OUTCOMES)})`),
     index('mcp_audit_user_created_idx').on(t.userId, t.createdAt),
-    // Each grant's newest rows, read under a LIMIT by Connected apps (#337); its
-    // `grant_id` also serves that FK's ON DELETE SET NULL. Migration 0063.
-    index('mcp_audit_grant_created_idx').on(t.grantId, t.createdAt),
+    // Each grant's newest rows, read under a LIMIT by Connected apps (#337): `id`
+    // makes a backward scan the read's whole ORDER BY (created_at DESC, id DESC),
+    // so the LIMIT sits on the scan with no sort. Its `grant_id` also serves that
+    // FK's ON DELETE SET NULL. Migration 0063.
+    index('mcp_audit_grant_created_idx').on(t.grantId, t.createdAt, t.id),
   ],
 )

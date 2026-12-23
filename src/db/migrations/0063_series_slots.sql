@@ -18,7 +18,7 @@
 -- applied; a re-run completes the rest and changes nothing already there.
 ALTER TABLE "event_series" ADD COLUMN IF NOT EXISTS "slots" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
 ALTER TABLE "events" ADD COLUMN IF NOT EXISTS "series_slot" smallint DEFAULT 0 NOT NULL;--> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "mcp_audit_grant_created_idx" ON "mcp_audit_log" USING btree ("grant_id","created_at");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "mcp_audit_grant_created_idx" ON "mcp_audit_log" USING btree ("grant_id","created_at","id");--> statement-breakpoint
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'event_series_slots_array' AND conrelid = '"event_series"'::regclass) THEN

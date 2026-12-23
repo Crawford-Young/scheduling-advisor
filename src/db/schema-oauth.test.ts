@@ -260,7 +260,7 @@ describe('mcpAuditLog', () => {
     ])
     expect(indexesOf(mcpAuditLog)).toEqual([
       // Connected apps' last rows per grant (#337).
-      ['mcp_audit_grant_created_idx', ['grant_id', 'created_at'], false],
+      ['mcp_audit_grant_created_idx', ['grant_id', 'created_at', 'id'], false],
       ['mcp_audit_user_created_idx', ['user_id', 'created_at'], false],
     ])
   })

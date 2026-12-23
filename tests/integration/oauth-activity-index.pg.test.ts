@@ -4,10 +4,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // live grant, and its cost must not grow with the log (#337). One user has a
 // busy connection with thousands of rows and a quiet one with a few older than
 // all of those, which a walk of the user's log by time reaches last; another
-// user has the same. The read's
-// own statement (captured as the driver sends it, with its parameters) is run
-// again under EXPLAIN ANALYZE, which must show the log read by
-// (grant_id, created_at), stopping at the limit in each grant.
+// user has the same. The rows are written oldest first, both users' interleaved,
+// as an append-only log lays them out (a log written one user at a time would
+// make the user index look cheap by its physical order alone). The read's own
+// statement (captured as the driver sends it, with its parameters) is run again
+// under EXPLAIN ANALYZE, which must show the log read by
+// (grant_id, created_at, id) in the read's own order, no sort between the scan
+// and the LIMIT, stopping at the limit in each grant.
 
 vi.mock('server-only', () => ({}))
 
@@ -26,8 +29,6 @@ const QUIET = 'dcr_pg-activity-quiet'
 const CLIENTS = [BUSY, QUIET]
 const BUSY_ROWS = 20_000
 const QUIET_ROWS = 10
-/** The incremental sort reads one row past the limit to close the last created_at. */
-const ROWS_PAST_LIMIT = 1
 
 interface PlanNode {
   readonly 'Node Type': string
@@ -97,14 +98,16 @@ beforeAll(async () => {
     INSERT INTO oauth_grants (user_id, client_id, client_name_snapshot, redirect_host, scopes)
     SELECT u.id, c.id, c.client_name, 'client.example.test', '["cybond.read"]'::jsonb
     FROM users u CROSS JOIN oauth_clients c`)
-  // Minutes ago: the busy connection's 1 to BUSY_ROWS, the quiet one's after them.
+  // Minutes ago: the busy connection's 1 to BUSY_ROWS, the quiet one's after them;
+  // written oldest first, the two users' rows of each minute side by side.
   await db.execute(sql`
     INSERT INTO mcp_audit_log (user_id, grant_id, client_name, tool, action, outcome, created_at)
     SELECT g.user_id, g.id, 'PG activity client', 'update_event', 'event.update', 'ok',
       now() - n * interval '1 minute'
     FROM generate_series(1, ${BUSY_ROWS + QUIET_ROWS}::int) n
     JOIN oauth_grants g
-      ON g.client_id = CASE WHEN n <= ${BUSY_ROWS}::int THEN ${BUSY} ELSE ${QUIET} END`)
+      ON g.client_id = CASE WHEN n <= ${BUSY_ROWS}::int THEN ${BUSY} ELSE ${QUIET} END
+    ORDER BY n DESC, g.user_id`)
   await db.execute(sql`ANALYZE mcp_audit_log`)
 })
 
@@ -119,15 +122,18 @@ describe('the connected apps activity read on a long log (#337)', () => {
     expect(counts.sort((a, b) => a - b)).toEqual([QUIET_ROWS, CONNECTION_ACTIVITY_LIMIT])
   })
 
-  it('reads the log by (grant_id, created_at) and stops at the limit', async () => {
-    const plan = await explain(await captureActivityRead())
-    const scans = nodesOf(plan).filter((node) => node['Relation Name'] === 'mcp_audit_log')
+  it('reads the log by (grant_id, created_at, id) unsorted and stops at the limit', async () => {
+    const nodes = nodesOf(await explain(await captureActivityRead()))
+    const scans = nodes.filter((node) => node['Relation Name'] === 'mcp_audit_log')
     expect(scans).toHaveLength(1)
     const scan = scans[0]!
+    expect(scan['Node Type']).toBe('Index Scan')
     expect(scan['Index Name']).toBe('mcp_audit_grant_created_idx')
+    // The index yields the read's ORDER BY as it stands: the LIMIT sits right on the scan.
+    expect(nodes.find((node) => node.Plans?.includes(scan))?.['Node Type']).toBe('Limit')
     expect(scan['Index Cond']).toContain('grant_id =')
     expect(scan['Actual Loops']).toBe(CLIENTS.length)
     const readPerGrant = (scan['Actual Rows'] ?? 0) + (scan['Rows Removed by Filter'] ?? 0)
-    expect(readPerGrant).toBeLessThanOrEqual(CONNECTION_ACTIVITY_LIMIT + ROWS_PAST_LIMIT)
+    expect(readPerGrant).toBeLessThanOrEqual(CONNECTION_ACTIVITY_LIMIT)
   })
 })

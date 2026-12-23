@@ -37,7 +37,7 @@ const ADDED: readonly AddedObject[] = [
   {
     name: 'mcp_audit_grant_created_idx',
     definition:
-      'CREATE INDEX mcp_audit_grant_created_idx ON public.mcp_audit_log USING btree (grant_id, created_at)',
+      'CREATE INDEX mcp_audit_grant_created_idx ON public.mcp_audit_log USING btree (grant_id, created_at, id)',
   },
 ]
 
