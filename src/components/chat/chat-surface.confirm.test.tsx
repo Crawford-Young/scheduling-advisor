@@ -757,6 +757,26 @@ async function openPopup(): Promise<ReturnType<typeof render>> {
   return view
 }
 
+// Strict mode mounts, unmounts and mounts again: the draft is taken, kept and taken.
+describe.each([
+  ['in strict mode', React.StrictMode],
+  ['as the live site renders', React.Fragment],
+] as const)('ChatSurface: a kept draft, %s', (_how, Mode) => {
+  it('comes back once', () => {
+    saveComposerDraft('conv-1', 'Half a thought')
+    render(<Mode>{surface()}</Mode>)
+    expect(screen.getByRole('textbox')).toHaveValue('Half a thought')
+  })
+
+  it('goes before a prompt, and after another text handed back', () => {
+    saveComposerDraft('conv-1', 'Half a thought')
+    render(<Mode>{surface({ prefill: 'Plan my week' })}</Mode>)
+    expect(screen.getByRole('textbox')).toHaveValue('Half a thought\nPlan my week')
+    act(() => returnToDraft('conv-1', 'Do not lose me'))
+    expect(screen.getByRole('textbox')).toHaveValue('Do not lose me\nHalf a thought\nPlan my week')
+  })
+})
+
 describe('ChatPopup: what Expand carries after a failed reply', () => {
   const carriedIds = (): readonly string[] =>
     readPendingProposals('conv-1').map((proposal) => proposal.toolCallId)
@@ -811,6 +831,22 @@ describe('ChatPopup: what Expand carries after a failed reply', () => {
       expect(marks()).toEqual(expected)
     },
   )
+
+  it('leaves out a card it does not show, not that of a reply still coming', async () => {
+    await openPopup()
+    await ask()
+    await draw(0, 'proposeEvent', 'first', event('Dentist'))
+    await press('Close panel')
+    // Reopened with no history read, so nothing says how that reply ended.
+    storedMessages.mockRejectedValueOnce(new Error('Unauthorized'))
+    await press('Open Cy')
+    expect(confirms('Dentist')).toHaveLength(0)
+    await ask()
+    await draw(1, 'proposeEvent', 'second', event('Dentist'))
+    expect(confirms('Dentist')).toHaveLength(1)
+    await press(EXPAND)
+    expect(marks()).toEqual([['second', true]])
+  })
 
   it.each(['failed', 'cut'] as const)(
     'leaves out the card of a %s reply once the popup itself retried',
@@ -1065,6 +1101,20 @@ describe('An open card belongs to its conversation and its reply', () => {
     expect(carriedIds()).toEqual(['first'])
   })
 
+  it('is not shown while its reply is awaited, and is once that has landed', async () => {
+    const first = render(surface())
+    await ask()
+    await draw(0, 'proposeEvent', 'first', event('Dentist'))
+    first.unmount()
+    const view = render(surface({ initialMessages: asked(), awaitingReply: true }))
+    await settle()
+    expect(confirms('Dentist')).toHaveLength(0)
+    const stored = [...asked(), { id: 'r', role: 'assistant' as const, content: 'Ok' }]
+    view.rerender(surface({ initialMessages: stored }))
+    await settle()
+    expect(confirms('Dentist')).toHaveLength(1)
+  })
+
   it('goes for good when its reply failed and /chat answered the question', async () => {
     await openPopup()
     await ask()
@@ -1079,6 +1129,43 @@ describe('An open card belongs to its conversation and its reply', () => {
     expect(confirms('Dentist')).toHaveLength(0)
     await press(EXPAND)
     expect(carriedIds()).toEqual([])
+  })
+})
+
+describe('An open card while another card is being saved', () => {
+  // Hidden only: the reply is settled, or the Retry's answer would count as its own.
+  it('goes for good when its reply failed, before the save answers', async () => {
+    await openPopup()
+    await ask()
+    await draw(0, 'proposeEvent', 'first', event('Dentist'))
+    await draw(0, 'proposeEvent', 'saving', event('Gym'))
+    await press('Confirm: Gym')
+    await press('Close panel')
+    storedMessages.mockResolvedValue([{ id: turns[0]!.id, role: 'user', content: QUESTION }])
+    await press('Open Cy')
+    await press('Retry')
+    await answer()
+    const retried = turns.findIndex((t) => t.trigger === 'regenerate-message')
+    await draw(retried, 'proposeEvent', 'second', event('Dentist'))
+    await end(retried)
+    expect(confirms('Dentist')).toHaveLength(1)
+  })
+
+  it('is not live again, on reopening, until the save has answered', async () => {
+    await openPopup()
+    await ask()
+    await draw(0, 'proposeEvent', 'first', event('Dentist'))
+    await end(0)
+    await press('Confirm: Dentist')
+    await press('Close panel')
+    storedMessages.mockResolvedValue([
+      { id: turns[0]!.id, role: 'user', content: QUESTION },
+      { id: 'r', role: 'assistant', content: 'Ok' },
+    ])
+    await press('Open Cy')
+    expect(confirms('Dentist')).toHaveLength(0)
+    await answer({ error: 'no' })
+    expect(confirms('Dentist')).toHaveLength(1)
   })
 })
 
@@ -1105,6 +1192,184 @@ describe('Text whose send fails after the chat was left', () => {
     await settle()
     expect(takeComposerDraft('conv-1')).toBe('Do not lose me\nAnd this')
     expect(takeComposerDraft('conv-2')).toBeNull()
+  })
+})
+
+describe('What is sent as the chat is left', () => {
+  it('keeps no draft of a message that got through', async () => {
+    // As the browser does, it rejects once its signal is aborted.
+    vi.stubGlobal('fetch', (_url: string, { signal }: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('gone', 'AbortError')))
+      })
+    })
+    const view = render(surface())
+    await ask('Stored')
+    view.unmount()
+    await settle()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it('keeps no draft in a chat deleted before the send failed', async () => {
+    let refuse: () => void = () => {}
+    const held = new Promise<Response>((resolve) => {
+      refuse = () => resolve(new Response('{}', { status: 401 }))
+    })
+    vi.stubGlobal('fetch', () => held)
+    const view = render(surface())
+    await ask('Do not lose me')
+    announceConversationDeleted('conv-1')
+    view.unmount()
+    await act(async () => refuse())
+    await settle()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it('keeps the reason of a decline that waited for the reply, then was refused', async () => {
+    const view = render(surface())
+    await ask()
+    await draw(0, 'proposeEvent', 'a', event('Dentist'))
+    await press('Deny: Dentist')
+    fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Too early' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]!)
+    await settle()
+    nextStatus = 429
+    view.unmount()
+    await settle()
+    expect(nextStatus).toBeUndefined()
+    expect(takeComposerDraft('conv-1')).toBe('Too early')
+  })
+
+  it('keeps no draft of a message that got through when the card line after it fails', async () => {
+    const view = render(surface())
+    await ask()
+    await draw(0, 'proposeEvent', 'a', event('Dentist'))
+    await end(0)
+    await press('Confirm: Dentist')
+    const route = fetch
+    let open: () => void = () => {}
+    const opened = new Promise<void>((resolve) => (open = resolve))
+    vi.stubGlobal('fetch', async (...request: Parameters<typeof fetch>) => {
+      await opened
+      return route(...request)
+    })
+    await ask('Stored')
+    view.unmount()
+    await act(async () => open())
+    await settle()
+    expect(sent()).toEqual([QUESTION, 'Stored'])
+    nextStatus = 401
+    await answer()
+    expect(nextStatus).toBeUndefined()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+})
+
+// The route answers these before it stores anything, a 500 at any point.
+describe.each([402, 403, 429, 503])('Text the route refused with a %s', (status) => {
+  let refuse: () => void
+  const hold = (): void => {
+    const held = new Promise<Response>((resolve) => {
+      refuse = () => resolve(new Response('{}', { status }))
+    })
+    vi.stubGlobal('fetch', () => held)
+  }
+  const refused = async (): Promise<void> => {
+    await act(async () => refuse())
+    await settle()
+  }
+
+  it('is the draft of its chat when that was closed before the answer', async () => {
+    const view = render(surface())
+    hold()
+    await ask('Do not lose me')
+    type('And this')
+    view.unmount()
+    await refused()
+    expect(takeComposerDraft('conv-1')).toBe('Do not lose me\nAnd this')
+  })
+
+  it('stays on screen, and is the draft once the chat is closed', async () => {
+    const view = render(surface())
+    hold()
+    await ask('Do not lose me')
+    await refused()
+    expect(screen.getByText('Do not lose me')).toBeInTheDocument()
+    expect(screen.getByRole('textbox')).toHaveValue('')
+    type('And this')
+    view.unmount()
+    expect(takeComposerDraft('conv-1')).toBe('Do not lose me\nAnd this')
+  })
+})
+
+describe('Text the route refused, sent again', () => {
+  const refusedOnce = async (): Promise<ReturnType<typeof render>> => {
+    const view = render(surface())
+    nextStatus = 429
+    await ask('Do not lose me')
+    return view
+  }
+
+  it('is no draft once its Retry, or the same text typed again, went through', async () => {
+    const retried = await refusedOnce()
+    await press('Retry')
+    await end(0)
+    retried.unmount()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+    const typed = await refusedOnce()
+    await ask('Do not lose me')
+    await end(1)
+    typed.unmount()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it('is the draft once, when the chat is closed during a Retry that is refused too', async () => {
+    const view = await refusedOnce()
+    let refuse: () => void = () => {}
+    const held = new Promise<Response>((resolve) => {
+      refuse = () => resolve(new Response('{}', { status: 503 }))
+    })
+    vi.stubGlobal('fetch', () => held)
+    await press('Retry')
+    view.unmount()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+    await act(async () => refuse())
+    await settle()
+    expect(takeComposerDraft('conv-1')).toBe('Do not lose me')
+  })
+
+  it('is the draft when the error row reloads the page', async () => {
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    render(surface())
+    nextStatus = 403
+    await ask('Do not lose me')
+    type('And this')
+    await press('Reload to continue')
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(takeComposerDraft('conv-1')).toBe('Do not lose me\nAnd this')
+    reload.mockRestore()
+  })
+
+  it('is not what a card line sends, so its Retry stays after a 409', async () => {
+    render(surface())
+    await ask()
+    await draw(0, 'proposeEvent', 'a', event('Dentist'))
+    await end(0)
+    await press('Confirm: Dentist')
+    nextStatus = 429
+    await answer()
+    nextStatus = 409
+    await press('Retry')
+    await press('Retry')
+    expect(sent()).toEqual([QUESTION, RECORD])
+  })
+
+  it('is no draft after a 500, which can come after it was stored', async () => {
+    const view = render(surface())
+    nextStatus = 500
+    await ask('Do not lose me')
+    view.unmount()
+    expect(takeComposerDraft('conv-1')).toBeNull()
   })
 })
 
@@ -1154,6 +1419,16 @@ describe('ChatPopup: prompts, Expand and the too-long error', () => {
     await press(EXPAND)
     expect(screen.getByRole('alert')).toHaveTextContent("The full chat didn't open. Try again.")
     expect(push).not.toHaveBeenCalled()
+  })
+
+  it('stops saying so at the next send', async () => {
+    await openPopup()
+    await press('New chat')
+    vi.mocked(createConversation).mockRejectedValueOnce(new Error('down'))
+    await press(EXPAND)
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    await ask()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it.each(['two presses', 'a first send'])('creates one chat for %s', async (how) => {

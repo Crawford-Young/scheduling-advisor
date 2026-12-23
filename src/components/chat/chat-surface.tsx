@@ -30,7 +30,7 @@ import {
   subscribeToReturnedDrafts,
   takeComposerDraft,
 } from '@/lib/chat/composer-draft'
-import { isFinalError } from '@/lib/chat/final-error'
+import { HTTP_FORBIDDEN, HTTP_PAYMENT_REQUIRED, isFinalError } from '@/lib/chat/final-error'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import {
   openSaveCount,
@@ -91,10 +91,23 @@ const isSignedOut = (error: Error | undefined): boolean =>
 
 /** Refused before anything was stored or charged. */
 const storedNothing = (error: Error | undefined): boolean => isConflict(error) || isSignedOut(error)
-const REFUSED_UNSTORED: readonly number[] = [HTTP_CONFLICT, HTTP_UNAUTHORIZED]
+const HTTP_TOO_MANY_REQUESTS = 429
+const HTTP_UNAVAILABLE = 503
+// The statuses the route answers only before it stores the user turn. A 500 is
+// not one of them: it can come after.
+const REFUSED_UNSTORED: readonly number[] = [
+  HTTP_CONFLICT,
+  HTTP_UNAUTHORIZED,
+  HTTP_PAYMENT_REQUIRED,
+  HTTP_FORBIDDEN,
+  HTTP_TOO_MANY_REQUESTS,
+  HTTP_UNAVAILABLE,
+]
+const isRefusedUnstored = (error: Error): boolean =>
+  APICallError.isInstance(error) && REFUSED_UNSTORED.includes(error.statusCode ?? 0)
 
 /** The person's text goes back to them: nothing stored it, or nobody can tell. */
-const handsTextBack = (error: Error): boolean => storedNothing(error) || isConnectionLost(error)
+const handsTextBack = (error: Error): boolean => isRefusedUnstored(error) || isConnectionLost(error)
 
 /**
  * The id of the last stored message when it is a user turn and a question is
@@ -204,6 +217,16 @@ export function ChatSurface({
   // composer's, or the reason on a declined card (empty for any other card
   // line). Null for a Retry, whose user turn is stored already.
   const unsentRef = React.useRef<string | null>(null)
+  // Texts the route refused whose turns stay on screen, by turn id: a Retry
+  // sends one again, and leaving the chat keeps the rest as its draft.
+  const refusedRef = React.useRef<ReadonlyMap<string, string>>(new Map())
+  // The id of the user turn in the newest request, which can fail before it renders.
+  const postedIdRef = React.useRef('')
+  /** `text` goes out: from here on its own send tells whether it comes back. */
+  const holdUnsent = React.useCallback((text: string): void => {
+    unsentRef.current = text
+    refusedRef.current = new Map([...refusedRef.current].filter(([, refused]) => refused !== text))
+  }, [])
   // For what goes on after unmount, whose callbacks must not change with it.
   const conversationIdRef = React.useRef(conversationId)
   React.useLayoutEffect(() => {
@@ -260,17 +283,20 @@ export function ChatSurface({
         // The turn's own uuid goes too: the route stores it under that id, so
         // a Retry of an identical question that was never stored is answered
         // (#885). An id that is no uuid is left off, never sent to be refused.
-        prepareSendMessagesRequest: ({ messages: outgoing, body, trigger }) => ({
-          body: {
-            ...body,
-            messages: outgoing.slice(-1).map((m) => ({
-              role: m.role,
-              content: extractText(m.parts),
-              ...(chatTurnIdSchema.safeParse(m.id).success && { id: m.id }),
-            })),
-            trigger,
-          },
-        }),
+        prepareSendMessagesRequest: ({ messages: outgoing, body, trigger }) => {
+          postedIdRef.current = outgoing.at(-1)!.id
+          return {
+            body: {
+              ...body,
+              messages: outgoing.slice(-1).map((m) => ({
+                role: m.role,
+                content: extractText(m.parts),
+                ...(chatTurnIdSchema.safeParse(m.id).success && { id: m.id }),
+              })),
+              trigger,
+            },
+          }
+        },
       }),
     [conversationId, post],
   )
@@ -408,6 +434,13 @@ export function ChatSurface({
         unsentRef.current = null
         if (sent === null) return
         if (!handsTextBack(err)) return
+        // Its turn stays, with the error row's Retry or link: not in the composer too.
+        if (isRefusedUnstored(err) && !storedNothing(err)) {
+          if (sent !== '') {
+            refusedRef.current = new Map([...refusedRef.current, [postedIdRef.current, sent]])
+          }
+          return
+        }
         if (storedNothing(err)) {
           setMessages((current) =>
             current.at(-1)?.role === 'user' ? current.slice(0, -1) : current,
@@ -608,13 +641,14 @@ export function ChatSurface({
   // their reply is known to have answered.
   const [reopened, setReopened] = React.useState<readonly CarriedProposal[]>([])
   React.useEffect(() => {
-    if (conversationId === null || savingCount > 0) return
+    if (conversationId === null) return
     if (!inFlight) {
       settleOpenCards(
         conversationId,
         messages.map((m) => ({ id: m.id, role: isCutOffMessage(m) ? CUT_OFF_ROLE : m.role })),
       )
     }
+    if (savingCount > 0) return
     const more = openCards(conversationId).filter(
       (card) => !card.unfinished && !openEventsRef.current.has(card.toolCallId),
     )
@@ -683,7 +717,7 @@ export function ChatSurface({
     if (unanswered) dropUnfinishedCards()
     heldRef.current.shift()
     setHeldCount(heldRef.current.length)
-    unsentRef.current = declineReason(next) ?? ''
+    holdUnsent(declineReason(next) ?? '')
     void runTurn(() => sendMessage({ text: next.content })).catch(reportError)
   }, [
     heldCount,
@@ -695,6 +729,7 @@ export function ChatSurface({
     savingCount,
     dropUnfinishedCards,
     handBack,
+    holdUnsent,
     runTurn,
     sendMessage,
   ])
@@ -704,6 +739,8 @@ export function ChatSurface({
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
     unsentRef.current = null
+    // A question the route refused is not stored: this is its first send again.
+    const refusedText = refusedRef.current.get(questionIdRef.current!)
     const answerAgain = async (): Promise<void> => {
       if (openSaveCount(conversationId) > 0) {
         setRetryHeld(true)
@@ -713,10 +750,11 @@ export function ChatSurface({
         if (!mountedRef.current) return
       }
       dropUnfinishedCards()
+      if (refusedText !== undefined) holdUnsent(refusedText)
       await regenerate()
     }
-    void runTurn(answerAgain, true).catch(reportError)
-  }, [conversationId, dropUnfinishedCards, regenerate, runTurn])
+    void runTurn(answerAgain, refusedText === undefined).catch(reportError)
+  }, [conversationId, dropUnfinishedCards, holdUnsent, regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
   const activeConversationTitle = conversation?.title ?? null
@@ -761,7 +799,7 @@ export function ChatSurface({
       const seeded = inputRef.current
       const untouched = seeded !== '' && seeded === untouchedRef.current?.text
       // Strict mode's second run finds the draft its first one took and kept again.
-      if (untouched && untouchedRef.current?.own === draft) return
+      if (draft === seeded || (untouched && untouchedRef.current?.own === draft)) return
       // The prompt can be in the draft already: edited, or its send was refused.
       const text = untouched && draft.includes(seeded) ? draft : joinTexts([draft, seeded])
       if (untouched) untouchedRef.current = { text, own: draft }
@@ -793,13 +831,16 @@ export function ChatSurface({
       if (id === null || deletedRef.current) return
       if (text !== untouched?.text) saveComposerDraft(id, text)
       else if (untouched.own !== '') saveComposerDraft(id, untouched.own)
+      if (refusedRef.current.size === 0) return
+      saveComposerDraft(id, joinTexts([...refusedRef.current.values(), takeComposerDraft(id)]))
     }
   }, [])
 
   // The error row's reload keeps the composer's text for after it (#883), and
   // the reasons typed on declined cards whose lines it drops.
   const reloadKeepingDraft = React.useCallback((): void => {
-    const text = joinTexts([...heldRef.current.map(declineReason), input])
+    const reasons = heldRef.current.map(declineReason)
+    const text = joinTexts([...refusedRef.current.values(), ...reasons, input])
     if (conversationId !== null) saveComposerDraft(conversationId, text)
     window.location.reload()
   }, [conversationId, input])
@@ -864,7 +905,7 @@ export function ChatSurface({
       }
       onPrefillSent?.()
       if (unanswered) dropUnfinishedCards()
-      unsentRef.current = input
+      holdUnsent(input)
       await runTurn(() => sendMessage({ text }, { body: { conversationId: id } }))
     } catch (error) {
       // The panel drops this promise too. The ensure call above handles its

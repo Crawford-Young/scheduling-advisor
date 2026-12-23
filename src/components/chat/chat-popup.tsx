@@ -13,6 +13,7 @@ import {
   TooltipTrigger,
 } from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
+import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import { CyAvatar } from '@/components/chat/cy-avatar'
@@ -237,6 +238,12 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     if (surfaceSeedRef.current?.key === surfaceKey) return
     surfaceSeedRef.current = { key: surfaceKey, balance: tokenBalance }
   }, [surfaceMounted, surfaceKey, tokenBalance])
+  // The event cards the mounted surface has drawn.
+  const drawnCardsRef = React.useRef(new Set<string>())
+  React.useEffect(() => {
+    const drawn = drawnCardsRef.current
+    return () => drawn.clear()
+  }, [surfaceMounted, surfaceKey])
   const pendingConversationId =
     awaitingReply && isOpen && !onChatRoute ? conversation?.id : undefined
   React.useEffect(() => {
@@ -388,12 +395,14 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       // A card carried while its save is open could be confirmed a second time.
       await openSavesSettled(id)
       if (expandRef.current !== expand) return
-      // What is on screen, and no more: a reply still awaited from an earlier
-      // visit shows no cards yet. /chat may load as a new page, which starts
-      // without this tab's record, so the cards go through the storage.
+      // What is on screen, and no more: an unfinished card drawn on an earlier
+      // visit is not shown. /chat may load as a new page, which starts without
+      // this tab's record, so the cards go through the storage.
       writePendingProposals(
         id,
-        openCards(id).filter((card) => !card.unfinished || !awaitingReply),
+        openCards(id).filter(
+          (card) => !card.unfinished || drawnCardsRef.current.has(card.toolCallId),
+        ),
       )
       // Its surface keeps no text for a conversation created just now.
       const composer = composerIn(document.getElementById(PANEL_ID))
@@ -409,8 +418,15 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     }
   }
 
-  // Used once: the next surface must not start with it again.
-  const handlePrefillSent = React.useCallback((): void => setPrefill(undefined), [])
+  // The prefill is used once: the next surface must not start with it again. An
+  // older note about Expand is not about this send.
+  const handleSent = React.useCallback((): void => {
+    setPrefill(undefined)
+    setExpandFailed(false)
+  }, [])
+  const handleEventProposed = React.useCallback(({ toolCallId }: EventProposal): void => {
+    drawnCardsRef.current.add(toolCallId)
+  }, [])
 
   function handleModelChange(tier: ModelTier): void {
     setModel(tier)
@@ -549,7 +565,8 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
               initialTokenBalance={tokenBalance}
               prefill={prefill}
               onEnsureConversation={ensureConversation}
-              onPrefillSent={handlePrefillSent}
+              onPrefillSent={handleSent}
+              onEventProposed={handleEventProposed}
               onTitleGenerated={handleTitleGenerated}
               inlineDayPreview
               signupDeal={signupDeal}
