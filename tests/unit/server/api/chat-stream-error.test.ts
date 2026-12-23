@@ -66,6 +66,12 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
 // then the provider streams the parts after it, as a live model would (#48).
 const { LEAVE } = vi.hoisted(() => ({ LEAVE: 'LEAVE' }))
 
+// A DROP entry last in a step's parts is the connection to the model lost
+// there: the provider stream itself throws, with no error part, as undici's
+// body does when its socket closes.
+const { DROP } = vi.hoisted(() => ({ DROP: 'DROP' }))
+const DROP_ERROR_TEXT = 'terminated: other side closed 10.0.0.7'
+
 // An in-memory stand-in for the per-user turn lock (#48 review): one holder at
 // a time, and a release frees it only while that holder still holds it, as the
 // Redis compare-and-delete does. Each release is recorded, by the turn that
@@ -154,6 +160,20 @@ vi.mock('@/lib/chat/model-tiers', async () => {
               }
               if (client.aborted) finish()
               else client.addEventListener('abort', finish, { once: true })
+            },
+          }),
+        }
+      }
+      const drop = parts.indexOf(DROP as never)
+      if (drop !== -1) {
+        // One part per read: an errored stream drops what it still has queued.
+        const sent = parts.slice(0, drop)
+        return {
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            pull(controller) {
+              const next = sent.shift()
+              if (next) controller.enqueue(next)
+              else controller.error(new TypeError(DROP_ERROR_TEXT))
             },
           }),
         }
@@ -890,6 +910,130 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(body).toContain(
         JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
       )
+    })
+  })
+
+  // The connection to the MODEL lost mid-reply. The SDK rethrows a provider
+  // stream that throws, past onError, onEnd and onAbort, so the response body
+  // broke too and the browser took it for its own connection dropping, which
+  // offers no Retry; and no marker was stored for a reload to show.
+  describe('the connection to the model is lost', () => {
+    const START = { type: 'stream-start', warnings: [] }
+    const textSoFar = [
+      START,
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+    ]
+    const toolCall = {
+      type: 'tool-call',
+      toolCallId: 'c1',
+      toolName: 'showLifeBalance',
+      input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60 }] }),
+    }
+    const finish = (unified: string): object => ({
+      type: 'finish',
+      finishReason: { unified, raw: undefined },
+      usage: USAGE,
+    })
+    const toolStep = { parts: [START, toolCall, finish('tool-calls')] }
+    const CUT_OFF_CHUNK = '{"type":"message-metadata","messageMetadata":{"cutOff":true}}'
+    const ERROR_CHUNK = JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
+
+    const cases = [
+      { name: 'it throws after some text', plan: [{ parts: [...textSoFar, DROP] }] },
+      { name: 'it throws after a tool call', plan: [{ parts: [START, toolCall, DROP] }] },
+      { name: 'it throws before any output', plan: [{ parts: [START, DROP] }] },
+      { name: 'it throws before any part', plan: [{ parts: [DROP] }] },
+      {
+        name: 'a later step throws after some text',
+        plan: [toolStep, { parts: [...textSoFar, DROP] }],
+      },
+      { name: 'a later step throws before any output', plan: [toolStep, { parts: [DROP] }] },
+      { name: 'it closes after some text', plan: [{ parts: textSoFar }] },
+      { name: 'it closes before any output', plan: [{ parts: [START] }] },
+      { name: 'a later step closes before any output', plan: [toolStep, { parts: [START] }] },
+      {
+        name: "it ends with finish 'interrupted'",
+        plan: [{ parts: [...textSoFar, finish('interrupted')] }],
+      },
+    ]
+
+    it.each(cases)(
+      '$name: the browser is told Cy was cut off, then the error',
+      async ({ plan }) => {
+        model.plan = plan
+        const body = await runTurn()
+        // Ahead of the error: useChat reads nothing after one (#897).
+        expect(body.split(CUT_OFF_CHUNK)).toHaveLength(2)
+        expect(body.split(ERROR_CHUNK)).toHaveLength(2)
+        expect(body.indexOf(CUT_OFF_CHUNK)).toBeLessThan(body.indexOf(ERROR_CHUNK))
+        expect(body).not.toContain(DROP_ERROR_TEXT)
+        expect(model.calls).toBe(plan.length)
+      },
+    )
+
+    it.each(cases)(
+      '$name: one marker, no reply, no charge, the lock freed once',
+      async ({ plan }) => {
+        model.plan = plan
+        await runTurn()
+        expect(assistantInserts()).toEqual([])
+        expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
+        expect(charges).not.toHaveBeenCalled()
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+        // The marker is in before the lock is free, so a Retry finds it.
+        expect(releaseTurn.mock.invocationCallOrder[0]).toBeGreaterThan(
+          mockInsertValues.mock.invocationCallOrder.at(-1)!,
+        )
+        expect(turnLock.holder).toBeNull()
+      },
+    )
+
+    it('its usage is logged as failed, and the loss by names only', async () => {
+      model.plan = [toolStep, { parts: [...textSoFar, DROP] }]
+      await runTurn()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: true }),
+        'chat token usage',
+      )
+      expect(logger.error).toHaveBeenCalledWith(
+        { errorName: 'ProviderStreamCutError', causeName: 'TypeError' },
+        'streamText error',
+      )
+      expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(DROP_ERROR_TEXT)
+    })
+
+    it('a page that has left too still gets the marker, and the lock is freed once', async () => {
+      model.plan = [{ parts: [...textSoFar, DROP] }]
+      const res = await startTurn()
+      await res.body!.cancel()
+      await Promise.all(afterTasks)
+      expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
+      expect(charges).not.toHaveBeenCalled()
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+    })
+
+    it('lost once the reply had finished: the reply is whole, stored and charged once', async () => {
+      model.plan = [{ parts: [...textSoFar, { type: 'text-end', id: 't1' }, finish('stop'), DROP] }]
+      const body = await runTurn()
+      expect(body).toContain('"type":"finish"')
+      expect(body).not.toContain('"type":"error"')
+      expect(assistantInserts()).toHaveLength(1)
+      expect(cutOffInserts()).toEqual([])
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+    })
+
+    // An answer of the provider's, not a lost connection: failed as before.
+    it('an error part stays the plain error, with no marker', async () => {
+      model.plan = [
+        { parts: [...textSoFar, { type: 'error', error: new Error(PROVIDER_ERROR_TEXT) }] },
+      ]
+      const body = await runTurn()
+      expect(body).toContain(ERROR_CHUNK)
+      expect(body).not.toContain(CUT_OFF_CHUNK)
+      expect(cutOffInserts()).toEqual([])
     })
   })
 
@@ -2093,6 +2237,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           },
         },
         { name: 'a stream cut off with no finish part', first: { parts: textSoFar } },
+        { name: 'a provider stream that throws', first: { parts: [...textSoFar, DROP] } },
         { name: 'a turn its deadline cut short', first: { parts: [...textSoFar, ABORT] } },
         {
           name: 'a reply with no text',
