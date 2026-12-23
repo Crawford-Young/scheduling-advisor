@@ -176,7 +176,7 @@ plain(
       )
 
       const dialog = page.getByRole('dialog', { name: 'Report a problem' })
-      // Retried: a click before hydration opens nothing.
+      // Retried only as a guard: the first load has settled, so the first click should open it.
       await plainExpect(async () => {
         await page.getByRole('button', { name: 'Report', exact: true }).click()
         await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })

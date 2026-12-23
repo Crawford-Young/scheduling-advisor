@@ -1,7 +1,19 @@
 import { FEEDBACK_WIDGET_ATTR, captureFeedbackScreenshot } from '@/lib/ui'
 
-// What a `<use>` or a `url(#…)` paint elsewhere can draw from: kept even when hidden.
-const SVG_SOURCES = 'symbol, defs'
+// What a `<use>` or a `url(#…)` paint elsewhere can draw from (it is named by an id): a hidden
+// element holding one is kept.
+const SVG_SOURCES = 'svg [id]'
+const SVG_NS = 'http://www.w3.org/2000/svg'
+// The library clones an `<svg>` whole, so marks inside one do nothing; a `<style>` computes to
+// `display: none` but still styles the page; and the library also drops the node before a widget
+// dialog, so a hidden dialog is never marked.
+function isNeverMarked(element: Element): boolean {
+  return (
+    element.namespaceURI === SVG_NS ||
+    element.tagName === 'STYLE' ||
+    element.getAttribute('role') === 'dialog'
+  )
+}
 
 /**
  * The report screenshot, rendered without what the viewport crop would throw away. The library
@@ -37,7 +49,7 @@ function markUnseen(): readonly Element[] {
 function isUndisplayed(element: Element, style: CSSStyleDeclaration): boolean {
   return (
     style.display === 'none' &&
-    element.closest(SVG_SOURCES) === null &&
+    !isNeverMarked(element) &&
     element.querySelector(SVG_SOURCES) === null
   )
 }

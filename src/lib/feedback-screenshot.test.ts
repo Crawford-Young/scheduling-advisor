@@ -101,6 +101,43 @@ describe('captureViewportScreenshot', () => {
     expect(seen).toEqual([false, false, false])
   })
 
+  it('keeps a hidden sprite with no symbol or defs, and drops a hidden icon with no ids', async () => {
+    const sprite = chip('static', {})
+    sprite.style.display = 'none'
+    sprite.innerHTML = '<svg><g id="glyph"></g></svg>'
+    const svgRoot = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svgRoot.setAttribute('style', 'display: none')
+    document.body.appendChild(svgRoot)
+    const cluster = chip('static', {})
+    cluster.style.display = 'none'
+    cluster.innerHTML = '<svg><path d="M0 0"></path></svg>'
+    const seen: boolean[] = []
+    vi.mocked(captureFeedbackScreenshot).mockImplementation(async () => {
+      seen.push(...[sprite, svgRoot, cluster].map((e) => e.hasAttribute(FEEDBACK_WIDGET_ATTR)))
+      return 'data:image/png;base64,AAAA'
+    })
+
+    await captureViewportScreenshot()
+    expect(seen).toEqual([false, false, true])
+  })
+
+  it('never marks a style element or a hidden dialog', async () => {
+    const style = document.createElement('style')
+    style.textContent = '::-webkit-scrollbar { display: none }'
+    style.setAttribute('style', 'display: none')
+    document.body.appendChild(style)
+    const dialog = chip('static', {}, { role: 'dialog' })
+    dialog.style.display = 'none'
+    const seen: boolean[] = []
+    vi.mocked(captureFeedbackScreenshot).mockImplementation(async () => {
+      seen.push(...[style, dialog].map((e) => e.hasAttribute(FEEDBACK_WIDGET_ATTR)))
+      return 'data:image/png;base64,AAAA'
+    })
+
+    await captureViewportScreenshot()
+    expect(seen).toEqual([false, false])
+  })
+
   it('removes only the marks it added, after a capture and after a failed one', async () => {
     const below = chip('absolute', { top: 900, bottom: 940 })
     const hidden = chip('static', {})
