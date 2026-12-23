@@ -501,7 +501,7 @@ describe('CalendarNavigator — header', () => {
     )
     const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
     expect(sleep.parentElement).toHaveClass('@max-[43rem]:hidden')
-    // The menu trigger sits where the switcher does, before Add.
+    // The menu trigger sits where the switcher does, before New.
     expect(
       menuButton.compareDocumentPosition(screen.getByRole('button', { name: 'add-menu' })),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
@@ -579,7 +579,7 @@ describe('CalendarNavigator — phone header', () => {
     return screen.getByRole('button', { name: /^Calendar view/ })
   }
 
-  it('puts the steps, Today, the title, the view menu and Add in one unwrapped row', () => {
+  it('puts the steps, Today, the title, the view menu and New in one unwrapped row', () => {
     renderNavigator({ view: '3day', date: '2026-12-08' })
     const row = viewMenuButton().parentElement!
     for (const name of ['Previous 3 days', 'Today', 'Next 3 days', 'add-menu']) {

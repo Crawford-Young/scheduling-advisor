@@ -77,6 +77,23 @@ describe('IconTooltip', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
+  it('stays closed when focus comes back after a click, even if it is focus-visible', async () => {
+    // A browser keeps focus visible for someone who typed in a dialog, then clicked outside it.
+    const user = userEvent.setup()
+    const button = renderPlain()
+    await user.keyboard('typed')
+    fireEvent.pointerDown(document.body)
+
+    act(() => button.focus())
+    expect(button).toHaveFocus()
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    act(() => button.blur())
+    await user.tab()
+    expect(button).toHaveFocus()
+    expect(screen.getByRole('tooltip')).toHaveTextContent(LABEL)
+  })
+
   it('composes with a menu trigger: the button still opens it and carries aria-expanded', async () => {
     const user = userEvent.setup()
     render(

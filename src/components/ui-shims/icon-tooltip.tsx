@@ -15,12 +15,6 @@ interface IconTooltipProps {
   readonly isRedundant?: () => boolean
 }
 
-// A focus put back by script (a closing menu or dialog) after a pointer action is not
-// focus-visible, and opens nothing.
-function keepClosedUnlessFocusVisible(event: React.FocusEvent<HTMLElement>): void {
-  if (!event.target.matches(':focus-visible')) event.preventDefault()
-}
-
 // Portalled content still bubbles React clicks to its React parents, e.g. a clickable table row.
 function stopClick(event: React.MouseEvent): void {
   event.stopPropagation()
@@ -34,6 +28,25 @@ function stopClick(event: React.MouseEvent): void {
 export function IconTooltip({ label, children, isRedundant }: IconTooltipProps): React.JSX.Element {
   const [open, setOpen] = React.useState(false)
   const triggerRef = React.useRef<HTMLButtonElement>(null)
+  const pointerWasLast = React.useRef(false)
+
+  React.useEffect(() => {
+    const onPointerDown = (): void => void (pointerWasLast.current = true)
+    const onKeyDown = (): void => void (pointerWasLast.current = false)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [])
+
+  // A focus put back by script (a closing menu or dialog) after a pointer action opens nothing.
+  // `:focus-visible` alone misses one: a browser keeps it on after typing in a dialog that a
+  // click outside then closes.
+  function keepClosedAfterPointer(event: React.FocusEvent<HTMLElement>): void {
+    if (pointerWasLast.current || !event.target.matches(':focus-visible')) event.preventDefault()
+  }
 
   function onOpenChange(next: boolean): void {
     const menuOpen = triggerRef.current?.getAttribute('aria-expanded') === 'true'
@@ -43,7 +56,7 @@ export function IconTooltip({ label, children, isRedundant }: IconTooltipProps):
   return (
     <TooltipProvider>
       <Tooltip open={open} onOpenChange={onOpenChange}>
-        <TooltipTrigger asChild ref={triggerRef} onFocus={keepClosedUnlessFocusVisible}>
+        <TooltipTrigger asChild ref={triggerRef} onFocus={keepClosedAfterPointer}>
           {children}
         </TooltipTrigger>
         <TooltipContent onClick={stopClick}>{label}</TooltipContent>
