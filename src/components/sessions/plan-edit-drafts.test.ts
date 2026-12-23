@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest'
+import type { ItemDraft } from '@/lib/check-in-draft'
+import type { SessionItem, SessionRoute } from '@/lib/schemas/session-plan'
+import { afterPlanEdit } from './plan-edit-drafts'
+
+const SQUAT: SessionItem = {
+  id: 'squat',
+  name: 'Squat',
+  dose: { kind: 'sets', sets: 3, repsMin: 5, repsMax: 5, restSec: 60 },
+  cues: [],
+}
+const WALK: SessionItem = {
+  id: 'walk',
+  name: 'Walk',
+  dose: { kind: 'duration', minutes: 5 },
+  cues: [],
+}
+const DRAFT: ItemDraft = { status: 'done', values: ['5'], weight: '', note: '' }
+
+function routeOf(...items: SessionItem[]): SessionRoute {
+  return { id: 'main', name: 'Main', items: items as SessionRoute['items'] }
+}
+
+describe('afterPlanEdit', () => {
+  const before = routeOf(SQUAT, WALK)
+
+  it('keeps everything through a reorder', () => {
+    const edits = { squat: DRAFT, walk: DRAFT }
+    expect(afterPlanEdit(before, routeOf(WALK, SQUAT), edits)).toEqual({
+      edits,
+      keepsCheckIn: true,
+    })
+  })
+
+  it.each([
+    ['a new name', { ...SQUAT, name: 'Back squat' }],
+    ['a new cue', { ...SQUAT, cues: ['Chest up'] }],
+    ['a new variant', { ...SQUAT, variant: 'With a pause' }],
+  ])('keeps everything through %s', (_label, squat) => {
+    const edits = { squat: DRAFT, walk: DRAFT }
+    expect(afterPlanEdit(before, routeOf(squat, WALK), edits)).toEqual({
+      edits,
+      keepsCheckIn: true,
+    })
+  })
+
+  it('takes a dose whose keys are in another order as the same dose', () => {
+    const dose = { kind: 'duration', minutes: 5 } as const
+    const part = { id: 'press', name: 'Press', dose, cues: [] }
+    const circuit: SessionItem = {
+      ...SQUAT,
+      dose: { kind: 'circuit', rounds: 3, parts: [part], restSec: 60 },
+    }
+    const rebuilt: SessionItem = {
+      ...circuit,
+      name: 'Finisher',
+      dose: {
+        kind: 'circuit',
+        restSec: 60,
+        parts: [{ cues: [], dose, name: 'Press', id: 'press' }],
+        rounds: 3,
+      },
+    }
+    expect(afterPlanEdit(routeOf(circuit), routeOf(rebuilt), { squat: DRAFT })).toEqual({
+      edits: { squat: DRAFT },
+      keepsCheckIn: true,
+    })
+  })
+
+  it('starts a changed dose from the plan, and keeps it so through later edits', () => {
+    const eased = routeOf({ ...SQUAT, dose: WALK.dose }, WALK)
+    const once = afterPlanEdit(before, eased, { squat: DRAFT, walk: DRAFT })
+    expect(once).toEqual({ edits: { squat: null, walk: DRAFT }, keepsCheckIn: false })
+    // An untouched form too: the stored check-in answered the old dose.
+    expect(afterPlanEdit(before, eased, {}).edits).toEqual({ squat: null })
+    expect(afterPlanEdit(eased, eased, once.edits).edits).toEqual(once.edits)
+  })
+
+  it.each([
+    ['a swap', routeOf({ ...SQUAT, id: 'lunge' }, WALK), ['walk']],
+    ['a removal', routeOf(SQUAT), ['squat']],
+    ['an addition', routeOf(SQUAT, WALK, { ...WALK, id: 'jog' }), ['squat', 'walk']],
+  ])('lets go of the check-in after %s, and only of the drafts it touched', (_l, after, kept) => {
+    const { edits, keepsCheckIn } = afterPlanEdit(before, after, { squat: DRAFT, walk: DRAFT })
+    expect(Object.keys(edits)).toEqual(expect.arrayContaining(kept))
+    expect(Object.keys(edits)).toHaveLength(kept.length)
+    expect(keepsCheckIn).toBe(false)
+  })
+})

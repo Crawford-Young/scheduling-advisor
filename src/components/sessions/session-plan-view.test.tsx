@@ -16,6 +16,11 @@ import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { PULL_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { SessionPlanView } from './session-plan-view'
 
+const { saveSessionPlan } = vi.hoisted(() => ({
+  saveSessionPlan: vi.fn<(input: unknown) => Promise<unknown>>(),
+}))
+
+vi.mock('@/server/actions/session-plan', () => ({ saveSessionPlan }))
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
@@ -448,7 +453,9 @@ describe('SessionPlanView — no plan', () => {
       />,
     )
     expect(screen.getByText('No session plan yet')).toBeInTheDocument()
-    expect(screen.getByText(/Cy or you can add one later/)).toBeInTheDocument()
+    expect(
+      screen.getByText('Write one here or ask Cy, with the exercises and how much of each.'),
+    ).toBeInTheDocument()
     expect(screen.queryByText(MEDICAL_LINE)).not.toBeInTheDocument()
     expect(screen.queryByRole('list', { name: 'Plan items' })).not.toBeInTheDocument()
   })
@@ -2193,5 +2200,380 @@ describe('SessionPlanView — day check-in answer', () => {
   it('is absent without a check-in', () => {
     renderWith(null)
     expect(screen.queryByTestId('day-check-in-answer')).not.toBeInTheDocument()
+  })
+})
+
+// Editing the plan by hand (cybond-specs#2): the session view's side of it. The
+// editor's own behaviour is in plan-editor.test.tsx.
+describe('SessionPlanView — editing the plan', () => {
+  const SAVED_AT = '2026-12-01T09:00:00.000Z'
+
+  beforeEach(() => {
+    saveSessionPlan.mockReset()
+    saveSessionPlan.mockResolvedValue({ data: { success: true } })
+    vi.mocked(saveCheckIn).mockReset()
+    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
+  })
+
+  function view(
+    plan: SessionPlan | null,
+    checkIn: SavedCheckIn | null = null,
+    canCheckIn = true,
+  ): React.JSX.Element {
+    return (
+      <SessionPlanView
+        canCheckIn={canCheckIn}
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={canCheckIn ? START_AT : null}
+        checkIn={checkIn}
+        plan={plan}
+        durationMin={30}
+      />
+    )
+  }
+
+  function press(name: string): void {
+    fireEvent.click(screen.getByRole('button', { name }))
+  }
+
+  function expand(name: string): void {
+    const button = screen.getByRole('button', { name: `Edit, ${name}` })
+    if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button)
+  }
+
+  function type(label: string, value: string): void {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  }
+
+  function announced(): (string | null)[] {
+    return screen.getAllByRole('status').map((region) => region.textContent)
+  }
+
+  function sent(): { readonly base: SessionPlan | null; readonly plan: SessionPlan } {
+    expect(saveSessionPlan).toHaveBeenCalledTimes(1)
+    return saveSessionPlan.mock.calls[0]![0] as {
+      base: SessionPlan | null
+      plan: SessionPlan
+    }
+  }
+
+  /** Saves the open editor, then re-renders with what was sent, as the page's refresh does. */
+  async function saveAndRefresh(
+    rerender: (ui: React.ReactNode) => void,
+    checkIn: SavedCheckIn | null = null,
+  ): Promise<void> {
+    await act(async () => press('Save plan'))
+    expect(screen.queryByRole('list', { name: 'Exercises' })).not.toBeInTheDocument()
+    rerender(view(sent().plan, checkIn))
+  }
+
+  describe('Edit plan', () => {
+    it('sits in the Plan header before the mute toggle, 44 px high with an icon', () => {
+      render(view(ONE_ROUTE))
+      const edit = screen.getByRole('button', { name: 'Edit plan' })
+      const mute = screen.getByRole('button', { name: 'Mute timer sounds' })
+
+      expect(edit).toHaveClass('h-11')
+      expect(edit.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      expect(edit.compareDocumentPosition(mute) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('is there when the session cannot be checked in', () => {
+      render(view(ONE_ROUTE, null, false))
+      expect(screen.getByRole('button', { name: 'Edit plan' })).toBeInTheDocument()
+    })
+
+    it('puts the editor in place of the list, without mute, details or session actions', () => {
+      wide = true
+      render(view(ONE_ROUTE))
+      expect(screen.getByRole('region', { name: 'Exercise details' })).toBeInTheDocument()
+
+      press('Edit plan')
+
+      expect(screen.getByRole('list', { name: 'Exercises' })).toBeInTheDocument()
+      expect(screen.queryByRole('list', { name: 'Plan items' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Exercise details' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Mute timer sounds' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Start session' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Save check-in' })).not.toBeInTheDocument()
+      expect(screen.queryByText(/^Editing /)).not.toBeInTheDocument()
+    })
+
+    it('closes a running timer, which stays closed after Cancel', () => {
+      render(view(TIMED))
+      press('Start timer, Walk')
+      expect(screen.getByRole('timer')).toBeInTheDocument()
+
+      press('Edit plan')
+      expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+      press('Cancel')
+
+      expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Edit plan' })).toHaveFocus()
+    })
+  })
+
+  describe('Write a plan', () => {
+    it('is offered before Ask Cy when there is no plan', () => {
+      render(view(null))
+      const write = screen.getByRole('button', { name: 'Write a plan' })
+      const ask = screen.getByRole('button', { name: 'Ask Cy for a plan' })
+
+      expect(write.compareDocumentPosition(ask) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('opens the editor on one blank exercise', () => {
+      render(view(null))
+
+      press('Write a plan')
+
+      const list = screen.getByRole('list', { name: 'Exercises' })
+      expect(within(list).getAllByRole('listitem', { name: 'New exercise' })).toHaveLength(1)
+      expect(list.children).toHaveLength(1)
+      expect(screen.queryByText('No session plan yet')).not.toBeInTheDocument()
+    })
+
+    it('saves a first plan as one route named Main, from no base', async () => {
+      const { rerender } = render(view(null))
+      press('Write a plan')
+      expand('New exercise')
+      type('Name', 'Lunge')
+
+      await saveAndRefresh(rerender)
+
+      const { base, plan } = sent()
+      expect(base).toBeNull()
+      expect(plan).toEqual({
+        routes: [
+          {
+            id: expect.any(String) as string,
+            name: 'Main',
+            items: [
+              {
+                id: expect.any(String) as string,
+                name: 'Lunge',
+                dose: { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 60 },
+                cues: [],
+              },
+            ],
+          },
+        ],
+      })
+      expect(screen.getByRole('listitem', { name: 'Lunge' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Edit plan' })).toHaveFocus()
+      expect(announced()).toContain('Plan saved')
+    })
+
+    it('goes back to the empty panel on Cancel, focus on Write a plan', () => {
+      render(view(null))
+      press('Write a plan')
+
+      press('Cancel')
+
+      expect(screen.getByText('No session plan yet')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Write a plan' })).toHaveFocus()
+      expect(saveSessionPlan).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Skip session', () => {
+    it('is not offered without a check-in form or a plan', () => {
+      const { rerender } = render(view(ONE_ROUTE))
+      expect(screen.getByRole('button', { name: 'Skip session' })).toBeInTheDocument()
+
+      rerender(view(ONE_ROUTE, null, false))
+      expect(screen.queryByRole('button', { name: 'Skip session' })).not.toBeInTheDocument()
+      rerender(view(null))
+      expect(screen.queryByRole('button', { name: 'Skip session' })).not.toBeInTheDocument()
+    })
+
+    it('marks every exercise Skipped and says so, without saving', () => {
+      render(view(ONE_ROUTE))
+
+      press('Skip session')
+
+      for (const name of ['Push-up', 'Side plank', 'Finisher']) {
+        const result = screen.getByRole('radiogroup', { name: `Result, ${name}` })
+        expect(within(result).getByRole('radio', { name: 'Skipped' })).toBeChecked()
+      }
+      expect(announced()).toContain('All exercises marked skipped')
+      expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+      expect(saveCheckIn).not.toHaveBeenCalled()
+    })
+
+    it('keeps the typed numbers, and saves only on Save check-in', async () => {
+      render(view(ONE_ROUTE))
+      const details = openDetails('Push-up')
+      fireEvent.change(within(details).getByLabelText('Set 1'), { target: { value: '7' } })
+
+      press('Skip session')
+      const result = screen.getByRole('radiogroup', { name: 'Result, Push-up' })
+      fireEvent.click(within(result).getByRole('radio', { name: 'Done' }))
+      expect(screen.getByLabelText('Set 1')).toHaveValue(7)
+
+      press('Skip session')
+      await act(async () => press('Save check-in'))
+
+      expect(saveCheckIn).toHaveBeenCalledWith({
+        eventId: EVENT_ID,
+        routeId: 'main',
+        results: [
+          { itemId: 'pushup', status: 'skipped' },
+          { itemId: 'plank', status: 'skipped' },
+          { itemId: 'finisher', status: 'skipped' },
+        ],
+      })
+    })
+
+    it('marks only the chosen route', () => {
+      render(view(TWO_ROUTES))
+
+      press('Skip session')
+      fireEvent.click(screen.getByRole('radio', { name: 'Weights' }))
+
+      for (const name of ['Goblet squat', 'Romanian deadlift']) {
+        const result = screen.getByRole('radiogroup', { name: `Result, ${name}` })
+        expect(within(result).getByRole('radio', { name: 'Skipped' })).not.toBeChecked()
+      }
+    })
+  })
+
+  describe('check-in drafts after a plan save', () => {
+    function result(name: string, label: string): HTMLElement {
+      const group = screen.getByRole('radiogroup', { name: `Result, ${name}` })
+      return within(group).getByRole('radio', { name: label })
+    }
+
+    function answer(name: string, firstField: string, value: string): void {
+      fireEvent.click(result(name, 'Partly'))
+      const details = openDetails(name)
+      fireEvent.change(within(details).getByLabelText(firstField), { target: { value } })
+    }
+
+    it('keeps the unchanged exercises and drops the changed one', async () => {
+      const { rerender } = render(view(ONE_ROUTE))
+      answer('Push-up', 'Set 1', '7')
+      answer('Side plank', 'Hold 1 left', '22')
+
+      press('Edit plan')
+      expand('Push-up')
+      type('Sets', '4')
+      await saveAndRefresh(rerender)
+
+      expect(result('Push-up', 'Partly')).not.toBeChecked()
+      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue(5)
+      expect(result('Side plank', 'Partly')).toBeChecked()
+      expect(within(openDetails('Side plank')).getByLabelText('Hold 1 left')).toHaveValue(22)
+    })
+
+    it('keeps typed results when only the name and a cue were fixed', async () => {
+      const { rerender } = render(view(ONE_ROUTE))
+      answer('Push-up', 'Set 1', '7')
+
+      press('Edit plan')
+      expand('Push-up')
+      type('Name', 'Press-up')
+      type('Cues', 'Slow down')
+      await saveAndRefresh(rerender)
+
+      expect(result('Press-up', 'Partly')).toBeChecked()
+      expect(within(openDetails('Press-up')).getByLabelText('Set 1')).toHaveValue(7)
+    })
+
+    it('forgets a check-in error once the editor opens, since it can name an old exercise', () => {
+      render(view(ONE_ROUTE))
+      press('Save check-in')
+      expect(screen.getByText('Choose Done, Partly or Skipped for Push-up.')).toBeInTheDocument()
+
+      press('Edit plan')
+      press('Cancel')
+
+      expect(screen.queryByText(/Choose Done/)).not.toBeInTheDocument()
+    })
+
+    it('drops a swapped exercise and keeps the rest through a reorder', async () => {
+      const { rerender } = render(view(ONE_ROUTE))
+      answer('Push-up', 'Set 1', '7')
+      answer('Side plank', 'Hold 1 left', '22')
+
+      press('Edit plan')
+      expand('Push-up')
+      press('Swap for another exercise')
+      type('Name', 'Bench press')
+      press('Move Side plank up')
+      await saveAndRefresh(rerender)
+
+      expect(result('Bench press', 'Partly')).not.toBeChecked()
+      expect(result('Side plank', 'Partly')).toBeChecked()
+      expect(within(openDetails('Side plank')).getByLabelText('Hold 1 left')).toHaveValue(22)
+    })
+
+    it('keeps every draft after Cancel', () => {
+      render(view(ONE_ROUTE))
+      answer('Push-up', 'Set 1', '7')
+
+      press('Edit plan')
+      press('Cancel')
+
+      expect(result('Push-up', 'Partly')).toBeChecked()
+      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue(7)
+    })
+
+    const COVERING: SavedCheckIn = {
+      routeId: 'main',
+      results: [
+        { itemId: 'pushup', status: 'done', actual: { kind: 'sets', reps: [5, 5, 5] } },
+        { itemId: 'plank', status: 'skipped' },
+        { itemId: 'finisher', status: 'skipped' },
+      ],
+    }
+
+    it('no longer reads Saved once a dose changed, even with the same fields', async () => {
+      const { rerender } = render(view(ONE_ROUTE, COVERING))
+      expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+      press('Edit plan')
+      expand('Push-up')
+      type('Rest (seconds)', '45')
+      await saveAndRefresh(rerender, COVERING)
+
+      expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+      expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    })
+
+    it("starts a changed dose from the plan, not from the stored check-in's numbers", async () => {
+      const stored: SavedCheckIn = {
+        ...COVERING,
+        results: [
+          { itemId: 'pushup', status: 'done', actual: { kind: 'sets', reps: [4, 4, 4] } },
+          ...COVERING.results.slice(1),
+        ],
+      }
+      const { rerender } = render(view(ONE_ROUTE, stored))
+      expect(result('Push-up', 'Done')).toBeChecked()
+
+      press('Edit plan')
+      expand('Push-up')
+      type('Rest (seconds)', '45')
+      await saveAndRefresh(rerender, stored)
+
+      expect(result('Push-up', 'Done')).not.toBeChecked()
+      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue(5)
+      expect(result('Side plank', 'Skipped')).toBeChecked()
+    })
+
+    it('no longer reads Saved once an exercise was swapped', async () => {
+      const { rerender } = render(view(ONE_ROUTE, COVERING))
+
+      press('Edit plan')
+      expand('Push-up')
+      press('Swap for another exercise')
+      type('Name', 'Bench press')
+      await saveAndRefresh(rerender, COVERING)
+
+      expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+      expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    })
   })
 })

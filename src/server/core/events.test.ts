@@ -70,6 +70,7 @@ import {
   deleteEventFor,
   updateEventFor,
 } from '@/server/core/events'
+import { PLAN_CHANGED } from '@/lib/refusals'
 import { sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -359,7 +360,110 @@ describe('updateEventFor with unlessFixed', () => {
   })
 })
 
+// The Google import stores a timed event Google gave no later end with
+// `endAt` equal to `startAt`, a pair createEventSchema refuses.
+describe('updateEventFor on a row that ends when it starts', () => {
+  const NOON = '2026-01-05T12:00:00.000Z'
+  const ONE = '2026-01-05T13:00:00.000Z'
+  const ELEVEN = '2026-01-05T11:00:00.000Z'
+  const END_NOT_AFTER_START = {
+    error: { formErrors: [], fieldErrors: { endAt: ['endAt must be after startAt'] } },
+  }
+
+  function storeZeroLength(): void {
+    mockSelectLimit.mockResolvedValueOnce([
+      storedRow({ startAt: new Date(NOON), endAt: new Date(NOON) }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow()])
+  }
+
+  it.each([
+    ['a title', { title: 'Long run' }],
+    ['details', { details: [] }],
+    [
+      'a title, with its own times resent as the dialog does',
+      {
+        title: 'Long run',
+        startAt: NOON,
+        endAt: '2026-01-05T12:00:00Z',
+        allDay: false,
+      },
+    ],
+  ])('saves %s', async (_label, fields) => {
+    storeZeroLength()
+
+    const result = await updateEventFor(USER_B, { id: EVENT_ID, ...fields })
+
+    expect(result).toEqual({ data: storedRow() })
+    expect(mockUpdateSet).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes new times that are a valid pair', async () => {
+    storeZeroLength()
+
+    expect(await updateEventFor(USER_B, { id: EVENT_ID, endAt: ONE })).toEqual({
+      data: storedRow(),
+    })
+  })
+
+  it.each([
+    ['an end before the start', { endAt: ELEVEN }],
+    ['a start after the end', { startAt: ONE }],
+    ['another pair with no length', { startAt: ONE, endAt: ONE }],
+  ])('refuses %s', async (_label, fields) => {
+    storeZeroLength()
+
+    expect(await updateEventFor(USER_B, { id: EVENT_ID, ...fields })).toEqual(END_NOT_AFTER_START)
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('still refuses an end alone that inverts a valid row', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+
+    expect(await updateEventFor(USER_B, { id: EVENT_ID, endAt: NOON })).toEqual(END_NOT_AFTER_START)
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('still holds the merged row to every other rule', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      storedRow({ startAt: new Date(NOON), endAt: new Date(NOON), color: 'x'.repeat(33) }),
+    ])
+
+    expect(await updateEventFor(USER_B, { id: EVENT_ID, title: 'Long run' })).toEqual({
+      error: { formErrors: [], fieldErrors: { color: [expect.any(String)] } },
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateEventFor with ifDetails and unlessFixed', () => {
+  it.each([
+    ['was fixed', true, FIXED_EVENT_ERROR],
+    ['holds other details', false, PLAN_CHANGED],
+  ])('says why nothing was written when the row %s', async (_label, fixed, error) => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()]).mockResolvedValueOnce([{ fixed }])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, details: [] },
+      { unlessFixed: true, ifDetails: [] },
+    )
+
+    expect(result).toEqual({ error })
+  })
+})
+
 describe('deleteEventFor with unlessFixed', () => {
+  it('takes no `ifDetails`: a delete has no answer for it', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    // @ts-expect-error -- only an update can carry the condition
+    await deleteEventFor(USER_B, { id: EVENT_ID }, { ifDetails: [] })
+
+    expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B)
+  })
+
   it('puts the fixed condition and the goal condition in the DELETE’s own WHERE', async () => {
     mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
 

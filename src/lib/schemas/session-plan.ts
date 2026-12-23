@@ -15,31 +15,31 @@ const SECONDS_PER_MINUTE = 60
 const SECONDS_PER_HOUR = 3600
 const MINUTES_PER_DAY = 24 * 60
 
-const MAX_SETS = 20
-const MAX_REPS = 500
-const MAX_HOLDS = 20
-const MAX_REST_SEC = SECONDS_PER_HOUR
-const MAX_HOLD_SEC = SECONDS_PER_HOUR
+export const MAX_SETS = 20
+export const MAX_REPS = 500
+export const MAX_HOLDS = 20
+export const MAX_REST_SEC = SECONDS_PER_HOUR
+export const MAX_HOLD_SEC = SECONDS_PER_HOUR
 // Per-side holds record one value per side, so the actual array holds twice as many.
 const MAX_HOLD_ACTUALS = MAX_HOLDS * 2
 // Same for per-side sets: one reps value per side, left then right, alternating.
 const MAX_SET_ACTUALS = MAX_SETS * 2
-const MAX_INTERVAL_SEC = SECONDS_PER_HOUR
-const MAX_MINUTES = MINUTES_PER_DAY
+export const MAX_INTERVAL_SEC = SECONDS_PER_HOUR
+export const MAX_MINUTES = MINUTES_PER_DAY
 // Minutes are fractional (90 s = 1.5); the shortest planned duration is one second.
-const MIN_DOSE_MINUTES = 1 / SECONDS_PER_MINUTE
-const MAX_ROUNDS = 100
-const MAX_CIRCUIT_PARTS = 20
-const MAX_CUES = 10
-const MAX_ITEMS_PER_ROUTE = 50
+export const MIN_DOSE_MINUTES = 1 / SECONDS_PER_MINUTE
+export const MAX_ROUNDS = 100
+export const MAX_CIRCUIT_PARTS = 20
+export const MAX_CUES = 10
+export const MAX_ITEMS_PER_ROUTE = 50
 export const MAX_ROUTES = 5
 const MAX_RESULTS = MAX_ITEMS_PER_ROUTE
 
 const MAX_ID_LENGTH = 64
-const MAX_NAME_LENGTH = 100
-const MAX_EFFORT_LENGTH = 100
-const MAX_CUE_LENGTH = 200
-const MAX_VARIANT_LENGTH = 100
+export const MAX_NAME_LENGTH = 100
+export const MAX_EFFORT_LENGTH = 100
+export const MAX_CUE_LENGTH = 200
+export const MAX_VARIANT_LENGTH = 100
 export const MAX_WEIGHT_LENGTH = 50
 export const MAX_NOTE_LENGTH = 500
 

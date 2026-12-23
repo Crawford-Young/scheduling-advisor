@@ -3,12 +3,14 @@ import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
+import { changesTime, instantMs } from '@/lib/event-time-change'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
-import { NOT_FOUND } from '@/lib/refusals'
+import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
 import {
   MAX_TITLE_LENGTH,
   createEventSchema,
+  eventFieldsSchema,
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
@@ -42,7 +44,10 @@ export { FIXED_EVENT_ERROR }
 export const GOAL_DONE_EVENT_ERROR = 'This event marks a goal as done'
 export const INSERT_FAILED = 'Insert failed'
 
-/** What a caller with no person at the screen (an MCP tool) asks of a core write. */
+/**
+ * The conditions a caller puts on a core write. The callers with no person at
+ * the screen (the MCP tools, Cy's calendar tools) set `unlessFixed`.
+ */
 export interface WriteOptions {
   /**
    * Write nothing when a row the write reaches is fixed, and say so. The
@@ -63,25 +68,15 @@ export interface WriteOptions {
   readonly unlessFixed?: boolean
 }
 
-function instantMs(value: Date | string | null): number | null {
-  return value === null ? null : new Date(value).getTime()
-}
-
-// True when the payload changes the event's time: a provided startAt/endAt/
-// allDay whose value differs from the stored one (an equal value is no change).
-function changesTime(
-  fields: {
-    readonly startAt?: string | null
-    readonly endAt?: string | null
-    readonly allDay?: boolean
-  },
-  current: EventRow,
-): boolean {
-  return (
-    (fields.startAt !== undefined && instantMs(fields.startAt) !== instantMs(current.startAt)) ||
-    (fields.endAt !== undefined && instantMs(fields.endAt) !== instantMs(current.endAt)) ||
-    (fields.allDay !== undefined && fields.allDay !== current.allDay)
-  )
+/** What `updateEventFor` alone can also be asked: a delete has no answer for it. */
+export interface UpdateEventOptions extends WriteOptions {
+  /**
+   * The `details` value the caller read, exactly as stored: write nothing
+   * (`PLAN_CHANGED`) when the row no longer holds it. The plan editor's save
+   * sets it, since it writes back a list it read before. In the UPDATE's own
+   * WHERE for the reason `unlessFixed` is.
+   */
+  readonly ifDetails?: unknown
 }
 
 function revalidateEventPages(): void {
@@ -97,6 +92,16 @@ function ownedEvent(userId: string, id: string): SQL | undefined {
 function writableEvent(userId: string, id: string, options: WriteOptions): SQL | undefined {
   const owned = ownedEvent(userId, id)
   return options.unlessFixed === true ? and(owned, eq(events.fixed, false)) : owned
+}
+
+/**
+ * The row an update may change: a writable one, and with `ifDetails` only while
+ * its details are still those (jsonb equality, so key order never matters).
+ */
+function updatableEvent(userId: string, id: string, options: UpdateEventOptions): SQL | undefined {
+  const writable = writableEvent(userId, id, options)
+  if (options.ifDetails === undefined) return writable
+  return and(writable, sql`${events.details} = ${JSON.stringify(options.ifDetails)}::jsonb`)
 }
 
 /**
@@ -121,18 +126,26 @@ function deletableEvent(userId: string, id: string, options: WriteOptions): SQL 
 }
 
 /**
- * Why a write touched no row. Without `unlessFixed` only a missing row can be
- * the reason. With it, a row that is still there was fixed when the statement
- * ran: one read tells the two apart, after the write and never as its guard.
+ * Why an update touched no row. Without an option only a missing row can be the
+ * reason. With one, a row that is still there was fixed, or its details were
+ * no longer `ifDetails`, when the statement ran: one read tells them apart,
+ * after the write and never as its guard.
  */
-async function untouchedReason(userId: string, id: string, options: WriteOptions): Promise<string> {
-  if (options.unlessFixed !== true) return NOT_FOUND
+async function untouchedReason(
+  userId: string,
+  id: string,
+  options: UpdateEventOptions,
+): Promise<string> {
+  const { unlessFixed, ifDetails } = options
+  if (unlessFixed !== true && ifDetails === undefined) return NOT_FOUND
   const [row] = await db
-    .select({ id: events.id })
+    .select({ fixed: events.fixed })
     .from(events)
     .where(ownedEvent(userId, id))
     .limit(1)
-  return row ? FIXED_EVENT_ERROR : NOT_FOUND
+  if (!row) return NOT_FOUND
+  if (ifDetails === undefined || (unlessFixed === true && row.fixed)) return FIXED_EVENT_ERROR
+  return PLAN_CHANGED
 }
 
 /**
@@ -198,7 +211,7 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
 export async function updateEventFor(
   userId: string,
   input: unknown,
-  options: WriteOptions = {},
+  options: UpdateEventOptions = {},
 ): Promise<EventResult> {
   const parsed = updateEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -214,17 +227,21 @@ export async function updateEventFor(
   // Cy calls this path too, so the guard lives here, not only in the client;
   // calendar moves/resizes are refused here as well (the library blocks them
   // client-side first via `locked`).
-  if (current.fixed && fields.fixed !== false && changesTime(fields, current)) {
+  const movesTime = changesTime(fields, current)
+  if (current.fixed && fields.fixed !== false && movesTime) {
     return { error: FIXED_EVENT_ERROR }
   }
 
   // Merge-then-validate (A9 hardening): a partial payload can enforce field-level rules but not the
   // endAt>startAt cross-field invariant it can't see — e.g. an endAt-only
   // edit could otherwise invert a previously-valid row. Merge the input over
-  // the stored row and re-validate the WHOLE object against the full create
-  // schema BEFORE writing. A sent title already met its cap in updateEventSchema;
-  // a stored one from before the cap (#423) stands in cut to it, so it never
-  // blocks an edit that leaves it alone, and the write keeps it whole.
+  // the stored row and re-validate the WHOLE object BEFORE writing. The
+  // endAt>startAt rule applies only when this call changes the time: a stored
+  // row may end when it starts (the Google import writes such rows), and an
+  // edit that leaves its time alone, or resends it unchanged, must still save.
+  // A sent title already met its cap in updateEventSchema; a stored one from
+  // before the cap (#423) stands in cut to it, so it never blocks an edit that
+  // leaves it alone, and the write keeps it whole.
   const merged = {
     title: (fields.title ?? current.title).slice(0, MAX_TITLE_LENGTH),
     startAt:
@@ -236,7 +253,7 @@ export async function updateEventFor(
     description: fields.description !== undefined ? fields.description : current.description,
   }
 
-  const revalidated = createEventSchema.safeParse(merged)
+  const revalidated = (movesTime ? createEventSchema : eventFieldsSchema).safeParse(merged)
   if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
   // Events are independent originals — every field (including status/fixed)
@@ -282,7 +299,7 @@ export async function updateEventFor(
   const [updated] = await db
     .update(events)
     .set(updateValues)
-    .where(writableEvent(userId, id, options))
+    .where(updatableEvent(userId, id, options))
     .returning()
 
   if (!updated) return { error: await untouchedReason(userId, id, options) }
