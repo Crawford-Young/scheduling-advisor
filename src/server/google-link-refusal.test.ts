@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // One Google account per person at sign-in (docs/agents/auth-and-google.md):
 // when the adapter keeps a second Google account off a person, Auth.js answers
@@ -25,6 +25,8 @@ import {
 
 const ORIGIN = 'https://cybond.example.test'
 const OTHER_ORIGIN = 'https://auth.example.test'
+/** The address the server is bound to, which Next reports as the request's off Vercel. */
+const INTERNAL_ORIGIN = 'http://internal.example.test:8080'
 const AUTH_ERROR = `${ORIGIN}/api/auth/error?error=Configuration`
 const FOUND = 302
 const OK = 200
@@ -40,17 +42,22 @@ interface CallbackOptions {
   readonly googleError?: string
   /** Auth.js's callback-url cookie: where the sign-in was to land. */
   readonly callbackUrl?: readonly [name: string, value: string]
+  /** The origin the request reached the server on. */
+  readonly origin?: string
 }
 
 /** Google's callback, carrying the connect action's cookie when the person came from a connect. */
-function callback(connect = false, { googleError, callbackUrl }: CallbackOptions = {}): Request {
+function callback(
+  connect = false,
+  { googleError, callbackUrl, origin = ORIGIN }: CallbackOptions = {},
+): Request {
   const cookie = [
     'authjs.state=s',
     ...(connect ? [`${GOOGLE_CONNECT_COOKIE.name}=1`] : []),
     ...(callbackUrl ? [`${callbackUrl[0]}=${callbackUrl[1]}`] : []),
   ]
   const query = googleError ? `error=${googleError}&state=s` : 'code=c&state=s'
-  return new Request(`${ORIGIN}/api/auth/callback/google?${query}`, {
+  return new Request(`${origin}/api/auth/callback/google?${query}`, {
     headers: { cookie: cookie.join('; ') },
   })
 }
@@ -75,6 +82,12 @@ describe('withGoogleRefusal', () => {
   beforeEach(() => {
     mockCookieSet.mockReset()
     mockCookies.mockClear()
+    vi.stubEnv('AUTH_URL', undefined)
+    vi.stubEnv('NEXTAUTH_URL', undefined)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
   })
 
   it('passes the handler’s own response through when nothing was refused', async () => {
@@ -239,54 +252,175 @@ describe('withGoogleRefusal', () => {
     expect(await withGoogleRefusal(async () => response)(callback())).toBe(response)
   })
 
-  // The landing is on the app being served, the request's own origin, even
-  // when Auth.js redirected to another one.
-  it('lands a refused sign-in on the request’s origin, carrying its callback-url from that origin', async () => {
-    const handler = async (): Promise<Response> => {
-      refuseGoogleLink()
-      return authRedirect(`${OTHER_ORIGIN}/api/auth/error?error=Configuration`)
-    }
+  it('passes a connect whose Location does not parse through untouched, leaving its cookie to expire', async () => {
+    const response = new Response(null, { status: FOUND, headers: { location: 'http://[' } })
+
+    expect(await withGoogleRefusal(async () => response)(callback(true))).toBe(response)
+    expect(response.headers.getSetCookie()).toEqual([])
+    expect(mockCookieSet).not.toHaveBeenCalled()
+  })
+
+  // Auth.js builds its own redirects on AUTH_URL's origin, else NEXTAUTH_URL's,
+  // else the request's (next-auth `reqWithEnvURL`). Off Vercel the request's is
+  // the address the server is bound to, so the landing takes Auth.js's base.
+  it.each([
+    ['a refused sign-in', false, {}, refusing(), '/login'],
+    ['a refused connect', true, {}, refusing(), GOOGLE_REFUSAL_LANDING.connect],
+    [
+      'a connect Auth.js refused itself',
+      true,
+      {},
+      async (): Promise<Response> => authRedirect(SIGN_IN_ERROR('OAuthAccountNotLinked')),
+      GOOGLE_REFUSAL_LANDING.connect,
+    ],
+    [
+      'a connect cancelled on Google’s screen',
+      true,
+      { googleError: 'access_denied' },
+      async (): Promise<Response> => authRedirect(SIGN_IN_ERROR('OAuthCallbackError')),
+      GOOGLE_CONNECT_HOME,
+    ],
+  ] as const)(
+    'lands %s on AUTH_URL’s origin, not the address the request was served on',
+    async (_case, connect, options, handler, landing) => {
+      vi.stubEnv('AUTH_URL', `${ORIGIN}/api/auth`)
+
+      const response = await withGoogleRefusal(handler)(
+        callback(connect, { ...options, origin: INTERNAL_ORIGIN }),
+      )
+
+      expect(response.status).toBe(FOUND)
+      expect(response.headers.get('location')).toBe(`${ORIGIN}${landing}`)
+    },
+  )
+
+  it('honours a callback-url cookie on AUTH_URL’s origin', async () => {
+    vi.stubEnv('AUTH_URL', ORIGIN)
     const request = callback(false, {
+      origin: INTERNAL_ORIGIN,
       callbackUrl: ['__Secure-authjs.callback-url', encodeURIComponent(`${ORIGIN}/events`)],
     })
 
-    const response = await withGoogleRefusal(handler)(request)
+    const response = await withGoogleRefusal(refusing())(request)
 
     expect(response.headers.get('location')).toBe(`${ORIGIN}/login?callbackUrl=%2Fevents`)
   })
 
-  it('lands a connect that Auth.js refused on the request’s origin, not the one it redirected to', async () => {
-    const handler = async (): Promise<Response> =>
-      authRedirect(`${OTHER_ORIGIN}/login?error=OAuthAccountNotLinked`)
+  it('ignores a callback-url cookie on the served address when AUTH_URL names another origin', async () => {
+    vi.stubEnv('AUTH_URL', ORIGIN)
+    const request = callback(false, {
+      origin: INTERNAL_ORIGIN,
+      callbackUrl: ['authjs.callback-url', encodeURIComponent(`${INTERNAL_ORIGIN}/events`)],
+    })
 
-    const response = await withGoogleRefusal(handler)(callback(true))
+    const response = await withGoogleRefusal(refusing())(request)
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/login`)
+  })
+
+  it('takes NEXTAUTH_URL’s origin when AUTH_URL is unset', async () => {
+    vi.stubEnv('NEXTAUTH_URL', ORIGIN)
+    const request = callback(false, {
+      origin: INTERNAL_ORIGIN,
+      callbackUrl: ['__Secure-authjs.callback-url', encodeURIComponent(`${ORIGIN}/events`)],
+    })
+
+    const response = await withGoogleRefusal(refusing())(request)
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/login?callbackUrl=%2Fevents`)
+  })
+
+  it('takes AUTH_URL over NEXTAUTH_URL, as Auth.js does', async () => {
+    vi.stubEnv('AUTH_URL', ORIGIN)
+    vi.stubEnv('NEXTAUTH_URL', OTHER_ORIGIN)
+
+    const response = await withGoogleRefusal(refusing())(
+      callback(true, { origin: INTERNAL_ORIGIN }),
+    )
 
     expect(response.headers.get('location')).toBe(`${ORIGIN}${GOOGLE_REFUSAL_LANDING.connect}`)
   })
 
-  // Where the sign-in was to land is in Auth.js's callback-url cookie, an
-  // absolute URL; it comes back as /login's callbackUrl only when that page
-  // would honour it (`loginPath`), so the refusal is no open redirect.
+  // With neither set Auth.js uses the request's origin, and so does the landing,
+  // whatever origin Auth.js's answer named: local runs and e2e stay on their host.
   it.each([
-    ['__Secure-authjs.callback-url', `${ORIGIN}/events`, '/login?callbackUrl=%2Fevents'],
+    ['a refused sign-in', false, refusing(), '/login?callbackUrl=%2Fevents'],
     [
-      'authjs.callback-url',
-      `${ORIGIN}/calendar?view=week`,
-      '/login?callbackUrl=%2Fcalendar%3Fview%3Dweek',
+      'a connect Auth.js refused itself',
+      true,
+      async (): Promise<Response> =>
+        authRedirect(`${OTHER_ORIGIN}/login?error=OAuthAccountNotLinked`),
+      GOOGLE_REFUSAL_LANDING.connect,
     ],
-    ['__Secure-authjs.callback-url', 'https://evil.example/events', '/login'],
-    ['__Secure-authjs.callback-url', `${ORIGIN}/api/auth/signout`, '/login'],
-    ['__Secure-authjs.callback-url', `${ORIGIN}/`, '/login'],
-    ['__Secure-authjs.callback-url', '%E0%A4%A', '/login'],
-    ['x-authjs.callback-url', `${ORIGIN}/events`, '/login'],
-  ])('sends a refused sign-in whose %s cookie is %s to %s', async (name, value, landing) => {
-    const cookieValue = value.startsWith('%') ? value : encodeURIComponent(value)
+  ] as const)(
+    'lands %s on the request’s origin when neither AUTH_URL nor NEXTAUTH_URL is set',
+    async (_case, connect, handler, landing) => {
+      const request = callback(connect, {
+        origin: INTERNAL_ORIGIN,
+        callbackUrl: [
+          '__Secure-authjs.callback-url',
+          encodeURIComponent(`${INTERNAL_ORIGIN}/events`),
+        ],
+      })
+
+      const response = await withGoogleRefusal(handler)(request)
+
+      expect(response.headers.get('location')).toBe(`${INTERNAL_ORIGIN}${landing}`)
+    },
+  )
+
+  // Auth.js would not start on a value that is no http(s) URL; the landing
+  // keeps to the request's origin rather than fail. An empty AUTH_URL is unset
+  // to Auth.js too, and NEXTAUTH_URL is not read behind it (`??`).
+  it.each([
+    ['not a url', undefined],
+    ['mailto:team@example.test', undefined],
+    ['ftp://files.example.test', undefined],
+    ['', OTHER_ORIGIN],
+  ])('lands on the request’s origin when AUTH_URL is %j', async (authUrl, nextAuthUrl) => {
+    vi.stubEnv('AUTH_URL', authUrl)
+    vi.stubEnv('NEXTAUTH_URL', nextAuthUrl)
 
     const response = await withGoogleRefusal(refusing())(
-      callback(false, { callbackUrl: [name, cookieValue] }),
+      callback(true, { origin: INTERNAL_ORIGIN }),
     )
 
-    expect(response.headers.get('location')).toBe(`${ORIGIN}${landing}`)
+    expect(response.headers.get('location')).toBe(
+      `${INTERNAL_ORIGIN}${GOOGLE_REFUSAL_LANDING.connect}`,
+    )
+  })
+
+  // Where the sign-in was to land is in Auth.js's callback-url cookie, an
+  // absolute URL; it comes back as /login's callbackUrl only when that page
+  // would honour it (`loginPath`), so the refusal is no open redirect: on
+  // either base, every landing is a single-slash path on that base.
+  describe.each([
+    ['the request’s origin', undefined, ORIGIN],
+    ['AUTH_URL’s origin', ORIGIN, INTERNAL_ORIGIN],
+  ])('on %s', (_base, authUrl, served) => {
+    it.each([
+      ['__Secure-authjs.callback-url', `${ORIGIN}/events`, '/login?callbackUrl=%2Fevents'],
+      [
+        'authjs.callback-url',
+        `${ORIGIN}/calendar?view=week`,
+        '/login?callbackUrl=%2Fcalendar%3Fview%3Dweek',
+      ],
+      ['__Secure-authjs.callback-url', 'https://evil.example/events', '/login'],
+      ['__Secure-authjs.callback-url', `${ORIGIN}//evil.example/events`, '/login'],
+      ['__Secure-authjs.callback-url', `${ORIGIN}/api/auth/signout`, '/login'],
+      ['__Secure-authjs.callback-url', `${ORIGIN}/`, '/login'],
+      ['__Secure-authjs.callback-url', '%E0%A4%A', '/login'],
+      ['x-authjs.callback-url', `${ORIGIN}/events`, '/login'],
+    ])('sends a refused sign-in whose %s cookie is %s to %s', async (name, value, landing) => {
+      vi.stubEnv('AUTH_URL', authUrl)
+      const cookieValue = value.startsWith('%') ? value : encodeURIComponent(value)
+
+      const response = await withGoogleRefusal(refusing())(
+        callback(false, { origin: served, callbackUrl: [name, cookieValue] }),
+      )
+
+      expect(response.headers.get('location')).toBe(`${ORIGIN}${landing}`)
+    })
   })
 
   // Over https Auth.js names its cookies `__Secure-` (@auth/core
@@ -346,7 +480,7 @@ describe('withGoogleRefusal', () => {
           throw new Error('read-only store')
         }),
     ],
-  ])('throws the handler’s own error on when %s', async (_case, breakStore) => {
+  ])('throws the handler’s own error when %s', async (_case, breakStore) => {
     const failure = new Error('handler failed')
     const handler = async (): Promise<Response> => {
       throw failure

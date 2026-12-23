@@ -86,6 +86,26 @@ const notes = new AsyncLocalStorage<RefusalNote>()
 /** A refusal always redirects, whatever Auth.js answered. */
 const FOUND = 302
 
+/** The schemes Auth.js can answer on. */
+const WEB_PROTOCOLS: readonly string[] = ['http:', 'https:']
+
+/**
+ * The origin Auth.js builds its own redirects on (next-auth `reqWithEnvURL`):
+ * `AUTH_URL`'s, else `NEXTAUTH_URL`'s, else the request's. Off Vercel the
+ * request's is the address the server is bound to, so it comes last. A value
+ * that is no http(s) URL falls back to the request's origin.
+ */
+function authOrigin(requestUrl: URL): string {
+  const configured = process.env.AUTH_URL ?? process.env.NEXTAUTH_URL
+  if (!configured) return requestUrl.origin
+  try {
+    const url = new URL(configured)
+    return WEB_PROTOCOLS.includes(url.protocol) ? url.origin : requestUrl.origin
+  } catch {
+    return requestUrl.origin
+  }
+}
+
 /** The raw value of the request's cookie `name`, if it came along. */
 function requestCookie(request: Request, name: string): string | undefined {
   const pairs = (request.headers.get('cookie') ?? '').split(';').map((pair) => pair.trim())
@@ -95,8 +115,8 @@ function requestCookie(request: Request, name: string): string | undefined {
 
 /**
  * Where a refused sign-in was to land, as /login's address carrying it back:
- * only a page /login would honour (`loginPath`) on the app's own origin, so
- * this is no open redirect; anything else is the bare /login. Over https
+ * only a page /login would honour (`loginPath`) on `origin`, Auth.js's own,
+ * so this is no open redirect; anything else is the bare /login. Over https
  * Auth.js reads only the `__Secure-` cookie, so it comes first.
  */
 function signInLanding(request: Request, origin: string): string {
@@ -139,18 +159,16 @@ export function refuseGoogleLink(): OneGoogleAccountError {
  */
 function landingFor(
   request: Request,
-  requestUrl: URL,
   location: URL,
   note: RefusalNote,
-  connect: boolean,
+  origin: string,
 ): string | null {
+  const connect = note.way === 'connect'
   if (note.refused) {
-    return note.way === 'connect'
-      ? GOOGLE_REFUSAL_LANDING.connect
-      : signInLanding(request, requestUrl.origin)
+    return connect ? GOOGLE_REFUSAL_LANDING.connect : signInLanding(request, origin)
   }
   if (!connect || !isSignInError(location)) return null
-  const cancelled = requestUrl.searchParams.get('error') === GOOGLE_CANCEL
+  const cancelled = new URL(request.url).searchParams.get('error') === GOOGLE_CANCEL
   return cancelled ? GOOGLE_CONNECT_HOME : GOOGLE_REFUSAL_LANDING.connect
 }
 
@@ -189,8 +207,8 @@ async function run<R extends Request>(
 
 /**
  * Wraps an Auth.js route handler: a refused link, and an error or cancel on
- * a connect, redirect to their landing (`landingFor`) on the request's own
- * origin, the app being served, with every header (its cookies) kept. The
+ * a connect, redirect to their landing (`landingFor`) on the origin Auth.js
+ * itself answers on (`authOrigin`), with every header (its cookies) kept. The
  * connect cookie is cleared whenever it came along, a throw included; a
  * response whose Location doesn't parse goes through untouched.
  */
@@ -204,7 +222,8 @@ export function withGoogleRefusal<R extends Request>(
     const requestUrl = new URL(request.url)
     const location = responseLocation(response, requestUrl)
     if (!location) return response
-    const landing = landingFor(request, requestUrl, location, note, connect)
+    const origin = authOrigin(requestUrl)
+    const landing = landingFor(request, location, note, origin)
     if (!connect && !landing) return response
     const headers = new Headers(response.headers)
     if (connect) headers.append('set-cookie', CLEAR_CONNECT_HEADER)
@@ -215,7 +234,7 @@ export function withGoogleRefusal<R extends Request>(
         headers,
       })
     }
-    headers.set('location', new URL(landing, requestUrl.origin).href)
+    headers.set('location', new URL(landing, origin).href)
     return new Response(null, { status: FOUND, headers })
   }
 }
