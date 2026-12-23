@@ -17,6 +17,7 @@ import { mergeRoots } from '@/lib/series-merge'
 import { hasCheckIn } from '@/server/check-in-kept'
 import {
   importedAllDaySpans,
+  importedFixedRows,
   importedSkipSlots,
   keptInstanceStarts,
 } from '@/server/google-import/skip-slots'
@@ -425,11 +426,12 @@ export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
+  const fixedRows = importedFixedRows(userId)
   const [windowRows, skipSlots, kept, spans] = await Promise.all([
     seriesWindowRows(userId, window, mergeRoots(rows)),
-    importedSkipSlots(userId),
+    importedSkipSlots(userId, fixedRows),
     keptInstanceStarts(userId),
-    importedAllDaySpans(userId),
+    importedAllDaySpans(fixedRows),
   ])
 
   const writes: GuardedWrite[] = []

@@ -103,6 +103,7 @@ vi.mock('@/server/generation', () => ({
 // test (src/server/core/series.test.ts) pins what an imported one gets.
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
+  importedFixedRows: vi.fn(async () => []),
   importedAllDaySpans: vi.fn().mockResolvedValue(new Map()),
   linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
   notLinked: () => ({ op: 'notLinked' }),

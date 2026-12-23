@@ -31,6 +31,7 @@ import { generateSeriesSeeds, skippedDays, type GenerationSeries } from '@/lib/s
 import {
   foldSkipSlots,
   importedAllDaySpans,
+  importedFixedRows,
   importedSkipSlots,
   keptInstanceStarts,
   linked,
@@ -335,18 +336,29 @@ const ENDED_FIXED = [
   { seriesId: null, ...SPANS[0]!, allDay: true },
 ]
 
+/** No ended copy left a fixed row. */
+const NO_ROWS = Promise.resolve([])
+
+describe('importedFixedRows', () => {
+  it('reads the fixed rows alone, sent once however many await it', async () => {
+    mockReleasedRows.mockResolvedValueOnce(ENDED_FIXED)
+    const rows = importedFixedRows('user-1')
+    expect(await Promise.all([rows, rows])).toEqual([ENDED_FIXED, ENDED_FIXED])
+    expect(mockReleasedRows).toHaveBeenCalledExactlyOnceWith('user-1', 'fixed')
+  })
+})
+
 describe('importedAllDaySpans', () => {
   it('gathers the spans of an ended copy’s fixed all-day rows by the new series (#898)', async () => {
-    mockReleasedRows.mockResolvedValueOnce(ENDED_FIXED)
-    expect(await importedAllDaySpans('user-1')).toEqual(new Map([['s1', SPANS]]))
-    expect(mockReleasedRows).toHaveBeenCalledWith('user-1', 'fixed')
+    const fixedRows = Promise.resolve(ENDED_FIXED)
+    expect(await importedAllDaySpans(fixedRows)).toEqual(new Map([['s1', SPANS]]))
   })
 })
 
 describe('importedSkipSlots', () => {
   it('reads the master’s state and the child’s row, for a detached master (#482)', async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     const fields = vi.mocked(db.select).mock.calls[0]![0] as unknown as Record<string, unknown>
     expect(fields).toMatchObject({ masterState: googleEventLinks.state })
     expect(rendered(sql`${fields.childEventId}`)).toBe('"child"."event_id"')
@@ -354,7 +366,7 @@ describe('importedSkipSlots', () => {
 
   it('reads each series’ first start, for the rule’s own time in Google’s frame (#756)', async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     expect(db.select).toHaveBeenCalledWith(
       expect.objectContaining({ startsAt: eventSeries.startsAt }),
     )
@@ -373,7 +385,7 @@ describe('importedSkipSlots', () => {
         originalStartAt: new Date('2026-12-03T20:00:00Z'),
       }),
     ])
-    const slots = await importedSkipSlots('user-1')
+    const slots = await importedSkipSlots('user-1', NO_ROWS)
     expect(slots.get('s1')).toEqual(new Set())
     const on = (mockLeftJoin.mock.calls[0] as unknown as [unknown, SQL])[1]
     expect(rendered(on)).toMatch(
@@ -384,7 +396,7 @@ describe('importedSkipSlots', () => {
 
   it("reads the user's series masters joined to their series and children, once", async () => {
     mockWhere.mockResolvedValueOnce([row({ seriesId: 's1', exdates: [EX], originalStartAt: A })])
-    const slots = await importedSkipSlots('user-1')
+    const slots = await importedSkipSlots('user-1', NO_ROWS)
     expect(slots.get('s1')?.size).toBe(2)
     expect(mockWhere).toHaveBeenCalledTimes(1)
   })
@@ -407,7 +419,7 @@ describe('importedSkipSlots', () => {
       { seriesId: 's2', originalStartAt: B, childEventId: null },
       { seriesId: null, originalStartAt: B, childEventId: null },
     ])
-    expect(await importedSkipSlots('user-1')).toEqual(
+    expect(await importedSkipSlots('user-1', NO_ROWS)).toEqual(
       new Map([['s1', new Set([Date.parse('2027-01-11T13:00:00Z')])]]),
     )
   })
@@ -416,16 +428,16 @@ describe('importedSkipSlots', () => {
     mockWhere.mockResolvedValueOnce([
       row({ seriesId: 's1', originalStartAt: A, importOffsetMin: HOUR_MIN }),
     ])
-    mockReleasedRows.mockResolvedValueOnce(ENDED_FIXED)
-    const slots = await importedSkipSlots('user-1')
-    expect(mockReleasedRows).toHaveBeenCalledWith('user-1', 'fixed')
+    const slots = await importedSkipSlots('user-1', Promise.resolve(ENDED_FIXED))
+    // Handed in, never read here: the caller shares the one read.
+    expect(mockReleasedRows).not.toHaveBeenCalled()
     // The offset moves Google's slot, never a row: it stands where it stands.
     expect(slots.get('s1')).toEqual(new Set([A.getTime() + HOUR_MIN * 60_000, B.getTime()]))
   })
 
   it("reads each series' zone, offset and rule time, for where the moved rule generates", async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     expect(db.select).toHaveBeenCalledWith(
       expect.objectContaining({
         timeZone: eventSeries.timeZone,
@@ -437,7 +449,7 @@ describe('importedSkipSlots', () => {
 
   it("joins each master to its own user's series, for the offset and the zone", async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     expect(mockInnerJoin).toHaveBeenCalledWith(eventSeries, expect.anything())
     const on = (mockInnerJoin.mock.calls[0] as unknown as [unknown, SQL])[1]
     expect(rendered(on)).toBe(

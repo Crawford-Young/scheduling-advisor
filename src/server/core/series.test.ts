@@ -64,6 +64,7 @@ const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
 const LINKED = vi.hoisted(() => ({ op: 'linked' }))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
+  importedFixedRows: vi.fn(async () => []),
   importedAllDaySpans: vi.fn(async () => new Map()),
   linkedStartsAfter: mockLinkedStartsAfter,
   notLinked: () => NOT_LINKED,
@@ -2269,7 +2270,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     await ruleEdit()
 
     expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
-    expect(mockImportedSkipSlots).toHaveBeenCalledWith(USER_B)
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith(USER_B, expect.any(Promise))
     expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toEqual({
       skipFixedDays: true,
       skipStartedDay: true,

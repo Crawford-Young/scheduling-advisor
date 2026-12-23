@@ -1231,7 +1231,8 @@ async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
     )
     .where(where)
   return targets.map(({ eventUpdatedAt, linkUpdatedAt, linkReleasedAt, ...row }): TargetEvent => ({
-    ...(row as TargetEvent),
+    ...row,
+    checkedIn: row.checkedIn === true,
     editedSinceSync:
       eventUpdatedAt.getTime() > linkUpdatedAt.getTime() ||
       (donors && linkReleasedAt !== null && linkUpdatedAt >= linkReleasedAt),

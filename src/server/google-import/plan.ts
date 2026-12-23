@@ -153,7 +153,7 @@ export interface TargetEvent {
    */
   readonly checkedIn?: boolean
   /** The row's text, read only for an RDATE occurrence's link (`holdsFields`). */
-  readonly title?: string
+  readonly title?: string | null
   readonly description?: string | null
   readonly location?: string | null
 }

@@ -57,6 +57,7 @@ const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map
 const mockKeptInstanceStarts = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
+  importedFixedRows: vi.fn(async () => []),
   importedAllDaySpans: vi.fn(async () => new Map()),
   keptInstanceStarts: mockKeptInstanceStarts,
 }))
@@ -1214,7 +1215,7 @@ describe('imported series skip slots', () => {
     ])
     await generateEvents('user-123')
     expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
-    expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123')
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123', expect.any(Promise))
     const first = guardedPlan(0).rows
     const second = guardedPlan(1).rows
     expect(first.map((r) => r.startAt)).not.toContainEqual(slot)

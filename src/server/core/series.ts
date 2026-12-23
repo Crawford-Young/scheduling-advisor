@@ -42,6 +42,7 @@ import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
 import {
   importedAllDaySpans,
+  importedFixedRows,
   importedSkipSlots,
   linked,
   linkedStartsAfter,
@@ -970,10 +971,11 @@ async function editRule(
       lead === (current.remindMinutesBefore ?? null)
         ? null
         : allOf(upcoming, sql`${events.remindMinutesBefore} is distinct from ${lead}`)
+    const fixedRows = importedFixedRows(userId)
     const [skipSlots, keptStartAtMs, spans] = await Promise.all([
-      importedSkipSlots(userId),
+      importedSkipSlots(userId, fixedRows),
       linkedStartsAfter(userId, seriesId, now),
-      importedAllDaySpans(userId),
+      importedAllDaySpans(fixedRows),
     ])
     // The other weekdays keep their rows, so a scoped rebuild plans no further
     // than the stored mark and never moves it past: the sweep still owes every

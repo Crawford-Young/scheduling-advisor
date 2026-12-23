@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // google-import-sync.pg.test.ts.
 
 vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
@@ -21,10 +22,14 @@ import {
 import { DESELECTED_ETAG } from '@/lib/google-import'
 import {
   importedAllDaySpans,
+  importedFixedRows,
   importedSkipSlots,
   keptInstanceStarts,
 } from '@/server/google-import/skip-slots'
+import { updateSeriesFor } from '@/server/core/series'
+import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
+import { recordSql, restoreFetch } from './support/race'
 
 const OWNER = '8d000000-0000-4000-8000-00000000008d'
 const STRANGER = '8e000000-0000-4000-8000-00000000008e'
@@ -166,7 +171,9 @@ describe('what an ended copy of a meeting still fills', () => {
     expect(instants(kept.get(live))).toEqual(sorted([own, checkedIn]))
     // The ended series is no other copy of itself.
     expect(kept.has(ended)).toBe(false)
-    expect(instants((await importedSkipSlots(OWNER)).get(live))).toEqual(sorted([own, checkedIn]))
+    expect(instants((await importedSkipSlots(OWNER, importedFixedRows(OWNER))).get(live))).toEqual(
+      sorted([own, checkedIn]),
+    )
   })
 
   it('is the span of its all-day rows, one under way too, never one that is over', async () => {
@@ -182,14 +189,25 @@ describe('what an ended copy of a meeting still fills', () => {
         .set(span)
         .where(eq(events.id, await newRow(ended, span.startAt)))
 
-    const spans = (await importedAllDaySpans(OWNER)).get(live)
+    const spans = (await importedAllDaySpans(importedFixedRows(OWNER))).get(live)
     expect(sorted(spans!.map((span) => span.startAt))).toEqual(
       sorted([underWay.startAt, ahead.startAt]),
     )
-    expect((await importedSkipSlots(OWNER)).get(live)).toEqual(new Set())
+    expect((await importedSkipSlots(OWNER, importedFixedRows(OWNER))).get(live)).toEqual(new Set())
     expect(instants((await keptInstanceStarts(OWNER)).get(live))).toEqual(
       sorted([underWay.startAt, ahead.startAt]),
     )
+  })
+
+  it.each([
+    ['a sweep', () => generateEvents(OWNER)],
+    ['a rule edit', () => updateSeriesFor(OWNER, { id: live, startMinutes: 780 })],
+  ])('is read once by %s: its fixed rows give the slots and the all-day spans', async (_, run) => {
+    const sent = recordSql()
+    await run()
+    restoreFetch()
+    const fixedReads = sent.filter((sql) => /"released".*"events"\."fixed" = /.test(sql))
+    expect(fixedReads).toHaveLength(1)
   })
 
   it('is its kept overrides’ slots: no other master’s, calendar’s or person’s, nor a released one', async () => {
@@ -210,6 +228,8 @@ describe('what an ended copy of a meeting still fills', () => {
     await endedMaster(ENDED_MASTER, await newSeries(STRANGER), { userId: STRANGER })
     await newOverride(ENDED_MASTER, dayAt(7), { userId: STRANGER })
 
-    expect(instants((await importedSkipSlots(OWNER)).get(live))).toEqual(sorted([slot]))
+    expect(instants((await importedSkipSlots(OWNER, importedFixedRows(OWNER))).get(live))).toEqual(
+      sorted([slot]),
+    )
   })
 })
