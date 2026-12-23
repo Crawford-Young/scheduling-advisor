@@ -28,7 +28,7 @@ import { z } from 'zod'
 // the first two anyone, the rest a browser whose session is open. The client
 // then goes to the page it was given; nothing here takes an address.
 
-type SecondStepCode = Exclude<TypedCode, 'email'>
+type SecondStepCode = Exclude<TypedCode, 'email' | 'sign-in'>
 
 const MAX_CODE_LENGTH = 64
 const PASSKEY_REFUSED =

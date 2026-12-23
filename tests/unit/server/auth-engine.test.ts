@@ -6,16 +6,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // The real engine and its settings over a store in memory. The suite that runs
 // every flow against Postgres is tests/integration/auth-engine.pg.test.ts; this
 // one holds the settings themselves, and what the engine asks of Cybond.
-const { store, steps, log } = vi.hoisted(() => ({
+const { store, steps, log, reportError } = vi.hoisted(() => ({
   store: { user: [], account: [], session: [] } as Record<string, Record<string, unknown>[]>,
   steps: {
     afterSignIn: vi.fn(),
     emailIsTaken: vi.fn(),
     endReplacedSession: vi.fn(),
+    holdersOf: vi.fn(),
     markEmailVerified: vi.fn(),
     passkeyIsHeld: vi.fn(),
     welcomeNewUser: vi.fn(),
   },
+  reportError: vi.fn(),
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }))
 vi.mock('@/env', () => ({
@@ -27,6 +29,7 @@ vi.mock('@/env', () => ({
   },
 }))
 vi.mock('@/server/auth/sign-in-steps', () => steps)
+vi.mock('@/lib/report-error', () => ({ reportError }))
 vi.mock('better-auth/adapters/drizzle', async () => {
   const { memoryAdapter } = await import('better-auth/adapters/memory')
   return { drizzleAdapter: () => memoryAdapter(store) }
@@ -66,6 +69,7 @@ describe('a new person', () => {
       id: expect.any(String),
       mfaPassedAt: null,
       emailPassedAt: null,
+      byEmailCode: false,
       startedAt: expect.any(Date),
       user: {
         id,
@@ -219,6 +223,79 @@ describe('a session opened by a passkey', () => {
   it('is not opened for an account that is gone', async () => {
     const owner = { userId: 'nobody', passkeyId: 'p1' }
     await expect(engine.openPasskeySession(new Headers(), owner)).rejects.toThrow()
+    expect(store.session).toEqual([])
+  })
+})
+
+describe('a session opened by an emailed code', () => {
+  const ADA = 'ada@example.test'
+
+  async function adaIsHere(): Promise<string> {
+    await signInWithGoogle(engine, ada, new Browser())
+    store.session!.length = 0
+    return String(store.user![0]!.id)
+  }
+
+  it('makes the account of a new address, and still owes any second step', async () => {
+    steps.holdersOf.mockResolvedValue([])
+    const browser = new Browser()
+    browser.take((await engine.openEmailSession(browser.headers(), ADA))!)
+    const { session } = await engine.readSession(browser.headers())
+    expect(session).toMatchObject({
+      byEmailCode: true,
+      mfaPassedAt: null,
+      user: { email: ADA, emailVerified: true, name: null, image: null },
+    })
+    expect(steps.welcomeNewUser).toHaveBeenCalledExactlyOnceWith(session!.user.id, null)
+    expect(steps.afterSignIn).toHaveBeenCalledExactlyOnceWith(session!.user.id)
+  })
+
+  it('is for the account that holds the address', async () => {
+    const id = await adaIsHere()
+    steps.holdersOf.mockResolvedValue([{ id, verified: true }])
+    const browser = new Browser()
+    browser.take((await engine.openEmailSession(browser.headers(), ADA))!)
+    const { session } = await engine.readSession(browser.headers())
+    expect(session).toMatchObject({ byEmailCode: true, user: { id } })
+    expect(store.user).toHaveLength(1)
+  })
+
+  it.each([
+    ['nobody vouched for the address', [{ id: 'a', verified: false }]],
+    [
+      'two accounts hold it',
+      [
+        { id: 'a', verified: true },
+        { id: 'b', verified: true },
+      ],
+    ],
+  ])('is not opened when %s', async (_label, holders) => {
+    steps.holdersOf.mockResolvedValue(holders)
+    expect(await engine.openEmailSession(new Headers(), ADA)).toBeNull()
+    expect(store).toEqual({ user: [], account: [], session: [] })
+  })
+
+  it('is for the account another browser made in the same moment', async () => {
+    const id = await adaIsHere()
+    steps.emailIsTaken.mockResolvedValue(true)
+    steps.holdersOf.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id, verified: true }])
+    expect(await engine.openEmailSession(new Headers(), ADA)).not.toBeNull()
+    expect(store.session).toMatchObject([{ userId: id }])
+    expect(store.user).toHaveLength(1)
+  })
+
+  it.each([
+    ['cannot be made', () => steps.holdersOf.mockResolvedValue([])],
+    ['cannot be looked up', () => steps.holdersOf.mockRejectedValue(new Error(`params: ${ADA}`))],
+    ['is gone again', () => steps.holdersOf.mockResolvedValue([{ id: 'gone', verified: true }])],
+  ])('fails without naming the address when the account %s', async (_label, arrange) => {
+    steps.emailIsTaken.mockResolvedValue(true)
+    arrange()
+    const failure = await engine.openEmailSession(new Headers(), ADA).catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).not.toContain(ADA)
+    expect((failure as Error).cause).toBeUndefined()
+    expect(reportError).toHaveBeenCalledOnce()
     expect(store.session).toEqual([])
   })
 })

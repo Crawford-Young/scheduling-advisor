@@ -20,6 +20,7 @@ function session(over: Partial<OpenSession> = {}): OpenSession {
     startedAt: ago(RECENT),
     mfaPassedAt: null,
     emailPassedAt: null,
+    byEmailCode: false,
     user: {
       id: 'u1',
       name: null,

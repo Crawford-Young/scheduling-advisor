@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { and, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import {
+  accounts,
   authSessions,
   authenticatorApps,
   mfaResets,
@@ -11,6 +12,7 @@ import {
   recoveryCodes,
   users,
 } from '@/db/schema'
+import type { OpenSession } from '@/server/auth/session'
 import {
   forgetConnectionsSql,
   forgottenSql,
@@ -44,6 +46,25 @@ export interface Reset {
   /** From here on it is as if it had never started. */
   readonly lapsesAt: Date
   readonly deviceCancelAllowed: boolean
+}
+
+/**
+ * Whether Google has to vouch for a person before a reset goes on. An emailed
+ * code proves the mailbox, and so does the code a reset asks for: together they
+ * would let the mailbox alone take a second step away. An account with no
+ * Google sign-in has nothing more to ask for.
+ */
+export async function resetNeedsGoogle({
+  user,
+  byEmailCode,
+}: Pick<OpenSession, 'user' | 'byEmailCode'>): Promise<boolean> {
+  if (!byEmailCode) return false
+  const [google] = await db
+    .select({ userId: accounts.userId })
+    .from(accounts)
+    .where(and(eq(accounts.userId, user.id), eq(accounts.provider, 'google')))
+    .limit(1)
+  return google !== undefined
 }
 
 const hours = (n: number): SQL => sql`make_interval(hours => ${n}::int)`

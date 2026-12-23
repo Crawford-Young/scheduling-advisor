@@ -29,6 +29,7 @@ import {
   openResetOf,
   prepareReset,
   readyAfter,
+  resetNeedsGoogle,
   startReset,
 } from '@/server/mfa/reset'
 import { passEmail, type Accepting } from '@/server/mfa/statements'
@@ -58,6 +59,8 @@ const DONE: Done = { done: true }
 const SIGNED_OUT: Failed = { error: 'Your sign-in ended. Sign in again.', ended: true }
 const WAITING: Failed = { error: 'The wait is not over yet.' }
 const NOT_SENT: Failed = { error: 'The email could not be sent. Try again in a few minutes.' }
+/** Opened by an emailed code: the mailbox alone must not take a second step away. */
+const GOOGLE_FIRST: Failed = { error: 'Sign in with Google to do this.' }
 const WRONG_CODE: Failed = {
   error: 'That code did not work. Type the newest one, or ask for another.',
 }
@@ -209,10 +212,9 @@ async function settingUpSession(): Promise<OpenSession | null> {
   return session !== null && mustSetUp && setUpOwes(session) === 'email' ? session : null
 }
 
-async function mailCode(
-  { id: sessionId, user }: OpenSession,
-  purpose: EmailCodePurpose,
-): Promise<Done | Failed> {
+async function mailCode(session: OpenSession, purpose: EmailCodePurpose): Promise<Done | Failed> {
+  if (await resetNeedsGoogle(session)) return GOOGLE_FIRST
+  const { id: sessionId, user } = session
   const limit = await emailLimit(user.id)
   if (limit !== 'ok') return REFUSED[limit]
   const issued = await issueEmailCode({ userId: user.id, sessionId, purpose })
@@ -223,12 +225,14 @@ interface Typed {
   readonly accepting: Accepting
 }
 
-/** Counts the try before the code is looked at, so it costs the same whatever was typed. */
+/** Every use of a code comes through here. Counts the try before the code is looked at, so it costs the same whatever was typed. */
 async function typedCode(
-  { id: sessionId, user }: OpenSession,
+  session: OpenSession,
   purpose: EmailCodePurpose,
   code: unknown,
 ): Promise<Typed | Failed> {
+  if (await resetNeedsGoogle(session)) return GOOGLE_FIRST
+  const { id: sessionId, user } = session
   const limit = await codeLimit('email', sessionId)
   if (limit !== 'ok') return REFUSED[limit]
   const typed = typedSchema.safeParse(code)

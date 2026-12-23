@@ -35,7 +35,7 @@ const STATEMENTS = [
   ...migrationStatements('0066_auth_engine'),
   // What later migrations add to the table made here, or point at it with: the
   // code under test names those columns.
-  ...['0067_mfa', '0068_mfa_reset']
+  ...['0067_mfa', '0068_mfa_reset', '0069_sign_in_codes']
     .flatMap(migrationStatements)
     .filter((line) => /^ALTER TABLE .*"auth_sessions"/.test(line)),
 ]

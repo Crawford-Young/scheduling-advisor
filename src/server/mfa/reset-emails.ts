@@ -1,5 +1,6 @@
 import type { Email } from '@/server/email/send'
-import { EMAIL_CODE_MINUTES, type EmailCodePurpose, type IssuedCode } from './email-code'
+import { EMAIL_CODE_MINUTES } from '@/server/emailed-code'
+import type { EmailCodePurpose, IssuedCode } from './email-code'
 import { RESET_FINISH_DAYS, RESET_WAIT_HOURS, type Reset } from './reset'
 
 // What a reset says by email (docs/agents/mfa.md). Pure: words in, words out.

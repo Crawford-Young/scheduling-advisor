@@ -4,9 +4,10 @@ import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { ROOT, TEST_FILE, allFiles, descendants, parse } from './support/source-scan'
 
-// `openSession` and `openPasskeySession` (src/auth.ts) see past the second
-// step: the first gives a session that has not passed it, the second makes one
-// that has (docs/agents/mfa.md). Each file that uses one is named here with
+// `openSession`, `openPasskeySession` and `openEmailSession` (src/auth.ts) are
+// not for every caller: the first gives a session that has not passed the second
+// step, the second makes one that has, and the third makes one for any address
+// it is given (docs/agents/mfa.md, docs/agents/auth-and-google.md). Each file that uses one is named here with
 // what it uses, so a page or action never reaches for them by accident.
 
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
@@ -21,11 +22,11 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   'src/server/mfa/actor.ts': ['openSession'],
 }
 
-const GUARDED = ['openPasskeySession', 'openSession'] as const
+const GUARDED = ['openEmailSession', 'openPasskeySession', 'openSession'] as const
 const AUTH = path.join('src', 'auth.ts')
-/** Where the engine defines both halves; src/auth.ts is the one caller of them. */
-const ENGINE: readonly string[] = ['engine', 'passkey-sign-in', 'session'].map((name) =>
-  path.join('src', 'server', 'auth', `${name}.ts`),
+/** Where the engine defines them; src/auth.ts is the one caller. */
+const ENGINE: readonly string[] = ['email-sign-in', 'engine', 'passkey-sign-in', 'session'].map(
+  (name) => path.join('src', 'server', 'auth', `${name}.ts`),
 )
 const SCAN_TIMEOUT_MS = 60_000
 

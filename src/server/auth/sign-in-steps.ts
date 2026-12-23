@@ -15,14 +15,27 @@ import { grantSignupPromotions, healPromotionGrants } from '@/server/promotions'
 
 const compedEmails = parseCompedEmails(env.COMPED_EMAILS)
 
-/** Whether an account already uses this address, in any letter case. */
-export async function emailIsTaken(email: string): Promise<boolean> {
-  const [taken] = await db
-    .select({ id: users.id })
+/** One is an account, two are already too many to choose from. */
+const ONE_TOO_MANY = 2
+
+export interface AddressHolder {
+  readonly id: string
+  /** Somebody vouched that the address is theirs. */
+  readonly verified: boolean
+}
+
+/** The accounts that use this address, in any letter case; never more than two are named. */
+export async function holdersOf(email: string): Promise<readonly AddressHolder[]> {
+  return db
+    .select({ id: users.id, verified: users.emailIsVerified })
     .from(users)
     .where(eq(sql`lower(${users.email})`, email.toLowerCase()))
-    .limit(1)
-  return taken !== undefined
+    .limit(ONE_TOO_MANY)
+}
+
+/** Whether an account already uses this address, in any letter case. */
+export async function emailIsTaken(email: string): Promise<boolean> {
+  return (await holdersOf(email)).length > 0
 }
 
 /**

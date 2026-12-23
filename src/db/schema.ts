@@ -144,8 +144,26 @@ export const authSessions = pgTable(
     // "Chrome on Windows": what the owner's device list calls it. Never the
     // browser's own long description of itself.
     deviceLabel: text('device_label'),
+    // Opened by a code sent by email, not by Google: such a session cannot reset
+    // the second step of an account that signs in with Google (docs/agents/mfa.md).
+    byEmailCode: boolean('by_email_code').notNull().default(false),
   },
   (t) => [index('auth_sessions_user_id_idx').on(t.userId)],
+)
+
+// A six-digit code that signs someone in (docs/agents/auth-and-google.md). It
+// belongs to no account, which may not exist yet, and no address is kept: the
+// browser that asked carries it in a signed cookie, and `code_hash` is keyed
+// and covers it (src/server/auth/sign-in-code.ts).
+export const signInCodes = pgTable(
+  'sign_in_codes',
+  {
+    id: uuid('id').primaryKey(),
+    codeHash: text('code_hash').notNull(),
+    triesLeft: smallint('tries_left').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (t) => [index('sign_in_codes_expires_at_idx').on(t.expiresAt)],
 )
 
 // ── Second step at sign-in (docs/agents/mfa.md) ───────────────────────────────
@@ -224,7 +242,7 @@ export const passkeyChallenges = pgTable(
 
 // A six-digit code sent to the account's address, good for one purpose in the
 // one session that asked. Six digits can be tried out against a plain hash, so
-// `code_hash` is keyed (src/server/mfa/email-code.ts).
+// `code_hash` is keyed (src/server/emailed-code.ts).
 export const emailCodes = pgTable(
   'email_codes',
   {

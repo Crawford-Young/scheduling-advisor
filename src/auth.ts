@@ -140,6 +140,19 @@ export async function openPasskeySession(owner: PasskeyOwner): Promise<boolean> 
   return true
 }
 
+/**
+ * Opens a session for whoever holds an address, making the account when nobody
+ * does. Only after `spendSignInCode` (src/server/auth/sign-in-code.ts) accepted
+ * a code for that address. False, and nothing changed, when the account has to
+ * sign in with Google. A second step is still to pass afterwards.
+ */
+export async function openEmailSession(email: string): Promise<boolean> {
+  const setCookies = await engine.openEmailSession(await headers(), email)
+  if (setCookies === null) return false
+  await writeCookies(setCookies)
+  return true
+}
+
 /** Ends the session on the server and in this browser, then shows the sign-in page. */
 export async function signOut(): Promise<never> {
   await writeCookies(await engine.signOut(await headers()))

@@ -11,6 +11,7 @@ import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
 import { deviceLabel } from '@/lib/device-label'
 import { LOGIN_PATH } from '@/lib/login-callback'
 import type { PasskeyOwner } from '@/server/mfa/passkeys'
+import { emailSignIn } from './email-sign-in'
 import { createEngineLog } from './engine-log'
 import { passkeySignIn } from './passkey-sign-in'
 import type { OpenSession, SessionUser } from './session'
@@ -70,6 +71,13 @@ export interface AuthEngine {
    * passkey was removed since.
    */
   openPasskeySession(headers: Headers, owner: PasskeyOwner): Promise<readonly string[] | null>
+  /**
+   * Opens a session for whoever holds an address the caller has just had a
+   * right code for, making the account when nobody does. The second step is
+   * still owed. Answers the `Set-Cookie` values that carry it, or null when the
+   * account has to sign in with Google.
+   */
+  openEmailSession(headers: Headers, email: string): Promise<readonly string[] | null>
   /** Ends the session on the server; answers the `Set-Cookie` values that clear its cookie. */
   signOut(headers: Headers): Promise<readonly string[]>
 }
@@ -134,9 +142,11 @@ function buildEngine(pool: Pool, log: Logger) {
         mfaPassedAt: { type: 'date', required: false, input: false },
         emailPassedAt: { type: 'date', required: false, input: false },
         deviceLabel: { type: 'string', required: false, input: false },
+        // No default here: the engine would put it over what the endpoint sets.
+        byEmailCode: { type: 'boolean', required: false, input: false },
       },
     },
-    plugins: [passkeySignIn()],
+    plugins: [passkeySignIn(), emailSignIn()],
     databaseHooks: {
       user: {
         create: {
@@ -221,7 +231,8 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
         image: image ?? null,
         plan: (plan ?? null) as SessionUser['plan'],
       }
-      const { id: sessionId, createdAt: startedAt, mfaPassedAt, emailPassedAt } = response.session
+      const { id: sessionId, createdAt: startedAt } = response.session
+      const { mfaPassedAt, emailPassedAt, byEmailCode } = response.session
       return {
         session: {
           id: sessionId,
@@ -229,6 +240,7 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
           startedAt,
           mfaPassedAt: mfaPassedAt ?? null,
           emailPassedAt: emailPassedAt ?? null,
+          byEmailCode: byEmailCode === true,
         },
         setCookies,
       }
@@ -247,6 +259,15 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
       const { response, headers: answered } = await engine.api.openPasskeySession({
         headers,
         body: { userId, passkeyId },
+        returnHeaders: true,
+      })
+      return response.ok ? answered.getSetCookie() : null
+    },
+
+    async openEmailSession(headers, email) {
+      const { response, headers: answered } = await engine.api.openEmailSession({
+        headers,
+        body: { email },
         returnHeaders: true,
       })
       return response.ok ? answered.getSetCookie() : null

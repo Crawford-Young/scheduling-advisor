@@ -9,8 +9,9 @@ import {
   mfaIpRatelimit,
   mfaRecoveryRatelimit,
   passkeyRatelimit,
+  signInEmailDayRatelimit,
 } from '@/lib/redis'
-import { cancelLinkLimit, codeLimit, emailLimit, passkeyLimit } from './limits'
+import { cancelLinkLimit, codeLimit, emailLimit, passkeyLimit, signInEmailLimit } from './limits'
 
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => new Headers({ 'x-forwarded-for': '203.0.113.7' })),
@@ -18,6 +19,7 @@ vi.mock('next/headers', () => ({
 vi.mock('@/lib/client-ip', () => ({
   clientIp: ({ headers }: { headers: Headers }) => headers.get('x-forwarded-for'),
 }))
+vi.mock('@/env', () => ({ env: { AUTH_SECRET: 'a-secret-only-for-tests' } }))
 vi.mock('@/lib/redis', () => ({
   emailAccountRatelimit: { name: 'email account' },
   emailCodeRatelimit: { name: 'email code' },
@@ -26,6 +28,7 @@ vi.mock('@/lib/redis', () => ({
   mfaIpRatelimit: { name: 'ip' },
   mfaRecoveryRatelimit: { name: 'recovery' },
   passkeyRatelimit: { name: 'passkey' },
+  signInEmailDayRatelimit: { name: 'sign-in emails a day' },
 }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
 
@@ -56,6 +59,14 @@ describe('codeLimit', () => {
     await codeLimit('email', 's1')
     expect(limited.mock.lastCall).toEqual([
       'mfa:email:s:s1',
+      { failClosed: true, limiter: emailCodeRatelimit },
+    ])
+  })
+
+  it('counts tries at a code that signs someone in for that code alone', async () => {
+    await codeLimit('sign-in', 'c1')
+    expect(limited.mock.lastCall).toEqual([
+      'mfa:sign-in:c:c1',
       { failClosed: true, limiter: emailCodeRatelimit },
     ])
   })
@@ -95,6 +106,37 @@ describe('emailLimit', () => {
     limited.mockResolvedValueOnce(outcome)
     await expect(emailLimit('u1')).resolves.toBe(outcome)
     expect(limited).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('signInEmailLimit', () => {
+  it('counts per IP, per address and for the day, in that order, all refusing in an outage', async () => {
+    await expect(signInEmailLimit('ada@example.test')).resolves.toBe('ok')
+    expect(limited.mock.calls).toEqual([
+      ['email:ip:203.0.113.7', { failClosed: true, limiter: emailIpRatelimit }],
+      [
+        expect.stringMatching(/^email:a:[0-9a-f]{64}$/),
+        { failClosed: true, limiter: emailAccountRatelimit },
+      ],
+      ['sign-in-emails', { failClosed: true, limiter: signInEmailDayRatelimit }],
+    ])
+  })
+
+  it('knows an address in any letter case, and never names it', async () => {
+    await signInEmailLimit('ada@example.test')
+    await signInEmailLimit('Ada@Example.test')
+    await signInEmailLimit('eve@example.test')
+    const keys = limited.mock.calls.map(([key]) => key).filter((key) => key.startsWith('email:a:'))
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
+    expect(JSON.stringify(limited.mock.calls)).not.toContain('example.test')
+  })
+
+  it.each([1, 2])('takes nothing from the day when limit %i refuses', async (nth) => {
+    for (let passed = 1; passed < nth; passed += 1) limited.mockResolvedValueOnce('ok')
+    limited.mockResolvedValueOnce('limited')
+    await expect(signInEmailLimit('ada@example.test')).resolves.toBe('limited')
+    expect(limited).toHaveBeenCalledTimes(nth)
   })
 })
 

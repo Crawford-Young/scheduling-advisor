@@ -28,8 +28,9 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 
 `src/server/mfa/reset.ts` holds what a reset is and each change to one, `reset-notices.ts` and `reset-emails.ts` who hears of it, `src/server/actions/mfa-reset.ts` the actions. Support never switches the second step off for anyone; this is the only way.
 
-- **It starts only from a pending session**, so the Google sign-in has passed, on an account whose address is verified, and only while email is set up (`canReset`). Someone already in who is asked for a recent proof is not offered it.
-- **Codes** (`email-code.ts`, table `email_codes`): six digits, ten minutes, five tries, good once, and only in the session that asked and for the purpose it asked for (starting or finishing). Stored as an HMAC under a key from `AUTH_SECRET`, because every six-digit code can be tried against a plain hash.
+- **It starts only from a pending session**, so the sign-in itself has passed, on an account whose address is verified, and only while email is set up (`canReset`). Someone already in who is asked for a recent proof is not offered it.
+- **Never from the mailbox alone.** A session that a code by email opened (`auth_sessions.by_email_code`) gets no further on an account that signs in with Google: `resetNeedsGoogle` is asked before a code is sent and before one is taken, so it can neither start a reset, finish one, nor pass the email check of `/login/setup` after one. It has to sign in with Google first. An account with no Google sign-in has nothing more to prove, so its own emailed code is enough.
+- **Codes** (`email-code.ts`, table `email_codes`; what they share with codes that sign someone in is in `src/server/emailed-code.ts`): six digits, ten minutes, five tries, good once, and only in the session that asked and for the purpose it asked for (starting or finishing). Stored as an HMAC under a key from `AUTH_SECRET`, because every six-digit code can be tried against a plain hash.
 - **No warning, no reset.** `prepareReset` writes the row down not started, the warning email is sent, and only when the provider has taken it does `startReset` begin the 72 hours. Otherwise the row is dropped. Signed-in devices see `ResetNotice` in the app layout and get a push.
 - **Finishing** needs a new emailed code once the wait is over, and is possible for 7 days. After that the reset has lapsed. Nothing runs on a timer: the times are read when somebody comes back.
 - **`finishReset` is one statement**, all or nothing: the code is spent, every passkey, app and recovery code goes, every session and notification subscription ends, every calendar connection and connected app goes, and `users.must_set_up_mfa` is set. Sign-ins, events, goals and history stay. The grants at Google are revoked afterwards, in the background, with the tokens the statement answered.
@@ -47,6 +48,8 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 ## Limits
 
 `limits.ts` holds every key. Typed codes fail **closed** when the limiter is down: 30 tries per 15 minutes from an IP, then an allowance for the account: 5 for the app's codes, 300 for recovery codes. The two count apart, and a recovery code is 80 random bits, so its larger allowance costs nothing and a stranger with the Google sign-in cannot use it up to lock the owner out. Tries at an emailed code count for the session that asked for it, beside the five each code has, so nobody else can use them up; and sending one is limited too (`docs/agents/account-email.md`). Passkey requests fail open: a signature is not guessed.
+
+A code that signs someone in (`docs/agents/auth-and-google.md`) goes through the same `codeLimit`: the IP's allowance, then 10 tries per 15 minutes for the code's own id.
 
 ## Screens
 
@@ -68,9 +71,12 @@ Migration 0067 adds the four tables and two nullable columns. All the writes tha
 
 Migration 0068 adds `email_codes`, `mfa_resets`, `users.must_set_up_mfa` and `auth_sessions.email_passed_at`. Older code ignores that flag, so someone who has just finished a reset gets in with the Google sign-in alone while the code is rolled back.
 
+Migration 0069 adds `auth_sessions.by_email_code`. Older code ignores it, so while the code is rolled back a session an emailed code opened earlier can take part in a reset on an account that signs in with Google.
+
 ## Tests
 
 - `tests/integration/mfa.pg.test.ts` against a real Postgres: one use for every code and challenge, two requests at once, other people's rows. Its passkeys are made in software (`tests/integration/support/software-passkey.ts`).
 - `tests/e2e/signed-in/security.spec.ts`: the whole trip with Chromium's virtual authenticator, and axe on every screen in both themes.
 - `tests/integration/mfa-reset.pg.test.ts` and `tests/e2e/signed-in/mfa-reset.spec.ts`: the same for the reset, with a fake email provider that can refuse.
+- `tests/integration/sign-in-code.pg.test.ts`: which sessions a reset sends to Google first.
 - Nothing opens for a session with a second step to pass: `tests/unit/api-auth-gate.test.ts` walks every API route, `page-auth-gate.test.ts` every page and `action-auth-gate.test.ts` every server action. A new page, route handler or action is covered without being listed; one that must be open, or that answers a signed-out caller with something empty, is named there with its reason.

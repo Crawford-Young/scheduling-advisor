@@ -10,6 +10,7 @@ const { engine, stepOwed, createAuthPool, jar, redirect, envMock, REQUEST_HEADER
       startGoogleSignIn: vi.fn(),
       handleCallback: vi.fn(),
       signOut: vi.fn(),
+      openEmailSession: vi.fn(),
       openPasskeySession: vi.fn(),
     },
     stepOwed: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('next/navigation', () => ({ redirect }))
 import {
   auth,
   handleGoogleCallback,
+  openEmailSession,
   openPasskeySession,
   openSession,
   stillSignedIn,
@@ -50,6 +52,7 @@ const OPEN = {
   startedAt: new Date(0),
   mfaPassedAt: null,
   emailPassedAt: null,
+  byEmailCode: false,
 }
 
 beforeEach(() => {
@@ -222,5 +225,27 @@ describe('signing in and out', () => {
       '',
       expect.objectContaining({ maxAge: 0 }),
     )
+  })
+})
+
+describe('openEmailSession', () => {
+  it('hands this browser the session of whoever holds the address', async () => {
+    engine.openEmailSession.mockResolvedValue(['cybond.session_token=a.b; Path=/; HttpOnly'])
+    expect(await openEmailSession('ada@example.test')).toBe(true)
+    expect(engine.openEmailSession).toHaveBeenCalledExactlyOnceWith(
+      REQUEST_HEADERS,
+      'ada@example.test',
+    )
+    expect(jar.set).toHaveBeenCalledExactlyOnceWith(
+      'cybond.session_token',
+      'a.b',
+      expect.objectContaining({ httpOnly: true, path: '/' }),
+    )
+  })
+
+  it('writes nothing for an address that signs in with Google', async () => {
+    engine.openEmailSession.mockResolvedValue(null)
+    expect(await openEmailSession('ada@example.test')).toBe(false)
+    expect(jar.set).not.toHaveBeenCalled()
   })
 })
