@@ -12,7 +12,7 @@ const DAYS_PER_WEEK = 7
 // series: owner ruling, it stays separate events.
 const MAX_SERIES_SPAN_DAYS = DAYS_PER_WEEK - 1
 // `until` is the last dragged day's local END OF DAY, inclusive, like the
-// create dialog's `until` (src/components/forms/event-form-submit.ts).
+// Add dialog's `until` (src/components/forms/event-form-submit.ts).
 const END_HOUR = 23
 const END_MINUTE = 59
 const END_SECOND = 59

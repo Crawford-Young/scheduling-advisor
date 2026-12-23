@@ -55,6 +55,30 @@ interface Options {
   readonly grid?: (nav: CalendarNav) => React.JSX.Element
 }
 
+// One bordered control: square inner corners, each border shared with the next.
+const JOINED = [
+  'gap-0',
+  '[&>button]:relative',
+  '[&>button]:border',
+  '[&>button]:border-input',
+  '[&>button]:rounded-none',
+  '[&>button:first-child]:rounded-l',
+  '[&>button:last-child]:rounded-r',
+  '[&>button:not(:first-child)]:border-l-0',
+  '[&>button:focus-visible]:z-10',
+  '[@media(hover:hover)]:[&>button:hover]:bg-secondary',
+  '[@media(hover:hover)]:[&>button:hover]:text-foreground',
+]
+const MARKED = [
+  'bg-secondary',
+  'text-foreground',
+  'after:absolute',
+  'after:inset-x-2',
+  'after:bottom-0',
+  'after:border-b-2',
+  'after:border-accent-text',
+].map((utility) => `[&>button:is([aria-checked=true],[aria-pressed=true])]:${utility}`)
+
 const ADD_MENU = (
   <button type="button" className="h-11 w-11">
     add-menu
@@ -445,6 +469,25 @@ describe('CalendarNavigator — header', () => {
     expect(row).not.toHaveClass('flex-wrap')
   })
 
+  it('joins Previous, Today and Next into one bordered group', () => {
+    stubPhone(false)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    const steps = screen.getByRole('button', { name: 'Today' }).parentElement!
+    expect(steps.children).toHaveLength(3)
+    expect(steps).toHaveClass(...JOINED, ...MARKED)
+  })
+
+  // The Add button is the header's one filled control: the view that is showing
+  // takes a neutral fill and an accent bar instead of the library's accent fill.
+  it('joins the view options into one bordered group and marks the checked one without a solid fill', () => {
+    stubPhone(false)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toHaveClass(
+      ...JOINED,
+      ...MARKED,
+    )
+  })
+
   // #803, browser-measured: beside the switcher a long range wraps to two
   // lines, which fit the 44px title only at a tight line height (text-base's
   // own is 24px), and only in a flex slot (an inline box adds the strut's
@@ -501,7 +544,7 @@ describe('CalendarNavigator — header', () => {
     )
     const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
     expect(sleep.parentElement).toHaveClass('@max-[43rem]:hidden')
-    // The menu trigger sits where the switcher does, before New.
+    // The menu trigger sits where the switcher does, before Add.
     expect(
       menuButton.compareDocumentPosition(screen.getByRole('button', { name: 'add-menu' })),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
@@ -571,7 +614,7 @@ describe('CalendarNavigator — header', () => {
 
 // Owner ruling (cybond-specs#18): below md the header is ONE row: the steps
 // and Today, the title, a view menu (which also holds the sleeping-hours
-// switch) and the New menu the page hands over.
+// switch) and the Add menu the page hands over.
 describe('CalendarNavigator — phone header', () => {
   beforeEach(() => stubPhone(true))
 
@@ -579,7 +622,7 @@ describe('CalendarNavigator — phone header', () => {
     return screen.getByRole('button', { name: /^Calendar view/ })
   }
 
-  it('puts the steps, Today, the title, the view menu and New in one unwrapped row', () => {
+  it('puts the steps, Today, the title, the view menu and Add in one unwrapped row', () => {
     renderNavigator({ view: '3day', date: '2026-12-08' })
     const row = viewMenuButton().parentElement!
     for (const name of ['Previous 3 days', 'Today', 'Next 3 days', 'add-menu']) {
@@ -602,6 +645,14 @@ describe('CalendarNavigator — phone header', () => {
     }
     expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveClass('h-11')
     expect(viewMenuButton()).toHaveClass('h-11', 'w-11')
+  })
+
+  it('joins Previous, Today and Next into one bordered group', () => {
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    expect(screen.getByRole('button', { name: 'Today' }).parentElement).toHaveClass(
+      ...JOINED,
+      ...MARKED,
+    )
   })
 
   it('names the current view on the view menu button', () => {
@@ -1935,8 +1986,8 @@ describe('CalendarNavigator — step control', () => {
     return screen.getByRole('group', { name: 'Move the date' })
   }
 
-  it('joins Previous, Today and Next into one named, bordered, gapless control', () => {
-    stubPhone(false)
+  it.each([false, true])('names the joined steps as one group (phone: %s)', (phone) => {
+    stubPhone(phone)
     renderNavigator({ view: 'week', date: '2026-12-09' })
     const group = stepGroup()
     const buttons = within(group).getAllByRole('button')
@@ -1945,16 +1996,10 @@ describe('CalendarNavigator — step control', () => {
       'Today',
       'Next week',
     ])
-    const tokens = group.className.split(' ')
-    expect(tokens).toContain('border')
-    expect(tokens.some((token) => token.startsWith('rounded'))).toBe(true)
-    expect(tokens.some((token) => /(^|:)gap-/.test(token))).toBe(false)
+    // Direct children, or the joined look's `[&>button]` rules miss them.
+    expect([...group.children]).toEqual(buttons)
     // Clipping would cut the focus ring; the focused button is raised instead.
-    expect(tokens).not.toContain('overflow-hidden')
-    for (const button of buttons) {
-      expect(button.className.split(' ')).not.toContain('border')
-      expect(button.className).toMatch(/focus(-visible)?:z-/)
-    }
+    expect(group).not.toHaveClass('overflow-hidden')
   })
 
   it.each([false, true])('names the steps in tooltips (phone: %s)', (phone) => {

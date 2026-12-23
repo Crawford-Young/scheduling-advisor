@@ -32,7 +32,7 @@ const createEventsSchema = z.object({
 
 /**
  * Insert N independent event rows in one call. Backs Cy's mass-schedule tool
- * and the calendar's multi-event creates (cybond-specs#19): the create dialog's
+ * and the calendar's multi-event creates (cybond-specs#19): the Add dialog's
  * "Repeat on…" days and a Shift+drag across days. Identity is derived from
  * `auth()` (never a parameter) and every inserted row is stamped with that
  * userId — this is a client-callable POST.

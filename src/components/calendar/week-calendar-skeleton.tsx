@@ -88,9 +88,9 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
 /**
  * Zone-free stand-in for `CalendarNavigator`'s header: ONE 44 px row at every
  * width (#803), 16 px over the grid as the header is. Below md the view menu
- * and New sit in the row too (cybond-specs#18), so the placeholder is one
- * full-width bar; from md it is the joined steps and title, then the controls
- * (the switcher, the sleeping-hours switch and New) at the row's end.
+ * and Add sit in the row too (cybond-specs#18), so the placeholder is one
+ * full-width bar; from md it is the steps and title, then the controls (the
+ * switcher, the sleeping-hours switch and Add) at the row's end.
  */
 export function CalendarHeaderSkeleton(): React.JSX.Element {
   return (

@@ -12,7 +12,6 @@ import {
   startRotation,
   type QuoteRotation,
 } from '@/lib/quote-rotation'
-import { PHONE_QUERY } from '@/lib/phone-width'
 
 /** How long one quote stays up before the next (cybond-specs#35: about 20 s). */
 export const QUOTE_INTERVAL_MS = 20_000
@@ -46,12 +45,13 @@ const FOCUSED_ROUTE_PATTERN = /^\/(?:chat(?:\/|$)|sessions\/)/
 
 /**
  * The quote line under the top bar (cybond-specs#35), on every main screen
- * from md up but never in a focused flow; CSS hides it on a phone, so nothing
- * shifts at hydration. It shows one whole line at a time, wrapped rather than
- * cut off, swapped every QUOTE_INTERVAL_MS with a fade (a plain swap under
- * reduced motion); a tap shows the next. A button, not a live region, so a
- * screen reader is never interrupted. The timer stops while the tab or the
- * line is hidden.
+ * from md but never in a focused flow; below md it is hidden, so a phone's page
+ * starts under the top bar (the rotation still runs there, unseen; a width
+ * listener would cost more than it saves). It shows one whole line at a time, wrapped rather
+ * than cut off, swapped every QUOTE_INTERVAL_MS with a fade (a plain swap under
+ * reduced motion); a tap shows the next. A button, not a live
+ * region, so a screen reader is never interrupted. The timer stops while the
+ * tab is hidden.
  */
 export function QuoteLine(): React.JSX.Element | null {
   return FOCUSED_ROUTE_PATTERN.test(usePathname()) ? null : <RotatingQuote />
@@ -115,23 +115,19 @@ function RotatingQuote(): React.JSX.Element {
       interval = undefined
       fade = undefined
     }
-    const phone = window.matchMedia(PHONE_QUERY)
-    function startIfShown(): void {
-      if (document.visibilityState !== 'visible' || phone.matches) return
+    function start(): void {
       interval = setInterval(tick, QUOTE_INTERVAL_MS)
     }
-    function handleShownChange(): void {
+    function handleVisibility(): void {
       clearTimers()
       setFading(false)
-      startIfShown()
+      if (document.visibilityState === 'visible') start()
     }
 
-    startIfShown()
-    document.addEventListener('visibilitychange', handleShownChange)
-    phone.addEventListener('change', handleShownChange)
+    if (document.visibilityState === 'visible') start()
+    document.addEventListener('visibilitychange', handleVisibility)
     return () => {
-      document.removeEventListener('visibilitychange', handleShownChange)
-      phone.removeEventListener('change', handleShownChange)
+      document.removeEventListener('visibilitychange', handleVisibility)
       clearTimers()
     }
   }, [restartKey])

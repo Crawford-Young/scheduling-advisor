@@ -142,7 +142,7 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
   }) => {
     nav.props = props
     // The header's one row (#803): the sleeping-hours switch and the page's
-    // New menu, both handed in as props.
+    // Add menu, both handed in as props.
     return (
       <div data-testid="navigator">
         <button type="button" onClick={props.onCreate}>
@@ -963,12 +963,12 @@ vi.mock('@/lib/ui', () => {
         </button>
       )
     },
-    // A stateful stand-in for the Radix menu: the trigger toggles it, an item
-    // fires onSelect and closes it.
     TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     TooltipContent: () => null,
+    // A stateful stand-in for the Radix menu: the trigger toggles it, an item
+    // fires onSelect and closes it.
     DropdownMenu: ({ children }: { children: React.ReactNode }) => {
       const [open, setOpen] = React.useState(false)
       return <MenuState.Provider value={{ open, setOpen }}>{children}</MenuState.Provider>
@@ -1250,10 +1250,19 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(within(cue).queryByRole('link')).not.toBeInTheDocument()
   })
 
-  it('keeps the week grid and the New menu alongside the cue', () => {
+  it('keeps the week grid and the Add menu alongside the cue', () => {
     renderWith([])
     expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'New' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
+  })
+
+  // The label shows once the header has room for it (53rem); the name is the
+  // same word at every width, so the visible text is always in it (WCAG 2.5.3).
+  it('spells out Add beside its icon only in the widest header, under one name', () => {
+    renderWith([])
+    const add = screen.getByRole('button', { name: 'Add' })
+    expect(within(add).getByText('Add')).toHaveClass('@max-[53rem]:hidden')
+    expect(add).toHaveClass('h-11', 'w-11', '@min-[53rem]:w-auto')
   })
 
   // #803: the header holds every control, so the cue is the only thing above
@@ -1264,7 +1273,7 @@ describe('CalendarClient — empty calendar cue', () => {
     const row = cue.parentElement!
     expect(row.nextElementSibling).toBe(screen.getByTestId('navigator'))
     expect(row).toHaveClass('mb-4')
-    expect(row).not.toContainElement(screen.getByRole('button', { name: 'New' }))
+    expect(row).not.toContainElement(screen.getByRole('button', { name: 'Add' }))
     expect(cue.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   })
 
@@ -2510,15 +2519,15 @@ describe('CalendarClient — selection toolbar', () => {
   })
 })
 
-// ── header New menu ─────────────────────────────────────────────────────────
+// ── header Add menu ─────────────────────────────────────────────────────────
 
-describe('CalendarClient — header New menu', () => {
+describe('CalendarClient — header Add menu', () => {
   beforeEach(resetMocks)
 
-  it('folds New event and New habit into one 44px New menu', async () => {
+  it('folds New event and New habit into one 44px Add menu', async () => {
     const user = userEvent.setup()
     renderClient()
-    const add = screen.getByRole('button', { name: 'New' })
+    const add = screen.getByRole('button', { name: 'Add' })
 
     expect(add).toHaveClass('h-11', 'w-11')
     expect(screen.queryByRole('button', { name: 'New event' })).not.toBeInTheDocument()
@@ -2530,11 +2539,11 @@ describe('CalendarClient — header New menu', () => {
     expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
   })
 
-  // #803: the navigator's one-row header ends with the New menu at every
+  // #803: the navigator's one-row header ends with the Add menu at every
   // width, so the page draws no toolbar of its own.
-  it('hands the navigator its one New menu and draws no toolbar of its own', () => {
+  it('hands the navigator its one Add menu and draws no toolbar of its own', () => {
     renderClient()
-    const adds = screen.getAllByRole('button', { name: 'New' })
+    const adds = screen.getAllByRole('button', { name: 'Add' })
 
     expect(adds).toHaveLength(1)
     expect(screen.getByTestId('navigator')).toContainElement(adds[0]!)
@@ -2542,9 +2551,9 @@ describe('CalendarClient — header New menu', () => {
   })
 })
 
-// ── New menu: Event ─────────────────────────────────────────────────────────
+// ── Add menu: Event ─────────────────────────────────────────────────────────
 
-describe('CalendarClient — New menu Event', () => {
+describe('CalendarClient — Add menu Event', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
@@ -2553,7 +2562,7 @@ describe('CalendarClient — New menu Event', () => {
     vi.setSystemTime(new Date('2026-01-06T14:22:00.000Z'))
     renderClient()
 
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
 
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
@@ -2572,7 +2581,7 @@ describe('CalendarClient — New menu Event', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
@@ -2606,7 +2615,7 @@ describe('CalendarClient — New menu Event', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-min' }))
 
@@ -2631,7 +2640,7 @@ describe('CalendarClient — New menu Event', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
@@ -2645,7 +2654,7 @@ describe('CalendarClient — New menu Event', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     // The open-noop path (onOpenChange(true)) leaves the dialog open.
     await user.click(screen.getByRole('button', { name: 'event-form-open-noop' }))
@@ -2657,9 +2666,9 @@ describe('CalendarClient — New menu Event', () => {
   })
 })
 
-// ── New menu: Event — Repeat on… (cybond-specs#19) ──────────────────────────
+// ── Add menu: Event — Repeat on… (cybond-specs#19) ──────────────────────────
 
-describe('CalendarClient — New menu Event Repeat on', () => {
+describe('CalendarClient — Add menu Event Repeat on', () => {
   beforeEach(resetMocks)
 
   function repeatOnInput(day: number): Record<string, unknown> {
@@ -2677,11 +2686,11 @@ describe('CalendarClient — New menu Event Repeat on', () => {
     }
   }
 
-  it('offers Repeat on in the create dialog but not in the edit dialog', async () => {
+  it('offers Repeat on in the Add dialog but not in the edit dialog', async () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     expect(screen.getByRole('dialog', { name: 'event-form' }).dataset.showRepeatOn).toBe('true')
     await user.click(screen.getByRole('button', { name: 'event-form-close' }))
@@ -2695,7 +2704,7 @@ describe('CalendarClient — New menu Event Repeat on', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-repeat-on' }))
 
@@ -2714,7 +2723,7 @@ describe('CalendarClient — New menu Event Repeat on', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-repeat-on' }))
 
@@ -2725,9 +2734,9 @@ describe('CalendarClient — New menu Event Repeat on', () => {
   })
 })
 
-// ── New menu: Event — recurrence routing (A7) ───────────────────────────────
+// ── Add menu: Event — recurrence routing (A7) ───────────────────────────────
 
-describe('CalendarClient — New menu Event recurrence routing', () => {
+describe('CalendarClient — Add menu Event recurrence routing', () => {
   beforeEach(resetMocks)
 
   it('routes a recurring submit to createSeries with derived local minutes/duration and a local end-of-day until', async () => {
@@ -2735,7 +2744,7 @@ describe('CalendarClient — New menu Event recurrence routing', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
 
@@ -2776,7 +2785,7 @@ describe('CalendarClient — New menu Event recurrence routing', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
 
@@ -2869,20 +2878,20 @@ describe('CalendarClient — duplicate event', () => {
   })
 })
 
-// ── New menu: Habit ─────────────────────────────────────────────────────────
+// ── Add menu: Habit ─────────────────────────────────────────────────────────
 // resyncToken: every New habit submit goes through refreshAndResync(), so the
 // assertion is the token bump after the refresh, never the events prop.
 
-describe('CalendarClient — New menu focus', () => {
+describe('CalendarClient — Add menu focus', () => {
   beforeEach(resetMocks)
 
   // The menu item that opened the dialog is gone when it closes, and the
-  // dialog has no trigger of its own: focus goes back to New, not to <body>.
+  // dialog has no trigger of its own: focus goes back to Add, not to <body>.
   for (const item of ['Event', 'Habit']) {
-    it(`hands focus back to New when the ${item} dialog closes`, async () => {
+    it(`hands focus back to Add when the ${item} dialog closes`, async () => {
       const user = userEvent.setup()
       renderClient()
-      const add = screen.getByRole('button', { name: 'New' })
+      const add = screen.getByRole('button', { name: 'Add' })
 
       await user.click(add)
       await user.click(screen.getByRole('menuitem', { name: item }))
@@ -2901,11 +2910,11 @@ describe('CalendarClient — New menu focus', () => {
     const close = await screen.findByRole('button', { name: 'event-form-close' })
     close.focus()
     await user.click(close)
-    expect(screen.getByRole('button', { name: 'New' })).not.toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Add' })).not.toHaveFocus()
   })
 })
 
-describe('CalendarClient — New menu Habit', () => {
+describe('CalendarClient — Add menu Habit', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
@@ -2915,7 +2924,7 @@ describe('CalendarClient — New menu Habit', () => {
     vi.setSystemTime(new Date('2026-01-07T12:22:00.000Z'))
     renderClient()
 
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
 
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
@@ -2934,7 +2943,7 @@ describe('CalendarClient — New menu Habit', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-tracked-recurring' }))
 
@@ -2958,7 +2967,7 @@ describe('CalendarClient — New menu Habit', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-tracked' }))
 
@@ -2979,7 +2988,7 @@ describe('CalendarClient — New menu Habit', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-close' }))
 
@@ -4534,7 +4543,7 @@ describe('CalendarClient — My templates', () => {
     const user = userEvent.setup()
     renderWithTemplates(vi.fn())
 
-    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.myTemplates).toBe('["Leg day"]')
@@ -4732,12 +4741,12 @@ describe('CalendarClient — a save from an older build', () => {
     ['repeated events', createEventsMock, 'event-form-save-repeat-on', STUB_REPEAT_ON_VALUES],
     ['a series', createSeriesMock, 'event-form-save-recurring', STUB_RECURRING_VALUES],
   ])(
-    'shows only the update notice when the New menu creates %s, and keeps what was typed',
+    'shows only the update notice when the Add menu creates %s, and keeps what was typed',
     async (_, mock, save, typed) => {
       mock.mockRejectedValueOnce(staleBuild())
       const user = userEvent.setup()
       renderClient()
-      await user.click(screen.getByRole('button', { name: 'New' }))
+      await user.click(screen.getByRole('button', { name: 'Add' }))
       await user.click(screen.getByRole('menuitem', { name: 'Event' }))
       await user.click(screen.getByRole('button', { name: save }))
       await expectStaleNotice()
@@ -4752,11 +4761,11 @@ describe('CalendarClient — a save from an older build', () => {
     },
   )
 
-  it('hands focus back to New when the kept New draft closes', async () => {
+  it('hands focus back to Add when the kept Add draft closes', async () => {
     createEventMock.mockRejectedValueOnce(staleBuild())
     const user = userEvent.setup()
     renderClient()
-    const add = screen.getByRole('button', { name: 'New' })
+    const add = screen.getByRole('button', { name: 'Add' })
     await user.click(add)
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))

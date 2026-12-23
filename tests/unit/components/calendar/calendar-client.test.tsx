@@ -319,7 +319,7 @@ describe('CalendarClient (unit tree)', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22)) // a Tuesday, local
     renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'New' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
 
     const dialog = await screen.findByRole('dialog', { name: 'New habit' })
@@ -355,7 +355,7 @@ describe('CalendarClient (unit tree)', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
     renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'New' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
 
     const dialog = await screen.findByRole('dialog')
@@ -385,7 +385,7 @@ describe('CalendarClient (unit tree)', () => {
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
     renderClient()
 
-    await userEvent.click(screen.getByRole('button', { name: 'New' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
     const dialog = await screen.findByRole('dialog')
 
@@ -460,28 +460,35 @@ describe('CalendarClient (unit tree)', () => {
   })
 })
 
-describe('CalendarClient — the New trigger', () => {
-  it('reads "New" at every width, showing the word only from the wide header tier', () => {
-    renderClient()
-    const trigger = screen.getByRole('button', { name: 'New' })
-    const word = within(trigger).getByText('New')
-    const wordTokens = word.className.split(' ')
-    expect(wordTokens).toContain('sr-only')
-    expect(wordTokens).toContain('@min-[53rem]:not-sr-only')
-    expect(trigger).toHaveClass('h-11', 'w-11')
-    expect(trigger.className).toContain('@min-[53rem]:w-auto')
-  })
+describe('CalendarClient — the Add trigger', () => {
+  afterEach(() => vi.restoreAllMocks())
 
-  it('shows a "New" tooltip on keyboard focus and still opens its menu', async () => {
+  it('shows an "Add" tooltip while its word is hidden, and still opens its menu', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(0)
     const user = userEvent.setup()
     renderClient()
-    const trigger = screen.getByRole('button', { name: 'New' })
+    const trigger = screen.getByRole('button', { name: 'Add' })
 
     act(() => trigger.focus())
-    expect(screen.getByRole('tooltip')).toHaveTextContent('New')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Add')
     await user.keyboard('{Enter}')
 
     expect(await screen.findByRole('menuitem', { name: 'Event' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Habit' })).toBeInTheDocument()
+  })
+
+  it('adds no tooltip while its word is shown', () => {
+    renderClient()
+    const trigger = screen.getByRole('button', { name: 'Add' })
+    const word = within(trigger).getByText('Add')
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this === word ? 1 : 0
+    })
+
+    act(() => trigger.focus())
+    expect(trigger).toHaveFocus()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 })
