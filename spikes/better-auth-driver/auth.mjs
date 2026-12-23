@@ -14,6 +14,9 @@ const ISSUER = 'Driver check'
 /** The last code the email-OTP plugin would have mailed, by address. */
 export const sentCodes = new Map()
 
+/** The last password-reset token Better Auth would have mailed, by address. */
+export const sentResetTokens = new Map()
+
 /** What the mock provider reports for the next callback, keyed by the code it "issued". */
 export const mockProfiles = new Map()
 
@@ -36,7 +39,15 @@ export function authOptions({ db, schema, transaction } = {}) {
           ...(transaction === undefined ? {} : { transaction }),
         })
       : drizzleAdapter({}, { provider: 'pg' }),
-    emailAndPassword: { enabled: true },
+    emailAndPassword: {
+      enabled: true,
+      // Makes the reset one transaction of three writes: token, sessions, password.
+      revokeSessionsOnPasswordReset: true,
+      async sendResetPassword({ user, token }) {
+        sentResetTokens.set(user.email, token)
+      },
+    },
+    user: { deleteUser: { enabled: true } },
     account: {
       accountLinking: { enabled: true, trustedProviders: [MOCK_PROVIDER_ID] },
     },

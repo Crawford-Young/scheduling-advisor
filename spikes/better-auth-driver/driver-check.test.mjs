@@ -3,31 +3,40 @@
 // shim over the disposable Postgres in E2E_PG_URL, applies the generated
 // migration through the driver, then drives each flow and records what the
 // driver was asked to do. Results land in results.json for the report.
+//
+// DRIVER_CHECK_DRIVER=pool gives Better Auth its own transactional connection
+// instead (pool-db.mjs: neon-serverless Pool, adapter `transaction: true`)
+// through the local WebSocket proxy. The checks' own reads and the migration
+// stay on neon-http, as the rest of the app would. Results: results-pool.json.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
 import { WebAuthnEmulator } from 'nid-webauthn-emulator'
 import { generate } from 'otplib'
-import { BASE_URL, MOCK_PROVIDER_ID, createAuth, mockProfiles, sentCodes } from './auth.mjs'
+import { BASE_URL, MOCK_PROVIDER_ID, createAuth, sentCodes } from './auth.mjs'
 import * as schema from './auth-schema.mjs'
 import { Browser } from './client.mjs'
+import { OK, emailOtpSignIn, migrate, oauthRoundTrip, sessionUser, startShim } from './harness.mjs'
 import { createDb, driverLog, since, snapshot } from './neon-db.mjs'
+import { configureLocalWebSocket, createPoolDb, placeholderConnectionString } from './pool-db.mjs'
+import { startWsProxy } from './ws-proxy.mjs'
 
-const SHIM_PORT = Number(process.env.E2E_NEON_SHIM_PORT)
-const HEALTH_URL = `http://127.0.0.1:${SHIM_PORT}/health`
-const HEALTH_ATTEMPTS = 100
-const HEALTH_INTERVAL_MS = 100
-const OK = 200
-const FOUND = 302
-const MIGRATION = new URL('./drizzle/0000_better_auth.sql', import.meta.url)
-// DRIVER_CHECK_TRANSACTION=true runs every flow with the adapter's
+const POOL_MODE = process.env.DRIVER_CHECK_DRIVER === 'pool'
+// DRIVER_CHECK_TRANSACTION=true runs every flow on neon-http with the adapter's
 // `transaction: true`: the control that shows which flows reach db.transaction.
-const TRANSACTION_MODE = process.env.DRIVER_CHECK_TRANSACTION === 'true'
+const TRANSACTION_MODE = POOL_MODE || process.env.DRIVER_CHECK_TRANSACTION === 'true'
 const RESULTS = new URL(
-  TRANSACTION_MODE ? './results-transaction.json' : './results.json',
+  POOL_MODE
+    ? './results-pool.json'
+    : TRANSACTION_MODE
+      ? './results-transaction.json'
+      : './results.json',
   import.meta.url,
 )
+const WS_PROXY_PORT = Number(process.env.E2E_WS_PROXY_PORT)
+const MODE_LABEL = POOL_MODE
+  ? 'its own neon-serverless Pool, transaction: true'
+  : `drizzle neon-http (${TRANSACTION_MODE ? 'transaction: true' : 'default adapter options'})`
 
 const ALICE = 'alice@example.test'
 const BOB = 'bob@example.test'
@@ -41,44 +50,10 @@ let shim
 let auth
 let db
 let sql
-
-async function healthy() {
-  try {
-    return (await fetch(HEALTH_URL)).ok
-  } catch {
-    return false
-  }
-}
-
-async function startShim() {
-  if (await healthy()) throw new Error(`port ${SHIM_PORT} is taken`)
-  const child = spawn(
-    process.execPath,
-    [new URL('./support/neon-shim.mjs', import.meta.url).pathname],
-    {
-      env: process.env,
-      stdio: ['ignore', 'ignore', 'inherit'],
-    },
-  )
-  for (let attempt = 0; attempt < HEALTH_ATTEMPTS; attempt += 1) {
-    if (child.exitCode !== null) throw new Error(`neon-shim exited with ${child.exitCode}`)
-    if (await healthy()) return child
-    await new Promise((resolve) => setTimeout(resolve, HEALTH_INTERVAL_MS))
-  }
-  child.kill()
-  throw new Error('neon-shim never answered')
-}
-
-/** Wipes the disposable database and applies the migration, statement by statement, over neon-http. */
-async function migrate() {
-  await sql.query('DROP SCHEMA IF EXISTS public CASCADE')
-  await sql.query('CREATE SCHEMA public')
-  const statements = readFileSync(MIGRATION, 'utf8')
-    .split('--> statement-breakpoint')
-    .map((s) => s.trim())
-    .filter(Boolean)
-  for (const statement of statements) await sql.query(statement)
-}
+/** The drizzle instance Better Auth runs on: the Pool's in pool mode, else neon-http's. */
+let authDb
+let wsProxy
+let pool
 
 /** Runs one flow, recording whether it passed and what it asked of the driver. */
 async function flow(name, body) {
@@ -93,38 +68,6 @@ async function flow(name, body) {
   if (error) throw error
 }
 
-async function emailOtpSignIn(browser, email) {
-  const sent = await browser.post('/email-otp/send-verification-otp', { email, type: 'sign-in' })
-  assert.equal(sent.status, OK, JSON.stringify(sent.json))
-  const otp = sentCodes.get(email)
-  assert.match(otp ?? '', /^\d{6}$/)
-  const signedIn = await browser.post('/sign-in/email-otp', { email, otp })
-  assert.equal(signedIn.status, OK, JSON.stringify(signedIn.json))
-  return signedIn.json
-}
-
-/** Starts an OAuth redirect (sign-in or link) and finishes it at the callback as the mock provider. */
-async function oauthRoundTrip(browser, startPath, profile) {
-  const start = await browser.post(startPath, { provider: MOCK_PROVIDER_ID, callbackURL: '/after' })
-  assert.equal(start.status, OK, JSON.stringify(start.json))
-  const state = new URL(start.json.url).searchParams.get('state')
-  assert.ok(state, 'authorization URL carries state')
-  const code = `code-${profile.id}-${Math.random().toString(36).slice(2)}`
-  mockProfiles.set(code, profile)
-  const callback = await browser.get(
-    `/callback/${MOCK_PROVIDER_ID}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
-  )
-  assert.equal(callback.status, FOUND, `callback status ${callback.status}`)
-  assert.ok(!/error/.test(callback.location ?? ''), `callback redirected to ${callback.location}`)
-  return callback
-}
-
-async function sessionUser(browser) {
-  const session = await browser.get('/get-session')
-  assert.equal(session.status, OK)
-  return session.json?.user ?? null
-}
-
 async function userRow(email) {
   const rows = await sql.query('SELECT * FROM "user" WHERE email = $1', [email])
   return rows[0] ?? null
@@ -133,19 +76,38 @@ async function userRow(email) {
 before(async () => {
   shim = await startShim()
   ;({ db, sql } = createDb(schema))
-  await migrate()
-  auth = createAuth({ db, schema, transaction: TRANSACTION_MODE ? true : undefined })
+  await migrate(sql)
+  authDb = db
+  if (POOL_MODE) {
+    wsProxy = await startWsProxy({ port: WS_PROXY_PORT, pgUrl: process.env.E2E_PG_URL })
+    configureLocalWebSocket({ wsProxyPort: WS_PROXY_PORT })
+    ;({ db: authDb, pool } = createPoolDb({
+      schema,
+      connectionString: placeholderConnectionString(process.env.E2E_PG_URL),
+    }))
+  }
+  auth = createAuth({ db: authDb, schema, transaction: TRANSACTION_MODE ? true : undefined })
 })
 
 after(async () => {
   writeFileSync(
     RESULTS,
-    `${JSON.stringify({ results, driverLog: { ...driverLog, statements: driverLog.statements.length } }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        results,
+        driverLog: { ...driverLog, statements: driverLog.statements.length },
+        wsProxy: wsProxy?.stats ?? null,
+      },
+      null,
+      2,
+    )}\n`,
   )
+  await pool?.end()
+  await wsProxy?.close()
   shim?.kill()
 })
 
-describe(`Better Auth on drizzle neon-http (${TRANSACTION_MODE ? 'transaction: true' : 'default adapter options'})`, () => {
+describe(`Better Auth on ${MODE_LABEL}`, () => {
   const alice = () => browsers.alice
   const browsers = {}
 
@@ -317,7 +279,11 @@ describe(`Better Auth on drizzle neon-http (${TRANSACTION_MODE ? 'transaction: t
   // instances (each has its own in-process OTP lock), racing the same code.
   test('single use holds when two server instances race the same code', async () => {
     await flow('race: one code, two instances', async () => {
-      const other = createAuth({ db, schema, transaction: TRANSACTION_MODE ? true : undefined })
+      const other = createAuth({
+        db: authDb,
+        schema,
+        transaction: TRANSACTION_MODE ? true : undefined,
+      })
       for (let round = 0; round < RACE_ROUNDS; round += 1) {
         const [a, b] = [new Browser(auth), new Browser(other)]
         const sent = await a.post('/email-otp/send-verification-otp', {
@@ -366,8 +332,30 @@ describe(`Better Auth on drizzle neon-http (${TRANSACTION_MODE ? 'transaction: t
     })
   })
 
-  test('no flow asked neon-http for a transaction, a batch or a row lock', () => {
+  // Sign-up (TOTP flow), the OAuth user create and the verification consume are
+  // runWithTransaction sites, so in pool mode those flows must open real transactions.
+  const mustTransact = [
+    'email-code sign-in',
+    'social sign-in (mock OAuth provider)',
+    'TOTP enable + verify',
+  ]
+
+  const counterCheck = POOL_MODE
+    ? 'every db.transaction ran as one BEGIN ... COMMIT on the Pool, and no batch'
+    : 'no flow asked neon-http for a transaction, a batch or a row lock'
+  test(counterCheck, () => {
     for (const r of results) {
+      if (POOL_MODE) {
+        assert.equal(r.httpBatch, 0, `${r.flow}: sql.transaction batch`)
+        assert.equal(
+          r.transactionStatements,
+          2 * r.dbTransaction,
+          `${r.flow}: one BEGIN + one COMMIT per transaction`,
+        )
+        if (mustTransact.includes(r.flow))
+          assert.ok(r.dbTransaction > 0, `${r.flow}: db.transaction`)
+        continue
+      }
       assert.equal(r.dbTransaction, 0, `${r.flow}: db.transaction`)
       assert.equal(r.httpBatch, 0, `${r.flow}: sql.transaction batch`)
       assert.equal(r.transactionStatements, 0, `${r.flow}: BEGIN/COMMIT statement`)

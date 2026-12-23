@@ -3,6 +3,9 @@
 # nothing is installed in the repo. Usage:
 #   SPIKE_DIR=/path/to/scratch-package E2E_PG_URL=postgresql://postgres@127.0.0.1:<port>/<name-with-e2e> \
 #     spikes/better-auth-driver/run.sh
+# DRIVER_CHECK_DRIVER=pool runs the same flows on Better Auth's own Pool;
+# DRIVER_CHECK_FILE=pool-transaction.test.mjs runs the forced-failure, dropped
+# connection and latency checks.
 # The scratch package needs package.json from this folder installed (npm install).
 # E2E_PG_URL must pass tests/e2e/support/disposable-database.mjs: it is wiped.
 set -euo pipefail
@@ -30,5 +33,8 @@ export E2E_NEON_SHIM_PORT="${E2E_NEON_SHIM_PORT:-4610}"
 # The same pair vitest.integration.config.ts sets for the fetch preload.
 export E2E_NEON_ENDPOINT='https://api.neon-e2e.invalid/sql'
 export E2E_NEON_SHIM_URL="http://127.0.0.1:${E2E_NEON_SHIM_PORT}/sql"
+# The Pool's WebSocket goes to the local proxy (ws-proxy.mjs) on this port.
+export E2E_WS_PROXY_PORT="${E2E_WS_PROXY_PORT:-4620}"
 
-node --import ./support/neon-fetch-redirect.mjs --test-reporter=spec driver-check.test.mjs
+node --import ./support/neon-fetch-redirect.mjs --test-reporter=spec \
+  "${DRIVER_CHECK_FILE:-driver-check.test.mjs}"

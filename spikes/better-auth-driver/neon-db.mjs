@@ -6,9 +6,11 @@
 //
 // The wrappers below only OBSERVE: they record each call and its stack, then
 // hand the call to the real driver method unchanged, so a call neon-http
-// cannot serve still fails exactly as it would in the app.
+// cannot serve still fails exactly as it would in the app. The one exception is
+// fault.mjs: an ARMED fault (forced-failure checks only) throws from the logger.
 import { neon } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-http'
+import { observeStatement } from './fault.mjs'
 
 export const E2E_DATABASE_URL = 'postgresql://e2e:e2e@db.neon-e2e.invalid/e2e'
 
@@ -22,7 +24,13 @@ export const driverLog = {
   statements: [],
 }
 
-function record(list, error) {
+/** The drizzle logger hook both drivers share: count the statement, then let an armed fault fire. */
+export function logStatement(query) {
+  driverLog.statements.push(query)
+  observeStatement(query)
+}
+
+export function record(list, error) {
   list.push({ stack: error.stack ?? '' })
 }
 
@@ -35,7 +43,7 @@ export function createDb(schema) {
   }
   const db = drizzle(sql, {
     schema,
-    logger: { logQuery: (query) => driverLog.statements.push(query) },
+    logger: { logQuery: logStatement },
   })
   const realTransaction = db.transaction.bind(db)
   db.transaction = (...args) => {
