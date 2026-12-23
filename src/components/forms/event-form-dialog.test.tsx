@@ -492,10 +492,12 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         const user = await typeHours('02', '03', ONE_OFF, onSubmit)
         const error = screen.getByText(GAP_ERROR)
         expect(error).toHaveClass('text-destructive-text')
-        expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
-          'aria-describedby',
-          expect.stringContaining(error.id),
-        )
+        // Either time can be the one that doesn't exist, so both fields are marked.
+        for (const name of ['Start time hour', 'End time hour']) {
+          const field = screen.getByRole('spinbutton', { name })
+          expect(field).toHaveAttribute('aria-invalid', 'true')
+          expect(field).toHaveAttribute('aria-describedby', expect.stringContaining(error.id))
+        }
         const save = screen.getByRole('button', { name: /save/i })
         expect(save).toBeDisabled()
         expect(save).toHaveAccessibleDescription('Fix the time to save.')
@@ -691,10 +693,12 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         await user.click(screen.getByRole('button', { name: 'Sunday' }))
         const error = screen.getByText(SUNDAY_GAP_ERROR)
         expect(error).toHaveClass('text-destructive-text')
-        expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
-          'aria-describedby',
-          expect.stringContaining(error.id),
-        )
+        // Either time can be the one that doesn't exist, so both fields are marked.
+        for (const name of ['Start time hour', 'End time hour']) {
+          const field = screen.getByRole('spinbutton', { name })
+          expect(field).toHaveAttribute('aria-invalid', 'true')
+          expect(field).toHaveAttribute('aria-describedby', expect.stringContaining(error.id))
+        }
         const save = screen.getByRole('button', { name: /save/i })
         expect(save).toBeDisabled()
         expect(save).toHaveAccessibleDescription('Fix the time or the days to save.')
