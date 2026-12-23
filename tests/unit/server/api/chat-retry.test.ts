@@ -310,6 +310,11 @@ vi.mock('@/server/viewer-zone', () => ({
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
+// The real tools; spied so a refused turn can show it built none.
+vi.mock('@/lib/chat/tools', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/chat/tools')>()
+  return { ...actual, buildChatTools: vi.fn(actual.buildChatTools) }
+})
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn(),
   updateEvent: vi.fn(),
@@ -332,9 +337,11 @@ vi.mock('@/lib/chat/message-content', async (importOriginal) => {
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
-import { storeChargedReply, type ChargedReply } from '@/server/queries/tokens'
+import { getTokenBalance, storeChargedReply, type ChargedReply } from '@/server/queries/tokens'
 import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { ratelimit } from '@/lib/redis'
+import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
+import { buildChatTools } from '@/lib/chat/tools'
 import { readResentTurn } from '@/server/queries/chat-turns'
 import { readChangesSince } from '@/server/queries/chat-retry'
 import { getCyEntriesSince, getCyMeasure } from '@/server/queries/cy-goals'
@@ -1268,6 +1275,7 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     expect(sentContext()).toContain('[e1] Swim · 2026-06-09 07:00 — added')
     // The model gets its next step, and says what is done.
     expect(retried.body).toContain('Here is your plan.')
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Here is your plan.' })
     expect(charges).toHaveBeenCalledOnce()
   })
 
@@ -1297,6 +1305,31 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     const retried = await send(QUESTION, 'regenerate-message', id)
 
     expect(outputs(retried)).toEqual([DONE, LUNCH])
+  })
+
+  it('a step with a card and a saved answer ends at the card and stores its line', async () => {
+    const id = randomUUID()
+    const both = [
+      ['proposeEvent', SWIM],
+      ['proposeEvent', LUNCH],
+    ] as const
+    model.plan = [cutAfter(['proposeEvent', SWIM]), step(...both), ANSWERED]
+    await send(QUESTION, 'submit-message', id)
+    save(SWIM)
+
+    await send(QUESTION, 'regenerate-message', id)
+
+    // The cut try and the Retry's one step: the card is the answer.
+    expect(model.calls).toBe(2)
+    const proposed = 'Proposed: Lunch — 2026-06-09 12:00–13:00'
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: proposed })
+    // A typed answer to the open card reaches the model with the card's times.
+    await send('make it 10', 'submit-message', randomUUID())
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: QUESTION },
+      { role: 'assistant', content: proposed },
+      { role: 'user', content: 'make it 10' },
+    ])
   })
 
   it('a Retry that asks for a different write draws its card', async () => {
@@ -1459,6 +1492,56 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     expect(outputs(await send(QUESTION, 'regenerate-message', id))).toEqual([DONE])
     expect(sentContext()).toContain(NOTE)
   })
+
+  // The gates ahead of the turn hold for a Retry as for a new message.
+  it.each([
+    {
+      gate: 'over the rate limit',
+      refuse: () => vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never),
+      refused: { status: 429, error: 'Rate limited' },
+    },
+    {
+      gate: 'with the rate limiter down',
+      refuse: () => vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down')),
+      refused: { status: 503, error: UNAVAILABLE_MESSAGE },
+    },
+    {
+      gate: 'with too few credits',
+      refuse: () => vi.mocked(getTokenBalance).mockResolvedValueOnce(0),
+      refused: { status: 402, error: 'insufficient_tokens' },
+    },
+  ])(
+    'a Retry $gate is refused as a new message is: no model, no tools, no write',
+    async ({ refuse, refused }) => {
+      const id = randomUUID()
+      model.plan = [ABORTED, ANSWERED]
+      await send(QUESTION, 'submit-message', id)
+      const before = stored()
+      vi.mocked(streamText).mockClear()
+      vi.mocked(buildChatTools).mockClear()
+
+      const attempts: ReadonlyArray<readonly [Trigger, string]> = [
+        ['regenerate-message', id],
+        // A Retry of a question the first request never stored.
+        ['regenerate-message', randomUUID()],
+        ['submit-message', randomUUID()],
+      ]
+      for (const [trigger, messageId] of attempts) {
+        refuse()
+        const { status, body } = await send(QUESTION, trigger, messageId)
+        expect(status).toBe(refused.status)
+        expect(JSON.parse(body)).toEqual({ error: refused.error })
+      }
+
+      expect(streamText).not.toHaveBeenCalled()
+      expect(buildChatTools).not.toHaveBeenCalled()
+      expect(stored()).toEqual(before)
+      expect(charges).not.toHaveBeenCalled()
+      // The refusal leaves the question open: its next Retry runs.
+      expect((await send(QUESTION, 'regenerate-message', id)).body).toContain('Here is your plan.')
+      expect(buildChatTools).toHaveBeenCalledOnce()
+    },
+  )
 
   it('a new message with the same words is no Retry: it draws the card again', async () => {
     model.plan = [cutAfter(['proposeEvent', SWIM]), step(['proposeEvent', SWIM])]

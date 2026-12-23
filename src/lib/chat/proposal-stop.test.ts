@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { alreadyDone } from './already-done'
 import { MAX_CARD_SUMMARY_LENGTH } from './card-signal'
 import { proposalTrace, stopAfterProposal } from './proposal-stop'
 
@@ -19,6 +20,8 @@ const MEASURE = {
   date: '2027-01-05',
   amount: '5 km',
 }
+// What a propose tool answers on a Retry for a change that is saved.
+const SAVED = alreadyDone('Already on the calendar.')
 
 interface FakePart {
   readonly type: string
@@ -92,6 +95,41 @@ describe('stopAfterProposal', () => {
       stopAfterProposal(
         stepsEnding(
           { toolName: 'proposeEvent', output: EVENT },
+          { toolName: 'proposeMeasureEntry', output: { error: 'No measure by that name' } },
+        ),
+      ),
+    ).toBe(false)
+  })
+
+  // An already-done answer on a Retry is no failure: the card left to answer ends the turn.
+  it('stops when a proposal shares its step with an already-done answer', () => {
+    expect(
+      stopAfterProposal(
+        stepsEnding(
+          { toolName: 'proposeEvent', output: SAVED },
+          { toolName: 'proposeEvent', output: EVENT },
+        ),
+      ),
+    ).toBe(true)
+  })
+
+  it('keeps going after a step of only already-done answers, so the model can reply', () => {
+    for (const toolName of [
+      'proposeEvent',
+      'proposeAction',
+      'proposeChanges',
+      'proposeMeasureEntry',
+    ]) {
+      expect(stopAfterProposal(stepsEnding({ toolName, output: SAVED }))).toBe(false)
+    }
+  })
+
+  it('keeps going when a card and an already-done answer share the step with an error', () => {
+    expect(
+      stopAfterProposal(
+        stepsEnding(
+          { toolName: 'proposeEvent', output: EVENT },
+          { toolName: 'proposeEvent', output: SAVED },
           { toolName: 'proposeMeasureEntry', output: { error: 'No measure by that name' } },
         ),
       ),
@@ -255,6 +293,35 @@ describe('proposalTrace (cybond-specs#52)', () => {
           '',
           { toolName: 'proposeEvent', output: EVENT },
           { toolName: 'proposeMeasureEntry', output: { error: 'Measure not found' } },
+        ),
+      ),
+    ).toBe('')
+  })
+
+  it('names the drawn cards of a step that also answered already done, and only them', () => {
+    expect(
+      proposalTrace(
+        step(
+          '',
+          { toolName: 'proposeEvent', output: SAVED },
+          { toolName: 'proposeEvent', output: EVENT },
+          { toolName: 'proposeChanges', output: SAVED },
+          { toolName: 'proposeMeasureEntry', output: MEASURE },
+          { toolName: 'proposeAction', output: SAVED },
+        ),
+      ),
+    ).toBe(
+      'Proposed: Standup — 2027-01-05 09:00–10:00\nProposed: Log 5 km for Running on 2027-01-05',
+    )
+  })
+
+  it('is empty for a step of only already-done answers', () => {
+    expect(
+      proposalTrace(
+        step(
+          '',
+          { toolName: 'proposeEvent', output: SAVED },
+          { toolName: 'proposeMeasureEntry', output: SAVED },
         ),
       ),
     ).toBe('')
