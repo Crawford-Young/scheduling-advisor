@@ -130,8 +130,7 @@ describe('replaceGoal on Postgres', () => {
     const { goalId, measureId } = await seedGoal('Divided')
     const failing = edit(goalId, measureId, 'Divided, renamed', FAILING_LABEL)
     await expect(replaceGoal(db, failing)).rejects.toMatchObject({
-      code: '22012',
-      message: 'not the guard',
+      cause: { code: '22012', message: 'not the guard' },
     })
     expect(await titleOf(goalId)).toBe('Divided')
   })
@@ -167,7 +166,9 @@ describe('replaceGoal on Postgres', () => {
         { ...target(measureId), label: 'Broken', kind: 'range', aggregation: 'avg' },
       ],
     }
-    await expect(replaceGoal(db, broken)).rejects.toThrow(/gt_range_shape/)
+    await expect(replaceGoal(db, broken)).rejects.toMatchObject({
+      cause: { constraint: 'gt_range_shape', message: expect.stringMatching(/"gt_range_shape"/) },
+    })
     expect(await titleOf(goalId)).toBe('Checked')
     expect(await goalTargetRows(goalId)).toEqual(before)
     expect(await goalRowCounts(OWNER)).toEqual(counts)
@@ -176,9 +177,9 @@ describe('replaceGoal on Postgres', () => {
   it('throws an invalid-text error that does not name the marker, and writes nothing', async () => {
     const { goalId } = await seedGoal('Malformed')
     const failing = edit(goalId, NOT_A_UUID, 'Malformed, renamed')
+    // The bad value Postgres echoes is withheld from the error (src/db/query-errors.ts).
     await expect(replaceGoal(db, failing)).rejects.toMatchObject({
-      code: '22P02',
-      message: expect.stringContaining(NOT_A_UUID),
+      cause: { code: '22P02', message: expect.not.stringContaining(NOT_A_UUID) },
     })
     expect(await titleOf(goalId)).toBe('Malformed')
   })
