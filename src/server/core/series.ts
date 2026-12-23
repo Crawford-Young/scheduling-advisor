@@ -238,6 +238,33 @@ export function ruleAsRead(read: SeriesRule): SQL {
   )
 }
 
+/** The series still holds the title and description as `read`: a save's fills rest on them. */
+function textAsRead(read: SeriesRow): SQL {
+  return allOf(eq(eventSeries.title, read.title), sameAs(eventSeries.description, read.description))
+}
+
+/**
+ * The series still holds, as `read`, every column a planned occurrence is
+ * stamped with (`planSeriesGeneration`), so rows a rule edit rebuilds never
+ * carry a title or a `fixed` the series no longer has (#898). Beside
+ * `ruleAsRead`, which other series writers use alone.
+ */
+function fillAsRead(read: SeriesRow): SQL {
+  return allOf(
+    textAsRead(read),
+    sameAs(eventSeries.location, read.location),
+    sameAs(eventSeries.color, read.color),
+    eq(eventSeries.visibility, read.visibility),
+    eq(eventSeries.locationVisible, read.locationVisible),
+    eq(eventSeries.descriptionVisible, read.descriptionVisible),
+    eq(eventSeries.tracked, read.tracked),
+    sameAs(eventSeries.weeklyTarget, read.weeklyTarget),
+    eq(eventSeries.fixed, read.fixed),
+    sameAs(eventSeries.remindMinutesBefore, read.remindMinutesBefore),
+    eq(eventSeries.details, read.details),
+  )
+}
+
 /**
  * The commit point of a series writer's batch (#851), its statement right
  * after the series UPDATE and before any occurrence write. neon-http has no
@@ -442,37 +469,15 @@ function weekdaysWithNewSlot(before: SeriesSlot, after: SeriesSlot): number[] {
   return WEEKDAYS.filter((weekday) => slotOn(before, weekday) !== slotOn(after, weekday))
 }
 
-/** A series' own fill fields, as a save merges them (`details` only when sent). */
-interface SeriesFill extends Pick<
-  SeriesRow,
-  | 'title'
-  | 'description'
-  | 'location'
-  | 'color'
-  | 'visibility'
-  | 'locationVisible'
-  | 'descriptionVisible'
-  | 'weeklyTarget'
-> {
-  readonly details?: unknown
-}
-
 /**
- * Whether a save changes the series' own fill (cybond-specs#46): every
- * weekday's rebuilt rows would take it, so a weekday-scoped rebuild, which
- * plans one weekday alone, cannot carry it.
+ * The columns of `values` that differ from the row as `read`. Only these are
+ * written, so an edit of another field since the read is not put back (#898).
  */
-function seriesFillChanged(current: SeriesRow, merged: SeriesFill): boolean {
-  return (
-    merged.title !== current.title ||
-    merged.description !== current.description ||
-    merged.location !== current.location ||
-    merged.color !== current.color ||
-    merged.visibility !== current.visibility ||
-    merged.locationVisible !== current.locationVisible ||
-    merged.descriptionVisible !== current.descriptionVisible ||
-    merged.weeklyTarget !== current.weeklyTarget ||
-    (merged.details !== undefined && !isDeepStrictEqual(merged.details, current.details))
+function changedColumns(read: SeriesRow, values: Partial<SeriesInsert>): Partial<SeriesInsert> {
+  return Object.fromEntries(
+    Object.entries(values).filter(
+      ([column, value]) => !isDeepStrictEqual(value, read[column as keyof SeriesRow]),
+    ),
   )
 }
 
@@ -1045,10 +1050,11 @@ async function editRule(
       db
         .update(eventSeries)
         .set({ ...values, generatedThrough: mark, updatedAt: SERIES_STAMP })
-        .where(allOf(ownSeriesRow(seriesId, userId), ruleAsRead(current)))
+        .where(allOf(ownSeriesRow(seriesId, userId), ruleAsRead(current), fillAsRead(current)))
         .returning(),
-      // The commit point (#851): a rule edited since `current` was read fails
-      // the batch here, before any occurrence write, and rolls it all back.
+      // The commit point (#851): a rule or a stamped field edited since
+      // `current` was read fails the batch here, before any occurrence write,
+      // and rolls it all back.
       ruleWriteHeld(seriesId, userId),
       db.delete(events).where(removed),
       // Right after the DELETE, on the rows as they stood: a carry first (the
@@ -1144,10 +1150,11 @@ async function editRule(
  *
  * `values` holds no rule column but the variants a save changes (#922). Those,
  * and the fills, are worked out from the rule as `read` (its days, variants
- * and zone), so then the series row is written only while it holds that rule
- * (`ruleAsRead`), and `ruleWriteHeld` fails the batch before any occurrence
- * write when an edit since the read changed it (#851). A fixed, reminder or
- * tracked carry reads no rule and lands beside such an edit.
+ * and zone) and the series' own title and description, so then the series row
+ * is written only while it holds both (`ruleAsRead`, `textAsRead`), and
+ * `ruleWriteHeld` fails the batch before any occurrence write when an edit
+ * since the read changed them (#851, #898). A fixed, reminder or tracked carry
+ * reads neither and lands beside such an edit.
  */
 async function carryToOccurrences(
   userId: string,
@@ -1170,7 +1177,7 @@ async function carryToOccurrences(
       .where(
         // A rule as read holds `until`, which a merge ends: it covers a merge too.
         asRead
-          ? allOf(ownSeriesRow(seriesId, userId), ruleAsRead(read))
+          ? allOf(ownSeriesRow(seriesId, userId), ruleAsRead(read), textAsRead(read))
           : standingSeriesRow(seriesId, userId),
       )
       .returning()
@@ -1316,10 +1323,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
   // A rule-shape edit (any field that changes what/when the sweep generates)
-  // invalidates future not-yet-occurred pending occurrences; a fill-field-only
-  // edit (title/description/location/color/visibility/locationVisible/
-  // descriptionVisible/weeklyTarget/details) never retro-edits existing
-  // rows — fill fields apply at generation time only. `fixed` and
+  // invalidates future not-yet-occurred pending occurrences; an edit of
+  // location/color/visibility/locationVisible/descriptionVisible/weeklyTarget/
+  // details alone never retro-edits existing rows: those apply at generation
+  // time only. `fixed` and
   // `remindMinutesBefore` are the exceptions: a change also reaches future
   // pending occurrences (below); so is `tracked`, which reaches every pending
   // occurrence, past ones too (#798, `trackedCarry`); a variant's new title or
@@ -1360,9 +1367,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     startsAt: current.startsAt,
     timeZone: merged.timeZone ?? null,
   })
-  // The save's own fields. The rule's are written by a rule edit, or by a
-  // save that changes the variants, and then only as read (#922, below).
-  const fillValues: Partial<SeriesInsert> = {
+  // The save's own fields, those it changes alone (#898). The rule's are
+  // written by a rule edit, or by a save that changes the variants, and then
+  // only as read (#922, below).
+  const changedFill = changedColumns(current, {
     title: merged.title,
     description: merged.description ?? null,
     location: merged.location ?? null,
@@ -1375,11 +1383,15 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     fixed: merged.fixed,
     remindMinutesBefore: merged.remindMinutesBefore ?? null,
     ...(merged.details !== undefined ? { details: merged.details } : {}),
+  })
+  const fillValues: Partial<SeriesInsert> = {
+    ...changedFill,
     // The series row only: switching it off leaves the person's items where they are (#758).
     ...(usesGear !== undefined ? { usesGear } : {}),
   }
   // One weekday's new slot and nothing else carried or filled: that weekday
-  // alone is rebuilt. Anything more takes the whole rule's rebuild.
+  // alone is rebuilt. Anything more takes the whole rule's rebuild, since every
+  // weekday's rows would take it.
   // A variant's new title or description reaches its weekday's upcoming rows
   // (#887), on the saved rule's days alone (#888); the series' own reaches the rest.
   const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays))
@@ -1388,10 +1400,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const scoped =
     weekday !== undefined &&
     newSlotDays.length === 1 &&
-    !fixedChanged &&
-    !reminderChanged &&
-    !trackedChanged &&
-    !seriesFillChanged(current, merged) &&
+    Object.keys(changedFill).length === 0 &&
     !otherVariantsChanged(current.dayVariants, merged.dayVariants, weekday)
   let updated: SeriesRow
   if (rebuild) {

@@ -363,13 +363,13 @@ describe('the rule change is one batch (#295)', () => {
     const sent = proxy.calls.map((call) => shape(call.sql))
     expect(sent).toHaveLength(6)
     expect(sent[0]).toMatch(/^select .* from "event_series" where /)
-    // The series row is written only while it holds the rule it was read
-    // with (#851), and the batch's next statement, before any occurrence
+    // The series row is written only while it holds the rule and the stamped
+    // fields it was read with (#851, #898), and the batch's next statement, before any occurrence
     // write, fails it when another transaction wrote the row instead.
     expect(sent.slice(1, 4)).toEqual([
       BATCH,
       expect.stringMatching(
-        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \?\)\) returning /,
+        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \?\) and \(\("event_series"\."title" = \? and .* and "event_series"\."details" = \?\)\) returning /,
       ),
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])

@@ -123,6 +123,17 @@ vi.mock('@/db/schema', () => ({
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
     mergedIntoId: 'eventSeries.mergedIntoId',
+    title: 'eventSeries.title',
+    description: 'eventSeries.description',
+    location: 'eventSeries.location',
+    color: 'eventSeries.color',
+    visibility: 'eventSeries.visibility',
+    locationVisible: 'eventSeries.locationVisible',
+    descriptionVisible: 'eventSeries.descriptionVisible',
+    tracked: 'eventSeries.tracked',
+    weeklyTarget: 'eventSeries.weeklyTarget',
+    remindMinutesBefore: 'eventSeries.remindMinutesBefore',
+    details: 'eventSeries.details',
   },
 }))
 
@@ -248,6 +259,16 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     mergedIntoId: null,
     ...overrides,
   }
+}
+
+const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
+/** The title and description of `seriesRow()`, as read: a save's fills rest on them (#898). */
+const TEXT_AS_READ = {
+  op: 'and',
+  args: [
+    { op: 'eq', col: 'eventSeries.title', val: WEEKLY.title },
+    isNull('eventSeries.description'),
+  ],
 }
 
 beforeEach(() => {
@@ -710,10 +731,10 @@ describe('updateSeriesFor', () => {
 
     expect(result).toEqual({ data: updated })
     expect(mockSelectWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
-    // The title fills rows, so the write also holds the rule as read (#922).
+    // The title fills rows, so the write also holds the rule and text as read (#922, #898).
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, {
       op: 'and',
-      args: [SERIES_OWNED_BY_B, expect.objectContaining({ op: 'and' })],
+      args: [SERIES_OWNED_BY_B, expect.objectContaining({ op: 'and' }), TEXT_AS_READ],
     })
     expect(mockAuth).not.toHaveBeenCalled()
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
@@ -837,9 +858,9 @@ describe('updateSeriesFor', () => {
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
-    // Every rule column as read, a NULL one by `is null`; never the sweep's
+    // Every rule column as read, a NULL one by `is null`, then every column the
+    // rebuilt rows are stamped with (#898); never the sweep's
     // `generatedThrough` or `updatedAt` (#446).
-    const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, {
       op: 'and',
       args: [
@@ -858,6 +879,22 @@ describe('updateSeriesFor', () => {
             isNull('eventSeries.timeZone'),
             { op: 'eq', col: 'eventSeries.until', val: new Date('2026-06-01') },
             { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+          ],
+        },
+        {
+          op: 'and',
+          args: [
+            TEXT_AS_READ,
+            isNull('eventSeries.location'),
+            isNull('eventSeries.color'),
+            { op: 'eq', col: 'eventSeries.visibility', val: 'private' },
+            { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+            { op: 'eq', col: 'eventSeries.descriptionVisible', val: false },
+            { op: 'eq', col: 'eventSeries.tracked', val: false },
+            isNull('eventSeries.weeklyTarget'),
+            { op: 'eq', col: 'eventSeries.fixed', val: false },
+            isNull('eventSeries.remindMinutesBefore'),
+            { op: 'eq', col: 'eventSeries.details', val: [] },
           ],
         },
       ],
@@ -968,7 +1005,7 @@ describe('updateSeriesFor', () => {
       ['a fill-only edit', { tracked: true }],
       ['a weekly target edit', { weeklyTarget: 3 }],
       ['a rule edit', { startMinutes: 600 }],
-    ])('still saves %s and keeps the stored title', async (_label, patch) => {
+    ])('still saves %s and leaves the stored title alone', async (_label, patch) => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ title: legacyTitle })])
       const updated = seriesRow({ title: legacyTitle, ...patch })
       mockUpdateReturning.mockResolvedValueOnce([updated])
@@ -976,7 +1013,10 @@ describe('updateSeriesFor', () => {
       const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...patch })
 
       expect(result).toEqual({ data: updated })
-      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: legacyTitle }))
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining(patch))
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.anything() }),
+      )
     })
 
     it('still refuses a sent title past the cap', async () => {
@@ -2878,8 +2918,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     'until',
     'dayVariants',
   ]
-  const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
-  /** The series row's write while it holds `seriesRow()`'s rule, as read (#851). */
+  /** The series row's write while it holds `seriesRow()`'s rule and text, as read (#851, #898). */
   const GUARDED_BY_RULE_AS_READ = {
     op: 'and',
     args: [
@@ -2900,6 +2939,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
           { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
         ],
       },
+      TEXT_AS_READ,
     ],
   }
   /** The commit point's select: the series row, dividing by zero unless this transaction wrote it. */
@@ -2929,6 +2969,24 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ color: '#2563eb' }))
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
     expect(mockSelect).toHaveBeenCalledTimes(1)
+  })
+
+  // #898: a column written back from the read would undo an edit made since.
+  it.each([
+    ['plain', { color: '#2563eb' }, { title: WEEKLY.title, description: null, details: [] }],
+    ['carrying', { fixed: true }, { color: null, visibility: 'private', weeklyTarget: null }],
+    ['rule', { startMinutes: 600 }, { title: WEEKLY.title, tracked: false, fixed: false }],
+  ])('a %s save writes the fields it changes, none of those sent as read', async (...saved) => {
+    const [, change, asRead] = saved
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, ...change, ...asRead })
+
+    const written = Object.keys(mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>)
+    const own = written.filter((column) => !RULE_COLUMNS.includes(column))
+    const stamps = 'startMinutes' in change ? ['generatedThrough'] : Object.keys(change)
+    expect(own).toEqual([...stamps, 'updatedAt'])
   })
 
   it.each([
