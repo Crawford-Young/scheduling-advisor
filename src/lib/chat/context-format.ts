@@ -19,7 +19,7 @@ const CONTEXT_MARKER = /\s*\p{Pd}+\s*(?:current|end)\s+context\s*\p{Pd}+\s*/giu
  * around it into another), so no text can close the block early or open a
  * fake one. Ordinary text passes byte for byte.
  */
-function contextData(text: string): string {
+export function contextData(text: string): string {
   let cleaned = text.replace(LINE_BREAKS, ' ')
   for (let previous = ''; previous !== cleaned;) {
     previous = cleaned

@@ -36,6 +36,7 @@ import {
   linked,
   linkedStartsAfter,
   notLinked,
+  seriesNotLinked,
   type SkipSlotRow,
 } from './skip-slots'
 
@@ -509,6 +510,23 @@ describe('notLinked', () => {
     // Any link of the row's own user, whatever its kind, state or calendar
     // (bound to the user as manage.ts's kept-link read is).
     expect(rendered(mockLinkWhere.mock.calls[0]![0] as SQL)).toBe(LINK_TO_THE_ROW)
+  })
+})
+
+describe('seriesNotLinked', () => {
+  it('is NOT EXISTS a link whose series is the row of the statement it sits in', () => {
+    mockLinkWhere.mockReturnValueOnce(sql.raw('(the link subquery)'))
+
+    const condition = seriesNotLinked()
+
+    expect(rendered(condition)).toBe('not exists (the link subquery)')
+    expect(mockFrom).toHaveBeenLastCalledWith(googleEventLinks)
+    expect(rendered(mockLinkWhere.mock.calls[0]![0] as SQL)).toBe(
+      [
+        '("google_event_links"."user_id" = "event_series"."user_id"',
+        ' and "google_event_links"."series_id" = "event_series"."id")',
+      ].join(''),
+    )
   })
 })
 
