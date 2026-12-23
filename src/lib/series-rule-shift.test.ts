@@ -500,3 +500,61 @@ describe('shiftVariantRule — day variants', () => {
     ).toEqual([{ weekday: MONDAY, startMinutes: 0 }])
   })
 })
+
+// cybond-specs#58: a series with several times a day moves every one of them.
+describe('shiftVariantRule: several times a day', () => {
+  const MONDAY = 1
+  const WEDNESDAY = 3
+  /** Monday and Wednesday at 10:00 and at 18:00 for 30 minutes, the later one 18:30 on Monday. */
+  function slotRule(overrides: Partial<VariantRule> = {}): VariantRule {
+    return {
+      ...rule({ weekdays: [MONDAY, WEDNESDAY] }),
+      slots: [{ slot: 1, startMinutes: 1080, durationMin: 30, title: 'Evening' }],
+      dayVariants: [{ weekday: MONDAY, slot: 1, startMinutes: 1110, durationMin: 45 }],
+      ...overrides,
+    }
+  }
+
+  it('moves every time and every variant by the shift, each keeping its length', () => {
+    expect(
+      shiftVariantRule(slotRule(), { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true),
+    ).toEqual({
+      startMinutes: 660,
+      durationMin: 60,
+      slots: [{ slot: 1, startMinutes: 1140, durationMin: 30, title: 'Evening' }],
+      dayVariants: [{ weekday: MONDAY, slot: 1, startMinutes: 1170, durationMin: 45 }],
+    })
+  })
+
+  it('gives every time a new length, and keeps a variant that still names its start', () => {
+    expect(
+      shiftVariantRule(slotRule(), { shiftSeconds: 0, lengthSeconds: 1.5 * HOUR_S }, false),
+    ).toEqual({
+      startMinutes: 600,
+      durationMin: 90,
+      slots: [{ slot: 1, startMinutes: 1080, durationMin: 90, title: 'Evening' }],
+      dayVariants: [{ weekday: MONDAY, slot: 1, startMinutes: 1110 }],
+    })
+  })
+
+  it('drops a variant a new length leaves with only its weekday and slot', () => {
+    const dayVariants = [{ weekday: MONDAY, slot: 1, durationMin: 45 }]
+    const shifted = shiftVariantRule(
+      slotRule({ dayVariants }),
+      { shiftSeconds: 0, lengthSeconds: 1.5 * HOUR_S },
+      false,
+    )
+    expect(shifted?.dayVariants).toEqual([])
+  })
+
+  it('refuses a move that takes any time past midnight, though the series’ own stays', () => {
+    const late = [{ slot: 1, startMinutes: 1410, durationMin: 20 }]
+    expect(
+      shiftVariantRule(
+        slotRule({ slots: late, dayVariants: [] }),
+        { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S },
+        true,
+      ),
+    ).toBeNull()
+  })
+})

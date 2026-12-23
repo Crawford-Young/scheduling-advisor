@@ -22,7 +22,9 @@ import {
 import { localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
+import { SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -207,6 +209,18 @@ describe('saving extra times on a series', () => {
     ])
   })
 
+  // No number is remembered once nothing holds it: the one case it comes back.
+  it('gives a removed time’s number again only when no event was left behind', async () => {
+    const id = await seedSeries()
+    await save(id, { slots: [evening] })
+    await save(id, { slots: [] })
+    expect((await rowsOf(id)).filter((row) => row.seriesSlot === 1)).toEqual([])
+
+    await save(id, { slots: [{ slot: 1, startMinutes: NOON, durationMin: LENGTH }] })
+
+    expect(await storedSeries(id)).toMatchObject({ slots: [{ slot: 1, startMinutes: NOON }] })
+  })
+
   it('moves the series own time and leaves the rows of the other one', async () => {
     const id = await seedSeries()
     await save(id, { slots: [evening] })
@@ -286,5 +300,103 @@ describe('saving extra times on a series', () => {
     expect(new Set(shape(rows).map((line) => line.slice(2)))).toEqual(
       new Set([`${SIX_PM} #1 Evening`, `${NINE} #0 Stretch`]),
     )
+  })
+})
+
+describe('editing one event of a series with two times a day', () => {
+  const MS_PER_MINUTE = 60_000
+  const HOUR = 60
+
+  /** A series at 09:00 and 18:00, and its second upcoming Monday evening event. */
+  async function seedTwo(startMinutes = SIX_PM): Promise<{ id: string; edited: Row }> {
+    const id = await seedSeries()
+    expect(await save(id, { slots: [{ ...evening, startMinutes }] })).toEqual({})
+    const mondays = (await rowsOf(id)).filter(
+      (row) => row.seriesSlot === 1 && row.startAt.getUTCDay() === MONDAY,
+    )
+    return { id, edited: mondays[1]! }
+  }
+
+  /** The edited event's times, its start moved by `minutes`. */
+  function movedBy(row: Row, minutes: number, length = LENGTH): object {
+    const start = row.startAt.getTime() + minutes * MS_PER_MINUTE
+    return {
+      eventId: row.id,
+      startAt: new Date(start).toISOString(),
+      endAt: new Date(start + length * MS_PER_MINUTE).toISOString(),
+    }
+  }
+
+  it('"All in series" moves both times by the same minutes', async () => {
+    const { id, edited } = await seedTwo()
+
+    const result = await updateSeriesOccurrencesFor(OWNER, movedBy(edited, HOUR))
+
+    expect(result).toHaveProperty('data')
+    expect(shape(await rowsOf(id))).toEqual([
+      `${MONDAY} ${SIX_PM + HOUR} #1 Evening`,
+      `${MONDAY} ${NINE + HOUR} #0 Stretch`,
+      `${WEDNESDAY} ${SIX_PM + HOUR} #1 Evening`,
+      `${WEDNESDAY} ${NINE + HOUR} #0 Stretch`,
+    ])
+    expect(await storedSeries(id)).toMatchObject({
+      slots: [{ slot: 1, startMinutes: SIX_PM + HOUR, durationMin: LENGTH }],
+    })
+    // The rule matches the rows it moved: the sweep adds nothing beside them.
+    const before = (await rowsOf(id)).length
+    await generateEvents(OWNER)
+    expect(await rowsOf(id)).toHaveLength(before)
+  })
+
+  it('"All in series" refuses a move that takes the other time past midnight', async () => {
+    const late = 23 * HOUR
+    const { id } = await seedTwo(late)
+    const before = shape(await rowsOf(id))
+    const morning = (await rowsOf(id)).filter((row) => row.seriesSlot === 0)[1]!
+
+    const result = await updateSeriesOccurrencesFor(OWNER, movedBy(morning, 2 * HOUR))
+
+    expect(result).toEqual({ error: SERIES_VARIANT_SLOT_ERROR })
+    expect(shape(await rowsOf(id))).toEqual(before)
+  })
+
+  it('"All in series" leaves a new title off the time that has its own', async () => {
+    const { id, edited } = await seedTwo()
+
+    await updateSeriesOccurrencesFor(OWNER, { eventId: edited.id, fields: { title: 'Yoga' } })
+
+    expect(shape(await rowsOf(id))).toEqual([
+      `${MONDAY} ${SIX_PM} #1 Evening`,
+      `${MONDAY} ${NINE} #0 Yoga`,
+      `${WEDNESDAY} ${SIX_PM} #1 Evening`,
+      `${WEDNESDAY} ${NINE} #0 Yoga`,
+    ])
+  })
+
+  it('"Every <Weekday>" moves and names that weekday’s edited time alone', async () => {
+    const { id, edited } = await seedTwo()
+
+    const result = await updateSeriesDayFor(OWNER, { ...movedBy(edited, HOUR), title: 'Late' })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    expect(shape(await rowsOf(id))).toEqual([
+      `${MONDAY} ${SIX_PM + HOUR} #1 Late`,
+      `${MONDAY} ${NINE} #0 Stretch`,
+      `${WEDNESDAY} ${SIX_PM} #1 Evening`,
+      `${WEDNESDAY} ${NINE} #0 Stretch`,
+    ])
+    expect(await storedSeries(id)).toMatchObject({
+      dayVariants: [{ weekday: MONDAY, slot: 1, title: 'Late', startMinutes: SIX_PM + HOUR }],
+    })
+  })
+
+  it('"Every <Weekday>" refuses the start the day’s other time has, writing nothing', async () => {
+    const { id, edited } = await seedTwo()
+    const before = shape(await rowsOf(id))
+
+    const result = await updateSeriesDayFor(OWNER, movedBy(edited, NINE - SIX_PM))
+
+    expect(result).toEqual({ error: SERIES_SLOT_CLASH_ERROR })
+    expect(shape(await rowsOf(id))).toEqual(before)
   })
 })
