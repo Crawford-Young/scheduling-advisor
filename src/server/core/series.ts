@@ -57,6 +57,7 @@ import {
   keptBlockIds,
   withBlocksShared,
   withBlocksUnshared,
+  withoutPlans,
   withStoredShared,
 } from '@/server/core/shared-blocks'
 import { createSharingFor } from '@/server/duplicate-sharing'
@@ -450,14 +451,20 @@ export function ruleAsRead(read: SeriesRule): SQL {
 /**
  * The series row still holds the sharing as `read`, for a write that copies it
  * onto rebuilt rows or a weekday's first own blocks. Beside `ruleAsRead`, so
- * `ruleWriteHeld` fails the batch on either.
+ * `ruleWriteHeld` fails the batch on either. A save that writes no blocks
+ * (`keepsBlocks`) lets a check-in step their plan meanwhile: the sessions it
+ * rebuilds from the older plan catch up at the next check-in.
  */
-function seriesSharingAsRead(read: SeriesRow): SQL {
+function seriesSharingAsRead(read: SeriesRow, keepsBlocks = false): SQL {
+  const { details } = read
+  const planMayStep = keepsBlocks && details.some(({ kind }) => kind === 'exercise')
   return allOf(
     eq(eventSeries.visibility, read.visibility),
     eq(eventSeries.locationVisible, read.locationVisible),
     eq(eventSeries.descriptionVisible, read.descriptionVisible),
-    eq(eventSeries.details, read.details),
+    planMayStep
+      ? sql`${withoutPlans(eventSeries.details)} = ${withoutPlans(blocksSql(details))}`
+      : eq(eventSeries.details, details),
   )
 }
 
@@ -1103,7 +1110,8 @@ async function withHandCuts(
  * in `read` has changed since, so the rows planned from it are never written
  * without the change. It goes right before the DELETE and locks the rows that
  * takes (`removed`): an edit made meanwhile either is seen here or finds its
- * row gone. A row the DELETE does not take, removed or kept, passes.
+ * row gone. A row the DELETE does not take, removed or kept, passes, and so does
+ * one whose plan alone moved: a planned row takes the plan of the series.
  */
 function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
@@ -1112,19 +1120,24 @@ function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'p
       { visibility, locationVisible, descriptionVisible, details },
     ]),
   )
-  const stored = sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible}, 'details', ${events.details})`
   const standing = db
     .select({
-      changed: sql<boolean>`${JSON.stringify(asRead)}::jsonb -> ${events.id}::text <> ${stored}`.as(
-        'changed',
-      ),
+      // Null for a row not in `read`: one the sweep added since passes.
+      before: sql`${JSON.stringify(asRead)}::jsonb -> ${events.id}::text`.as('before'),
+      sharing:
+        sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible})`.as(
+          'sharing',
+        ),
+      blocks: sql`${withoutPlans(events.details)}`.as('blocks'),
     })
     .from(events)
     .where(removed)
     .for('update')
     .as('standing')
+  const { before, sharing, blocks } = standing
+  const changed = sql`${before} is not null and (${before} - 'details' <> ${sharing} or ${withoutPlans(sql`${before} -> 'details'`)} <> ${blocks})`
   return db
-    .select({ held: sql<number>`1 / (count(*) filter (where ${standing.changed}) = 0)::int` })
+    .select({ held: sql<number>`1 / (count(*) filter (where ${changed}) = 0)::int` })
     .from(standing)
 }
 
@@ -1615,7 +1628,11 @@ async function editRule(
         .update(eventSeries)
         .set({ ...values, generatedThrough: mark, updatedAt: SERIES_STAMP })
         .where(
-          allOf(ownSeriesRow(seriesId, userId), ruleAsRead(current), seriesSharingAsRead(current)),
+          allOf(
+            ownSeriesRow(seriesId, userId),
+            ruleAsRead(current),
+            seriesSharingAsRead(current, values.details === undefined),
+          ),
         )
         .returning(),
       // The commit point (#851): a rule, or sharing the planned rows were given,

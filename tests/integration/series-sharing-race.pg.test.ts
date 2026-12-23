@@ -10,7 +10,8 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { events } from '@/db/schema'
+import { events, eventSeries } from '@/db/schema'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { keepHandCuts } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
@@ -94,6 +95,104 @@ describe('a rule change', () => {
 
     expect(ran()).toBe(true)
     expect(shares(await sessionOn(seriesId, HAND))).toBe('private location description n1 n2')
+  })
+
+  it('goes through beside a session added after the read', async () => {
+    const seriesId = await seedSeries()
+    const hand = await sessionOn(seriesId, HAND)
+    let addedId = ''
+    const ran = justBefore(SERIES_ROW_UPDATE, async () => {
+      const startAt = new Date(hand.startAt!.getTime() + 60_000)
+      const [added] = await db
+        .insert(events)
+        .values({ ...hand, id: undefined, startAt })
+        .returning({ id: events.id })
+      addedId = added!.id
+    })
+
+    expect(await save(seriesId)).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect((await sessionsOf(seriesId)).map(({ id }) => id)).not.toContain(addedId)
+  })
+
+  /** The series' own blocks written while the save is on its way. */
+  const rewrite = (seriesId: string, details: DetailBlock[]) =>
+    db.update(eventSeries).set({ details }).where(eq(eventSeries.id, seriesId))
+
+  it.each([
+    ['a block switched off', [note('n1', false), note('n2', true)]],
+    ['a block removed', [note('n1', true)]],
+    ['a block added', [note('n1', true), note('n2', true), note('n3', false)]],
+    ['new text in a block', [{ ...note('n1', true), text: 'New text' }, note('n2', true)]],
+  ])('writes nothing when the series had %s after it was read', async (_, details) => {
+    const seriesId = await seedSeries()
+    const before = await sessionsOf(seriesId)
+    const ran = justBefore(SERIES_ROW_UPDATE, () => rewrite(seriesId, details))
+
+    expect(await save(seriesId)).toEqual({
+      error: expect.stringContaining('Save again to retry'),
+    })
+
+    expect(ran()).toBe(true)
+    expect(await seriesRow(seriesId)).toMatchObject({ details })
+    expect(await sessionsOf(seriesId)).toEqual(before)
+  })
+
+  /** The exercise block, its one item held `holdSec` long. */
+  const exercise = (holdSec: number, shared: boolean): DetailBlock => ({
+    id: 'ex',
+    kind: 'exercise',
+    shared,
+    plan: {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [
+            { id: 'plank', name: 'Plank', dose: { kind: 'hold', holds: 3, holdSec }, cues: [] },
+          ],
+        },
+      ],
+    },
+  })
+
+  it.each([
+    ['the series', rewrite],
+    [
+      'a session',
+      (seriesId: string, details: DetailBlock[]) => change(seriesId, HAND, { details }),
+    ],
+  ])('goes through beside a stepped plan of %s, not beside its block unshared', async (_, step) => {
+    const seriesId = await seedSeries({ series: { details: [exercise(30, true)] } })
+    const stepped = justBefore(SERIES_ROW_UPDATE, () => step(seriesId, [exercise(33, true)]))
+    expect(await save(seriesId)).toHaveProperty('data')
+    expect(stepped()).toBe(true)
+    restoreFetch()
+
+    const cut = justBefore(SERIES_ROW_UPDATE, () => step(seriesId, [exercise(33, false)]))
+    expect(
+      await updateSeriesFor(OWNER, { id: seriesId, startMinutes: NEW_START_MINUTES + 60 }),
+    ).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(cut()).toBe(true)
+    expect(await seriesRow(seriesId)).toMatchObject({ startMinutes: NEW_START_MINUTES })
+  })
+
+  it('that writes the blocks too writes nothing over ones changed meanwhile', async () => {
+    const seriesId = await seedSeries({ series: { details: [exercise(30, true)] } })
+    const details = [exercise(33, true)]
+    const ran = justBefore(SERIES_ROW_UPDATE, () => rewrite(seriesId, details))
+
+    expect(
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        startMinutes: NEW_START_MINUTES,
+        details: [exercise(30, true)],
+      }),
+    ).toEqual({ error: expect.stringContaining('Save again to retry') })
+
+    expect(ran()).toBe(true)
+    expect(await seriesRow(seriesId)).toMatchObject({ details })
   })
 })
 

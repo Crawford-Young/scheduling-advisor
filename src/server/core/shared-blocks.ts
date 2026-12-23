@@ -26,6 +26,11 @@ export function withBlocksShared(list: Column | SQL, shared: SQL): SQL {
   return withBlocksUnshared(list, sql`false`, shared)
 }
 
+/** `list` (jsonb) without the plan of its exercise block: what a session's check-in may step in it. */
+export function withoutPlans(list: Column | SQL): SQL {
+  return sql`coalesce((select jsonb_agg(block - 'plan' order by place) from jsonb_array_elements(${list}) with ordinality as listed(block, place)), '[]'::jsonb)`
+}
+
 /** The blocks of `sent` as jsonb. */
 export function blocksSql(sent: readonly DetailBlock[]): SQL {
   return sql`${JSON.stringify(sent)}::jsonb`
