@@ -23,7 +23,7 @@ import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
-import { changedSharing, sharingSeed } from '@/lib/changed-sharing'
+import { changedDetails, changedSharing, sharedChanges, sharingSeed } from '@/lib/changed-sharing'
 import { sameDetails } from '@/lib/detail-blocks-draft'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
@@ -31,7 +31,7 @@ import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import type { SeriesFreq } from '@/lib/schemas/series'
+import type { SeriesFreq, UpdateSeries } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -186,6 +186,24 @@ function changedDayVariants(
     })
 }
 
+/**
+ * The blocks whose Shared "Per day" changed on each weekday it sends with a list
+ * of its own; no key without one. A weekday that opened with no own list had the
+ * series' blocks.
+ */
+function variantsSharedChanged(
+  sent: readonly DayVariant[],
+  seeded: readonly DayVariant[],
+  seriesDetails: readonly DetailBlock[],
+): Pick<UpdateSeries, 'dayVariantsSharedChanged'> {
+  const changed = sent.flatMap(({ weekday, details }) => {
+    if (details === undefined) return []
+    const opened = seeded.find((variant) => variant.weekday === weekday)?.details ?? seriesDetails
+    return [{ weekday, ids: sharedChanges(details, opened) }]
+  })
+  return changed.length > 0 ? { dayVariantsSharedChanged: changed } : {}
+}
+
 interface ReminderField {
   readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
@@ -317,7 +335,7 @@ export function useEventActions({
           ? { fixed: values.fixed }
           : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
-        ...(values.details !== undefined ? { details: values.details } : {}),
+        ...changedDetails(values.details, seededDetails),
         ...reminderField(values),
       }).catch(noticeOrThrow)
       if (result === NOTICED) return
@@ -817,13 +835,14 @@ export function useSeriesActions({
         ...rule,
         ...changedSharing(values, seededSharing),
         // Present only when the dialog's list changed; absent leaves it stored.
-        ...(values.details !== undefined ? { details: values.details } : {}),
+        ...changedDetails(values.details, seededDetails),
         ...changedSeriesFlags(values, seededFlags, seededTarget),
         ...reminderField(values),
         // Present only when the switch changed: a switch-only save touches no occurrence.
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
         // The weekdays "Per day" changed alone: absent keeps the stored list.
         ...(dayVariants.length > 0 ? { dayVariants } : {}),
+        ...variantsSharedChanged(dayVariants, seededVariants, seededDetails),
       }).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {

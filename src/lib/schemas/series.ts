@@ -6,7 +6,7 @@ import {
   MAX_LOCATION_LENGTH,
   MAX_TITLE_LENGTH,
 } from '@/lib/schemas/event'
-import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
+import { detailBlocksSchema, sharedChangedSchema } from '@/lib/schemas/detail-blocks'
 import { storableDateSchema } from '@/lib/schemas/instant'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
@@ -16,6 +16,7 @@ import {
   MIN_START_MINUTES,
   MIN_WEEKDAY,
   dayVariantsSchema,
+  weekdaySchema,
 } from '@/lib/schemas/series-variants'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
@@ -242,10 +243,17 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // Partial base + id — the action merges onto the fetched row and revalidates
 // against the full createSeriesSchema, so the per-freq rules apply post-merge.
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
-// starts without it, and it is written only when sent.
-export const updateSeriesSchema = seriesBaseShape
-  .partial()
-  .extend({ id: z.uuid(), usesGear: z.boolean().optional() })
+// starts without it, and it is written only when sent. The two `…SharedChanged`
+// name the blocks whose Shared the form changed, a weekday's own list by itself.
+export const updateSeriesSchema = seriesBaseShape.partial().extend({
+  id: z.uuid(),
+  usesGear: z.boolean().optional(),
+  detailsSharedChanged: sharedChangedSchema.optional(),
+  dayVariantsSharedChanged: z
+    .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
+    .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
+    .optional(),
+})
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's

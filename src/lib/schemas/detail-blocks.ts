@@ -52,6 +52,13 @@ export function isHttpsUrl(value: string): boolean {
 
 const blockIdSchema = boundedText(MAX_BLOCK_ID_LENGTH)
 
+/**
+ * The ids of the blocks whose Shared the person changed in the form that sends
+ * the list: the server keeps the stored flag of every other one
+ * (`keepStoredShared`). Never stored.
+ */
+export const sharedChangedSchema = z.array(blockIdSchema).max(MAX_DETAIL_BLOCKS)
+
 // Per-detail visibility (cybond-specs#8): whether a viewer who sees the event
 // in full also sees this block. A block stored before the flag existed has no
 // key and reads as not shared, so no stored list is invalidated.

@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
+import {
+  createEventSchema,
+  deleteEventSchema,
+  eventChangeSchema,
+  updateEventSchema,
+} from '@/lib/schemas/event'
 
 describe('createEventSchema — fixed', () => {
   it('accepts and passes through fixed', () => {
@@ -270,6 +275,19 @@ describe('event schemas — details', () => {
         details: [{ id: 'l', kind: 'link', label: 'Site', url: 'http://example.com' }],
       }).success,
     ).toBe(false)
+  })
+
+  it('updateEventSchema takes the ids of the blocks whose Shared changed; a create has none', () => {
+    const update = { id: '11111111-1111-4111-8111-111111111111', details }
+    const r = updateEventSchema.safeParse({ ...update, detailsSharedChanged: ['n1'] })
+    expect(r.success && r.data.detailsSharedChanged).toEqual(['n1'])
+    for (const ids of ['n1', [''], Array.from({ length: 21 }, (_, i) => `n${i}`)]) {
+      expect(updateEventSchema.safeParse({ ...update, detailsSharedChanged: ids }).success).toBe(
+        false,
+      )
+    }
+    expect(createEventSchema.shape).not.toHaveProperty('detailsSharedChanged')
+    expect(eventChangeSchema.shape).not.toHaveProperty('detailsSharedChanged')
   })
 
   it('updateEventSchema accepts valid details and rejects an invalid list', () => {

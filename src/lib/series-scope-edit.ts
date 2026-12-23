@@ -3,7 +3,7 @@
 // Pure and client-safe. Day math reads LOCAL Date getters (local-wall-clock).
 import type { EventFormValues } from '@/components/forms/event-form-dialog'
 import { editTimeFields, wallClockSlotStart } from '@/components/forms/event-form-submit'
-import { changedSharing, type SharingSeed } from '@/lib/changed-sharing'
+import { changedDetails, changedSharing, type SharingSeed } from '@/lib/changed-sharing'
 import { slotEnd, zonedWallClock } from '@/lib/series-generation'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -25,12 +25,13 @@ export interface SeriesScopeRow {
 }
 
 /**
- * Fixed and the sharing as the edit dialog opened with them. A save measures
+ * Fixed, the sharing and the detail blocks as the edit dialog opened with them. A save measures
  * them against this, never against the live row, which can be refreshed under
  * the open dialog.
  */
 export interface EditSeed extends SharingSeed {
   readonly fixed: boolean
+  readonly details: readonly DetailBlock[]
 }
 
 /** The fill fields "All in series" writes (`seriesOccurrenceFieldsSchema`). */
@@ -44,6 +45,8 @@ export interface SeriesScopeFields {
   readonly descriptionVisible?: boolean
   readonly fixed?: boolean
   readonly details?: readonly DetailBlock[]
+  /** Sent with every `details`: the blocks whose Shared the person changed. */
+  readonly detailsSharedChanged?: readonly string[]
   readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
 
@@ -88,10 +91,11 @@ function changedFields(
 ): SeriesScopeFields {
   // The sharing and Fixed against the dialog's seed, not the row: a level or a
   // lock set elsewhere since it opened stands (#945).
-  const fields: { -readonly [K in keyof SeriesScopeFields]: SeriesScopeFields[K] } = changedSharing(
-    values,
-    seed,
-  )
+  const fields: { -readonly [K in keyof SeriesScopeFields]: SeriesScopeFields[K] } = {
+    ...changedSharing(values, seed),
+    // The dialog emits `details` only when the list changed.
+    ...changedDetails(values.details, seed.details),
+  }
   if (values.title !== row.title) fields.title = values.title
   const description = values.description ?? null
   if (description !== (row.description ?? null)) fields.description = description
@@ -100,8 +104,6 @@ function changedFields(
   const color = values.color ?? null
   if (color !== (row.color ?? null)) fields.color = color
   if (values.fixed !== undefined && values.fixed !== seed.fixed) fields.fixed = values.fixed
-  // The dialog emits `details` only when the list changed.
-  if (values.details !== undefined) fields.details = values.details
   if (
     values.remindMinutesBefore !== undefined &&
     values.remindMinutesBefore !== (row.remindMinutesBefore ?? null)

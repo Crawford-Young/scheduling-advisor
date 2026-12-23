@@ -243,6 +243,15 @@ describe('loosensSharing', () => {
     expect(loosensSharing(before, { details: [] })).toBe(false)
   })
 
+  it('counts only the blocks the save names as changed, when it names them', () => {
+    const before = sharing({ details: [note('n1', false), note('n2', false)] })
+    const details = [note('n1', true), note('n2', false)]
+
+    expect(loosensSharing(before, { details, detailsSharedChanged: [] })).toBe(false)
+    expect(loosensSharing(before, { details, detailsSharedChanged: ['n2'] })).toBe(false)
+    expect(loosensSharing(before, { details, detailsSharedChanged: ['n1'] })).toBe(true)
+  })
+
   it('is true when one part shares more though another shares less', () => {
     expect(
       loosensSharing(sharing({ locationVisible: false }), {

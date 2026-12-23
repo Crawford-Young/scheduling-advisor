@@ -311,6 +311,65 @@ describe('"All in series" and what the other sessions keep', () => {
     expect(call.params.slice(0, 4)).toEqual([EVENT, list, JSON.stringify(['n1']), list])
   })
 
+  describe('a save that names the blocks whose Shared changed', () => {
+    const seriesUpdate = (): Call =>
+      proxy.calls.find(({ sql }) => sql.startsWith('update "event_series"'))!
+    const blockList = (value: unknown) => JSON.stringify(value)
+
+    it('a block it did not name: the series keeps its flag, every session its own', async () => {
+      stored({ series: { details: [note(false)] }, edited: { details: [note(true)] } })
+      await save({ details: [{ ...note(true), text: 'Towels' }], detailsSharedChanged: [] })
+
+      const list = blockList([{ ...note(false), text: 'Towels' }])
+      expect(seriesUpdate().params).toContain(list)
+      const [{ set, call }, ...others] = occurrenceUpdates() as [{ set: string; call: Call }]
+      const flags =
+        /\(select jsonb_agg\(case when .*? then block \|\| '\{"shared": false\}'::jsonb when .*? then block \|\| '\{"shared": true\}'::jsonb else block end order by place\)/g
+      expect(set.match(flags)).toHaveLength(2)
+      const ids = blockList(['n1'])
+      expect(call.params.slice(0, 7)).toEqual([EVENT, ids, ids, list, ids, ids, list])
+      // It switched nothing off.
+      expect(others).toEqual([])
+      expect(set).not.toContain('shared_changed')
+      expect(seriesUpdate().sql).not.toContain('shared_changed')
+    })
+
+    it('a block the series has not: the edited session’s flag; one neither has: as sent', async () => {
+      stored({ series: { details: [] }, edited: { details: [note(false)] } })
+      await save({ details: [note(true), note(true, 'new')], detailsSharedChanged: [] })
+
+      expect(seriesUpdate().params).toContain(blockList([note(false), note(true, 'new')]))
+    })
+
+    it('a block it named goes on or off as sent, and one switched off reaches the other rows', async () => {
+      stored({ series: { details: [note(true), note(false, 'n2')] } })
+      const sent = [note(false), note(true, 'n2')]
+      await save({ details: sent, detailsSharedChanged: ['n1', 'n2'] })
+
+      expect(seriesUpdate().params).toContain(blockList(sent))
+      expect(occurrenceUpdates()).toHaveLength(2)
+      expect(occurrenceUpdates()[1]!.call.params).toContain(blockList(['n1']))
+      expect(occurrenceUpdates()[1]!.call.params).not.toContain(blockList(['n1', 'n2']))
+    })
+
+    it('a block it named that stays on in the series: a session that has it off keeps it off', async () => {
+      stored({ edited: { details: [note(false)] } })
+      await save({ details: [note(true)], detailsSharedChanged: ['n1'] })
+
+      const [{ set, call }] = occurrenceUpdates() as [{ set: string; call: Call }]
+      expect(set).toMatch(/^"details" = CASE WHEN "events"."id" = \? THEN \?::jsonb ELSE \(select /)
+      const list = blockList([note(true)])
+      expect(call.params.slice(0, 4)).toEqual([EVENT, list, blockList(['n1']), list])
+    })
+
+    it('a list sent empty clears it', async () => {
+      stored()
+      await save({ details: [], detailsSharedChanged: [] })
+
+      expect(sets()).toEqual(['"details" = ?'])
+    })
+  })
+
   it('writes the plain value where no row can have a stricter one of its own', async () => {
     stored({ series: { locationVisible: false, descriptionVisible: false, details: [] } })
     await save({

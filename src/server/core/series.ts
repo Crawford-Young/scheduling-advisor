@@ -17,12 +17,14 @@ import {
   deleteSeriesSchema,
   keptFixedOccurrencesSchema,
   type CreateSeries,
+  type UpdateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { NOT_FOUND } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { keepStoredShared } from '@/lib/changed-sharing'
+import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { visibilitySchema } from '@/lib/schemas/visibility'
 import {
@@ -271,9 +273,14 @@ export function isOneOf(blockIds: readonly string[]): SQL {
   return sql`${JSON.stringify(blockIds)}::jsonb @> jsonb_build_array(block -> 'id')`
 }
 
-/** The blocks of `list` (jsonb) in their order, `shared` off on each `block` that `unshared` holds for. */
-export function withBlocksUnshared(list: Column | SQL, unshared: SQL): SQL {
-  return sql`(select jsonb_agg(case when ${unshared} then block || '{"shared": false}'::jsonb else block end order by place) from jsonb_array_elements(${list}) with ordinality as listed(block, place))`
+/**
+ * The blocks of `list` (jsonb) in their order, `shared` off on each `block` that
+ * `unshared` holds for, and on where `shared` does.
+ */
+export function withBlocksUnshared(list: Column | SQL, unshared: SQL, shared?: SQL): SQL {
+  const on =
+    shared === undefined ? sql`` : sql` when ${shared} then block || '{"shared": true}'::jsonb`
+  return sql`(select jsonb_agg(case when ${unshared} then block || '{"shared": false}'::jsonb${on} else block end order by place) from jsonb_array_elements(${list}) with ordinality as listed(block, place))`
 }
 
 /** This series' fixed occurrences, whatever their status or time. */
@@ -440,6 +447,26 @@ function mergeSentVariants(
     ...stored.filter((variant) => !named.has(variant.weekday)),
     ...sent.filter(ownsAField),
   ].sort((a, b) => a.weekday - b.weekday)
+}
+
+/**
+ * `sent` with the stored Shared on each block of a weekday's own list that
+ * `changed` does not name for it (`keepStoredShared`). A weekday that had no
+ * list of its own had the series' blocks.
+ */
+function variantsKeepingShared(
+  sent: readonly DayVariant[],
+  stored: { readonly dayVariants: readonly DayVariant[]; readonly details: DetailBlock[] },
+  changed: NonNullable<UpdateSeries['dayVariantsSharedChanged']>,
+): DayVariant[] {
+  return sent.map((variant) => {
+    if (variant.details === undefined) return variant
+    const on = ({ weekday }: { readonly weekday: number }) => weekday === variant.weekday
+    const own = stored.dayVariants.find(on)?.details
+    const before = own === undefined ? stored.details : parseStoredDetails(own, 'series')
+    const ids = changed.find(on)?.ids ?? []
+    return { ...variant, details: keepStoredShared(variant.details, before, ids) }
+  })
 }
 
 /**
@@ -1489,11 +1516,29 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, usesGear, ...fields } = parsed.data
+  const { id, usesGear, detailsSharedChanged, dayVariantsSharedChanged, ...sent } = parsed.data
 
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
   if (!current) return { error: NOT_FOUND }
+
+  // A form's blocks keep the stored Shared where the person did not change it.
+  const storedDetails = parseStoredDetails(current.details, 'series')
+  const fields = {
+    ...sent,
+    ...(sent.details === undefined
+      ? {}
+      : { details: keepStoredShared(sent.details, storedDetails, detailsSharedChanged) }),
+    ...(sent.dayVariants === undefined || dayVariantsSharedChanged === undefined
+      ? {}
+      : {
+          dayVariants: variantsKeepingShared(
+            sent.dayVariants,
+            { ...current, details: storedDetails },
+            dayVariantsSharedChanged,
+          ),
+        }),
+  }
 
   // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
   // partial payload can enforce

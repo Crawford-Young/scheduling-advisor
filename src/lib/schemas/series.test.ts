@@ -619,6 +619,21 @@ describe('series schemas — details', () => {
     ).toBe(false)
   })
 
+  it('updateSeriesSchema takes the ids of the blocks whose Shared changed, a weekday’s own too', () => {
+    const update = { id: '11111111-1111-4111-8111-111111111111', details }
+    const changed = {
+      detailsSharedChanged: ['n1'],
+      dayVariantsSharedChanged: [{ weekday: 1, ids: ['n1'] }],
+    }
+    const r = updateSeriesSchema.safeParse({ ...update, ...changed })
+    expect(r.success && r.data).toMatchObject(changed)
+    for (const day of [{ weekday: 7, ids: [] }, { weekday: 1 }, { weekday: 1, ids: [''] }]) {
+      expect(
+        updateSeriesSchema.safeParse({ ...update, dayVariantsSharedChanged: [day] }).success,
+      ).toBe(false)
+    }
+  })
+
   it('updateSeriesSchema accepts valid details and rejects an invalid list', () => {
     const id = crypto.randomUUID()
     expect(updateSeriesSchema.safeParse({ id, details }).success).toBe(true)

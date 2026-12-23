@@ -9,11 +9,20 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { changedSharing, sharingSeed, type SharingSeed } from '@/lib/changed-sharing'
+import {
+  changedDetails,
+  changedSharing,
+  sharedChanges,
+  sharingSeed,
+  type SharingSeed,
+} from '@/lib/changed-sharing'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { seriesScopeEdit } from '@/lib/series-scope-edit'
+import { updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
+  note,
   OWNER,
   resetOwner,
   seedSeries,
@@ -21,6 +30,7 @@ import {
   sessionOn,
   shares,
   sharesOn,
+  weekdayOf,
 } from './series-sharing-fixture'
 
 const EDITED = 3
@@ -74,7 +84,7 @@ describe('a title-only save from a form opened before the sharing got stricter',
   it('"All in series" leaves the series and its sessions at the stricter sharing', async () => {
     const seriesId = await seedSeries()
     const opened = await sessionOn(seriesId, EDITED)
-    const seeded = { fixed: opened.fixed, ...sharingSeed(opened) }
+    const seeded = { fixed: opened.fixed, ...sharingSeed(opened), details: opened.details }
     const values = {
       title: TITLE,
       startAt: opened.startAt!.toISOString(),
@@ -83,7 +93,8 @@ describe('a title-only save from a form opened before the sharing got stricter',
       color: opened.color,
       location: opened.location,
       description: opened.description,
-      ...seeded,
+      fixed: opened.fixed,
+      ...sharingSeed(opened),
     }
 
     await makeStricter(seriesId)
@@ -106,4 +117,141 @@ describe('a title-only save from a form opened before the sharing got stricter',
     await expectStricterWithNewTitle(seriesId)
     expect((await sessionOn(seriesId, LATER)).title).toBe(TITLE)
   })
+})
+
+// The form opened with n1 and n2 shared; n1 was unshared elsewhere since. The
+// person gave n1 a new text, switched n2 off and added a shared block.
+describe('a save of the blocks from a form opened before one was unshared', () => {
+  const RETEXTED: DetailBlock[] = [{ ...note('n1', true), text: 'New text' }]
+  const EDITED_BLOCKS: DetailBlock[] = [...RETEXTED, note('n2', false), note('new', true)]
+
+  async function unshareFirst(seriesId: string): Promise<void> {
+    expect(
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        details: [note('n1', false), note('n2', true)],
+        detailsSharedChanged: ['n1'],
+      }),
+    ).toHaveProperty('data')
+    expect(await sharesOn(seriesId, [EDITED, LATER])).toEqual({
+      [EDITED]: 'friends location description n2',
+      [LATER]: 'friends location description n2',
+    })
+  }
+
+  function expectBlocks(row: { readonly details: readonly DetailBlock[] }): void {
+    expect(row.details).toEqual([
+      { ...note('n1', false), text: 'New text' },
+      note('n2', false),
+      note('new', true),
+    ])
+  }
+
+  it('"This event" keeps it unshared, with the new text', async () => {
+    const seriesId = await seedSeries()
+    const opened = await sessionOn(seriesId, EDITED)
+    await unshareFirst(seriesId)
+
+    expect(
+      await updateEventFor(OWNER, {
+        id: opened.id,
+        ...changedDetails(EDITED_BLOCKS, opened.details),
+      }),
+    ).toHaveProperty('data')
+
+    expectBlocks(await sessionOn(seriesId, EDITED))
+    expect(await sharesOn(seriesId, [LATER])).toEqual({
+      [LATER]: 'friends location description n2',
+    })
+  })
+
+  it('"Edit series" keeps it unshared, on a weekday’s own blocks too', async () => {
+    const seriesId = await seedSeries()
+    const weekday = weekdayOf(EDITED)
+    const own = (details: DetailBlock[]) => ({ dayVariants: [{ weekday, details }] })
+    expect(
+      await updateSeriesFor(OWNER, { id: seriesId, ...own([note('n1', true), note('n2', true)]) }),
+    ).toHaveProperty('data')
+    const opened = await seriesRow(seriesId)
+    expect(
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        details: [note('n1', false), note('n2', true)],
+        detailsSharedChanged: ['n1'],
+        ...own([note('n1', false), note('n2', true)]),
+        dayVariantsSharedChanged: [{ weekday, ids: ['n1'] }],
+      }),
+    ).toHaveProperty('data')
+
+    expect(
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        ...changedDetails(EDITED_BLOCKS, opened.details),
+        ...own(EDITED_BLOCKS),
+        dayVariantsSharedChanged: [
+          { weekday, ids: sharedChanges(EDITED_BLOCKS, opened.dayVariants[0]!.details!) },
+        ],
+      }),
+    ).toHaveProperty('data')
+
+    const series = await seriesRow(seriesId)
+    expectBlocks(series)
+    expectBlocks({ details: series.dayVariants[0]!.details! })
+    // Its sessions keep their own blocks; the one it switched off goes off there.
+    expect(await sharesOn(seriesId, [EDITED, LATER])).toEqual({
+      [EDITED]: 'friends location description',
+      [LATER]: 'friends location description',
+    })
+  })
+
+  it('"All in series" keeps it unshared on the series and every session', async () => {
+    const seriesId = await seedSeries()
+    const opened = await sessionOn(seriesId, EDITED)
+    await unshareFirst(seriesId)
+    // One session shares it again, by hand.
+    const byHand = await sessionOn(seriesId, LATER)
+    expect(
+      await updateEventFor(OWNER, {
+        id: byHand.id,
+        details: [note('n1', true), note('n2', true)],
+        detailsSharedChanged: ['n1'],
+      }),
+    ).toHaveProperty('data')
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, {
+        eventId: opened.id,
+        fields: changedDetails(EDITED_BLOCKS, opened.details),
+      }),
+    ).toHaveProperty('data')
+
+    expectBlocks(await seriesRow(seriesId))
+    expectBlocks(await sessionOn(seriesId, EDITED))
+    expectBlocks(await sessionOn(seriesId, LATER + 1))
+    expect((await sessionOn(seriesId, LATER)).details).toEqual([
+      ...RETEXTED,
+      note('n2', false),
+      note('new', true),
+    ])
+  })
+
+  it.each(['event', 'series', 'all'] as const)(
+    'a block removed in the form stays removed (%s)',
+    async (path) => {
+      const seriesId = await seedSeries()
+      const opened = await sessionOn(seriesId, EDITED)
+      await unshareFirst(seriesId)
+      const blocks = changedDetails([note('n2', true)], opened.details)
+      const save = {
+        event: () => updateEventFor(OWNER, { id: opened.id, ...blocks }),
+        series: () => updateSeriesFor(OWNER, { id: seriesId, ...blocks }),
+        all: () => updateSeriesOccurrencesFor(OWNER, { eventId: opened.id, fields: blocks }),
+      }[path]
+      expect(await save()).toHaveProperty('data')
+
+      const saved =
+        path === 'series' ? await seriesRow(seriesId) : await sessionOn(seriesId, EDITED)
+      expect(saved.details).toEqual([note('n2', true)])
+    },
+  )
 })

@@ -26,7 +26,7 @@ const DAYS_PER_WEEK = MAX_WEEKDAY - MIN_WEEKDAY + 1
 export const MAX_DAY_VARIANTS = DAYS_PER_WEEK * (MAX_SERIES_SLOTS + 1)
 
 const slotSchema = z.number().int().min(MIN_SLOT_NUMBER).max(MAX_SLOT_NUMBER)
-const weekdaySchema = z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY)
+export const weekdaySchema = z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY)
 const titleSchema = z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH)
 const startMinutesSchema = z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES)
 const durationMinSchema = z.number().int().positive()

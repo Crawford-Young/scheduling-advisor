@@ -1178,6 +1178,46 @@ describe('updateSeries', () => {
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
+  it('keeps the stored Shared of the blocks the save does not name, a weekday’s own too', async () => {
+    const note = (id: string, shared: boolean) => ({ id, kind: 'note', text: id, shared })
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        freq: 'daily',
+        weekdays: null,
+        details: [note('n1', false), note('n2', false)],
+        dayVariants: [{ weekday: 1, details: [note('n1', true), note('n2', false)] }],
+      }),
+    ])
+    const sent = [note('n1', true), note('n2', true)]
+
+    await updateSeries({
+      id: VALID_ID,
+      details: sent,
+      detailsSharedChanged: ['n2'],
+      dayVariants: [
+        { weekday: 1, details: [note('n1', false), note('n2', true)] },
+        { weekday: 2, details: sent },
+        { weekday: 3, details: sent },
+        { weekday: 4, title: 'Swim' },
+      ],
+      dayVariantsSharedChanged: [
+        { weekday: 1, ids: [] },
+        { weekday: 2, ids: ['n1'] },
+      ],
+    })
+
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(written.details).toEqual([note('n1', false), note('n2', true)])
+    expect(written.dayVariants).toEqual([
+      { weekday: 1, details: [note('n1', true), note('n2', false)] },
+      { weekday: 2, details: [note('n1', true), note('n2', false)] },
+      { weekday: 3, details: [note('n1', false), note('n2', false)] },
+      { weekday: 4, title: 'Swim' },
+    ])
+    expect(written).not.toHaveProperty('detailsSharedChanged')
+    expect(written).not.toHaveProperty('dayVariantsSharedChanged')
+  })
+
   it('leaves the stored details untouched (not written) when the payload omits them', async () => {
     const stored = [{ id: 'n1', kind: 'note', text: 'Stored' }]
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ details: stored })])

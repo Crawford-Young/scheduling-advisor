@@ -84,10 +84,19 @@ export function keepHandCuts<T extends Sharing>(row: Sharing, before: Sharing, p
 
 /**
  * Whether `change` shares any part more than `before` did. A block only one of
- * the two has is neither: no session has it unshared by hand.
+ * the two has is neither: no session has it unshared by hand. A change that
+ * names its changed blocks (`detailsSharedChanged`) leaves the others' flags.
  */
-export function loosensSharing(before: SharedParts, change: Partial<SharedParts>): boolean {
-  const unshared = new Set(before.details.filter((block) => !block.shared).map(({ id }) => id))
+export function loosensSharing(
+  before: SharedParts,
+  change: Partial<SharedParts> & { readonly detailsSharedChanged?: readonly string[] },
+): boolean {
+  const { detailsSharedChanged: changed } = change
+  const unshared = new Set(
+    before.details
+      .filter((block) => !block.shared && (changed === undefined || changed.includes(block.id)))
+      .map(({ id }) => id),
+  )
   return (
     (change.visibility !== undefined && isStricter(before.visibility, change.visibility)) ||
     (change.locationVisible === true && !before.locationVisible) ||

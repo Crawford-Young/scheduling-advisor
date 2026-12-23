@@ -46,7 +46,7 @@ import {
   VIEW_DAYS,
   type CalendarView,
 } from '@/lib/calendar-view'
-import { changedSharing } from '@/lib/changed-sharing'
+import { changedDetails, changedSharing } from '@/lib/changed-sharing'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -225,11 +225,6 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
   }
 }
 
-/** What a save measures an edit against: `EditSeed`, and the detail blocks. */
-interface OpeningSeed extends EditSeed {
-  readonly details: readonly DetailBlock[]
-}
-
 // Seeds the app-owned EventFormDialog from the library event the popover's Edit
 // action delivered (start/end are already real UTC instants). What is NOT part of
 // the library's CalendarEvent contract comes from the row in the app's own
@@ -240,7 +235,7 @@ interface OpeningSeed extends EditSeed {
 function toEventFormValues(
   e: LibraryCalendarEvent,
   persisted: AppCalendarEvent | undefined,
-  seed: OpeningSeed,
+  seed: EditSeed,
 ): EventFormValues {
   return {
     title: e.title,
@@ -429,7 +424,7 @@ export function CalendarClient({
   // dialog opened with them: a save sends only the ones the person changed, so a stale
   // `fixed: false` never lifts updateEvent's fixed guard on an event fixed since
   // then (#945), and sharing saved elsewhere since then stands.
-  const [editSeed, setEditSeed] = useState<OpeningSeed>(() => openingSeed(undefined))
+  const [editSeed, setEditSeed] = useState<EditSeed>(() => openingSeed(undefined))
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
@@ -557,7 +552,7 @@ export function CalendarClient({
   // What the edit dialog opens with. Sharing the row does not hold (a chip still
   // saving has no row here yet) is the account's defaults, as the server used on
   // create.
-  function openingSeed(persisted: AppCalendarEvent | undefined): OpeningSeed {
+  function openingSeed(persisted: AppCalendarEvent | undefined): EditSeed {
     return {
       fixed: persisted?.fixed ?? false,
       visibility: persisted?.visibility ?? defaultVisibility,
@@ -757,7 +752,7 @@ export function CalendarClient({
   function saveEdit(
     target: LibraryCalendarEvent,
     values: EventFormValues,
-    seed: OpeningSeed,
+    seed: EditSeed,
     persisted: (StoredTime & { readonly title: string }) | undefined,
     keepDraft: () => void,
   ): void {
@@ -781,7 +776,7 @@ export function CalendarClient({
           ? { fixed: values.fixed }
           : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
-        ...(values.details !== undefined ? { details: values.details } : {}),
+        ...changedDetails(values.details, seed.details),
         // Present only while the dialog showed Remind me; absent leaves it stored.
         ...(values.remindMinutesBefore !== undefined
           ? { remindMinutesBefore: values.remindMinutesBefore }

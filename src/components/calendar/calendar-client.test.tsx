@@ -1646,6 +1646,7 @@ describe('CalendarClient — edit persistence', () => {
         locationVisible: false,
         descriptionVisible: true,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+        detailsSharedChanged: [],
         remindMinutesBefore: 30,
       }),
     )
@@ -4091,6 +4092,7 @@ describe('CalendarClient — This event / All in series', () => {
           locationVisible: false,
           descriptionVisible: true,
           details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+          detailsSharedChanged: [],
           remindMinutesBefore: 30,
         },
       }),
@@ -4444,7 +4446,11 @@ describe('CalendarClient — This event / All in series', () => {
       expect(question).toHaveTextContent(LINE)
     })
 
-    it.each<{ readonly name: string; readonly change: Partial<MockEventFormValues> }>([
+    it.each<{
+      readonly name: string
+      readonly change: Partial<MockEventFormValues>
+      readonly series?: Series
+    }>([
       {
         name: 'sharing less',
         change: {
@@ -4462,8 +4468,18 @@ describe('CalendarClient — This event / All in series', () => {
         name: 'a block with new text and the same sharing',
         change: { details: [{ ...N1, text: 'Bring tape' }, N2] },
       },
-    ])('is not there for $name', async ({ change }) => {
-      expect(await questionFor(change)).not.toHaveTextContent(LINE)
+      {
+        name: 'a shared block with new text its series has unshared',
+        change: { details: [N1, { ...N2, text: 'Milk' }] },
+        series: {
+          visibility: 'friends',
+          locationVisible: true,
+          descriptionVisible: false,
+          details: [{ id: 'n2', shared: false }],
+        },
+      },
+    ])('is not there for $name', async ({ change, series }) => {
+      expect(await questionFor(change, {}, series)).not.toHaveTextContent(LINE)
     })
 
     // The sessions are measured against their series, not against the edited one.

@@ -21,6 +21,7 @@ import {
   updateSeriesOccurrencesSchema,
   type SeriesOccurrenceFields,
 } from '@/lib/schemas/event-bulk'
+import { keepStoredShared } from '@/lib/changed-sharing'
 import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { visibilitySchema } from '@/lib/schemas/visibility'
@@ -178,11 +179,14 @@ function ownLength(zone: string, ruleMinutes: number | SQL, ruleSeconds: number 
 // The sharing in `fields` as the occurrences take it: `keepHandCuts` in SQL,
 // row by row. The edited row takes what was sent. Another row a person made
 // stricter by hand, against the series' own sharing `before` the save, keeps
-// that part. A value no row can hold back from is written plain.
+// that part. A value no row can hold back from is written plain. A block the
+// save did not change the Shared of (`keptIds`) keeps each row's own flag, the
+// edited row's too, and the list's on a row that has no such block.
 function sharingFill(
   { visibility, locationVisible, descriptionVisible, details = [] }: SeriesOccurrenceFields,
   eventId: string,
   before: Sharing,
+  keptIds: readonly string[],
 ): PgUpdateSetSource<typeof events> {
   const fill: PgUpdateSetSource<typeof events> = {}
   if (visibility !== undefined) {
@@ -202,12 +206,21 @@ function sharingFill(
     fill.descriptionVisible = onEditedRow(eventId, sql`true`, events.descriptionVisible)
   }
   const wasShared = new Set(before.details.filter((block) => block.shared).map(({ id }) => id))
-  const stillShared = details.filter((block) => block.shared && wasShared.has(block.id))
-  if (stillShared.length > 0) {
+  const stillShared = details
+    .filter(({ id, shared }) => shared && wasShared.has(id) && !keptIds.includes(id))
+    .map(({ id }) => id)
+  if (stillShared.length + keptIds.length > 0) {
     const sent = sql`${JSON.stringify(details)}::jsonb`
+    const has = sql`${events.details} @> jsonb_build_array(jsonb_build_object('id', block -> 'id'))`
+    const shares = sql`${events.details} @> jsonb_build_array(jsonb_build_object('id', block -> 'id', 'shared', true))`
     // A block with no `shared` key is not shared either (`sharedSchema`).
-    const off = sql`${isOneOf(stillShared.map(({ id }) => id))} and ${events.details} @> jsonb_build_array(jsonb_build_object('id', block -> 'id')) and not ${events.details} @> jsonb_build_array(jsonb_build_object('id', block -> 'id', 'shared', true))`
-    fill.details = onEditedRow(eventId, sent, withBlocksUnshared(sent, off))
+    const off = (ids: readonly string[]) => sql`${isOneOf(ids)} and ${has} and not ${shares}`
+    const on = keptIds.length === 0 ? undefined : sql`${isOneOf(keptIds)} and ${shares}`
+    fill.details = onEditedRow(
+      eventId,
+      on === undefined ? sent : withBlocksUnshared(sent, off(keptIds), on),
+      withBlocksUnshared(sent, off([...stillShared, ...keptIds]), on),
+    )
   }
   return fill
 }
@@ -484,7 +497,9 @@ function revalidateCalendar(): void {
  * (`sharingFill`). What the save shares less than the series or the edited row
  * did also reaches the series' other rows, past and completed ones included,
  * in their sharing alone (`sharingCarry`), and a block it switches off goes off
- * in every weekday variant's own copy (`variantsUnshared`).
+ * in every weekday variant's own copy (`variantsUnshared`). When the save names
+ * the blocks whose Shared it changed (`detailsSharedChanged`), the others keep
+ * the flag each row and the series have stored.
  * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
  * transaction: all or nothing), the series row first, so a generation sweep
  * cannot put old-time occurrences beside the moved ones (#446). A batch that
@@ -512,7 +527,8 @@ export async function updateSeriesOccurrencesFor(
   const parsed = updateSeriesOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { eventId, startAt, endAt, allDay, fields = {}, allowFixed, wallClockSlot } = parsed.data
+  const { eventId, startAt, endAt, allDay, allowFixed, wallClockSlot } = parsed.data
+  const { detailsSharedChanged, ...sent } = parsed.data.fields ?? {}
   const [edited] = await db
     .select({
       seriesId: events.seriesId,
@@ -560,6 +576,19 @@ export async function updateSeriesOccurrencesFor(
   const variants = series.dayVariants
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
   const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
+  // The series keeps its own Shared on a block the form did not change; on one
+  // it does not have, the edited row's.
+  const known = [
+    ...new Map(
+      [...editedSharing.details, ...seriesSharing.details].map((block) => [block.id, block]),
+    ).values(),
+  ]
+  const fields: SeriesOccurrenceFields =
+    sent.details === undefined
+      ? sent
+      : { ...sent, details: keepStoredShared(sent.details, known, detailsSharedChanged) }
+  const isChanged = ({ id }: DetailBlock) => detailsSharedChanged?.includes(id) ?? true
+  const keptIds = (fields.details ?? []).filter((block) => !isChanged(block)).map(({ id }) => id)
 
   const now = new Date()
   const targets = and(
@@ -774,7 +803,12 @@ export async function updateSeriesOccurrencesFor(
   const occurrences = db
     .update(events)
     .set({
-      ...occurrenceFill(fields, zone, variants, sharingFill(fields, eventId, seriesSharing)),
+      ...occurrenceFill(
+        fields,
+        zone,
+        variants,
+        sharingFill(fields, eventId, seriesSharing, keptIds),
+      ),
       ...time,
       ...rearm,
       updatedAt: now,
@@ -782,7 +816,10 @@ export async function updateSeriesOccurrencesFor(
     .where(writable)
     .returning({ id: events.id })
   // What this save shares less than the series or the edited row did.
-  const cut = sentCut(looserOf(seriesSharing, editedSharing), fields)
+  const cut = sentCut(looserOf(seriesSharing, editedSharing), {
+    ...fields,
+    ...(fields.details === undefined ? {} : { details: fields.details.filter(isChanged) }),
+  })
   // Over the variants a new time or length has already rewritten.
   const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
   const seriesValues = { ...fields, ...rule, ...(dayVariants === null ? {} : { dayVariants }) }

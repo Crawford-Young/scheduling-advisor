@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import type { SharingSeed } from './changed-sharing'
 import { seriesScopeEdit, type EditSeed, type SeriesScopeRow } from './series-scope-edit'
 
 // cybond-specs#26 part 2: an edit-dialog save on a series occurrence asks
@@ -41,6 +42,7 @@ const SEED: EditSeed = {
   visibility: 'busy',
   locationVisible: true,
   descriptionVisible: false,
+  details: [],
 }
 const FIXED_SEED: EditSeed = { ...SEED, fixed: true }
 
@@ -110,7 +112,19 @@ describe('seriesScopeEdit', () => {
 
   it('carries details whenever the dialog emits them (it does only on a change)', () => {
     const details = [{ id: 'n1', kind: 'note' as const, text: 'Hydrate', shared: false }]
-    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, SEED)).toEqual({ fields: { details } })
+    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, SEED)).toEqual({
+      fields: { details, detailsSharedChanged: [] },
+    })
+  })
+
+  it('names the blocks whose Shared differs from what the dialog opened with', () => {
+    const block = (id: string, shared: boolean) => ({ id, kind: 'note' as const, text: id, shared })
+    const details = [block('n1', false), block('n2', true), block('n3', true)]
+    const seed = { ...SEED, details: [block('n1', true), block('n2', true)] }
+
+    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, seed)).toEqual({
+      fields: { details, detailsSharedChanged: ['n1'] },
+    })
   })
 
   it('carries a changed reminder and fixed flag, comparing a stored absent reminder as null', () => {
@@ -269,7 +283,7 @@ describe('seriesScopeEdit against the Fixed the dialog opened with (#945)', () =
 // change while the dialog is open, and a save sends only what the person changed.
 describe('seriesScopeEdit against the sharing the dialog opened with', () => {
   // The live row, every part of its sharing saved elsewhere since the dialog opened.
-  const RESHARED: SeriesScopeRow & Omit<EditSeed, 'fixed'> = {
+  const RESHARED: SeriesScopeRow & SharingSeed = {
     ...ROW,
     visibility: 'private',
     locationVisible: false,
@@ -287,7 +301,7 @@ describe('seriesScopeEdit against the sharing the dialog opened with', () => {
   })
 
   // Each one is what the live row already holds: still the person's own change.
-  it.each<{ readonly name: string; readonly change: Partial<Omit<EditSeed, 'fixed'>> }>([
+  it.each<{ readonly name: string; readonly change: Partial<SharingSeed> }>([
     { name: 'level', change: { visibility: 'private' } },
     { name: 'location share', change: { locationVisible: false } },
     { name: 'description share', change: { descriptionVisible: true } },

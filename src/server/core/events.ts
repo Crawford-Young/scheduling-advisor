@@ -3,9 +3,11 @@ import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
+import { keepStoredShared } from '@/lib/changed-sharing'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
   MAX_TITLE_LENGTH,
   createEventSchema,
@@ -266,7 +268,14 @@ export async function updateEventFor(
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.
-  if (fields.details !== undefined) updateValues.details = fields.details
+  // A form's keeps the stored Shared of the blocks it did not change.
+  if (fields.details !== undefined) {
+    updateValues.details = keepStoredShared(
+      fields.details,
+      parseStoredDetails(current.details, 'event'),
+      fields.detailsSharedChanged,
+    )
+  }
   if (fields.remindMinutesBefore !== undefined) {
     updateValues.remindMinutesBefore = fields.remindMinutesBefore
   }

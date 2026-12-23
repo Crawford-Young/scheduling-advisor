@@ -1,5 +1,7 @@
-// What an edit form sends of its sharing: the level and the two Shared switches,
-// each only when the person changed it in that form. Pure and client-safe.
+// What an edit form sends of its sharing: the level, the two Shared switches and
+// each detail block's Shared, each only when the person changed it in that form.
+// Pure and client-safe.
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
 
 /** The sharing an edit form opened with. */
@@ -37,4 +39,62 @@ export function changedSharing(
       ? { descriptionVisible }
       : {}),
   }
+}
+
+/** What a save sends of its detail blocks. */
+export interface ChangedDetails {
+  readonly details?: DetailBlock[]
+  readonly detailsSharedChanged?: string[]
+}
+
+/**
+ * The ids in `blocks` whose Shared is not what the form `opened` with. A block
+ * it did not open with is a new one, whose flag the server takes as sent.
+ */
+export function sharedChanges(
+  blocks: readonly DetailBlock[],
+  opened: readonly DetailBlock[],
+): string[] {
+  const before = new Map(opened.map((block) => [block.id, isShared(block)]))
+  return blocks
+    .filter((block) => before.has(block.id) && before.get(block.id) !== isShared(block))
+    .map(({ id }) => id)
+}
+
+/**
+ * The list a form emitted (it does only when the list changed), always with the
+ * blocks whose Shared the person changed: a new text sends the whole list, and
+ * the flags left alone in it may have been changed elsewhere since.
+ */
+export function changedDetails(
+  details: readonly DetailBlock[] | undefined,
+  opened: readonly DetailBlock[],
+): ChangedDetails {
+  if (details === undefined) return {}
+  return { details: [...details], detailsSharedChanged: sharedChanges(details, opened) }
+}
+
+/**
+ * `sent` with the stored Shared on every stored block the save does not name in
+ * `changedIds`. A block that is not stored takes the flag sent, and one missing
+ * from `sent` stays removed. A save that names nothing at all (`undefined`: no
+ * form sent it) writes the list as sent.
+ */
+export function keepStoredShared(
+  sent: DetailBlock[],
+  stored: readonly DetailBlock[],
+  changedIds: readonly string[] | undefined,
+): DetailBlock[] {
+  if (changedIds === undefined) return sent
+  const kept = new Map(
+    stored
+      .filter(({ id }) => !changedIds.includes(id))
+      .map((block) => [block.id, isShared(block)] as const),
+  )
+  return sent.map((block) => ({ ...block, shared: kept.get(block.id) ?? block.shared }))
+}
+
+// A block stored before the flag existed has no key and is not shared.
+function isShared(block: DetailBlock): boolean {
+  return block.shared === true
 }
