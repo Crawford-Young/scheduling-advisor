@@ -8,6 +8,7 @@ import {
 } from '@/server/actions/friends'
 import { FriendRow } from './friend-row'
 import {
+  FRIEND_ACTION_ERROR_CLASS,
   FRIEND_ACTION_ERROR_MESSAGE as ERROR_MESSAGE,
   useFriendRequestAction,
 } from './use-friend-action'
@@ -48,7 +49,7 @@ function IncomingRequestRow({ request }: IncomingRequestRowProps): React.JSX.Ele
           </Button>
         </div>
         {hasError && (
-          <p role="alert" className="text-destructive-text text-sm">
+          <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
             {ERROR_MESSAGE}
           </p>
         )}
@@ -81,7 +82,7 @@ function OutgoingRequestRow({ request }: OutgoingRequestRowProps): React.JSX.Ele
           Cancel
         </Button>
         {hasError && (
-          <p role="alert" className="text-destructive-text text-sm">
+          <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
             {ERROR_MESSAGE}
           </p>
         )}

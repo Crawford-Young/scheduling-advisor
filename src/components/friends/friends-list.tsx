@@ -12,6 +12,7 @@ import {
 import { removeFriend } from '@/server/actions/friends'
 import { FriendRow, friendDisplayName } from './friend-row'
 import {
+  FRIEND_ACTION_ERROR_CLASS,
   FRIEND_ACTION_ERROR_MESSAGE as ERROR_MESSAGE,
   useFriendRequestAction,
 } from './use-friend-action'
@@ -56,7 +57,7 @@ function FriendRowItem({ friend }: FriendRowItemProps): React.JSX.Element {
           </DropdownMenuContent>
         </DropdownMenu>
         {hasError && (
-          <p role="alert" className="text-destructive-text text-sm">
+          <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
             {ERROR_MESSAGE}
           </p>
         )}

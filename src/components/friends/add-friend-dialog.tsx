@@ -11,7 +11,11 @@ import {
   Input,
 } from '@/lib/ui'
 import { FriendRow } from './friend-row'
-import { FRIEND_ACTION_ERROR_MESSAGE, useFriendRequestAction } from './use-friend-action'
+import {
+  FRIEND_ACTION_ERROR_CLASS,
+  FRIEND_ACTION_ERROR_MESSAGE,
+  useFriendRequestAction,
+} from './use-friend-action'
 import { searchUsersGlobal } from '@/server/actions/search'
 import { sendFriendRequest } from '@/server/actions/friends'
 import { SEARCH_QUERY_MIN_LENGTH } from '@/lib/schemas/search'
@@ -63,7 +67,7 @@ function ResultRow({ user, relation, onSent }: ResultRowProps): React.JSX.Elemen
           <span className="text-muted-foreground text-sm">{RELATION_STATUS_LABEL[relation]}</span>
         )}
         {hasError && (
-          <p role="alert" className="text-destructive-text text-sm">
+          <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
             {FRIEND_ACTION_ERROR_MESSAGE}
           </p>
         )}

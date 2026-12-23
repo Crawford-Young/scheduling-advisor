@@ -114,7 +114,7 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             aria-labelledby={`measure-${measure.id}`}
             className="bg-card space-y-4 rounded-lg border p-4"
           >
-            <h2 id={`measure-${measure.id}`} className="text-base font-semibold">
+            <h2 id={`measure-${measure.id}`} className="text-base font-semibold wrap-anywhere">
               {measure.name}
             </h2>
             {/* Capped so the Date column ends well left of the Cy fab's corner (#277). */}

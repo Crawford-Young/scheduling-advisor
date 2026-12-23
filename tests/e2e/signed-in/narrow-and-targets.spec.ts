@@ -28,27 +28,29 @@ async function hasMinimumHitHeight(target: Locator): Promise<boolean> {
 
 test('one long unbroken word does not widen /goals', async ({ page, context, baseURL }) => {
   const user = await seedGoalsUser()
-  await seedRunningGoal(user.id, { title: LONG_WORD, measureName: 'Distance', archived: false })
-  await seedRunningGoal(user.id, { title: LONG_WORD, measureName: 'Laps', archived: true })
-  await context.addCookies([
-    {
-      name: SESSION_COOKIE,
-      value: await createSession(user.id),
-      url: baseURL,
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ])
+  try {
+    await seedRunningGoal(user.id, { title: LONG_WORD, measureName: 'Distance', archived: false })
+    await seedRunningGoal(user.id, { title: LONG_WORD, measureName: 'Laps', archived: true })
+    await context.addCookies([
+      {
+        name: SESSION_COOKIE,
+        value: await createSession(user.id),
+        url: baseURL,
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ])
 
-  await page.goto('/goals')
-  await expect(page.getByRole('heading', { level: 2, name: LONG_WORD })).toBeVisible()
-  await settle(page)
-  const overflow = await page
-    .locator('main')
-    .evaluate((main) => main.scrollWidth - main.clientWidth)
-  expect(overflow).toBe(0)
-
-  await deleteUser(user.id)
+    await page.goto('/goals')
+    await expect(page.getByRole('heading', { level: 2, name: LONG_WORD })).toBeVisible()
+    await settle(page)
+    const overflow = await page
+      .locator('main')
+      .evaluate((main) => main.scrollWidth - main.clientWidth)
+    expect(overflow).toBe(0)
+  } finally {
+    await deleteUser(user.id)
+  }
 })
 
 test('the time zone list fits the screen and scrolls, and switches take a 24px tap', async ({

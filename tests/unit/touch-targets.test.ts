@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest'
 
 // The library's switch is 20px tall, its small colour swatch 20px and the
 // "All day" label 14px. happy-dom does no layout, so this pins the rules that
-// raise each hit area to 24px; tests/e2e/signed-in/touch-targets.spec.ts
-// measures the real boxes.
+// raise each hit area to 24px. In a browser,
+// tests/e2e/signed-in/narrow-and-targets.spec.ts taps only above and below the
+// centre of the first switch on /settings: no width, swatch or label.
 const CSS = readFileSync(path.join(process.cwd(), 'src/app/globals.css'), 'utf8')
 
 /** The declarations of the rule whose selector list is `selectors`. */

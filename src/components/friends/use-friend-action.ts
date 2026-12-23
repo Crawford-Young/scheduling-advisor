@@ -14,6 +14,9 @@ interface FriendActionFailure {
 export type FriendActionResult = FriendActionOk | FriendActionFailure
 
 export const FRIEND_ACTION_ERROR_MESSAGE = 'Something went wrong. Try again.'
+// The row's action slot never shrinks, so the line is capped to wrap: uncapped
+// it squeezes the name column away on a narrow phone.
+export const FRIEND_ACTION_ERROR_CLASS = 'text-destructive-text max-w-28 text-right text-sm'
 
 interface FriendRequestAction {
   readonly isPending: boolean

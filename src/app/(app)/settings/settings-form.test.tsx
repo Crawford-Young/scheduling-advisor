@@ -5,6 +5,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { SettingsForm } from './settings-form'
 import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import * as calendarActions from '@/server/actions/calendar-prefs'
 import * as profileActions from '@/server/actions/profile'
 import * as dayRatingActions from '@/server/actions/day-ratings'
@@ -1198,6 +1200,21 @@ describe('a save refused because the session ended', () => {
     renderForm()
     await selectOption(user, 'Time zone', 'Asia/Kolkata')
     await save(user)
+    expect(mockToastError).toHaveBeenCalledWith(SIGNED_OUT_NOTICE, expect.anything())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+    expect(bar()).not.toBeNull()
+  })
+
+  it('shows only the updated notice when the time zone save comes from an older build', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockRejectedValueOnce(
+      new UnrecognizedActionError('Server Action "abc" was not found on the server.'),
+    )
+    renderForm()
+    await selectOption(user, 'Time zone', 'Asia/Kolkata')
+    await save(user)
+    expect(mockToastError).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything())
     expect(screen.queryByRole('alert')).toBeNull()
     expect(mockToastSuccess).not.toHaveBeenCalled()
     expect(bar()).not.toBeNull()
