@@ -1,0 +1,43 @@
+// A person's outside accounts (cybond-specs#63): what a `connections` row may
+// hold, and what Settings says when a connect ends without one. Client-safe:
+// this module must never import `@/db` (the schema imports its constants).
+
+/** Also a CHECK on the table, so changing this list needs its own migration. */
+export const CONNECTION_PROVIDERS = ['google', 'outlook'] as const
+export type ConnectionProvider = (typeof CONNECTION_PROVIDERS)[number]
+
+/**
+ * Also a CHECK on the table, so changing this list needs its own migration.
+ * - `active`: holds a refresh token the provider has not refused.
+ * - `reconnect_needed`: the grant is gone (revoked, expired, or its stored
+ *   tokens cannot be read). It holds no tokens. The row stays, so the person is
+ *   told, until they connect again or disconnect.
+ */
+export const CONNECTION_STATUSES = ['active', 'reconnect_needed'] as const
+export type ConnectionStatus = (typeof CONNECTION_STATUSES)[number]
+
+/** The Settings query parameter a refused connect comes back with. */
+export const CONNECT_PARAM = 'connect'
+
+/**
+ * Why a connect ended without a calendar. `cancelled`: they said no.
+ * `no-access`: they agreed to less than Cybond needs. `other-account`: another
+ * account is connected already. `expired`: it took too long, or the answer was
+ * not for this person. `failed`: anything else.
+ */
+const CONNECT_NOTICES = {
+  cancelled: 'Google Calendar was not connected.',
+  'no-access':
+    'Google Calendar was not connected: Cybond needs every permission it asks for. Connect again and leave each box ticked.',
+  'other-account':
+    'That is a different Google account from the one you connected. To change accounts, disconnect Google Calendar first.',
+  expired: 'That took too long, so Google Calendar was not connected. Try again.',
+  failed: 'Could not connect Google Calendar. Try again.',
+} as const
+export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES
+
+/** The words for a `?connect=` value, or null for anything not on the list. */
+export function connectNotice(value: string | readonly string[] | undefined): string | null {
+  if (typeof value !== 'string' || !Object.hasOwn(CONNECT_NOTICES, value)) return null
+  return CONNECT_NOTICES[value as GoogleConnectRefusal]
+}

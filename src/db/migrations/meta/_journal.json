@@ -442,6 +442,13 @@
       "when": 1797891963141,
       "tag": "0062_weekly_target_check",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797986123429,
+      "tag": "0063_connections",
+      "breakpoints": true
     }
   ]
 }
