@@ -448,8 +448,8 @@ export const events = pgTable(
   // added NOT VALID by migration 0062 (#208), like the series' own.
   // (start_at) over the timed events with a lead is for the push reminder
   // sender, which looks for due events across every user. `status` and
-  // `reminder_sent_at` stay out of its predicate: a column named there makes
-  // every update of it write all of the table's indexes. Migration 0064.
+  // `reminder_sent_at` stay out of its predicate: a change to a column named
+  // there is never a HOT update, so it writes to other indexes. Migration 0064.
   (t) => [
     check('events_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('events_user_start_idx').on(t.userId, t.startAt),
