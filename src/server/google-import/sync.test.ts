@@ -3933,7 +3933,7 @@ describe('the batch', () => {
     expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
   })
 
-  it('rolls the batch back when a dropped RDATE’s row was spared mid-run (cybond-specs#1116)', async () => {
+  it('checks for a dropped RDATE’s spared row right after the delete, before its link is detached (cybond-specs#1116)', async () => {
     const plan = everyWrite()
     vi.mocked(planSync).mockReturnValueOnce({
       ...plan,
