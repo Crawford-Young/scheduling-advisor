@@ -958,8 +958,10 @@ describe('buildChatTools (habits model)', () => {
         buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
         'getWeekSchedule',
         { weekStart: '2026-06-03' },
-      )) as { events: readonly { title: string }[] }
+      )) as { events: readonly { id: string; title: string }[] }
       expect(result.events.map((event) => event.title)).toEqual(['Imported standup'])
+      // The id it reports is a ref the propose tools can resolve to the row.
+      expect(result.events.map((event) => refs.events.idFor(event.id))).toEqual([NEW_ID])
     })
 
     it('reads the week scoped to the session user', async () => {
