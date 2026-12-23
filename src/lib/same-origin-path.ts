@@ -9,8 +9,9 @@
 // resolves it to the path `//evil`. That is safe only while the value stays a
 // path on this origin: behind Auth.js's baseUrl prefix (the connect actions'
 // `signIn` `redirectTo`, `src/server/actions/google-calendar.ts`), or resolved
-// against our own origin (`/api/connect/google/callback`). Sent bare, as a Location or an `href`, `//evil` is another host:
-// such a use needs `loginCallbackTarget` or a dot-segment check first.
+// against our own origin (`/api/connect/google/callback`). Sent bare, as a
+// Location or an `href`, `//evil` is another host: such a use needs
+// `loginCallbackTarget` or a dot-segment check first.
 
 /** Whitespace, C0/C1 controls and DEL anywhere, or any backslash. */
 const UNSAFE_CHARS = /[\s\u0000-\u001f\u007f-\u009f\\]/

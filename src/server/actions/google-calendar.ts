@@ -37,6 +37,7 @@ const MAX_REDIRECT_BYTES = 1024
 const redirectToSchema = z.string().refine((path) => Buffer.byteLength(path) <= MAX_REDIRECT_BYTES)
 const PROVIDER = 'google'
 const MS_PER_SECOND = 1000
+const REVOKE_TIMEOUT_MS = 10_000
 
 /** Google's consent for a calendar alone (cybond-specs#63): it cannot sign anyone in. */
 async function startConnect(userId: string, returnTo: string, scope: string): Promise<never> {
@@ -92,11 +93,15 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
 async function revokeAtGoogle(userId: string, encryptedToken: string): Promise<void> {
   try {
     // Token travels in the POST body — request URLs are not secret-safe.
-    await fetch(googleRevokeUrl(), {
+    const response = await fetch(googleRevokeUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token: decryptToken(encryptedToken) }),
+      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
     })
+    if (!response.ok) {
+      logger.error({ status: response.status, userId }, 'Google refused a token revoke')
+    }
   } catch (err) {
     logger.error({ err, userId }, 'Google token revoke failed; the local tokens are already gone')
   }
@@ -104,8 +109,9 @@ async function revokeAtGoogle(userId: string, encryptedToken: string): Promise<v
 
 /**
  * Disconnects Google Calendar: forgets the connection (never the sign-in) and
- * revokes its grant unless someone else has that Google account connected, then stops the import (cybond-specs#44) with the
- * person's answer: `{ imported: 'keep' }` (the default, also for no input)
+ * revokes its grant unless someone else has that Google account connected, then
+ * stops the import (cybond-specs#44) with the person's answer:
+ * `{ imported: 'keep' }` (the default, also for no input)
  * detaches the imported rows, `{ imported: 'remove' }` deletes the ones the
  * sync could delete. The input is parsed by a strict schema before anything runs.
  * It also finishes a disconnect whose import step failed after the tokens were

@@ -32,7 +32,7 @@ const CONNECT_NOTICES = {
     'Cybond needs every permission it asks Google for, so nothing changed. Connect again and leave each box ticked.',
   'other-account':
     'That is a different Google account from the one you connected. To change accounts, disconnect Google Calendar first.',
-  expired: 'That took too long at Google, so nothing changed. Try again.',
+  expired: 'That Google connection request is no longer valid, so nothing changed. Try again.',
   failed: 'Could not connect Google Calendar. Try again.',
 } as const
 export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES

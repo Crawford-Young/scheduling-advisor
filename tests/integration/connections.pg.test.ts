@@ -354,6 +354,46 @@ describe('deleteGoogleConnection', () => {
     expect((await deleteGoogleConnection(OTHER)).map(decryptToken)).toEqual(['refresh'])
   })
 
+  it('hands back one grant between two people who disconnect at the same time', async () => {
+    await saveConnection(grant, { replaceAccount: false })
+    await saveConnection({ ...grant, userId: OTHER }, { replaceAccount: false })
+    const tokens: string[] = []
+    const ran = justBefore('delete from "connections"', async () => {
+      tokens.push(...(await deleteGoogleConnection(OTHER)))
+    })
+    tokens.push(...(await deleteGoogleConnection(OWNER)))
+    expect(ran()).toBe(true)
+    expect(tokens.map(decryptToken)).toEqual(['refresh'])
+  })
+
+  it('hands back the grant of a reconnect that lands just before the delete', async () => {
+    const ran = justBefore('delete from "connections"', () =>
+      saveConnection({ ...grant, refreshToken: 'newer' }, { replaceAccount: false }),
+    )
+    expect((await deleteGoogleConnection(OWNER)).map(decryptToken)).toEqual(['newer'])
+    expect(ran()).toBe(true)
+  })
+
+  it('counts neither a sign-in with no refresh token nor another provider', async () => {
+    await signInRow({}, OTHER)
+    await saveConnection(
+      { ...grant, userId: OTHER, provider: 'outlook' },
+      { replaceAccount: false },
+    )
+    await saveConnection(grant, { replaceAccount: false })
+    expect((await deleteGoogleConnection(OWNER)).map(decryptToken)).toEqual(['refresh'])
+  })
+
+  it('counts a calendar not copied yet when its owner has only Outlook connected', async () => {
+    await signInRow({ refresh_token: 'old' }, OTHER)
+    await saveConnection(
+      { ...grant, userId: OTHER, provider: 'outlook' },
+      { replaceAccount: false },
+    )
+    await saveConnection(grant, { replaceAccount: false })
+    expect(await deleteGoogleConnection(OWNER)).toEqual([])
+  })
+
   it('counts another person’s calendar that is not copied yet, and no grant that stopped working', async () => {
     await signInRow({ refresh_token: encryptToken('theirs') }, OTHER)
     await saveConnection(grant, { replaceAccount: false })

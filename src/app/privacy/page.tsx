@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 19, 2026'
+const EFFECTIVE_DATE = 'December 23, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -192,21 +192,21 @@ export default function PrivacyPage(): React.JSX.Element {
               tokens are kept only until you disconnect Google Calendar or your account is deleted,
               whichever comes first. Disconnecting from the app&apos;s settings deletes the stored
               tokens immediately, revokes the grant at Google unless another Cybond account still
-              uses the same Google account, and stops the import. If you have imported events,
-              Cybond asks whether to keep them or remove the upcoming ones: removing deletes the
-              upcoming imported events, and events you marked fixed or completed, and any that
-              already happened, stay; an imported repeating series keeps its own record (title,
-              description, location, and repeat pattern), ended at that moment. Unticking a calendar
-              stops its import and keeps its events. Imported events you keep are your own Cybond
-              events and stay until you delete them or your account is deleted. The calendar list
-              and the identifiers of events you kept, or deleted yourself, stay with your account
-              after you disconnect, so if you reconnect, an event you deleted is not imported again
-              and an event you kept is not imported twice. The identifiers of the events removed at
-              disconnect are generally deleted with them, so those events can be imported again if
-              you pick their calendar again. Restore in Settings clears these identifiers, so events
-              you deleted, and first-sync matches, are imported again at the next sync of a calendar
-              you still pick. All of it is deleted with your account. To have your account and
-              everything stored against it deleted, email <ContactLink />.
+              has the same Google account&apos;s calendar connected, and stops the import. If you
+              have imported events, Cybond asks whether to keep them or remove the upcoming ones:
+              removing deletes the upcoming imported events, and events you marked fixed or
+              completed, and any that already happened, stay; an imported repeating series keeps its
+              own record (title, description, location, and repeat pattern), ended at that moment.
+              Unticking a calendar stops its import and keeps its events. Imported events you keep
+              are your own Cybond events and stay until you delete them or your account is deleted.
+              The calendar list and the identifiers of events you kept, or deleted yourself, stay
+              with your account after you disconnect, so if you reconnect, an event you deleted is
+              not imported again and an event you kept is not imported twice. The identifiers of the
+              events removed at disconnect are generally deleted with them, so those events can be
+              imported again if you pick their calendar again. Restore in Settings clears these
+              identifiers, so events you deleted, and first-sync matches, are imported again at the
+              next sync of a calendar you still pick. All of it is deleted with your account. To
+              have your account and everything stored against it deleted, email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and

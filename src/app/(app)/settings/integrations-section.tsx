@@ -61,6 +61,9 @@ export function IntegrationsSection({
   const connected = status === 'connected'
   const reconnectNeeded = status === 'reconnect_needed'
   const selectedWithoutConnection = !connected && importWithoutConnection
+  const reconnectReason = importWithoutConnection
+    ? 'to keep importing, or disconnect.'
+    : 'so Cy can add the events you accept.'
 
   function handleConnect(): void {
     startTransition(async () => {
@@ -79,14 +82,14 @@ export function IntegrationsSection({
     startTransition(async () => {
       try {
         await (imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar())
+        // A refused connect's words are in the address, and about the account just let go.
+        if (notice !== null) router.replace('/settings#integrations', { scroll: false })
       } catch (error) {
         // The notice alone, no refresh: nothing ran, and from an older build's
         // tab a refresh reloads the page, dropping the notice and any draft.
         if (noticeActionError(error)) return
         toast.error(DISCONNECT_ERROR)
       }
-      // The refused connect's words are in the address: they are about the account just let go.
-      if (notice !== null) router.replace('/settings#integrations', { scroll: false })
       // Refresh either way: a failure can land after the tokens were cleared.
       router.refresh()
     })
@@ -104,10 +107,10 @@ export function IntegrationsSection({
         <Row
           label="Google Calendar"
           description={
-            selectedWithoutConnection
-              ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
-              : reconnectNeeded
-                ? 'Google Calendar stopped working. Reconnect it so Cy can add the events you accept.'
+            reconnectNeeded
+              ? `Google Calendar stopped working. Reconnect it ${reconnectReason}`
+              : selectedWithoutConnection
+                ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
                 : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
           }
           trailing={
@@ -132,7 +135,7 @@ export function IntegrationsSection({
                   <DisconnectWithImport
                     onDisconnect={handleDisconnect}
                     disabled={isPending}
-                    copy={STOP_IMPORT_COPY}
+                    copy={reconnectNeeded ? DISCONNECT_COPY : STOP_IMPORT_COPY}
                   />
                 ) : (
                   <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
@@ -171,7 +174,7 @@ const DISCONNECT_COPY: DisconnectCopy = {
 
 /**
  * Not connected with calendars still selected (#407): a disconnect whose import
- * step failed, or a grant Google revoked. The same action stops the import.
+ * step failed. The same action stops the import.
  */
 const STOP_IMPORT_COPY: DisconnectCopy = {
   trigger: 'Stop the import',

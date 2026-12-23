@@ -32,6 +32,7 @@ vi.stubGlobal('fetch', mockFetch)
 const mockDisconnectImport = vi.hoisted(() => vi.fn())
 vi.mock('@/server/google-import/manage', () => ({ disconnectImport: mockDisconnectImport }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
 import {
   connectGoogleCalendar,
@@ -39,6 +40,7 @@ import {
   disconnectGoogleCalendar,
 } from '@/server/actions/google-calendar'
 import { CALENDAR_CONNECT_SCOPE, CALENDAR_IMPORT_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
+import { logger } from '@/lib/logger'
 import { encryptToken } from '@/lib/token-crypto'
 import {
   CONNECT_COOKIE_OPTIONS,
@@ -280,6 +282,23 @@ describe('google-calendar actions', () => {
       mockFetch.mockRejectedValueOnce(new Error('network'))
       await disconnectGoogleCalendar()
       expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(mockDisconnectImport).toHaveBeenCalled()
+    })
+    it('gives a revoke a deadline, so a silent Google never holds the disconnect up', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout')
+      mockDelete.mockResolvedValue([encryptToken('rt')])
+      await disconnectGoogleCalendar()
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(10_000)
+      timeout.mockRestore()
+    })
+    it('logs the status alone when Google refuses the revoke, and goes on', async () => {
+      mockDelete.mockResolvedValue([encryptToken('rt')])
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 503 })
+      await disconnectGoogleCalendar()
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+        { status: 503, userId: 'u1' },
+        'Google refused a token revoke',
+      )
       expect(mockDisconnectImport).toHaveBeenCalled()
     })
     it('goes on without a revoke when a stored token is undecryptable (rotated key)', async () => {

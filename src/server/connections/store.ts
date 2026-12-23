@@ -186,11 +186,13 @@ export async function saveAccessToken(
  * after the delete, so of two people disconnecting at once the last one revokes.
  */
 export async function deleteGoogleConnection(userId: string): Promise<string[]> {
-  const connection = await storedConnection(userId, GOOGLE)
   const signIns = await db.query.accounts.findMany({
     where: and(eq(accounts.userId, userId), eq(accounts.provider, GOOGLE)),
   })
-  const forget = db.delete(connections).where(ownedBy(userId, GOOGLE))
+  const forget = db
+    .delete(connections)
+    .where(ownedBy(userId, GOOGLE))
+    .returning({ account: connections.providerAccountId, token: connections.refreshToken })
   const [first, ...rest] = signIns.map((row) =>
     db
       .update(accounts)
@@ -208,18 +210,28 @@ export async function deleteGoogleConnection(userId: string): Promise<string[]> 
         ),
       ),
   )
-  await (first === undefined ? forget : db.batch([first, ...rest, forget]))
+  // The rows as deleted, so a reconnect that lands before the delete is revoked too.
+  const deleted =
+    first === undefined
+      ? await forget
+      : ((await db.batch([first, ...rest, forget])).at(-1) as Awaited<typeof forget>)
 
   const forgotten = new Map<string, string>()
   for (const { providerAccountId, refresh_token: token } of signIns) {
     if (token !== null) forgotten.set(providerAccountId, token)
   }
-  if (connection?.refreshToken) {
-    forgotten.set(connection.providerAccountId, connection.refreshToken)
+  for (const { account, token } of deleted) {
+    if (token !== null) forgotten.set(account, token)
   }
   if (forgotten.size === 0) return []
-  const inUse = await googleAccountsInUse([...forgotten.keys()])
-  return [...forgotten].flatMap(([account, token]) => (inUse.has(account) ? [] : [token]))
+  try {
+    const inUse = await googleAccountsInUse([...forgotten.keys()])
+    return [...forgotten].flatMap(([account, token]) => (inUse.has(account) ? [] : [token]))
+  } catch (error) {
+    // Already disconnected here. Revoking blind could cut off somebody else.
+    logger.error({ err: error, userId }, 'Google accounts in use are unknown: nothing was revoked')
+    return []
+  }
 }
 
 /**

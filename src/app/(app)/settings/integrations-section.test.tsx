@@ -128,6 +128,14 @@ describe('IntegrationsSection', () => {
     expect(mockReplace).toHaveBeenCalledWith('/settings#integrations', { scroll: false })
   })
 
+  it('keeps a refused connect’s words when the disconnect fails', async () => {
+    mockDisconnect.mockRejectedValue(new Error('db down'))
+    render(<IntegrationsSection {...PROPS} status="connected" notice="Disconnect first." />)
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
+    expect(mockReplace).not.toHaveBeenCalled()
+  })
+
   it('is a flat section titled Integrations, anchored at #integrations', () => {
     render(<IntegrationsSection {...PROPS} status="not_connected" />)
     const section = document.getElementById('integrations')
@@ -228,11 +236,18 @@ describe('IntegrationsSection', () => {
       await waitFor(() => expect(mockDisconnect).toHaveBeenCalledExactlyOnceWith())
     })
 
-    it('offers to stop the import when calendars are still selected', () => {
+    it('asks what to do with imported events when calendars are still selected', async () => {
       render(<IntegrationsSection {...PROPS} status="reconnect_needed" importWithoutConnection />)
+      expect(
+        screen.getByText(
+          'Google Calendar stopped working. Reconnect it to keep importing, or disconnect.',
+        ),
+      ).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Stop the import' })).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'Disconnect' })).not.toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+      expect(
+        screen.getByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
+      ).toBeInTheDocument()
     })
 
     it('has no axe violations, with a connect’s notice above it', async () => {
@@ -246,8 +261,7 @@ describe('IntegrationsSection', () => {
   })
 
   // #407: Google Calendar reads as not connected while calendars are still
-  // selected. That is a disconnect whose import step failed, or a grant Google
-  // revoked (invalid_grant clears the tokens), so the wording names neither:
+  // selected: a disconnect whose import step failed.
   // Reconnect comes first, then stopping the import with its keep-or-remove question.
   describe('Not connected with calendars still selected', () => {
     const STOP = 'Stop the import'

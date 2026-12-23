@@ -15,7 +15,8 @@ import { getConnection, saveConnection } from '@/server/connections/store'
 // GET /api/connect/google/callback (cybond-specs#63): where Google sends the
 // browser back after a calendar consent. The answer counts only against the
 // signed cookie the same person's connect wrote, which every redirect from here
-// clears. A signed-out caller gets the API's usual 401. It connects a calendar and never signs anyone in.
+// clears. A signed-out caller gets the API's usual 401. It connects a calendar
+// and never signs anyone in.
 
 const PROVIDER = 'google'
 const COOKIE = connectCookieName(PROVIDER)
