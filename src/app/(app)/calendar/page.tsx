@@ -115,6 +115,11 @@ export default async function CalendarPage({
     ])
     return (
       <ViewTransition enter="reveal-enter" default="none">
+        {connection === 'reconnect_needed' && (
+          <div className="mx-auto w-full max-w-md">
+            <ReconnectNotice />
+          </div>
+        )}
         <FirstRun
           profile={firstRun}
           wakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}

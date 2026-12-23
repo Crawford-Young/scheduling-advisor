@@ -13,8 +13,8 @@ import {
 // server-only module. Starting a connect writes the state, nonce and PKCE
 // verifier here, bound to the signed-in user; the callback accepts the
 // provider's answer only against it, so nobody can be made to connect someone
-// else's calendar (login CSRF). The caller clears it on every callback: it is
-// good for one answer. A ticket for one provider never opens for another.
+// else's calendar (login CSRF). The callback clears it with its answer, so it is
+// good for one. A ticket for one provider never opens for another.
 
 export const CONNECT_TTL_SECONDS = 600
 
@@ -32,7 +32,7 @@ export interface ConnectTicket {
   readonly state: string
   readonly nonce: string
   readonly verifier: string
-  /** The page of this app to go back to. Whoever redirects there checks it again. */
+  /** The page of this app to go back to: resolve it against our own origin, never send it bare. */
   readonly returnTo: string
   /** Unix seconds. */
   readonly expiresAt: number

@@ -85,6 +85,8 @@ export function IntegrationsSection({
         if (noticeActionError(error)) return
         toast.error(DISCONNECT_ERROR)
       }
+      // The refused connect's words are in the address: they are about the account just let go.
+      if (notice !== null) router.replace('/settings#integrations', { scroll: false })
       // Refresh either way: a failure can land after the tokens were cleared.
       router.refresh()
     })

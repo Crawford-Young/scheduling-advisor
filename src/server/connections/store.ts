@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, notExists, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, connections } from '@/db/schema'
 import type { ConnectionProvider } from '@/lib/connections'
@@ -179,8 +179,14 @@ export async function saveAccessToken(
  * tokens and calendar scopes `accounts` still holds, so nothing copies it back.
  * `accounts` goes first in the one transaction, because `copyGoogleGrant` locks
  * its row. The sign-in itself stays.
+ *
+ * Answers the refresh tokens it forgot, still encrypted, for the caller to
+ * revoke: one per Google account, and none for an account someone still has
+ * connected, because Google's revoke ends the grant for all of them. It looks
+ * after the delete, so of two people disconnecting at once the last one revokes.
  */
-export async function deleteGoogleConnection(userId: string): Promise<void> {
+export async function deleteGoogleConnection(userId: string): Promise<string[]> {
+  const connection = await storedConnection(userId, GOOGLE)
   const signIns = await db.query.accounts.findMany({
     where: and(eq(accounts.userId, userId), eq(accounts.provider, GOOGLE)),
   })
@@ -203,4 +209,51 @@ export async function deleteGoogleConnection(userId: string): Promise<void> {
       ),
   )
   await (first === undefined ? forget : db.batch([first, ...rest, forget]))
+
+  const forgotten = new Map<string, string>()
+  for (const { providerAccountId, refresh_token: token } of signIns) {
+    if (token !== null) forgotten.set(providerAccountId, token)
+  }
+  if (connection?.refreshToken) {
+    forgotten.set(connection.providerAccountId, connection.refreshToken)
+  }
+  if (forgotten.size === 0) return []
+  const inUse = await googleAccountsInUse([...forgotten.keys()])
+  return [...forgotten].flatMap(([account, token]) => (inUse.has(account) ? [] : [token]))
+}
+
+/**
+ * Which of these Google accounts anyone has connected, a calendar not copied
+ * yet included. Those are read first: one copied in between is in `connections`
+ * by the second read.
+ */
+async function googleAccountsInUse(ids: readonly string[]): Promise<ReadonlySet<string>> {
+  const uncopied = await db
+    .select({ id: accounts.providerAccountId, scope: accounts.scope })
+    .from(accounts)
+    .where(
+      and(
+        eq(accounts.provider, GOOGLE),
+        inArray(accounts.providerAccountId, ids),
+        isNotNull(accounts.refresh_token),
+        notExists(
+          db
+            .select({ id: connections.id })
+            .from(connections)
+            .where(and(eq(connections.userId, accounts.userId), eq(connections.provider, GOOGLE))),
+        ),
+      ),
+    )
+  const connected = await db
+    .select({ id: connections.providerAccountId })
+    .from(connections)
+    .where(
+      and(
+        eq(connections.provider, GOOGLE),
+        eq(connections.status, 'active'),
+        inArray(connections.providerAccountId, ids),
+      ),
+    )
+  const waiting = uncopied.filter(({ scope }) => hasCalendarScopes(scope))
+  return new Set([...waiting, ...connected].map(({ id }) => id))
 }

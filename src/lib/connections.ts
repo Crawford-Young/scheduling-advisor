@@ -20,18 +20,19 @@ export type ConnectionStatus = (typeof CONNECTION_STATUSES)[number]
 export const CONNECT_PARAM = 'connect'
 
 /**
- * Why a connect ended without a calendar. `cancelled`: they said no.
+ * Why a connect ended without a new grant. The words stay true for a person who
+ * was reconnecting, or adding access, and still has what they had. `cancelled`: they said no.
  * `no-access`: they agreed to less than Cybond needs. `other-account`: another
  * account is connected already. `expired`: it took too long, or the answer was
  * not for this person. `failed`: anything else.
  */
 const CONNECT_NOTICES = {
-  cancelled: 'Google Calendar was not connected.',
+  cancelled: 'You cancelled at Google, so nothing changed.',
   'no-access':
-    'Google Calendar was not connected: Cybond needs every permission it asks for. Connect again and leave each box ticked.',
+    'Cybond needs every permission it asks Google for, so nothing changed. Connect again and leave each box ticked.',
   'other-account':
     'That is a different Google account from the one you connected. To change accounts, disconnect Google Calendar first.',
-  expired: 'That took too long, so Google Calendar was not connected. Try again.',
+  expired: 'That took too long at Google, so nothing changed. Try again.',
   failed: 'Could not connect Google Calendar. Try again.',
 } as const
 export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES

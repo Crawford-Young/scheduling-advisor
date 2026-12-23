@@ -88,11 +88,15 @@ test('connects a calendar of another Google account, and disconnecting keeps the
     status: 'active',
   })
 
+  // A refused connect's words go with the calendar they were about.
+  await page.goto('/settings?connect=other-account#integrations')
+  await expect(integrations(page).getByRole('alert')).toBeVisible()
   await page.waitForLoadState('networkidle')
   await integrations(page).getByRole('button', { name: 'Disconnect' }).click()
   await expect(integrations(page).getByText(/^Not connected\./)).toBeVisible({
     timeout: SETTLE_TIMEOUT_MS,
   })
+  await expect(integrations(page).getByRole('alert')).toHaveCount(0)
   expect(await googleConnectionOf(userId)).toBeNull()
   await openSettings(page)
 })

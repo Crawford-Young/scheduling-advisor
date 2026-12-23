@@ -12,6 +12,7 @@ const db = vi.hoisted(() => ({
   execute: vi.fn(),
   insert: vi.fn(),
   update: vi.fn(),
+  select: vi.fn(),
   delete: vi.fn(),
   batch: vi.fn(),
 }))
@@ -40,6 +41,14 @@ const signIn = {
 const dialect = new PgDialect()
 const set = vi.fn()
 const where = vi.fn()
+
+/** The answers of the two reads of Google accounts still in use: `accounts`, then `connections`. */
+function inUse(uncopied: readonly object[], connected: readonly object[]): void {
+  const answers = [uncopied, connected]
+  // The subquery is built between them and is never awaited, so only an awaited read takes an answer.
+  const read = { then: (resolve: (rows: unknown) => void) => resolve(answers.shift()) }
+  db.select.mockReturnValue({ from: () => ({ where: () => read }) })
+}
 
 /** The copy's status and refresh token, as bound. */
 function copied(): { status: unknown; refreshToken: unknown } {
@@ -174,12 +183,22 @@ describe('writes after a read', () => {
 })
 
 describe('deleteGoogleConnection', () => {
+  const connection = { providerAccountId: 'google-1', refreshToken: 'v1:connection' }
+
+  beforeEach(() => {
+    db.delete.mockReturnValue({ where: () => 'forget' })
+    db.query.accounts.findMany.mockResolvedValue([])
+    inUse([], [])
+  })
+
   it('clears every Google sign-in, then the connection, in one transaction', async () => {
     db.query.accounts.findMany.mockResolvedValue([signIn, signIn])
-    await deleteGoogleConnection('user-1')
-    expect(db.batch).toHaveBeenCalledWith(['statement', 'statement', 'statement'])
+    where.mockReturnValueOnce('clear 1').mockReturnValueOnce('clear 2')
+    expect(await deleteGoogleConnection('user-1')).toEqual([])
+    expect(db.batch).toHaveBeenCalledWith(['clear 1', 'clear 2', 'forget'])
     expect(db.update.mock.calls).toEqual([[accounts], [accounts]])
     expect(db.delete).toHaveBeenCalledWith(connections)
+    expect(db.select).not.toHaveBeenCalled()
     expect(set).toHaveBeenCalledWith({
       access_token: null,
       refresh_token: null,
@@ -189,9 +208,28 @@ describe('deleteGoogleConnection', () => {
   })
 
   it('deletes the connection alone when there is no Google sign-in', async () => {
-    db.query.accounts.findMany.mockResolvedValue([])
-    await deleteGoogleConnection('user-1')
+    db.query.connections.findFirst.mockResolvedValue(connection)
+    expect(await deleteGoogleConnection('user-1')).toEqual(['v1:connection'])
     expect(db.batch).not.toHaveBeenCalled()
     expect(db.delete).toHaveBeenCalledWith(connections)
+  })
+
+  it('answers one token per Google account, the connection’s before its sign-in’s', async () => {
+    db.query.connections.findFirst.mockResolvedValue(connection)
+    db.query.accounts.findMany.mockResolvedValue([
+      { ...signIn, refresh_token: 'v1:sign-in' },
+      { ...signIn, providerAccountId: 'google-2', refresh_token: 'v1:second' },
+    ])
+    expect(await deleteGoogleConnection('user-1')).toEqual(['v1:connection', 'v1:second'])
+  })
+
+  it.each([
+    ['connected', [], [{ id: 'google-1' }], []],
+    ['connected and not copied yet', [{ id: 'google-1', scope: CONNECTED_SCOPE }], [], []],
+    ['only a sign-in', [{ id: 'google-1', scope: 'openid' }], [], ['v1:connection']],
+  ])('for an account that is elsewhere %s', async (_case, uncopied, connected, revoked) => {
+    db.query.connections.findFirst.mockResolvedValue(connection)
+    inUse(uncopied, connected)
+    expect(await deleteGoogleConnection('user-1')).toEqual(revoked)
   })
 })

@@ -190,22 +190,23 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
               address, and profile image are kept for as long as your account exists. The calendar
               tokens are kept only until you disconnect Google Calendar or your account is deleted,
-              whichever comes first. Disconnecting from the app&apos;s settings revokes the grant at
-              Google, deletes the stored tokens immediately, and stops the import. If you have
-              imported events, Cybond asks whether to keep them or remove the upcoming ones:
-              removing deletes the upcoming imported events, and events you marked fixed or
-              completed, and any that already happened, stay; an imported repeating series keeps its
-              own record (title, description, location, and repeat pattern), ended at that moment.
-              Unticking a calendar stops its import and keeps its events. Imported events you keep
-              are your own Cybond events and stay until you delete them or your account is deleted.
-              The calendar list and the identifiers of events you kept, or deleted yourself, stay
-              with your account after you disconnect, so if you reconnect, an event you deleted is
-              not imported again and an event you kept is not imported twice. The identifiers of the
-              events removed at disconnect are generally deleted with them, so those events can be
-              imported again if you pick their calendar again. Restore in Settings clears these
-              identifiers, so events you deleted, and first-sync matches, are imported again at the
-              next sync of a calendar you still pick. All of it is deleted with your account. To
-              have your account and everything stored against it deleted, email <ContactLink />.
+              whichever comes first. Disconnecting from the app&apos;s settings deletes the stored
+              tokens immediately, revokes the grant at Google unless another Cybond account still
+              uses the same Google account, and stops the import. If you have imported events,
+              Cybond asks whether to keep them or remove the upcoming ones: removing deletes the
+              upcoming imported events, and events you marked fixed or completed, and any that
+              already happened, stay; an imported repeating series keeps its own record (title,
+              description, location, and repeat pattern), ended at that moment. Unticking a calendar
+              stops its import and keeps its events. Imported events you keep are your own Cybond
+              events and stay until you delete them or your account is deleted. The calendar list
+              and the identifiers of events you kept, or deleted yourself, stay with your account
+              after you disconnect, so if you reconnect, an event you deleted is not imported again
+              and an event you kept is not imported twice. The identifiers of the events removed at
+              disconnect are generally deleted with them, so those events can be imported again if
+              you pick their calendar again. Restore in Settings clears these identifiers, so events
+              you deleted, and first-sync matches, are imported again at the next sync of a calendar
+              you still pick. All of it is deleted with your account. To have your account and
+              everything stored against it deleted, email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and
@@ -323,7 +324,7 @@ export default function PrivacyPage(): React.JSX.Element {
           <p className="mt-3">
             To request deletion, email <ContactLink /> from the address you signed in with. You can
             also disconnect Google Calendar at any time from the app&apos;s settings without
-            deleting your account; that revokes the stored tokens and leaves the rest of your data
+            deleting your account; that deletes the stored tokens and leaves the rest of your data
             in place, unless you choose to remove upcoming imported events.
           </p>
         </section>

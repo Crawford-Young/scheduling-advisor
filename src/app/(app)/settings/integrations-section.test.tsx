@@ -11,6 +11,7 @@ vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendar: mockConnect,
   disconnectGoogleCalendar: mockDisconnect,
 }))
+const mockReplace = vi.hoisted(() => vi.fn())
 const mockRefresh = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/calendar-prefs', () => ({ setRemindersEnabled: vi.fn() }))
 vi.mock('@/server/actions/push-subscriptions', () => ({
@@ -19,7 +20,7 @@ vi.mock('@/server/actions/push-subscriptions', () => ({
 }))
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
-  useRouter: () => ({ refresh: mockRefresh }),
+  useRouter: () => ({ refresh: mockRefresh, replace: mockReplace }),
 }))
 const mockToastError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/ui', async (importOriginal) => ({
@@ -114,6 +115,17 @@ describe('IntegrationsSection', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
     expect(mockDisconnect).toHaveBeenCalled()
     expect(mockRefresh).toHaveBeenCalled()
+  })
+
+  it('drops a refused connect’s words from the address once they disconnect', async () => {
+    mockDisconnect.mockResolvedValue(undefined)
+    const { unmount } = render(<IntegrationsSection {...PROPS} status="connected" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(mockReplace).not.toHaveBeenCalled()
+    unmount()
+    render(<IntegrationsSection {...PROPS} status="connected" notice="Disconnect first." />)
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(mockReplace).toHaveBeenCalledWith('/settings#integrations', { scroll: false })
   })
 
   it('is a flat section titled Integrations, anchored at #integrations', () => {

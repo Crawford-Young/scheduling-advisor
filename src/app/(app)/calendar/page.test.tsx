@@ -1099,6 +1099,17 @@ describe('CalendarPage', () => {
       expect(getCalendarConnectionMock).toHaveBeenCalledWith('user-1')
     })
 
+    it.each([
+      ['reconnect_needed', 1],
+      ['connected', 0],
+      ['not_connected', 0],
+    ] as const)('asks for a reconnect only when Google needs one (%s)', async (status, notices) => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      getCalendarConnectionMock.mockResolvedValueOnce(status)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.queryAllByText(/^Google Calendar stopped working\./)).toHaveLength(notices)
+    })
+
     it('passes the default hours and settings when there is no prefs row', async () => {
       getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))

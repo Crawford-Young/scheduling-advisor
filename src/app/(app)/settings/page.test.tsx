@@ -169,7 +169,9 @@ describe('SettingsPage', () => {
 
   it('says why a connect that led back here did not work, and nothing for a made-up reason', async () => {
     await renderPage({}, { connect: 'cancelled' })
-    expect(screen.getByRole('alert')).toHaveTextContent('Google Calendar was not connected.')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You cancelled at Google, so nothing changed.',
+    )
     cleanup()
     await renderPage({}, { connect: 'made-up' })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()

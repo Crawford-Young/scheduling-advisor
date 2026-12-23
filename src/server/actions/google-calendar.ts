@@ -33,8 +33,8 @@ import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 // `redirectTo` is the client's value, so only its type is checked here; which
 // paths are kept is `sameOriginPathOr`'s rule (`src/lib/same-origin-path.ts`).
 // It travels in the connect cookie, and a browser drops one over 4 KB.
-const MAX_REDIRECT_LENGTH = 1024
-const redirectToSchema = z.string().max(MAX_REDIRECT_LENGTH)
+const MAX_REDIRECT_BYTES = 1024
+const redirectToSchema = z.string().refine((path) => Buffer.byteLength(path) <= MAX_REDIRECT_BYTES)
 const PROVIDER = 'google'
 const MS_PER_SECOND = 1000
 
@@ -88,9 +88,23 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
   await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
 }
 
+/** Ends a grant at Google. A failure is logged only: Cybond has already forgotten the token. */
+async function revokeAtGoogle(userId: string, encryptedToken: string): Promise<void> {
+  try {
+    // Token travels in the POST body — request URLs are not secret-safe.
+    await fetch(googleRevokeUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: decryptToken(encryptedToken) }),
+    })
+  } catch (err) {
+    logger.error({ err, userId }, 'Google token revoke failed; the local tokens are already gone')
+  }
+}
+
 /**
- * Disconnects Google Calendar: revokes the grant and forgets the
- * connection (never the sign-in), then stops the import (cybond-specs#44) with the
+ * Disconnects Google Calendar: forgets the connection (never the sign-in) and
+ * revokes its grant unless someone else has that Google account connected, then stops the import (cybond-specs#44) with the
  * person's answer: `{ imported: 'keep' }` (the default, also for no input)
  * detaches the imported rows, `{ imported: 'remove' }` deletes the ones the
  * sync could delete. The input is parsed by a strict schema before anything runs.
@@ -107,22 +121,8 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
-  const connection = await getConnection(userId, PROVIDER)
-
-  if (connection?.refreshToken) {
-    try {
-      // Token travels in the POST body — request URLs are not secret-safe.
-      await fetch(googleRevokeUrl(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ token: decryptToken(connection.refreshToken) }),
-      })
-    } catch (err) {
-      logger.error({ err, userId }, 'Google token revoke failed; clearing local tokens anyway')
-    }
-  }
-
-  await deleteGoogleConnection(userId)
+  const forgotten = await deleteGoogleConnection(userId)
+  await Promise.all(forgotten.map((token) => revokeAtGoogle(userId, token)))
   // After the tokens: access stops first, and a failed import step can be retried.
   await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
   revalidatePath('/', 'layout')

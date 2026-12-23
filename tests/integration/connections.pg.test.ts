@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 vi.mock('server-only', () => ({}))
 
 import { createCipheriv } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, connections, users } from '@/db/schema'
 import { syncGoogleAccount } from '@/lib/google-account-sync'
@@ -69,6 +69,27 @@ const grant: NewConnection = {
   expiresAt: EXPIRY,
   scopes: CONNECTED_SCOPE,
 }
+
+/**
+ * Runs `locking` and `last` in one transaction that stays open for a second
+ * between them, and answers once it is holding its locks.
+ */
+async function holding(
+  locking: Batched,
+  last: Batched,
+): Promise<{ readonly committed: Promise<unknown> }> {
+  const committed = db.batch([locking, db.execute(sql`SELECT pg_sleep(1)`), last])
+  await expect
+    .poll(async () => {
+      const { rows } = await db.execute(
+        sql`SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep'`,
+      )
+      return rows.length
+    })
+    .toBe(1)
+  return { committed }
+}
+type Batched = Parameters<typeof db.batch>[0][number]
 
 beforeAll(async () => {
   await resetDatabase()
@@ -198,6 +219,42 @@ describe('a calendar connected before the table existed', () => {
     expect(await readConnections()).toEqual([])
   })
 
+  it('waits for a disconnect that is still running, then copies nothing', async () => {
+    await signInRow({ refresh_token: encryptToken('rt') })
+    const { committed } = await holding(
+      db.update(accounts).set({ refresh_token: null, scope: IDENTITY_SCOPE }),
+      db.delete(connections),
+    )
+    expect(await getConnection(OWNER, 'google')).toBeNull()
+    await committed
+    expect(await readConnections()).toEqual([])
+  })
+
+  it('is deleted by a disconnect that waits for a copy still running', async () => {
+    await signInRow({ refresh_token: encryptToken('rt') })
+    const { committed } = await holding(
+      db.execute(sql`
+        INSERT INTO connections
+          (user_id, provider, provider_account_id, refresh_token, scopes, status)
+        SELECT user_id, provider, provider_account_id, refresh_token, scope, 'active'
+        FROM accounts FOR UPDATE`),
+      db.execute(sql`SELECT 1`),
+    )
+    await deleteGoogleConnection(OWNER)
+    await committed
+    expect(await readConnections()).toEqual([])
+  })
+
+  it.each([
+    ['scopes', { scope: IDENTITY_SCOPE }],
+    ['refresh token', { refresh_token: 'v1:newer' }],
+  ])('is not copied from a sign-in whose %s changed since the read', async (_what, change) => {
+    await signInRow({ refresh_token: encryptToken('rt') })
+    const ran = justBefore('INSERT INTO connections', () => db.update(accounts).set(change))
+    expect(await getConnection(OWNER, 'google')).toBeNull()
+    expect(ran()).toBe(true)
+  })
+
   it('never overwrites a connect that lands just before the copy', async () => {
     await signInRow({ refresh_token: encryptToken('old') })
     const ran = justBefore('INSERT INTO connections', () =>
@@ -278,8 +335,34 @@ describe('deleteGoogleConnection', () => {
 
   it('works for a person with no Google sign-in', async () => {
     await saveConnection(grant, { replaceAccount: false })
-    await deleteGoogleConnection(OWNER)
+    expect((await deleteGoogleConnection(OWNER)).map(decryptToken)).toEqual(['refresh'])
     expect(await readConnections()).toEqual([])
+  })
+
+  it('hands back a grant to revoke for each Google account it forgot', async () => {
+    await signInRow({ providerAccountId: 'google-b', refresh_token: encryptToken('b') })
+    await saveConnection(grant, { replaceAccount: false })
+    const tokens = (await deleteGoogleConnection(OWNER)).map(decryptToken)
+    expect(tokens.sort()).toEqual(['b', 'refresh'])
+  })
+
+  it('hands back nothing while another person has the same Google account connected', async () => {
+    await saveConnection(grant, { replaceAccount: false })
+    await saveConnection({ ...grant, userId: OTHER }, { replaceAccount: false })
+    expect(await deleteGoogleConnection(OWNER)).toEqual([])
+    expect(await getConnection(OTHER, 'google')).toMatchObject({ status: 'active' })
+    expect((await deleteGoogleConnection(OTHER)).map(decryptToken)).toEqual(['refresh'])
+  })
+
+  it('counts another person’s calendar that is not copied yet, and no grant that stopped working', async () => {
+    await signInRow({ refresh_token: encryptToken('theirs') }, OTHER)
+    await saveConnection(grant, { replaceAccount: false })
+    expect(await deleteGoogleConnection(OWNER)).toEqual([])
+
+    const copied = (await getConnection(OTHER, 'google'))!
+    await markReconnectNeeded({ id: copied.id, refreshToken: copied.refreshToken! })
+    await saveConnection(grant, { replaceAccount: false })
+    expect((await deleteGoogleConnection(OWNER)).map(decryptToken)).toEqual(['refresh'])
   })
 })
 
