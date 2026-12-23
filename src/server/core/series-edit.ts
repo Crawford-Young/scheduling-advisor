@@ -1,7 +1,8 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gt, ne, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gt, ne, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
+import type { BatchItem } from 'drizzle-orm/batch'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
@@ -14,7 +15,6 @@ import {
   SERIES_DAYS_ERROR,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
-  SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
   updateSeriesDaySchema,
@@ -454,6 +454,34 @@ function revalidateCalendar(): void {
 }
 
 /**
+ * The second commit point of an "All in series" batch that refuses fixed rows
+ * (`unlessFixed`), after its last event write. Each statement tests the fixed
+ * condition afresh, so a row fixed or unfixed by another request between two of
+ * them parts their answers. Like `ruleWriteHeld` it raises 22012 then, which
+ * rolls the batch back: it passes when this transaction wrote the series row
+ * and its events with no row fixed, or neither. A series gone since the read
+ * selects no row and passes.
+ */
+function fixedAnsweredAlike(
+  seriesId: string,
+  userId: string,
+  noFixedOccurrence: SQL,
+): BatchItem<'pg'> {
+  const ownEvents = and(eq(events.userId, userId), eq(events.seriesId, seriesId))
+  const eventsWritten = exists(
+    db
+      .select({ id: events.id })
+      .from(events)
+      .where(and(ownEvents, sql`${events}.xmin = pg_current_xact_id()::xid`)),
+  )
+  const alike = sql`case when ${eventSeries}.xmin = pg_current_xact_id()::xid then ${eventsWritten} and ${noFixedOccurrence} else not ${eventsWritten} end`
+  return db
+    .select({ alike: sql<number>`1 / (${alike})::int` })
+    .from(eventSeries)
+    .where(and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId)))
+}
+
+/**
  * "All in series" (cybond-specs#26 part 2): one occurrence's move, resize or
  * edit applied to it AND its series' future pending occurrences (`start_at >
  * now`, not completed), for the session user only; other series are never
@@ -515,9 +543,9 @@ function revalidateCalendar(): void {
  * being fixed, whatever the change: the series row, or any occurrence,
  * whatever its status or time (a check-in can complete a fixed upcoming one).
  * The series row's UPDATE carries the same condition, so a refusal writes
- * nothing. Each statement of the batch reads afresh: a row unfixed between
- * the two lets only the occurrences change (`SERIES_UPDATE_ERROR`), and a
- * row fixed between them lets only the series row change (`FIXED_EVENT_ERROR`).
+ * nothing. Each statement of the batch reads afresh, so a row fixed or unfixed
+ * between two of them can part their answers: `fixedAnsweredAlike` then fails
+ * the batch, nothing is written, and a second try reads the row as it is now.
  */
 export async function updateSeriesOccurrencesFor(
   userId: string,
@@ -786,6 +814,7 @@ export async function updateSeriesOccurrencesFor(
   let writable = targets
   let seriesWritable = seriesWhere
   let noneFixed: SQL | undefined
+  const alike: BatchItem<'pg'>[] = []
   if (guarded) {
     const noFixedSeries = notExists(
       db
@@ -807,6 +836,7 @@ export async function updateSeriesOccurrencesFor(
     writable = and(targets, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
     seriesWritable = and(seriesWhere, eq(eventSeries.fixed, false), noFixedOccurrence)
     noneFixed = and(eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    alike.push(fixedAnsweredAlike(seriesId, userId, noFixedOccurrence))
   }
   const occurrences = db
     .update(events)
@@ -846,7 +876,7 @@ export async function updateSeriesOccurrencesFor(
     fields.descriptionVisible !== undefined
   const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
   let updated: { id: string }[]
-  let seriesWritten = true
+  let seriesWritten = false
   let seriesGone = false
   try {
     if (Object.keys(seriesValues).length > 0) {
@@ -867,9 +897,10 @@ export async function updateSeriesOccurrencesFor(
         ruleWriteHeld(seriesId, userId, guarded ? ruleAsRead(series) : undefined),
         occurrences,
         // The cut reaches every other row too, past and completed ones included.
-        // After the targets' UPDATE, which leaves none of them looser, so it finds
-        // the rest. A block is unshared on every weekday that has it, one with its
-        // own blocks too.
+        // It goes after the targets' UPDATE, which leaves none of them looser, so
+        // it finds the rest. The order is not load-bearing: the other way round,
+        // both write the same rows the same values. A block is unshared on every
+        // weekday that has it, one with its own blocks too.
         ...(cut === null
           ? []
           : sharingCarries(
@@ -880,6 +911,7 @@ export async function updateSeriesOccurrencesFor(
               now,
               noneFixed,
             )),
+        ...alike,
         ...marks,
       ])
       updated = moved
@@ -896,14 +928,9 @@ export async function updateSeriesOccurrencesFor(
   // back by the Undo of its merge (cybond-specs#57). Nothing was written.
   if (seriesGone) return { error: NOT_FOUND }
   // The edited row was read above and is always a target, so with the
-  // condition on, nothing written means the condition refused.
-  if (guarded && updated.length === 0) return { error: FIXED_EVENT_ERROR }
-  // The series row's condition refused, yet the occurrences' UPDATE, a
-  // statement later, wrote: a row of the series was unfixed between the two.
-  if (!seriesWritten) {
-    revalidateCalendar()
-    return { error: SERIES_UPDATE_ERROR }
-  }
+  // condition on, nothing written means the condition refused. A series row
+  // written with no target means that row went since the read.
+  if (guarded && !seriesWritten && updated.length === 0) return { error: FIXED_EVENT_ERROR }
 
   revalidateCalendar()
   logger.info({ userId, seriesId, count: updated.length }, 'Series occurrences updated')

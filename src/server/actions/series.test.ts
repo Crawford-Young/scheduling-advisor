@@ -926,7 +926,7 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, fixed: true })
 
       expect(mockBatch).toHaveBeenCalledTimes(1)
-      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
       expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
         expect.objectContaining({ fixed: true, updatedAt: SERIES_STAMP }),
       )
@@ -946,7 +946,7 @@ describe('updateSeries', () => {
         'Series occurrences update failed',
       )
       expect(reportError).not.toHaveBeenCalled()
-      // The batch's two statements only: no reverting series write after it.
+      // The batch's two UPDATEs only: no reverting series write after it.
       expect(mockUpdate).toHaveBeenCalledTimes(2)
       expect(revalidatePath).not.toHaveBeenCalled()
     })
@@ -1072,7 +1072,7 @@ describe('updateSeries', () => {
       const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 60 })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
-      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
       expect(logger.error).toHaveBeenCalledWith(
         { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error', ruleChanged: false },
         'Series occurrences update failed',

@@ -426,8 +426,9 @@ interface SeriesWriteFailure {
 /**
  * A failed series write's log fields: the error's name only (a driver error
  * holds the statement and its bound values), and whether `ruleWriteHeld`
- * refused it because the rule changed since the read (#851), or
- * `sharingAsRead` because a removed row's sharing did.
+ * refused it because the rule changed since the read (#851) or the series was
+ * merged into another, `sharingAsRead` because a removed row's sharing did, or
+ * `fixedAnsweredAlike` because a row was fixed or unfixed under the batch.
  */
 export function seriesWriteFailure(err: unknown): SeriesWriteFailure {
   const cause = unwrapQueryError(err)
@@ -1555,16 +1556,17 @@ async function editRule(
  * `db.batch`, one transaction on neon-http, as a rule change does (#295): they
  * are never out of step, and a failure writes neither, so nothing is put back
  * and a re-save sees the change again. The batch needs no read between its
- * statements: the carry's values are the save's own. A series gone since the
- * read leaves no occurrence of it to match (its delete takes them or unlinks
- * them).
+ * statements: the carry's values are the save's own. `ruleWriteHeld`, right
+ * after the series write, fails the batch when that write was refused, so no
+ * row takes a change its series did not: a series merged into another since the
+ * read keeps its past sessions as they are (cybond-specs#57). A series gone
+ * since the read passes it and leaves no occurrence of it to match (its delete
+ * takes them or unlinks them).
  *
  * `values` holds no rule column but the variants a save changes (#922). Those,
  * the fills, and the blocks a save stops sharing are worked out from the rule
  * as `read` (its days, variants and zone), so then the series row is written
- * only while it holds that rule (`ruleAsRead`), and `ruleWriteHeld` fails the
- * batch before any occurrence write when an edit since the read changed it
- * (#851). A fixed, reminder or tracked carry, or a stricter level or location
+ * only while it holds that rule (`ruleAsRead`, #851). A fixed, reminder or tracked carry, or a stricter level or location
  * or description share, reads no rule and lands beside such an edit.
  */
 async function carryToOccurrences(
@@ -1599,7 +1601,6 @@ async function carryToOccurrences(
           : standingSeriesRow(seriesId, userId),
       )
       .returning()
-    const held = asRead ? [ruleWriteHeld(seriesId, userId)] : []
     const carried =
       change.fixed !== undefined || change.lead
         ? [db.update(events).set(carriedOccurrenceValues(now, change)).where(upcoming)]
@@ -1610,9 +1611,12 @@ async function carryToOccurrences(
     const filled = fillWrites(upcoming, change.zone, change.fills, now)
     const [[updated]] = await db.batch([
       seriesWrite,
-      ...held,
+      ruleWriteHeld(seriesId, userId),
       ...carried,
       ...retracked,
+      // Either order of these two writes the same rows: the cut reads and sets
+      // the sharing columns alone, the fills a title and a description, and
+      // neither moves the start whose weekday both may match on.
       ...unshared,
       ...filled,
       ...sharingMarks(userId, read, values),

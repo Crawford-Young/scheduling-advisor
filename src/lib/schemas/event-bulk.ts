@@ -227,7 +227,3 @@ export const SERIES_DELETE_FAILED = "Couldn't delete this series. Try again."
  */
 export const SERIES_PARTLY_DELETED =
   "This series' upcoming events were deleted, but the series was kept because one of its events is fixed."
-
-/** "All in series" changed the occurrences, but the series row's write failed. */
-export const SERIES_UPDATE_ERROR =
-  "Upcoming events changed, but the series couldn't be updated — events added later may not match"

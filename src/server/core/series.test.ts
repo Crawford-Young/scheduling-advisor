@@ -2725,7 +2725,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
 
     expect(result).toEqual({ data: seriesRow({ tracked: true }) })
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
@@ -2756,7 +2756,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true, tracked: true })
 
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, FUTURE_PENDING_OF_B)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(3, { tracked: true, updatedAt: expect.any(Date) })
@@ -2828,7 +2828,7 @@ describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
 
     expect(result).toEqual({ data: seriesRow({ fixed: true }) })
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
@@ -2848,7 +2848,7 @@ describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
     const result = await fixedSave()
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    // The batch's own two statements only: no third, reverting UPDATE.
+    // The batch's own two UPDATEs only: no third, reverting one.
     expect(mockUpdateSet).toHaveBeenCalledTimes(2)
     expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
@@ -2971,7 +2971,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     ['fixed', { fixed: true }],
     ['reminder', { remindMinutesBefore: 30 }],
     ['tracked', { tracked: true }],
-  ])('a %s save carries with no rule column and no commit point', async (_save, change) => {
+  ])('a %s save carries with no rule column, behind the commit point', async (_save, change) => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
 
@@ -2980,8 +2980,9 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow(change) })
     expect(ruleColumnsWritten()).toEqual([])
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
-    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockSelect).toHaveBeenLastCalledWith(HELD)
+    expect(mockSelect).toHaveBeenCalledTimes(2)
   })
 
   it('a variant change is written only while the series holds the rule it read, its commit point next', async () => {

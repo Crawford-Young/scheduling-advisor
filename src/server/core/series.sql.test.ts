@@ -481,6 +481,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(shape(proxy.calls[2]!.sql)).toMatch(
@@ -503,6 +504,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(occurrenceUpdates()).toEqual([
@@ -525,6 +527,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(occurrenceUpdates()).toEqual([
@@ -551,6 +554,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
   })
@@ -632,6 +636,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
       'update "events"',
       'update "series_merges"',
