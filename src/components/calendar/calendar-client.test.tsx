@@ -2677,7 +2677,7 @@ describe('CalendarClient — New menu Event Repeat on', () => {
     }
   }
 
-  it('offers Repeat on in the Add dialog but not in the edit dialog', async () => {
+  it('offers Repeat on in the create dialog but not in the edit dialog', async () => {
     const user = userEvent.setup()
     renderClient()
 
@@ -2877,9 +2877,9 @@ describe('CalendarClient — New menu focus', () => {
   beforeEach(resetMocks)
 
   // The menu item that opened the dialog is gone when it closes, and the
-  // dialog has no trigger of its own: focus goes back to Add, not to <body>.
+  // dialog has no trigger of its own: focus goes back to New, not to <body>.
   for (const item of ['Event', 'Habit']) {
-    it(`hands focus back to Add when the ${item} dialog closes`, async () => {
+    it(`hands focus back to New when the ${item} dialog closes`, async () => {
       const user = userEvent.setup()
       renderClient()
       const add = screen.getByRole('button', { name: 'New' })

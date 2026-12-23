@@ -25,7 +25,7 @@ const SAVE_ERROR = {
 } as const
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
 const OPTION_CLASS =
-  'border-border hover:bg-muted focus-visible:ring-ring flex min-h-14 w-full items-start gap-3 rounded-lg border p-3 text-left focus-visible:ring-2 focus-visible:outline-none'
+  'border-border hover:bg-surface-raised focus-visible:ring-ring flex min-h-14 w-full items-start gap-3 rounded-lg border p-3 text-left focus-visible:ring-2 focus-visible:outline-none'
 
 export interface FirstRunStartStepProps {
   /** Stamps the first run done; resolves false when that failed (the caller shows why). */

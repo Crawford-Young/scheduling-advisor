@@ -181,7 +181,7 @@ async function chooseView(page: Page, view: View): Promise<void> {
 
 /**
  * The phone header is ONE 44 px row (cybond-specs#18): the steps, Today, the
- * title, the view menu and Add sit inside it side by side, and the title's
+ * title, the view menu and New sit inside it side by side, and the title's
  * text stays inside its button.
  */
 async function expectOnePhoneRow(page: Page, label: string): Promise<void> {
@@ -894,6 +894,26 @@ test.describe('at 1280px', () => {
       })
     }
   }
+
+  test('the New button shows its word, so focus adds no tooltip', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'day')
+    const add = page.getByRole('button', { name: 'New', exact: true })
+    const word = await add.getByText('New', { exact: true }).boundingBox()
+    // An sr-only word is 1px wide.
+    expect(word?.width).toBeGreaterThan(20)
+
+    // Next names itself on keyboard focus (proof tooltips open here); New does not.
+    await page.keyboard.press('Shift')
+    await page
+      .getByRole('button', { name: /^Next / })
+      .first()
+      .focus()
+    await expect(page.getByRole('tooltip')).toBeVisible()
+    await add.focus()
+    await expect(add).toBeFocused()
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+  })
 
   test('a day picked in the title month calendar moves the range there', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
