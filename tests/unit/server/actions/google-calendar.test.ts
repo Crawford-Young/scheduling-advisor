@@ -8,6 +8,7 @@ const mockEnv = vi.hoisted(() => ({
 }))
 vi.mock('@/env', () => ({ env: mockEnv }))
 const mockAuth = vi.hoisted(() => vi.fn())
+const mockMustConfirm = vi.hoisted(() => vi.fn())
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockDisconnectLimit = vi.hoisted(() => vi.fn())
@@ -17,6 +18,7 @@ vi.mock('@/lib/redis', () => ({
 }))
 const mockGetConnection = vi.hoisted(() => vi.fn())
 const mockDelete = vi.hoisted(() => vi.fn())
+vi.mock('@/server/mfa/actor', () => ({ mustConfirm: mockMustConfirm }))
 vi.mock('@/server/connections/store', () => ({
   getConnection: mockGetConnection,
   deleteGoogleConnection: mockDelete,
@@ -70,12 +72,37 @@ describe('google-calendar actions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockAuth.mockResolvedValue({ user: { id: 'u1' } })
+    mockMustConfirm.mockResolvedValue(false)
     mockLimit.mockResolvedValue({ success: true })
     mockDisconnectLimit.mockResolvedValue({ success: true })
     mockGetConnection.mockResolvedValue(null)
     mockDelete.mockResolvedValue([])
     mockFetch.mockResolvedValue({ ok: true })
     mockDisconnectImport.mockResolvedValue(undefined)
+  })
+
+  describe('adding a connection needs a recent second step', () => {
+    // Next's redirect throws, so nothing after it runs.
+    beforeEach(() => {
+      mockMustConfirm.mockResolvedValue(true)
+      mockRedirect.mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT')
+      })
+    })
+    it.each([connectGoogleCalendar, connectGoogleCalendarImport])(
+      '%o asks for it first, and starts nothing at Google',
+      async (connect) => {
+        await expect(connect('/settings?tab=a')).rejects.toThrow('NEXT_REDIRECT')
+        expect(mockRedirect.mock.calls).toEqual([
+          ['/login/verify?callbackUrl=%2Fsettings%3Ftab%3Da'],
+        ])
+        expect(mockSetCookie).not.toHaveBeenCalled()
+      },
+    )
+    it('comes back to the page, without the fragment the way back refuses', async () => {
+      await expect(connectGoogleCalendarImport('/settings#import')).rejects.toThrow('NEXT_REDIRECT')
+      expect(mockRedirect).toHaveBeenCalledWith('/login/verify?callbackUrl=%2Fsettings')
+    })
   })
 
   describe('connectGoogleCalendar', () => {

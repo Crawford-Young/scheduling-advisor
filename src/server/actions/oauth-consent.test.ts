@@ -8,13 +8,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // re-checked in the database. The answer is a URL the page navigates to
 // (CSP form-action 'self' covers redirects, §2.3), never a server redirect.
 
-const { mockUpsertGrant, mockIssueCode, mockFindClient, mockLimit, cookieJar } = vi.hoisted(() => ({
-  mockUpsertGrant: vi.fn(),
-  mockIssueCode: vi.fn(),
-  mockFindClient: vi.fn(),
-  mockLimit: vi.fn(),
-  cookieJar: { get: vi.fn(), set: vi.fn() },
-}))
+const { mockMustConfirm, mockUpsertGrant, mockIssueCode, mockFindClient, mockLimit, cookieJar } =
+  vi.hoisted(() => ({
+    mockMustConfirm: vi.fn(),
+    mockUpsertGrant: vi.fn(),
+    mockIssueCode: vi.fn(),
+    mockFindClient: vi.fn(),
+    mockLimit: vi.fn(),
+    cookieJar: { get: vi.fn(), set: vi.fn() },
+  }))
 
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-1', plan: 'starter' } }),
@@ -23,6 +25,7 @@ vi.mock('@/env', () => ({
   env: { AUTH_SECRET: 'a-test-secret-that-is-at-least-32-characters' },
 }))
 vi.mock('next/headers', () => ({ cookies: vi.fn(async () => cookieJar) }))
+vi.mock('@/server/mfa/actor', () => ({ mustConfirm: mockMustConfirm }))
 vi.mock('@/server/oauth/store', () => ({
   findClient: mockFindClient,
   upsertGrant: mockUpsertGrant,
@@ -99,6 +102,7 @@ beforeEach(() => {
   withCookie(sealConsent(ticket, KEY))
   mockFindClient.mockResolvedValue(CLIENT)
   mockLimit.mockResolvedValue('ok')
+  mockMustConfirm.mockResolvedValue(false)
   mockUpsertGrant.mockResolvedValue('grant-1')
   mockIssueCode.mockResolvedValue('the-code')
 })
@@ -167,7 +171,26 @@ describe('decideAuthorization: Allow', () => {
   })
 })
 
+describe('decideAuthorization: a recent second step', () => {
+  it('Allow asks for it first: no grant, no code, and the request is kept', async () => {
+    mockMustConfirm.mockResolvedValue(true)
+    expect(await allow()).toEqual({
+      confirm: '/login/verify?callbackUrl=%2Foauth%2Fconsent',
+    })
+    expect(mockUpsertGrant).not.toHaveBeenCalled()
+    expect(mockIssueCode).not.toHaveBeenCalled()
+    expect(cookieJar.set).not.toHaveBeenCalled()
+  })
+})
+
 describe('decideAuthorization: Deny', () => {
+  it('never needs a recent second step', async () => {
+    mockMustConfirm.mockResolvedValue(true)
+    expect(
+      await decideAuthorization({ decision: 'deny', nonce: ticket.nonce, scopes: [] }),
+    ).toEqual({ redirectTo: expect.stringContaining('error=access_denied') })
+  })
+
   it('answers access_denied with state and iss, writes nothing and clears the cookie', async () => {
     const result = await decideAuthorization({ decision: 'deny', nonce: ticket.nonce, scopes: [] })
     expect(result).toEqual({

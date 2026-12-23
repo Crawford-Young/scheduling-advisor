@@ -9,6 +9,7 @@ import { env } from '@/env'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
+import { verifyPath } from '@/lib/login-callback'
 import { sameOriginPathOr } from '@/lib/same-origin-path'
 import { decryptToken } from '@/lib/token-crypto'
 import {
@@ -27,6 +28,7 @@ import {
 import { googleConnectUrl } from '@/server/connections/google-oauth'
 import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
+import { mustConfirm } from '@/server/mfa/actor'
 import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
@@ -58,6 +60,11 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   if (!parsed.success) throw new Error('Invalid input')
 
   const returnTo = sameOriginPathOr(parsed.data, '/')
+  if (await mustConfirm()) {
+    // The way back takes no fragment, and one would send them home instead.
+    const [page = '/'] = returnTo.split('#')
+    redirect(verifyPath(page))
+  }
   // Reconnecting asks again for the import access they already gave, so the import resumes.
   const held = await getConnection(session.user.id, PROVIDER)
   const wanted = hasImportScopes(held?.scopes) ? CALENDAR_IMPORT_CONNECT_SCOPE : scope

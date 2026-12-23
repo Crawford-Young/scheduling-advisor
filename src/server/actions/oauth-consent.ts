@@ -4,8 +4,10 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { env } from '@/env'
 import { displayClientName } from '@/lib/oauth-client-name'
+import { verifyPath } from '@/lib/login-callback'
 import { isActivePlan } from '@/lib/plan'
 import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
+import { mustConfirm, type ConfirmFirst } from '@/server/mfa/actor'
 import { authorizationResponseUrl } from '@/server/oauth/authorize'
 import { limitAuthorize } from '@/server/oauth/authorize-seams'
 import { ALWAYS_GRANTED_SCOPE, OAUTH_SCOPES } from '@/server/oauth/config'
@@ -34,6 +36,7 @@ import { issueAuthorizationCode } from '@/server/oauth/tokens'
 const INVALID_MESSAGE = "This request can't be completed. Go back to the app and connect again."
 const PLAN_MESSAGE = 'Connecting apps needs a Cybond plan.'
 const RATE_LIMITED_MESSAGE = 'Too many requests'
+const CONSENT_PAGE = '/oauth/consent'
 
 // Module-private: a 'use server' file may export ONLY async functions.
 interface Decided {
@@ -42,7 +45,7 @@ interface Decided {
 interface Refused {
   readonly error: string
 }
-type DecisionResult = Decided | Refused
+type DecisionResult = Decided | Refused | ConfirmFirst
 
 const decisionSchema = z.strictObject({
   decision: z.enum(['allow', 'deny']),
@@ -96,6 +99,9 @@ export async function decideAuthorization(raw: unknown): Promise<DecisionResult>
   const scopes = ticket.scopes.filter(
     (scope) => scope === ALWAYS_GRANTED_SCOPE || ticked.has(scope),
   )
+
+  // Before the cookie is cleared: the person comes back to this same request.
+  if (await mustConfirm()) return { confirm: verifyPath(CONSENT_PAGE) }
 
   // Single use: cleared before the writes, so a failed write means authorizing again.
   clearCookie()

@@ -161,6 +161,15 @@ describe('ConsentScreen decisions', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://claude.ai/cb?code=c&iss=x'))
   })
 
+  it('Allow goes to the second step when the server asks for it first', async () => {
+    mockDecide.mockResolvedValueOnce({ confirm: '/login/verify?callbackUrl=%2Foauth%2Fconsent' })
+    renderScreen()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('/login/verify?callbackUrl=%2Foauth%2Fconsent'),
+    )
+  })
+
   it('Allow keeps a permission the person unticked and then ticked again', async () => {
     const user = userEvent.setup()
     renderScreen()

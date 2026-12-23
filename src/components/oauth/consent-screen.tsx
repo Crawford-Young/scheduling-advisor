@@ -75,7 +75,7 @@ export function ConsentScreen({
         return
       }
       setLeaving(true)
-      window.location.assign(result.redirectTo)
+      window.location.assign('confirm' in result ? result.confirm : result.redirectTo)
     })
   }
 
