@@ -1780,7 +1780,7 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
     const [rows] = callsMatching(KEPT_ROW_READ)
     // Any status, upcoming: in the series still, or a one-off its check-in ties to it.
     expect(shape(rows!.sql)).toBe(
-      'select "events"."series_id", "check_ins"."series_id", "events"."start_at", "events"."fixed" from "events"' +
+      'select "events"."series_id", "check_ins"."series_id", "events"."start_at", "events"."fixed", "events"."end_at", "events"."all_day" from "events"' +
         ' left join "check_ins" on ("check_ins"."event_id" = "events"."id"' +
         ' and "check_ins"."user_id" = "events"."user_id")' +
         ' where ("events"."user_id" = ? and "events"."start_at" > ?' +

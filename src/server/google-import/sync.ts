@@ -73,6 +73,7 @@ import {
 } from '@/server/google-import/plan'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
+import { heldInstants } from '@/server/google-import/released-starts'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -495,7 +496,7 @@ function isListedMaster(item: GoogleEvent): boolean {
 interface ReleasedKept {
   /** The instants its kept rows and its kept overrides' original slots fill, by iCalUID. */
   readonly starts: Map<string, Set<number>>
-  /** The instants of the fixed rows among them, by iCalUID (#898). */
+  /** An instant on each day the fixed rows among them hold (`heldInstants`), by iCalUID (#898). */
   readonly fixed: Map<string, Set<number>>
   /** The uid keys (`uidKeyOf`) of its kept override links. */
   readonly overrides: Set<string>
@@ -562,6 +563,8 @@ async function readReleasedKept(
         checkInSeriesId: checkIns.seriesId,
         startAt: events.startAt,
         fixed: events.fixed,
+        endAt: events.endAt,
+        allDay: events.allDay,
       })
       .from(events)
       .leftJoin(checkIns, and(eq(checkIns.eventId, events.id), eq(checkIns.userId, events.userId)))
@@ -577,7 +580,7 @@ async function readReleasedKept(
       const uid = seriesUids.get((row.seriesId ?? row.checkInSeriesId)!)
       if (uid === undefined) continue
       hold(uid, row.startAt!)
-      if (row.fixed) hold(uid, row.startAt!, kept.fixed)
+      if (row.fixed) for (const at of heldInstants(row)) hold(uid, at, kept.fixed)
     }
   }
   const masters = new Set(released.map((link) => `${link.calendarId}\u0000${link.googleEventId}`))

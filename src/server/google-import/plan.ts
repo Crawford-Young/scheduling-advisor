@@ -204,8 +204,8 @@ export interface SyncState {
    */
   readonly releasedKept?: ReadonlyMap<string, ReadonlySet<number>>
   /**
-   * The instants of the fixed rows among them (#898): each holds its whole local
-   * day, as a series' own fixed row does (`skipFixedDays`), by iCalUID.
+   * An instant on each day the fixed rows among them cover (#898), by iCalUID: each
+   * holds its whole local day, as a series' own fixed row does (`skipFixedDays`).
    */
   readonly releasedFixed?: ReadonlyMap<string, ReadonlySet<number>>
   /**

@@ -25,6 +25,28 @@ function endedCopy() {
   return { released, on }
 }
 
+const HALF_DAY_MS = 12 * 60 * 60 * 1000
+
+/**
+ * The instants whose local days a kept fixed row holds: its start, or each
+ * day's noon of an all-day one (00:00 to 23:59 where it was saved, #291), so a
+ * series in a zone some hours off still reads the same dates.
+ */
+export function heldInstants(row: {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+}): Date[] {
+  if (row.startAt === null) return []
+  const noons: Date[] = []
+  if (row.allDay && row.endAt !== null) {
+    const end = row.endAt.getTime()
+    for (let at = row.startAt.getTime() + HALF_DAY_MS; at < end; at += 2 * HALF_DAY_MS)
+      noons.push(new Date(at))
+  }
+  return noons.length > 0 ? noons : [row.startAt]
+}
+
 /** Adds each row's start to its series' set in `into`. */
 export function addStarts(
   into: Map<string, Set<number>>,
@@ -39,7 +61,8 @@ export function addStarts(
 /**
  * By imported series id, where the upcoming rows an ended copy of its meeting
  * left behind stand: the ended series' own rows and its checked-in ones, out of
- * any series now. `fixed` reads the fixed ones alone, which hold their whole day.
+ * any series now. `fixed` reads the fixed ones alone, which hold their whole days
+ * (`heldInstants`).
  */
 export function releasedRowStarts(userId: string, only?: 'fixed') {
   const { released, on } = endedCopy()
@@ -54,7 +77,12 @@ export function releasedRowStarts(userId: string, only?: 'fixed') {
       ),
     )
   return db
-    .select({ seriesId: googleEventLinks.seriesId, startAt: events.startAt })
+    .select({
+      seriesId: googleEventLinks.seriesId,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+    })
     .from(googleEventLinks)
     .innerJoin(released, on)
     .innerJoin(

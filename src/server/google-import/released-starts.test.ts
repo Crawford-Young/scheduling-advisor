@@ -6,7 +6,13 @@ vi.mock('@/db', async () => {
   return { db: drizzle(async () => ({ rows: [] })) }
 })
 
-import { addStarts, releasedOverrideSlots, releasedRowStarts } from './released-starts'
+import { localDayKeys } from '@/lib/series-generation'
+import {
+  addStarts,
+  heldInstants,
+  releasedOverrideSlots,
+  releasedRowStarts,
+} from './released-starts'
 
 const A = new Date('2027-03-08T12:00:00Z')
 const B = new Date('2027-03-10T12:00:00Z')
@@ -26,6 +32,37 @@ describe('addStarts', () => {
         ['s2', new Set([A.getTime()])],
       ]),
     )
+  })
+})
+
+describe('heldInstants', () => {
+  /** Saturday to Monday, 00:00 to 23:59 in New York, over the night its clocks go forward. */
+  const SPAN = {
+    startAt: new Date('2027-03-13T05:00:00Z'),
+    endAt: new Date('2027-03-16T03:59:00Z'),
+    allDay: true,
+  }
+
+  it.each(['America/New_York', 'America/Los_Angeles', 'Europe/Rome'])(
+    'gives each day an all-day row covers, read in %s',
+    (zone) => {
+      const days = localDayKeys(
+        zone,
+        heldInstants(SPAN).map((at) => at.getTime()),
+      )
+      expect(days).toEqual(
+        localDayKeys(
+          'UTC',
+          [13, 14, 15].map((day) => Date.UTC(2027, 2, day)),
+        ),
+      )
+    },
+  )
+
+  it('gives a timed row, or one with no end, its start alone', () => {
+    expect(heldInstants({ ...SPAN, allDay: false })).toEqual([SPAN.startAt])
+    expect(heldInstants({ ...SPAN, endAt: null })).toEqual([SPAN.startAt])
+    expect(heldInstants({ ...SPAN, startAt: null })).toEqual([])
   })
 })
 

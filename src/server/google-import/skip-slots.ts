@@ -9,7 +9,12 @@ import type { GoogleLinkState } from '@/lib/google-import'
 import { atRuleTime } from '@/lib/google-rrule'
 import { zonedWallClock } from '@/lib/series-generation'
 import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
-import { addStarts, releasedOverrideSlots, releasedRowStarts } from './released-starts'
+import {
+  addStarts,
+  heldInstants,
+  releasedOverrideSlots,
+  releasedRowStarts,
+} from './released-starts'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
@@ -107,7 +112,10 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
  * query for the whole sweep, keyed by series id; a series with no master link
  * is absent. What an ended copy of the meeting left behind is added (#900): the
  * original slots of the overrides it kept, folded as the series' own, and its
- * fixed rows where they stand. A caller holds each slot's whole day (`skippedDays`).
+ * fixed rows on every day they cover. A caller holds each slot's whole day
+ * (`skippedDays`), so a fixed row the person moved to another of the rule's
+ * days leaves Google's own meeting there out, as a sync does: the row stores no
+ * original slot to hold instead.
  */
 export async function importedSkipSlots(userId: string): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
@@ -158,7 +166,11 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
     return master ? [{ ...master, ...slot }] : []
   })
   const slots = foldSkipSlots([...rows, ...ended])
-  addStarts(slots, fixed)
+  for (const row of fixed)
+    addStarts(
+      slots,
+      heldInstants(row).map((startAt) => ({ seriesId: row.seriesId, startAt })),
+    )
   return slots
 }
 

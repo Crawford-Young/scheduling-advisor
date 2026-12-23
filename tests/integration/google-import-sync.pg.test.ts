@@ -3068,6 +3068,50 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           expect(await rowsAt(other, '2027-01-19T12:00:00Z')).toBe(1)
           expect(await startsOn(other, OVERRIDE_DAY)).toEqual([])
         })
+
+        it('a kept fixed row moved to another rule day holds that day, in the import and in the sweep', async () => {
+          await firstSync()
+          // Friday to the next Monday: one inside the import's window, one past its mark.
+          await keepAt(FIXED_SLOT, '2027-01-18T15:00:00Z', 'fixed')
+          await keepAt(CHECKED_IN_SLOT, hoursAfter(BEYOND_FIXED), 'fixed')
+          const other = await importOther()
+          expect(await startsOn(other, '2027-01-18')).toEqual([])
+          expect(await startsOn(other, FIXED_SLOT.slice(0, 10))).toHaveLength(1)
+
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+
+          expect(await startsOn(other, '2027-03-08')).toEqual([])
+          expect(await startsOn(other, '2027-03-05')).toHaveLength(1)
+        })
+
+        it('a kept fixed all-day row holds every day it covers, in the import and in the sweep', async () => {
+          await firstSync()
+          /** Makes the row at `from` all-day, Sunday to Wednesday, 00:00 to 23:59 in New York. */
+          const spanAt = async (from: string, startAt: string, endAt: string) => {
+            const [row] = await allAt(from)
+            await db
+              .update(events)
+              .set({
+                fixed: true,
+                allDay: true,
+                startAt: new Date(startAt),
+                endAt: new Date(endAt),
+              })
+              .where(eq(events.id, row!.id))
+          }
+          await spanAt(FIXED_SLOT, '2027-01-17T05:00:00Z', '2027-01-21T04:59:00Z')
+          await spanAt(CHECKED_IN_SLOT, '2027-03-07T05:00:00Z', '2027-03-11T04:59:00Z')
+          const other = await importOther()
+          expect(await startsOn(other, '2027-01-18')).toEqual([])
+          expect(await startsOn(other, '2027-01-20')).toEqual([])
+          expect(await startsOn(other, '2027-01-22')).toHaveLength(1)
+
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+
+          expect(await startsOn(other, '2027-03-05')).toHaveLength(1)
+          expect(await startsOn(other, '2027-03-08')).toEqual([])
+          expect(await startsOn(other, '2027-03-10')).toEqual([])
+        })
       })
     })
 
