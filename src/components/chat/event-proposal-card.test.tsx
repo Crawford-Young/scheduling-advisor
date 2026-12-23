@@ -106,6 +106,18 @@ describe('EventProposalCard', () => {
     expect(screen.getByText('Repeats weekly · Mon–Fri · 8 weeks')).toBeInTheDocument()
   })
 
+  it('writes a one-week run in the singular', () => {
+    render(
+      <EventProposalCard
+        {...baseProps()}
+        recurrence="weekly"
+        recurrenceDays={['Mon', 'Wed', 'Fri']}
+        recurrenceCount={1}
+      />,
+    )
+    expect(screen.getByText('Repeats weekly · Mon · Wed · Fri · 1 week')).toBeInTheDocument()
+  })
+
   it('joins non-contiguous weekdays with a middot', () => {
     render(
       <EventProposalCard

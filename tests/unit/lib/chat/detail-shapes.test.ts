@@ -2,8 +2,9 @@ import { asSchema } from 'ai'
 import { describe, it, expect } from 'vitest'
 import { z } from 'zod'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
-import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
+import { CHAT_TOOL_DEFINITIONS, CHAT_TOOL_NAMES } from '@/lib/chat/tool-definitions'
 import { detailBlockSchema } from '@/lib/schemas/detail-blocks'
+import { sessionItemSchema, sessionPlanSchema } from '@/lib/schemas/session-plan'
 
 // The model only reads the tools its mode sends, so a field that leans on
 // another tool's text has to lean on a tool that is really there.
@@ -78,10 +79,34 @@ describe('detail block shapes in the tools the advisor sends', () => {
     }
   })
 
-  it('never points at a field of a tool that is not sent', async () => {
-    const schemas = await Promise.all(ADVISOR_TOOL_NAMES.map(sentSchema))
-    const pointed = [...JSON.stringify(schemas).matchAll(/` on ([a-z]+[A-Z]\w+)/g)].map((m) => m[1])
-    expect(pointed.length).toBeGreaterThan(0)
-    for (const tool of pointed) expect(ADVISOR_TOOL_NAMES).toContain(tool)
+  it('says what a plan holds, and leaves its items to the field that states them', async () => {
+    const [carrier] = detailFields('proposeAction', await sentSchema('proposeAction'))
+    const plan = carrier!.description.split('`plan`')[1] ?? ''
+    const routes = sessionPlanSchema.shape.routes
+    for (const key of ['routes', ...Object.keys(routes.element.shape)]) {
+      expect(plan).toMatch(new RegExp(`\\b${key}\\b`))
+    }
+    expect(plan).toContain('`exercises` on proposeHabit')
+    const { exercises } = CHAT_TOOL_DEFINITIONS.proposeHabit.inputSchema.shape
+    for (const key of Object.keys(sessionItemSchema.shape)) {
+      expect(exercises.unwrap().description).toMatch(new RegExp(`\\b${key}\\b`))
+    }
+  })
+
+  it('offers `shared` where the shapes are stated', async () => {
+    const [carrier] = detailFields('proposeAction', await sentSchema('proposeAction'))
+    expect(carrier!.description).toContain('`shared`')
+  })
+
+  it('never names a tool that is not sent', async () => {
+    const sent: readonly string[] = ADVISOR_TOOL_NAMES
+    const unsent = CHAT_TOOL_NAMES.filter((tool) => !sent.includes(tool))
+    expect(unsent.length).toBeGreaterThan(0)
+    for (const tool of ADVISOR_TOOL_NAMES) {
+      const text = CHAT_TOOL_DEFINITIONS[tool].description + JSON.stringify(await sentSchema(tool))
+      for (const name of unsent) {
+        expect(text, `${tool} names ${name}`).not.toMatch(new RegExp(`\\b${name}\\b`))
+      }
+    }
   })
 })

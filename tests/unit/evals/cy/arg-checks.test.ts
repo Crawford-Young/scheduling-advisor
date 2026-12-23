@@ -702,6 +702,26 @@ describe('byTitle', () => {
     ])
   })
 
+  it('fails two entries that fit the same call, which leaves the other call unchecked', async () => {
+    const sameTime = caseWith({
+      tools: ['proposeEvent'],
+      args: {
+        proposeEvent: {
+          calls: 2,
+          byTitle: ['juggling', 'chess'].map((title) => ({
+            title,
+            assert: [{ path: 'start', equals: '08:00' }],
+          })),
+        },
+      },
+    })
+    const calls = [event('Juggling and chess', '08:00'), event('Something else', '19:00')]
+    const failed = (await checksFor(sameTime, calls)).filter(({ pass }) => !pass)
+    expect(failed.map(({ name, detail }) => `${name} ${detail}`)).toEqual([
+      'arg-by-title proposeEvent.title: entry 2 fits a call an earlier entry has',
+    ])
+  })
+
   it('asserts nothing on a tool the turn did not call', async () => {
     expect(named(await checksFor(twoEvents(), []), 'arg-by-title')).toEqual([])
   })

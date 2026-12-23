@@ -39,15 +39,20 @@ export const CHAT_TOOL_NAMES = [
 
 export type ChatToolName = (typeof CHAT_TOOL_NAMES)[number]
 
-// Loose on purpose: the tool layer hands the list to cleanModelDetails, which
-// drops bad diagrams before the strict parse. A strict schema here would fail
-// the whole call on one bad diagram before that pass could run.
 // The shape of each block, stated once per lane: on `details` for the create
 // tools, on proposeAction's `changes.addDetails` for the advisor's.
 const DETAIL_SHAPES =
   'note {id, kind, text}; checklist {id, kind, label, items: [{id, text, done}]}; link {id, kind, label, url} (https only); exercise {id, kind, plan} (at most one)'
 const DETAIL_SHAPES_POINTER = 'shaped as `changes.addDetails` on proposeAction'
+const SHARED_KEY =
+  "Every block may also carry `shared` (boolean: whether people who can see the event see this block); leave it out to follow the user's setting. No other keys."
+// The items are the entries proposeHabit's `exercises` already describes.
+const PLAN_SHAPE =
+  '`plan` is {routes: [{id, name, items: [...]}]}, each item an entry as in `exercises` on proposeHabit, with `cues` always given ([] for none).'
 
+// Loose on purpose: the tool layer hands the list to cleanModelDetails, which
+// drops bad diagrams before the strict parse. A strict schema here would fail
+// the whole call on one bad diagram before that pass could run.
 const detailsInputSchema = z
   .array(
     z.looseObject({
@@ -56,7 +61,7 @@ const detailsInputSchema = z
     }),
   )
   .describe(
-    `Ordered detail blocks, each with an id unique in the event: ${DETAIL_SHAPES}. Every block may also carry \`shared\` (boolean: whether people who can see the event see this block); leave it out to follow the user's setting. No other keys.`,
+    `Ordered detail blocks, each with an id unique in the event: ${DETAIL_SHAPES}. ${SHARED_KEY}`,
   )
 
 const DETAILS_RULE =
@@ -84,7 +89,7 @@ const eventTargetFields = {
     .string()
     .nullable()
     .describe(
-      "When the event the user means starts now (before this change), in the user's timezone: copy it from the event's context line, or from the `start` field getWeekSchedule, createEvent and updateEvent report for it (`YYYY-MM-DD HH:mm`, or `YYYY-MM-DD all day`), never from the UTC `startAt`. null only for an event with no start.",
+      "When the event the user means starts now (before this change), in the user's timezone: copy it from the event's context line, or from the `start` field getWeekSchedule and updateEvent report for it (`YYYY-MM-DD HH:mm`, or `YYYY-MM-DD all day`), never from the UTC `startAt`. null only for an event with no start.",
     ),
 }
 
@@ -123,7 +128,9 @@ const proposedChangesSchema = eventInputSchema
   .extend({
     status: STATUS_INPUT.optional(),
     addDetails: detailsInputSchema
-      .describe(`Blocks to append, ids unique in the event: ${DETAIL_SHAPES}. No other keys.`)
+      .describe(
+        `Blocks to append, ids unique in the event: ${DETAIL_SHAPES}. ${PLAN_SHAPE} ${SHARED_KEY}`,
+      )
       .optional(),
   })
 
@@ -140,6 +147,7 @@ function changeCount(changes: object | undefined): number {
     : Object.values(changes).filter((value) => value !== undefined).length
 }
 
+const MAX_RECURRENCE_COUNT = 52
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const CLOCK_TIME = /^\d{2}:\d{2}$/
 
@@ -313,7 +321,7 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   proposeEvent: {
     description:
-      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction/createEvent. For a new habit (something to build or keep up every week) use proposeHabit instead. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
+      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction. For a new habit (something to build or keep up every week) use proposeHabit instead. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
     inputSchema: z
       .object({
         title: z.string().min(1),
@@ -325,13 +333,22 @@ export const CHAT_TOOL_DEFINITIONS = {
         recurrenceDays: z
           .array(z.enum(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']))
           .optional(),
-        recurrenceCount: z.number().int().min(2).max(52).optional(),
+        recurrenceCount: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_RECURRENCE_COUNT)
+          .optional()
+          .describe('1 only when weekly: the chosen days within one week'),
         templateId: z
           .string()
           .optional()
           .describe("The id of one of the user's own templates, from getTemplates"),
       })
-      .refine((v) => v.end > v.start, { message: 'end must be after start' }),
+      .refine((v) => v.end > v.start, { message: 'end must be after start' })
+      .refine((v) => v.recurrenceCount !== 1 || v.recurrence === 'weekly', {
+        message: 'recurrenceCount 1 is only for weekly; for a single day leave recurrence out',
+      }),
   },
   proposeHabit: {
     description:

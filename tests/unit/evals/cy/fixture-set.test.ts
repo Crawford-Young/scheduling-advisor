@@ -538,11 +538,28 @@ describe('the cases that expect a habit', () => {
     expect(extra).toEqual(everyCase(false))
   })
 
-  it('fail a habit the app would refuse to draw', async () => {
-    const twice = await verdicts((args) => {
-      const [first] = sessionsOf(args)
-      return { ...args, sessions: [first, first] }
-    })
-    expect(twice).toEqual(everyCase(false))
+  it('fail args-valid on a habit the app would refuse to draw', async () => {
+    for (const evalCase of await habitCases()) {
+      const reply = oracleReply(evalCase)!
+      const toolCalls = reply.toolCalls.map((call) => {
+        const args = call.args as Readonly<Record<string, unknown>>
+        const [first] = sessionsOf(args)
+        return { ...call, args: { ...args, sessions: [first, first] } }
+      })
+      const { checks } = await runDeterministicChecks(evalCase, { ...reply, toolCalls })
+      const failed = checks.filter(({ pass }) => !pass).map(({ name }) => name)
+      expect(failed, evalCase.id).toContain('args-valid')
+    }
+  })
+
+  it('want the exercises on both days of the strength habit', async () => {
+    const evalCase = (await habitCases()).find(({ id }) => id === 'propose-habit-02')!
+    const [call] = oracleReply(evalCase)!.toolCalls
+    const args = call!.args as Readonly<Record<string, unknown>>
+    const [first, second] = sessionsOf(args)
+    const bare = { day: second!.day, start: second!.start, minutes: second!.minutes }
+    const oneDay = { ...call!, args: { ...args, sessions: [first, bare] } }
+    expect(await passesCalls(evalCase.id, [call!])).toBe(true)
+    expect(await passesCalls(evalCase.id, [oneDay])).toBe(false)
   })
 })

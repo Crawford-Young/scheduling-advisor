@@ -388,10 +388,25 @@ describe('buildSystemPrompt', () => {
 
     it('sends a habit proposeHabit cannot hold to proposeEvent, with the limits the tool has', () => {
       const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
-      const sentence = rule.split(/(?<=\.)\s/).find((line) => /\bmonthly\b/i.test(line)) ?? ''
-      expect(sentence).toMatch(/\bweekly\b/i)
-      expect(sentence).toContain(`${MIN_HABIT_WEEKS} to ${MAX_HABIT_WEEKS} weeks`)
-      expect(sentence).toMatch(/\bshorter\b[^.]*`proposeEvent`/i)
+      const sentences = rule.split(/(?<=\.)\s/)
+      expect(sentences.find((line) => /\bweekly\b/i.test(line))).toContain(
+        `${MIN_HABIT_WEEKS} to ${MAX_HABIT_WEEKS} weeks`,
+      )
+      const other = sentences.find((line) => /\bmonthly\b/i.test(line)) ?? ''
+      expect(other).toMatch(/one week[^.]*set number of days[^.]*`proposeEvent`/i)
+    })
+
+    it('says tracking for such a habit is turned on from the Events page', () => {
+      expect(sys).toMatch(/not tracked[^.]*Events page/i)
+    })
+
+    it('leaves room for that exception wherever a habit is proposed or proposed again', () => {
+      const sentences = sys.split(/(?<=\.)\s/)
+      for (const place of [/after a habit card/, /put one on their calendar/, /once per habit/]) {
+        const sentence = sentences.find((text) => place.test(text)) ?? ''
+        expect(sentence).toContain('`proposeHabit`')
+        expect(sentence).toContain('Confirmation rule')
+      }
     })
 
     it('never proposes a habit the person already has', () => {
