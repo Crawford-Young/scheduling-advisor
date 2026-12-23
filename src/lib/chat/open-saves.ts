@@ -3,6 +3,7 @@
 // it waits for them: sent sooner, it would offer the same change twice. Kept
 // here, not in a chat surface, so leaving a chat and coming back still finds
 // them. A reload ends the page's memory, and this record with it.
+import { reportError } from '@/lib/report-error'
 
 /** Null: a chat not created yet, which has no cards. */
 type ConversationId = string | null
@@ -18,11 +19,11 @@ function savesOf(conversationId: ConversationId): readonly Promise<void>[] {
   return [...openSaves].filter(([, id]) => id === conversationId).map(([save]) => save)
 }
 
-/** Record `save` until it answers. */
+/** Record `save` until it answers. A card handles its own failures, so one that rejects is reported. */
 export function trackOpenSave(conversationId: ConversationId, save: Promise<void>): void {
   openSaves.set(save, conversationId)
   announce()
-  void save.finally(() => {
+  void save.catch(reportError).finally(() => {
     openSaves.delete(save)
     announce()
   })

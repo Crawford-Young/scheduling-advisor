@@ -85,7 +85,11 @@ export function MeasureProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: denyLine(measureCardSummary(proposal, false), reason) })
+    append?.({
+      role: 'user',
+      content: denyLine(measureCardSummary(proposal, false), reason),
+      reason,
+    })
   }
 
   const summary = `Log ${amount} for ${measureName}`

@@ -627,7 +627,9 @@ export function ChatMessagesPanel({
       )}
 
       {inputReplacement ?? (
-        <form onSubmit={handleSubmit} className="border-border border-t p-3">
+        // noValidate: past maxLength the browser may refuse the submit with its own
+        // bubble, before the surface can say by how much the text is too long.
+        <form onSubmit={handleSubmit} noValidate className="border-border border-t p-3">
           <div className="flex items-end gap-2">
             <Textarea
               ref={composerRef}

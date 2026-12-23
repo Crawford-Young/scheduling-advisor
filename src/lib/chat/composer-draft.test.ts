@@ -38,6 +38,14 @@ describe('composer draft (#883)', () => {
     expect(takeComposerDraft(CONVO)).toBeNull()
   })
 
+  it('drops the older draft of a composer that is now empty, and only that one', () => {
+    saveComposerDraft(CONVO, 'And on Friday?')
+    saveComposerDraft(OTHER_CONVO, 'Keep me')
+    saveComposerDraft(CONVO, '')
+    expect(takeComposerDraft(CONVO)).toBeNull()
+    expect(takeComposerDraft(OTHER_CONVO)).toBe('Keep me')
+  })
+
   // A refused text put before a newer one can be longer than one message.
   it('gives back a text too long to send, for the person to cut', () => {
     const long = 'x'.repeat(MAX_CHAT_MESSAGE_LENGTH + 1)
@@ -90,14 +98,22 @@ describe('joinTexts', () => {
 })
 
 describe('declineReason', () => {
-  it('reads the typed reason off a declined card, whole', () => {
-    expect(declineReason(denyLine('Gym', 'too early'))).toBe('too early')
-    expect(declineReason(denyLine('', 'too early'))).toBe('too early')
-    expect(declineReason(denyLine('Gym', 'my reason: tired'))).toBe('my reason: tired')
+  const declined = (summary: string, reason: string) => ({
+    content: denyLine(summary, reason),
+    reason,
   })
 
-  it('is empty for a line with none', () => {
-    expect(declineReason(denyLine('Gym', ''))).toBe('')
-    expect(declineReason(confirmedLine('Gym reason: x'))).toBe('')
+  it('is the reason typed on a declined card, whole', () => {
+    expect(declineReason(declined('Gym', 'too early'))).toBe('too early')
+    expect(declineReason(declined('', 'too early'))).toBe('too early')
+    expect(declineReason(declined('Gym', 'my reason: tired'))).toBe('my reason: tired')
+    expect(declineReason(declined('Doctor reason: knee', 'tired'))).toBe('tired')
+  })
+
+  it('is null when none was typed, whatever the line reads', () => {
+    expect(declineReason(declined('Gym', ''))).toBeNull()
+    expect(declineReason(declined('Doctor reason: knee', ''))).toBeNull()
+    expect(declineReason(declined('Gym', '  '))).toBeNull()
+    expect(declineReason({ content: confirmedLine('Gym reason: x') })).toBeNull()
   })
 })

@@ -577,6 +577,7 @@ describe('EventProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Standup — 2026-06-02 09:00–10:00 reason: wrong slot',
+      reason: 'wrong slot',
     })
     expect(props.onDenied).toHaveBeenCalledWith('wrong slot')
     expect(screen.getByText(/declined/i)).toBeInTheDocument()
@@ -591,6 +592,7 @@ describe('EventProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Standup — 2026-06-02 09:00–10:00',
+      reason: '',
     })
     expect(props.onDenied).toHaveBeenCalledWith('')
   })
@@ -603,6 +605,7 @@ describe('EventProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Standup — 2026-06-02 09:00–10:00 (recurring)',
+      reason: '',
     })
   })
 

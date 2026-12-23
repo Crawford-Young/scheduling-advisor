@@ -5,6 +5,8 @@ import { axe } from 'jest-axe'
 import { ChatPopup } from './chat-popup'
 import { ChatSurface, type ChatSurfaceProps } from './chat-surface'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
+import { announceConversationDeleted } from '@/lib/chat/conversation-deleted'
 import { readPendingProposals } from '@/lib/chat/pending-proposals'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { createEvent } from '@/server/actions/events'
@@ -49,8 +51,9 @@ vi.mock('@/server/actions/conversations', () => ({
   createConversation: vi.fn(async () => ({ id: 'conv-new' })),
 }))
 const push = vi.hoisted(() => vi.fn<(href: string) => void>())
+const route = vi.hoisted(() => ({ pathname: '/calendar' }))
 vi.mock('next/navigation', () => ({
-  usePathname: () => '/calendar',
+  usePathname: () => route.pathname,
   useRouter: () => ({ push }),
 }))
 
@@ -126,6 +129,7 @@ const event = (title: string): object => ({
   start: '09:00',
   end: '10:00',
 })
+const SEND_HELD = 'Saving what you confirmed first. Send again in a moment.'
 const SAVED = { data: { id: 'event-1' } }
 
 async function settle(): Promise<void> {
@@ -143,6 +147,10 @@ async function ask(text = QUESTION): Promise<void> {
 async function draw(turn: number, toolName: string, id: string, output: object): Promise<void> {
   await act(async () => turns[turn]!.draw(toolName, id, output))
   await settle()
+}
+
+function type(text: string): void {
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })
 }
 
 async function press(name: string | RegExp): Promise<void> {
@@ -180,6 +188,7 @@ beforeEach(() => {
   saves.length = 0
   vi.mocked(createEvent).mockClear()
   push.mockClear()
+  route.pathname = '/calendar'
   storedMessages.mockReset().mockResolvedValue([])
   window.sessionStorage.clear()
   Element.prototype.scrollIntoView = () => {}
@@ -386,10 +395,12 @@ describe('ChatSurface: a card confirmed in a reply that then fails', () => {
     await press('Confirm: Gym')
     await end(0, 'failed')
     await answer()
-    await ask('Never mind the gym')
-    await answer()
+    await answer({ error: 'no' })
     await end(1, 'failed')
-    expect(sent()).toEqual([QUESTION, 'Never mind the gym'])
+    await ask('Never mind the gym')
+    await end(2, 'failed')
+    await settle()
+    expect(sent()).toEqual([QUESTION, RECORD, 'Never mind the gym'])
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 })
@@ -399,6 +410,21 @@ const CUT: readonly ConversationMessage[] = [
   ...UNANSWERED,
   { id: 'm2', role: CUT_OFF_ROLE, content: '' },
 ]
+
+const ANSWERED: readonly ConversationMessage[] = [
+  ...UNANSWERED,
+  { id: 'm2', role: 'assistant', content: 'Here it is.' },
+]
+
+// `unfinished`: its reply was still coming when Expand carried it.
+const carried = (id: string, title: string, unfinished?: boolean) => ({
+  toolCallId: id,
+  title,
+  date: '2027-01-05',
+  start: '09:00',
+  end: '10:00',
+  ...(unfinished !== undefined && { unfinished }),
+})
 
 describe('ChatSurface: a save still open when the chat is left', () => {
   it('holds the Retry of the chat opened again until it has answered', async () => {
@@ -448,15 +474,8 @@ describe('ChatSurface: a save still open when the chat is left', () => {
 // The popup's Expand carries a card to /chat, where the failed reply's Retry
 // waits too. A Retry has Cy draw the card again, so the carried one goes.
 describe('ChatSurface: a carried card beside a Retry', () => {
-  const carried = (id: string, title: string) => ({
-    toolCallId: id,
-    title,
-    date: '2027-01-05',
-    start: '09:00',
-    end: '10:00',
-  })
-  const DENTIST = carried('carried-a', 'Dentist')
-  const GYM = carried('carried-b', 'Gym')
+  const DENTIST = carried('carried-a', 'Dentist', true)
+  const GYM = carried('carried-b', 'Gym', true)
 
   it.each([
     ['failed', UNANSWERED],
@@ -510,21 +529,26 @@ describe('ChatSurface: a carried card beside a Retry', () => {
     expect(confirms('Gym')).toHaveLength(0)
   })
 
-  it('drops the open ones when a typed message goes past it, once its save answered', async () => {
-    render(surface({ initialMessages: UNANSWERED, carriedProposals: [DENTIST, GYM] }))
-    await press('Confirm: Dentist')
-    await ask('And the gym?')
-    await answer()
-    expect(screen.getByText('Added')).toBeInTheDocument()
+  it('drops the open ones as a typed message goes past it, before any reply', async () => {
+    const onEventResolved = vi.fn()
+    render(
+      surface({ initialMessages: UNANSWERED, carriedProposals: [DENTIST, GYM], onEventResolved }),
+    )
+    type('And the gym?')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    // At the send itself: a redrawn copy never stands beside the carried one.
     expect(confirms('Gym')).toHaveLength(0)
+    expect(confirms('Dentist')).toHaveLength(0)
+    expect(onEventResolved.mock.calls).toEqual([
+      ['carried-a', 'denied'],
+      ['carried-b', 'denied'],
+    ])
+    await settle()
+    expect(sent()).toEqual(['And the gym?'])
   })
 
   it('keeps a card of an answered question', async () => {
-    const answered: readonly ConversationMessage[] = [
-      ...UNANSWERED,
-      { id: 'm2', role: 'assistant', content: 'Here it is.' },
-    ]
-    render(surface({ initialMessages: answered, carriedProposals: [DENTIST] }))
+    render(surface({ initialMessages: ANSWERED, carriedProposals: [DENTIST] }))
     nextStatus = 409
     await ask('And the gym?')
     // The refused message was never stored: nothing is answered again.
@@ -532,17 +556,248 @@ describe('ChatSurface: a carried card beside a Retry', () => {
     expect(sent()).toEqual(['And the gym?'])
     expect(confirms('Dentist')).toHaveLength(1)
   })
+
+  it('keeps a card whose reply had landed by the time a later one fails', async () => {
+    render(surface({ initialMessages: ANSWERED, carriedProposals: [DENTIST] }))
+    await ask('And the gym?')
+    await end(0, 'failed')
+    await press('Retry')
+    expect(confirms('Dentist')).toHaveLength(1)
+  })
+
+  it('keeps a card whose reply lands while the page waits for it', async () => {
+    const props = { carriedProposals: [DENTIST] }
+    const view = render(surface({ ...props, initialMessages: UNANSWERED, awaitingReply: true }))
+    view.rerender(surface({ ...props, initialMessages: ANSWERED }))
+    await settle()
+    await ask('And the gym?')
+    await end(0, 'cut')
+    await press('Retry')
+    expect(confirms('Dentist')).toHaveLength(1)
+  })
+
+  it('drops a card whose reply the page waited for in vain, with its Retry', async () => {
+    const props = { carriedProposals: [DENTIST] }
+    const view = render(surface({ ...props, initialMessages: UNANSWERED, awaitingReply: true }))
+    view.rerender(surface({ ...props, initialMessages: CUT }))
+    await settle()
+    await press('Retry')
+    expect(confirms('Dentist')).toHaveLength(0)
+  })
 })
 
+// It belongs to a reply that answered: no Retry draws it again.
+describe('ChatSurface: a carried card of an answered reply', () => {
+  const DENTIST = carried('carried-a', 'Dentist')
+  const GYM = carried('carried-b', 'Gym', true)
+  const RUN = carried('carried-c', 'Run', false)
+
+  it.each([undefined, 402])('survives a Retry (refused with %s)', async (status) => {
+    const onEventResolved = vi.fn()
+    const carriedProposals = [DENTIST, GYM, RUN]
+    render(surface({ initialMessages: CUT, carriedProposals, onEventResolved }))
+    nextStatus = status
+    await press('Retry')
+    expect(confirms('Dentist')).toHaveLength(1)
+    expect(confirms('Run')).toHaveLength(1)
+    expect(confirms('Gym')).toHaveLength(0)
+    expect(onEventResolved).toHaveBeenCalledExactlyOnceWith('carried-b', 'denied')
+  })
+
+  it('survives confirming another card, and a typed message', async () => {
+    render(surface({ initialMessages: UNANSWERED, carriedProposals: [DENTIST, RUN] }))
+    await press('Confirm: Dentist')
+    await answer()
+    expect(sent()).toEqual([RECORD])
+    expect(confirms('Run')).toHaveLength(1)
+    await end(0, 'failed')
+    await ask('And the gym?')
+    expect(confirms('Run')).toHaveLength(1)
+  })
+})
+
+describe('ChatSurface: a typed message while a confirmed card is saving', () => {
+  it('is held, and kept, while the last question has no answer', async () => {
+    const view = render(surface())
+    await ask()
+    await draw(0, 'proposeEvent', 'a', event('Dentist'))
+    await press('Confirm: Dentist')
+    await end(0, 'failed')
+    await ask('Is it booked?')
+    expect(sent()).toEqual([QUESTION])
+    expect(screen.getByRole('textbox')).toHaveValue('Is it booked?')
+    await waitFor(() => expect(screen.getByText(SEND_HELD)).toHaveAttribute('role', 'status'))
+    expect(await axe(view.container)).toHaveNoViolations()
+    type('Is it booked now?')
+    expect(screen.getByRole('textbox')).toHaveValue('Is it booked now?')
+    await answer({ error: 'no' })
+    // Saved or not, it goes only with another press.
+    expect(sent()).toEqual([QUESTION])
+    expect(screen.queryByText(SEND_HELD)).not.toBeInTheDocument()
+    await press('Send')
+    expect(sent()).toEqual([QUESTION, 'Is it booked now?'])
+    expect(screen.getByRole('textbox')).toHaveValue('')
+  })
+
+  it('is held too after a send that was refused before it was stored', async () => {
+    render(surface({ initialMessages: UNANSWERED, carriedProposals: [carried('a', 'Dentist')] }))
+    nextStatus = 409
+    await ask('Is it booked?')
+    await press('Confirm: Dentist')
+    await press('Send')
+    expect(sent()).toEqual([])
+    await waitFor(() => expect(screen.getByText(SEND_HELD)).toBeInTheDocument())
+  })
+
+  it('does not say so again for a later save', async () => {
+    const carriedProposals = [carried('a', 'Dentist'), carried('b', 'Gym')]
+    render(surface({ initialMessages: UNANSWERED, carriedProposals }))
+    await press('Confirm: Dentist')
+    await ask('Is it booked?')
+    await answer({ error: 'no' })
+    await press('Confirm: Gym')
+    expect(screen.queryByText(SEND_HELD)).not.toBeInTheDocument()
+  })
+
+  it('goes at once when the last question is answered', async () => {
+    render(surface())
+    await ask()
+    await draw(0, 'proposeEvent', 'a', event('Dentist'))
+    await end(0)
+    await press('Confirm: Dentist')
+    await ask('And the gym?')
+    expect(sent()).toEqual([QUESTION, 'And the gym?'])
+    expect(screen.queryByText(SEND_HELD)).not.toBeInTheDocument()
+  })
+})
+
+describe('ChatSurface: the open cards of a failed reply, for the host', () => {
+  it.each(['failed', 'refused', 'cut'] as const)(
+    'are declined as the reply is %s, the earlier ones not',
+    async (how) => {
+      const onEventResolved = vi.fn()
+      render(surface({ onEventResolved }))
+      await ask('And the gym?')
+      await draw(0, 'proposeEvent', 'earlier', event('Gym'))
+      await end(0)
+      await ask()
+      await draw(1, 'proposeEvent', 'first', event('Dentist'))
+      expect(onEventResolved).not.toHaveBeenCalled()
+      await end(1, how)
+      expect(onEventResolved).toHaveBeenCalledExactlyOnceWith('first', 'denied')
+      expect(confirms('Gym')).toHaveLength(1)
+    },
+  )
+})
+
+describe('ChatSurface: the composer kept as the chat is left', () => {
+  it('comes back once in the same chat, and in no other', async () => {
+    const left = render(surface())
+    type('Half a thou')
+    left.unmount()
+    const other = render(surface({ conversation: { id: 'conv-2', title: 'Other' } }))
+    expect(screen.getByRole('textbox')).toHaveValue('')
+    other.unmount()
+    render(<React.StrictMode>{surface({ prefill: 'Plan my week' })}</React.StrictMode>)
+    expect(screen.getByRole('textbox')).toHaveValue('Half a thou')
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it('keeps no sent message, and drops an older draft of its own', async () => {
+    const view = render(surface())
+    await ask()
+    saveComposerDraft('conv-1', 'older')
+    view.unmount()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it('keeps nothing of a deleted chat', () => {
+    const view = render(surface())
+    type('Half a thou')
+    announceConversationDeleted('conv-2')
+    announceConversationDeleted('conv-1')
+    view.unmount()
+    expect(window.sessionStorage).toHaveLength(0)
+    const other = render(surface())
+    type('Half a thou')
+    announceConversationDeleted('conv-2')
+    other.unmount()
+    expect(takeComposerDraft('conv-1')).toBe('Half a thou')
+  })
+
+  // Not typed: kept, it would hide the next quick action's own text.
+  it('keeps no untouched prefill, unless its send was refused', async () => {
+    const untouched = render(surface({ prefill: 'Plan my week' }))
+    untouched.unmount()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+    const refused = render(surface({ prefill: 'Plan my week' }))
+    nextStatus = 409
+    await press('Send')
+    expect(screen.getByRole('textbox')).toHaveValue('Plan my week')
+    refused.unmount()
+    expect(takeComposerDraft('conv-1')).toBe('Plan my week')
+  })
+})
+
+const EXPAND = 'Expand to full chat'
+
+async function openPopup(): Promise<ReturnType<typeof render>> {
+  const view = render(<ChatPopup />)
+  await press('Open Cy')
+  return view
+}
+
 describe('ChatPopup: what Expand carries after a failed reply', () => {
-  const EXPAND = 'Expand to full chat'
   const carriedIds = (): readonly string[] =>
     readPendingProposals('conv-1').map((proposal) => proposal.toolCallId)
+  const marks = (): readonly (readonly [string, boolean])[] =>
+    readPendingProposals('conv-1').map((p) => [p.toolCallId, p.unfinished === true])
 
-  async function openPopup(): Promise<void> {
-    render(<ChatPopup />)
-    await press('Open Cy')
-  }
+  it.each(['failed', 'refused', 'cut'] as const)(
+    'leaves out the open card of a %s reply, with no Retry pressed',
+    async (how) => {
+      await openPopup()
+      await ask('And the gym?')
+      await draw(0, 'proposeEvent', 'earlier', event('Gym'))
+      await end(0)
+      await ask()
+      await draw(1, 'proposeEvent', 'first', event('Dentist'))
+      await end(1, how)
+      await press(EXPAND)
+      expect(marks()).toEqual([['earlier', false]])
+    },
+  )
+
+  it('marks the card of a reply still coming, not that of an answered one', async () => {
+    await openPopup()
+    await ask('And the gym?')
+    await draw(0, 'proposeEvent', 'earlier', event('Gym'))
+    await end(0)
+    await ask()
+    await draw(1, 'proposeEvent', 'first', event('Dentist'))
+    await press(EXPAND)
+    expect(marks()).toEqual([
+      ['earlier', false],
+      ['first', true],
+    ])
+  })
+
+  it.each([
+    ['failed', UNANSWERED, []],
+    ['answered', ANSWERED, [['first', false]]],
+  ] as const)(
+    'settles the card of a reply that %s while the popup was closed',
+    async (_how, stored, expected) => {
+      await openPopup()
+      await ask()
+      await draw(0, 'proposeEvent', 'first', event('Dentist'))
+      await press('Close panel')
+      storedMessages.mockResolvedValue([...stored])
+      await press('Open Cy')
+      await press(EXPAND)
+      expect(marks()).toEqual(expected)
+    },
+  )
 
   it.each(['failed', 'cut'] as const)(
     'leaves out the card of a %s reply once the popup itself retried',
@@ -648,4 +903,126 @@ describe('ChatPopup: what Expand carries after a failed reply', () => {
     expect(push).toHaveBeenCalledTimes(2)
     expect(carriedIds()).toEqual([])
   })
+})
+
+describe('ChatPopup: Expand while it waits for a save', () => {
+  async function waiting(): Promise<ReturnType<typeof render>> {
+    const view = await openPopup()
+    await ask()
+    await draw(0, 'proposeEvent', 'first', event('Dentist'))
+    await end(0)
+    await press('Confirm: Dentist')
+    await press(EXPAND)
+    return view
+  }
+
+  it('shows it is busy, and goes once however often it is pressed', async () => {
+    await waiting()
+    const button = screen.getByRole('button', { name: EXPAND })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button.querySelector('.animate-spin')).not.toBeNull()
+    expect(screen.getByText('Opening the full chat…')).toHaveAttribute('role', 'status')
+    expect(await axe(button.parentElement!)).toHaveNoViolations()
+    await press(EXPAND)
+    await press(EXPAND)
+    await answer()
+    expect(push).toHaveBeenCalledExactlyOnceWith('/chat/conv-1')
+  })
+
+  it('is ready again once the popup was closed and opened', async () => {
+    await waiting()
+    await press('Close panel')
+    await press('Open Cy')
+    expect(screen.getByRole('button', { name: EXPAND })).not.toHaveAttribute('aria-disabled')
+    await press(EXPAND)
+    await answer()
+    expect(push).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes nowhere once the popup is gone', async () => {
+    const view = await waiting()
+    view.unmount()
+    await answer()
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('goes nowhere once the person is on another page', async () => {
+    const view = await waiting()
+    route.pathname = '/goals'
+    view.rerender(<ChatPopup />)
+    await answer()
+    expect(push).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: EXPAND })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('carries the text typed while it waited', async () => {
+    await waiting()
+    type('And on Friday?')
+    await answer()
+    expect(push).toHaveBeenCalledTimes(1)
+    render(surface())
+    expect(screen.getByRole('textbox')).toHaveValue('And on Friday?')
+  })
+})
+
+describe('ChatPopup: the composer kept as it closes', () => {
+  it('comes back when the popup is opened again', async () => {
+    await openPopup()
+    type('Half a thou')
+    await press('Close panel')
+    await press('Open Cy')
+    expect(screen.getByRole('textbox')).toHaveValue('Half a thou')
+  })
+
+  it('goes with Expand to the chat it creates', async () => {
+    await openPopup()
+    await press('New chat')
+    type('Plan a run')
+    await press(EXPAND)
+    expect(push).toHaveBeenCalledExactlyOnceWith('/chat/conv-new')
+    expect(takeComposerDraft('conv-new')).toBe('Plan a run')
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it('goes with Expand when it is an untouched prefill', async () => {
+    render(<ChatPopup />)
+    act(() => {
+      window.dispatchEvent(new CustomEvent('open-chat', { detail: { prefill: 'Plan my week' } }))
+    })
+    await settle()
+    await press(EXPAND)
+    expect(takeComposerDraft('conv-1')).toBe('Plan my week')
+  })
+})
+
+describe('ChatSurface: a text too long to send', () => {
+  const LIMIT = 50_000
+
+  it.each([
+    [1, 'This message is 1 character too long to send. Shorten it and try again.'],
+    [1234, 'This message is 1,234 characters too long to send. Shorten it and try again.'],
+  ])('says by how much (%i) when Send is pressed, until it is edited', async (over, message) => {
+    const view = render(surface())
+    await ask('x'.repeat(LIMIT + over))
+    expect(sent()).toEqual([])
+    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(await axe(view.container)).toHaveNoViolations()
+    type('x'.repeat(LIMIT))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await press('Send')
+    expect(sent()).toHaveLength(1)
+  })
+})
+
+it('gives back only the reason typed on a refused decline, not its title', async () => {
+  render(surface())
+  await ask()
+  await draw(0, 'proposeEvent', 'a', event('Doctor reason: knee'))
+  await end(0)
+  nextStatus = 409
+  await press('Deny: Doctor reason: knee')
+  fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]!)
+  await settle()
+  expect(screen.getByRole('textbox')).toHaveValue('')
 })

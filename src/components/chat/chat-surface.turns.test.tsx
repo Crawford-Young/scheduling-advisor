@@ -208,6 +208,8 @@ describe('ChatSurface card lines against the real useChat', () => {
   const originalScrollIntoView = Element.prototype.scrollIntoView
 
   beforeEach(() => {
+    // Each test's unmount keeps its composer's text for the chat's next opening.
+    window.sessionStorage.clear()
     turns = []
     conflicts = []
     posts = []
@@ -721,7 +723,7 @@ describe('ChatSurface card lines against the real useChat', () => {
       expect(composer()).toHaveValue('')
     })
 
-    it('is still there, once, after signing in and coming back', async () => {
+    it('is still there after signing in and coming back, until it is sent', async () => {
       const view = render(surface({ history }))
       await refusedSignedOut('Move my run')
       typed('Move my run to Friday')
@@ -729,6 +731,10 @@ describe('ChatSurface card lines against the real useChat', () => {
       view.unmount()
       const back = render(surface({ history }))
       expect(composer()).toHaveValue('Move my run to Friday')
+      nextStatus = undefined
+      fireEvent.submit(composer().closest('form')!)
+      await settle()
+      expect(posts.at(-1)).toBe('Move my run to Friday')
       back.unmount()
       render(surface({ history }))
       expect(composer()).toHaveValue('')

@@ -92,7 +92,7 @@ let capturedOnScheduleUpdate: ((weekStart: string, events: readonly AppEvent[]) 
 let capturedOnItemConfirmed:
   | ((action: string, entityType: 'habit' | 'goal' | 'event', date?: string, time?: string) => void)
   | undefined
-let capturedOnEventProposed: unknown
+let capturedOnEventProposed: React.ComponentProps<typeof ChatSurface>['onEventProposed']
 let capturedOnEventResolved: ChatSurfaceProps['onEventResolved']
 let capturedInlineDayPreview: unknown
 let capturedCarriedProposals: unknown
@@ -131,7 +131,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
       date?: string,
       time?: string,
     ) => void
-    onEventProposed?: unknown
+    onEventProposed?: React.ComponentProps<typeof ChatSurface>['onEventProposed']
     onEventResolved?: ChatSurfaceProps['onEventResolved']
     carriedProposals?: unknown
     inlineDayPreview?: boolean
@@ -233,6 +233,8 @@ function renderSurface(
 
 describe('ChatSurface', () => {
   beforeEach(() => {
+    // Each test's unmount keeps its composer's text for the chat's next opening.
+    window.sessionStorage.clear()
     useChatMessages = []
     useChatError = undefined
     useChatStatus = 'ready'
@@ -1374,7 +1376,15 @@ describe('ChatSurface', () => {
     const onEventProposed = vi.fn()
     const onEventResolved = vi.fn()
     renderSurface({ onEventProposed, onEventResolved })
-    expect(capturedOnEventProposed).toBe(onEventProposed)
+    const proposal = {
+      toolCallId: 'call-1',
+      title: 'Dentist',
+      date: '2026-06-03',
+      start: '14:00',
+      end: '15:00',
+    }
+    capturedOnEventProposed?.(proposal)
+    expect(onEventProposed).toHaveBeenCalledExactlyOnceWith(proposal)
     capturedOnEventResolved?.('call-1', 'denied')
     expect(onEventResolved).toHaveBeenCalledExactlyOnceWith('call-1', 'denied', undefined)
   })

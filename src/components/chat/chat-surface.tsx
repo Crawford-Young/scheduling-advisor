@@ -9,6 +9,11 @@ import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/to
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
+import {
+  CONVERSATION_DELETED_EVENT,
+  type ConversationDeletedDetail,
+} from '@/lib/chat/conversation-deleted'
+import type { CarriedProposal } from '@/lib/chat/pending-proposals'
 import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
 import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
@@ -53,6 +58,8 @@ const REFUSED_REPLY_ERROR = new Error(CHAT_STREAM_ERROR_MESSAGE)
 const STILL_REPLYING_NOTE = 'Cy is still replying…'
 // Beside the loading dots while a Retry waits for a card's save to answer.
 const SAVING_FIRST_NOTE = 'Saving what you confirmed first…'
+// Above the composer when a message is held back for a card's save.
+const SEND_HELD_NOTE = 'Saving what you confirmed first. Send again in a moment.'
 // At the composer when the popup's lazy create fails: nothing was sent (#266).
 const START_FAILED_NOTE = "Couldn't start the chat, so your message wasn't sent. Try again."
 // cybond-specs#50: card lines that no send on this page could deliver.
@@ -92,13 +99,28 @@ function unansweredTurnId(history: readonly ConversationMessage[]): string | nul
   return last?.role === 'user' && endsUnanswered(history) ? last.id : null
 }
 
-/** The tool calls whose cards the messages on screen hold. */
-function toolCallIdsIn(messages: readonly UIMessage[]): ReadonlySet<string> {
-  return new Set(
-    messages.flatMap(({ parts }) =>
-      parts.flatMap((part) => ('toolCallId' in part ? [part.toolCallId] : [])),
-    ),
+/** Whether the newest question on screen has no answer: the next turn answers it. */
+function questionOpen(messages: readonly UIMessage[]): boolean {
+  return endsUnanswered(
+    messages.map((message) => ({
+      role: isCutOffMessage(message) ? CUT_OFF_ROLE : message.role,
+      content: message.parts,
+    })),
   )
+}
+
+/** The tool calls whose cards a message holds. */
+function toolCallIdsIn({ parts }: UIMessage): readonly string[] {
+  return parts.flatMap((part) => ('toolCallId' in part ? [part.toolCallId] : []))
+}
+
+// A fixed locale, as the composer's own counter uses.
+const COUNT_FORMAT = new Intl.NumberFormat('en-US')
+
+/** At the composer when Send is pressed on a text `over` characters past the limit. */
+function tooLongNote(over: number): string {
+  const count = `${COUNT_FORMAT.format(over)} ${over === 1 ? 'character' : 'characters'}`
+  return `This message is ${count} too long to send. Shorten it and try again.`
 }
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -115,7 +137,8 @@ export interface ChatSurfaceProps {
     date?: string,
     time?: string,
   ) => void
-  readonly onEventProposed?: (proposal: EventProposal) => void
+  // `unfinished` is set while the reply that drew the card is still coming.
+  readonly onEventProposed?: (proposal: CarriedProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
     outcome: 'confirmed' | 'denied',
@@ -124,10 +147,10 @@ export interface ChatSurfaceProps {
   readonly onEnsureConversation?: () => Promise<{ id: string }>
   // Proposals carried across the popup → /chat expand handoff, rendered as
   // actionable cards below the (text-only) message history.
-  readonly carriedProposals?: readonly EventProposal[]
-  // Fired as a turn answers an unanswered question again, which may draw its
-  // cards again: every open card but those of the messages on screen is void.
-  readonly onOpenCardsDropped?: (onScreen: ReadonlySet<string>) => void
+  readonly carriedProposals?: readonly CarriedProposal[]
+  // Fired once no turn runs, on mount too: whether the newest question has its
+  // answer. The cards of an `unfinished` reply are void when it has none.
+  readonly onReplyEnded?: (answered: boolean) => void
   readonly inlineDayPreview?: boolean
   // Fired with the auto-generated title so the host header can show it at once
   // instead of "Untitled" (the title otherwise only arrives on the next load).
@@ -151,7 +174,7 @@ export function ChatSurface({
   onEventResolved,
   onEnsureConversation,
   carriedProposals,
-  onOpenCardsDropped,
+  onReplyEnded,
   inlineDayPreview,
   onTitleGenerated,
   signupDeal,
@@ -168,6 +191,8 @@ export function ChatSurface({
   const [isSending, setIsSending] = React.useState(false)
   // The popup's lazy create failed, so the newest submit sent nothing (#266).
   const [startFailed, setStartFailed] = React.useState(false)
+  // The text Send refused as too long; editing it takes the message away.
+  const [tooLongText, setTooLongText] = React.useState<string | null>(null)
 
   // DefaultChatTransport sends UIMessage-shaped messages (with `parts`) by
   // default, but the /api/chat route validates a `{ role, content }[]` body.
@@ -269,6 +294,9 @@ export function ChatSurface({
     () => 0,
   )
   const [retryHeld, setRetryHeld] = React.useState(false)
+  // Send was pressed while a save was open; said until the saves have answered.
+  const [sendHeld, setSendHeld] = React.useState(false)
+  if (sendHeld && savingCount === 0) setSendHeld(false)
   const trackSave = React.useCallback<TrackSave>(
     (save) => trackOpenSave(conversationId, save),
     [conversationId],
@@ -305,6 +333,19 @@ export function ChatSurface({
   // composer's, or the reason on a declined card (empty for any other card
   // line). Null for a Retry, whose user turn is stored already.
   const unsentRef = React.useRef<string | null>(null)
+
+  // The proposed events nobody confirmed or declined yet, by tool call. A reply
+  // that fails takes its own with it: they are declined for the host, whose
+  // schedule takes the proposed times off.
+  const openEventsRef = React.useRef(new Set<string>())
+  const declineOpenEvents = React.useCallback(
+    (toolCallIds: readonly string[]): void => {
+      toolCallIds
+        .filter((id) => openEventsRef.current.delete(id))
+        .forEach((id) => onEventResolved?.(id, 'denied'))
+    },
+    [onEventResolved],
+  )
 
   const { messages, sendMessage, regenerate, setMessages, status, error, clearError } =
     useChat<UIMessage>({
@@ -346,6 +387,7 @@ export function ChatSurface({
           const last = finished.at(-1)
           if (last?.role === 'assistant') {
             kept = finished.slice(0, -1)
+            declineOpenEvents(toolCallIdsIn(last))
             const afterId = kept.at(-1)?.id
             const lines = confirmedRef.current.get(last.id) ?? []
             setDroppedReplies((current) => [...current, { id: last.id, afterId, lines }])
@@ -429,7 +471,7 @@ export function ChatSurface({
   // render it was pressed in, which can be after the surface has unmounted (the
   // popup closed, New chat, Expand). So the queue and what is running are refs;
   // `heldCount` mirrors the queue's length for rendering.
-  const heldRef = React.useRef<string[]>([])
+  const heldRef = React.useRef<ChatAppendMessage[]>([])
   const [heldCount, setHeldCount] = React.useState(0)
   const inFlightRef = React.useRef(false)
   const mountedRef = React.useRef(false)
@@ -460,8 +502,8 @@ export function ChatSurface({
     [sendMessage],
   )
   const sendAfterUnmount = React.useCallback((): void => {
-    for (const text of heldRef.current.splice(0)) {
-      const deliver = (): Promise<void> => deliverAfterUnmount(text)
+    for (const { content } of heldRef.current.splice(0)) {
+      const deliver = (): Promise<void> => deliverAfterUnmount(content)
       lastSendRef.current = lastSendRef.current.then(deliver, deliver).catch(reportError)
     }
   }, [deliverAfterUnmount])
@@ -482,7 +524,7 @@ export function ChatSurface({
           current.map((reply) => (reply.id === replyId ? { ...reply, lines } : reply)),
         )
       }
-      heldRef.current.push(message.content)
+      heldRef.current.push(message)
       if (!mountedRef.current) return sendAfterUnmount()
       // sendingRef: a submit (its lazy create) that has not rendered yet.
       if (!turnRef.current && !inFlightRef.current && !sendingRef.current) setPressedPast(true)
@@ -496,45 +538,53 @@ export function ChatSurface({
   const finalError = error !== undefined && isFinalError(error)
   const inFlight = isLoading || isSending || turnOpen || awaitUnsettled
   const stopped = error !== undefined || refused || cutOff
-  // The newest question has no answer yet, so the next turn answers it. A send
-  // refused before it was stored asked nothing.
-  const unanswered = refused || cutOff || (error !== undefined && !storedNothing(error))
-  const messagesRef = React.useRef(messages)
+  const unanswered = !inFlight && questionOpen(messages)
   React.useLayoutEffect(() => {
     inFlightRef.current = inFlight
-    messagesRef.current = messages
-  }, [inFlight, messages])
+  }, [inFlight])
 
-  // A turn that answers a question again may draw its cards again, so the open
-  // carried ones go, or two could make the same event. One already confirmed or
-  // declined stays, with its outcome. Null while none was dropped.
-  const resolvedCardsRef = React.useRef(new Set<string>())
-  const [keptCarried, setKeptCarried] = React.useState<ReadonlySet<string> | null>(null)
+  // A card belongs to the reply that drew it. A carried one marked `unfinished`
+  // is of the reply that was coming when the popup expanded: while that question
+  // stays unanswered, the turn that answers it may draw the card again, so the
+  // open one goes, or two could make the same event. One already confirmed or
+  // declined stays, with its outcome, and so does every card of an answered reply.
+  const marksStandRef = React.useRef(true)
+  React.useEffect(() => {
+    if (inFlight) return
+    if (!unanswered) marksStandRef.current = false
+    onReplyEnded?.(!unanswered)
+  }, [inFlight, unanswered, onReplyEnded])
+  const [droppedCarried, setDroppedCarried] = React.useState<readonly string[]>([])
   const shownCarried = React.useMemo(
     () =>
-      keptCarried === null
+      droppedCarried.length === 0
         ? carriedProposals
-        : carriedProposals?.filter((p) => keptCarried.has(p.toolCallId)),
-    [carriedProposals, keptCarried],
+        : carriedProposals?.filter((p) => !droppedCarried.includes(p.toolCallId)),
+    [carriedProposals, droppedCarried],
+  )
+  const proposeEvent = React.useCallback(
+    (proposal: EventProposal): void => {
+      openEventsRef.current.add(proposal.toolCallId)
+      onEventProposed?.(inFlightRef.current ? { ...proposal, unfinished: true } : proposal)
+    },
+    [onEventProposed],
   )
   const resolveEvent = React.useCallback<NonNullable<ChatSurfaceProps['onEventResolved']>>(
     (toolCallId, outcome, created) => {
-      resolvedCardsRef.current.add(toolCallId)
+      openEventsRef.current.delete(toolCallId)
       onEventResolved?.(toolCallId, outcome, created)
     },
     [onEventResolved],
   )
-  const dropOpenCards = React.useCallback((): void => {
-    // Closed: the host may have another chat's cards open by now.
-    if (!mountedRef.current) return
-    onOpenCardsDropped?.(toolCallIdsIn(messagesRef.current))
-    const resolved = resolvedCardsRef.current
-    // Declined for the host: its schedule takes the proposed time off.
-    shownCarried
-      ?.filter((p) => !resolved.has(p.toolCallId))
-      .forEach((p) => onEventResolved?.(p.toolCallId, 'denied'))
-    setKeptCarried(new Set(resolved))
-  }, [shownCarried, onEventResolved, onOpenCardsDropped])
+  const dropUnfinishedCards = React.useCallback((): void => {
+    if (!marksStandRef.current) return
+    const open = (carriedProposals ?? [])
+      .filter((p) => p.unfinished && openEventsRef.current.has(p.toolCallId))
+      .map((p) => p.toolCallId)
+    if (open.length === 0) return
+    declineOpenEvents(open)
+    setDroppedCarried((current) => [...current, ...open])
+  }, [carriedProposals, declineOpenEvents])
 
   // Held lines wait behind a turn that did not end well, so its Retry stays
   // offered. Behind an error no send gets past they are dropped, and it is said.
@@ -554,11 +604,11 @@ export function ChatSurface({
       return
     }
     if (stopped && (!pressedPast || savingCount > 0)) return
-    if (unanswered) dropOpenCards()
+    if (unanswered) dropUnfinishedCards()
     heldRef.current.shift()
     setHeldCount(heldRef.current.length)
-    unsentRef.current = declineReason(next)
-    void runTurn(() => sendMessage({ text: next })).catch(reportError)
+    unsentRef.current = declineReason(next) ?? ''
+    void runTurn(() => sendMessage({ text: next.content })).catch(reportError)
   }, [
     heldCount,
     inFlight,
@@ -567,7 +617,7 @@ export function ChatSurface({
     unanswered,
     pressedPast,
     savingCount,
-    dropOpenCards,
+    dropUnfinishedCards,
     runTurn,
     sendMessage,
   ])
@@ -585,11 +635,11 @@ export function ChatSurface({
         // Closed meanwhile: nobody would see the reply. The held lines still go.
         if (!mountedRef.current) return
       }
-      dropOpenCards()
+      dropUnfinishedCards()
       await regenerate()
     }
     void runTurn(answerAgain, true).catch(reportError)
-  }, [conversationId, dropOpenCards, regenerate, runTurn])
+  }, [conversationId, dropUnfinishedCards, regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
   const activeConversationTitle = conversation?.title ?? null
@@ -609,9 +659,16 @@ export function ChatSurface({
     onTitleGenerated?.(title)
   }, [isLoading, messages, activeConversationId, activeConversationTitle, onTitleGenerated])
 
+  // The prefill the composer still holds as it came, not the person's own text.
+  const untouchedRef = React.useRef<string | undefined>(undefined)
+  // Strict mode runs effects twice; the second seed would replace a kept draft.
+  const seenPrefillRef = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
-    if (prefill === undefined) return
+    const seen = seenPrefillRef.current
+    seenPrefillRef.current = prefill
+    if (prefill === undefined || prefill === seen) return
     if (input !== '') return
+    untouchedRef.current = prefill
     // Sync an external prefill prop (a quick-action deep link) into the composer
     // exactly once per prefill change — prop→state synchronization, not a value
     // derivable during render, so it belongs in an effect.
@@ -622,8 +679,8 @@ export function ChatSurface({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefill])
 
-  // #883: the text a reload from the error row kept for this conversation
-  // comes back to the composer. Read after mount, as storage is client-only;
+  // #883: the text kept for this conversation when it was last left comes back
+  // to the composer. Read after mount, as storage is client-only;
   // it runs after the prefill above, so the user's own text wins over it.
   React.useEffect(() => {
     if (conversationId === null) return
@@ -631,6 +688,33 @@ export function ChatSurface({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (draft !== null) setInput(draft)
   }, [conversationId])
+
+  // The popup closing, New chat or another page unmounts the surface: its text is
+  // kept for the way back. An empty composer (its text was sent) drops an older
+  // draft. A prefill nobody touched is not kept, or it would come back in place
+  // of the next one; nor is the text of a deleted conversation.
+  const inputRef = React.useRef(input)
+  React.useLayoutEffect(() => {
+    inputRef.current = input
+  }, [input])
+  const deletedRef = React.useRef(false)
+  React.useEffect(() => {
+    function handleDeleted(event: Event): void {
+      const { conversationId: id } = (event as CustomEvent<ConversationDeletedDetail>).detail
+      if (id === conversationIdRef.current) deletedRef.current = true
+    }
+    window.addEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
+    return () => window.removeEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
+  }, [])
+  React.useLayoutEffect(
+    () => () => {
+      const id = conversationIdRef.current
+      const text = inputRef.current
+      if (id === null || deletedRef.current || text === untouchedRef.current) return
+      saveComposerDraft(id, text)
+    },
+    [],
+  )
 
   // The error row's reload keeps the composer's text for after it (#883), and
   // the reasons typed on declined cards whose lines it drops.
@@ -663,9 +747,12 @@ export function ChatSurface({
     const text = input.trim()
     // turnRef: a held card line can have just gone out, before useChat says so.
     if (text === '' || sendingRef.current || turnRef.current || isLoading) return
-    // A text handed back can make the composer longer than the route takes; the
-    // counter says so, and the person cuts it.
-    if (text.length > MAX_CHAT_MESSAGE_LENGTH) return
+    // A text handed back can make the composer longer than the route takes: it is
+    // said by how much, and the person cuts it.
+    if (text.length > MAX_CHAT_MESSAGE_LENGTH) return setTooLongText(input)
+    // A message past an unanswered question has Cy answer it, as a Retry does, and
+    // draw a card again whose save has not landed. It waits for another press.
+    if (unanswered && openSaveCount(conversationId) > 0) return setSendHeld(true)
     // One send at a time. The ref closes the gap before the next render (two
     // presses in one frame); the cleared composer and `isSending` cover the
     // lazy create's round trip, during which useChat is still 'ready'. A second
@@ -674,6 +761,7 @@ export function ChatSurface({
     setIsSending(true)
     setStartFailed(false)
     setInput('')
+    untouchedRef.current = undefined
     try {
       let id = conversationId
       if (id === null) {
@@ -691,8 +779,7 @@ export function ChatSurface({
         }
         setConversationId(id)
       }
-      // An open save keeps its card until it has answered, for its outcome.
-      if (unanswered) void openSavesSettled(id).then(dropOpenCards)
+      if (unanswered) dropUnfinishedCards()
       unsentRef.current = input
       await runTurn(() => sendMessage({ text }, { body: { conversationId: id } }))
     } catch (error) {
@@ -706,6 +793,13 @@ export function ChatSurface({
     }
   }
 
+  const composerError =
+    tooLongText !== null && tooLongText === input
+      ? tooLongNote(input.trim().length - MAX_CHAT_MESSAGE_LENGTH)
+      : startFailed
+        ? START_FAILED_NOTE
+        : undefined
+  const cardLineNote = lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? waitingNote : undefined
   const shownMessages = React.useMemo(
     () => withConfirmedRecords(messages, droppedReplies),
     [messages, droppedReplies],
@@ -747,12 +841,12 @@ export function ChatSurface({
         loadingNote={
           awaitingReply ? STILL_REPLYING_NOTE : retryHeld ? SAVING_FIRST_NOTE : undefined
         }
-        composerError={startFailed ? START_FAILED_NOTE : undefined}
-        notice={lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? waitingNote : undefined}
+        composerError={composerError}
+        notice={sendHeld ? SEND_HELD_NOTE : cardLineNote}
         append={append}
         onScheduleUpdate={onScheduleUpdate}
         onItemConfirmed={onItemConfirmed}
-        onEventProposed={onEventProposed}
+        onEventProposed={proposeEvent}
         onEventResolved={resolveEvent}
         carriedProposals={shownCarried}
         inlineDayPreview={inlineDayPreview}

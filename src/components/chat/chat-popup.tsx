@@ -21,13 +21,13 @@ import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
 import { openSavesSettled } from '@/lib/chat/open-saves'
-import { writePendingProposals } from '@/lib/chat/pending-proposals'
+import { saveComposerDraft } from '@/lib/chat/composer-draft'
+import { writePendingProposals, type CarriedProposal } from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
 import {
   CONVERSATION_DELETED_EVENT,
   type ConversationDeletedDetail,
 } from '@/lib/chat/conversation-deleted'
-import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import {
   createConversation,
   getConversationMessagesAction,
@@ -52,6 +52,14 @@ const PANEL_ID = 'cy-chat-panel'
 // keeps the room; a full 44px box below md and on a touch screen (a tablet).
 const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11 pointer-coarse:size-11', HIT_AREA_CLASS)
 const NEW_CHAT_LABEL = 'New chat'
+const EXPANDING_NOTE = 'Opening the full chat…'
+
+/** The panel's composer; null while it loads, or when there are no tokens left. */
+function composerIn(panel: HTMLElement | null): HTMLTextAreaElement | null {
+  return (
+    panel?.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ?? null
+  )
+}
 
 interface PopupConversation {
   readonly id: string
@@ -84,7 +92,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   const [awaitingReply, setAwaitingReply] = React.useState(false)
   // Unresolved proposals keyed by toolCallId — a ref (no re-render needed; read
   // only at expand time to hand off to /chat via sessionStorage).
-  const pendingProposalsRef = React.useRef<Map<string, EventProposal>>(new Map())
+  const pendingProposalsRef = React.useRef<Map<string, CarriedProposal>>(new Map())
   const { fabStyle, panelStyle, handlers: fabHandlers, consumeDrag } = useFabPosition()
   const fabWrapperRef = React.useRef<HTMLDivElement>(null)
   const wasOpenRef = React.useRef(false)
@@ -114,9 +122,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       wasOpenRef.current = true
       if (isLoading || keepFocus) return
       const panel = document.getElementById(PANEL_ID)
-      const target =
-        panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ??
-        panel?.querySelector<HTMLElement>('button')
+      const target = composerIn(panel) ?? panel?.querySelector<HTMLElement>('button')
       target?.focus()
       // A draft carried over goes on where it stopped.
       if (target instanceof HTMLTextAreaElement) {
@@ -315,9 +321,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       deletedIdsRef.current.add(conversationId)
       if (conversationId !== shownConversationId) return
       const panel = document.getElementById(PANEL_ID)
-      const composer = panel?.querySelector<HTMLTextAreaElement>(
-        `textarea[aria-label="${COMPOSER_LABEL}"]`,
-      )
+      const composer = composerIn(panel)
       // Someone typing in the panel goes on typing, and a panel still loading
       // takes focus once it shows, as after any load.
       keepFocusRef.current = !isLoading && !panel?.contains(document.activeElement)
@@ -328,23 +332,42 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     return () => window.removeEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
   }, [shownConversationId, isLoading, prefill, resetToNewChat])
 
+  // The Expand on its way, if any: it can wait for a card's save. Closing the
+  // popup, another chat in it, another page or unmounting calls it off.
+  const expandRef = React.useRef<symbol | null>(null)
+  const [isExpanding, setIsExpanding] = React.useState(false)
+  const endExpand = React.useCallback((): void => {
+    expandRef.current = null
+    setIsExpanding(false)
+  }, [])
+  React.useEffect(() => endExpand, [isOpen, surfaceKey, pathname, endExpand])
+
   async function handleExpand(): Promise<void> {
-    const id = conversation?.id ?? (await createConversation('general', model)).id
-    // A card carried while its save is open could be confirmed a second time.
-    // Closed, or on another chat, by the time it answers: nowhere to go.
-    const token = loadTokenRef.current
-    await openSavesSettled(id)
-    if (!wasOpenRef.current || token !== loadTokenRef.current) return
-    // Hand the still-unresolved proposals off to /chat before navigating; the
-    // reloaded conversation is text-only, so /chat re-renders these as cards.
-    writePendingProposals(id, [...pendingProposalsRef.current.values()])
-    // /chat has them now, and nothing here hears what becomes of them.
-    pendingProposalsRef.current = new Map()
-    setIsOpen(false)
-    router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
+    if (expandRef.current !== null) return
+    const expand = Symbol('expand')
+    expandRef.current = expand
+    setIsExpanding(true)
+    try {
+      const id = conversation?.id ?? (await createConversation('general', model)).id
+      // A card carried while its save is open could be confirmed a second time.
+      await openSavesSettled(id)
+      if (expandRef.current !== expand) return
+      // Hand the still-unresolved proposals off to /chat before navigating; the
+      // reloaded conversation is text-only, so /chat re-renders these as cards.
+      writePendingProposals(id, [...pendingProposalsRef.current.values()])
+      // /chat has them now, and nothing here hears what becomes of them.
+      pendingProposalsRef.current = new Map()
+      // Its surface keeps no text for a conversation created just now.
+      const composer = composerIn(document.getElementById(PANEL_ID))
+      if (composer) saveComposerDraft(id, composer.value)
+      setIsOpen(false)
+      router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
+    } finally {
+      if (expandRef.current === expand) endExpand()
+    }
   }
 
-  function handleEventProposed(proposal: EventProposal): void {
+  function handleEventProposed(proposal: CarriedProposal): void {
     pendingProposalsRef.current.set(proposal.toolCallId, proposal)
   }
 
@@ -352,13 +375,15 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     pendingProposalsRef.current.delete(toolCallId)
   }
 
-  // A Retry may draw a failed reply's cards again: only the cards still on
-  // screen stay pending, or Expand would carry both.
-  function handleOpenCardsDropped(onScreen: ReadonlySet<string>): void {
+  // The reply that was coming has ended, while the popup was closed perhaps. Its
+  // cards stay pending if it answered; if not, a Retry draws them again.
+  const handleReplyEnded = React.useCallback((answered: boolean): void => {
     pendingProposalsRef.current = new Map(
-      [...pendingProposalsRef.current].filter(([toolCallId]) => onScreen.has(toolCallId)),
+      [...pendingProposalsRef.current]
+        .filter(([, proposal]) => answered || !proposal.unfinished)
+        .map(([toolCallId, proposal]) => [toolCallId, { ...proposal, unfinished: false }]),
     )
-  }
+  }, [])
 
   function handleModelChange(tier: ModelTier): void {
     setModel(tier)
@@ -460,11 +485,21 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
             variant="ghost"
             size="icon"
             aria-label="Expand to full chat"
+            // aria-disabled, not disabled: a natively disabled button drops its focus.
+            aria-busy={isExpanding || undefined}
+            aria-disabled={isExpanding || undefined}
             onClick={() => void handleExpand()}
-            className={HEADER_ICON_BUTTON_CLASS}
+            className={cn(HEADER_ICON_BUTTON_CLASS, 'aria-disabled:cursor-not-allowed')}
           >
-            <Maximize2 className="h-4 w-4" aria-hidden="true" />
+            {isExpanding ? (
+              <Spinner size="sm" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="h-4 w-4" aria-hidden="true" />
+            )}
           </Button>
+          <span role="status" className="sr-only">
+            {isExpanding ? EXPANDING_NOTE : ''}
+          </span>
         </>
       }
     >
@@ -482,7 +517,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
           onEnsureConversation={ensureConversation}
           onEventProposed={handleEventProposed}
           onEventResolved={handleEventResolved}
-          onOpenCardsDropped={handleOpenCardsDropped}
+          onReplyEnded={handleReplyEnded}
           onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
           signupDeal={signupDeal}

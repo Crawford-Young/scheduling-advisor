@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { openSaveCount, openSavesSettled, subscribeToOpenSaves, trackOpenSave } from './open-saves'
+import { reportError } from '@/lib/report-error'
+
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 
 function openSave(): { readonly save: Promise<void>; readonly answer: () => void } {
   let answer!: () => void
@@ -55,5 +58,20 @@ describe('open saves', () => {
     trackOpenSave('conv-1', Promise.resolve())
     await openSavesSettled('conv-1')
     expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  // The page's error reporter hears of a rejection nothing handled.
+  it('forgets a save that rejects, reported once and never unhandled', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    const failure = new Error('no')
+    trackOpenSave('conv-1', Promise.reject(failure))
+    expect(openSaveCount('conv-1')).toBe(1)
+    await openSavesSettled('conv-1')
+    await new Promise((resolve) => setTimeout(resolve))
+    process.off('unhandledRejection', unhandled)
+    expect(openSaveCount('conv-1')).toBe(0)
+    expect(unhandled).not.toHaveBeenCalled()
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(failure)
   })
 })

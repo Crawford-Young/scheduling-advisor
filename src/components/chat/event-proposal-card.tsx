@@ -37,6 +37,8 @@ export type { RecurrenceFrequency }
 export interface ChatAppendMessage {
   readonly role: 'user'
   readonly content: string
+  /** What the person typed on a declined card, as `content` also quotes it. */
+  readonly reason?: string
 }
 
 // Smallest run of consecutive weekdays rendered as a "First–Last" range rather
@@ -374,7 +376,7 @@ export function EventProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: denyLine(summary, reason) })
+    append?.({ role: 'user', content: denyLine(summary, reason), reason })
     onDenied(reason)
   }
 
