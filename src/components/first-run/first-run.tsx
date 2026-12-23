@@ -32,6 +32,11 @@ const HOURS_ORDER_ERROR = 'Pick a wind-down time after your wake-up time.'
 const HOURS_ERROR = 'Could not save your hours. Try again.'
 const FINISH_ERROR = "Couldn't finish setup. Try again."
 const HEADING_ID = 'first-run-step-heading'
+const ERROR_ID = 'first-run-error'
+const USERNAME_HELP_ID = 'first-run-username-help'
+
+/** The field an error is about; a failed save blames none. */
+type ErrorField = 'username' | 'name' | 'hours'
 
 export interface FirstRunProps {
   readonly profile: FirstRunProfile
@@ -51,6 +56,12 @@ export interface FirstRunProps {
 interface StepError {
   readonly id: number
   readonly text: string
+  readonly field: ErrorField | null
+}
+
+interface InvalidAria {
+  readonly 'aria-invalid'?: true
+  readonly 'aria-describedby'?: string
 }
 
 /**
@@ -93,8 +104,12 @@ export function FirstRun({
     if (movedRef.current) headingRef.current?.focus()
   }, [step])
 
-  function fail(text: string): void {
-    setError((current) => ({ id: (current?.id ?? 0) + 1, text }))
+  function fail(text: string, field: ErrorField | null = null): void {
+    setError((current) => ({ id: (current?.id ?? 0) + 1, text, field }))
+  }
+
+  function invalidAria(field: ErrorField): InvalidAria {
+    return error?.field === field ? { 'aria-invalid': true, 'aria-describedby': ERROR_ID } : {}
   }
 
   function goTo(next: number): void {
@@ -119,7 +134,7 @@ export function FirstRun({
   function saveIdentity(): void {
     const trimmedName = name.trim()
     if (trimmedName === '') {
-      fail(NAME_REQUIRED)
+      fail(NAME_REQUIRED, 'name')
       return
     }
     startTransition(async () => {
@@ -127,7 +142,7 @@ export function FirstRun({
         const result = await setUsername(username).catch(noticeElse(null))
         if (result === NOTICED) return
         if (result === null) return fail(USERNAME_ERROR_FALLBACK)
-        if ('error' in result) return fail(mapUsernameError(result.error))
+        if ('error' in result) return fail(mapUsernameError(result.error), 'username')
         setSavedUsername(username)
         setRenamed(true)
       }
@@ -148,7 +163,7 @@ export function FirstRun({
     const workingHoursStart = timeStringToMinutes(wake)
     const workingHoursEnd = timeStringToMinutes(sleep)
     if (!isAwakeWindowValid(workingHoursStart, workingHoursEnd)) {
-      fail(HOURS_ORDER_ERROR)
+      fail(HOURS_ORDER_ERROR, 'hours')
       return
     }
     startTransition(async () => {
@@ -168,7 +183,10 @@ export function FirstRun({
   }
 
   return (
-    <section aria-labelledby="first-run-title" className="mx-auto w-full max-w-md py-4">
+    <section
+      aria-labelledby="first-run-title"
+      className="bg-card mx-auto my-4 w-full max-w-md rounded-xl border p-4 sm:p-6"
+    >
       <h1 id="first-run-title" className="text-foreground text-2xl font-semibold tracking-tight">
         Welcome to Cybond
       </h1>
@@ -204,13 +222,16 @@ export function FirstRun({
                 id="first-run-username"
                 value={username}
                 readOnly={!canRename}
-                aria-describedby="first-run-username-help"
+                aria-invalid={error?.field === 'username' ? true : undefined}
+                aria-describedby={
+                  error?.field === 'username' ? `${ERROR_ID} ${USERNAME_HELP_ID}` : USERNAME_HELP_ID
+                }
                 autoCapitalize="none"
                 autoComplete="username"
                 className="min-h-11"
                 onChange={(e) => setUsernameDraft(e.target.value)}
               />
-              <p id="first-run-username-help" className="text-muted-foreground text-sm">
+              <p id={USERNAME_HELP_ID} className="text-muted-foreground text-sm">
                 {canRename
                   ? `Your profile link is /u/${username}. After a change, the next one waits ${USERNAME_RENAME_WINDOW_DAYS} days.`
                   : 'You changed it recently; you can change it again later in Settings.'}
@@ -220,6 +241,7 @@ export function FirstRun({
               <Label htmlFor="first-run-name">Name</Label>
               <Input
                 id="first-run-name"
+                {...invalidAria('name')}
                 value={name}
                 autoComplete="name"
                 className="min-h-11"
@@ -235,6 +257,7 @@ export function FirstRun({
               <Label htmlFor="first-run-wake">I&apos;m usually up</Label>
               <TimeInput
                 id="first-run-wake"
+                {...invalidAria('hours')}
                 label="I'm usually up"
                 size="md"
                 use24h={use24h}
@@ -246,6 +269,7 @@ export function FirstRun({
               <Label htmlFor="first-run-sleep">I wind down</Label>
               <TimeInput
                 id="first-run-sleep"
+                {...invalidAria('hours')}
                 label="I wind down"
                 size="md"
                 use24h={use24h}
@@ -272,7 +296,7 @@ export function FirstRun({
         )}
 
         {/* Always mounted so it is a live region before text arrives. */}
-        <p role="alert" className="text-destructive-text text-sm empty:hidden">
+        <p id={ERROR_ID} role="alert" className="text-destructive-text text-sm empty:hidden">
           {error !== null && <span key={error.id}>{error.text}</span>}
         </p>
 
@@ -318,7 +342,13 @@ export function FirstRun({
               </Button>
             )}
             {step === 2 && (
-              <Button type="button" className="min-h-11" onClick={skip} disabled={isPending}>
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-11"
+                onClick={skip}
+                disabled={isPending}
+              >
                 Skip
               </Button>
             )}

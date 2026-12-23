@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Skeleton,
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
@@ -44,6 +45,19 @@ interface NoteLoad {
 
 const LOADING: NoteLoad = { state: 'loading', note: null }
 const FAILED: NoteLoad = { state: 'failed', note: null }
+
+/** Two lines in the note's place while it loads. */
+function NoteSkeleton(): React.JSX.Element {
+  return (
+    <>
+      <span className="sr-only">{NOTE_LOADING}</span>
+      <div data-testid="note-skeleton" aria-hidden="true" className="flex flex-col gap-2 py-1">
+        <Skeleton className="h-3 w-full" />
+        <Skeleton className="h-3 w-2/3" />
+      </div>
+    </>
+  )
+}
 
 interface DayReadoutProps {
   readonly date: string
@@ -90,15 +104,15 @@ function DayReadout({ date, rating }: DayReadoutProps): React.JSX.Element {
             </p>
           ) : (
             // The note is the owner's text, shown as text: line breaks kept, never markup.
-            <p
+            <div
               aria-live="polite"
               className={cn(
                 'break-words whitespace-pre-wrap',
                 load.note === null && 'text-muted-foreground',
               )}
             >
-              {load.note ?? (load.state === 'loading' ? NOTE_LOADING : NOTE_EMPTY)}
-            </p>
+              {load.note ?? (load.state === 'loading' ? <NoteSkeleton /> : NOTE_EMPTY)}
+            </div>
           )}
         </dd>
       </div>

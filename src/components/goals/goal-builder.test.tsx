@@ -47,6 +47,15 @@ function target(n: number): ReturnType<typeof within> {
 }
 
 describe('GoalBuilder', () => {
+  it('gives its selects a 44px target', () => {
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    const selects = screen.getAllByRole('combobox')
+    expect(selects.length).toBeGreaterThan(0)
+    for (const select of selects) expect(select).toHaveClass('h-11')
+    // The inputs beside them are as tall, so a row lines up.
+    expect(screen.getByLabelText('Title').parentElement).toHaveClass('[&>input]:h-11')
+  })
+
   it('creates a goal with a new weight measure, converting lb to kg, then opens it', async () => {
     const user = userEvent.setup()
     createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })

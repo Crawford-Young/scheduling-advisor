@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 // The error Next's client throws when the server does not know the action id.
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
@@ -41,11 +41,23 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
     id,
     value,
     onChange,
+    'aria-invalid': ariaInvalid,
+    'aria-describedby': ariaDescribedBy,
   }: {
     readonly id: string
     readonly value: string
     readonly onChange: (v: string) => void
-  }) => <input id={id} value={value} onChange={(e) => onChange(e.target.value)} />,
+    readonly 'aria-invalid'?: boolean
+    readonly 'aria-describedby'?: string
+  }) => (
+    <input
+      id={id}
+      value={value}
+      aria-invalid={ariaInvalid}
+      aria-describedby={ariaDescribedBy}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  ),
 }))
 
 const PROPS: FirstRunProps = {
@@ -128,6 +140,13 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText("That username isn't available. Try another.")).toBeVisible()
     expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
+    const field = screen.getByLabelText('Username')
+    expect(field).toBeInvalid()
+    // The reason first, then the help the field always had.
+    expect(field).toHaveAccessibleDescription(
+      /^That username isn't available\. Try another\. Your profile link is/,
+    )
+    expect(screen.getByLabelText('Name')).toBeValid()
     expect(updateProfileMock).not.toHaveBeenCalled()
   })
 
@@ -144,6 +163,9 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.clear(screen.getByLabelText('Name'))
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Enter your name.')).toBeVisible()
+    expect(screen.getByLabelText('Name')).toBeInvalid()
+    expect(screen.getByLabelText('Name')).toHaveAccessibleDescription('Enter your name.')
+    expect(screen.getByLabelText('Username')).toBeValid()
     expect(updateProfileMock).not.toHaveBeenCalled()
   })
 
@@ -153,6 +175,8 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.type(screen.getByLabelText('Name'), 'x')
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your name. Try again.')).toBeVisible()
+    // Nothing is wrong with what was typed: a failed save marks no field.
+    expect(screen.getByLabelText('Name')).toBeValid()
   })
 
   it('shows the username read-only while the rename window is open', () => {
@@ -224,6 +248,11 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText('I wind down'), '05:00')
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Pick a wind-down time after your wake-up time.')).toBeVisible()
+    for (const label of ["I'm usually up", 'I wind down']) {
+      const field = screen.getByLabelText(label)
+      expect(field).toBeInvalid()
+      expect(field).toHaveAccessibleDescription('Pick a wind-down time after your wake-up time.')
+    }
     expect(setCalendarWindowMock).not.toHaveBeenCalled()
   })
 
@@ -387,7 +416,40 @@ describe('FirstRun in a tab from an older build', () => {
   })
 })
 
+describe('FirstRun look', () => {
+  it('sits in a bordered card', () => {
+    renderFirstRun()
+    expect(screen.getByRole('region', { name: 'Welcome to Cybond' })).toHaveClass(
+      'bg-card',
+      'rounded-xl',
+      'border',
+    )
+  })
+
+  it('keeps Skip on step 3 quiet, so the filled button is the way forward', async () => {
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(screen.getByRole('button', { name: 'Skip' })).not.toHaveClass('bg-primary')
+  })
+})
+
 describe('FirstRun accessibility', () => {
+  afterEach(() => {
+    document.documentElement.classList.remove('dark')
+  })
+
+  it.each(['light', 'dark'])('has no axe violations with a field in error (%s)', async (theme) => {
+    document.documentElement.classList.toggle('dark', theme === 'dark')
+    const { user, container } = renderFirstRun()
+    await user.clear(screen.getByLabelText('Name'))
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Enter your name.')
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
   it('has no axe violations on step 1', async () => {
     const { container } = renderFirstRun()
     expect(await axe(container)).toHaveNoViolations()

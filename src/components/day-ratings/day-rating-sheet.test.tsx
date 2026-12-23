@@ -313,8 +313,14 @@ describe('DayRatingSheet, read-only (a day past the edit window)', () => {
     expect(readNoteMock).toHaveBeenCalledWith({ date: DATE })
     const loading = within(dialog()).getByText('Loading note…')
     expect(loading.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite')
+    // The words are for a screen reader; the eye gets lines in the note's shape.
+    expect(loading).toHaveClass('sr-only')
+    const bones = dialog().querySelectorAll('[data-testid="note-skeleton"] > *')
+    expect(bones).toHaveLength(2)
+    expect(await axe(dialog())).toHaveNoViolations()
     await act(async () => land({ data: { note: NOTE } }))
     expect(within(dialog()).queryByText('Loading note…')).toBeNull()
+    expect(within(dialog()).queryByTestId('note-skeleton')).toBeNull()
     const shown = within(dialog()).getByText(/Slept badly\./)
     expect(shown.textContent).toBe(NOTE)
     // Line breaks the owner typed are kept, and a long word cannot widen the sheet.
