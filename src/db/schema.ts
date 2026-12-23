@@ -83,6 +83,9 @@ export const users = pgTable('users', {
   distanceUnit: text('distance_unit', { enum: ['km', 'mi'] })
     .notNull()
     .default('km'),
+  // A finished reset took every second step away: until a new one is set up, a
+  // session opens only the page that does it (docs/agents/mfa.md).
+  mustSetUpMfa: boolean('must_set_up_mfa').notNull().default(false),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
 })
@@ -213,6 +216,66 @@ export const passkeyChallenges = pgTable(
       'passkey_challenges_purpose_known',
       sql`${t.purpose} IN ('register', 'sign-in', 'confirm')`,
     ),
+  ],
+)
+
+// A six-digit code sent to the account's address, good for one purpose in the
+// one session that asked. Six digits can be tried out against a plain hash, so
+// `code_hash` is keyed (src/server/mfa/email-code.ts).
+export const emailCodes = pgTable(
+  'email_codes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => authSessions.id, { onDelete: 'cascade' }),
+    purpose: text('purpose', { enum: ['reset-start', 'reset-finish'] }).notNull(),
+    codeHash: text('code_hash').notNull(),
+    triesLeft: smallint('tries_left').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('email_codes_session_purpose_unq').on(t.sessionId, t.purpose),
+    index('email_codes_user_id_idx').on(t.userId),
+    check('email_codes_purpose_known', sql`${t.purpose} IN ('reset-start', 'reset-finish')`),
+  ],
+)
+
+// Taking away a lost second step, after a wait its owner can cancel it in
+// (docs/agents/mfa.md). `started_at` is null until the warning email was taken
+// over by the provider: the wait runs from there. Closed rows are kept, and say
+// who closed them.
+export const mfaResets = pgTable(
+  'mfa_resets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** SHA-256 of the secret in the warning email's cancel link. */
+    cancelTokenHash: text('cancel_token_hash').notNull().unique(),
+    /** False when devices cancelled too often lately: then only the email link can. */
+    deviceCancelAllowed: boolean('device_cancel_allowed').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    startedAt: timestamp('started_at', { withTimezone: true, mode: 'date' }),
+    closedAt: timestamp('closed_at', { withTimezone: true, mode: 'date' }),
+    outcome: text('outcome', {
+      enum: ['device-cancelled', 'email-cancelled', 'finished', 'lapsed'],
+    }),
+  },
+  (t) => [
+    uniqueIndex('mfa_resets_one_open_unq')
+      .on(t.userId)
+      .where(sql`${t.closedAt} IS NULL`),
+    index('mfa_resets_user_id_idx').on(t.userId),
+    check(
+      'mfa_resets_outcome_known',
+      sql`${t.outcome} IN ('device-cancelled', 'email-cancelled', 'finished', 'lapsed')`,
+    ),
+    check('mfa_resets_closed_has_outcome', sql`(${t.closedAt} IS NULL) = (${t.outcome} IS NULL)`),
   ],
 )
 

@@ -39,6 +39,10 @@ export const env = createEnv({
     // Outlook calendar import (cybond-specs#62). Optional: with either unset it is off.
     OUTLOOK_CLIENT_ID: z.string().optional(),
     OUTLOOK_CLIENT_SECRET: z.string().optional(),
+    // Account email (docs/agents/account-email.md). Optional: with either unset
+    // nothing is sent, and whatever needs an email is not offered.
+    RESEND_API_KEY: z.string().optional(),
+    EMAIL_FROM: z.string().optional(),
     // Set by Vercel; attached to feedback reports as the build SHA.
     VERCEL_GIT_COMMIT_SHA: z.string().optional(),
   },
@@ -81,6 +85,8 @@ export const env = createEnv({
     FEEDBACK_ADMIN_EMAILS: process.env.FEEDBACK_ADMIN_EMAILS,
     OUTLOOK_CLIENT_ID: process.env.OUTLOOK_CLIENT_ID,
     OUTLOOK_CLIENT_SECRET: process.env.OUTLOOK_CLIENT_SECRET,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM,
     VERCEL_GIT_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA,
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
