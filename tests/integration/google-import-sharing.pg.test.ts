@@ -729,3 +729,132 @@ describe("Google's private flag wins over a hand-loosened session of a converted
     expect(rows.filter((row) => row.visibility !== 'private')).toEqual([])
   })
 })
+
+/** The same 07:00 Thursdays moved to Wednesday, same time and zone. */
+const WEEKLY_WEDNESDAY: GoogleEvent = {
+  ...WEEKLY,
+  etag: '"2"',
+  start: { dateTime: '2027-01-06T07:00:00Z', timeZone: 'UTC' },
+  end: { dateTime: '2027-01-06T08:00:00Z', timeZone: 'UTC' },
+  recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=WE'],
+}
+
+/** Keeps `row` through a rebuild the way the person can: a check-in, or fixing it. */
+async function keepRow(how: 'checked in' | 'fixed', id: string, seriesId: string, at: Date) {
+  if (how === 'fixed') {
+    await db.update(events).set({ fixed: true }).where(eq(events.id, id))
+    return
+  }
+  await db
+    .insert(checkIns)
+    .values({ userId: OWNER, eventId: id, seriesId, occurredAt: at, results: [] })
+}
+
+describe('a Google weekday change beside a kept session the person made private', () => {
+  it.each([
+    ['checked in', 'Friday', WEEKLY_FRIDAY, '2027-01-15'],
+    ['checked in', 'Wednesday', WEEKLY_WEDNESDAY, '2027-01-13'],
+    ['fixed', 'Friday', WEEKLY_FRIDAY, '2027-01-15'],
+    ['fixed', 'Wednesday', WEEKLY_WEDNESDAY, '2027-01-13'],
+  ] as const)('a %s one: the new %s that week is private too', async (how, _, changed, newDay) => {
+    const seriesId = await importWeekly()
+    const kept = await rowAt(seriesId, SECOND_THURSDAY)
+    await db
+      .update(events)
+      .set({ visibility: 'private', locationVisible: false })
+      .where(eq(events.id, kept.id))
+    await keepRow(how, kept.id, seriesId, SECOND_THURSDAY)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    expect(rows.find((row) => row.id === kept.id)).toMatchObject({ visibility: 'private' })
+    expect(
+      rows
+        .filter((row) => utcDate(row.startAt!) === newDay)
+        .map((row) => [row.visibility, row.locationVisible]),
+    ).toEqual([['private', false]])
+  })
+})
+
+/** The daily 07:00 master moved to Auckland, the same 07:00 wall clock: 18:00 UTC the day before. */
+const MASTER_AUCKLAND: GoogleEvent = {
+  ...MASTER,
+  etag: '"2"',
+  start: { dateTime: '2027-01-01T07:00:00+13:00', timeZone: AUCKLAND },
+  end: { dateTime: '2027-01-01T08:00:00+13:00', timeZone: AUCKLAND },
+}
+
+describe('a Google zone change holds a hand-hidden session on its day in the new zone', () => {
+  it('the new Thursday in Auckland stays as hidden as the Thursday the person hid', async () => {
+    const seriesId = await importSharedMaster(MASTER, 'UTC')
+    const hidden = await rowAt(seriesId, SECOND_THURSDAY)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, hidden.id))
+    read.listGoogleEvents.mockResolvedValueOnce(listed([MASTER_AUCKLAND], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(1)
+    expect(rows.every((row) => row.startAt!.getUTCHours() === 18)).toBe(true)
+    // Thursday the 14th in Auckland (its day in the new zone) and the row on its
+    // UTC day (its day in the stored zone): no other.
+    expect(
+      rows
+        .filter((row) => row.visibility !== 'public')
+        .map((row) => [row.startAt!.toISOString(), row.visibility]),
+    ).toEqual([
+      ['2027-01-13T18:00:00.000Z', 'private'],
+      ['2027-01-14T18:00:00.000Z', 'private'],
+    ])
+  })
+})
+
+/** A daily 18:00 UTC master, then the same 18:00 wall clock in Auckland: 05:00 UTC. */
+const EVENING_DAILY_ID = 'share0007'
+const EVENING_DAILY: GoogleEvent = {
+  ...MASTER,
+  id: EVENING_DAILY_ID,
+  iCalUID: `${EVENING_DAILY_ID}@google.com`,
+  start: { dateTime: '2027-01-01T18:00:00Z', timeZone: 'UTC' },
+  end: { dateTime: '2027-01-01T19:00:00Z', timeZone: 'UTC' },
+}
+const EVENING_DAILY_AUCKLAND: GoogleEvent = {
+  ...EVENING_DAILY,
+  etag: '"2"',
+  start: { dateTime: '2027-01-01T18:00:00+13:00', timeZone: AUCKLAND },
+  end: { dateTime: '2027-01-01T19:00:00+13:00', timeZone: AUCKLAND },
+}
+/** Thursday the 14th 18:00 UTC: Friday the 15th 07:00 in Auckland. */
+const EVENING_KEPT = new Date('2027-01-14T18:00:00Z')
+
+describe('a Google zone change holds back one row per kept session', () => {
+  it('a checked-in session takes its own Auckland day, and the days beside it keep theirs', async () => {
+    const seriesId = await importSharedMaster(EVENING_DAILY, 'UTC')
+    const kept = await rowAt(seriesId, EVENING_KEPT)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, kept.id))
+    await keepRow('checked in', kept.id, seriesId, EVENING_KEPT)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([EVENING_DAILY_AUCKLAND], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    const byDay = new Map<string, (typeof rows)[number][]>()
+    for (const row of rows) {
+      const day = dateIn(AUCKLAND, row.startAt!)
+      byDay.set(day, [...(byDay.get(day) ?? []), row])
+    }
+    // One session on each Auckland day around it, the kept one alone on its own.
+    for (const day of ['2027-01-12', '2027-01-13', '2027-01-14', '2027-01-15', '2027-01-16']) {
+      expect(byDay.get(day), day).toHaveLength(1)
+    }
+    expect(byDay.get(dateIn(AUCKLAND, EVENING_KEPT))).toEqual([
+      expect.objectContaining({ id: kept.id, visibility: 'private' }),
+    ])
+    // The new row beside it on its UTC day is no looser than it.
+    expect(byDay.get('2027-01-14')).toEqual([
+      expect.objectContaining({ startAt: new Date('2027-01-14T05:00:00Z'), visibility: 'private' }),
+    ])
+  })
+})

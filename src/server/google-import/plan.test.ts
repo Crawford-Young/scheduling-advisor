@@ -2099,7 +2099,7 @@ describe('a Google update never loosens a session', () => {
           s1('malformed', '2027-01-22T12:00:00Z', { ...shared, details: 'oops' }),
           // A row read without its sharing sets no floor.
           s1('unread', '2027-01-13T12:00:00Z'),
-          // The rows the clear keeps set no floor: their days are kept instead.
+          // The rows the clear keeps set a floor too, and their days are kept.
           s1('done', '2027-01-15T12:00:00Z', { ...shared, status: 'completed' }),
           s1('checked', '2027-01-18T12:00:00Z', { ...shared, checkedIn: true }),
           s1('fixed', '2027-01-20T12:00:00Z', { ...shared, fixed: true }),
@@ -2150,9 +2150,10 @@ describe('a Google update never loosens a session', () => {
     expect(update({ ...GYM, etag: '"new"' })[0]!.fields).not.toHaveProperty('visibility')
   })
 
-  it("floors each local day a rebuild's clear empties at the strictest row that stood there", () => {
+  it('floors each upcoming local day of a rebuilt series at the strictest row that stood there', () => {
     const [generation] = rebuilt().generations
     expect(generation).toMatchObject({ rebuild: true, series: { id: 's1' } })
+    const open = { ...shared, sharedBlockIds: new Set<string>() }
     expect(generation!.floors).toEqual(
       new Map([
         [
@@ -2164,7 +2165,11 @@ describe('a Google update never loosens a session', () => {
             sharedBlockIds: new Set(['n1']),
           },
         ],
-        [dayOf('2027-01-22T12:00:00Z'), { ...shared, sharedBlockIds: new Set() }],
+        // The completed, checked-in and fixed rows the clear keeps count too.
+        [dayOf('2027-01-15T12:00:00Z'), open],
+        [dayOf('2027-01-18T12:00:00Z'), open],
+        [dayOf('2027-01-20T12:00:00Z'), open],
+        [dayOf('2027-01-22T12:00:00Z'), open],
       ]),
     )
   })
@@ -2174,15 +2179,69 @@ describe('a Google update never loosens a session', () => {
     const keptDays = new Set(
       ['2027-01-15T12:00:00Z', '2027-01-18T12:00:00Z', '2027-01-20T12:00:00Z'].map(dayOf),
     )
-    expect(generation!.keptDays).toEqual(keptDays)
+    expect(generation!.newZoneKeptDays).toEqual(keptDays)
     expect(generationOptions(generation!, NOW)).toMatchObject({ skipLocalDays: keptDays })
+    // Each stands on a day the rule repeats, so generation's skip holds its one row back.
+    expect(generation!.offRuleKeptStartAtMs).toEqual(new Set())
   })
 
   it('a new series carries neither: it has no rows to replace', () => {
     const plan = planSync(state({ items: [GYM] }))
     expect(plan.generations[0]).toMatchObject({ rebuild: false })
     expect(plan.generations[0]).not.toHaveProperty('floors')
-    expect(plan.generations[0]).not.toHaveProperty('keptDays')
+    expect(plan.generations[0]).not.toHaveProperty('offRuleKeptStartAtMs')
+  })
+
+  describe('a weekday move beside a kept session the person made private', () => {
+    // Stored Monday, Wednesday and Friday; Google moves the rule to Tuesday and Thursday.
+    const TUE_THU: GoogleEvent = {
+      ...GYM,
+      etag: '"new"',
+      start: { dateTime: '2026-11-03T07:00:00-05:00', timeZone: TZ },
+      end: { dateTime: '2026-11-03T08:00:00-05:00', timeZone: TZ },
+      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TU,TH'],
+    }
+    const hidden = { ...shared, visibility: 'private', locationVisible: false } as const
+    const generated = (iso: string) => ({
+      userId: 'u1',
+      seriesId: 's1',
+      title: 'Gym',
+      startAt: at(iso),
+      endAt: at(iso),
+      ...shared,
+      details: [],
+    })
+    const mark = { generatedThrough: at('2027-03-02T00:00:00Z') }
+
+    it.each([
+      ['checked in', { checkedIn: true }],
+      ['fixed', { fixed: true }],
+      ['completed', { status: 'completed' as const }],
+    ])('writes the new days no looser than a %s one', (_, kept) => {
+      const plan = planSync(
+        state({
+          firstSync: false,
+          items: [TUE_THU],
+          links: map<LinkRow>([['gym0001', master]]),
+          series: map([['s1', seriesRow('s1', { visibility: 'public' })]]),
+          events: new Map([
+            s1('open', '2027-01-11T12:00:00Z', shared),
+            s1('kept', '2027-01-13T12:00:00Z', { ...hidden, ...kept }),
+            s1('open2', '2027-01-15T12:00:00Z', shared),
+          ]),
+        }),
+      )
+      const rows = [generated('2027-01-12T12:00:00Z'), generated('2027-01-14T12:00:00Z')]
+      const out = withGenerations(plan, new Map([['s1', { rows, ...mark }]]))
+      expect(
+        out.eventInserts
+          .slice(plan.eventInserts.length)
+          .map((row) => [row.visibility, row.locationVisible]),
+      ).toEqual([
+        ['private', false],
+        ['private', false],
+      ])
+    })
   })
 
   it('writes each generated row no looser than its day’s floor, or the strictest one', () => {
@@ -2278,6 +2337,7 @@ describe('a Google update never loosens a session', () => {
       const checked = '2027-01-14T02:00:00Z'
       const utcDay = (iso: string): string => [...localDayKeys('UTC', [at(iso).getTime()])][0]!
       expect(utcDay(late)).not.toBe(dayOf(late))
+      expect(utcDay(checked)).not.toBe(dayOf(checked))
       const [generation] = planSync(
         state({
           firstSync: false,
@@ -2292,9 +2352,19 @@ describe('a Google update never loosens a session', () => {
       ).generations
       expect(generation!.series.timeZone).toBe(TZ)
       expect(generation!.floors).toEqual(
-        new Map([[utcDay(late), { ...shared, visibility: 'private', sharedBlockIds: new Set() }]]),
+        new Map([
+          [utcDay(late), { ...shared, visibility: 'private', sharedBlockIds: new Set() }],
+          [utcDay(checked), { ...shared, sharedBlockIds: new Set() }],
+        ]),
       )
-      expect(generation!.keptDays).toEqual(new Set([utcDay(checked)]))
+      expect(generation!.storedTimeZone).toBe(timeZone)
+      expect(generation!.newZoneFloors).toEqual(
+        new Map([
+          [dayOf(late), { ...shared, visibility: 'private', sharedBlockIds: new Set() }],
+          [dayOf(checked), { ...shared, sharedBlockIds: new Set() }],
+        ]),
+      )
+      expect(generation!.newZoneKeptDays).toEqual(new Set([dayOf(checked)]))
     },
   )
 
@@ -2345,8 +2415,9 @@ describe('a Google update never loosens a session', () => {
       )
     })
 
-    it('puts no row on a kept row’s day in either zone', () => {
-      // Checked in at 02:00 UTC on the 14th: the 13th in New York.
+    it('holds back only the row on a kept row’s new-zone day when the rule repeats that day', () => {
+      // Checked in at 02:00 UTC on Thursday the 14th: Wednesday the 13th in New
+      // York, a day the rule repeats.
       const checked = '2027-01-14T02:00:00Z'
       const plan = zoneChanged([s1('checked', checked, { ...shared, checkedIn: true })])
       const [generation] = plan.generations
@@ -2354,11 +2425,54 @@ describe('a Google update never loosens a session', () => {
       expect(generationOptions(generation!, NOW)).toMatchObject({
         skipLocalDays: localDayKeys(TZ, [at(checked).getTime()]),
       })
-      // And the plan drops a row on its day in the stored zone.
+      expect(generation!.offRuleKeptStartAtMs).toEqual(new Set())
+      // That held its one row back: the next New York day, on its UTC day, stays.
       const sameUtcDay = generated('2027-01-14T12:00:00Z')
       const nextDay = generated('2027-01-15T12:00:00Z')
       const out = withGenerations(plan, new Map([['s1', { rows: [sameUtcDay, nextDay], ...mark }]]))
-      expect(out.eventInserts.slice(plan.eventInserts.length)).toEqual([nextDay])
+      expect(out.eventInserts.slice(plan.eventInserts.length)).toEqual([sameUtcDay, nextDay])
+    })
+
+    it('holds back the one row nearest a kept row on its stored-zone day when the rule skips its new-zone day', () => {
+      // Checked in at 02:00 UTC on Friday the 15th: Thursday the 14th in New
+      // York, a day the rule skips, so the row it stands beside is on its UTC day.
+      const checked = '2027-01-15T02:00:00Z'
+      const plan = zoneChanged([s1('checked', checked, { ...shared, checkedIn: true })])
+      expect(plan.generations[0]!.offRuleKeptStartAtMs).toEqual(new Set([at(checked).getTime()]))
+      const nearest = generated('2027-01-15T00:30:00Z')
+      const sameUtcDay = generated('2027-01-15T12:00:00Z')
+      const nextDay = generated('2027-01-16T12:00:00Z')
+      const out = withGenerations(
+        plan,
+        new Map([['s1', { rows: [nearest, sameUtcDay, nextDay], ...mark }]]),
+      )
+      expect(out.eventInserts.slice(plan.eventInserts.length)).toEqual([sameUtcDay, nextDay])
+      // Whichever order generation lists them in.
+      const reversed = withGenerations(
+        plan,
+        new Map([['s1', { rows: [nextDay, sameUtcDay, nearest], ...mark }]]),
+      )
+      expect(reversed.eventInserts.slice(plan.eventInserts.length)).toEqual([nextDay, sameUtcDay])
+    })
+
+    it('reads an ended rule as repeating on no day', () => {
+      const checked = '2027-01-14T02:00:00Z'
+      const plan = planSync(
+        state({
+          firstSync: false,
+          items: [
+            {
+              ...GYM,
+              etag: '"new"',
+              recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20270110T000000Z'],
+            },
+          ],
+          links: map<LinkRow>([['gym0001', master]]),
+          series: map([['s1', seriesRow('s1', { timeZone: 'UTC' })]]),
+          events: new Map([s1('checked', checked, { ...shared, checkedIn: true })]),
+        }),
+      )
+      expect(plan.generations[0]!.offRuleKeptStartAtMs).toEqual(new Set([at(checked).getTime()]))
     })
   })
 })
@@ -4103,20 +4217,42 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
       }
     })
 
-    it("leaves its override rows' levels to the next etag change, as its own: the documented limit", () => {
-      const p = planSync(
+    const withOverride = (series: SeriesRow, visibility?: string) =>
+      planSync(
         later({
-          items: [{ ...GYM, visibility: 'private' }, OVERRIDE],
+          items: [{ ...GYM, ...(visibility ? { visibility } : {}) }, OVERRIDE],
           donors: [gymDonor({ exdates: importedExdates }), overrideDonor()],
-          series: map([['s1', stored()]]),
+          series: map([['s1', series]]),
           events: map([
             ['e-ov', event('e-ov', { seriesId: 's1', startAt: soon, visibility: 'public' })],
           ]),
         }),
       )
+
+    it("moves it whole and makes its override rows private when Google's master is private", () => {
+      const p = withOverride(stored(), 'private')
       expect(p.seriesUpdates).toEqual([])
+      expect(p.seriesClears).toEqual([])
       expect(linkOf(p, OVERRIDE.id!)).toMatchObject({ kind: 'override', eventId: 'e-ov' })
+      expect(p.eventUpdates.map((u) => [u.id, u.fields.visibility])).toEqual([['e-ov', 'private']])
+    })
+
+    it("leaves its override rows' levels when Google's master is not private", () => {
+      const p = withOverride(stored())
+      expect(p.seriesUpdates).toEqual([])
       expect(p.eventUpdates.map((u) => [u.id, u.fields.visibility])).toEqual([['e-ov', undefined]])
+    })
+
+    it("rebuilds it private when Google's master is private and the series is looser", () => {
+      const p = withOverride(stored({ visibility: 'friends' }), 'confidential')
+      expect(p.seriesClears).toEqual(['s1'])
+      expect(p.seriesUpdates).toEqual([
+        { id: 's1', fields: expect.objectContaining({ visibility: 'private' }) },
+      ])
+      expect(p.generations.map((g) => [g.series.id, g.series.visibility])).toEqual([
+        ['s1', 'private'],
+      ])
+      expect(p.eventUpdates.map((u) => [u.id, u.fields.visibility])).toEqual([['e-ov', 'private']])
     })
 
     it('rebuilds this calendar’s own series from a changed master whatever its schedule (#909 is donors only)', () => {
