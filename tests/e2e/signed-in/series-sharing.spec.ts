@@ -434,7 +434,12 @@ test('a looser level at /events moves the upcoming sessions at the old level alo
 }) => {
   const before = await rowsOf(owner)
 
-  await editSeries(page, owner, (dialog) => pickLevel(page, dialog, 'Public'))
+  await editSeries(page, owner, async (dialog) => {
+    const line = dialog.getByText('Sessions you made more private stay that way.')
+    await expect(line).toBeHidden()
+    await pickLevel(page, dialog, 'Public')
+    await expect(line).toBeVisible()
+  })
   await expectSeries(owner, { visibility: 'public' })
 
   const after = await rowsOf(owner)
@@ -525,7 +530,7 @@ test('"All in series" sharing more says so, and leaves the session made more pri
 
   const question = page.getByRole('alertdialog', { name: 'This event repeats' })
   await expect(question).toHaveAccessibleDescription(
-    /Sessions that are more private stay that way\.$/,
+    /Sessions you made more private stay that way\.$/,
   )
   await question.getByRole('button', { name: 'All in series' }).click()
   await expectSeries(owner, { visibility: 'public' })

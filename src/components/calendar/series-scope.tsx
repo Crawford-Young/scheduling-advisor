@@ -11,6 +11,7 @@ import {
   AlertDialogTitle,
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 
 /**
  * "This event", "Every <Weekday>" (this one and the series' upcoming events on
@@ -30,7 +31,7 @@ export interface SeriesScopeContext {
   readonly weekday?: string
   /**
    * The save shares more than the series does now; the dialog then adds that
-   * sessions that are more private stay that way.
+   * the sessions the person made more private stay that way (`STAYS_PRIVATE_LINE`).
    */
   readonly loosens?: boolean
 }
@@ -98,9 +99,7 @@ export function useSeriesScope(): SeriesScopeAsk {
           <AlertDialogTitle>This event repeats</AlertDialogTitle>
           <AlertDialogDescription>
             {asked === null ? '' : question(asked)}
-            {asked?.loosens === true && (
-              <span className="block">Sessions that are more private stay that way.</span>
-            )}
+            {asked?.loosens === true && <span className="block">{STAYS_PRIVATE_LINE}</span>}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

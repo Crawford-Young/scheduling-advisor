@@ -3809,7 +3809,7 @@ describe('CalendarClient — the sharing an edit sends', () => {
   type Shared = Pick<MockEventFormValues, 'visibility' | 'locationVisible' | 'descriptionVisible'>
 
   const EDIT_QUESTION = 'Save the changes to only this "Test event"'
-  const LINE = 'Sessions that are more private stay that way.'
+  const LINE = 'Sessions you made more private stay that way.'
   /** evt-1's own sharing, as its dialog opens and reports it untouched. */
   const OPENED = {
     visibility: 'public',
@@ -4661,7 +4661,7 @@ describe('CalendarClient — This event / All in series', () => {
   // Sharing changes reach the series' sessions, but for the ones set more
   // private by hand: the question says so when the save shares more.
   describe('the line about sessions made more private', () => {
-    const LINE = 'Sessions that are more private stay that way.'
+    const LINE = 'Sessions you made more private stay that way.'
     const N1 = { id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }
     const N2 = { id: 'n2', kind: 'note' as const, text: 'Water', shared: true }
     /** evt-1 with something to share more and something to share less in every part. */
