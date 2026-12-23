@@ -124,6 +124,17 @@ export async function signInWithGoogle(returnTo: string): Promise<never> {
   redirect(started.url)
 }
 
+/**
+ * Leaves for Google to add it as a sign-in to the account that is signed in
+ * here. `page` is where the answer lands, with `?error=` when it is refused.
+ * The caller has asked for a recent proof (`securityActor`).
+ */
+export async function startGoogleLink(page: string): Promise<never> {
+  const started = await engine.startGoogleLink(await headers(), page)
+  await writeCookies(started.setCookies)
+  redirect(started.url)
+}
+
 /** Google's answer to `signInWithGoogle`: a session and their page, or /login with an error. */
 export function handleGoogleCallback(request: Request): Promise<Response> {
   return engine.handleCallback(request)

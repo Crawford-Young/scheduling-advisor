@@ -1,6 +1,7 @@
 import 'server-only'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { getOAuthState } from 'better-auth/api'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import type { Logger } from 'pino'
@@ -13,6 +14,7 @@ import { LOGIN_PATH } from '@/lib/login-callback'
 import type { PasskeyOwner } from '@/server/mfa/passkeys'
 import { emailSignIn } from './email-sign-in'
 import { createEngineLog } from './engine-log'
+import { linkGoogleAccount } from './google-link'
 import { passkeySignIn } from './passkey-sign-in'
 import type { OpenSession, SessionUser } from './session'
 import {
@@ -65,6 +67,12 @@ export interface AuthEngine {
   readSession(headers: Headers, options?: { readonly refresh: boolean }): Promise<SessionRead>
   startGoogleSignIn(headers: Headers, signIn: GoogleSignIn): Promise<StartedSignIn>
   /**
+   * Leaves for Google to add it as a sign-in to the account these headers are
+   * signed in to. `page` is where the answer lands, with `?error=` added when
+   * it is refused. The caller has checked for a recent proof.
+   */
+  startGoogleLink(headers: Headers, page: string): Promise<StartedSignIn>
+  /**
    * Opens a session for the owner of a passkey the caller has just checked. A
    * passkey is both steps at once, so the session starts with the second one
    * passed. Answers the `Set-Cookie` values that carry it, or null when the
@@ -112,8 +120,21 @@ function buildEngine(pool: Pool, log: Logger) {
     user: {
       fields: { emailVerified: 'emailIsVerified' },
       additionalFields: { plan: { type: 'string', required: false, input: false } },
-      async validateUserInfo({ user, source }) {
+      async validateUserInfo({ user, source }, ctx) {
         const email = user.email ?? ''
+        // The engine only asks that the session the trip began with still
+        // stands. The link is made here instead, tied to the session this
+        // browser holds now; the engine then finds it made.
+        if (source.action === 'link-account') {
+          if (user.emailVerified !== true) return EMAIL_UNVERIFIED
+          const { name } = ctx.context.authCookies.sessionToken
+          const refusal = await linkGoogleAccount({
+            userId: z.string().parse(user.id),
+            sessionToken: (await ctx.getSignedCookie(name, ctx.context.secret)) || '',
+            googleId: z.string().parse(source.oauth?.profile?.sub),
+          })
+          return refusal === null ? undefined : { error: refusal }
+        }
         if (source.action === 'create-user') {
           if (user.emailVerified !== true) return EMAIL_UNVERIFIED
           if (await emailIsTaken(email)) return EMAIL_TAKEN
@@ -131,7 +152,9 @@ function buildEngine(pool: Pool, log: Logger) {
       // The state and PKCE verifier ride in an encrypted cookie, not a table.
       storeStateStrategy: 'cookie',
       updateAccountOnSignIn: false,
-      accountLinking: { disableImplicitLinking: true },
+      // Another address is fine for someone who asked while signed in. The
+      // engine reads that option only when linking on request, never at sign-in.
+      accountLinking: { disableImplicitLinking: true, allowDifferentEmails: true },
     },
     session: {
       expiresIn: SESSION_SECONDS,
@@ -157,16 +180,22 @@ function buildEngine(pool: Pool, log: Logger) {
       account: {
         create: {
           // Signing in needs none of Google's tokens, so none is kept.
-          before: async () => ({
-            data: {
-              accessToken: undefined,
-              refreshToken: undefined,
-              idToken: undefined,
-              accessTokenExpiresAt: undefined,
-              refreshTokenExpiresAt: undefined,
-            },
-          }),
+          before: async () => {
+            // Only `linkGoogleAccount` adds a sign-in to an account that exists.
+            if ((await getOAuthState())?.link) return false
+            return {
+              data: {
+                accessToken: undefined,
+                refreshToken: undefined,
+                idToken: undefined,
+                accessTokenExpiresAt: undefined,
+                refreshTokenExpiresAt: undefined,
+              },
+            }
+          },
         },
+        // After a link the engine would write Google's tokens over the row.
+        update: { before: async () => false },
       },
       session: {
         create: {
@@ -250,6 +279,21 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
       const { response, headers: answered } = await engine.api.signInSocial({
         headers,
         body: { provider: GOOGLE, callbackURL: returnTo, errorCallbackURL: errorTo },
+        returnHeaders: true,
+      })
+      return { url: z.url().parse(response.url), setCookies: answered.getSetCookie() }
+    },
+
+    async startGoogleLink(headers, page) {
+      const { response, headers: answered } = await engine.api.linkSocialAccount({
+        headers,
+        body: {
+          provider: GOOGLE,
+          callbackURL: page,
+          errorCallbackURL: page,
+          // Google would otherwise take the account it is signed in to unasked.
+          additionalParams: { prompt: 'select_account' },
+        },
         returnHeaders: true,
       })
       return { url: z.url().parse(response.url), setCookies: answered.getSetCookie() }

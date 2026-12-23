@@ -46,6 +46,7 @@ vi.mock('@/auth', () => {
     openPasskeySession: vi.fn(),
     signInWithGoogle: vi.fn(),
     signOut: vi.fn(),
+    startGoogleLink: vi.fn(),
   }
 })
 vi.mock('@/db', () => ({

@@ -7,6 +7,7 @@ const { engine, stepOwed, createAuthPool, jar, redirect, envMock, REQUEST_HEADER
   () => ({
     engine: {
       readSession: vi.fn(),
+      startGoogleLink: vi.fn(),
       startGoogleSignIn: vi.fn(),
       handleCallback: vi.fn(),
       signOut: vi.fn(),
@@ -41,6 +42,7 @@ import {
   stillSignedIn,
   proxySession,
   signInWithGoogle,
+  startGoogleLink,
   signOut,
 } from '@/auth'
 
@@ -185,6 +187,25 @@ describe('signing in and out', () => {
       'cybond.oauth_state',
       'a+b',
       expect.objectContaining({ maxAge: 600, path: '/', httpOnly: true, secure: true }),
+    )
+  })
+
+  it('goes to Google to add a sign-in, and back to the page that asked', async () => {
+    engine.startGoogleLink.mockResolvedValue({
+      url: 'https://accounts.google.com/x',
+      setCookies: ['cybond.oauth_state=a%2Bb; Max-Age=600; Path=/; HttpOnly; Secure; SameSite=Lax'],
+    })
+    await expect(startGoogleLink('/settings/security')).rejects.toThrow(
+      'redirect https://accounts.google.com/x',
+    )
+    expect(engine.startGoogleLink).toHaveBeenCalledExactlyOnceWith(
+      REQUEST_HEADERS,
+      '/settings/security',
+    )
+    expect(jar.set).toHaveBeenCalledExactlyOnceWith(
+      'cybond.oauth_state',
+      'a+b',
+      expect.objectContaining({ httpOnly: true, secure: true }),
     )
   })
 

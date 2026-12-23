@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // The real engine and its settings over a store in memory. The suite that runs
 // every flow against Postgres is tests/integration/auth-engine.pg.test.ts; this
 // one holds the settings themselves, and what the engine asks of Cybond.
-const { store, steps, log, reportError } = vi.hoisted(() => ({
+const { store, steps, log, linkGoogleAccount, reportError } = vi.hoisted(() => ({
   store: { user: [], account: [], session: [] } as Record<string, Record<string, unknown>[]>,
   steps: {
     afterSignIn: vi.fn(),
@@ -17,6 +17,7 @@ const { store, steps, log, reportError } = vi.hoisted(() => ({
     passkeyIsHeld: vi.fn(),
     welcomeNewUser: vi.fn(),
   },
+  linkGoogleAccount: vi.fn(),
   reportError: vi.fn(),
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }))
@@ -29,6 +30,7 @@ vi.mock('@/env', () => ({
   },
 }))
 vi.mock('@/server/auth/sign-in-steps', () => steps)
+vi.mock('@/server/auth/google-link', () => ({ linkGoogleAccount }))
 vi.mock('@/lib/report-error', () => ({ reportError }))
 vi.mock('better-auth/adapters/drizzle', async () => {
   const { memoryAdapter } = await import('better-auth/adapters/memory')
@@ -179,6 +181,73 @@ describe('the trip to Google and the session', () => {
     expect([...browser.cookies.keys()]).not.toContain('cybond.session_token')
     expect((await engine.readSession(headers, { refresh: true })).session).toBeNull()
     expect((await engine.readSession(new Headers())).session).toBeNull()
+  })
+})
+
+describe('adding Google to the account that is signed in', () => {
+  const work: GooglePerson = { ...ada, sub: 'google-work', email: 'work@example.test' }
+
+  async function link(person: GooglePerson, browser: Browser): Promise<string | null> {
+    const { url, setCookies } = await engine.startGoogleLink(
+      browser.headers(),
+      '/settings/security',
+    )
+    browser.take(setCookies)
+    const state = new URL(url).searchParams.get('state')!
+    const query = new URLSearchParams({ code: 'code', state })
+    return landing(await returnFromGoogle(engine, browser, query, person))
+  }
+
+  it('leaves the adding to the guarded statement, with this browser’s own session', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    const { userId, token } = store.session![0]!
+    const before = structuredClone(store)
+    linkGoogleAccount.mockImplementation(async () => {
+      store.account!.push({
+        id: 'new',
+        userId,
+        provider: 'google',
+        providerAccountId: 'google-work',
+      })
+      return null
+    })
+    expect(await link(work, browser)).toBe('/settings/security')
+    expect(linkGoogleAccount).toHaveBeenCalledExactlyOnceWith({
+      userId,
+      sessionToken: token,
+      googleId: 'google-work',
+    })
+    expect(store.account).toHaveLength(2)
+    expect(JSON.stringify(store)).not.toContain('google-access')
+    expect([store.user, store.session]).toEqual([before.user, before.session])
+  })
+
+  it.each([
+    ['it is refused', work, 'google_already_linked'],
+    ['the statement left no row behind', work, null],
+    ['Google has not verified the address', { ...work, email_verified: false }, null],
+  ])('adds nothing of its own when %s', async (_label, person, refusal) => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    linkGoogleAccount.mockResolvedValue(refusal)
+    expect(await link(person, browser)).toMatch(/^\/settings\/security\?error=/)
+    expect(store.account).toHaveLength(1)
+  })
+
+  it('hands on no session when the browser has lost it', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    linkGoogleAccount.mockResolvedValue('unable_to_link_account')
+    const { url, setCookies } = await engine.startGoogleLink(
+      browser.headers(),
+      '/settings/security',
+    )
+    browser.take(setCookies)
+    browser.cookies.delete('cybond.session_token')
+    const state = new URL(url).searchParams.get('state')!
+    await returnFromGoogle(engine, browser, new URLSearchParams({ code: 'code', state }), work)
+    expect(linkGoogleAccount).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: '' }))
   })
 })
 
