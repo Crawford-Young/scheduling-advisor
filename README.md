@@ -57,6 +57,8 @@ Ads need no env: the AdSense publisher id and the Cybond unit's slot id are cons
 
 Admin bug reports (the Report button in the top bar) need five optional server variables: `FEEDBACK_GITHUB_APP_ID`, `FEEDBACK_GITHUB_APP_PRIVATE_KEY` (raw PEM, PEM with literal `\n`, or base64 of the PEM), `FEEDBACK_GITHUB_INSTALLATION_ID`, `FEEDBACK_REPO` (`owner/name` of the private repo issues go to) and `FEEDBACK_ADMIN_EMAILS` (comma-separated). With any of them unset the button is not rendered, and `/api/feedback` answers 404 to any signed-in user not in the admin list. The GitHub App needs Issues and Contents read/write and Metadata read on that repo. `VERCEL_GIT_COMMIT_SHA` (set by Vercel) is attached as the build SHA.
 
+Outlook calendar import needs two optional server variables from a Microsoft Entra app registration: `OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET`. With either unset it is off. It is not wired into the app yet (`docs/agents/outlook-import.md`).
+
 ## Applying migrations
 
 Migrations are applied by the **Run migrations** GitHub Actions workflow (`.github/workflows/migrate.yml`), which runs `scripts/db/migrate.mjs` through Drizzle's neon-http migrator, so it works from the GitHub mobile app.
