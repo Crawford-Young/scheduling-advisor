@@ -1,4 +1,3 @@
-import { cache } from 'react'
 import NextAuth from 'next-auth'
 import Google from 'next-auth/providers/google'
 import { DrizzleAdapter } from '@auth/drizzle-adapter'
@@ -23,12 +22,7 @@ const baseAdapter = DrizzleAdapter(db, {
   verificationTokensTable: verificationTokens,
 })
 
-const {
-  auth: authJs,
-  handlers,
-  signIn,
-  signOut,
-} = NextAuth({
+export const { auth, handlers, signIn, signOut } = NextAuth({
   adapter: {
     ...baseAdapter,
     linkAccount: (account) => baseAdapter.linkAccount!(encryptAccountTokenFields(account)),
@@ -81,14 +75,3 @@ const {
     signIn: '/login',
   },
 })
-
-export { handlers, signIn, signOut }
-
-// One session lookup per server render: the layout and MemberAd both call
-// auth(). Outside a render, cache() passes each call through. Calls with
-// arguments (the proxy's wrapper form) go straight to Auth.js.
-const readSession = cache(() => authJs())
-const callAuthJs = authJs as unknown as (...args: unknown[]) => unknown
-
-export const auth = ((...args: unknown[]) =>
-  args.length === 0 ? readSession() : callAuthJs(...args)) as typeof authJs
