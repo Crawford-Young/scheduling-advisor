@@ -498,6 +498,44 @@ describe('createSeriesSchema — misc field validation', () => {
   })
 })
 
+describe('createDaySeriesSchema sharing', () => {
+  it('keeps the per-detail switches of a day series, and leaves omitted ones out', () => {
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      durationMin: 30,
+      weekdays: [1],
+      timeZone: 'UTC',
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    expect(
+      createDaySeriesSchema.parse({ ...day, locationVisible: false, descriptionVisible: true }),
+    ).toMatchObject({ locationVisible: false, descriptionVisible: true })
+    const omitted = createDaySeriesSchema.parse(day)
+    expect(omitted).not.toHaveProperty('locationVisible')
+    expect(omitted).not.toHaveProperty('descriptionVisible')
+    expect(omitted).not.toHaveProperty('duplicateOf')
+  })
+
+  it("keeps a Duplicate's source id, and reads a malformed one as an unknown source", () => {
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      durationMin: 30,
+      weekdays: [1],
+      timeZone: 'UTC',
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    const sourceId = '11111111-2222-4333-8444-555555555555'
+    expect(createDaySeriesSchema.parse({ ...day, duplicateOf: sourceId }).duplicateOf).toBe(
+      sourceId,
+    )
+    expect(createDaySeriesSchema.parse({ ...day, duplicateOf: 'chip-1' }).duplicateOf).toBeNull()
+  })
+})
+
 describe('updateSeriesSchema', () => {
   it('accepts a partial payload with only id + title', () => {
     const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), title: 'New name' })
@@ -617,6 +655,21 @@ describe('series schemas — details', () => {
       createSeriesSchema.safeParse({ ...base, freq: 'daily', details: [{ id: 'x', kind: 'nope' }] })
         .success,
     ).toBe(false)
+  })
+
+  it('updateSeriesSchema takes the ids of the blocks whose Shared changed, a weekday’s own too', () => {
+    const update = { id: '11111111-1111-4111-8111-111111111111', details }
+    const changed = {
+      detailsSharedChanged: ['n1'],
+      dayVariantsSharedChanged: [{ weekday: 1, ids: ['n1'] }],
+    }
+    const r = updateSeriesSchema.safeParse({ ...update, ...changed })
+    expect(r.success && r.data).toMatchObject(changed)
+    for (const day of [{ weekday: 7, ids: [] }, { weekday: 1 }, { weekday: 1, ids: [''] }]) {
+      expect(
+        updateSeriesSchema.safeParse({ ...update, dayVariantsSharedChanged: [day] }).success,
+      ).toBe(false)
+    }
   })
 
   it('updateSeriesSchema accepts valid details and rejects an invalid list', () => {

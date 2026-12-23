@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { seriesScopeEdit, type SeriesScopeRow } from './series-scope-edit'
+import type { SharingSeed } from './changed-sharing'
+import { seriesScopeEdit, type EditSeed, type SeriesScopeRow } from './series-scope-edit'
 
 // cybond-specs#26 part 2: an edit-dialog save on a series occurrence asks
 // "This event / All in series" only when the save changes something, and the
@@ -17,9 +18,6 @@ const ROW: SeriesScopeRow = {
   color: null,
   location: 'Park',
   description: null,
-  visibility: 'busy',
-  locationVisible: true,
-  descriptionVisible: false,
   remindMinutesBefore: null,
 }
 
@@ -38,9 +36,19 @@ const UNTOUCHED = {
   fixed: false,
 }
 
+// What the dialog opened with: ROW's own sharing, on an event not fixed or fixed.
+const SEED: EditSeed = {
+  fixed: false,
+  visibility: 'busy',
+  locationVisible: true,
+  descriptionVisible: false,
+  details: [],
+}
+const FIXED_SEED: EditSeed = { ...SEED, fixed: true }
+
 describe('seriesScopeEdit', () => {
   it('returns null for an untouched save', () => {
-    expect(seriesScopeEdit(UNTOUCHED, ROW, false)).toBeNull()
+    expect(seriesScopeEdit(UNTOUCHED, ROW, SEED)).toBeNull()
   })
 
   it('treats an absent colour, location and description like a stored null', () => {
@@ -49,17 +57,17 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, color: undefined, location: undefined, description: undefined },
         row,
-        false,
+        SEED,
       ),
     ).toBeNull()
     expect(
-      seriesScopeEdit({ ...UNTOUCHED, location: null }, { ...ROW, location: undefined }, false),
+      seriesScopeEdit({ ...UNTOUCHED, location: null }, { ...ROW, location: undefined }, SEED),
     ).toBe(null)
   })
 
   it('ignores the seconds the dialog drops from a stored time', () => {
     const row: SeriesScopeRow = { ...ROW, start: local(6, 9, 0, 30), end: local(6, 10, 0, 45) }
-    expect(seriesScopeEdit(UNTOUCHED, row, false)).toBeNull()
+    expect(seriesScopeEdit(UNTOUCHED, row, SEED)).toBeNull()
   })
 
   it('treats an all-day save on the same local days as no time change', () => {
@@ -68,7 +76,7 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, allDay: true, startAt: local(6, 0, 0), endAt: local(7, 23, 59) },
         row,
-        false,
+        SEED,
       ),
     ).toBeNull()
   })
@@ -87,7 +95,7 @@ describe('seriesScopeEdit', () => {
           descriptionVisible: true,
         },
         ROW,
-        false,
+        SEED,
       ),
     ).toEqual({
       fields: {
@@ -104,7 +112,19 @@ describe('seriesScopeEdit', () => {
 
   it('carries details whenever the dialog emits them (it does only on a change)', () => {
     const details = [{ id: 'n1', kind: 'note' as const, text: 'Hydrate', shared: false }]
-    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, false)).toEqual({ fields: { details } })
+    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, SEED)).toEqual({
+      fields: { details, detailsSharedChanged: [] },
+    })
+  })
+
+  it('names the blocks whose Shared differs from what the dialog opened with', () => {
+    const block = (id: string, shared: boolean) => ({ id, kind: 'note' as const, text: id, shared })
+    const details = [block('n1', false), block('n2', true), block('n3', true)]
+    const seed = { ...SEED, details: [block('n1', true), block('n2', true)] }
+
+    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, seed)).toEqual({
+      fields: { details, detailsSharedChanged: ['n1'] },
+    })
   })
 
   it('carries a changed reminder and fixed flag, comparing a stored absent reminder as null', () => {
@@ -112,11 +132,11 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, remindMinutesBefore: 10 },
         { ...ROW, remindMinutesBefore: undefined },
-        false,
+        SEED,
       ),
     ).toEqual({ fields: { remindMinutesBefore: 10 } })
-    expect(seriesScopeEdit({ ...UNTOUCHED, remindMinutesBefore: null }, ROW, false)).toBeNull()
-    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, ROW, false)).toEqual({
+    expect(seriesScopeEdit({ ...UNTOUCHED, remindMinutesBefore: null }, ROW, SEED)).toBeNull()
+    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, ROW, SEED)).toEqual({
       fields: { fixed: true },
     })
   })
@@ -131,7 +151,7 @@ describe('seriesScopeEdit', () => {
           location: 'Park',
         },
         { ...ROW, allDay: undefined },
-        false,
+        SEED,
       ),
     ).toBeNull()
   })
@@ -141,8 +161,8 @@ describe('seriesScopeEdit', () => {
   it('sends no time for an untouched occurrence over a day long', () => {
     const row: SeriesScopeRow = { ...ROW, start: local(6, 18, 0), end: local(8, 12, 0) }
     const untouched = { ...UNTOUCHED, startAt: local(6, 18, 0), endAt: local(7, 12, 0) }
-    expect(seriesScopeEdit(untouched, row, false)).toBeNull()
-    expect(seriesScopeEdit({ ...untouched, title: 'Trip' }, row, false)).toEqual({
+    expect(seriesScopeEdit(untouched, row, SEED)).toBeNull()
+    expect(seriesScopeEdit({ ...untouched, title: 'Trip' }, row, SEED)).toEqual({
       fields: { title: 'Trip' },
     })
   })
@@ -152,13 +172,13 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, startAt: local(6, 9, 30), endAt: local(6, 10, 30) },
         ROW,
-        false,
+        SEED,
       ),
     ).toEqual({ startAt: local(6, 9, 30), endAt: local(6, 10, 30), allDay: false, fields: {} })
   })
 
   it('carries a changed end alone, and a switch to all day', () => {
-    expect(seriesScopeEdit({ ...UNTOUCHED, endAt: local(6, 11, 0) }, ROW, false)).toEqual({
+    expect(seriesScopeEdit({ ...UNTOUCHED, endAt: local(6, 11, 0) }, ROW, SEED)).toEqual({
       startAt: UNTOUCHED.startAt,
       endAt: local(6, 11, 0),
       allDay: false,
@@ -168,7 +188,7 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, allDay: true, startAt: local(6, 0, 0), endAt: local(6, 23, 59) },
         ROW,
-        false,
+        SEED,
       ),
     ).toEqual({ startAt: local(6, 0, 0), endAt: local(6, 23, 59), allDay: true, fields: {} })
   })
@@ -184,7 +204,7 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, allDay: true, startAt: local(8, 0, 0), endAt: local(8, 23, 59) },
         row,
-        false,
+        SEED,
       ),
     ).toEqual({ startAt: local(8, 0, 0), endAt: local(8, 23, 59), allDay: true, fields: {} })
   })
@@ -194,7 +214,7 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, fixed: true, startAt: local(6, 11, 0), endAt: local(6, 12, 0) },
         ROW,
-        true,
+        FIXED_SEED,
       ),
     ).toBeNull()
   })
@@ -204,7 +224,7 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, fixed: false, startAt: local(6, 11, 0), endAt: local(6, 12, 0) },
         ROW,
-        true,
+        FIXED_SEED,
       ),
     ).toEqual({
       startAt: local(6, 11, 0),
@@ -215,7 +235,7 @@ describe('seriesScopeEdit', () => {
   })
 
   it('sends no time for a legacy save without a date', () => {
-    expect(seriesScopeEdit({ ...UNTOUCHED, startAt: null, endAt: null }, ROW, false)).toBeNull()
+    expect(seriesScopeEdit({ ...UNTOUCHED, startAt: null, endAt: null }, ROW, SEED)).toBeNull()
   })
 })
 
@@ -230,7 +250,7 @@ describe('seriesScopeEdit against the Fixed the dialog opened with (#945)', () =
   const MOVED = { startAt: local(6, 11, 0), endAt: local(6, 12, 0) }
 
   it("sends a stale dialog's move with no fixed", () => {
-    expect(seriesScopeEdit({ ...UNTOUCHED, ...MOVED, fixed: false }, FIXED_SINCE, false)).toEqual({
+    expect(seriesScopeEdit({ ...UNTOUCHED, ...MOVED, fixed: false }, FIXED_SINCE, SEED)).toEqual({
       ...MOVED,
       allDay: false,
       fields: {},
@@ -238,7 +258,9 @@ describe('seriesScopeEdit against the Fixed the dialog opened with (#945)', () =
   })
 
   it('sends a deliberate unfix plus a move as fixed:false with the time', () => {
-    expect(seriesScopeEdit({ ...UNTOUCHED, ...MOVED, fixed: false }, UNFIXED_SINCE, true)).toEqual({
+    expect(
+      seriesScopeEdit({ ...UNTOUCHED, ...MOVED, fixed: false }, UNFIXED_SINCE, FIXED_SEED),
+    ).toEqual({
       ...MOVED,
       allDay: false,
       fields: { fixed: false },
@@ -246,14 +268,47 @@ describe('seriesScopeEdit against the Fixed the dialog opened with (#945)', () =
   })
 
   it('sends a deliberate fix as fixed:true', () => {
-    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, FIXED_SINCE, false)).toEqual({
+    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, FIXED_SINCE, SEED)).toEqual({
       fields: { fixed: true },
     })
   })
 
   it('sends no time while a dialog opened fixed stays fixed, though the row changed since', () => {
     const row = { ...UNFIXED_SINCE, start: local(6, 7, 0), end: local(6, 8, 0) }
-    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, row, true)).toBeNull()
+    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, row, FIXED_SEED)).toBeNull()
+  })
+})
+
+// The level and the two Shared switches the same way: the live row's sharing can
+// change while the dialog is open, and a save sends only what the person changed.
+describe('seriesScopeEdit against the sharing the dialog opened with', () => {
+  // The live row, every part of its sharing saved elsewhere since the dialog opened.
+  const RESHARED: SeriesScopeRow & SharingSeed = {
+    ...ROW,
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
+  }
+
+  it('is no change for a save that leaves the sharing as it opened', () => {
+    expect(seriesScopeEdit(UNTOUCHED, RESHARED, SEED)).toBeNull()
+  })
+
+  it('sends a new title with no sharing', () => {
+    expect(seriesScopeEdit({ ...UNTOUCHED, title: 'Long run' }, RESHARED, SEED)).toEqual({
+      fields: { title: 'Long run' },
+    })
+  })
+
+  // Each one is what the live row already holds: still the person's own change.
+  it.each<{ readonly name: string; readonly change: Partial<SharingSeed> }>([
+    { name: 'level', change: { visibility: 'private' } },
+    { name: 'location share', change: { locationVisible: false } },
+    { name: 'description share', change: { descriptionVisible: true } },
+  ])('sends a changed $name alone', ({ change }) => {
+    expect(seriesScopeEdit({ ...UNTOUCHED, ...change }, RESHARED, SEED)).toEqual({
+      fields: change,
+    })
   })
 })
 
@@ -286,7 +341,7 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           wallClockSlot: slot,
         },
         row,
-        false,
+        SEED,
       ),
     ).toEqual({
       startAt: '2026-03-08T07:00:00.000Z',
@@ -315,7 +370,7 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           wallClockSlot: slot,
         },
         row,
-        false,
+        SEED,
       ),
     ).toEqual({
       startAt: '2026-03-29T00:15:00.000Z',
@@ -345,7 +400,7 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           wallClockSlot: slot,
         },
         row,
-        false,
+        SEED,
       ),
     ).toEqual({
       startAt: '2026-03-08T07:00:00.000Z',
@@ -368,7 +423,7 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           wallClockSlot: { startMinutes: 150, durationMin: 30 },
         },
         ROW,
-        true,
+        FIXED_SEED,
       ),
     ).toBeNull()
   })

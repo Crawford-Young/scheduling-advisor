@@ -902,6 +902,38 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
     expect(await marked(mergeId)).toBe(true)
   })
 
+  it.each(['all in series', 'the series form'] as const)(
+    'a stricter level through %s reaches every session of a merged series, and stays after Undo',
+    async (path) => {
+      const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+      const { id, mergeId } = await merged([push, pull])
+      const [done, ...upcoming] = await eventsOf(id)
+      const everyOne = [done!, ...upcoming]
+      const levels = async () => new Set((await sharingOfEach(everyOne)).map((s) => s.visibility))
+      await setAllVisibility(id, 'friends')
+      expect(await levels()).toEqual(new Set(['friends']))
+      await db.update(events).set({ status: 'completed' }).where(eq(events.id, done!.id))
+
+      // Back to the level the merge wrote: Undo is offered again.
+      const visibility = 'private'
+      const saved =
+        path === 'the series form'
+          ? await updateSeriesFor(OWNER, { id, visibility })
+          : await updateSeriesOccurrencesFor(OWNER, {
+              eventId: upcoming[0]!.id,
+              fields: { visibility },
+            })
+      expect(saved).toHaveProperty('data')
+      expect(await levels()).toEqual(new Set(['private']))
+      expect(await marked(mergeId)).toBe(true)
+
+      await undone(mergeId)
+
+      expect((await seriesSharing(push)).visibility).toBe('private')
+      expect(await levels()).toEqual(new Set(['private']))
+    },
+  )
+
   it('holds a done session the merged series made to the source it goes back to', async () => {
     const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
     const { id, mergeId } = await merged([push, pull])
@@ -910,7 +942,12 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
     const done = made.slice(0, 2).map((row) => row.id)
     await db.update(events).set({ status: 'completed' }).where(inArray(events.id, done))
     await setAllVisibility(id, 'private')
-    expect((await sharingOf(done[0]!)).visibility).toBe('friends')
+    // The done ones follow a stricter level too, then are opened up by hand.
+    for (const eventId of done) {
+      expect((await sharingOf(eventId)).visibility).toBe('private')
+      await editAlone(eventId, { visibility: 'friends' })
+      expect((await sharingOf(eventId)).visibility).toBe('friends')
+    }
 
     await undone(mergeId)
 

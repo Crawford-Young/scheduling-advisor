@@ -126,10 +126,16 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 
+vi.mock('@/server/core/series-merge-sharing', () => ({
+  sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+}))
+
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
@@ -162,6 +168,7 @@ import {
   rebuildSeriesWeekday,
   updateSeriesFor,
 } from '@/server/core/series'
+import { resolveSharingFor } from '@/server/sharing-defaults'
 
 const USER_B = 'user-b'
 const SERIES_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -389,6 +396,27 @@ describe('createDaySeriesFor', () => {
       generatedThrough: until,
       startsAt: new Date('2026-01-05T14:00:00.000Z'),
     })
+  })
+
+  it('resolves the sharing it is given and plans the row and its events with it', async () => {
+    vi.mocked(resolveSharingFor).mockImplementationOnce(async (_userId, input) => ({
+      visibility: input.visibility ?? 'private',
+      locationVisible: input.locationVisible ?? false,
+      descriptionVisible: input.descriptionVisible ?? false,
+    }))
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    const sharing = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+
+    await createDaySeriesFor(USER_B, { ...DAY_SERIES, ...sharing })
+
+    expect(resolveSharingFor).toHaveBeenLastCalledWith(USER_B, expect.objectContaining(sharing))
+    expect(insertedSeries()).toMatchObject(sharing)
+    // The events are generated from this row.
+    expect(mockPlanSeriesGeneration).toHaveBeenLastCalledWith(
+      expect.objectContaining(sharing),
+      expect.any(Date),
+      expect.anything(),
+    )
   })
 })
 
@@ -3002,6 +3030,59 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
       'Series occurrences update failed',
     )
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesFor: sharing changes reach the series’ sessions', () => {
+  const SHARED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [{ id: 'n1', kind: 'note', text: 'Bring a towel', shared: true }],
+  }
+
+  it.each([
+    ['a stricter level', { visibility: 'busy' }],
+    ['the location switched off', { locationVisible: false }],
+    ['the description switched off', { descriptionVisible: false }],
+    ['a block switched off', { details: [{ ...SHARED.details[0]!, shared: false }] }],
+  ])(
+    '%s alone goes in ONE batch with the series row, which is written first',
+    async (_, change) => {
+      const updated = seriesRow({ ...SHARED, ...change })
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+      expect(mockUpdate).toHaveBeenCalledWith(events)
+    },
+  )
+
+  it('a stricter level saved with a new time is written to the sessions in the rebuild’s batch', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ ...SHARED, startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, visibility: 'busy' })
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenCalledWith(events)
+  })
+
+  it('a save that only shares more writes no session', async () => {
+    const change = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+    expect(result).toEqual({ data: seriesRow(change) })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
   })
 })
 

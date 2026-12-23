@@ -85,6 +85,8 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
@@ -1209,6 +1211,46 @@ describe('updateSeries', () => {
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
+  it('keeps the stored Shared of the blocks the save does not name, a weekday’s own too', async () => {
+    const note = (id: string, shared: boolean) => ({ id, kind: 'note', text: id, shared })
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        freq: 'daily',
+        weekdays: null,
+        details: [note('n1', false), note('n2', false)],
+        dayVariants: [{ weekday: 1, details: [note('n1', true), note('n2', false)] }],
+      }),
+    ])
+    const sent = [note('n1', true), note('n2', true)]
+
+    await updateSeries({
+      id: VALID_ID,
+      details: sent,
+      detailsSharedChanged: ['n2'],
+      dayVariants: [
+        { weekday: 1, details: [note('n1', false), note('n2', true)] },
+        { weekday: 2, details: sent },
+        { weekday: 3, details: sent },
+        { weekday: 4, title: 'Swim' },
+      ],
+      dayVariantsSharedChanged: [
+        { weekday: 1, ids: [] },
+        { weekday: 2, ids: ['n1'] },
+      ],
+    })
+
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(written.details).toEqual([note('n1', false), note('n2', true)])
+    expect(written.dayVariants).toEqual([
+      { weekday: 1, details: [note('n1', true), note('n2', false)] },
+      { weekday: 2, details: [note('n1', true), note('n2', false)] },
+      { weekday: 3, details: [note('n1', false), note('n2', false)] },
+      { weekday: 4, title: 'Swim' },
+    ])
+    expect(written).not.toHaveProperty('detailsSharedChanged')
+    expect(written).not.toHaveProperty('dayVariantsSharedChanged')
+  })
+
   it('leaves the stored details untouched (not written) when the payload omits them', async () => {
     const stored = [{ id: 'n1', kind: 'note', text: 'Stored' }]
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ details: stored })])
@@ -1358,6 +1400,8 @@ describe('updateSeries', () => {
   it('rule edit (weekdays change) sends the rule, the future-pending DELETE and the rebuilt rows in ONE batch (#295)', async () => {
     const current = seriesRow({ weekdays: [1, 3, 5] })
     mockSelectLimit.mockResolvedValueOnce([current])
+    // The second read, of the rows the DELETE is about to remove, finds none.
+    mockSelectWhere.mockReturnValueOnce({ limit: mockSelectLimit }).mockReturnValueOnce([])
     const updatedRow = seriesRow({ weekdays: [2, 4] })
     mockUpdateReturning.mockResolvedValueOnce([updatedRow])
     const rebuilt = [{ seriesId: VALID_ID, startAt: new Date('2026-03-03T09:00:00.000Z') }]
