@@ -128,7 +128,7 @@ function SeriesEventsToggle({ title, regionId, slot }: SeriesEventsToggleProps):
       // Spelled out: a list of series would otherwise read "Events" many times over.
       aria-label={`Events, ${title}`}
       onClick={slot.onToggle}
-      className="hover:bg-muted focus-visible:ring-ring -mx-2 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm focus-visible:ring-2 focus-visible:outline-none"
+      className="hover:bg-surface-raised focus-visible:ring-ring -mx-2 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm focus-visible:ring-2 focus-visible:outline-none"
     >
       <ChevronDown
         className={cn('size-4 transition-transform', !slot.open && '-rotate-90')}

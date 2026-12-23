@@ -36,7 +36,8 @@ export default function EventsLoading(): React.JSX.Element {
             {/* The groups: a 44px heading toggle over entries laid out like the entry card. */}
             <div data-skeleton="groups" className="space-y-6">
               {GROUP_KEYS.map((group) => (
-                <div key={group} data-skeleton="group">
+                // Bordered like the group card, without its fill: the shimmer is that colour.
+                <div key={group} data-skeleton="group" className="rounded-xl border px-4 py-2">
                   <div data-skeleton="group-head" className="flex min-h-11 items-center gap-2">
                     <Skeleton className="size-4 rounded-sm" />
                     <Skeleton className="h-4 w-24" />

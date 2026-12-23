@@ -131,6 +131,13 @@ describe('EventsList — groups', () => {
     expect(within(recurring).getByRole('heading', { name: 'Morning run' })).toBeVisible()
   })
 
+  it('draws each group as a card', () => {
+    render(<EventsList {...props()} />)
+    for (const heading of screen.getAllByRole('heading', { level: 2 })) {
+      expect(heading.closest('section')).toHaveClass('bg-card', 'rounded-xl', 'border')
+    }
+  })
+
   it('leaves out a group with nothing in it', () => {
     render(
       <EventsList
