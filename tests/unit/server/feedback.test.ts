@@ -54,8 +54,8 @@ function setEnv(values: Record<string, string | undefined>): void {
   Object.assign(envMock, values)
 }
 
-function signedInAs(email: string | null, id = 'user-1'): void {
-  mockAuth.mockResolvedValue({ user: { id, email } })
+function signedInAs(email: string | null, id = 'user-1', emailVerified = true): void {
+  mockAuth.mockResolvedValue({ user: { id, email, emailVerified } })
 }
 
 function post(body: string): Request {
@@ -130,22 +130,22 @@ describe('isFeedbackConfigured', () => {
 describe('isFeedbackAdmin', () => {
   it('matches a listed email, trimmed and case-insensitively', async () => {
     const { isFeedbackAdmin } = await load()
-    expect(isFeedbackAdmin(' Owner@Example.com ')).toBe(true)
+    expect(isFeedbackAdmin({ email: ' Owner@Example.com ', emailVerified: true })).toBe(true)
   })
 
   it.each([
-    ['an unlisted email', 'stranger@example.com'],
-    ['no email', null],
-    ['an undefined email', undefined],
-  ])('is false for %s', async (_name, email) => {
+    ['an unlisted email', { email: 'stranger@example.com', emailVerified: true }],
+    ['a listed email nobody has verified', { email: ADMIN, emailVerified: false }],
+    ['nobody', undefined],
+  ])('is false for %s', async (_name, user) => {
     const { isFeedbackAdmin } = await load()
-    expect(isFeedbackAdmin(email)).toBe(false)
+    expect(isFeedbackAdmin(user)).toBe(false)
   })
 
   it('is false for everyone when the admin list is unset', async () => {
     setEnv({ ...FULL_ENV, FEEDBACK_ADMIN_EMAILS: undefined })
     const { isFeedbackAdmin } = await load()
-    expect(isFeedbackAdmin(ADMIN)).toBe(false)
+    expect(isFeedbackAdmin({ email: ADMIN, emailVerified: true })).toBe(false)
   })
 })
 
@@ -172,7 +172,8 @@ describe('handleFeedbackRequest', () => {
 
   it.each([
     ['a signed-out request', null],
-    ['a session without a user id', { user: { email: ADMIN } }],
+    ['a session without a user id', { user: { email: ADMIN, emailVerified: true } }],
+    ['an admin address nobody has verified', { user: { id: 'user-1', email: ADMIN } }],
   ])('answers a bare 404 to %s without touching the limiter', async (_name, session) => {
     mockAuth.mockResolvedValue(session)
     const { handleFeedbackRequest } = await load()

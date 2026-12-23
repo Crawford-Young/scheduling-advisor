@@ -7,19 +7,8 @@ const mockEnv = vi.hoisted(() => ({
   NEXT_PUBLIC_APP_URL: 'https://app.example.test',
 }))
 vi.mock('@/env', () => ({ env: mockEnv }))
-const mockSwitch = vi.hoisted(() => ({ on: false }))
-vi.mock('@/server/connections/own-connect', async (importOriginal) => {
-  // Loaded, so the module counts as covered.
-  await importOriginal()
-  return {
-    get GOOGLE_OWN_CONNECT() {
-      return mockSwitch.on
-    },
-  }
-})
 const mockAuth = vi.hoisted(() => vi.fn())
-const mockSignIn = vi.hoisted(() => vi.fn())
-vi.mock('@/auth', () => ({ auth: mockAuth, signIn: mockSignIn }))
+vi.mock('@/auth', () => ({ auth: mockAuth }))
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockDisconnectLimit = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/redis', () => ({
@@ -59,6 +48,20 @@ import {
 } from '@/server/connections/connect-cookie'
 import { revalidatePath } from 'next/cache'
 
+/** What the last connect asked Google for, and what its signed cookie remembers. */
+function asked(): { scope: string; userId: string; returnTo: string; verifier: string } {
+  const { searchParams } = new URL(mockRedirect.mock.lastCall![0] as string)
+  const [, sealed] = mockSetCookie.mock.lastCall! as [string, string]
+  const ticket = openConnect(sealed, {
+    provider: 'google',
+    key: connectKey(mockEnv.AUTH_SECRET, 'google'),
+    nowSeconds: Math.floor(Date.now() / 1000),
+    userId: 'u1',
+    state: searchParams.get('state'),
+  })
+  return { ...ticket!, scope: searchParams.get('scope')! }
+}
+
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS_READ = 'https://www.googleapis.com/auth/calendar.events.readonly'
 const LIST_READ = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
@@ -71,7 +74,6 @@ describe('google-calendar actions', () => {
     mockDisconnectLimit.mockResolvedValue({ success: true })
     mockGetConnection.mockResolvedValue(null)
     mockDelete.mockResolvedValue([])
-    mockSwitch.on = false
     mockFetch.mockResolvedValue({ ok: true })
     mockDisconnectImport.mockResolvedValue(undefined)
   })
@@ -85,31 +87,17 @@ describe('google-calendar actions', () => {
       mockAuth.mockResolvedValueOnce(null as never)
       await expect(connectGoogleCalendar(42)).rejects.toThrow('Unauthorized')
     })
-    it('fires signIn with elevated authorization params', async () => {
-      await connectGoogleCalendar('/settings')
-      expect(mockSignIn).toHaveBeenCalledWith(
-        'google',
-        { redirectTo: '/settings' },
-        {
-          scope: CALENDAR_CONNECT_SCOPE,
-          access_type: 'offline',
-          prompt: 'consent',
-          include_granted_scopes: 'true',
-        },
-      )
-    })
     it('requests the owned-calendars events scope, not the broader events scope', async () => {
       await connectGoogleCalendar('/settings')
-      const requested = (mockSignIn.mock.calls[0]![2] as { scope: string }).scope.split(' ')
-      expect(requested).toEqual(['openid', 'email', 'profile', OWNED])
+      expect(asked().scope.split(' ')).toEqual(['openid', 'email', 'profile', OWNED])
     })
     it('sanitizes non-relative redirectTo to /', async () => {
       await connectGoogleCalendar('https://evil.example')
-      expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
+      expect(asked().returnTo).toBe('/')
     })
     it('sanitizes protocol-relative redirectTo to /', async () => {
       await connectGoogleCalendar('//evil.example')
-      expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
+      expect(asked().returnTo).toBe('/')
     })
     it('rate limits', async () => {
       mockLimit.mockResolvedValueOnce({ success: false })
@@ -119,7 +107,7 @@ describe('google-calendar actions', () => {
       mockLimit.mockRejectedValueOnce(new Error('upstash down'))
       const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       await connectGoogleCalendar('/settings')
-      expect(mockSignIn).toHaveBeenCalledTimes(1)
+      expect(mockRedirect).toHaveBeenCalledTimes(1)
       expect(reported).toHaveBeenCalledTimes(1)
       reported.mockRestore()
     })
@@ -129,7 +117,7 @@ describe('google-calendar actions', () => {
     it('rejects unauthenticated', async () => {
       mockAuth.mockResolvedValueOnce(null as never)
       await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Unauthorized')
-      expect(mockSignIn).not.toHaveBeenCalled()
+      expect(mockRedirect).not.toHaveBeenCalled()
     })
     it('checks auth before the redirect input', async () => {
       mockAuth.mockResolvedValueOnce(null as never)
@@ -138,26 +126,16 @@ describe('google-calendar actions', () => {
     it('rate limits', async () => {
       mockLimit.mockResolvedValueOnce({ success: false })
       await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Too many requests')
-      expect(mockSignIn).not.toHaveBeenCalled()
+      expect(mockRedirect).not.toHaveBeenCalled()
     })
     it('asks for the read scopes through the same incremental-consent flow', async () => {
       await connectGoogleCalendarImport('/settings')
-      expect(mockSignIn).toHaveBeenCalledWith(
-        'google',
-        { redirectTo: '/settings' },
-        {
-          scope: CALENDAR_IMPORT_CONNECT_SCOPE,
-          access_type: 'offline',
-          prompt: 'consent',
-          include_granted_scopes: 'true',
-        },
-      )
-      const requested = (mockSignIn.mock.calls[0]![2] as { scope: string }).scope.split(' ')
+      const requested = asked().scope.split(' ')
       expect(requested).toEqual(['openid', 'email', 'profile', OWNED, EVENTS_READ, LIST_READ])
     })
     it('sanitizes a non-relative redirectTo to /', async () => {
       await connectGoogleCalendarImport('//evil.example')
-      expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
+      expect(asked().returnTo).toBe('/')
     })
   })
 
@@ -165,17 +143,12 @@ describe('google-calendar actions', () => {
   describe('connect redirect target', () => {
     const CONNECTS = [connectGoogleCalendar, connectGoogleCalendarImport] as const
 
-    function redirectUsed(): unknown {
-      return (mockSignIn.mock.calls[0] as [string, { redirectTo: string }])[1].redirectTo
-    }
-
     it.each(['/calendar', '/settings#google-import'])(
       'keeps the same-origin path %s',
       async (to) => {
         for (const connect of CONNECTS) {
-          mockSignIn.mockClear()
           await connect(to)
-          expect(redirectUsed()).toBe(to)
+          expect(asked().returnTo).toBe(to)
         }
       },
     )
@@ -184,9 +157,8 @@ describe('google-calendar actions', () => {
       'falls back to / for %j',
       async (to) => {
         for (const connect of CONNECTS) {
-          mockSignIn.mockClear()
           await connect(to)
-          expect(redirectUsed()).toBe('/')
+          expect(asked().returnTo).toBe('/')
         }
       },
     )
@@ -208,7 +180,7 @@ describe('google-calendar actions', () => {
         await expect(refusal).rejects.toThrow('Invalid input')
         await expect(refusal).rejects.not.toBeInstanceOf(TypeError)
       }
-      expect(mockSignIn).not.toHaveBeenCalled()
+      expect(mockRedirect).not.toHaveBeenCalled()
     })
   })
 
@@ -218,66 +190,31 @@ describe('google-calendar actions', () => {
   ])('reconnecting an import that is %s %s', async (status) => {
     mockGetConnection.mockResolvedValue({ status, scopes: CALENDAR_IMPORT_CONNECT_SCOPE })
     await connectGoogleCalendar('/settings')
-    expect(mockSignIn.mock.calls[0]![2]).toMatchObject({ scope: CALENDAR_IMPORT_CONNECT_SCOPE })
+    expect(asked().scope).toBe(CALENDAR_IMPORT_CONNECT_SCOPE)
   })
 
-  describe('the connect that is not a sign-in (GOOGLE_OWN_CONNECT)', () => {
-    beforeEach(() => {
-      mockSwitch.on = true
-      mockRedirect.mockImplementation(() => {
-        throw new Error('NEXT_REDIRECT')
-      })
-    })
-
+  describe('the consent it starts', () => {
     it.each([
       [connectGoogleCalendar, CALENDAR_CONNECT_SCOPE],
       [connectGoogleCalendarImport, CALENDAR_IMPORT_CONNECT_SCOPE],
     ])('writes the signed cookie and goes to Google’s consent', async (connect, scope) => {
-      await expect(connect('/settings#integrations')).rejects.toThrow('NEXT_REDIRECT')
-      expect(mockSignIn).not.toHaveBeenCalled()
+      await connect('/settings#integrations')
       const url = new URL(mockRedirect.mock.lastCall![0] as string)
       expect(url.origin).toBe('https://accounts.google.com')
-      expect(url.searchParams.get('scope')).toBe(scope)
       expect(url.searchParams.get('redirect_uri')).toBe(
         'https://app.example.test/api/connect/google/callback',
       )
-      const [name, sealed, options] = mockSetCookie.mock.lastCall! as [string, string, unknown]
+      const [name, , options] = mockSetCookie.mock.lastCall! as [string, string, unknown]
       expect(name).toBe(connectCookieName('google'))
       expect(options).toBe(CONNECT_COOKIE_OPTIONS)
-      const ticket = openConnect(sealed, {
-        provider: 'google',
-        key: connectKey(mockEnv.AUTH_SECRET, 'google'),
-        nowSeconds: Math.floor(Date.now() / 1000),
-        userId: 'u1',
-        state: url.searchParams.get('state'),
-      })
-      expect(ticket).toMatchObject({ userId: 'u1', returnTo: '/settings#integrations' })
-      expect(url.href).not.toContain(ticket!.verifier)
+      expect(asked()).toMatchObject({ scope, userId: 'u1', returnTo: '/settings#integrations' })
+      expect(url.href).not.toContain(asked().verifier)
     })
 
-    it('keeps the old connect while the switch is off', async () => {
-      mockSwitch.on = false
-      await connectGoogleCalendar('/settings')
-      expect(mockSignIn).toHaveBeenCalledOnce()
-      expect(mockSetCookie).not.toHaveBeenCalled()
-    })
-
-    it('is what the e2e fake Google gets, whatever the switch says', async () => {
-      mockSwitch.on = false
+    it('is the fake Google’s when the test-only root is set', async () => {
       vi.stubEnv('E2E_GOOGLE_API_ROOT', 'http://127.0.0.1:4794/')
-      await expect(connectGoogleCalendar('/settings')).rejects.toThrow('NEXT_REDIRECT')
+      await connectGoogleCalendar('/settings')
       expect(mockRedirect.mock.lastCall![0]).toMatch(/^http:\/\/127\.0\.0\.1:4794\/authorize\?/)
-      expect(mockSignIn).not.toHaveBeenCalled()
-      vi.unstubAllEnvs()
-    })
-
-    it('leaves the switch in charge in production', async () => {
-      mockSwitch.on = false
-      vi.stubEnv('NODE_ENV', 'production')
-      vi.stubEnv('E2E_GOOGLE_API_ROOT', 'http://127.0.0.1:4794/')
-      await connectGoogleCalendar('/settings')
-      expect(mockSignIn).toHaveBeenCalledOnce()
-      expect(mockRedirect).not.toHaveBeenCalled()
       vi.unstubAllEnvs()
     })
   })

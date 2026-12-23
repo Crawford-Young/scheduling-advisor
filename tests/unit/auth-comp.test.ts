@@ -2,11 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 
-// The comp for listed emails, run from Auth.js callbacks.signIn and
-// events.createUser (src/auth.ts). callbacks.signIn runs BEFORE a new user row
-// exists, so createUser grants it to a new account, after any signup deal, and
-// signIn covers accounts listed later: the comp must not hinge on a zero
-// balance, and a database error in it must never abort the sign-in.
+// The comp for listed emails, run at every sign-in, a new account's first one
+// included (src/server/auth/sign-in-steps.ts), which also covers accounts listed
+// later: the comp must not hinge on a zero balance, and a database error in it
+// must never abort the sign-in.
 
 const db = vi.hoisted(() => {
   // An Error in the queue makes that select reject.

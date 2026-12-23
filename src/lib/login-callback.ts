@@ -61,7 +61,7 @@ const PLAIN_PATH = /^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*)?$/
 const DOT_SEGMENT = /^\.{1,2}$/
 /**
  * A callback lands on a page: never on an API route (a GET nobody asked for,
- * Auth.js's own endpoints included) and never back on the login page.
+ * the sign-in's own address included) and never back on the login page.
  */
 const NON_PAGE_ROOTS = ['/api', LOGIN_PATH] as const
 

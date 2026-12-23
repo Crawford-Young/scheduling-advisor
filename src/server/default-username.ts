@@ -14,7 +14,7 @@ import { reportError, reportMessage } from '@/lib/report-error'
 
 // Plain server module, NOT 'use server': these take a userId, so they must
 // never become client-callable. Callers pass an id from the session or from
-// Auth.js's createUser event, never from request input.
+// the sign-in engine (src/server/auth/sign-in-steps.ts), never from request input.
 
 const MAX_ATTEMPTS = 5
 

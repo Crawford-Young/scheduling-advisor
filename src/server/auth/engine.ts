@@ -4,6 +4,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import type { Logger } from 'pino'
+import { z } from 'zod'
 import { accounts, authSessions, users } from '@/db/schema'
 import { env } from '@/env'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
@@ -195,8 +196,7 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
         body: { provider: GOOGLE, callbackURL: returnTo, errorCallbackURL: errorTo },
         returnHeaders: true,
       })
-      if (!response.url) throw new Error('No Google sign-in address')
-      return { url: response.url, setCookies: answered.getSetCookie() }
+      return { url: z.url().parse(response.url), setCookies: answered.getSetCookie() }
     },
 
     async signOut(headers) {

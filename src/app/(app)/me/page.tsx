@@ -102,7 +102,7 @@ export default async function MePage(): Promise<React.JSX.Element> {
           <form
             action={async () => {
               'use server'
-              await signOut({ redirectTo: '/login' })
+              await signOut()
             }}
           >
             <button type="submit" className={LIST_ROW_CLASS}>

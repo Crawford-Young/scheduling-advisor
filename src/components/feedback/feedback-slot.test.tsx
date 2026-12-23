@@ -12,7 +12,7 @@ vi.mock('@/auth', () => ({ auth: () => mockAuth() }))
 vi.mock('@/env', () => ({ env: envMock }))
 vi.mock('@/server/feedback', () => ({
   isFeedbackConfigured: () => mockConfigured(),
-  isFeedbackAdmin: (email: string | null | undefined) => email === 'owner@example.com',
+  isFeedbackAdmin: (user?: { email: string }) => user?.email === 'owner@example.com',
 }))
 // Surfaces the data prop, not just identity.
 vi.mock('./feedback-report-button', () => ({

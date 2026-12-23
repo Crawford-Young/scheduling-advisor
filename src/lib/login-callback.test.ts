@@ -93,7 +93,7 @@ describe('loginCallbackTarget', () => {
     ['a fragment', '/oauth/authorize?x=1#frag'],
     ['an API route', '/api/chat'],
     ['an API route with a query', '/api/calendar/events?x=1'],
-    ['the Auth.js sign-out route', '/api/auth/signout'],
+    ['the sign-in’s own address', '/api/auth/callback/google'],
     ['the API root', '/api'],
     ['the login page', '/login'],
     ['an API route in another case', '/API/auth/signout'],

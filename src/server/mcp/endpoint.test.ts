@@ -216,7 +216,7 @@ describe('stolen access token after revoke', () => {
   })
 
   it('refuses a refresh token or a session token as the bearer without a query', async () => {
-    for (const bearer of [`cyb_rt_${'b'.repeat(43)}`, 'an-authjs-session-token']) {
+    for (const bearer of [`cyb_rt_${'b'.repeat(43)}`, 'a-browser-session-token']) {
       const request = mcpRequest(toolCall('get_habits', {}), {
         headers: { authorization: `Bearer ${bearer}` },
       })

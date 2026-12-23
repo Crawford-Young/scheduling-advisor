@@ -1,4 +1,4 @@
-import { auth } from '@/auth'
+import { proxySession } from '@/auth'
 import {
   HTTP_UNAUTHORIZED,
   loginPath,
@@ -36,6 +36,38 @@ function isApiPath(pathname: string): boolean {
   return isUnder(pathname, '/api')
 }
 
+/** Paths that answer a signed-out request themselves; no session is read for them. */
+function isPublicHandlerPath(pathname: string): boolean {
+  return (
+    // The sign-in's own segment only: `/api/auth-extras` or `/api/authz` is another route (#466).
+    isUnder(pathname, '/api/auth') ||
+    // The matcher below no longer routes `/login` here, so this is a loop-breaker
+    // rather than a live branch: it is what stops a logged-out visitor being
+    // redirected from `/login` to `/login` if the matcher ever re-includes it.
+    pathname === '/login' ||
+    pathname === '/api/health' ||
+    pathname === '/api/stripe/webhook'
+  )
+}
+
+/** The answer to a signed-out request, in the shape its caller can read (see `proxy`). */
+function refuse(req: NextRequest): NextResponse {
+  const { pathname, search } = req.nextUrl
+  if (isApiPath(pathname)) {
+    return NextResponse.json(
+      { error: 'Unauthorized' },
+      { status: HTTP_UNAUTHORIZED, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
+  if (isServerActionCall(req)) {
+    return new NextResponse(SIGNED_OUT_ACTION_MESSAGE, {
+      status: HTTP_UNAUTHORIZED,
+      headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' },
+    })
+  }
+  return NextResponse.redirect(new URL(loginPath(`${pathname}${search}`), req.url))
+}
+
 /**
  * The gate in front of every protected page and API route. A signed-out
  * request never reaches a page or a route handler and gets no data (#461):
@@ -60,37 +92,14 @@ function isApiPath(pathname: string): boolean {
  * Every branch refuses. Which one a request takes decides only the shape of
  * the refusal, so a path misread as a page is still refused.
  */
-export default auth((req) => {
-  const { pathname, search } = req.nextUrl
-  const isLoggedIn = !!req.auth
-  // Auth.js's own segment only: `/api/auth-extras` or `/api/authz` is another route (#466).
-  const isAuthRoute = isUnder(pathname, '/api/auth')
-  // The matcher below no longer routes `/login` here, so this is a loop-breaker
-  // rather than a live branch: it is what stops a logged-out visitor being
-  // redirected from `/login` to `/login` if the matcher ever re-includes it.
-  const isLoginPage = pathname === '/login'
-  const isHealthCheck = pathname === '/api/health'
-  const isStripeWebhook = pathname === '/api/stripe/webhook'
-  if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook) return passThrough(req)
-
-  if (!isLoggedIn) {
-    if (isApiPath(pathname)) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: HTTP_UNAUTHORIZED, headers: { 'Cache-Control': 'no-store' } },
-      )
-    }
-    if (isServerActionCall(req)) {
-      return new NextResponse(SIGNED_OUT_ACTION_MESSAGE, {
-        status: HTTP_UNAUTHORIZED,
-        headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' },
-      })
-    }
-    return NextResponse.redirect(new URL(loginPath(`${pathname}${search}`), req.url))
-  }
-
-  return passThrough(req)
-})
+export default async function proxy(req: NextRequest): Promise<NextResponse> {
+  if (isPublicHandlerPath(req.nextUrl.pathname)) return passThrough(req)
+  const { session, setCookies } = await proxySession(req)
+  const response = session ? passThrough(req) : refuse(req)
+  // The one place a session's cookie is renewed; pages cannot set one.
+  for (const cookie of setCookies) response.headers.append('Set-Cookie', cookie)
+  return response
+}
 
 /**
  * An ALLOW-LIST of protected surfaces, not a negative-lookahead catch-all.
@@ -124,7 +133,7 @@ export const config = {
     // CRON_SECRET bearer themselves (#405). The three OAuth endpoints are
     // named exactly: any other route under `/api/oauth/` is gated (#347).
     // Excluded here rather than exempted in the handler, so
-    // Auth.js never does a session lookup for them. `/.well-known/*` and
+    // the proxy never runs for them. `/.well-known/*` and
     // `/oauth/authorize` are not listed above, so they stay out too.
     // `/api/auth/*` IS matched: the handler above lets it through, with
     // `/api/health` and the Stripe webhook. tests/unit/api-auth-gate.test.ts

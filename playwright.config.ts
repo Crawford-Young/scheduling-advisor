@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test'
 import {
+  DEV_AUTH_SECRET,
   DEV_TOKEN_ENC_KEY,
   E2E_DATABASE_URL,
   E2E_PG_URL,
@@ -39,6 +40,8 @@ const FETCH_REDIRECT = fileURLToPath(
 const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
   ? {
       DATABASE_URL: E2E_DATABASE_URL,
+      // The sign-in speaks Postgres itself, so it goes past the Neon shim.
+      AUTH_DATABASE_URL: E2E_PG_URL ?? '',
       UPSTASH_REDIS_REST_URL: FAKE_UPSTASH_URL,
       E2E_GOOGLE_API_ROOT: FAKE_GOOGLE_API_ROOT,
       E2E_NEON_ENDPOINT: NEON_E2E_ENDPOINT,
@@ -116,7 +119,7 @@ export default defineConfig({
       timeout: WEB_SERVER_TIMEOUT_MS,
       env: {
         DATABASE_URL: process.env.DATABASE_URL ?? 'postgresql://test:test@localhost:5432/test',
-        AUTH_SECRET: process.env.AUTH_SECRET ?? 'playwright-test-secret-at-least-32-chars-long',
+        AUTH_SECRET: DEV_AUTH_SECRET,
         AUTH_GOOGLE_ID: process.env.AUTH_GOOGLE_ID ?? 'playwright-google-id',
         AUTH_GOOGLE_SECRET: process.env.AUTH_GOOGLE_SECRET ?? 'playwright-google-secret',
         UPSTASH_REDIS_REST_URL:

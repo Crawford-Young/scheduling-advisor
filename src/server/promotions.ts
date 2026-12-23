@@ -4,8 +4,8 @@ import { uuidV5 } from '@/lib/uuid-v5'
 import { dbPromotionStore, type PromotionStore } from '@/server/promotion-store'
 
 // A plain module (never 'use server'): grants dated token deals
-// (cybond-specs#21). Callers pass an id from auth() or the Auth.js sign-in
-// events, never one a client sent. Order of a grant, one statement each
+// (cybond-specs#21). Callers pass an id from auth() or the sign-in
+// engine's steps, never one a client sent. Order of a grant, one statement each
 // (neon-http has no transactions):
 //   1. claim: insert the grant row (unique per user and promotion) with the id
 //      its ledger credit will carry;

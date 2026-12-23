@@ -9,6 +9,7 @@ interface VercelCron {
 }
 
 interface VercelConfig {
+  readonly fluid: boolean
   readonly ignoreCommand: string
   readonly crons: readonly VercelCron[]
   readonly git: {
@@ -31,6 +32,14 @@ function exitCodeFor(branch: string | undefined): number {
     return (error as { readonly status: number }).status
   }
 }
+
+describe('vercel.json fluid', () => {
+  // The sign-in's connection pool is closed when an instance is suspended
+  // (`attachDatabasePool`), which only fluid compute tells it about.
+  it('is on', () => {
+    expect(config.fluid).toBe(true)
+  })
+})
 
 describe('vercel.json ignoreCommand', () => {
   it('skips builds for every named branch except main', () => {

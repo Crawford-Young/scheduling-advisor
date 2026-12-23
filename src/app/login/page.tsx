@@ -2,10 +2,11 @@ import type { Metadata } from 'next'
 import { Bell, CalendarClock, Users } from 'lucide-react'
 import Link from 'next/link'
 
-import { signIn } from '@/auth'
+import { signInWithGoogle } from '@/auth'
 import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
 import { loginCallbackTarget } from '@/lib/login-callback'
+import { loginErrorMessage } from '@/lib/login-error'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 import { MagneticButton } from '@/lib/ui'
 
@@ -49,7 +50,9 @@ interface LoginPageProps {
 export default async function LoginPage({
   searchParams,
 }: LoginPageProps): Promise<React.JSX.Element> {
-  const callbackUrl = loginCallbackTarget((await searchParams).callbackUrl)
+  const params = await searchParams
+  const callbackUrl = loginCallbackTarget(params.callbackUrl)
+  const problem = loginErrorMessage(params.error)
   return (
     <main className="bg-background relative flex min-h-dvh flex-col items-center justify-center px-4">
       <LoginAmbient />
@@ -77,12 +80,15 @@ export default async function LoginPage({
           action={async (formData: FormData) => {
             'use server'
             const back = formData.get('callbackUrl')
-            await signIn('google', {
-              redirectTo: loginCallbackTarget(typeof back === 'string' ? back : undefined),
-            })
+            await signInWithGoogle(loginCallbackTarget(typeof back === 'string' ? back : undefined))
           }}
         >
           <input type="hidden" name="callbackUrl" value={callbackUrl} />
+          {problem !== null && (
+            <p role="alert" className="text-destructive-text text-center text-sm leading-relaxed">
+              {problem}
+            </p>
+          )}
           <MagneticButton
             type="submit"
             variant="outline"

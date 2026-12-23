@@ -52,11 +52,6 @@ env:
   - variable: STRIPE_WEBHOOK_SECRET
     secret: stripe-webhook-secret
     availability: [BUILD, RUNTIME]
-  # Auth.js trusts the Host header only on Vercel unless told to. Without this,
-  # every sign-in on Cloud Run fails with UntrustedHost.
-  - variable: AUTH_TRUST_HOST
-    value: 'true'
-    availability: [RUNTIME]
   # Ids and public keys (not secret, but environment-specific).
   - variable: VAPID_EMAIL
     secret: vapid-email

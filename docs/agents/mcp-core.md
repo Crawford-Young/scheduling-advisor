@@ -1,6 +1,6 @@
 # The userId-parameter core (`src/server/core`)
 
-Why it exists: the hosted MCP server (cybond-specs#37) has no Auth.js session, only an access token, so it cannot call a `'use server'` action that reads `auth()`. The business logic those actions run therefore lives in plain modules that take the caller's `userId` as their first argument. The web actions and the MCP tools call the same functions, so validation, the fixed guard, the session check-in guard, the rating window rule, merge-then-validate and revalidation exist once.
+Why it exists: the hosted MCP server (cybond-specs#37) has no browser session, only an access token, so it cannot call a `'use server'` action that reads `auth()`. The business logic those actions run therefore lives in plain modules that take the caller's `userId` as their first argument. The web actions and the MCP tools call the same functions, so validation, the fixed guard, the session check-in guard, the rating window rule, merge-then-validate and revalidation exist once.
 
 ## The rule
 

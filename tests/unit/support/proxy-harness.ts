@@ -1,11 +1,11 @@
 import { NextRequest } from 'next/server'
 import type { ProxyMatcher } from 'next/dist/build/analysis/get-page-static-info'
+import type { SessionRead } from '@/server/auth/engine'
 
 // Shared by the proxy tests (proxy.test.ts, api-auth-gate.test.ts): the REAL
-// matcher compiled by Next's own code, and a way to call the proxy's handler
-// as Auth.js would. Not a test file itself. Each test file stubs `@/auth` to a
-// pass-through and imports `@/proxy` on its own (see proxy.test.ts for why),
-// then hands the handler and `config.matcher` in here.
+// matcher compiled by Next's own code, and requests whose session the stubbed
+// `@/auth` can answer for. Not a test file itself. Each test file mocks
+// `@/auth` with `proxySessionOf` and imports `@/proxy` on its own.
 
 const staticInfo = await import('next/dist/build/analysis/get-page-static-info')
 const routeMatcherModule =
@@ -32,12 +32,23 @@ export function compileMatcher(matcher: readonly string[]): (pathname: string) =
 
 export const PROXY_TEST_ORIGIN = 'https://cybond.test'
 
-const SIGNED_IN = { user: { id: 'user-1' }, expires: '2999-01-01T00:00:00.000Z' } as const
+const SIGNED_IN = {
+  user: {
+    id: 'user-1',
+    name: 'Maya',
+    email: 'maya@example.test',
+    emailVerified: true,
+    image: null,
+    plan: null,
+  },
+} as const
 
-/** The request Auth.js hands the proxy: a NextRequest plus the session it read. */
-export type ProxyRequest = NextRequest & { readonly auth: typeof SIGNED_IN | null }
-/** `src/proxy.ts`'s default export once `@/auth` is stubbed to a pass-through. */
-export type ProxyHandler = (request: ProxyRequest) => Response | Promise<Response>
+const signedInRequests = new WeakSet<Request>()
+
+/** What the engine would read for a request `proxyRequest` made; pass it to the `@/auth` mock. */
+export async function proxySessionOf(request: Request): Promise<SessionRead> {
+  return { session: signedInRequests.has(request) ? SIGNED_IN : null, setCookies: [] }
+}
 
 interface ProxyRequestInit {
   readonly method?: string
@@ -47,9 +58,10 @@ interface ProxyRequestInit {
 export function proxyRequest(
   pathAndQuery: string,
   { method = 'GET', signedIn = false }: ProxyRequestInit = {},
-): ProxyRequest {
+): NextRequest {
   const request = new NextRequest(`${PROXY_TEST_ORIGIN}${pathAndQuery}`, { method })
-  return Object.assign(request, { auth: signedIn ? SIGNED_IN : null })
+  if (signedIn) signedInRequests.add(request)
+  return request
 }
 
 /** True when the proxy let the request on to its page or route handler. */

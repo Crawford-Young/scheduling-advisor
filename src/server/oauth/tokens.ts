@@ -206,7 +206,7 @@ export async function revokeToken(token: string, clientId: string): Promise<void
 /**
  * The `/api/mcp` bearer check: a live `cyb_at_` access token for this
  * resource under a live grant, with the user's plan. Anything else (a
- * refresh token, an Auth.js session token, garbage) is null without a query.
+ * refresh token, a browser session's token, garbage) is null without a query.
  */
 export async function verifyAccessToken(
   token: string,

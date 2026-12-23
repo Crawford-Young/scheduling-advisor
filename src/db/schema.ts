@@ -1148,7 +1148,7 @@ export const friendships = pgTable(
   'friendships',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    // users.id is `text` (Auth.js convention, see the users table above) —
+    // users.id is `text` (kept from Auth.js, see the users table above) —
     // requesterId/addresseeId must match that column type or the FK
     // constraint cannot be created (uuid and text are not comparable types).
     requesterId: text('requester_id')

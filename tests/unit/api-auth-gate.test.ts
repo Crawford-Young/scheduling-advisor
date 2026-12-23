@@ -2,20 +2,16 @@ import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
-// See proxy.test.ts: the next-auth chain fails under vitest, so the wrapper is
-// stubbed to a pass-through and the default export is the handler itself.
-vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
+// See proxy.test.ts: only the session read is replaced.
+vi.mock('@/auth', async () => ({
+  proxySession: (await import('./support/proxy-harness')).proxySessionOf,
+}))
 
-import {
-  compileMatcher,
-  passedThrough,
-  proxyRequest,
-  type ProxyHandler,
-} from './support/proxy-harness'
+import { compileMatcher, passedThrough, proxyRequest } from './support/proxy-harness'
 import { SRC } from './support/source-scan'
 
 const proxyModule = await import('@/proxy')
-const proxy = proxyModule.default as unknown as ProxyHandler
+const proxy = proxyModule.default
 const matches = compileMatcher(proxyModule.config.matcher)
 
 // The API gate (#461). `src/proxy.ts` stands in front of every route handler
@@ -38,9 +34,9 @@ interface Exemption {
 
 /** Every API route a signed-out request may reach, keyed by its route file's path. */
 const EXEMPT: Readonly<Record<string, Exemption>> = {
-  '/api/auth/[...nextauth]': {
+  '/api/auth/callback/google': {
     via: 'handler',
-    reason: "Auth.js's own endpoints: sign-in, its callback and the session read start signed out",
+    reason: "Google's answer to a sign-in: nobody is signed in yet; the route checks its state",
   },
   '/api/health': {
     via: 'handler',
@@ -84,7 +80,7 @@ const API_DIR = path.join(SRC, 'app', 'api')
 const ROUTE_FILE = /^route\.(?:[cm]?[jt]s|[jt]sx)$/
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const
 
-/** `/api/auth/[...nextauth]` for `src/app/api/auth/[...nextauth]/route.ts`. */
+/** `/api/calendar/events` for `src/app/api/calendar/events/route.ts`. */
 function apiRoutes(): string[] {
   return readdirSync(API_DIR, { withFileTypes: true, recursive: true })
     .filter((entry) => entry.isFile() && ROUTE_FILE.test(entry.name))
@@ -96,9 +92,6 @@ function apiRoutes(): string[] {
     })
     .sort()
 }
-
-/** Request paths for the Auth.js catch-all: the actions a signed-out browser really calls. */
-const AUTH_ACTIONS = ['session', 'csrf', 'providers', 'signin/google', 'callback/google', 'signout']
 
 /**
  * A dynamic segment can take an exempt name, so its samples include every
@@ -132,8 +125,7 @@ function samplePaths(route: string): string[] {
   let paths = ['']
   for (const segment of route.split('/').filter((part) => part !== '')) {
     let values: readonly string[]
-    if (segment === '[...nextauth]') values = AUTH_ACTIONS
-    else if (/^\[\[\.\.\..+\]\]$/.test(segment)) values = ['', ...CATCH_ALL_SAMPLES]
+    if (/^\[\[\.\.\..+\]\]$/.test(segment)) values = ['', ...CATCH_ALL_SAMPLES]
     else if (/^\[\.\.\..+\]$/.test(segment)) values = CATCH_ALL_SAMPLES
     else if (/^\[.+\]$/.test(segment)) values = SEGMENT_SAMPLES
     else values = [segment]
@@ -195,7 +187,7 @@ describe('API auth gate', () => {
   // A walk that found nothing would pass every case below.
   it('finds the route files', () => {
     expect(ROUTES).toContain('/api/chat')
-    expect(ROUTES).toContain('/api/auth/[...nextauth]')
+    expect(ROUTES).toContain('/api/auth/callback/google')
     expect(ROUTES.length).toBeGreaterThanOrEqual(Object.keys(EXEMPT).length)
   })
 

@@ -6,7 +6,7 @@ import { auth } from '@/auth'
 
 import HomePage, { metadata } from './page'
 
-// next-auth's chain resolves its own nested `next/server` and fails under vitest.
+// The real one opens the sign-in engine and its database pool.
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
 

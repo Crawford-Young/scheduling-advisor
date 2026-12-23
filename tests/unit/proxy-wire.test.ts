@@ -1,11 +1,10 @@
 // @vitest-environment node
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-// Same stub as proxy.test.ts: `@/auth` becomes a pass-through so the default
-// export is the real handler.
-vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
+// Same stub as proxy.test.ts: only the session read is replaced, and nobody is signed in.
+vi.mock('@/auth', () => ({ proxySession: async () => ({ session: null, setCookies: [] }) }))
 
-import { PROXY_TEST_ORIGIN, type ProxyHandler } from './support/proxy-harness'
+import { PROXY_TEST_ORIGIN } from './support/proxy-harness'
 
 // What a client actually receives is what Next's adapter serves, not what the
 // proxy returns: the adapter turns a same-host absolute Location into a bare
@@ -26,7 +25,7 @@ const { globals, hadStorage, previousStorage } = await vi.hoisted(async () => {
   return state
 })
 
-const proxy = (await import('@/proxy')).default as unknown as ProxyHandler
+const proxy = (await import('@/proxy')).default
 const { adapter } = (await import('next/dist/server/web/adapter')) as unknown as {
   adapter(options: {
     handler: (request: unknown) => Promise<Response>
@@ -63,11 +62,7 @@ describe('the proxy through the real Next adapter', () => {
   })
 
   it('serves a signed-out page request a bare-path login Location', async () => {
-    const { response } = await serve(
-      // The adapter wraps the request itself; the handler reads `auth` off it.
-      (request) => proxy(Object.assign(request as object, { auth: null }) as never),
-      '/calendar',
-    )
+    const { response } = await serve(proxy, '/calendar')
     expect(response.status).toBe(HTTP_TEMPORARY_REDIRECT)
     expect(response.headers.get('location')).toBe('/login?callbackUrl=%2Fcalendar')
   })

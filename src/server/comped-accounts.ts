@@ -5,13 +5,11 @@ import { reportError } from '@/lib/report-error'
 import { uuidV5 } from '@/lib/uuid-v5'
 
 // A plain module (never 'use server'): the comp for the emails listed in
-// COMPED_EMAILS, run from Auth.js (src/auth.ts) with the signing-in user's own
-// email, never a value the client sent. A new account's comes from the
-// provider's profile; callbacks.signIn passes an existing account's STORED
-// users.email, so a changed Google address is not picked up.
-// events.createUser grants the comp to a new account; callbacks.signIn, which
-// runs BEFORE a new account's row exists, covers accounts listed later and
-// retries a failed one.
+// COMPED_EMAILS, run at every sign-in (src/server/auth/sign-in-steps.ts) with
+// the account's STORED users.email once the provider has vouched for it, never
+// a value the client sent, so a changed Google address is not picked up. A new
+// account's first sign-in counts; later ones cover accounts listed since and
+// retry a failed grant.
 // A signup deal may already be credited by then: whether the comp is owed is
 // read from the ledger's monthly_grant rows, never from the balance.
 

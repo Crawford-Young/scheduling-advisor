@@ -1,0 +1,173 @@
+// @vitest-environment node
+import type { Pool } from 'pg'
+import type { Logger } from 'pino'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The real engine and its settings over a store in memory. The suite that runs
+// every flow against Postgres is tests/integration/auth-engine.pg.test.ts; this
+// one holds the settings themselves, and what the engine asks of Cybond.
+const { store, steps, log } = vi.hoisted(() => ({
+  store: { user: [], account: [], session: [] } as Record<string, Record<string, unknown>[]>,
+  steps: {
+    afterSignIn: vi.fn(),
+    emailIsTaken: vi.fn(),
+    markEmailVerified: vi.fn(),
+    welcomeNewUser: vi.fn(),
+  },
+  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}))
+vi.mock('@/env', () => ({
+  env: {
+    AUTH_SECRET: 'a-test-secret-of-at-least-32-characters',
+    AUTH_GOOGLE_ID: 'integration-google-id',
+    AUTH_GOOGLE_SECRET: 'google-secret',
+    NEXT_PUBLIC_APP_URL: 'http://localhost:3000',
+  },
+}))
+vi.mock('@/server/auth/sign-in-steps', () => steps)
+vi.mock('better-auth/adapters/drizzle', async () => {
+  const { memoryAdapter } = await import('better-auth/adapters/memory')
+  return { drizzleAdapter: () => memoryAdapter(store) }
+})
+
+import { createAuthEngine } from '@/server/auth/engine'
+import {
+  Browser,
+  returnFromGoogle,
+  signInWithGoogle,
+  type GooglePerson,
+} from '../../integration/support/google-sign-in'
+
+const engine = createAuthEngine({} as Pool, log as unknown as Logger)
+const ada: GooglePerson = {
+  sub: 'google-ada',
+  email: 'ada@example.test',
+  email_verified: true,
+  name: 'Ada Example',
+  picture: 'https://example.test/ada.png',
+}
+const landing = (answer: Response) => answer.headers.get('location')
+
+beforeEach(() => {
+  for (const rows of Object.values(store)) rows.length = 0
+  vi.resetAllMocks()
+  steps.emailIsTaken.mockResolvedValue(false)
+})
+
+describe('a new person', () => {
+  it('is welcomed, then signed in, and reads back as themselves', async () => {
+    const browser = new Browser()
+    expect(landing(await signInWithGoogle(engine, ada, browser))).toBe('/calendar')
+    const { session } = await engine.readSession(browser.headers())
+    const { id } = session!.user
+    expect(session).toEqual({
+      user: {
+        id,
+        name: 'Ada Example',
+        email: 'ada@example.test',
+        emailVerified: true,
+        image: 'https://example.test/ada.png',
+        plan: null,
+      },
+    })
+    expect(steps.welcomeNewUser).toHaveBeenCalledExactlyOnceWith(id, 'Ada Example')
+    expect(steps.afterSignIn).toHaveBeenCalledExactlyOnceWith(id)
+    expect(steps.markEmailVerified).not.toHaveBeenCalled()
+  })
+
+  it('has a null name and picture when Google sends neither', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, { ...ada, name: undefined, picture: undefined }, browser)
+    const { session } = await engine.readSession(browser.headers())
+    expect(session!.user).toMatchObject({ name: null, image: null })
+    expect(steps.welcomeNewUser).toHaveBeenCalledWith(session!.user.id, null)
+  })
+
+  it('leaves none of Google’s tokens, and no address or browser of the visitor', async () => {
+    await signInWithGoogle(engine, ada)
+    const kept = JSON.stringify(store)
+    expect(store.account).toHaveLength(1)
+    expect(kept).not.toMatch(/google-access|google-refresh|id_token/)
+    expect(store.session![0]!.ipAddress ?? null).toBeNull()
+    expect(store.session![0]!.userAgent ?? null).toBeNull()
+  })
+
+  it.each([
+    ['Google has not verified the address', { ...ada, email_verified: false }, false],
+    ['another account holds the address', ada, true],
+  ])('is refused when %s', async (_label, person, taken) => {
+    steps.emailIsTaken.mockResolvedValue(taken)
+    const answer = await signInWithGoogle(engine, person)
+    const { pathname, searchParams } = new URL(landing(answer)!, 'http://localhost:3000')
+    expect(pathname).toBe('/login')
+    expect(searchParams.get('error')).toBe(taken ? 'account_not_linked' : 'email_not_verified')
+    expect(store.user).toEqual([])
+    expect(store.session).toEqual([])
+  })
+})
+
+describe('a failure on the way in', () => {
+  it('signs nobody in, and is logged as an error, not as text', async () => {
+    const failure = new Error('db down')
+    steps.emailIsTaken.mockRejectedValue(failure)
+    const answer = await signInWithGoogle(engine, ada)
+    expect(answer.headers.getSetCookie().join()).not.toMatch(/session_token=[^;]/)
+    expect(store.session).toEqual([])
+    expect(log.error).toHaveBeenCalledWith({ err: failure }, expect.any(String))
+  })
+
+  it('is logged by Cybond’s own line when the engine has no answer for it', async () => {
+    const failure = new Error('db down')
+    steps.afterSignIn.mockRejectedValue(failure)
+    await signInWithGoogle(engine, ada)
+    expect(log.error).toHaveBeenCalledWith({ err: failure }, 'sign-in failed')
+  })
+})
+
+describe('someone who has an account', () => {
+  it('has the address recorded as verified, only when Google vouches for it', async () => {
+    await signInWithGoogle(engine, ada)
+    await signInWithGoogle(engine, { ...ada, email_verified: false })
+    expect(steps.markEmailVerified).not.toHaveBeenCalled()
+    await signInWithGoogle(engine, ada)
+    expect(steps.markEmailVerified).toHaveBeenCalledExactlyOnceWith(
+      store.user![0]!.id,
+      'ada@example.test',
+    )
+    expect(store.user).toHaveLength(1)
+  })
+})
+
+describe('the trip to Google and the session', () => {
+  it('asks for the sign-in scopes alone', async () => {
+    const { url } = await engine.startGoogleSignIn(new Headers(), {
+      returnTo: '/calendar',
+      errorTo: '/login',
+    })
+    const { searchParams } = new URL(url)
+    expect(searchParams.get('scope')).toBe('openid email profile')
+    expect(searchParams.get('redirect_uri')).toBe('http://localhost:3000/api/auth/callback/google')
+    expect(searchParams.has('include_granted_scopes')).toBe(false)
+  })
+
+  it('is refused without the cookie the trip began with', async () => {
+    const answer = await returnFromGoogle(
+      engine,
+      new Browser(),
+      new URLSearchParams({ code: 'code', state: 'made-up' }),
+      ada,
+    )
+    expect(landing(answer)).toMatch(/^(?:http:\/\/localhost:3000)?\/login\?error=/)
+    expect(store.user).toEqual([])
+  })
+
+  it('ends at sign-out, and is nobody without a cookie', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    const headers = browser.headers()
+    browser.take(await engine.signOut(headers))
+    expect([...browser.cookies.keys()]).not.toContain('cybond.session_token')
+    expect((await engine.readSession(headers, { refresh: true })).session).toBeNull()
+    expect((await engine.readSession(new Headers())).session).toBeNull()
+  })
+})

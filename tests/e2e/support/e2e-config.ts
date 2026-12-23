@@ -68,8 +68,12 @@ export const DEV_TOKEN_ENC_KEY =
 /** The browser and the dev server both run in this zone (CI is UTC). */
 export const E2E_TIMEZONE = 'UTC'
 
-/** Auth.js cookie name over plain http (no `__Secure-` prefix). */
-export const SESSION_COOKIE = 'authjs.session-token'
+/** The dev server's AUTH_SECRET. A test's session cookie is signed with it. */
+export const DEV_AUTH_SECRET =
+  process.env.AUTH_SECRET ?? 'playwright-test-secret-at-least-32-chars-long'
+
+/** The session cookie's name over plain http (no `__Secure-` prefix). */
+export const SESSION_COOKIE = 'cybond.session_token'
 
 export interface SeededUser {
   readonly id: string
@@ -108,7 +112,7 @@ export const FEEDBACK_ADMIN_USER: SeededUser = {
 }
 
 /**
- * The admin's avatar, stored as Auth.js stores a Google `picture` (#673): a
+ * The admin's avatar, stored as a sign-in stores a Google `picture` (#673): a
  * cross-origin https image, which the CSP's img-src shows and its connect-src
  * refuses to fetch. The host never resolves, so the shell shows the fallback
  * initial unless a spec routes the URL.

@@ -1,4 +1,4 @@
-import { createCipheriv, randomBytes, randomUUID } from 'node:crypto'
+import { createCipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
 import { and, asc, eq, like, sql } from 'drizzle-orm'
@@ -20,6 +20,7 @@ import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import { titlePrefix } from './title-prefix'
 import { CALENDAR_IMPORT_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import {
+  DEV_AUTH_SECRET,
   DEV_TOKEN_ENC_KEY,
   E2E_DATABASE_URL,
   E2E_PG_URL,
@@ -43,7 +44,8 @@ neonConfig.fetchEndpoint = NEON_SHIM_SQL_URL
 const db = drizzle(neon(E2E_DATABASE_URL), { schema })
 
 const MIGRATIONS_FOLDER = fileURLToPath(new URL('../../../src/db/migrations', import.meta.url))
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000
+// The full 30 days: a session that has run for a day is renewed on its next request.
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const NOON_UTC_HOUR = 12
 const HALF_HOUR_MS = 30 * 60 * 1000
 const TWO_HOURS_MS = 2 * 60 * 60 * 1000
@@ -270,15 +272,21 @@ export async function deleteUser(userId: string): Promise<void> {
   await db.delete(schema.users).where(eq(schema.users.id, userId))
 }
 
-/** A fresh Auth.js database session (the seeded user's by default); returns its token. */
+/** The session cookie's value: the token, a dot and its HMAC under AUTH_SECRET, URL-encoded. */
+function signedToken(token: string): string {
+  const signature = createHmac('sha256', DEV_AUTH_SECRET).update(token).digest('base64')
+  return encodeURIComponent(`${token}.${signature}`)
+}
+
+/** A fresh session (the seeded user's by default); returns its cookie's value. */
 export async function createSession(userId: string = SEEDED_USER.id): Promise<string> {
-  const sessionToken = randomUUID()
-  await db.insert(schema.sessions).values({
-    sessionToken,
+  const token = randomUUID()
+  await db.insert(schema.authSessions).values({
+    token,
     userId,
-    expires: new Date(Date.now() + SESSION_TTL_MS),
+    expiresAt: new Date(Date.now() + SESSION_TTL_MS),
   })
-  return sessionToken
+  return signedToken(token)
 }
 
 /** A user created before generated usernames: no username, no rename stamp. */
@@ -315,7 +323,12 @@ export async function seedFeedbackAdmin(): Promise<void> {
   const now = new Date()
   await db
     .insert(schema.users)
-    .values({ ...FEEDBACK_ADMIN_USER, image: FEEDBACK_ADMIN_IMAGE, firstRunDoneAt: now })
+    .values({
+      ...FEEDBACK_ADMIN_USER,
+      image: FEEDBACK_ADMIN_IMAGE,
+      emailIsVerified: true,
+      firstRunDoneAt: now,
+    })
     .onConflictDoUpdate({
       target: schema.users.id,
       set: { image: FEEDBACK_ADMIN_IMAGE, firstRunDoneAt: now },
@@ -389,8 +402,10 @@ export async function usernameState(userId: string): Promise<UsernameState> {
   return row
 }
 
-export async function deleteSession(sessionToken: string): Promise<void> {
-  await db.delete(schema.sessions).where(eq(schema.sessions.sessionToken, sessionToken))
+/** Ends the session whose cookie value `createSession` returned. */
+export async function deleteSession(cookieValue: string): Promise<void> {
+  const [token = ''] = decodeURIComponent(cookieValue).split('.')
+  await db.delete(schema.authSessions).where(eq(schema.authSessions.token, token))
 }
 
 /** Fixed ids, so every worker's beforeAll can insert them and only one lands. */
@@ -2313,7 +2328,7 @@ export interface OAuthUser {
  * their sessions, grants and activity cascade.
  */
 export async function seedOAuthUser(plan: OAuthUserPlan): Promise<OAuthUser> {
-  // A bare uuid, as Auth.js mints: the MCP actor refuses any other user id.
+  // A bare uuid, as a sign-up makes: the MCP actor refuses any other user id.
   const id = randomUUID()
   const eventTitle = `E2E oauth event ${id.slice(-8)}`
   await db.insert(schema.users).values({

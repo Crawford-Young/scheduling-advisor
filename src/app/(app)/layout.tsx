@@ -101,7 +101,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
     <form
       action={async () => {
         'use server'
-        await signOut({ redirectTo: '/login' })
+        await signOut()
       }}
     >
       <button

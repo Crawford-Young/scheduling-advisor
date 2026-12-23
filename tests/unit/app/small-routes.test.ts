@@ -1,18 +1,18 @@
 import { describe, it, expect, vi } from 'vitest'
 
-const { mockHandleFeedback, mockHandlers } = vi.hoisted(() => ({
+const { mockHandleFeedback, mockGoogleCallback } = vi.hoisted(() => ({
   mockHandleFeedback: vi.fn(),
-  mockHandlers: { GET: vi.fn(), POST: vi.fn() },
+  mockGoogleCallback: vi.fn(),
 }))
 
 vi.mock('@/server/feedback', () => ({ handleFeedbackRequest: mockHandleFeedback }))
-vi.mock('@/auth', () => ({ handlers: mockHandlers }))
+vi.mock('@/auth', () => ({ handleGoogleCallback: mockGoogleCallback }))
 
 import manifest from '@/app/manifest'
 import sitemap from '@/app/sitemap'
 import { GET as health } from '@/app/api/health/route'
 import { POST as feedback } from '@/app/api/feedback/route'
-import * as nextAuthRoute from '@/app/api/auth/[...nextauth]/route'
+import * as googleCallback from '@/app/api/auth/callback/google/route'
 import { webAppManifest } from '@/lib/web-app-manifest'
 import { SITE_URL, STATIC_ROUTES } from '@/lib/site-routes'
 
@@ -42,8 +42,12 @@ describe('small app routes', () => {
     expect(mockHandleFeedback).toHaveBeenCalledWith(req)
   })
 
-  it('the Auth.js route re-exports the handlers GET and POST', () => {
-    expect(nextAuthRoute.GET).toBe(mockHandlers.GET)
-    expect(nextAuthRoute.POST).toBe(mockHandlers.POST)
+  it('the Google callback hands its request to the sign-in, and takes only a GET', async () => {
+    const response = new Response(null, { status: 302 })
+    mockGoogleCallback.mockResolvedValueOnce(response)
+    const req = new Request('http://localhost/api/auth/callback/google?code=c&state=s')
+    expect(await googleCallback.GET(req)).toBe(response)
+    expect(mockGoogleCallback).toHaveBeenCalledWith(req)
+    expect(Object.keys(googleCallback)).toEqual(['GET'])
   })
 })

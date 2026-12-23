@@ -6,6 +6,8 @@ import { vapidEmailSchema } from '@/lib/vapid-email'
 export const env = createEnv({
   server: {
     DATABASE_URL: z.url(),
+    // The sign-in's own connection (src/server/auth/pool.ts). Unset, it is DATABASE_URL.
+    AUTH_DATABASE_URL: z.url().optional(),
     AUTH_SECRET: z.string().min(32),
     AUTH_GOOGLE_ID: z.string().min(1),
     AUTH_GOOGLE_SECRET: z.string().min(1),
@@ -51,6 +53,7 @@ export const env = createEnv({
   },
   runtimeEnv: {
     DATABASE_URL: process.env.DATABASE_URL,
+    AUTH_DATABASE_URL: process.env.AUTH_DATABASE_URL,
     AUTH_SECRET: process.env.AUTH_SECRET,
     AUTH_GOOGLE_ID: process.env.AUTH_GOOGLE_ID,
     AUTH_GOOGLE_SECRET: process.env.AUTH_GOOGLE_SECRET,

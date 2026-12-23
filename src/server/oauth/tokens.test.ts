@@ -336,7 +336,7 @@ describe('verifyAccessToken', () => {
 
   it('refuses anything that is not an access token without a query', async () => {
     expect(await verifyAccessToken(`${REFRESH_TOKEN_PREFIX}abc`, RESOURCE)).toBeNull()
-    expect(await verifyAccessToken('an-authjs-session-token', RESOURCE)).toBeNull()
+    expect(await verifyAccessToken('a-browser-session-token', RESOURCE)).toBeNull()
     expect(store.findAccessToken).not.toHaveBeenCalled()
   })
 })

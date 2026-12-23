@@ -27,7 +27,6 @@ const TABLE = 'connections'
 /** Files outside the directory that may import it. */
 const IMPORTERS: readonly string[] = [
   'src/app/api/connect/google/callback/route.ts',
-  'src/lib/google-account-sync.ts',
   'src/server/actions/google-calendar.ts',
   'src/server/outlook/oauth.ts',
   'src/server/queries/google-calendar-connection.ts',

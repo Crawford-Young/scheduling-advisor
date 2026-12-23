@@ -10,6 +10,7 @@ import { env } from '@/env'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { reportError } from '@/lib/report-error'
 import { feedbackReportSchema } from '@/lib/schemas/feedback'
+import type { SessionUser } from '@/server/auth/session'
 
 // The server half of the admin feedback widget (cybond-specs#16): a plain
 // module, never 'use server'. Identity comes only from `auth()` here.
@@ -21,9 +22,8 @@ const HTTP_SERVER_ERROR_MIN = 500
 /** Its own limiter bucket, so a burst of reports never eats the admin's app budget. */
 const RATE_LIMIT_KEY_PREFIX = 'feedback:'
 
-interface FeedbackRequester {
+interface FeedbackRequester extends Pick<SessionUser, 'email' | 'emailVerified'> {
   readonly userId: string
-  readonly email: string | null | undefined
 }
 
 /** Thrown by the rate-limit adapter so the route can answer 503 instead of 429. */
@@ -49,14 +49,19 @@ export function isFeedbackConfigured(): boolean {
   }
 }
 
-/** Whether `email` is in `FEEDBACK_ADMIN_EMAILS`. Nobody is, while it is unset. */
-export function isFeedbackAdmin(email: string | null | undefined): boolean {
-  return isAdminEmail(email, env.FEEDBACK_ADMIN_EMAILS)
+/**
+ * Whether this person's address is in `FEEDBACK_ADMIN_EMAILS`, and proven to be
+ * theirs. Nobody is an admin while the variable is unset.
+ */
+export function isFeedbackAdmin(
+  user: Pick<SessionUser, 'email' | 'emailVerified'> | undefined,
+): boolean {
+  return user?.emailVerified === true && isAdminEmail(user.email, env.FEEDBACK_ADMIN_EMAILS)
 }
 
 const handle = createFeedbackHandler<FeedbackRequester>({
   adapter: {
-    isAdmin: (requester) => isFeedbackAdmin(requester.email),
+    isAdmin: (requester) => isFeedbackAdmin(requester),
     // Fail CLOSED: every allowed request files a GitHub issue.
     rateLimit: async (requester) => {
       const outcome = await checkRateLimit(`${RATE_LIMIT_KEY_PREFIX}${requester.userId}`, {
@@ -78,12 +83,13 @@ const handle = createFeedbackHandler<FeedbackRequester>({
  */
 export async function handleFeedbackRequest(req: Request): Promise<Response> {
   const session = await auth()
-  const userId = session?.user?.id
-  const requester: FeedbackRequester | null = userId ? { userId, email: session.user?.email } : null
-  if (!requester || !isFeedbackAdmin(requester.email)) {
+  const user = session?.user
+  if (!user?.id || !isFeedbackAdmin(user)) {
     return new Response(null, { status: HTTP_NOT_FOUND })
   }
 
+  const { id: userId, email, emailVerified } = user
+  const requester: FeedbackRequester = { userId, email, emailVerified }
   try {
     const raw: unknown = await req.json().catch(() => null)
     return Response.json(await handle(raw, requester))

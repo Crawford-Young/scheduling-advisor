@@ -1,13 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 
-// `src/proxy.ts` imports `@/auth`, whose next-auth chain resolves its own nested
-// copy of `next/server` and fails under vitest. The auth wrapper is stubbed to
-// a pass-through, so the default export is the handler itself: it is called
-// with the request and the session Auth.js would have read (`request.auth`).
-// The predecessor of this file dodged the problem by declaring its own regex
-// literals inline and asserting against those — it imported nothing from the
-// app and could not fail.
-vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
+// `@/auth` opens the sign-in engine and its database pool, so it is replaced by
+// one function: the session of a request the harness made. The predecessor of
+// this file dodged the import by declaring its own regex literals inline and
+// asserting against those: it imported nothing from the app and could not fail.
+const mockProxySession = vi.hoisted(() => vi.fn())
+vi.mock('@/auth', () => ({ proxySession: mockProxySession }))
 
 import {
   isSignedOutActionError,
@@ -20,12 +18,12 @@ import {
   passedThrough,
   PROXY_TEST_ORIGIN,
   proxyRequest,
-  type ProxyHandler,
+  proxySessionOf,
 } from './support/proxy-harness'
 
 const proxyModule = await import('@/proxy')
-const { config } = proxyModule
-const proxy = proxyModule.default as unknown as ProxyHandler
+const { config, default: proxy } = proxyModule
+beforeEach(() => mockProxySession.mockReset().mockImplementation(proxySessionOf))
 
 // The REAL matcher, compiled by Next's own build-time and request-time code
 // (see `compileMatcher`).
@@ -346,7 +344,7 @@ describe('proxy handler', () => {
     expect(passedThrough(await proxy(proxyRequest(pathname)))).toBe(true)
   })
 
-  // Only Auth.js's own segment passes (#466): a path that merely starts with
+  // Only the sign-in's own segment passes (#466): a path that merely starts with
   // the same letters is another route, and a signed-out request to it is refused.
   it.each(['/api/auth-extras', '/api/auth-extras/abc', '/api/authz', '/api/authz/session'])(
     'refuses a signed-out request to the lookalike %s with the 401',
@@ -365,6 +363,34 @@ describe('proxy handler', () => {
       expect(response.status).toBe(200)
     },
   )
+
+  // The proxy is the only place a session's cookie can be renewed or cleared.
+  describe('the cookies the session read sets', () => {
+    const COOKIES = ['cybond.session_token=a.b; Path=/; HttpOnly', 'other=1; Path=/']
+
+    it.each([
+      ['a request it lets on', '/calendar', true, 200],
+      ['a redirected page', '/calendar', false, 307],
+      ['a refused API request', '/api/chat', false, 401],
+    ] as const)('go out with %s', async (_label, target, signedIn, status) => {
+      mockProxySession.mockImplementation(async (request: Request) => ({
+        ...(await proxySessionOf(request)),
+        setCookies: COOKIES,
+      }))
+      const response = await proxy(proxyRequest(target, { signedIn }))
+      expect(response.status).toBe(status)
+      expect(response.headers.getSetCookie()).toEqual(COOKIES)
+    })
+
+    it.each(['/api/health', '/api/stripe/webhook', '/api/auth/callback/google', '/login'])(
+      'are never asked for on the public path %s',
+      async (pathname) => {
+        await proxy(proxyRequest(pathname))
+        expect(mockProxySession).not.toHaveBeenCalled()
+      },
+    )
+  })
+
   describe('the request address handed on to the page (#483)', () => {
     // Next copies a header set through `NextResponse.next({ request })` onto the
     // request the page and layout read, as `x-middleware-request-<name>`.

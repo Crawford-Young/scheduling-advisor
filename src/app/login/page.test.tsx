@@ -2,12 +2,11 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { signIn } from '@/auth'
+import { signInWithGoogle } from '@/auth'
 
 import LoginPage, { metadata } from './page'
 
-// next-auth's chain resolves its own nested `next/server` and fails under vitest.
-vi.mock('@/auth', () => ({ signIn: vi.fn() }))
+vi.mock('@/auth', () => ({ signInWithGoogle: vi.fn() }))
 
 const ORIGIN = 'https://cybond.crawfordyoung.dev'
 
@@ -96,7 +95,7 @@ describe('LoginPage', () => {
   it('signs in with Google and returns to the home page', async () => {
     const { container } = render(await loginPage())
     fireEvent.submit(container.querySelector('form')!)
-    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+    await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith('/'))
   })
 
   // cybond-specs#37, #461: the proxy, a signed-out API call and the OAuth
@@ -111,14 +110,14 @@ describe('LoginPage', () => {
     const { container } = render(await loginPage({ callbackUrl: back }))
     expect(container.querySelector('input[name="callbackUrl"]')).toHaveValue(back)
     fireEvent.submit(container.querySelector('form')!)
-    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: back }))
+    await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith(back))
   })
 
   it('returns to the OAuth authorize URL it was sent from', async () => {
     const back = '/oauth/authorize?client_id=dcr_abc&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb'
     const { container } = render(await loginPage({ callbackUrl: back }))
     fireEvent.submit(container.querySelector('form')!)
-    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: back }))
+    await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith(back))
   })
 
   it.each([
@@ -134,7 +133,7 @@ describe('LoginPage', () => {
     const { container } = render(await loginPage({ callbackUrl }))
     expect(container.querySelector('input[name="callbackUrl"]')).toHaveValue('/')
     fireEvent.submit(container.querySelector('form')!)
-    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+    await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith('/'))
   })
 
   // The value travels in a hidden field, so the action must re-check it: a
@@ -144,7 +143,7 @@ describe('LoginPage', () => {
     const field = container.querySelector<HTMLInputElement>('input[name="callbackUrl"]')!
     field.value = 'https://evil.example/'
     fireEvent.submit(container.querySelector('form')!)
-    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+    await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith('/'))
   })
 
   it.each(['//evil.example/calendar', '/api/auth/signout'])(
@@ -154,9 +153,26 @@ describe('LoginPage', () => {
       const field = container.querySelector<HTMLInputElement>('input[name="callbackUrl"]')!
       field.value = forged
       fireEvent.submit(container.querySelector('form')!)
-      await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+      await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith('/'))
     },
   )
+
+  it('says why a sign-in failed, above the button, and keeps the way back', async () => {
+    const { container } = render(
+      await loginPage({ error: 'account_not_linked', callbackUrl: '/calendar' }),
+    )
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('with a different Google account')
+    const button = screen.getByRole('button', { name: 'Continue with Google' })
+    expect(alert.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(container.querySelector('input[name="callbackUrl"]')).toHaveValue('/calendar')
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it.each([undefined, 'access_denied'])('shows no alert for the error %s', async (error) => {
+    render(await loginPage({ error }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 
   it('has no axe violations', async () => {
     const { container } = render(await loginPage())

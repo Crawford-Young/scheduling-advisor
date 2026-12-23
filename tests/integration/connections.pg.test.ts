@@ -8,10 +8,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 vi.mock('server-only', () => ({}))
 
 import { createCipheriv } from 'node:crypto'
-import { and, eq, sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, connections, users } from '@/db/schema'
-import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
   deleteGoogleConnection,
@@ -403,32 +402,5 @@ describe('deleteGoogleConnection', () => {
     await markReconnectNeeded({ id: copied.id, refreshToken: copied.refreshToken! })
     await saveConnection(grant, { replaceAccount: false })
     expect((await deleteGoogleConnection(OWNER)).map(decryptToken)).toEqual(['refresh'])
-  })
-})
-
-describe('a Google sign-in while a connect is still a sign-in with more scopes', () => {
-  const account = {
-    provider: 'google',
-    providerAccountId: ACCOUNT,
-    type: 'oidc',
-    access_token: 'new-at',
-  } as const
-  const signInOf = and(eq(accounts.provider, 'google'), eq(accounts.providerAccountId, ACCOUNT))
-
-  it('becomes the connection when it granted the calendar', async () => {
-    await signInRow({ scope: IDENTITY_SCOPE })
-    await syncGoogleAccount({ ...account, refresh_token: 'new-rt', scope: CONNECTED_SCOPE })
-    const [row] = await readConnections()
-    expect(decryptToken(row!.refreshToken!)).toBe('new-rt')
-  })
-
-  it('never touches the connection when it is a plain sign-in', async () => {
-    await signInRow({ refresh_token: encryptToken('rt') })
-    await getConnection(OWNER, 'google')
-    const before = await readConnections()
-    await syncGoogleAccount({ ...account, scope: IDENTITY_SCOPE })
-    expect(await readConnections()).toEqual(before)
-    const [signIn] = await db.select().from(accounts).where(signInOf)
-    expect(decryptToken(signIn!.access_token!)).toBe('new-at')
   })
 })

@@ -3158,7 +3158,7 @@ describe('the import allow-list in src/server/mcp and src/lib/mcp', () => {
       'a core module the file did not use',
       "import { setDayRatingFor } from '@/server/core/day-ratings'",
     ],
-    ['a type-only import', "import type { Session } from 'next-auth'"],
+    ['a type-only import', "import type { Session } from '@/auth'"],
     ['a relative path to an allowed module', "import { z } from '../../../node_modules/zod'"],
     ['a re-export', "export * from '@/server/queries/profile'"],
     ['a dynamic import', "const loaded = await import('@/server/queries/profile')"],

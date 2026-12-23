@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { z } from 'zod'
-import { auth, signIn } from '@/auth'
+import { auth } from '@/auth'
 import { env } from '@/env'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit } from '@/lib/redis'
@@ -25,10 +25,9 @@ import {
   sealConnect,
 } from '@/server/connections/connect-cookie'
 import { googleConnectUrl } from '@/server/connections/google-oauth'
-import { GOOGLE_OWN_CONNECT } from '@/server/connections/own-connect'
 import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
-import { googleApiRootOverride, googleRevokeUrl } from '@/server/services/impl/google-api-root'
+import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
 // `redirectTo` is the client's value, so only its type is checked here; which
@@ -62,20 +61,7 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   // Reconnecting asks again for the import access they already gave, so the import resumes.
   const held = await getConnection(session.user.id, PROVIDER)
   const wanted = hasImportScopes(held?.scopes) ? CALENDAR_IMPORT_CONNECT_SCOPE : scope
-  // The e2e fake Google has a consent page and no Auth.js sign-in.
-  if (GOOGLE_OWN_CONNECT || googleApiRootOverride() !== null) {
-    return startConnect(session.user.id, returnTo, wanted)
-  }
-  await signIn(
-    PROVIDER,
-    { redirectTo: returnTo },
-    {
-      scope: wanted,
-      access_type: 'offline',
-      prompt: 'consent',
-      include_granted_scopes: 'true',
-    },
-  )
+  await startConnect(session.user.id, returnTo, wanted)
 }
 
 /** The insert-only connect: one calendar scope, and the import read scopes only for a person who already gave them. */

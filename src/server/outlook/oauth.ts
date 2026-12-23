@@ -13,7 +13,7 @@ import {
 import { callMicrosoft } from './http'
 
 // The Microsoft sign-in for a calendar connection (cybond-specs#62): code flow
-// with PKCE, never an Auth.js provider, so connecting a calendar cannot sign
+// with PKCE, apart from the sign-in engine, so connecting a calendar cannot sign
 // anyone in or link a login. A PLAIN server-only module, never 'use server':
 // it returns live tokens. Every secret goes in a POST body. The caller encrypts
 // both tokens before they are stored.

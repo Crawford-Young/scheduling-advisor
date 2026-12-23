@@ -18,7 +18,7 @@ interface SignedInFixtures {
 
 /**
  * `test` for specs under tests/e2e/signed-in/: each test gets its own
- * database session for the seeded user and the matching Auth.js cookie, and
+ * database session for the seeded user and the matching signed cookie, and
  * the browser runs in the pinned zone. The intro splash is marked as already
  * played before any page script runs, so its overlay never covers a click (a
  * fresh context is a first visit, #128). Skips with a pointer to the docs when

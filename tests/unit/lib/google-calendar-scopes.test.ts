@@ -4,7 +4,6 @@ import {
   CALENDAR_CONNECT_SCOPE,
   hasCalendarScopes,
   stripCalendarScopes,
-  mergeScopes,
   LEGACY_CALENDAR_SCOPES,
   GOOGLE_IMPORT_SCOPES,
   CALENDAR_IMPORT_CONNECT_SCOPE,
@@ -45,14 +44,6 @@ describe('google-calendar-scopes', () => {
       'openid email profile',
     )
     expect(stripCalendarScopes(null)).toBe('')
-  })
-  it('mergeScopes unions with existing order first', () => {
-    expect(mergeScopes('openid email', `email profile ${OWNED}`)).toBe(
-      `openid email profile ${OWNED}`,
-    )
-    expect(mergeScopes(null, 'openid')).toBe('openid')
-    expect(mergeScopes('openid', null)).toBe('openid')
-    expect(mergeScopes('openid', undefined)).toBe('openid')
   })
   it('requests only the owned-events scope', () => {
     expect(GOOGLE_CALENDAR_SCOPES).toEqual([OWNED])

@@ -52,15 +52,3 @@ export function stripCalendarScopes(scope: string | null): string {
     .filter((s) => !calendar.has(s))
     .join(' ')
 }
-
-export function mergeScopes(existing: string | null, incoming: string | null | undefined): string {
-  const merged = tokens(existing)
-  const seen = new Set(merged)
-  for (const s of tokens(incoming)) {
-    if (!seen.has(s)) {
-      merged.push(s)
-      seen.add(s)
-    }
-  }
-  return merged.join(' ')
-}

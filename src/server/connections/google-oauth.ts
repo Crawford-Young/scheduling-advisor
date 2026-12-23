@@ -8,7 +8,7 @@ import { challengeOf, type ConnectTicket } from './connect-cookie'
 import { claimsOf } from './id-token'
 
 // The Google consent for a calendar connection (cybond-specs#63): code flow with
-// PKCE, never an Auth.js provider, so connecting a calendar cannot sign anyone
+// PKCE, apart from the sign-in engine, so connecting a calendar cannot sign anyone
 // in or link a login. A PLAIN server-only module, never 'use server': it returns
 // live tokens. Every secret goes in a POST body.
 

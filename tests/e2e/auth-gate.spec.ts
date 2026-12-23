@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
-// #461: what the proxy answers a signed-out visitor, through the real Auth.js
-// wrapper and Next (the unit suites stub the wrapper). An API call gets 401
+// #461: what the proxy answers a signed-out visitor, through the real
+// session read and Next (the unit suites stub the read). An API call gets 401
 // JSON it can act on, never the login page's HTML behind a redirect; a
 // server-action call gets a plain-text 401 (#485); a page
 // request is sent to /login and carries the address it asked for, which the
