@@ -284,7 +284,7 @@ export function SettingsForm({
               key={`${line.id}-${attempt}`}
               id={line.id}
               role="alert"
-              className="text-destructive-text mb-2 text-xs"
+              className="text-destructive-text mb-2 text-sm"
             >
               {line.text}
             </p>

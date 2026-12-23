@@ -506,7 +506,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
                   key={shownNotice.attempt}
                   id={errorId}
                   role="alert"
-                  className="text-destructive-text text-xs"
+                  className="text-destructive-text text-sm"
                 >
                   {typeof shownNotice.message === 'string'
                     ? shownNotice.message

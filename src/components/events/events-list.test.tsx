@@ -333,6 +333,9 @@ describe('EventsList — Past', () => {
   it('says it is loading while its rows are on their way', () => {
     render(<EventsList {...props({}, { past: true })} />)
     expect(announced()).toEqual(['Loading past events…'])
+    // Placeholder rows stand in for the entries, beside the sr-only sentence.
+    const status = screen.getByText('Loading past events…').parentElement
+    expect(status?.querySelectorAll('div').length).toBeGreaterThan(1)
   })
 })
 

@@ -53,7 +53,7 @@ const UNSAVED_TITLE = 'Not saved yet'
 const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
 const ALL_DAY_TEMPLATE_NAME = 'Leg day, all day'
-const EMPTY_TITLE = 'No templates yet'
+const EMPTY_TITLE = 'No templates yet.'
 const EMPTY_HINT = 'Choose New template, or Save as template on an event.'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 // The template the Templates page test makes, then edits.
