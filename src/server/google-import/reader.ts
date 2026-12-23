@@ -1,4 +1,6 @@
 import type { CalendarProvider } from '@/lib/calendar-provider'
+import { outlookAccess } from '@/server/outlook/access'
+import { outlookReader } from '@/server/outlook/reader'
 import {
   getGoogleEvent,
   listGoogleCalendars,
@@ -68,9 +70,7 @@ function googleReader(userId: string): CalendarReader {
 
 const READERS: Readonly<Record<CalendarProvider, (userId: string) => CalendarReader>> = {
   google: googleReader,
-  outlook: () => {
-    throw new Error('Outlook calendars cannot be read yet')
-  },
+  outlook: (userId) => outlookReader(outlookAccess(userId)),
 }
 
 /** `userId`'s calendars at `provider`. Reads nothing until it is asked. */

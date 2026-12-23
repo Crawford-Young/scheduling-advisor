@@ -33,6 +33,8 @@ vi.mock('@/db', async () => {
 
 const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+vi.mock('@/server/outlook/access', () => ({ outlookAccess: vi.fn() }))
+vi.mock('@/server/outlook/reader', () => ({ outlookReader: vi.fn() }))
 
 import { DESELECTED_ETAG } from '@/lib/google-import'
 import {

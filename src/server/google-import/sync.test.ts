@@ -35,6 +35,8 @@ vi.mock('@/server/google-import/reader', async (importOriginal) => {
   return { ...actual, readerFor: vi.fn(actual.readerFor) }
 })
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+vi.mock('@/server/outlook/access', () => ({ outlookAccess: vi.fn() }))
+vi.mock('@/server/outlook/reader', () => ({ outlookReader: vi.fn() }))
 vi.mock('@/server/google-import/plan', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/server/google-import/plan')>()
   return { ...actual, planSync: vi.fn(actual.planSync) }

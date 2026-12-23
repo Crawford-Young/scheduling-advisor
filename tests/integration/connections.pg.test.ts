@@ -15,10 +15,12 @@ import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
   deleteGoogleConnection,
+  deleteOutlookConnection,
   getConnection,
   markReconnectNeeded,
   saveAccessToken,
   saveConnection,
+  saveRotatedTokens,
   type NewConnection,
 } from '@/server/connections/store'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
@@ -305,6 +307,36 @@ describe('saveAccessToken', () => {
     await saveConnection(grant, { replaceAccount: false })
     await saveAccessToken(read, 'from the old grant', null)
     expect(decryptToken((await readConnections())[0]!.accessToken!)).toBe('access')
+  })
+})
+
+describe('saveRotatedTokens', () => {
+  const rotated = { accessToken: 'access 2', refreshToken: 'refresh 2', expiresAt: null }
+
+  it('stores both tokens once: the grant they came from is then gone', async () => {
+    await saveConnection({ ...grant, provider: 'outlook' }, { replaceAccount: false })
+    const [first] = await readConnections()
+    const read = { id: first!.id, refreshToken: first!.refreshToken! }
+    expect(await saveRotatedTokens(read, rotated)).toBe(true)
+    expect(await saveRotatedTokens(read, { ...rotated, accessToken: 'late' })).toBe(false)
+    const [row] = await readConnections()
+    expect(decryptToken(row!.accessToken!)).toBe('access 2')
+    expect(decryptToken(row!.refreshToken!)).toBe('refresh 2')
+  })
+})
+
+describe('deleteOutlookConnection', () => {
+  it('forgets one person’s Outlook and leaves everything else', async () => {
+    await saveConnection(grant, { replaceAccount: false })
+    await saveConnection({ ...grant, provider: 'outlook' }, { replaceAccount: false })
+    await saveConnection(
+      { ...grant, provider: 'outlook', userId: OTHER },
+      { replaceAccount: false },
+    )
+    await deleteOutlookConnection(OWNER)
+    expect(await getConnection(OWNER, 'outlook')).toBeNull()
+    expect(await getConnection(OWNER, 'google')).toMatchObject({ provider: 'google' })
+    expect(await getConnection(OTHER, 'outlook')).toMatchObject({ userId: OTHER })
   })
 })
 

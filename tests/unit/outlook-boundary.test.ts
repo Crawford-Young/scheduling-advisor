@@ -23,7 +23,7 @@ const OUTLOOK = path.join(ROOT, 'src/server/outlook') + path.sep
 const USE_SERVER = 'use server'
 
 /** Files outside the directory that may import it. */
-const IMPORTERS: readonly string[] = []
+const IMPORTERS: readonly string[] = ['src/server/google-import/reader.ts']
 
 /** The whole-tree scan parses every source file; a loaded CI runner needs more than 5 s. */
 const SCAN_TIMEOUT_MS = 60_000

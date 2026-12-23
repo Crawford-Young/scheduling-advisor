@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readerFor } from '@/server/google-import/reader'
 import * as google from '@/server/services/impl/google-calendar-read'
 
+const outlook = vi.hoisted(() => ({ outlookAccess: vi.fn(), outlookReader: vi.fn() }))
+vi.mock('@/server/outlook/access', () => ({ outlookAccess: outlook.outlookAccess }))
+vi.mock('@/server/outlook/reader', () => ({ outlookReader: outlook.outlookReader }))
 vi.mock('@/server/services/impl/google-calendar-read', () => ({
   listGoogleCalendars: vi.fn(),
   listGoogleEvents: vi.fn(),
@@ -57,7 +60,14 @@ describe('readerFor google', () => {
 })
 
 describe('readerFor outlook (cybond-specs#62)', () => {
-  it('has no reader until Outlook can be connected', () => {
-    expect(() => readerFor(USER, 'outlook')).toThrow('Outlook calendars cannot be read yet')
+  it('reads with that person’s own token', () => {
+    const access = vi.fn()
+    const reader = { listCalendars: vi.fn() }
+    outlook.outlookAccess.mockReturnValue(access)
+    outlook.outlookReader.mockReturnValue(reader)
+    expect(readerFor(USER, 'outlook')).toBe(reader)
+    expect(outlook.outlookAccess).toHaveBeenCalledExactlyOnceWith(USER)
+    expect(outlook.outlookReader).toHaveBeenCalledExactlyOnceWith(access)
+    expect(access).not.toHaveBeenCalled()
   })
 })

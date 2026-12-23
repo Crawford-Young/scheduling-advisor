@@ -6,6 +6,14 @@ import { env } from '@/env'
 // `E2E_MICROSOFT_API_ROOT`, under the rules of `google-api-root.ts`: read from
 // the process env, ignored in production, and only a loopback http root taken.
 
+/**
+ * Whether Outlook is offered at all. Off until the points
+ * `docs/agents/outlook-import.md` lists as unconfirmed are checked against real
+ * accounts. The one switch: `outlookCredentials` is null while it is off, and
+ * nothing connects, refreshes or shows a row without them.
+ */
+export const OUTLOOK_CONNECT: boolean = false
+
 const LOGIN_ROOT = 'https://login.microsoftonline.com/'
 const GRAPH_ROOT = 'https://graph.microsoft.com/'
 /** Work, school and personal accounts. */
@@ -30,8 +38,12 @@ export interface OutlookCredentials {
   readonly clientSecret: string
 }
 
-/** The app's registration with Microsoft, or null when unset: the feature is then off. */
+/**
+ * The app's registration with Microsoft, or null while the feature is off:
+ * `OUTLOOK_CONNECT` is off (the e2e fake Microsoft turns it on), or it is unset.
+ */
 export function outlookCredentials(): OutlookCredentials | null {
+  if (!OUTLOOK_CONNECT && rootOverride() === null) return null
   const { OUTLOOK_CLIENT_ID: clientId, OUTLOOK_CLIENT_SECRET: clientSecret } = env
   return clientId && clientSecret ? { clientId, clientSecret } : null
 }

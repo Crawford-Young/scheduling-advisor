@@ -174,6 +174,34 @@ export async function saveAccessToken(
     .where(stillHolds(read))
 }
 
+export interface RotatedTokens {
+  readonly accessToken: string
+  readonly refreshToken: string
+  readonly expiresAt: Date | null
+}
+
+/**
+ * `saveAccessToken` for a provider whose refresh token is good once: stores both
+ * new tokens under the same guard. False when the row no longer holds the grant
+ * they came from, so the caller reads it again.
+ */
+export async function saveRotatedTokens(
+  read: ReadConnection,
+  { accessToken, refreshToken, expiresAt }: RotatedTokens,
+): Promise<boolean> {
+  const saved = await db
+    .update(connections)
+    .set({
+      accessToken: encryptToken(accessToken),
+      refreshToken: encryptToken(refreshToken),
+      expiresAt,
+      updatedAt: new Date(),
+    })
+    .where(stillHolds(read))
+    .returning({ id: connections.id })
+  return saved.length > 0
+}
+
 /**
  * Forgets `userId`'s Google calendar: deletes the connection and clears the
  * tokens and calendar scopes `accounts` still holds, so nothing copies it back.
@@ -233,6 +261,11 @@ export async function deleteGoogleConnection(userId: string): Promise<string[]> 
     logger.error({ err: error, userId }, 'Google accounts in use are unknown: nothing was revoked')
     return []
   }
+}
+
+/** Forgets `userId`'s Outlook calendar. Microsoft has no call that ends one app's grant. */
+export async function deleteOutlookConnection(userId: string): Promise<void> {
+  await db.delete(connections).where(ownedBy(userId, 'outlook'))
 }
 
 /**

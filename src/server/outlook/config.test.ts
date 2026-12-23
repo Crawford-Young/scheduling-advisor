@@ -9,6 +9,7 @@ const env = vi.hoisted(() => ({
 vi.mock('@/env', () => ({ env }))
 
 import {
+  OUTLOOK_CONNECT,
   graphRoot,
   outlookAuthorizeUrl,
   outlookCredentials,
@@ -25,7 +26,17 @@ afterEach(() => {
 })
 
 describe('outlook config', () => {
-  it('is on only with both halves of the registration', () => {
+  it('is off: a registration alone does not turn it on', () => {
+    vi.stubEnv('E2E_MICROSOFT_API_ROOT', '')
+    expect(OUTLOOK_CONNECT).toBe(false)
+    expect(outlookCredentials()).toBeNull()
+    vi.stubEnv('E2E_MICROSOFT_API_ROOT', FAKE)
+    vi.stubEnv('NODE_ENV', 'production')
+    expect(outlookCredentials()).toBeNull()
+  })
+
+  it('is on against a fake Microsoft, with both halves of the registration', () => {
+    vi.stubEnv('E2E_MICROSOFT_API_ROOT', FAKE)
     expect(outlookCredentials()).toEqual({ clientId: 'client', clientSecret: 'secret' })
     env.OUTLOOK_CLIENT_SECRET = undefined
     expect(outlookCredentials()).toBeNull()

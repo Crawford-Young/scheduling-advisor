@@ -24,10 +24,12 @@ import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
   deleteGoogleConnection,
+  deleteOutlookConnection,
   getConnection,
   markReconnectNeeded,
   saveAccessToken,
   saveConnection,
+  saveRotatedTokens,
 } from './store'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
@@ -179,6 +181,31 @@ describe('writes after a read', () => {
     expect(decryptToken(change.accessToken)).toBe('refreshed')
     expect(change.expiresAt).toBe(expiresAt)
     expect(guard()).toEqual(['connection-1', 'v1:as-read'])
+  })
+
+  it.each([
+    [true, [{ id: 'connection-1' }]],
+    [false, []],
+  ])('saveRotatedTokens encrypts both, under the same guard, and says %s', async (saved, rows) => {
+    where.mockReturnValue({ returning: () => Promise.resolve(rows) })
+    const expiresAt = new Date('2027-01-04T13:00:00Z')
+    const tokens = { accessToken: 'new access', refreshToken: 'new refresh', expiresAt }
+    expect(await saveRotatedTokens(read, tokens)).toBe(saved)
+    const change = set.mock.lastCall![0] as Record<'accessToken' | 'refreshToken', string>
+    expect(decryptToken(change.accessToken)).toBe('new access')
+    expect(decryptToken(change.refreshToken)).toBe('new refresh')
+    expect(change).toMatchObject({ expiresAt, updatedAt: expect.any(Date) })
+    expect(guard()).toEqual(['connection-1', 'v1:as-read'])
+  })
+})
+
+describe('deleteOutlookConnection', () => {
+  it('deletes that person’s Outlook connection and touches no sign-in', async () => {
+    await deleteOutlookConnection('user-1')
+    expect(db.delete).toHaveBeenCalledExactlyOnceWith(connections)
+    expect(dialect.sqlToQuery(where.mock.lastCall![0] as SQL).params).toEqual(['user-1', 'outlook'])
+    expect(db.batch).not.toHaveBeenCalled()
+    expect(db.update).not.toHaveBeenCalled()
   })
 })
 
