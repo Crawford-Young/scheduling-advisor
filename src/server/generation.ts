@@ -5,7 +5,8 @@
 // either reached as an endpoint is arbitrary cross-user event injection. Import-only surface:
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
 // `safeGenerateEvents()`, the series create and rule edit (plain, server-only,
-// `src/server/core/series.ts`) and the Google import sync (plain, server-only,
+// `src/server/core/series.ts`), the event delete (`src/server/core/events.ts`,
+// `refillHeldDays`) and the Google import sync (plain, server-only,
 // src/server/google-import) may call in. The sweep's own write lives in `src/server/guarded-generation.ts`,
 // plain and import-only for the same reason.
 import { db } from '@/db'
@@ -26,8 +27,10 @@ import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
   generateSeriesSeeds,
   localDayStart,
+  nextLocalDayStart,
   nextGeneratedThrough,
   resolveGenerationWindow,
+  ruleEditWindow,
   skippedDays,
   type GenerationWindow,
   type KeptSpan,
@@ -221,10 +224,14 @@ export async function planSeriesGeneration(
  * is read too, and holds its own span rather than a local day. The all-day
  * arm has no lower bound on `startAt`: an event's length is not capped, so
  * any bound would drop a span still under way and change which slots it holds.
+ *
+ * `before` reads on past the window's opening: `refillHeldDays` lets every row
+ * on the days it fills hold its day.
  */
 async function readStartedRows(
   series: PlannedSeries,
   window: GenerationWindow,
+  before: Date = window.from,
 ): Promise<StartedRows> {
   const dayStart = localDayStart(series.timeZone, window.from)
   const rows = await db
@@ -234,7 +241,7 @@ async function readStartedRows(
       and(
         eq(events.userId, series.userId),
         inArray(events.seriesId, seriesFamilyOf([series.id], series.userId)),
-        lt(events.startAt, window.from),
+        lt(events.startAt, before),
         or(
           gte(events.startAt, dayStart),
           and(eq(events.allDay, true), gte(events.endAt, window.from)),
@@ -382,6 +389,28 @@ async function seriesWindowRows(
   return bySeries
 }
 
+/**
+ * By series, what the imports of `userId` keep out of a plan that has no
+ * `replacing`: the sweep's and a refill's.
+ */
+async function importedHolds(userId: string): Promise<(series: SeriesRow) => GenerationOptions> {
+  const fixedRows = importedFixedRows(userId)
+  const [skipSlots, kept, spans] = await Promise.all([
+    importedSkipSlots(userId, fixedRows),
+    keptInstanceStarts(userId),
+    importedAllDaySpans(fixedRows),
+  ])
+  return ({ id, timeZone }) => {
+    const slots = skipSlots.get(id)
+    const keptStarts = kept.get(id)
+    return {
+      skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
+      skipLocalDays: skippedDays(timeZone, slots),
+      keptAllDaySpans: spans.get(id),
+    }
+  }
+}
+
 /** The plan inserts no row and leaves the mark where the row read has it (#442). */
 function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
   return (
@@ -426,24 +455,15 @@ export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
-  const fixedRows = importedFixedRows(userId)
-  const [windowRows, skipSlots, kept, spans] = await Promise.all([
+  const [windowRows, holdsOn] = await Promise.all([
     seriesWindowRows(userId, window, mergeRoots(rows)),
-    importedSkipSlots(userId, fixedRows),
-    keptInstanceStarts(userId),
-    importedAllDaySpans(fixedRows),
+    importedHolds(userId),
   ])
 
   const writes: GuardedWrite[] = []
   for (const series of rows) {
-    const slots = skipSlots.get(series.id)
-    const keptStarts = kept.get(series.id)
-    const options: GenerationOptions = {
-      skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
-      skipLocalDays: skippedDays(series.timeZone, slots),
-      keptAllDaySpans: spans.get(series.id),
-    }
-    const plan = planFromRows(series, window, options, windowRows.get(series.id) ?? [], undefined)
+    const own = windowRows.get(series.id) ?? []
+    const plan = planFromRows(series, window, holdsOn(series), own, undefined)
     if (changesNothing(series, plan)) continue
     writes.push({ series, plan })
   }
@@ -462,4 +482,59 @@ export async function generateEvents(userId: string): Promise<number> {
 
   logger.info({ userId, series: rows.length, generated: total }, 'Events generation swept')
   return total
+}
+
+/** A deleted row that held days of the live series: a timed one its local day, an all-day one its span. */
+export interface FreedRow {
+  readonly startAt: Date
+  readonly endAt: Date | null
+  readonly allDay: boolean
+}
+
+/**
+ * Puts back the occurrences of `userId`'s `seriesIds` that `freed`, a fixed row
+ * an ended copy of their meeting left, kept out until it was deleted (#1119):
+ * their marks have passed its days, so no sweep would. Only what is still ahead
+ * and up to the mark, which stays where it is. A day anything else holds stays
+ * empty: another kept row, a slot Google skips, or any row of the series' own.
+ * So does a slot at the very instant of the deleted row: that is the occurrence
+ * the person deleted.
+ */
+export async function refillHeldDays(
+  userId: string,
+  seriesIds: readonly string[],
+  freed: FreedRow,
+): Promise<number> {
+  const now = new Date()
+  const { startAt } = freed
+  const spanEnd = freed.allDay ? freed.endAt : null
+  const [rows, holdsOn] = await Promise.all([
+    db
+      .select()
+      .from(eventSeries)
+      .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...seriesIds]))),
+    importedHolds(userId),
+  ])
+
+  const writes: GuardedWrite[] = []
+  for (const series of rows) {
+    const { timeZone, generatedThrough } = series
+    if (generatedThrough === null) continue
+    const dayEnd = nextLocalDayStart(timeZone, spanEnd ?? startAt)
+    const opens = spanEnd === null ? localDayStart(timeZone, startAt) : startAt
+    const closes = spanEnd === null ? dayEnd.getTime() : spanEnd.getTime() + 1
+    const window: GenerationWindow = {
+      from: new Date(Math.max(ruleEditWindow(now, series).from.getTime(), opens.getTime())),
+      to: new Date(Math.min(closes, generatedThrough.getTime() + 1)),
+    }
+    const holds = holdsOn(series)
+    const skipStartAtMs = new Set(holds.skipStartAtMs).add(startAt.getTime())
+    const own = await readStartedRows(series, window, dayEnd)
+    const unmarked = { ...series, generatedThrough: null }
+    const plan = planFromRows(unmarked, window, { ...holds, skipStartAtMs }, [], own)
+    if (plan.rows.length > 0) writes.push({ series, plan: { rows: plan.rows, generatedThrough } })
+  }
+
+  const results = await writeGuardedGenerations(writes)
+  return results.reduce((total, written) => total + written.inserted, 0)
 }

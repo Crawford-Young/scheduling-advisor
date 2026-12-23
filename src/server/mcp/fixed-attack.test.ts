@@ -416,8 +416,9 @@ describe('delete_event does not delete a goal’s done event', () => {
     const result = await deleteEventFor(USER, { id: NAMED })
 
     expect(result).toEqual({ data: { success: true } })
-    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
-      'delete from "events" where ("events"."id" = ? and "events"."user_id" = ?) returning "id"',
+    // One statement. Its RETURNING also asks which live series' day the row held (#1119).
+    expect(proxy.calls.map((call) => shape(call.sql).split(' returning ')[0])).toEqual([
+      'delete from "events" where ("events"."id" = ? and "events"."user_id" = ?)',
     ])
   })
 })

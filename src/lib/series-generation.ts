@@ -208,6 +208,14 @@ export function localDayStart(timeZone: string | null, instant: Date): Date {
   return wallClockToUtc(zone, day.year, day.month, day.day, 0, 0, 0, 0)
 }
 
+/** Midnight that ends `instant`'s local calendar day in `timeZone` (UTC when null). */
+export function nextLocalDayStart(timeZone: string | null, instant: Date): Date {
+  const zone = timeZone ?? DEFAULT_TIME_ZONE
+  const { year, month, day } = zonedWallClock(zone, instant)
+  const next = addCalendarDays(year, month, day, 1)
+  return wallClockToUtc(zone, next.year, next.month, next.day, 0, 0, 0, 0)
+}
+
 // ─── TZ-aware wall-clock ↔ UTC construction ────────────────────────────────
 // Ported VERBATIM from src/lib/event-generation.ts:93-173 (retired at A3). No
 // new dependency: Intl.DateTimeFormat (Node ships full ICU) resolves a zone's

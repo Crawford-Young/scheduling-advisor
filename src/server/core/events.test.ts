@@ -28,7 +28,11 @@ const mockCheckRateLimit = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+// Which series a row holds a day of, and what comes back: tests/integration/held-day-refill.pg.test.ts.
+const mockRefillHeldDays = vi.hoisted(() => vi.fn())
+vi.mock('@/server/generation', () => ({ refillHeldDays: mockRefillHeldDays }))
+vi.mock('@/server/google-import/released-starts', () => ({ heldSeriesIds: () => 'heldSeriesIds' }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn(async () => ({
@@ -72,6 +76,7 @@ import {
 } from '@/server/core/events'
 import { sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
+import { logger } from '@/lib/logger'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 const USER_B = 'user-b'
@@ -474,6 +479,63 @@ describe('deleteEventFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockDelete).not.toHaveBeenCalled()
+  })
+})
+
+describe('deleteEventFor on a row that held a day of a live series (#1119)', () => {
+  const START = new Date('2027-03-08T09:00:00Z')
+  const HOLDER = { id: EVENT_ID, startAt: START, endAt: null, allDay: false, held: ['live-1'] }
+
+  it('refills the days of the series the DELETE names, before the pages revalidate', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([HOLDER])
+    mockRefillHeldDays.mockImplementationOnce(async () => {
+      expect(revalidatePath).not.toHaveBeenCalled()
+      return 1
+    })
+
+    expect(await deleteEventFor(USER_B, { id: EVENT_ID })).toEqual({ data: { success: true } })
+
+    expect(mockDeleteReturning).toHaveBeenCalledWith(
+      expect.objectContaining({ held: 'heldSeriesIds' }),
+    )
+    const freed = { startAt: START, endAt: null, allDay: false }
+    expect(mockRefillHeldDays).toHaveBeenCalledExactlyOnceWith(USER_B, ['live-1'], freed)
+    expect(revalidatePath).toHaveBeenCalled()
+  })
+
+  it('still answers success when the refill fails, and logs why', async () => {
+    const error = new Error('refill')
+    mockDeleteReturning.mockResolvedValueOnce([HOLDER])
+    mockRefillHeldDays.mockRejectedValueOnce(error)
+
+    expect(await deleteEventFor(USER_B, { id: EVENT_ID })).toEqual({ data: { success: true } })
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { error, userId: USER_B, eventId: EVENT_ID },
+      expect.any(String),
+    )
+    expect(revalidatePath).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['holds no day', { held: [] }],
+    ['is not fixed', { held: null }],
+    ['has no start', { startAt: null }],
+  ])('refills nothing for a row that %s', async (_, fields) => {
+    mockDeleteReturning.mockResolvedValueOnce([{ ...HOLDER, ...fields }])
+
+    expect(await deleteEventFor(USER_B, { id: EVENT_ID })).toEqual({ data: { success: true } })
+
+    expect(mockRefillHeldDays).not.toHaveBeenCalled()
+  })
+
+  it('asks for no held day with unlessFixed: such a row is never deleted', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    await deleteEventFor(USER_B, { id: EVENT_ID }, { unlessFixed: true })
+
+    expect(mockDeleteReturning).toHaveBeenCalledWith({ id: 'events.id' })
+    expect(mockRefillHeldDays).not.toHaveBeenCalled()
   })
 })
 

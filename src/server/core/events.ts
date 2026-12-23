@@ -12,6 +12,8 @@ import {
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
+import { refillHeldDays } from '@/server/generation'
+import { heldSeriesIds } from '@/server/google-import/released-starts'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
@@ -292,10 +294,38 @@ export async function updateEventFor(
   return { data: updated }
 }
 
+/** What a DELETE says of its row, for `refillFreedDays`. */
+function freedColumns() {
+  return {
+    id: events.id,
+    startAt: events.startAt,
+    endAt: events.endAt,
+    allDay: events.allDay,
+    held: heldSeriesIds(),
+  }
+}
+
+/** The delete has happened: a refill that fails is logged, and the day stays empty. */
+async function refillFreedDays(
+  userId: string,
+  eventId: string,
+  row: Pick<EventRow, 'startAt' | 'endAt' | 'allDay'> & { readonly held: string[] | null },
+): Promise<void> {
+  const { startAt, endAt, allDay, held } = row
+  if (!held?.length || startAt === null) return
+  try {
+    const refilled = await refillHeldDays(userId, held, { startAt, endAt, allDay })
+    logger.info({ userId, eventId, refilled }, 'Days a deleted event held refilled')
+  } catch (error) {
+    logger.error({ error, userId, eventId }, 'Refilling the days a deleted event held failed')
+  }
+}
+
 /**
  * Validates `input` and deletes one event, only when `userId` owns it. With
  * `unlessFixed` a fixed event and an active goal's done event are left alone,
- * and the answer says which.
+ * and the answer says which. Without it, deleting a fixed row that held a day of
+ * a live imported series gives that day back (#1119).
  */
 export async function deleteEventFor(
   userId: string,
@@ -311,9 +341,11 @@ export async function deleteEventFor(
   const deleted = await db
     .delete(events)
     .where(deletableEvent(userId, id, options))
-    .returning({ id: events.id })
+    .returning(options.unlessFixed === true ? { id: events.id } : freedColumns())
 
-  if (deleted.length === 0) return { error: await undeletedReason(userId, id, options) }
+  const [gone] = deleted
+  if (!gone) return { error: await undeletedReason(userId, id, options) }
+  if ('held' in gone) await refillFreedDays(userId, id, gone)
 
   revalidateEventPages()
   logger.info({ userId, eventId: id }, 'Event deleted')

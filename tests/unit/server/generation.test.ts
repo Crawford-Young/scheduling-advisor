@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mockSelectWhere = vi.hoisted(() => vi.fn().mockResolvedValue([]))
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
@@ -64,7 +64,7 @@ vi.mock('@/server/google-import/skip-slots', () => ({
 // The check-in condition is pinned as text in its own test (src/server/check-in-kept.test.ts).
 vi.mock('@/server/check-in-kept', () => ({ hasCheckIn: () => 'hasCheckIn' }))
 
-import { generateEvents, planSeriesGeneration } from '@/server/generation'
+import { generateEvents, planSeriesGeneration, refillHeldDays } from '@/server/generation'
 import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
@@ -1308,5 +1308,66 @@ describe('planSeriesGeneration — day variants', () => {
     const plan = await planSeriesGeneration(series, now, week, { onlyWeekday: 2 })
 
     expect(plan.rows.map((row) => row.startAt!.toISOString())).toEqual(['2026-01-06T10:00:00.000Z'])
+  })
+})
+
+// Against Postgres: tests/integration/held-day-refill.pg.test.ts.
+describe('refillHeldDays (#1119)', () => {
+  const MARK = new Date('2026-03-02T00:00:00.000Z')
+  const MONDAY = new Date('2026-01-12T10:00:00.000Z')
+  const timed = { startAt: new Date('2026-01-12T18:00:00.000Z'), endAt: null, allDay: false }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    claimEverySeries()
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('writes the one slot of a timed row’s day, and keeps the series’ mark', async () => {
+    const series = makeSeriesRow({ generatedThrough: MARK })
+    mockSelectWhere.mockResolvedValueOnce([series])
+
+    expect(await refillHeldDays('user-123', ['series-1'], timed)).toBe(1)
+
+    expect(mockSelectWhere.mock.calls[0]![0]).toEqual({
+      op: 'and',
+      conds: [
+        { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
+        { op: 'inArray', col: 'eventSeries.id', val: ['series-1'] },
+      ],
+    })
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    expect(guardedPlan(0).rows.map((row) => row.startAt)).toEqual([MONDAY])
+    expect(guardedPlan(0).generatedThrough).toEqual(MARK)
+  })
+
+  it('writes the slots inside an all-day row’s span', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ generatedThrough: MARK, freq: 'daily', weekdays: null }),
+    ])
+    const startAt = new Date('2026-01-12T00:00:00.000Z')
+    const endAt = new Date('2026-01-13T23:59:59.999Z')
+
+    await refillHeldDays('user-123', ['series-1'], { startAt, endAt, allDay: true })
+
+    expect(guardedPlan(0).rows.map((row) => row.startAt)).toEqual([
+      MONDAY,
+      new Date('2026-01-13T10:00:00.000Z'),
+    ])
+  })
+
+  it('writes nothing for a series never generated, nor for a day its rule leaves out', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow(),
+      makeSeriesRow({ generatedThrough: MARK, weekdays: [2] }),
+    ])
+
+    expect(await refillHeldDays('user-123', ['series-1'], timed)).toBe(0)
+
+    expect(mockWriteGuarded).toHaveBeenCalledWith([])
   })
 })
