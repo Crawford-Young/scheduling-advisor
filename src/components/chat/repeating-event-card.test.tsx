@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DayEvent } from './day-proposal-preview'
 
 // Cy's event proposal drawn through the renderer the chat uses, with the real
@@ -396,5 +396,33 @@ describe('repeating event card: what Confirm writes', () => {
     await confirm()
     const [input] = createSeriesMock.mock.calls[0]!
     expect(drawn).toEqual(seriesDays(input, proposal.date))
+  })
+
+  describe('across a clock change', () => {
+    const HOST_ZONE = process.env['TZ']
+
+    beforeEach(() => {
+      process.env['TZ'] = 'America/New_York'
+    })
+
+    afterEach(() => {
+      if (HOST_ZONE === undefined) delete process.env['TZ']
+      else process.env['TZ'] = HOST_ZONE
+    })
+
+    // The clocks change on Sunday 8 March and Sunday 1 November 2026.
+    it.each([
+      ['forward', '2026-03-05'],
+      ['back', '2026-10-29'],
+    ])('draws the sessions the series makes: clocks go %s', async (_, date) => {
+      draw({ ...DAILY, date })
+      await answered()
+      const drawn = sessionDays()
+      expect(drawn).toHaveLength(7)
+      await confirm()
+      const [input] = createSeriesMock.mock.calls[0]!
+      expect(input).toMatchObject({ timeZone: 'America/New_York' })
+      expect(drawn).toEqual(seriesDays(input, date))
+    })
   })
 })

@@ -27,7 +27,7 @@ const pendingProposalSchema = z.object({
   description: z.string().optional(),
   recurrence: recurrenceFrequencySchema.optional(),
   recurrenceDays: z.array(dayOfWeekSchema).readonly().optional(),
-  recurrenceCount: z.number().optional(),
+  recurrenceCount: z.number().int().min(1).optional(),
   // A proposal built from a template (cybond-specs#45): the same strict list the
   // actions take, so a tampered block fails the whole card.
   details: detailBlocksSchema.optional(),

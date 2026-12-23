@@ -128,10 +128,6 @@ function touchesDay({ start, end }: DayEvent, { dayStart, dayEnd }: DayRange): b
   return touches(Date.parse(start), Date.parse(end), Date.parse(dayStart), Date.parse(dayEnd))
 }
 
-function hasLength({ start, end }: DayEvent): boolean {
-  return Date.parse(start) < Date.parse(end)
-}
-
 /** By start, and the longer first, so a short event is painted over a long one. */
 function byStart(a: DayEvent, b: DayEvent): number {
   return Date.parse(a.start) - Date.parse(b.start) || Date.parse(b.end) - Date.parse(a.end)
@@ -160,7 +156,7 @@ function dayColumn(
       ),
     sessions: sessions
       .filter((slot) => slot.date === date)
-      .map((slot) => ({ slot, met: overlapsSlot(slot, onDay.filter(hasLength), day.range) })),
+      .map((slot) => ({ slot, met: overlapsSlot(slot, onDay, day.range) })),
   }
 }
 

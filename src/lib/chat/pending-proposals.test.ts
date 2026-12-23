@@ -142,6 +142,12 @@ describe('pending-proposals', () => {
       expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal, recurringProposal])
     })
 
+    it.each([0, 0.5, -1])('drops a card that repeats %d times', (recurrenceCount) => {
+      const bad = { ...recurringProposal, recurrence: 'daily', recurrenceCount }
+      window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([bad, singleProposal]))
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal])
+    })
+
     it('returns [] for a stored value that is no list', () => {
       window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify(singleProposal))
       expect(readPendingProposals(CONVERSATION_A)).toEqual([])

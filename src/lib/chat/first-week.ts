@@ -54,7 +54,8 @@ function slotDates({
 /**
  * The slots a `proposeEvent` proposal creates in the seven local days from its
  * date on, in date order: the same ones `createSeries` makes from the event
- * card's input. A weekly count is in weeks, so it never trims the first one.
+ * card's input, except that it leaves out one already started at Confirm. A
+ * weekly count is in weeks, so it never trims the first one.
  */
 export function firstWeekSlots(input: FirstWeekInput): readonly ProposalSlot[] {
   const { start, end } = input

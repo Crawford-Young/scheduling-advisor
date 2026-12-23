@@ -419,10 +419,11 @@ describe('WeekProposalPreview: what a session meets', () => {
     expect(movableLine()).toBeNull()
   })
 
-  it('counts an event of no length as meeting nothing', () => {
+  // The card's warning counts it too (`overlapsSlot`), so the two always agree.
+  it('counts an event of no length inside a session', () => {
     draw({ lookup: ready(timed('Reminder', DATE, '10:00', '10:00')) })
-    expect(overlapped()).toEqual([])
-    expect(movableLine()).toBeNull()
+    expect(overlapped()).toEqual([DATE])
+    expect(movableLine()).toBe('Overlaps an event you can move: Reminder (Mon).')
   })
 
   it('counts an event running over from the evening before', () => {
