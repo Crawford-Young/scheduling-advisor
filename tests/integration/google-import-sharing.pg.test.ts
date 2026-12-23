@@ -349,3 +349,122 @@ describe("Google's private flag wins over a looser Cybond level", () => {
     expect(row).toMatchObject({ visibility: 'friends', title: 'Dentist, moved' })
   })
 })
+
+const WEEKLY_ID = 'share0003'
+/** A weekly Thursday 07:00 UTC master. */
+const WEEKLY: GoogleEvent = {
+  id: WEEKLY_ID,
+  etag: '"1"',
+  status: 'confirmed',
+  summary: 'Swim',
+  location: 'The pool',
+  iCalUID: `${WEEKLY_ID}@google.com`,
+  start: { dateTime: '2027-01-07T07:00:00Z', timeZone: 'UTC' },
+  end: { dateTime: '2027-01-07T08:00:00Z', timeZone: 'UTC' },
+  recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TH'],
+}
+/**
+ * The same 07:00 Thursdays, now in Los Angeles (15:00 UTC). The stored rows'
+ * 07:00 UTC is Wednesday there, so only their stored zone names their day.
+ */
+const WEEKLY_WEST: GoogleEvent = {
+  ...WEEKLY,
+  etag: '"2"',
+  start: { dateTime: '2027-01-07T07:00:00-08:00', timeZone: 'America/Los_Angeles' },
+  end: { dateTime: '2027-01-07T08:00:00-08:00', timeZone: 'America/Los_Angeles' },
+}
+/** The rule moved from Thursday to Friday, same time and zone. */
+const WEEKLY_FRIDAY: GoogleEvent = {
+  ...WEEKLY,
+  etag: '"2"',
+  start: { dateTime: '2027-01-08T07:00:00Z', timeZone: 'UTC' },
+  end: { dateTime: '2027-01-08T08:00:00Z', timeZone: 'UTC' },
+  recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=FR'],
+}
+const SECOND_THURSDAY = new Date('2027-01-14T07:00:00Z')
+
+/** The first sync of the weekly master, then the person shares the series and every session. */
+async function importWeekly(): Promise<string> {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId: CAL,
+    summary: CAL,
+    timeZone: 'UTC',
+    accessRole: 'owner',
+    selected: true,
+  })
+  read.listGoogleEvents.mockResolvedValueOnce(listed([WEEKLY], 'token-1'))
+  expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+  const seriesId = await seriesIdOf(WEEKLY_ID)
+  const shared = { visibility: 'public', locationVisible: true } as const
+  await db.update(eventSeries).set(shared).where(eq(eventSeries.id, seriesId))
+  await db
+    .update(events)
+    .set(shared)
+    .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+  return seriesId
+}
+
+/** The person makes every upcoming session of the series private by hand. */
+async function hideUpcoming(seriesId: string): Promise<void> {
+  await db
+    .update(events)
+    .set({ visibility: 'private', locationVisible: false })
+    .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId), gt(events.startAt, LATER)))
+}
+
+/** The UTC calendar date of an instant. */
+function utcDate(at: Date): string {
+  return at.toISOString().slice(0, 10)
+}
+
+describe('a zone or weekday change keeps the sessions the person made stricter', () => {
+  it('a Google zone change keeps each hand-hidden session hidden', async () => {
+    const seriesId = await importWeekly()
+    await hideUpcoming(seriesId)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([WEEKLY_WEST], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(1)
+    // Every session moved to the new zone's 07:00, and none came back shared.
+    expect(rows.every((row) => row.startAt!.getUTCHours() === 15)).toBe(true)
+    expect(rows.filter((row) => row.visibility !== 'private' || row.locationVisible)).toEqual([])
+  })
+
+  it('a Google zone change west adds no second row beside a checked-in session', async () => {
+    const seriesId = await importWeekly()
+    const kept = await rowAt(seriesId, SECOND_THURSDAY)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, kept.id))
+    await db.insert(checkIns).values({
+      userId: OWNER,
+      eventId: kept.id,
+      seriesId,
+      occurredAt: SECOND_THURSDAY,
+      results: [],
+    })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([WEEKLY_WEST], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(1)
+    expect(rows.filter((row) => utcDate(row.startAt!) === utcDate(SECOND_THURSDAY))).toEqual([
+      expect.objectContaining({ id: kept.id, visibility: 'private' }),
+    ])
+  })
+
+  it('a Google weekday change keeps the hand-hidden sessions hidden on their new day', async () => {
+    const seriesId = await importWeekly()
+    await hideUpcoming(seriesId)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([WEEKLY_FRIDAY], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(1)
+    expect(rows.every((row) => row.startAt!.getUTCDay() === 5)).toBe(true)
+    expect(rows.filter((row) => row.visibility !== 'private' || row.locationVisible)).toEqual([])
+  })
+})

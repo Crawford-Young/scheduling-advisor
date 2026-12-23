@@ -2185,7 +2185,7 @@ describe('a Google update never loosens a session', () => {
     expect(plan.generations[0]).not.toHaveProperty('keptDays')
   })
 
-  it('writes each generated row no looser than its day’s floor, and leaves other days be', () => {
+  it('writes each generated row no looser than its day’s floor, or the strictest one', () => {
     const plan = rebuilt()
     const base = { userId: 'u1', seriesId: 's1', title: 'Gym' }
     const row = (iso: string, fields: object) => ({
@@ -2205,6 +2205,7 @@ describe('a Google update never loosens a session', () => {
       descriptionVisible: false,
       details: [note('n1', true)],
     })
+    // A day no removed row stood on (a weekday change): the strictest floor of the rebuild.
     const free = row('2027-01-13T12:00:00Z', { ...shared, details: [note('n1', true)] })
     const mark = at('2027-03-02T00:00:00Z')
     const out = withGenerations(
@@ -2227,9 +2228,75 @@ describe('a Google update never loosens a session', () => {
         details: [],
       },
       { ...friends, details: [note('n1', false)] },
-      free,
+      {
+        ...free,
+        visibility: 'busy',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [note('n1', false)],
+      },
     ])
   })
+
+  it('takes the stricter row whichever one the read lists first', () => {
+    const generation = (first: TargetEvent, second: TargetEvent) =>
+      planSync(
+        state({
+          firstSync: false,
+          items: [{ ...GYM, etag: '"new"' }],
+          links: map<LinkRow>([['gym0001', master]]),
+          series: map([['s1', seriesRow('s1')]]),
+          events: new Map([
+            [first.id, first],
+            [second.id, second],
+          ]),
+        }),
+      ).generations[0]!
+    const [, open] = s1('open', '2027-01-12T12:00:00Z', shared)
+    const [, hidden] = s1('hidden', '2027-01-12T20:00:00Z', {
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+    })
+    const floor = {
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      sharedBlockIds: new Set(),
+    }
+    const day = dayOf('2027-01-12T12:00:00Z')
+    expect(generation(open, hidden).floors).toEqual(new Map([[day, floor]]))
+    expect(generation(hidden, open).floors).toEqual(new Map([[day, floor]]))
+  })
+
+  it.each(['UTC', null])(
+    'keys the removed and kept rows by their day in the zone they stand in (%s), not the new one',
+    (timeZone) => {
+      // Stored in UTC (a null zone is UTC); Google's master now reads New York.
+      // 02:00 UTC is the day before there.
+      const late = '2027-01-12T02:00:00Z'
+      const checked = '2027-01-14T02:00:00Z'
+      const utcDay = (iso: string): string => [...localDayKeys('UTC', [at(iso).getTime()])][0]!
+      expect(utcDay(late)).not.toBe(dayOf(late))
+      const [generation] = planSync(
+        state({
+          firstSync: false,
+          items: [{ ...GYM, etag: '"new"' }],
+          links: map<LinkRow>([['gym0001', master]]),
+          series: map([['s1', seriesRow('s1', { timeZone })]]),
+          events: new Map([
+            s1('late', late, { ...shared, visibility: 'private' }),
+            s1('checked', checked, { ...shared, checkedIn: true }),
+          ]),
+        }),
+      ).generations
+      expect(generation!.series.timeZone).toBe(TZ)
+      expect(generation!.floors).toEqual(
+        new Map([[utcDay(late), { ...shared, visibility: 'private', sharedBlockIds: new Set() }]]),
+      )
+      expect(generation!.keptDays).toEqual(new Set([utcDay(checked)]))
+    },
+  )
 })
 
 describe('planSync: kind changes', () => {
@@ -4440,6 +4507,22 @@ describe('planSync: RDATE occurrences (#756)', () => {
       for (const at of MORNINGS) expect(kept.has(at.getTime())).toBe(true)
     })
 
+    it.each(['private', 'confidential'])(
+      'makes each rewritten RDATE row private when Google marks the master %s',
+      (visibility) => {
+        const p = planSync(
+          state({
+            now: RDATE_NOW,
+            firstSync: false,
+            items: [{ ...edited(), visibility }],
+            ...imported(),
+          }),
+        )
+        expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2', 'm3', 'm4', 'm5', 'm6'])
+        for (const u of p.eventUpdates) expect(u.fields).toMatchObject({ visibility: 'private' })
+      },
+    )
+
     it('drops a removed RDATE: its row and link go, a held row stays with its link detached', () => {
       const fixed = event('m4', { seriesId: 'sw', startAt: nov(4, 14), fixed: true })
       const p = planSync(
@@ -4885,6 +4968,29 @@ describe('planSync: RDATE occurrences (#756)', () => {
       expect(p.linkDeletes).toEqual(['weekend0001_x5'])
       const options = generationOptions(p.generations[0]!, RDATE_NOW)
       expect(options.skipStartAtMs?.has(movedTo.getTime())).toBe(true)
+    })
+
+    it('makes an adopted row private when Google marks the master so', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          fullList: true,
+          items: [{ ...WEEKEND, etag: '"w2"', visibility: 'confidential' }],
+          links: map<LinkRow>([
+            ['weekend0001', link('weekend0001', { kind: 'fallback' })],
+            [instanceId(nov(2, 14)), instance(nov(2, 14), 'i2')],
+          ]),
+          events: map([row('i2', nov(2, 14), { visibility: 'public' })]),
+        }),
+      )
+      expect(p.eventUpdates).toEqual([
+        {
+          id: 'i2',
+          fields: expect.objectContaining({ title: WEEKEND.summary, visibility: 'private' }),
+          adoption: true,
+        },
+      ])
     })
 
     it('marks an adopted row’s own Google edit as no adoption’s (#419)', () => {

@@ -573,15 +573,20 @@ function withinFloor(row: EventInsert, floor: SharingFloor): EventInsert {
   }
 }
 
-/** A generation's rows, each held to the floor of its local day (`SeriesGeneration.floors`). */
+/**
+ * A generation's rows, each held to the floor of its local day
+ * (`SeriesGeneration.floors`). A row on a day no removed row stood on (a
+ * weekday change, or a day past the old mark) takes the strictest floor of
+ * the rebuild, so a moved rule never loses a level the person set by hand.
+ */
 function flooredRows(generation: SeriesGeneration | undefined, rows: EventInsert[]): EventInsert[] {
   const floors = generation?.floors
   if (!floors || floors.size === 0) return rows
   const timeZone = generation.series.timeZone
+  const strictest = [...floors.values()].reduce(stricterFloor)
   return rows.map((row) => {
     const [day] = localDayKeys(timeZone, [row.startAt!.getTime()])
-    const floor = floors.get(day!)
-    return floor ? withinFloor(row, floor) : row
+    return withinFloor(row, floors.get(day!) ?? strictest)
   })
 }
 
@@ -2149,13 +2154,17 @@ export function planSync(input: SyncState): SyncPlan {
   }
 
   /**
-   * What a rebuilt series' clear leaves, by local day in its new zone: the
-   * days of the rows it keeps (`keptDays`, so no second row lands beside one
-   * whatever the new time), and the floor of the loose rows it removes
-   * (`floors`: upcoming, pending, unfixed, unchecked and named by no link), so
-   * the session written there again is never looser than the person left it.
+   * What a rebuilt series' clear leaves, by local day in the zone its rows
+   * stand in (the stored series', which a Google zone change has not yet
+   * replaced, as `skippedDays` keys them, #518): the days of the rows it keeps
+   * (`keptDays`, so no second row lands beside one whatever the new time or
+   * zone), and the floor of the loose rows it removes (`floors`: upcoming,
+   * pending, unfixed, unchecked and named by no link), so the session written
+   * there again is never looser than the person left it.
    */
   const rebuildHolds = (series: PlannedSeries): Pick<SeriesGeneration, 'floors' | 'keptDays'> => {
+    // A rebuild is always of a stored series (`updateSeries`); a null zone there is UTC.
+    const storedZone = state.series.get(series.id)!.timeZone
     const floors = new Map<string, SharingFloor>()
     for (const row of state.events.values()) {
       if (row.seriesId !== series.id || rowLinks.has(row.id) || row.startAt === null) continue
@@ -2163,11 +2172,11 @@ export function planSync(input: SyncState): SyncPlan {
       if (row.fixed || row.checkedIn === true) continue
       const floor = floorOf(row)
       if (floor === null) continue
-      const [day] = localDayKeys(series.timeZone, [row.startAt.getTime()])
+      const [day] = localDayKeys(storedZone, [row.startAt.getTime()])
       const prior = floors.get(day!)
       floors.set(day!, prior ? stricterFloor(prior, floor) : floor)
     }
-    return { floors, keptDays: localDayKeys(series.timeZone, clearKeptStarts(series.id)) }
+    return { floors, keptDays: localDayKeys(storedZone, clearKeptStarts(series.id)) }
   }
 
   const kept = keptStarts()
