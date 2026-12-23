@@ -77,7 +77,7 @@ describe('PrivacyPage', () => {
   it('says Cy can be sent the gear the person lists', () => {
     render(<PrivacyPage />)
     expect(document.body.textContent).toMatch(
-      /If you list gear on your profile page, Cy can look up that list, with the activity titles it sits under, when it helps you plan, and it is then sent to Anthropic too\./,
+      /If you list gear on your profile page, Cy can look up that list, with the activity titles it sits under, when it helps answer you, and it is then sent to Anthropic too\./,
     )
   })
 

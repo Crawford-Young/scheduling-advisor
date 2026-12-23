@@ -97,7 +97,7 @@ export default function PrivacyPage(): React.JSX.Element {
               the messages you send Cy and your weekly schedule context are sent to the AI provider
               that runs Cy, so Cy can reply. That is Anthropic. The Google user data section below
               says what the context holds. If you list gear on your profile page, Cy can look up
-              that list, with the activity titles it sits under, when it helps you plan, and it is
+              that list, with the activity titles it sits under, when it helps answer you, and it is
               then sent to Anthropic too.
             </li>
             <li>

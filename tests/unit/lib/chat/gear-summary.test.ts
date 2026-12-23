@@ -167,6 +167,17 @@ describe('getGearSummary', () => {
     }
   })
 
+  it('cleans before it cuts: invisible characters in front of a name do not use up its length', async () => {
+    const name = `${'\u{200b}'.repeat(80)}Kettlebell`
+    expect(await summaryOf({ sections: [], other: items(name) })).toBe('Other gear: "Kettlebell"')
+  })
+
+  it('drops a mark left bare by a control character in front of it', async () => {
+    expect(await summaryOf({ sections: [], other: items('\u{7}\u{301}Kettlebell') })).toBe(
+      'Other gear: "Kettlebell"',
+    )
+  })
+
   it('drops a combining mark that would sit on the opening quote, and keeps one on a letter', async () => {
     const acute = String.fromCodePoint(0x301)
     expect(
