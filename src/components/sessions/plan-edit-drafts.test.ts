@@ -78,6 +78,47 @@ describe('afterPlanEdit', () => {
     })
   })
 
+  describe('in a circuit part', () => {
+    type Part = Extract<SessionItem['dose'], { kind: 'circuit' }>['parts'][number]
+    const HOLD = { kind: 'hold', holds: 2, holdSec: 30 } as const
+    const LINE = { kind: 'line', x1: 10, y1: 50, x2: 90, y2: 50 } as const
+    const PART: Part = {
+      id: 'plank',
+      name: 'Plank',
+      dose: HOLD,
+      diagram: { alt: 'A straight line', shapes: [LINE] },
+    }
+    const circuitOf = (part: Part): SessionRoute =>
+      routeOf({ ...SQUAT, dose: { kind: 'circuit', rounds: 3, parts: [part], restSec: 60 } })
+
+    it.each<[string, Part]>([
+      ['an empty cue list', { ...PART, cues: [] }],
+      ['perSide off', { ...PART, dose: { ...HOLD, perSide: false } }],
+      [
+        'a diagram line with emphasis off',
+        { ...PART, diagram: { alt: 'A straight line', shapes: [{ ...LINE, emphasis: false }] } },
+      ],
+    ])('takes %s and leaving it out as the same dose', (_label, spelledOut) => {
+      const edits = { squat: DRAFT }
+      expect(afterPlanEdit(circuitOf(spelledOut), circuitOf(PART), edits, shown)).toEqual({
+        edits,
+        keepsCheckIn: true,
+      })
+    })
+
+    it('takes perSide turned off as a changed dose', () => {
+      const perSide = circuitOf({ ...PART, dose: { ...HOLD, perSide: true } })
+      const { edits, keepsCheckIn } = afterPlanEdit(
+        perSide,
+        circuitOf(PART),
+        { squat: DRAFT },
+        shown,
+      )
+      expect(edits.squat).toMatchObject({ status: null, note: 'Left knee sore' })
+      expect(keepsCheckIn).toBe(false)
+    })
+  })
+
   it('starts a changed dose from the plan with the note kept, and leaves it so in later edits', () => {
     const eased = routeOf({ ...SQUAT, dose: WALK.dose }, WALK)
     const fresh: ItemDraft = { status: null, values: ['5'], weight: '', note: 'Left knee sore' }

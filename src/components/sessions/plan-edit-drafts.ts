@@ -13,14 +13,15 @@ interface AfterPlanEdit {
 
 /**
  * A dose is plain JSON data, so its text with every object's keys in one order
- * is its value. A flag that is off says the same as one that is left out.
+ * is its value. A flag that is off, or an empty list, says the same as one that
+ * is left out.
  */
 function doseKey(item: SessionItem): string {
   return JSON.stringify(item.dose, (_key, value: unknown) =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
       ? Object.fromEntries(
           Object.entries(value)
-            .filter(([, entry]) => entry !== false)
+            .filter(([, entry]) => entry !== false && !(Array.isArray(entry) && entry.length === 0))
             .sort(([a], [b]) => (a < b ? -1 : 1)),
         )
       : value,
