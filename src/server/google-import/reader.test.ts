@@ -1,0 +1,57 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { readerFor } from '@/server/google-import/reader'
+import * as google from '@/server/services/impl/google-calendar-read'
+
+vi.mock('@/server/services/impl/google-calendar-read', () => ({
+  listGoogleCalendars: vi.fn(),
+  listGoogleEvents: vi.fn(),
+  listGoogleEventsByUid: vi.fn(),
+  getGoogleEvent: vi.fn(),
+  listGoogleInstances: vi.fn(),
+}))
+
+const USER = 'user-1'
+const CAL = 'crawford@example.com'
+const NOW = new Date('2026-01-05T12:00:00Z')
+
+beforeEach(() => vi.clearAllMocks())
+
+describe('readerFor google (cybond-specs#62)', () => {
+  const reader = readerFor(USER, 'google')
+
+  it('reads nothing until it is asked', () => {
+    for (const read of Object.values(google)) {
+      if (vi.isMockFunction(read)) expect(read).not.toHaveBeenCalled()
+    }
+  })
+
+  it('lists the person’s calendars', async () => {
+    vi.mocked(google.listGoogleCalendars).mockResolvedValue([{ id: CAL }])
+
+    expect(await reader.listCalendars()).toEqual([{ id: CAL }])
+    expect(google.listGoogleCalendars).toHaveBeenCalledExactlyOnceWith(USER)
+  })
+
+  it.each([
+    ['listEvents', 'listGoogleEvents', { calendarId: CAL, syncToken: null, now: NOW }],
+    ['listEventsByUid', 'listGoogleEventsByUid', { calendarId: CAL, iCalUID: 'uid@google.com' }],
+    ['getEvent', 'getGoogleEvent', { calendarId: CAL, eventId: 'e1' }],
+    [
+      'listInstances',
+      'listGoogleInstances',
+      { calendarId: CAL, eventId: 'e1', timeMin: NOW, timeMax: NOW },
+    ],
+  ] as const)('%s asks Google for the person', async (method, read, args) => {
+    const answer = { answered: method }
+    vi.mocked(google[read]).mockResolvedValue(answer as never)
+
+    expect(await reader[method](args as never)).toBe(answer)
+    expect(google[read]).toHaveBeenCalledExactlyOnceWith(USER, args)
+  })
+})
+
+describe('readerFor outlook (cybond-specs#62)', () => {
+  it('has no reader until Outlook can be connected', () => {
+    expect(() => readerFor(USER, 'outlook')).toThrow('Outlook calendars cannot be read yet')
+  })
+})

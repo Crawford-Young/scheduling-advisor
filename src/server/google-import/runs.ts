@@ -12,7 +12,7 @@ import {
   type SyncLifetime,
   type SyncNowTally,
 } from '@/lib/google-import'
-import { googleErrorFields } from '@/lib/google-error'
+import { importErrorFields } from '@/lib/import-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -106,7 +106,7 @@ async function syncEach(
     } catch (err) {
       failed += 1
       logger.error(
-        { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+        { userId, errorName: errorName(unwrapQueryError(err)), ...importErrorFields(err) },
         'Google calendar sync threw',
       )
     }
@@ -237,7 +237,7 @@ export async function syncIfStale(
     return { kind: 'ran', tally, deferred }
   } catch (err) {
     logger.error(
-      { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+      { userId, errorName: errorName(unwrapQueryError(err)), ...importErrorFields(err) },
       'Stale Google sync failed',
     )
     return { kind: 'error' }

@@ -2641,7 +2641,14 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
     expect(await linkOf('dentist0001', OTHER_CAL)).toBeUndefined()
 
     // Google moved the dentist out: the first calendar's backfill list no longer holds
-    // it, so it retires the link before any list filled its iCalUID.
+    // it, so it retires the link before any list filled its iCalUID. The list is empty,
+    // so the run before it asked and was not believed (cybond-specs#62).
+    read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({
+      kind: 'failed',
+      error: 'list:EmptyList',
+    })
+    expect(await linkOf('dentist0001')).toMatchObject({ state: 'active', releasedAt: null })
     read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
     await syncGoogleCalendar(OWNER, CAL, LATER)
     expect(await linkOf('dentist0001')).toMatchObject({

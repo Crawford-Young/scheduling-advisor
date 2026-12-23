@@ -163,6 +163,8 @@ interface Claimed {
   readonly adoptCursorLinkId: string | null
   /** The stored last summary, as the driver answers jsonb; its `mapperVersion` (#756). */
   readonly lastSummary: GoogleImportSummary | null
+  /** What the run before failed with; null when it did not. */
+  readonly lastError?: string | null
 }
 
 /** A colour a refresh already stored: no run reads calendarList for it. */
@@ -296,6 +298,7 @@ function play(scenario: Scenario): void {
               claimed.adoptCursorReleasedAt,
               claimed.adoptCursorLinkId,
               claimed.lastSummary,
+              claimed.lastError ?? null,
             ],
           ]
         : []
@@ -403,7 +406,7 @@ describe('the lease', () => {
         ' or "google_import_calendars"."sync_locked_until" < now()))' +
         ' returning "sync_locked_until", "sync_token", "first_synced_at", "time_zone",' +
         ' "background_color", "adopt_cursor_released_at", "adopt_cursor_link_id",' +
-        ' "last_summary"',
+        ' "last_summary", "last_error"',
     ])
     expect(proxy.calls[0]!.params).toEqual([USER, CAL, true])
     expect(read.listGoogleEvents).not.toHaveBeenCalled()
@@ -972,6 +975,69 @@ describe('the 410 resync', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(vi.mocked(planSync).mock.calls.map(([state]) => state.fullList)).toEqual([true, false])
+  })
+})
+
+describe('an empty full list (cybond-specs#62)', () => {
+  const EMPTY = 'list:EmptyList'
+  const FULL: Claimed = { ...LATER_RUN, syncToken: null }
+  /** A linked one-off starting at `start`, as the link read and the target read answer it. */
+  const standing = (start: string): Pick<Scenario, 'links' | 'targets'> => ({
+    links: [
+      [
+        'dentist',
+        'event',
+        'active',
+        EVENT,
+        null,
+        null,
+        null,
+        '"d"',
+        [],
+        null,
+        'dentist@google.com',
+      ],
+    ],
+    targets: [[EVENT, null, start, start, false, 'pending', false, false, ...SYNCED]],
+  })
+  const UPCOMING = standing('2026-01-07 20:30:00+00')
+
+  it('is an error the first time while imported events stand, and writes nothing', async () => {
+    play({ claimed: FULL, ...UPCOMING })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'failed', error: EMPTY })
+    const [write] = callsMatching(/^update "google_import_calendars" set "last_error" = /)
+    expect(write!.params[0]).toBe(EMPTY)
+    expect(batchCalls()).toEqual([])
+  })
+
+  it('is believed when the run right after it finds the same', async () => {
+    play({ claimed: { ...FULL, lastError: EMPTY }, ...UPCOMING })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { removed: 1 },
+    })
+  })
+
+  it('starts over after another failure in between', async () => {
+    play({ claimed: { ...FULL, lastError: 'list:GaxiosError' }, ...UPCOMING })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'failed', error: EMPTY })
+  })
+
+  it('is believed at once when no standing event would have been listed', async () => {
+    play({ claimed: FULL, ...standing('2025-11-01 20:30:00+00') })
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    play({ claimed: FULL })
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+  })
+
+  it('is no error as a list of changes', async () => {
+    play(UPCOMING)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
   })
 })
 

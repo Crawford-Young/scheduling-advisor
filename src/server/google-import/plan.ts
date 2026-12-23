@@ -880,6 +880,17 @@ export function needsUidBackfill(state: StoredState, now: Date, backfilled?: boo
 }
 
 /**
+ * Whether an empty full list would take events the calendar still holds away
+ * from the person (cybond-specs#62): some live link is one the list would have
+ * held. A provider that answers a broken read with an empty list looks the
+ * same as an emptied calendar, so the run asks again before it believes it.
+ */
+export function holdsListed(state: StoredState, now: Date): boolean {
+  const { from } = expansionWindow(now)
+  return [...state.links.values()].some((link) => isLive(link) && inListedWindow(link, state, from))
+}
+
+/**
  * Whether this run must list the calendar in full to remap its fallback masters
  * (#756): the stored summary predates the current mapper (`MAPPER_VERSION`) and
  * some fallback master is still live, so the new mapper may now repeat it (its

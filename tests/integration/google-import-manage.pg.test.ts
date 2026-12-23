@@ -250,6 +250,55 @@ describe('disconnectImport', () => {
     expect(await seriesUntil(ids.series)).toBeNull()
   })
 
+  it.each(['keep', 'remove'] as const)(
+    '%s: one provider’s disconnect leaves the other’s calendars, links and rows alone (cybond-specs#62)',
+    async (mode) => {
+      const OUTLOOK = 'outlook:AAMkAGI2'
+      await db.insert(googleImportCalendars).values({
+        userId: OWNER,
+        calendarId: OUTLOOK,
+        summary: 'Calendar',
+        accessRole: 'owner',
+        isPrimary: true,
+        selected: true,
+      })
+      const google = await seedImport()
+      const [meeting, series] = [await newEvent(), await newSeries()]
+      const occurrence = await newEvent({ seriesId: series, startAt: LATER })
+      await db
+        .insert(googleEventLinks)
+        .values([
+          link({ googleEventId: 'meeting', kind: 'event', eventId: meeting }, OUTLOOK),
+          link({ googleEventId: 'standup', kind: 'series', seriesId: series }, OUTLOOK),
+          link({ googleEventId: 'odd', kind: 'fallback', expandedThrough: EXPANDED }, OUTLOOK),
+        ])
+      expect(await hasSelectedImportCalendars(OWNER, 'outlook')).toBe(true)
+      expect((await listImportCalendars(OWNER, 'outlook')).map((c) => c.calendarId)).toEqual([
+        OUTLOOK,
+      ])
+
+      await disconnectImport(OWNER, mode, NOW, 'google')
+
+      expect(await hasSelectedImportCalendars(OWNER)).toBe(false)
+      expect(await calendarRow(OUTLOOK)).toMatchObject({ selected: true })
+      expect(await linkOf('meeting', OUTLOOK)).toMatchObject({ state: 'active' })
+      expect(await linkOf('standup', OUTLOOK)).toMatchObject({ state: 'active' })
+      expect(await linkOf('odd', OUTLOOK)).toMatchObject({ expandedThrough: EXPANDED })
+      expect(await seriesUntil(series)).toBeNull()
+      expect(await eventExists(google.upcoming)).toBe(mode === 'keep')
+      const keptGoogle = await linkOf('fixed')
+
+      await disconnectImport(OWNER, mode, NOW, 'outlook')
+
+      expect(await calendarRow(OUTLOOK)).toMatchObject({ selected: false })
+      expect(await eventExists(meeting)).toBe(mode === 'keep')
+      expect(await eventExists(google.fixed)).toBe(true)
+      expect(await linkOf('fixed')).toEqual(keptGoogle)
+      expect(await eventExists(occurrence)).toBe(mode === 'keep')
+      expect((await seriesUntil(series)) !== null).toBe(mode === 'remove')
+    },
+  )
+
   it('remove: deletes only what the sync could, and its links; fixed, past, completed stay', async () => {
     const ids = await seedImport()
     await disconnectImport(OWNER, 'remove', NOW)
