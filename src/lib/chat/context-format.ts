@@ -123,6 +123,11 @@ export function formatContextHabitLine(habit: ContextHabit): string {
   return `  [${habit.ref}] ${contextData(habit.title)} — ${contextData(habit.label)} · ${fit}`
 }
 
+// `formatSeriesLabel`'s time rendering — the context block is a fixed
+// convention (not user-preference-threaded), 24h keeps it compact/unambiguous
+// for the model.
+export const SERIES_LABEL_USE_24H = true
+
 export interface ContextSeries {
   /** The series' ref for this turn, never its id. */
   readonly ref: string

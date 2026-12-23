@@ -19,6 +19,14 @@ import {
 } from '@/server/chat-action-writes'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { cleanModelDetails } from '@/lib/chat/model-details'
+import { alreadyDoneForModel } from '@/lib/chat/already-done'
+import {
+  ALREADY_DELETED,
+  savedEntry,
+  savedProposal,
+  updateLeft,
+  type RetryTurn,
+} from '@/server/chat-retry-guard'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { CHAT_ROUTE_MAX_DURATION_S } from '@/lib/chat/reply-pending'
@@ -152,6 +160,16 @@ export const CONFIRMED_WRITE_USED_REFUSAL =
   'has already used it. To change another event, call proposeAction.'
 const CONFIRMED_WRITE_USED: ToolError = { error: CONFIRMED_WRITE_USED_REFUSAL }
 
+/**
+ * What the direct writes answer on a Retry of a cut-off reply: the first try
+ * may have saved the same change, and only a card is checked against that.
+ */
+export const RETRY_WRITE_REFUSAL =
+  'Nothing was changed: this turn retries a reply that was cut off, so every calendar change ' +
+  'goes through a card. Call proposeEvent for a new event, or proposeAction to change or ' +
+  'remove one.'
+const RETRY_WRITE: ToolError = { error: RETRY_WRITE_REFUSAL }
+
 /** What the chat request's own turn tells its tools (cybond-specs#52). */
 export interface ChatToolTurn {
   /**
@@ -169,6 +187,12 @@ export interface ChatToolTurn {
    * time), so "continue" never moves one twice.
    */
   readonly confirmed: readonly string[]
+  /**
+   * Set only when the turn retries a reply that was cut off: `since` is when
+   * its question was asked (`retrySince`). The direct writes then refuse, and
+   * each propose tool answers `AlreadyDone` for a change that is already saved.
+   */
+  readonly retry?: { readonly since: Date }
 }
 
 /** Keys of a template proposal that only the card needs. */
@@ -289,6 +313,8 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * change: once a call has written, or while one is in flight, any further
  * updateEvent or deleteEvent call refuses before any read. A call that ends in
  * an `{ error }` result frees the change again; one that throws does not.
+ * On a Retry of a cut-off reply (`turn.retry`) none of the four mutation tools
+ * writes, and a propose tool draws no card for a change that is already saved.
  */
 export function buildChatTools(
   userId: string,
@@ -300,6 +326,9 @@ export function buildChatTools(
   // Formats each reported event's `start` in the viewer's zone; its `now` is unused.
   const clock = contextClock(new Date(requestStartedMs), timeZone)
   const reported = (row: EventRow): WeekScheduleEvent => toWeekScheduleEvent(row, clock, refs)
+  const retry: RetryTurn | null = turn.retry
+    ? { userId, since: turn.retry.since, timeZone, refs }
+    : null
   // cybond-specs#52: updateEvent and deleteEvent run only in a [CONFIRM] turn,
   // and that line allows one change. The slot is taken before the first await,
   // so a parallel call finds it taken, and is given back only for an `{ error }`
@@ -309,6 +338,7 @@ export function buildChatTools(
   const confirmedWrite = async <T extends object>(
     write: () => Promise<T>,
   ): Promise<T | ToolError> => {
+    if (retry !== null) return RETRY_WRITE
     if (!turn.legacyConfirm) return UNCONFIRMED_WRITE
     if (changeTaken) return CONFIRMED_WRITE_USED
     changeTaken = true
@@ -401,28 +431,36 @@ export function buildChatTools(
           { expectedTitle, expectedStart },
           timeZone,
         )
-        if (isToolError(checked)) return checked
+        if (isToolError(checked)) {
+          const gone = retry !== null && operation === 'delete' && checked === NOT_FOUND
+          return gone ? ALREADY_DELETED : checked
+        }
         const target = checked.row
         const card = { entityType: 'event', entityId: checked.id, operation }
         const version = eventVersion(target)
         if (changes === undefined) return { ...card, ...deleteCardView(target, clock), version }
         const invalid = invalidChange(target, changes)
         if (invalid !== null) return { error: `Invalid change: ${invalid}` }
-        const view = updateCardView(target, changes, clock)
-        if (cleaned === undefined) return { ...card, ...view, changes, version }
-        // A present raw list always cleans to a present list.
-        const details = appendDetails(target.details, cleaned.details!)
+        // On a Retry, only what the event does not have yet is proposed.
+        const left =
+          retry === null
+            ? { changes, details: cleaned?.details }
+            : await updateLeft(retry, checked, changes, cleaned?.details)
+        if (isToolError(left)) return left
+        const view = updateCardView(target, left.changes, clock)
+        if (left.details === undefined) return { ...card, ...view, changes: left.changes, version }
+        const details = appendDetails(target.details, left.details)
         if (isToolError(details)) return details
         return {
           ...card,
           ...view,
-          changes: { ...changes, addDetails: cleaned.details },
+          changes: { ...left.changes, addDetails: left.details },
           version,
         }
       },
       toModelOutput: ({ input, output }) => ({
         type: 'json',
-        value: cardForModel(output, input.entityId),
+        value: alreadyDoneForModel(output) ?? cardForModel(output, input.entityId),
       }),
     }),
     // Many moves and deletes in one call (cybond-specs#60): a proposeAction
@@ -435,10 +473,11 @@ export function buildChatTools(
           timeZone,
           clock,
           confirmed: turn.confirmed,
+          retry: retry !== null,
         }),
       toModelOutput: ({ output }) => ({
         type: 'json',
-        value: changeProposalForModel(output),
+        value: alreadyDoneForModel(output) ?? changeProposalForModel(output),
       }),
     }),
     proposeEvent: tool({
@@ -446,7 +485,10 @@ export function buildChatTools(
       // Writes nothing: the card creates the event only when the user approves.
       // A template id resolves against the caller's own templates only, and
       // never reaches the card: it carries the blocks (fresh ids), colour and name.
+      // On a Retry, one that is already there since the question draws no card.
       execute: async ({ templateId, ...props }) => {
+        const saved = retry === null ? null : await savedProposal(retry, props)
+        if (saved !== null) return saved
         if (templateId === undefined) return props
         const template = await applyCyTemplate(templateId)
         if (template === null) return TEMPLATE_NOT_FOUND
@@ -461,7 +503,7 @@ export function buildChatTools(
       // blocks are not re-read (and paid for) on every later step of the loop.
       toModelOutput: ({ output }) => ({
         type: 'json',
-        value: slimProposalForModel(output),
+        value: alreadyDoneForModel(output) ?? slimProposalForModel(output),
       }),
     }),
     proposeMeasureEntry: tool({
@@ -470,8 +512,14 @@ export function buildChatTools(
         // The session-bound lookup: an id that is not the caller's reads as not found.
         const measure = await getCyMeasure(input.measureId)
         if (measure === null) return MEASURE_NOT_FOUND
-        return buildMeasureProposal(measure, input, localDateKey(new Date(), timeZone))
+        const proposal = buildMeasureProposal(measure, input, localDateKey(new Date(), timeZone))
+        if (retry === null || isToolError(proposal)) return proposal
+        return (await savedEntry(retry, measure, proposal)) ?? proposal
       },
+      toModelOutput: ({ output }) => ({
+        type: 'json',
+        value: alreadyDoneForModel(output) ?? (output as unknown as JSONValue),
+      }),
     }),
     // ── Mutation tools ──────────────────────────────────────────────────────
     // createEvent and createEvents are outside the advisor's list. updateEvent
@@ -479,6 +527,7 @@ export function buildChatTools(
     createEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.createEvent,
       execute: async (props) => {
+        if (retry !== null) return RETRY_WRITE
         const sharedDefault = await sharedDefaultFor(userId, props.details !== undefined)
         const input = withCleanDetails(props, sharedDefault)
         return isToolError(input) ? input : toEventToolResult(await createEvent(input), reported)
@@ -487,6 +536,7 @@ export function buildChatTools(
     createEvents: tool({
       ...CHAT_TOOL_DEFINITIONS.createEvents,
       execute: async (props) => {
+        if (retry !== null) return RETRY_WRITE
         const sharedDefault = await sharedDefaultFor(
           userId,
           props.events.some((event) => event.details !== undefined),

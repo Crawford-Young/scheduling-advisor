@@ -26,6 +26,7 @@ import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
+import { retrySince } from '@/lib/chat/retry-since'
 import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
 import { chatRequestSchema } from '@/lib/schemas/chat'
@@ -47,6 +48,7 @@ import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, storeChargedReply } from '@/server/queries/tokens'
+import { buildRetryNote } from '@/server/chat-retry-guard'
 import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
@@ -262,6 +264,11 @@ export async function POST(req: NextRequest): Promise<Response> {
   // Set under the lock, below: a line sent past a question that failed or was
   // cut off takes the paid path, so its reply answers that question too.
   let recordOnly = false
+  // The turn runs a question again whose reply was cut off, so the first try
+  // may have saved some of what it asked: a Retry that finds its message
+  // stored, or a card line that takes the paid path because the question
+  // before it was never answered. A new message is never one, whatever its words.
+  let retrying = false
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
   // Retry whose turn ended answered (a proxy's 502 after the route had the
@@ -304,6 +311,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(MESSAGE_STORED_BODY, { status: HTTP_CONFLICT })
     }
+    retrying = resent === 'stored' || isRecordOnlySignal(lastMessage.content)
   } catch (err) {
     await lock.release()
     throw err
@@ -366,12 +374,22 @@ export async function POST(req: NextRequest): Promise<Response> {
     // them back through the same table, so a ref means nothing to any other
     // request or user.
     const refs = createTurnRefs()
+    const contextBlock = await mode.buildContext(timeZone, refs)
+    // A Retry finishes what is missing and repeats nothing: its tools check
+    // what was saved since the question, and Cy reads what changed since, in a
+    // note after the context block. Built after it, so the context's refs keep
+    // their numbers; never in the system prompt, so the cached prefix holds.
+    const since = retrying ? retrySince(history) : undefined
+    const opening =
+      since === undefined
+        ? contextBlock
+        : `${contextBlock}\n\n${await buildRetryNote({ userId, since, timeZone, refs })}`
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
       // cybond-specs#52: the context block, built for this request only and
       // never stored, opens the newest user turn; the reply before that turn
       // carries the history's cache breakpoint.
-      messages: buildChatMessages(toModelTurns(history), await mode.buildContext(timeZone, refs)),
+      messages: buildChatMessages(toModelTurns(history), opening),
       // The stable, cached system prompt.
       instructions: buildChatInstructions(mode.buildSystem()),
       // cybond-specs#52: updateEvent and deleteEvent write only when the turn
@@ -388,6 +406,7 @@ export async function POST(req: NextRequest): Promise<Response> {
               .filter(({ role }) => role === 'user')
               .map(({ content }) => extractText(content)),
           ),
+          ...(since !== undefined && { retry: { since } }),
         }),
         mode.toolNames,
       ),

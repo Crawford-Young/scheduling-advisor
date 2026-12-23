@@ -11,6 +11,7 @@ import {
 } from '@/lib/chat/detail-summary'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
+  SERIES_LABEL_USE_24H,
   contextClock,
   formatContextDetailLine,
   formatContextEventLine,
@@ -20,10 +21,6 @@ import {
 } from '@/lib/chat/context-format'
 import type { TurnRefs } from '@/lib/chat/turn-refs'
 
-// `formatSeriesLabel`'s time rendering — the context block is a fixed
-// convention (not user-preference-threaded), 24h keeps it compact/unambiguous
-// for the model.
-const SERIES_LABEL_USE_24H = true
 // The repeating-series block (untracked event_series rows) has no natural time-window bound the way `eventLines` bounds itself to the
 // current week — cap the line count directly so an unbounded rule count can
 // never blow up the context block.

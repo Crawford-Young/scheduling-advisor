@@ -5,6 +5,7 @@ import {
   updateCardView,
   type ActionCardClock,
 } from '@/lib/chat/action-card-view'
+import { alreadyDone, type AlreadyDone } from '@/lib/chat/already-done'
 import { titleMatches } from '@/lib/chat/event-target'
 import {
   hasConfirmedChange,
@@ -34,6 +35,8 @@ interface ProposalOptions {
   readonly clock: ActionCardClock
   /** The summaries of the cards confirmed in this chat's replayed history. */
   readonly confirmed: readonly string[]
+  /** A Retry of a cut-off reply: a delete whose event is gone is done, not unknown. */
+  readonly retry?: boolean
 }
 
 /** One event the call names: deleted, or started at `to`. */
@@ -91,7 +94,8 @@ function judged(
   { title, to }: Named,
   options: ProposalOptions,
 ): ProposedChangeCard | LeftOutReason {
-  if (id === undefined || row === undefined) return 'unknown'
+  if (id === undefined) return 'unknown'
+  if (row === undefined) return options.retry && to === undefined ? 'done' : 'unknown'
   if (!titleMatches(row.title, title)) return 'mismatch'
   if (row.fixed) return 'fixed'
   if (to !== undefined) return moveCard(id, row, to, options)
@@ -109,13 +113,14 @@ function judged(
  * order, and what was left out; an error naming what was left out when no card
  * is left. A ref named twice is judged once, by its first mention: a later one
  * is a conflict when the first drew a card, and is not counted again when the
- * first was left out.
+ * first was left out. On a Retry, a call whose every change is already made is
+ * answered as done.
  */
 export async function proposeChatChanges(
   userId: string,
   input: ChangeProposalInput,
   options: ProposalOptions,
-): Promise<ChangeProposal | { readonly error: string }> {
+): Promise<ChangeProposal | { readonly error: string } | AlreadyDone> {
   const items = named(input).map((item) => ({ ...item, id: options.refs.events.idFor(item.ref) }))
   const ids = [...new Set(items.flatMap(({ id }) => (id === undefined ? [] : [id])))]
   const rows =
@@ -149,6 +154,10 @@ export async function proposeChatChanges(
       leftOutNote(reason, leftOut[reason].length),
     ),
   ]
-  if (cards.length === 0) return { error: [NO_CHANGE_LEFT, ...notes].join(' ') }
+  if (cards.length === 0) {
+    const text = [NO_CHANGE_LEFT, ...notes].join(' ')
+    const allDone = items.every(({ ref }) => leftOut.done.includes(ref))
+    return options.retry && allDone ? alreadyDone(text) : { error: text }
+  }
   return { cards, notes, leftOut }
 }

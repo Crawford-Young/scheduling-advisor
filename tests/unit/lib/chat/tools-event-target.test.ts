@@ -18,6 +18,8 @@ const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 
 vi.mock('@/db', () => ({ db: { select: mockSelect } }))
+// The Retry guard is tools-retry.test.ts's concern; its reads need the whole schema.
+vi.mock('@/server/chat-retry-guard', () => ({}))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
