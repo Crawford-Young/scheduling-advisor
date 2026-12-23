@@ -292,6 +292,8 @@ export interface EventFormDialogProps {
    * event not yet saved: the action re-reads the event by id.
    */
   readonly onSaveAsTemplate?: (name: string) => Promise<SaveTemplateResult>
+  /** Hands focus back to what opened the editor (`useReturnFocus`), when no Radix trigger did. */
+  readonly onCloseAutoFocus?: (event: Event) => void
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -765,6 +767,7 @@ export function EventFormDialog({
   seriesLink,
   myTemplates,
   onSaveAsTemplate,
+  onCloseAutoFocus,
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
@@ -1213,6 +1216,7 @@ export function EventFormDialog({
     <FormSheet
       open={open}
       onOpenChange={onOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       onSubmit={handleSubmit}
       title={dialogTitle}
       description={

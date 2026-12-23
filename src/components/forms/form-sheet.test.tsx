@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { FormSheet, type FormSheetProps } from './form-sheet'
@@ -36,6 +36,29 @@ function renderSheet(props: Partial<FormSheetProps> = {}): {
     </FormSheet>,
   )
   return { onOpenChange, onSubmit }
+}
+
+function focused(): HTMLElement {
+  return document.activeElement as HTMLElement
+}
+
+function ClosingSheet({
+  onCloseAutoFocus,
+}: Required<Pick<FormSheetProps, 'onCloseAutoFocus'>>): React.JSX.Element {
+  const [open, setOpen] = React.useState(true)
+  return (
+    <FormSheet
+      open={open}
+      onOpenChange={setOpen}
+      onSubmit={vi.fn()}
+      title="Edit event"
+      description="Edit event details."
+      footer={({ close }) => <button onClick={close}>Cancel</button>}
+      onCloseAutoFocus={onCloseAutoFocus}
+    >
+      <input aria-label="Title" />
+    </FormSheet>
+  )
 }
 
 describe('FormSheet', () => {
@@ -79,5 +102,44 @@ describe('FormSheet', () => {
     const form = screen.getByRole('textbox', { name: 'Title' }).closest('form') as HTMLElement
     expect(form).toHaveClass('overflow-y-auto', 'min-h-0', 'flex-1')
     expect(form).not.toContainElement(screen.getByRole('heading', { name: 'Edit event' }))
+  })
+
+  it('opens on the first field, not on the close button', async () => {
+    renderSheet()
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus())
+  })
+
+  it('skips a field that takes no focus', async () => {
+    renderSheet({
+      children: (
+        <>
+          <input type="hidden" name="id" />
+          <input aria-label="Locked" disabled />
+          <input aria-label="Title" />
+        </>
+      ),
+    })
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus())
+  })
+
+  it('keeps focus in the sheet when the form has nothing to focus', async () => {
+    renderSheet({ children: <p>Nothing to fill in</p> })
+    await waitFor(() => expect(screen.getByRole('dialog')).toContainElement(focused()))
+  })
+
+  it('tells its opener when to take focus back', async () => {
+    const user = userEvent.setup()
+    const onCloseAutoFocus = vi.fn()
+    render(<ClosingSheet onCloseAutoFocus={onCloseAutoFocus} />)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onCloseAutoFocus).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps the fields and the close button clear of a landscape notch', () => {
+    renderSheet()
+    expect(screen.getByRole('dialog')).toHaveClass(
+      'pr-[env(safe-area-inset-right)]',
+      'pl-[env(safe-area-inset-left)]',
+    )
   })
 })

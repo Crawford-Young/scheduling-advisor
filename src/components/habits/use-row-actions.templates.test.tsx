@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventTemplatesProvider } from '@/components/events/event-templates-context'
@@ -43,8 +43,8 @@ const DENTIST: EventActionsRow = {
   imported: false,
 }
 
-function Row(): React.JSX.Element {
-  const { openEdit, dialogs } = useEventActions({ event: DENTIST })
+function Row({ tracked = false }: { readonly tracked?: boolean }): React.JSX.Element {
+  const { openEdit, dialogs } = useEventActions({ event: DENTIST, tracked })
   return (
     <>
       <button onClick={openEdit}>Edit</button>
@@ -89,5 +89,31 @@ describe('useEventActions: templates, as the calendar offers them (#799)', () =>
     await user.click(screen.getByRole('button', { name: 'Edit' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /save as template/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('useEventActions: the calendar’s editor on the Events page (#799)', () => {
+  it('offers Remind me on a tracked event with no reminder yet', async () => {
+    const user = userEvent.setup()
+    render(<Row tracked />)
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByRole('combobox', { name: 'Remind me' })).toBeInTheDocument()
+  })
+
+  it('leaves Remind me out on an event that is not tracked', async () => {
+    const user = userEvent.setup()
+    render(<Row />)
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.queryByRole('combobox', { name: 'Remind me' })).not.toBeInTheDocument()
+  })
+
+  it('opens on the title and hands focus back to the row when it closes', async () => {
+    const user = userEvent.setup()
+    render(<Row />)
+    const opener = screen.getByRole('button', { name: 'Edit' })
+    await user.click(opener)
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(opener).toHaveFocus())
   })
 })

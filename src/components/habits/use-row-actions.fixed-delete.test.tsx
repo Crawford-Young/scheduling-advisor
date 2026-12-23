@@ -67,7 +67,7 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
 }
 
 function Harness({ event }: { readonly event: EventActionsRow }): React.JSX.Element {
-  const { openDelete, dialogs } = useEventActions({ event })
+  const { openDelete, dialogs } = useEventActions({ event, tracked: false })
   return (
     <main>
       <button type="button" onClick={openDelete}>

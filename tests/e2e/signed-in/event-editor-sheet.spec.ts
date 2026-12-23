@@ -3,6 +3,7 @@ import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
   createSession,
+  deleteEventOf,
   deleteSession,
   deleteUser,
   eventsWithDetailsOf,
@@ -63,6 +64,8 @@ test.beforeEach(async ({ context, baseURL }) => {
     endAt: new Date(start + HOUR_MS),
     color: 'green',
     details: [],
+    // A tracked event has one field more, Remind me.
+    tracked: true,
   })
   await seedTemplates(userId, [
     {
@@ -100,6 +103,11 @@ function eventDay(): number {
 async function storedTitles(): Promise<string[]> {
   if (userId === null) throw new Error('No signed-in user; beforeEach did not run')
   return (await eventsWithDetailsOf(userId)).map((event) => event.title)
+}
+
+async function deleteStoredEvents(): Promise<void> {
+  if (userId === null) throw new Error('No signed-in user; beforeEach did not run')
+  for (const event of await eventsWithDetailsOf(userId)) await deleteEventOf(userId, event.id)
 }
 
 async function settle(page: Page): Promise<void> {
@@ -167,6 +175,9 @@ for (const viewport of VIEWPORTS) {
           w: width,
           h: viewport.height,
         })
+        // Typing lands in the title, not on the X.
+        await expect(sheet.getByRole('textbox', { name: 'Title' })).toBeFocused()
+        await expect(sheet.getByRole('combobox', { name: 'Remind me' })).toBeVisible()
         // The buttons stay in view whatever the fields' scroll; the X takes a thumb.
         for (const name of ['Cancel', 'Save']) {
           await expect(sheet.getByRole('button', { name, exact: true })).toBeInViewport({
@@ -186,6 +197,22 @@ for (const viewport of VIEWPORTS) {
       expect(events).toBe(calendar)
     })
 
+    test('a refused save leaves the buttons clear of its notice', async ({ page }) => {
+      const sheet = await openEditor(page, 'events')
+      await restingBox(sheet)
+      // Gone since the page was read, so the save is refused and the sheet stays.
+      await deleteStoredEvents()
+      const save = sheet.getByRole('button', { name: 'Save', exact: true })
+      await save.click()
+      const notice = page.locator('[data-sonner-toast]', { hasText: 'Could not save event' })
+      await expect(notice).toBeVisible()
+      await expect(async () => {
+        const top = (await save.boundingBox())?.y ?? 0
+        const box = await notice.boundingBox()
+        expect((box?.y ?? Infinity) + (box?.height ?? 0)).toBeLessThanOrEqual(top)
+      }).toPass({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+    })
+
     for (const from of ENTRY_POINTS) {
       test(`a change made from ${from} is saved`, async ({ page }) => {
         const renamed = `${EVENT_TITLE}, moved`
@@ -199,13 +226,28 @@ for (const viewport of VIEWPORTS) {
   })
 }
 
+test('Escape closes the sheet and hands focus back to the row', async ({ page }) => {
+  const sheet = await openEditor(page, 'events')
+  await restingBox(sheet)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect(page.getByRole('button', { name: `Edit event: ${EVENT_TITLE}` })).toBeFocused()
+})
+
 for (const theme of THEMES) {
-  test(`the sheet has no axe violations in ${theme}`, async ({ page }) => {
-    await setTheme(page, theme)
-    const sheet = await openEditor(page, 'events')
-    await restingBox(sheet)
-    expect(await axeViolations(page)).toEqual([])
-  })
+  for (const viewport of VIEWPORTS) {
+    for (const from of ENTRY_POINTS) {
+      test(`the sheet from ${from} has no axe violations at ${viewport.width}px in ${theme}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport)
+        await setTheme(page, theme)
+        const sheet = await openEditor(page, from)
+        await restingBox(sheet)
+        expect(await axeViolations(page)).toEqual([])
+      })
+    }
+  }
 }
 
 async function setTheme(page: Page, theme: Theme): Promise<void> {

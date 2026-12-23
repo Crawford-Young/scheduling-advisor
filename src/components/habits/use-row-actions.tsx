@@ -268,6 +268,8 @@ export interface EventActionsRow {
 
 export interface UseEventActionsArgs {
   readonly event: EventActionsRow
+  /** Tracked as the row shows it now; the edit dialog offers Remind me to a tracked event. */
+  readonly tracked: boolean
   /** Display event times as 24-hour in the event dialog. */
   readonly use24h?: boolean
   /** Account default for the Shared flag of blocks added in the edit dialog. */
@@ -292,6 +294,7 @@ export interface UseEventActionsResult {
  */
 export function useEventActions({
   event,
+  tracked,
   use24h,
   shareDetailsByDefault,
 }: UseEventActionsArgs): UseEventActionsResult {
@@ -405,6 +408,7 @@ export function useEventActions({
           open
           mode="edit"
           onOpenChange={setEditOpen}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
@@ -428,6 +432,7 @@ export function useEventActions({
             description: event.description ?? undefined,
             fixed: seededFixed,
             details: seededDetails,
+            tracked,
             remindMinutesBefore: event.remindMinutesBefore,
           }}
         />
@@ -450,6 +455,7 @@ export function useEventActions({
     completeLabel,
     handleComplete,
     openEdit: () => {
+      returnFocus.remember()
       setSeededFixed(event.fixed)
       setSeededSharing(sharingSeed(event))
       setSeededDetails(event.details)
@@ -899,6 +905,7 @@ export function useSeriesActions({
           open
           mode="edit"
           onOpenChange={setEditOpen}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
@@ -938,6 +945,7 @@ export function useSeriesActions({
   return {
     isPending,
     openEdit: () => {
+      returnFocus.remember()
       setSeed(buildSeriesSeed(series))
       setSeededFlags(seriesFlags(series))
       setSeededSharing(sharingSeed(series))

@@ -174,7 +174,7 @@ export function useOneOffEntry(
     updateEvent({ id: event.id, tracked: next }),
   )
   const { completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
-    useEventActions({ event, use24h, shareDetailsByDefault })
+    useEventActions({ event, tracked, use24h, shareDetailsByDefault })
   return {
     tracked,
     toggleTracked,
