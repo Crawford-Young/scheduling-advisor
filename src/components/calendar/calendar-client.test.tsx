@@ -2677,7 +2677,7 @@ describe('CalendarClient — New menu Event Repeat on', () => {
     }
   }
 
-  it('offers Repeat on in the Add dialog but not in the edit dialog', async () => {
+  it('offers Repeat on in the create dialog but not in the edit dialog', async () => {
     const user = userEvent.setup()
     renderClient()
 

@@ -79,7 +79,7 @@ describe('MeLoading profile card', () => {
     expect(placeholders).toHaveLength(5)
     for (const placeholder of placeholders) {
       expect(placeholder).toHaveClass('bg-surface-raised')
-      expect(placeholder).not.toHaveClass('bg-muted')
+      expect(placeholder).not.toHaveClass('bg-surface')
     }
   })
 })
