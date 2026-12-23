@@ -8,9 +8,7 @@ import { auth } from '@/auth'
 import { env } from '@/env'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit } from '@/lib/redis'
-import { logger } from '@/lib/logger'
 import { sameOriginPathOr } from '@/lib/same-origin-path'
-import { decryptToken } from '@/lib/token-crypto'
 import {
   CALENDAR_CONNECT_SCOPE,
   CALENDAR_IMPORT_CONNECT_SCOPE,
@@ -25,9 +23,9 @@ import {
   sealConnect,
 } from '@/server/connections/connect-cookie'
 import { googleConnectUrl } from '@/server/connections/google-oauth'
+import { revokeAtGoogle } from '@/server/connections/google-revoke'
 import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
-import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
 // `redirectTo` is the client's value, so only its type is checked here; which
@@ -37,7 +35,6 @@ const MAX_REDIRECT_BYTES = 1024
 const redirectToSchema = z.string().refine((path) => Buffer.byteLength(path) <= MAX_REDIRECT_BYTES)
 const PROVIDER = 'google'
 const MS_PER_SECOND = 1000
-const REVOKE_TIMEOUT_MS = 10_000
 
 /** Google's consent for a calendar alone (cybond-specs#63): it cannot sign anyone in. */
 async function startConnect(userId: string, returnTo: string, scope: string): Promise<never> {
@@ -77,22 +74,10 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
   await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
 }
 
-/** Ends a grant at Google. A failure is logged only: Cybond has already forgotten the token. */
-async function revokeAtGoogle(userId: string, encryptedToken: string): Promise<void> {
-  try {
-    // Token travels in the POST body — request URLs are not secret-safe.
-    const response = await fetch(googleRevokeUrl(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ token: decryptToken(encryptedToken) }),
-      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
-    })
-    if (!response.ok) {
-      logger.error({ status: response.status, userId }, 'Google refused a token revoke')
-    }
-  } catch (err) {
-    logger.error({ err, userId }, 'Google token revoke failed; the local tokens are already gone')
-  }
+/** How a disconnect ended. Cybond has forgotten the calendar either way. */
+export interface GoogleDisconnectResult {
+  /** True when Google may still list Cybond, so the person is told how to end that. */
+  readonly leftAtGoogle: boolean
 }
 
 /**
@@ -106,7 +91,7 @@ async function revokeAtGoogle(userId: string, encryptedToken: string): Promise<v
  * cleared (#407): Settings offers it while a calendar is still selected. Its own
  * limiter, failing open, so other actions' bursts never block it.
  */
-export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
+export async function disconnectGoogleCalendar(input?: unknown): Promise<GoogleDisconnectResult> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const limit = await checkRateLimit(session.user.id, { limiter: googleDisconnectRatelimit })
@@ -115,9 +100,10 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
-  const forgotten = await deleteGoogleConnection(userId)
-  await Promise.all(forgotten.map((token) => revokeAtGoogle(userId, token)))
+  const { tokens, unknown } = await deleteGoogleConnection(userId)
+  const revoked = await Promise.all(tokens.map((token) => revokeAtGoogle(userId, token)))
   // After the tokens: access stops first, and a failed import step can be retried.
   await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
   revalidatePath('/', 'layout')
+  return { leftAtGoogle: unknown || revoked.includes(false) }
 }

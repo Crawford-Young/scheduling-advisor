@@ -5,6 +5,7 @@ import { hasCalendarScopes } from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { googleAuthorizeUrl, googleTokenUrl } from '@/server/services/impl/google-api-root'
 import { challengeOf, type ConnectTicket } from './connect-cookie'
+import type { RefusedGrant } from './google-revoke'
 import { claimsOf } from './id-token'
 
 // The Google consent for a calendar connection (cybond-specs#63): code flow with
@@ -71,8 +72,17 @@ export interface GoogleGrant {
   readonly scopes: string
 }
 
-export type GoogleExchange =
-  { readonly grant: GoogleGrant } | { readonly refused: GoogleConnectRefusal }
+interface GrantedExchange {
+  readonly grant: GoogleGrant
+}
+
+interface RefusedExchange {
+  readonly refused: GoogleConnectRefusal
+  /** What Google granted all the same, for the caller to hand back. */
+  readonly unwanted?: RefusedGrant
+}
+
+export type GoogleExchange = GrantedExchange | RefusedExchange
 
 export interface GoogleExchangeArgs {
   readonly code: string
@@ -147,7 +157,10 @@ export async function exchangeGoogleCode(args: GoogleExchangeArgs): Promise<Goog
   const { access_token, refresh_token, expires_in, scope, id_token } = answer.data
   const providerAccountId = subjectOf(id_token, args)
   if (providerAccountId === null) return failed('id-token', status)
-  if (refresh_token === undefined || !hasCalendarScopes(scope)) return { refused: 'no-access' }
+  if (refresh_token === undefined || !hasCalendarScopes(scope)) {
+    const token = refresh_token ?? access_token
+    return { refused: 'no-access', unwanted: { providerAccountId, token } }
+  }
   return {
     grant: {
       providerAccountId,
