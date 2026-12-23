@@ -14,6 +14,7 @@ import {
   type SeriesEditResult,
 } from '@/server/core/series-edit'
 import { everyRowWritable, moveEventRows } from '@/server/event-moves'
+import { freedColumns, refillFreedDays } from '@/server/freed-days'
 import { sessionUserId } from '@/server/session-user'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
@@ -116,7 +117,11 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   return { data: updated }
 }
 
-/** Deletes the selected events in one statement: all of them, or none (#247). */
+/**
+ * Deletes the selected events in one statement: all of them, or none (#247). The
+ * days its fixed rows held of a live imported series come back, as after a
+ * single delete (#1119).
+ */
 export async function deleteEvents(input: unknown): Promise<Result<{ readonly count: number }>> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
@@ -130,8 +135,9 @@ export async function deleteEvents(input: unknown): Promise<Result<{ readonly co
   const deleted = await db
     .delete(events)
     .where(writableRows(userId, ids, allowFixed))
-    .returning({ id: events.id })
+    .returning(freedColumns())
   if (deleted.length !== ids.length) return { error: NOT_FOUND }
+  await refillFreedDays(userId, deleted)
 
   revalidateCalendar()
   logger.info({ userId, count: deleted.length }, 'Events deleted')

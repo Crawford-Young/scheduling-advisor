@@ -111,24 +111,20 @@ function leftBehindBy(released: ReturnType<typeof endedCopy>['released']): SQL |
 }
 
 /**
- * The live series whose day a fixed event of an ended copy holds, null for one
- * that is not fixed: a column of the event's own DELETE (#1119), so a delete
- * that frees no day costs no statement more.
+ * The imported series whose day a fixed event of an ended copy holds, null for
+ * one that is not fixed: a column of the event's own DELETE (#1119), so a delete
+ * that frees no day costs no statement more. As the hold itself
+ * (`releasedRowStarts`), it asks nothing of the series' own link: a deselect
+ * releases that one while its series keeps generating.
  */
-export function heldSeriesIds(): SQL<string[] | null> {
+export function heldDaySeriesIds(): SQL<string[] | null> {
   const { released, on } = endedCopy()
-  const live = db
+  const holding = db
     .selectDistinct({ id: googleEventLinks.seriesId })
     .from(googleEventLinks)
     .innerJoin(released, on)
-    .where(
-      and(
-        eq(googleEventLinks.kind, 'series'),
-        isNull(googleEventLinks.releasedAt),
-        leftBehindBy(released),
-      ),
-    )
-  return sql`case when ${events.fixed} then array(${live}) end`
+    .where(and(eq(googleEventLinks.kind, 'series'), leftBehindBy(released)))
+  return sql`case when ${events.fixed} then array(${holding}) end`
 }
 
 /**

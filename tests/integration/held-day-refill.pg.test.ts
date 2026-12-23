@@ -8,8 +8,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 
-import { and, asc, eq, gte, lt } from 'drizzle-orm'
+import { and, asc, eq, gte, lt, sql } from 'drizzle-orm'
+import { auth } from '@/auth'
 import { db } from '@/db'
 import {
   checkIns,
@@ -19,11 +22,14 @@ import {
   googleImportCalendars,
   users,
 } from '@/db/schema'
+import { logger } from '@/lib/logger'
+import { deleteEvents } from '@/server/actions/event-bulk'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
+import { setImportCalendarSelected } from '@/server/google-import/manage'
 import { resetDatabase } from '../e2e/support/database'
-import { recordSql, restoreFetch } from './support/race'
+import { justBefore, recordSql, restoreFetch, statementsOf } from './support/race'
 
 const OWNER = '8f000000-0000-4000-8000-00000000008f'
 const STRANGER = '90000000-0000-4000-8000-000000000090'
@@ -35,6 +41,9 @@ const RELEASED_AT = new Date('2027-01-05T12:00:00Z')
 const HOUR_MS = 3_600_000
 const DAY_MS = 24 * HOUR_MS
 const NOON = 12
+/** How the refill's one write begins (src/server/guarded-generation.ts). */
+const REFILL_WRITE = 'with claimed'
+const EVENTS_DELETE = 'delete from "events"'
 /** `hour` o'clock UTC on the `n`th day from here. */
 const at = (n: number, hour: number): Date =>
   new Date(Math.ceil(Date.now() / DAY_MS) * DAY_MS + n * DAY_MS + hour * HOUR_MS)
@@ -130,9 +139,14 @@ const markOf = async (id: string) =>
 beforeAll(async () => {
   await resetDatabase()
 })
-afterEach(restoreFetch)
+afterEach(() => {
+  restoreFetch()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 beforeEach(async () => {
+  vi.mocked(auth).mockResolvedValue({ user: { id: OWNER } } as never)
   await db.delete(users)
   await db.insert(users).values([
     { id: OWNER, email: 'owner@example.test' },
@@ -226,11 +240,13 @@ describe('deleting a row that holds a day of the live series', () => {
     ],
     [
       'a copy Google has ended as well',
-      () =>
-        db
+      async ({ live }) => {
+        await db
           .update(googleEventLinks)
           .set({ releasedAt: RELEASED_AT, state: 'detached' })
-          .where(eq(googleEventLinks.googleEventId, LIVE_MASTER)),
+          .where(eq(googleEventLinks.googleEventId, LIVE_MASTER))
+        await db.update(eventSeries).set({ until: new Date() }).where(eq(eventSeries.id, live))
+      },
     ],
     ['an occurrence of its own moved there', ({ live }) => newRow(live, at(3, 20))],
     [
@@ -319,5 +335,215 @@ describe('deleting a row that holds a day of the live series', () => {
 
     expect(sent).toHaveLength(1)
     expect(await everyRow()).toEqual(others)
+  })
+})
+
+describe('a series that keeps generating once its calendar is deselected', () => {
+  it('gets its day back too', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const kept = await newRow(ended, at(3, 9))
+    await generateEvents(OWNER)
+    await setImportCalendarSelected(OWNER, LIVE_CAL, false, new Date())
+    expect(await startsOn(live, 3)).toEqual([])
+
+    expect(await deleteEventFor(OWNER, { id: kept })).toEqual(DELETED)
+
+    expect(await startsIn(live, at(2, 0), at(5, 0))).toEqual(
+      iso(at(2, NOON), at(3, NOON), at(4, NOON)),
+    )
+  })
+})
+
+describe('a day the clocks change', () => {
+  it('is filled from its own midnight to the next, an hour short', async () => {
+    // New York goes to summer time on 2027-03-14, a day of 23 hours.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-03-01T12:00:00Z') })
+    const { live, ended } = await importMeeting(OWNER, {
+      timeZone: 'America/New_York',
+      startMinutes: 30,
+    })
+    // 23:30 on the 14th there.
+    const kept = await newRow(ended, new Date('2027-03-15T03:30:00Z'))
+    await generateEvents(OWNER)
+    const nextDay = new Date('2027-03-15T04:30:00Z')
+    await db.delete(events).where(and(eq(events.seriesId, live), eq(events.startAt, nextDay)))
+
+    expect(await deleteEventFor(OWNER, { id: kept })).toEqual(DELETED)
+
+    // 00:30 on the 13th, 14th and 16th; the 15th is as the person left it.
+    const around = [new Date('2027-03-13T00:00:00Z'), new Date('2027-03-17T00:00:00Z')] as const
+    expect(await startsIn(live, ...around)).toEqual([
+      '2027-03-13T05:30:00.000Z',
+      '2027-03-14T05:30:00.000Z',
+      '2027-03-16T04:30:00.000Z',
+    ])
+  })
+})
+
+/** Holds the first `count` refill writes back until every one of them is ready to go. */
+function refillsMeet(count: number): () => number {
+  const plain = globalThis.fetch
+  let waiting = 0
+  let open = (): void => undefined
+  const all = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  globalThis.fetch = async (input, init) => {
+    if (statementsOf(init).some((text) => text.startsWith(REFILL_WRITE))) {
+      waiting += 1
+      if (waiting === count) open()
+      await all
+    }
+    return plain(input, init)
+  }
+  return () => waiting
+}
+
+describe('another write to the series lands before the refill’s own', () => {
+  it('fills both days of two deletes at once, each day once', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const kept = [await newRow(ended, at(3, 9)), await newRow(ended, at(5, 9))]
+    await generateEvents(OWNER)
+    const writes = refillsMeet(kept.length)
+
+    const answers = await Promise.all(kept.map((id) => deleteEventFor(OWNER, { id })))
+
+    expect(answers).toEqual([DELETED, DELETED])
+    // The two, and the one more of the delete that lost.
+    expect(writes()).toBe(3)
+    expect(await startsIn(live, at(2, 0), at(7, 0))).toEqual(
+      iso(...[2, 3, 4, 5, 6].map((n) => at(n, NOON))),
+    )
+  })
+
+  it('fills the day after a sweep moved the mark', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const kept = await newRow(ended, at(3, 9))
+    await generateEvents(OWNER)
+    const mark = await markOf(live)
+    const swept = justBefore(REFILL_WRITE, () => generateEvents(OWNER))
+
+    expect(await deleteEventFor(OWNER, { id: kept })).toEqual(DELETED)
+
+    expect(swept()).toBe(true)
+    expect(+(await markOf(live))!).toBeGreaterThan(+mark!)
+    expect(await startsIn(live, at(2, 0), at(5, 0))).toEqual(
+      iso(at(2, NOON), at(3, NOON), at(4, NOON)),
+    )
+  })
+
+  it('leaves the day to an occurrence that write put there', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const kept = await newRow(ended, at(3, 9))
+    await generateEvents(OWNER)
+    // The rule edit rebuilds the freed day itself, at the new time.
+    const edited = justBefore(REFILL_WRITE, () =>
+      updateSeriesFor(OWNER, { id: live, startMinutes: 13 * 60 }),
+    )
+
+    expect(await deleteEventFor(OWNER, { id: kept })).toEqual(DELETED)
+
+    expect(edited()).toBe(true)
+    expect(await startsIn(live, at(2, 0), at(5, 0))).toEqual(iso(at(2, 13), at(3, 13), at(4, 13)))
+  })
+})
+
+describe('deleting a selection', () => {
+  it('fills every day the selected rows held, in one write for the series', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const ids = [
+      await newRow(ended, at(2, 9)),
+      // Two on one day, which an all-day one holds as well.
+      await newRow(ended, at(4, 9)),
+      await newRow(ended, at(4, 18)),
+      await newRow(ended, at(4, 0), { allDay: true, endAt: new Date(+at(6, 0) - 1) }),
+      await newRow(null, at(4, 20), { fixed: false }),
+    ]
+    const left = await newRow(ended, at(7, 9))
+    await generateEvents(OWNER)
+    expect(await startsIn(live, at(1, 0), at(9, 0))).toEqual(
+      iso(at(1, NOON), at(3, NOON), at(6, NOON), at(8, NOON)),
+    )
+
+    const sent = recordSql()
+    expect(await deleteEvents({ ids, allowFixed: true })).toEqual({ data: { count: ids.length } })
+    restoreFetch()
+
+    expect(sent.filter((text) => text.startsWith(EVENTS_DELETE))).toHaveLength(1)
+    expect(sent.filter((text) => text.startsWith(REFILL_WRITE))).toHaveLength(1)
+    // The row that was not selected still holds its day.
+    expect(await startsIn(live, at(1, 0), at(9, 0))).toEqual(
+      iso(...[1, 2, 3, 4, 5, 6, 8].map((n) => at(n, NOON))),
+    )
+    expect((await everyRow()).map((row) => row.id)).toContain(left)
+  })
+
+  it('does not bring back an occurrence of the live series selected with the row', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    await generateEvents(OWNER)
+    const [own] = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(and(eq(events.seriesId, live), eq(events.startAt, at(3, NOON))))
+    const ids = [own!.id, await newRow(ended, at(3, 9))]
+
+    expect(await deleteEvents({ ids, allowFixed: true })).toEqual({ data: { count: 2 } })
+
+    expect(await startsOn(live, 3)).toEqual([])
+  })
+
+  it('leaves everything as it was without the confirmation', async () => {
+    const { ended } = await importMeeting(OWNER)
+    const ids = [await newRow(ended, at(3, 9))]
+    await generateEvents(OWNER)
+    const before = await everyRow()
+
+    expect(await deleteEvents({ ids })).toHaveProperty('error')
+
+    expect(await everyRow()).toEqual(before)
+  })
+
+  it('sends its read and its DELETE alone when no row held a day', async () => {
+    const { ended } = await importMeeting(OWNER)
+    await generateEvents(OWNER)
+    const ids = [
+      await newRow(null, at(3, 9)),
+      await newRow(ended, at(4, 9), { fixed: false }),
+      await newRow(ended, new Date(Date.now() - 2 * HOUR_MS)),
+    ]
+
+    const sent = recordSql()
+    expect(await deleteEvents({ ids, allowFixed: true })).toEqual({ data: { count: 3 } })
+
+    expect(sent).toHaveLength(2)
+  })
+})
+
+describe('a refill Postgres refuses', () => {
+  const dropRefusal = () => db.execute(sql`drop function if exists refuse_refill() cascade`)
+  afterEach(dropRefusal)
+
+  it.each<[string, (id: string) => Promise<unknown>, unknown]>([
+    ['one event', (id) => deleteEventFor(OWNER, { id }), DELETED],
+    ['a selection', (id) => deleteEvents({ ids: [id], allowFixed: true }), { data: { count: 1 } }],
+  ])('leaves the delete of %s done, and is logged', async (_, remove, answer) => {
+    const { live, ended } = await importMeeting(OWNER)
+    const kept = await newRow(ended, at(3, 9))
+    await generateEvents(OWNER)
+    const others = (await everyRow()).filter((row) => row.id !== kept)
+    await db.execute(sql`create function refuse_refill() returns trigger language plpgsql
+      as $$ begin raise exception 'refused'; end $$`)
+    await db.execute(sql`create trigger refuse_refill before insert on events
+      for each row execute function refuse_refill()`)
+    const logged = vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+
+    expect(await remove(kept)).toEqual(answer)
+
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: OWNER, eventIds: [kept] }),
+      expect.any(String),
+    )
+    expect(await everyRow()).toEqual(others)
+    expect(await startsOn(live, 3)).toEqual([])
   })
 })

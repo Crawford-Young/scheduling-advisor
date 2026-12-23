@@ -32,7 +32,9 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 // Which series a row holds a day of, and what comes back: tests/integration/held-day-refill.pg.test.ts.
 const mockRefillHeldDays = vi.hoisted(() => vi.fn())
 vi.mock('@/server/generation', () => ({ refillHeldDays: mockRefillHeldDays }))
-vi.mock('@/server/google-import/released-starts', () => ({ heldSeriesIds: () => 'heldSeriesIds' }))
+vi.mock('@/server/google-import/released-starts', () => ({
+  heldDaySeriesIds: () => 'heldDaySeriesIds',
+}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn(async () => ({
@@ -484,7 +486,14 @@ describe('deleteEventFor', () => {
 
 describe('deleteEventFor on a row that held a day of a live series (#1119)', () => {
   const START = new Date('2027-03-08T09:00:00Z')
-  const HOLDER = { id: EVENT_ID, startAt: START, endAt: null, allDay: false, held: ['live-1'] }
+  const HOLDER = {
+    id: EVENT_ID,
+    seriesId: 'ended-1',
+    startAt: START,
+    endAt: null,
+    allDay: false,
+    held: ['live-1'],
+  }
 
   it('refills the days of the series the DELETE names, before the pages revalidate', async () => {
     mockDeleteReturning.mockResolvedValueOnce([HOLDER])
@@ -496,10 +505,9 @@ describe('deleteEventFor on a row that held a day of a live series (#1119)', () 
     expect(await deleteEventFor(USER_B, { id: EVENT_ID })).toEqual({ data: { success: true } })
 
     expect(mockDeleteReturning).toHaveBeenCalledWith(
-      expect.objectContaining({ held: 'heldSeriesIds' }),
+      expect.objectContaining({ held: 'heldDaySeriesIds' }),
     )
-    const freed = { startAt: START, endAt: null, allDay: false }
-    expect(mockRefillHeldDays).toHaveBeenCalledExactlyOnceWith(USER_B, ['live-1'], freed)
+    expect(mockRefillHeldDays).toHaveBeenCalledExactlyOnceWith(USER_B, [HOLDER])
     expect(revalidatePath).toHaveBeenCalled()
   })
 
@@ -511,7 +519,7 @@ describe('deleteEventFor on a row that held a day of a live series (#1119)', () 
     expect(await deleteEventFor(USER_B, { id: EVENT_ID })).toEqual({ data: { success: true } })
 
     expect(logger.error).toHaveBeenCalledWith(
-      { error, userId: USER_B, eventId: EVENT_ID },
+      { error, userId: USER_B, eventIds: [EVENT_ID] },
       expect.any(String),
     )
     expect(revalidatePath).toHaveBeenCalled()
@@ -520,7 +528,6 @@ describe('deleteEventFor on a row that held a day of a live series (#1119)', () 
   it.each([
     ['holds no day', { held: [] }],
     ['is not fixed', { held: null }],
-    ['has no start', { startAt: null }],
   ])('refills nothing for a row that %s', async (_, fields) => {
     mockDeleteReturning.mockResolvedValueOnce([{ ...HOLDER, ...fields }])
 

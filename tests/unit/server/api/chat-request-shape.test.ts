@@ -99,7 +99,7 @@ vi.mock('@/lib/redis', () => ({
 // cybond-specs#48: the one-turn lock is the route's own test's concern; held here.
 // Loaded by the event core for a delete in the app (#1119), which nothing here makes.
 vi.mock('@/server/generation', () => ({ refillHeldDays: vi.fn() }))
-vi.mock('@/server/google-import/released-starts', () => ({ heldSeriesIds: vi.fn() }))
+vi.mock('@/server/google-import/released-starts', () => ({ heldDaySeriesIds: vi.fn() }))
 vi.mock('@/server/chat-turn-lock', () => ({
   acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: async () => {} })),
 }))

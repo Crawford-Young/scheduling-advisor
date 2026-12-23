@@ -416,10 +416,14 @@ describe('delete_event does not delete a goal’s done event', () => {
     const result = await deleteEventFor(USER, { id: NAMED })
 
     expect(result).toEqual({ data: { success: true } })
-    // One statement. Its RETURNING also asks which live series' day the row held (#1119).
-    expect(proxy.calls.map((call) => shape(call.sql).split(' returning ')[0])).toEqual([
+    // One statement. Its RETURNING also asks which live series' day the row held (#1119);
+    // a DELETE's own columns are written there without their table.
+    expect(proxy.calls).toHaveLength(1)
+    const [statement, returned] = shape(proxy.calls[0]!.sql).split(' returning ')
+    expect(statement).toBe(
       'delete from "events" where ("events"."id" = ? and "events"."user_id" = ?)',
-    ])
+    )
+    expect(returned).toMatch(/^"id", .*case when "fixed" then array\(.*\) end$/)
   })
 })
 

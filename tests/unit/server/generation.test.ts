@@ -43,7 +43,7 @@ vi.mock('@/server/queries/series-family', () => ({
   seriesFamilyOf: (ids: readonly string[], userId: string) => ({ op: 'family', ids, userId }),
 }))
 
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 
 // The sweep's one conditional write for all its series (#386, cybond-specs#53);
@@ -1315,7 +1315,21 @@ describe('planSeriesGeneration — day variants', () => {
 describe('refillHeldDays (#1119)', () => {
   const MARK = new Date('2026-03-02T00:00:00.000Z')
   const MONDAY = new Date('2026-01-12T10:00:00.000Z')
-  const timed = { startAt: new Date('2026-01-12T18:00:00.000Z'), endAt: null, allDay: false }
+  const timed = {
+    seriesId: 'ended-1',
+    startAt: new Date('2026-01-12T18:00:00.000Z'),
+    endAt: null,
+    allDay: false,
+    held: ['series-1'],
+  }
+  /** The guarded write finding the series changed, `times` times over. */
+  const loseTheClaim = (times: number): void => {
+    for (let i = 0; i < times; i += 1) {
+      mockWriteGuarded.mockImplementationOnce(async (writes: readonly GuardedWrite[]) =>
+        writes.map(() => ({ claimed: false, inserted: 0, failed: false })),
+      )
+    }
+  }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -1325,13 +1339,14 @@ describe('refillHeldDays (#1119)', () => {
   })
   afterEach(() => {
     vi.useRealTimers()
+    mockSelectWhere.mockReset().mockResolvedValue([])
   })
 
   it('writes the one slot of a timed row’s day, and keeps the series’ mark', async () => {
     const series = makeSeriesRow({ generatedThrough: MARK })
     mockSelectWhere.mockResolvedValueOnce([series])
 
-    expect(await refillHeldDays('user-123', ['series-1'], timed)).toBe(1)
+    expect(await refillHeldDays('user-123', [timed])).toBe(1)
 
     expect(mockSelectWhere.mock.calls[0]![0]).toEqual({
       op: 'and',
@@ -1352,7 +1367,7 @@ describe('refillHeldDays (#1119)', () => {
     const startAt = new Date('2026-01-12T00:00:00.000Z')
     const endAt = new Date('2026-01-13T23:59:59.999Z')
 
-    await refillHeldDays('user-123', ['series-1'], { startAt, endAt, allDay: true })
+    await refillHeldDays('user-123', [{ ...timed, startAt, endAt, allDay: true }])
 
     expect(guardedPlan(0).rows.map((row) => row.startAt)).toEqual([
       MONDAY,
@@ -1366,8 +1381,103 @@ describe('refillHeldDays (#1119)', () => {
       makeSeriesRow({ generatedThrough: MARK, weekdays: [2] }),
     ])
 
-    expect(await refillHeldDays('user-123', ['series-1'], timed)).toBe(0)
+    expect(await refillHeldDays('user-123', [timed])).toBe(0)
 
     expect(mockWriteGuarded).toHaveBeenCalledWith([])
+  })
+
+  it('writes the days of several rows once each, all of a series’ in its one write', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ generatedThrough: MARK }),
+      makeSeriesRow({ id: 'series-2', generatedThrough: MARK }),
+    ])
+    const later = new Date('2026-01-12T20:00:00.000Z')
+    const nextWeek = new Date('2026-01-19T18:00:00.000Z')
+
+    const refilled = await refillHeldDays('user-123', [
+      timed,
+      { ...timed, startAt: later },
+      { ...timed, startAt: nextWeek, held: ['series-1', 'series-2'] },
+      { ...timed, startAt: null },
+      { ...timed, held: null },
+    ])
+
+    expect(refilled).toBe(3)
+    expect(mockSelectWhere.mock.calls[0]![0]).toMatchObject({
+      conds: [{}, { op: 'inArray', val: ['series-1', 'series-2'] }],
+    })
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    const monday = new Date('2026-01-19T10:00:00.000Z')
+    expect(guardedPlan(0).rows.map((row) => row.startAt)).toEqual([MONDAY, monday])
+    expect(guardedPlan(1).rows.map((row) => row.startAt)).toEqual([monday])
+  })
+
+  it('leaves out where a row of the call stood: the holder’s own instant, or the series’ own', async () => {
+    const series = makeSeriesRow({ generatedThrough: MARK })
+    for (const seriesId of ['series-1', 'other']) {
+      mockSelectWhere.mockResolvedValueOnce([series])
+      const own = { ...timed, seriesId, startAt: MONDAY, held: null }
+      expect(await refillHeldDays('user-123', [timed, own])).toBe(seriesId === 'other' ? 1 : 0)
+    }
+    mockSelectWhere.mockResolvedValueOnce([series])
+    expect(await refillHeldDays('user-123', [timed, { ...timed, startAt: MONDAY }])).toBe(0)
+  })
+
+  it('reads and plans again only the series that changed since its read', async () => {
+    const one = makeSeriesRow({ generatedThrough: MARK })
+    const two = makeSeriesRow({ id: 'series-2', generatedThrough: MARK })
+    const moved = { ...two, startMinutes: 660, updatedAt: new Date('2026-01-05T00:00:01.000Z') }
+    mockSelectWhere.mockResolvedValueOnce([one, two])
+    mockWriteGuarded.mockImplementationOnce(async () => {
+      mockSelectWhere.mockResolvedValueOnce([moved])
+      return [
+        { claimed: true, inserted: 1, failed: false },
+        { claimed: false, inserted: 0, failed: false },
+      ]
+    })
+
+    const held = ['series-1', 'series-2']
+    expect(await refillHeldDays('user-123', [{ ...timed, held }])).toBe(2)
+
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(2)
+    const [again] = mockWriteGuarded.mock.calls[1]![0] as readonly GuardedWrite[]
+    expect(again).toMatchObject({ series: moved })
+    expect(again!.plan.rows.map((row) => row.startAt)).toEqual([
+      new Date('2026-01-12T11:00:00.000Z'),
+    ])
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it('leaves the day to a row the other write added', async () => {
+    const series = makeSeriesRow({ generatedThrough: MARK })
+    mockSelectWhere.mockResolvedValueOnce([series])
+    mockWriteGuarded.mockImplementationOnce(async () => {
+      mockSelectWhere.mockResolvedValueOnce([series])
+      mockSelectWhere.mockResolvedValueOnce([{ startAt: MONDAY, endAt: null }])
+      return [{ claimed: false, inserted: 0, failed: false }]
+    })
+
+    expect(await refillHeldDays('user-123', [timed])).toBe(0)
+
+    expect(mockWriteGuarded).toHaveBeenLastCalledWith([])
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [2, 1],
+    [3, 0],
+  ])('after %i lost claims has written %i, and says so once it gives up', async (lost, written) => {
+    const series = makeSeriesRow({ generatedThrough: MARK })
+    loseTheClaim(lost)
+    mockSelectWhere.mockImplementation(async (condition: { conds: { col?: string }[] }) =>
+      condition.conds[0]!.col === 'eventSeries.userId' ? [series] : [],
+    )
+
+    expect(await refillHeldDays('user-123', [timed])).toBe(written)
+
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(logger.warn).mock.calls).toEqual(
+      written === 1 ? [] : [[{ userId: 'user-123', seriesIds: ['series-1'] }, expect.any(String)]],
+    )
   })
 })

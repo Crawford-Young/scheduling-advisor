@@ -36,7 +36,9 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 
 // The day a deleted row held (#1119): src/server/core/events.test.ts and held-day-refill.pg.test.ts.
 vi.mock('@/server/generation', () => ({ refillHeldDays: vi.fn() }))
-vi.mock('@/server/google-import/released-starts', () => ({ heldSeriesIds: () => 'heldSeriesIds' }))
+vi.mock('@/server/google-import/released-starts', () => ({
+  heldDaySeriesIds: () => 'heldDaySeriesIds',
+}))
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
