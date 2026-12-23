@@ -28,6 +28,13 @@ export interface CalendarEvents {
   readonly nextSyncToken: string | null
 }
 
+/** The live links, one-offs and masters, whose items a full list left out. */
+export interface ConfirmAbsentArgs {
+  readonly calendarId: string
+  readonly now: Date
+  readonly held: readonly { readonly id: string; readonly etag: string }[]
+}
+
 /**
  * One person's calendars at one provider. A calendar's id is the stored one
  * (`calendar-provider.ts`) both ways: the reader gives the provider its own.
@@ -39,6 +46,13 @@ export interface CalendarReader {
   readonly listEventsByUid: (args: ListGoogleEventsByUidArgs) => Promise<readonly GoogleEvent[]>
   readonly getEvent: (args: GetGoogleEventArgs) => Promise<GoogleEvent | null>
   readonly listInstances: (args: ListGoogleInstancesArgs) => Promise<readonly GoogleEvent[]>
+  /**
+   * For a provider whose every list is a full one: what became of the items its
+   * list left out, one gone answered as cancelled, one it cannot tell about not
+   * at all. Null for a provider that sends its changes, whose full list is
+   * complete, so an item it leaves out is gone.
+   */
+  readonly confirmAbsent: ((args: ConfirmAbsentArgs) => Promise<readonly GoogleEvent[]>) | null
 }
 
 function googleReader(userId: string): CalendarReader {
@@ -48,6 +62,7 @@ function googleReader(userId: string): CalendarReader {
     listEventsByUid: (args) => listGoogleEventsByUid(userId, args),
     getEvent: (args) => getGoogleEvent(userId, args),
     listInstances: (args) => listGoogleInstances(userId, args),
+    confirmAbsent: null,
   }
 }
 

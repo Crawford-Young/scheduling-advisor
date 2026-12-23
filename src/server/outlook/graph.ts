@@ -7,6 +7,7 @@ import {
   importedCalendar,
   importedOccurrence,
   importedOneOff,
+  importedOneOffSince,
   importedSeries,
   importedSeriesSince,
   outlookCalendarSchema,
@@ -38,6 +39,9 @@ const EVENTS_PAGE_SIZE = 500
 const BATCH_SIZE = 20
 const MS_PER_DAY = 86_400_000
 const HTTP_NOT_FOUND = 404
+const HTTP_SERVER_ERROR = 500
+/** A refused sign-in or a throttled read, which says nothing about the one item asked for. */
+const RUN_FAULTS: ReadonlySet<number> = new Set([401, 403, 429])
 const HTTP_OK_MIN = 200
 const HTTP_OK_MAX = 299
 /** Ids that survive a move between calendars, and every time in UTC. */
@@ -68,6 +72,11 @@ function pathOf(path: string, query: Readonly<Record<string, string>>): string {
   // OData reads `+` as a plus sign, so a space must be %20.
   const search = Object.entries(query).map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
   return `${path}?${search.join('&')}`
+}
+
+/** Where an import's window opens: the same instant for the list and for what it left out. */
+function windowStart(now: Date): Date {
+  return new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)
 }
 
 function eventsPath(calendarId: string, rest = ''): string {
@@ -174,27 +183,39 @@ async function changesOf(accessToken: string, body: unknown): Promise<OutlookSer
   }
 }
 
-/** Up to `BATCH_SIZE` masters' changes in one request, in the order asked. */
-async function batchChanges(
-  accessToken: string,
-  calendarId: string,
-  masters: readonly OutlookEvent[],
-): Promise<OutlookSeriesChanges[]> {
-  const requests = masters.map((master, index) => ({
+type BatchAnswer = z.infer<typeof batchSchema>['responses'][number]
+
+const isOk = ({ status }: BatchAnswer): boolean => status >= HTTP_OK_MIN && status <= HTTP_OK_MAX
+
+/** Up to `BATCH_SIZE` reads in one request, each answer in the order asked. */
+async function batchReads(accessToken: string, paths: readonly string[]): Promise<BatchAnswer[]> {
+  const requests = paths.map((path, index) => ({
     id: String(index),
     method: 'GET',
-    url: `/${changesPath(calendarId, master.id)}`,
+    url: `/${path}`,
     headers: { prefer: PREFER },
   }))
   const answer = await call(accessToken, `${graphRoot()}$batch`, JSON.stringify({ requests }))
   if (!answer.ok) throw graphFault(answer)
   const { responses } = read(batchSchema, answer.body)
   const byId = new Map(responses.map((response) => [response.id, response]))
-  const out: OutlookSeriesChanges[] = []
-  for (const { id } of requests) {
+  return requests.map(({ id }) => {
     const response = byId.get(id)
     if (!response) throw new OutlookError('graph', 'malformed')
-    if (response.status < HTTP_OK_MIN || response.status > HTTP_OK_MAX) throw graphFault(response)
+    return response
+  })
+}
+
+/** Up to `BATCH_SIZE` masters' changes in one request, in the order asked. */
+async function batchChanges(
+  accessToken: string,
+  calendarId: string,
+  masters: readonly OutlookEvent[],
+): Promise<OutlookSeriesChanges[]> {
+  const out: OutlookSeriesChanges[] = []
+  const paths = masters.map((master) => changesPath(calendarId, master.id))
+  for (const response of await batchReads(accessToken, paths)) {
+    if (!isOk(response)) throw graphFault(response)
     out.push(await changesOf(accessToken, response.body))
   }
   return out
@@ -237,6 +258,10 @@ export interface ListOutlookEventsArgs {
   readonly now: Date
 }
 
+function ofType(events: readonly OutlookEvent[], type: OutlookEvent['type']): OutlookEvent[] {
+  return events.filter((event) => event.type === type)
+}
+
 /** The one-offs, then each series with its changes; a series' own occurrences are read with it. */
 async function itemsOf(
   accessToken: string,
@@ -244,11 +269,10 @@ async function itemsOf(
   events: readonly OutlookEvent[],
   from?: Date,
 ): Promise<GoogleEvent[]> {
-  const oneOffs = events.filter((event) => event.type === 'singleInstance')
-  const masters = events.filter((event) => event.type === 'seriesMaster')
+  const oneOffs = ofType(events, 'singleInstance')
   return [
     ...mapped(() => oneOffs.map(importedOneOff)),
-    ...(await readSeries(accessToken, calendarId, masters, from)),
+    ...(await readSeries(accessToken, calendarId, ofType(events, 'seriesMaster'), from)),
   ]
 }
 
@@ -263,7 +287,7 @@ export async function listOutlookEvents(
   accessToken: string,
   { calendarId, now }: ListOutlookEventsArgs,
 ): Promise<GoogleEvent[]> {
-  const from = new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)
+  const from = windowStart(now)
   const series = await listEvents(accessToken, calendarId, "type eq 'seriesMaster'")
   const recent = await listEvents(
     accessToken,
@@ -271,6 +295,67 @@ export async function listOutlookEvents(
     `end/dateTime ge ${quoted(from.toISOString())}`,
   )
   return itemsOf(accessToken, calendarId, latest([...series, ...recent]), from)
+}
+
+/** The two kinds a link holds by its own id; an occurrence belongs to its series. */
+const WHOLE_TYPES: ReadonlySet<string> = new Set(['singleInstance', 'seriesMaster'])
+
+/** A stored link's item, as last read. */
+export interface HeldOutlookItem {
+  readonly id: string
+  readonly etag: string
+}
+
+export interface ConfirmOutlookEventsArgs {
+  readonly calendarId: string
+  readonly now: Date
+  /** The one-offs and masters the list left out: ids never logged. */
+  readonly held: readonly HeldOutlookItem[]
+}
+
+/**
+ * What became of the items a list left out, asked one by one, as a list read
+ * while the calendar changes can miss an item. One that is gone, or was changed
+ * to end before the window, is answered as cancelled; one still there as it is
+ * now, with its series. One that only aged out of the window, or that Graph will
+ * not answer for, is left out: nothing is known to have been deleted. A refused
+ * sign-in, a throttled read or a server fault throws, so the run writes nothing.
+ */
+export async function confirmOutlookEvents(
+  accessToken: string,
+  { calendarId, now, held }: ConfirmOutlookEventsArgs,
+): Promise<GoogleEvent[]> {
+  const from = windowStart(now)
+  const out: GoogleEvent[] = []
+  for (let first = 0; first < held.length; first += BATCH_SIZE) {
+    const batch = held.slice(first, first + BATCH_SIZE)
+    const answers = await batchReads(
+      accessToken,
+      batch.map(({ id }) => onePath(calendarId, id)),
+    )
+    const found: OutlookEvent[] = []
+    batch.forEach(({ id }, index) => {
+      const answer = answers[index]!
+      const { status } = answer
+      if (isOk(answer)) found.push(read(outlookEventSchema, answer.body))
+      else if (status === HTTP_NOT_FOUND) out.push({ id, status: 'cancelled' })
+      else if (status >= HTTP_SERVER_ERROR || RUN_FAULTS.has(status)) throw graphFault(answer)
+    })
+    const items = [
+      ...mapped(() => ofType(found, 'singleInstance').flatMap((e) => importedOneOffSince(e, from))),
+      ...(await readSeries(accessToken, calendarId, ofType(found, 'seriesMaster'), from)),
+    ]
+    out.push(...items)
+    const current = new Set(items.map((item) => item.id))
+    const etags = new Map(batch.map((link) => [link.id, link.etag]))
+    for (const event of found) {
+      const { etag } = mapped(() => importedOneOff(event))
+      const over = WHOLE_TYPES.has(event.type) && !current.has(event.id)
+      if (over && etag !== etags.get(event.id))
+        out.push({ id: event.id, etag, status: 'cancelled' })
+    }
+  }
+  return out
 }
 
 export interface ListOutlookEventsByUidArgs {
@@ -296,13 +381,16 @@ export interface GetOutlookEventArgs {
   readonly eventId: string
 }
 
+function onePath(calendarId: string, eventId: string): string {
+  return pathOf(eventPath(calendarId, eventId), { $select: OUTLOOK_EVENT_SELECT })
+}
+
 async function getOne(
   accessToken: string,
   calendarId: string,
   eventId: string,
 ): Promise<OutlookEvent | null> {
-  const path = pathOf(eventPath(calendarId, eventId), { $select: OUTLOOK_EVENT_SELECT })
-  const answer = await call(accessToken, `${graphRoot()}${path}`)
+  const answer = await call(accessToken, `${graphRoot()}${onePath(calendarId, eventId)}`)
   if (answer.status === HTTP_NOT_FOUND) return null
   if (!answer.ok) throw graphFault(answer)
   return read(outlookEventSchema, answer.body)

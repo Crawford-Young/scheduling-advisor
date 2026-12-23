@@ -221,6 +221,64 @@ async function readStartedRows(
   return { dayStart, rows }
 }
 
+/** The series' seeds under `args`, as rows to insert. */
+function rowsOf(
+  series: PlannedSeries,
+  args: Omit<Parameters<typeof generateSeriesSeeds>[0], 'series'>,
+): GenerationPlan['rows'] {
+  // The stored list is parsed once per series, not per seed: an invalid or
+  // pre-migration value stamps [] and is reported once.
+  // Each variant's own list the same way, once per variant (cybond-specs#46);
+  // a variant without one takes the series' list.
+  const details = parseStoredDetails(series.details, 'series')
+  const dayVariants = series.dayVariants.map((variant) =>
+    variant.details === undefined
+      ? variant
+      : { ...variant, details: parseStoredDetails(variant.details, 'series') },
+  )
+  const seeds = generateSeriesSeeds({ series: { ...series, details, dayVariants }, ...args })
+  return seeds.map((seed) => ({
+    userId: series.userId,
+    seriesId: series.id,
+    title: seed.title,
+    description: seed.description,
+    location: seed.location,
+    color: seed.color,
+    visibility: seed.visibility,
+    locationVisible: seed.locationVisible,
+    descriptionVisible: seed.descriptionVisible,
+    tracked: seed.tracked,
+    weeklyTarget: seed.weeklyTarget,
+    fixed: seed.fixed,
+    remindMinutesBefore: seed.remindMinutesBefore,
+    details: seed.details,
+    startAt: seed.startAt,
+    endAt: seed.endAt,
+    status: 'pending' as const,
+  }))
+}
+
+/**
+ * The row the series' rule gives at the first of `starts` it has an occurrence
+ * at, or none: what the import puts back in the place of a moved or deleted
+ * occurrence undone at the provider (cybond-specs#62). It reads nothing, and
+ * looks past the series' mark, which stays where it is: the caller knows the
+ * slot is free and already generated.
+ */
+export function occurrenceAt(
+  series: PlannedSeries,
+  starts: readonly Date[],
+): GenerationPlan['rows'] {
+  for (const from of starts) {
+    const rows = rowsOf(
+      { ...series, generatedThrough: null },
+      { window: { from, to: new Date(from.getTime() + 1) }, existingStartAtMs: new Set() },
+    )
+    if (rows.length > 0) return rows
+  }
+  return []
+}
+
 /**
  * One series' plan from its rows already read: `existingRows`, its rows in
  * the window, and `started`, its rows from before the window when the caller
@@ -280,18 +338,7 @@ function planFromRows(
     }
   }
 
-  // The stored list is parsed once per series, not per seed: an invalid or
-  // pre-migration value stamps [] and is reported once.
-  // Each variant's own list the same way, once per variant (cybond-specs#46);
-  // a variant without one takes the series' list.
-  const details = parseStoredDetails(series.details, 'series')
-  const dayVariants = series.dayVariants.map((variant) =>
-    variant.details === undefined
-      ? variant
-      : { ...variant, details: parseStoredDetails(variant.details, 'series') },
-  )
-  const seeds = generateSeriesSeeds({
-    series: { ...series, details, dayVariants },
+  const rows = rowsOf(series, {
     window,
     existingStartAtMs,
     keptStartAts,
@@ -299,27 +346,8 @@ function planFromRows(
     skipLocalDays: options.skipLocalDays,
     onlyWeekday: options.onlyWeekday,
   })
-
   return {
-    rows: seeds.map((seed) => ({
-      userId: series.userId,
-      seriesId: series.id,
-      title: seed.title,
-      description: seed.description,
-      location: seed.location,
-      color: seed.color,
-      visibility: seed.visibility,
-      locationVisible: seed.locationVisible,
-      descriptionVisible: seed.descriptionVisible,
-      tracked: seed.tracked,
-      weeklyTarget: seed.weeklyTarget,
-      fixed: seed.fixed,
-      remindMinutesBefore: seed.remindMinutesBefore,
-      details: seed.details,
-      startAt: seed.startAt,
-      endAt: seed.endAt,
-      status: 'pending' as const,
-    })),
+    rows,
     generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
   }
 }

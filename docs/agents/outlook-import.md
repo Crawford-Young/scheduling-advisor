@@ -1,10 +1,10 @@
 # Outlook calendar import
 
-Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read and the mapping, as plain modules with no caller. There is no route, action, table or Settings row yet, so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "Before wiring it up" says otherwise. Retiring rows is one of the exceptions.
+Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read, the mapping, the reader and what the sync does with full lists. There is no route, action or Settings row yet, and `readerFor` (`src/server/google-import/reader.ts`) refuses an Outlook calendar, so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "What a full list proves" says otherwise.
 
 ## The pieces
 
-- **One planner.** Outlook items are read into the Google shapes `src/server/google-import/plan.ts` takes (`GoogleEvent`, `GoogleCalendarListEntry`), so there is no second sync engine. `src/server/outlook/graph.ts` answers the same five questions as `google-calendar-read.ts`.
+- **One planner.** Outlook items are read into the Google shapes `src/server/google-import/plan.ts` takes (`GoogleEvent`, `GoogleCalendarListEntry`), so there is no second sync engine. `src/server/outlook/graph.ts` answers the same five questions as `google-calendar-read.ts`, and a sixth, `confirmOutlookEvents`. `src/server/outlook/reader.ts` puts them behind the sync's `CalendarReader`: stored calendar ids (`outlook:…`) come in and go out, and Graph only sees its own. It takes a function that returns a live access token, asked on every read, never a user id: the caller binds it to one person.
 - **Off unless configured.** `outlookCredentials()` (`src/server/outlook/config.ts`) is null unless both `OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET` are set. Every entry point must check it.
 - **Scopes:** `openid email offline_access` and Graph's `Calendars.Read`. Never a write scope. `$select` is built from the schema in `src/lib/outlook-events.ts`: guests, the organizer, the full body and meeting links are never asked for, so do not add them to that schema.
 - **Server-only.** `src/server/outlook/*` returns live tokens: never `'use server'`, and only the files listed in `tests/unit/outlook-boundary.test.ts` may import it. `tests/unit/server-core-boundary.test.ts` holds `src/server/signed-ticket.ts` to the server too.
@@ -20,7 +20,7 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 
 ## Reading (`graph.ts`, `src/lib/outlook-events.ts`)
 
-- **A failed read throws.** A failed page, a failed item inside a `$batch`, or an answer that cannot be read aborts the run, because a missing item reads as a deletion. That does not make a list proof of a deletion: see "Before wiring it up".
+- **A failed read throws.** A failed page, a failed item inside a `$batch`, or an answer that cannot be read aborts the run, because a missing item reads as a deletion. That does not make a list proof of a deletion: see "What a full list proves".
 - **Two reads, series first.** One by type (a series of any age), one by end (the one-offs). They are merged by id and the later read wins, so an event both reads hold is listed once, as what it is now, even if it became a series, or stopped being one, in between. An item that paging repeats is listed once too. An event edited between the reads can still be in neither, or gone when its changes are read, which throws.
 - **The window** is the Google first sync's, from `FIRST_SYNC_PAST_DAYS` back. A series that was over before it, and a moved or deleted occurrence that was and is before it, are read and left out (`importedSeriesSince`). A counted series the mapper refuses is given its longest possible run, so it can stay listed for a good while after it ends; one whose end cannot be read always stays. A lookup by id or UID has no window.
 - **Next links** are followed only on Graph's own origin and version, so the token cannot be sent elsewhere.
@@ -31,21 +31,25 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 - **UIDs.** Outlook wraps another system's UID in its own id. `meetingUidOf` unwraps it so a meeting held in Google and Outlook shares one UID; `outlookUidForms` gives both spellings for a lookup. An occurrence takes its series' UID, but a one-off whose id still names a date (an invitation to that date alone) keeps the whole id: under the series' UID, two such dates would read as one meeting, and as a copy of the series.
 - A calendar's `timeZone` is null: Graph keeps it in the mailbox settings, which need another permission.
 
-## Before wiring it up
+## What a full list proves (`sync.ts`, `plan.ts`)
 
-These are facts the wiring has to handle, each with what goes wrong if it does not. How is for the slice that builds it, with a test for each against the real planner.
+A reader with a `confirmAbsent` is one that lists in full on every run and sends no changes. Google's is null, and none of this runs for it. Each rule is held by unit tests in `plan.test.ts` and by `tests/integration/outlook-import-full-reads.pg.test.ts` (the real reader, planner and batch over a made-up Graph calendar).
 
-- **Absence is not a deletion.** Graph pages by offset, so an item deleted while a list is being read can push another one past the reader, and the planner would retire it. `getOutlookEvent` tells the two apart for a one-off or a master:
-  - Null: it is gone. Retire it.
-  - Over before the window: the list left it out on purpose. Its old future events must still go, so do not keep it just because it was found. "Over" has to be `importedSeriesSince`'s answer: a series whose deleted list is missing comes back by id as an unreadable rule, with no end to see.
-  - Anything else: the list missed it. Do not retire it in this run, and do not let one such item stop every later run.
-- **Retiring is one-way.** The planner writes nothing for an item whose link is `suppressed` or `detached`. An event moved into the past by mistake and back, or an ended series that is extended, would not return by itself.
-- **Unlisted children.** The planner retires a child only with its master or on an explicit cancellation, because Google's delta sends one. Outlook sends none: when a moved occurrence goes back to its place, or a deleted one returns, it just stops being listed, and an `override` or `cancelled` link stays behind.
-  - `instanceSlots` skips the slot of every such link, whatever its state. Suppressing the link, or making up a cancellation for it, leaves the occurrence missing. The link has to be deleted with its row, and the series generated again, which an unchanged master etag does not do.
-  - The list leaves older children out on purpose, so a missing child whose original start (`original_start_at`) is before the window may be no change at all. If its row is inside the window and was not edited here (`editedSinceSync`), Outlook changed it: it undid the move, or it deleted the occurrence, because a deleted one from before the window is left out as well. Either way the row is stale. If it was edited here, nothing stored says which.
-  - A fallback's moved occurrence is an `instance` link: it is right only after its instances are read again.
-- **Fallback series get no new weeks.** `fallbackExpansions` (`src/server/google-import/plan.ts`) stops before it slides any window when `fullList` is true, and Outlook lists are always full. Passing `fullList = false` is not enough by itself: the slide loop also skips every master the list holds, and a listed master with an unchanged etag is not read again either. The wiring must handle this.
-- **An occurrence deleted from a fallback series** may leave its master's etag as it was (point 12 below), and then its instances are not read again. The same change has to cover it. Where the mapping folds the deleted list into the etag, it already does.
+- **Absence is not a deletion.** Graph pages by offset, so an item deleted while a list is being read can push another one past the reader. `absentLinks` names the live one-offs and masters the list should have held, rows edited in Cybond included, and `confirmOutlookEvents` asks for each by id, 20 to a `$batch`:
+  - Not found: listed to the planner as cancelled, so it retires.
+  - Changed to end before the window: cancelled too, as its old future events must go. "Changed" is an etag other than the link's.
+  - Only aged out of the window, or refused with any other 4xx: left out, and nothing about it changes. One such item never stops a run.
+  - Still there: planned as if the list had held it.
+  - A 401, 403, 429 or 5xx fails the run, and nothing is written.
+  - The empty-list guard comes first and is the same for every provider.
+- **A retired item can come back.** `revivedLinks` names the released links whose item is listed live again. They are taken out of the stored state before planning and deleted in the batch, so the item is imported as new. A series takes its released children with it. A link the person's own delete or a deselect left is never one of these.
+- **An undone exception.** When a moved occurrence goes back or a deleted one returns, it only stops being listed. `undoneChildren` finds the `override` and `cancelled` links their listed master no longer has:
+  - The row can be removed: its link is dropped, the row deleted and the slot refilled from the series' stored rule (`occurrenceAt` in `generation.ts`). The series is not rebuilt, which would lose edits made here.
+  - The row must stay (fixed, completed, checked in or begun): the link is detached and still holds the slot, so no second event appears there.
+  - An occurrence the person deleted stays deleted.
+  - An original start before the window proves nothing by itself, as the list leaves those out on purpose. The row goes only if it stands inside the window and was not edited here.
+- **Fallback series** are expanded again on every run that lists them, as neither their etag nor the list says that an occurrence changed or that new weeks are due. Each costs one `instances` read per run.
+- **Known limits.** After a series is revived, a later rebuild no longer knows the upcoming rows kept from its first life. A row that is completed or fixed between the read and the write keeps its link while its slot is refilled as well.
 
 ## Unconfirmed against a real account
 
@@ -61,8 +65,9 @@ The fake server is written from Microsoft's documentation and from memory, so it
 8. How `$batch` behaves when throttled.
 9. The error for a sign-in that still needs consent. If it is `invalid_grant` with a `suberror`, `exchangeCode` reports it as an expired code.
 10. A series on day 29, 30 or 31, or on 29 February, moves to the last day of a shorter month. `seriesOverBy` counts on it: if Outlook skips those months instead, a counted series can be left out while it still runs.
-11. Whether an event moved to another calendar is still found by id under the old one.
+11. Whether an event moved to another calendar is still found by id under the old one. If it is, it stays imported from both.
 12. Whether a series master's etag changes when only one occurrence is deleted or moved. We assume it does not.
+13. A `$batch` answers 404 for a deleted event, asked by its immutable id. Any other 4xx would keep a deleted event here for good.
 
 ## The fake Microsoft
 

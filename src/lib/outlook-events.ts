@@ -301,6 +301,12 @@ export function importedOneOff(event: OutlookEvent): ImportedEvent {
   return fieldsOf(event)
 }
 
+/** What a full list from `from` on holds of a one-off: nothing once it has ended. */
+export function importedOneOffSince(event: OutlookEvent, from: Date): ImportedEvent[] {
+  const item = importedOneOff(event)
+  return msOf(item.end!) >= from.getTime() ? [item] : []
+}
+
 /**
  * One occurrence or exception of `master`, the series it was read from. Named
  * by that master's own id, so it always belongs to the series beside it.

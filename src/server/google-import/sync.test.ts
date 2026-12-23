@@ -29,7 +29,11 @@ const read = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
-vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
+vi.mock('@/server/generation', () => ({ occurrenceAt: vi.fn(), planSeriesGeneration: vi.fn() }))
+vi.mock('@/server/google-import/reader', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/google-import/reader')>()
+  return { ...actual, readerFor: vi.fn(actual.readerFor) }
+})
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
 vi.mock('@/server/google-import/plan', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/server/google-import/plan')>()
@@ -64,8 +68,9 @@ import {
 } from '@/lib/google-import'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { logger } from '@/lib/logger'
-import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
+import { occurrenceAt, planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
+import { readerFor } from '@/server/google-import/reader'
 import {
   ADOPT_ROWS_PER_READ,
   ADOPT_SETTLE_MS,
@@ -3283,6 +3288,8 @@ describe('the batch', () => {
         },
       ],
       linkDeletes: [],
+      linkDrops: [],
+      refills: [],
       uidFills: [{ googleEventId: 'gym', icalUid: 'gym@example.test' }],
       adoptions: [],
       instanceRetags: [],
@@ -4441,5 +4448,168 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(logged()).toContain('"moved":1')
     expect(logged()).not.toContain('example.test')
     expect(logged()).not.toContain(CAL)
+  })
+})
+
+describe('a provider that lists in full on every run (cybond-specs#62)', () => {
+  const FULL: Claimed = { ...LATER_RUN, syncToken: null }
+  const RELEASED_AT = '2026-01-03 00:00:00+00'
+  const START = '2026-01-07 20:30:00+00'
+  const OTHER = oneOff(
+    'other',
+    { dateTime: '2026-01-08T20:30:00Z' },
+    { dateTime: '2026-01-08T21:30:00Z' },
+  )
+  const confirmAbsent = vi.fn()
+
+  /** The dentist's link, still followed or released by the provider's own delete. */
+  function dentistLink(releasedAt: string | null = null): unknown[] {
+    const held = releasedAt === null
+    return [
+      'dentist',
+      'event',
+      held ? 'active' : 'suppressed',
+      held ? EVENT : null,
+      null,
+      null,
+      null,
+      '"stored"',
+      [],
+      null,
+      'dentist@example.test',
+      releasedAt,
+    ]
+  }
+  const HELD: Pick<Scenario, 'claimed' | 'links' | 'targets'> = {
+    claimed: FULL,
+    links: [dentistLink()],
+    targets: [[EVENT, null, START, START, false, 'pending', false, false, ...SYNCED]],
+  }
+
+  function planned(): Parameters<typeof planSync>[0] {
+    return vi.mocked(planSync).mock.calls[0]![0]
+  }
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('@/server/google-import/reader')>(
+      '@/server/google-import/reader',
+    )
+    confirmAbsent.mockReset().mockResolvedValue([])
+    vi.mocked(readerFor).mockImplementation((userId, provider) => ({
+      ...actual.readerFor(userId, provider),
+      confirmAbsent,
+    }))
+    read.listGoogleEvents.mockResolvedValue(listed([OTHER]))
+  })
+
+  afterEach(() => {
+    // Back to the real reader (`vi.fn`'s own implementation).
+    vi.mocked(readerFor).mockReset()
+  })
+
+  it('asks about an item its list left out, and leaves alone one it has no answer for', async () => {
+    play(HELD)
+
+    const outcome = await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(confirmAbsent.mock.calls).toEqual([
+      [{ calendarId: CAL, now: NOW, held: [{ id: 'dentist', etag: '"stored"' }] }],
+    ])
+    expect(outcome).toMatchObject({ kind: 'synced', summary: { created: 1, removed: 0 } })
+    expect(planned().items.map((item) => item.id)).toEqual(['other'])
+    expect(planned().fullReads).toEqual({ revived: new Set() })
+  })
+
+  it('retires the item the provider says is gone', async () => {
+    confirmAbsent.mockResolvedValue([{ id: 'dentist', status: 'cancelled' }])
+    play(HELD)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { created: 1, removed: 1 },
+    })
+    expect(logged()).toContain('"confirmed":1')
+  })
+
+  it('asks nothing when the list holds every live item', async () => {
+    read.listGoogleEvents.mockResolvedValue(listed([OTHER, DENTIST]))
+    play(HELD)
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(confirmAbsent).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing when the provider cannot answer', async () => {
+    confirmAbsent.mockRejectedValue(failure('OutlookError'))
+    play(HELD)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'list:OutlookError',
+    })
+    expect(batchCalls()).toEqual([])
+  })
+
+  it('starts over with an item that is back after its delete, dropping the released link first', async () => {
+    read.listGoogleEvents.mockResolvedValue(listed([DENTIST]))
+    play({ claimed: FULL, links: [dentistLink(RELEASED_AT)] })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { created: 1 },
+    })
+
+    expect(planned().links.has('dentist')).toBe(false)
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const drop = statements.findIndex((sql) => sql.startsWith('delete from "google_event_links"'))
+    // Only a link still as the plan read it: an exception, or one the provider released.
+    expect(statements[drop]).toBe(
+      'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."calendar_id" = ?)' +
+        ' and "google_event_links"."google_event_id" in (?)' +
+        ' and (("google_event_links"."state" = ? and "google_event_links"."kind" in (?, ?))' +
+        ' or ("google_event_links"."state" <> ? and "google_event_links"."released_at" is not null' +
+        ' and "google_event_links"."etag" <> ?)))',
+    )
+    expect(batchCalls()[drop]!.params).toEqual([
+      USER,
+      CAL,
+      'dentist',
+      'active',
+      'override',
+      'cancelled',
+      'active',
+      DESELECTED_ETAG,
+    ])
+    const upsert = statements.findIndex((sql) => sql.startsWith('insert into "google_event_links"'))
+    expect(upsert).toBeGreaterThan(drop)
+  })
+
+  it('writes the occurrence an undone exception leaves free, from its series’ rule', async () => {
+    const series = { id: SERIES } as SyncPlan['refills'][number]['series']
+    const starts = [new Date('2026-01-08T14:00:00.000Z')]
+    const row = {
+      userId: USER,
+      seriesId: SERIES,
+      title: 'Put back',
+      startAt: starts[0]!,
+      endAt: new Date('2026-01-08T14:30:00.000Z'),
+    } as GenerationPlan['rows'][number]
+    vi.mocked(occurrenceAt).mockReturnValueOnce([row])
+    const actual = await vi.importActual<typeof import('@/server/google-import/plan')>(
+      '@/server/google-import/plan',
+    )
+    vi.mocked(planSync).mockImplementationOnce((input) => ({
+      ...actual.planSync(input),
+      refills: [{ series, starts }],
+    }))
+    play({ claimed: FULL })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(vi.mocked(occurrenceAt).mock.calls).toEqual([[series, starts]])
+    const inserts = batchCalls().filter((call) => call.sql.startsWith('insert into "events"'))
+    expect(inserts.some((call) => call.params.includes('Put back'))).toBe(true)
   })
 })

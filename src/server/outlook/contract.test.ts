@@ -21,6 +21,7 @@ import {
 } from '../../../tests/e2e/support/fake-microsoft.mjs'
 import { newConnectTicket } from './connect-cookie'
 import {
+  confirmOutlookEvents,
   getOutlookEvent,
   listOutlookCalendars,
   listOutlookEvents,
@@ -149,5 +150,20 @@ describe('reading', () => {
     await expect(
       getOutlookEvent(accessToken, { calendarId: team, eventId: untouched.id! }),
     ).resolves.toEqual(untouched)
+  })
+
+  it('asks about held items by id: there as listed, or gone', async () => {
+    const { accessToken } = await connect()
+    const now = new Date()
+    const items = await listOutlookEvents(accessToken, { calendarId: team, now })
+    const held = [FAKE_OUTLOOK_ONE_OFF.id, FAKE_OUTLOOK_SERIES.id, 'AAMkGone='].map((id) => ({
+      id,
+      etag: 'old',
+    }))
+    const confirmed = await confirmOutlookEvents(accessToken, { calendarId: team, now, held })
+    expect(confirmed).toHaveLength(items.length + 1)
+    expect(confirmed).toEqual(
+      expect.arrayContaining([...items, { id: 'AAMkGone=', status: 'cancelled' }]),
+    )
   })
 })

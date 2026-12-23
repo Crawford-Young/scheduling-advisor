@@ -62,7 +62,7 @@ vi.mock('@/server/google-import/skip-slots', () => ({
 // The check-in condition is pinned as text in its own test (src/server/check-in-kept.test.ts).
 vi.mock('@/server/check-in-kept', () => ({ hasCheckIn: () => 'hasCheckIn' }))
 
-import { generateEvents, planSeriesGeneration } from '@/server/generation'
+import { generateEvents, occurrenceAt, planSeriesGeneration } from '@/server/generation'
 import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
@@ -1306,5 +1306,36 @@ describe('planSeriesGeneration — day variants', () => {
     const plan = await planSeriesGeneration(series, now, week, { onlyWeekday: 2 })
 
     expect(plan.rows.map((row) => row.startAt!.toISOString())).toEqual(['2026-01-06T10:00:00.000Z'])
+  })
+})
+
+describe('occurrenceAt (cybond-specs#62)', () => {
+  const MONDAY_AT_TEN = new Date('2026-01-12T10:00:00.000Z')
+  const TUESDAY_AT_TEN = new Date('2026-01-13T10:00:00.000Z')
+
+  it('gives the rule’s row at a start, though the series’ mark is past it', () => {
+    const series = makeSeriesRow({ generatedThrough: new Date('2026-06-01T00:00:00.000Z') })
+    const rows = occurrenceAt(series, [MONDAY_AT_TEN])
+    expect(rows).toEqual([
+      expect.objectContaining({
+        userId: 'user-123',
+        seriesId: 'series-1',
+        title: 'Gym',
+        startAt: MONDAY_AT_TEN,
+        endAt: new Date('2026-01-12T11:00:00.000Z'),
+        status: 'pending',
+      }),
+    ])
+  })
+
+  it('takes the first start the rule has an occurrence at', () => {
+    const next = new Date('2026-01-19T10:00:00.000Z')
+    const rows = occurrenceAt(makeSeriesRow(), [TUESDAY_AT_TEN, MONDAY_AT_TEN, next])
+    expect(rows.map((row) => row.startAt)).toEqual([MONDAY_AT_TEN])
+  })
+
+  it('gives none where the rule has none', () => {
+    expect(occurrenceAt(makeSeriesRow(), [TUESDAY_AT_TEN])).toEqual([])
+    expect(occurrenceAt(makeSeriesRow(), [])).toEqual([])
   })
 })

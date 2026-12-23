@@ -50,6 +50,12 @@ describe('readerFor google (cybond-specs#62)', () => {
   })
 })
 
+describe('readerFor google', () => {
+  it('has nothing to confirm: Google’s full list holds every live item', () => {
+    expect(readerFor(USER, 'google').confirmAbsent).toBeNull()
+  })
+})
+
 describe('readerFor outlook (cybond-specs#62)', () => {
   it('has no reader until Outlook can be connected', () => {
     expect(() => readerFor(USER, 'outlook')).toThrow('Outlook calendars cannot be read yet')

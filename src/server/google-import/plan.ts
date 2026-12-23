@@ -210,6 +210,12 @@ export interface SyncState {
   /** Unlinked Cybond series by `seriesMatchKey` (first sync only, #415). */
   readonly seriesMatches?: ReadonlyMap<string, string>
   readonly expansions: readonly FetchedExpansion[]
+  /**
+   * Set for a provider with no list of changes, read in full on every run
+   * (cybond-specs#62). `revived` holds the links the caller has already taken
+   * out of `links` (`revivedLinks`); the plan drops them.
+   */
+  readonly fullReads?: { readonly revived: ReadonlySet<string> }
   readonly newId: () => string
 }
 
@@ -290,6 +296,16 @@ export interface Adoption {
   readonly seriesId: string
 }
 
+/**
+ * An occurrence the provider put back in its place (`undoneChildren`): sync.ts
+ * inserts the one the stored series generates at the first of `starts` it
+ * generates at. The series is not rebuilt, so its other rows stay as they are.
+ */
+export interface Refill {
+  readonly series: PlannedSeries
+  readonly starts: readonly Date[]
+}
+
 /** A row this run rewrites from Google. */
 export interface EventUpdate {
   readonly id: string
@@ -326,6 +342,15 @@ export interface SyncPlan {
    * Google exception under another id takes over (its row moves to that id).
    */
   readonly linkDeletes: string[]
+  /**
+   * Google ids of the stored links a full read frees (cybond-specs#62), deleted
+   * before the batch writes `links`: a released one whose item is back
+   * (`revivedLinks`), and a live `override` or `cancelled` one undone
+   * (`undoneChildren`). Always empty for a provider that sends its changes.
+   */
+  readonly linkDrops: string[]
+  /** The occurrences put back in their place, which sync.ts generates and inserts. */
+  readonly refills: Refill[]
   /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
   readonly uidFills: UidFill[]
   /** Rows of a fallback master's instances that join the series it now maps to (#756). */
@@ -468,10 +493,14 @@ export function generationOptions(generation: SeriesGeneration, now: Date): Gene
   }
 }
 
-/** The plan with each series' generated rows appended and its mark stored. */
+/**
+ * The plan with each series' generated rows appended and its mark stored, and
+ * the rows of its `refills`, whose series keep their marks.
+ */
 export function withGenerations(
   plan: SyncPlan,
   results: ReadonlyMap<string, GenerationPlan>,
+  refilled: GenerationPlan['rows'] = [],
 ): SyncPlan {
   const mark = (id: string): { generatedThrough?: Date } => {
     const result = results.get(id)
@@ -484,7 +513,11 @@ export function withGenerations(
       ...u,
       fields: { ...u.fields, ...mark(u.id) },
     })),
-    eventInserts: [...plan.eventInserts, ...[...results.values()].flatMap((r) => r.rows)],
+    eventInserts: [
+      ...plan.eventInserts,
+      ...[...results.values()].flatMap((r) => r.rows),
+      ...refilled,
+    ],
   }
 }
 
@@ -693,6 +726,74 @@ function isLive(link: LinkRow): boolean {
   )
 }
 
+/** A link the provider's own delete freed, not a deselect's donor (`DESELECTED_ETAG`). */
+function isReleased(link: LinkRow): boolean {
+  return link.state !== 'active' && !!link.releasedAt && link.etag !== DESELECTED_ETAG
+}
+
+/**
+ * The released links whose item a full read lists again (cybond-specs#62): it
+ * came back (an event moved to the past and back, an ended series extended),
+ * and a link no longer active is never written, so each is dropped and its item
+ * imported as new. A master brings its released children's links with it. A
+ * link the person's own delete suppressed is not released, and stays.
+ */
+export function revivedLinks(
+  items: readonly GoogleEvent[],
+  links: ReadonlyMap<string, LinkRow>,
+): Set<string> {
+  const revived = new Set<string>()
+  for (const item of normalise(items)) {
+    const link = links.get(item.id)
+    if (item.status !== 'cancelled' && link && isReleased(link)) revived.add(item.id)
+  }
+  for (const link of links.values()) {
+    if (link.recurringEventId !== null && revived.has(link.recurringEventId) && isReleased(link))
+      revived.add(link.googleEventId)
+  }
+  return revived
+}
+
+interface UndoneChild {
+  readonly link: LinkRow
+  readonly restored: boolean
+}
+
+/**
+ * The exceptions a full read no longer lists under a master it does list
+ * (cybond-specs#62): the provider sends no cancellation for one, so an
+ * occurrence put back in its place, or a deleted one restored, just stops being
+ * listed. `restored` tells whether the occurrence is back at its slot. The list
+ * leaves out an exception that was and is before its window, so one from before
+ * it says something only by a row standing inside it, which the person has not
+ * edited: the move was undone or the occurrence deleted, and the row is stale
+ * either way. A day's margin covers an all-day date read in two zones.
+ */
+function undoneChildren(items: readonly Item[], state: SyncState): UndoneChild[] {
+  const listed = new Set(items.map((item) => item.id))
+  const masters = new Map(
+    items
+      .filter((item) => item.status !== 'cancelled' && isMaster(item))
+      .map((item) => [item.id, item]),
+  )
+  const edge = expansionWindow(state.now).from.getTime() + MS_PER_DAY
+  return [...state.links.values()].flatMap((link): UndoneChild[] => {
+    if (link.kind !== 'override' && link.kind !== 'cancelled') return []
+    if (!isLive(link) || listed.has(link.googleEventId)) return []
+    const item = masters.get(link.recurringEventId!)
+    const master = state.links.get(link.recurringEventId!)
+    if (!item || !master || !isLive(master)) return []
+    // A fallback master's expansion lists the occurrence and moves its row back.
+    if (master.kind === 'fallback' && link.kind === 'override') return []
+    // A changed master detaches from a fixed series, which stays whole.
+    if (master.etag !== item.etag && state.series.get(master.seriesId!)?.fixed) return []
+    if (link.originalStartAt!.getTime() >= edge) return [{ link, restored: true }]
+    const row = link.eventId === null ? undefined : state.events.get(link.eventId)
+    const stale = !row?.editedSinceSync && (row?.endAt?.getTime() ?? 0) >= edge
+    return stale ? [{ link, restored: false }] : []
+  })
+}
+
 /** An RDATE occurrence's link, which the import wrote itself (`RDATE_ETAG`). */
 function isRdateLink(link: LinkRow): boolean {
   return link.kind === 'override' && link.etag === RDATE_ETAG
@@ -712,6 +813,8 @@ function isKnownKind(kind: string): kind is GoogleLinkKind {
  * a new or changed master Cybond cannot repeat (the whole window), and an
  * unchanged one whose expansion falls behind the horizon (only the new days).
  * On a full list an unlisted master is not unchanged but gone, so it never slides.
+ * A provider read in full on every run (`fullReads`) lists every live master, and
+ * its etag need not change with one instance's: each is expanded whole, every run.
  */
 export function fallbackExpansions(
   items: readonly GoogleEvent[],
@@ -719,6 +822,7 @@ export function fallbackExpansions(
   timeZone: string,
   now: Date,
   fullList = false,
+  fullReads = false,
 ): FallbackExpansion[] {
   const { from, through } = expansionWindow(now)
   const out: FallbackExpansion[] = []
@@ -728,7 +832,7 @@ export function fallbackExpansions(
     listed.add(item.id)
     if (mapGoogleRecurrence(item, timeZone).kind !== 'unsupported') continue
     const link = links.get(item.id)
-    if (link && (!isLive(link) || link.etag === item.etag)) continue
+    if (link && (!isLive(link) || (link.etag === item.etag && !fullReads))) continue
     out.push({ masterId: item.id, from, through, full: true })
   }
   if (fullList) return out
@@ -833,7 +937,12 @@ type StoredState = Pick<SyncState, 'links' | 'events' | 'series'>
  * `instance` link at or after `from` (a fallback link stores no end, so its
  * instance links stand in for one). Children retire with their master.
  */
-function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean {
+function inListedWindow(
+  link: LinkRow,
+  state: StoredState,
+  from: Date,
+  countEdited = false,
+): boolean {
   const at = (date: Date | null | undefined): boolean =>
     date !== null && date !== undefined && date.getTime() >= from.getTime()
   switch (link.kind) {
@@ -841,7 +950,7 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
       // A row the person edited may have been moved away from Google's start,
       // which the link does not store, so its absence says nothing (#733).
       const target = state.events.get(link.eventId!)
-      return target?.editedSinceSync !== true && at(target?.startAt)
+      return (countEdited || target?.editedSinceSync !== true) && at(target?.startAt)
     }
     case 'series': {
       const series = state.series.get(link.seriesId!)
@@ -855,6 +964,26 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
     default:
       return false
   }
+}
+
+/**
+ * The live one-offs and masters a provider's full list leaves out though it
+ * should hold them (cybond-specs#62), for the caller to ask about by id: a list
+ * read while the calendar changes can miss an item, so its absence alone retires
+ * nothing. A row edited here is asked about too, as the answer, unlike an
+ * absence, does not depend on where the row stands.
+ */
+export function absentLinks(
+  items: readonly GoogleEvent[],
+  state: StoredState,
+  now: Date,
+): LinkRow[] {
+  const { from } = expansionWindow(now)
+  const listed = new Set(items.map((item) => item.id))
+  return [...state.links.values()].filter(
+    (link) =>
+      !listed.has(link.googleEventId) && isLive(link) && inListedWindow(link, state, from, true),
+  )
 }
 
 /**
@@ -1061,7 +1190,8 @@ export function planSync(input: SyncState): SyncPlan {
     timeZone,
     listedWhole(input),
   )
-  const state: SyncState = { ...input, links: merge.links }
+  const links = new Map(merge.links)
+  const state: SyncState = { ...input, links }
   const items = normalise(state.items)
   const plan: SyncPlan = {
     seriesInserts: [],
@@ -1073,6 +1203,8 @@ export function planSync(input: SyncState): SyncPlan {
     eventUpdates: [],
     links: [],
     linkDeletes: [],
+    linkDrops: [...(input.fullReads?.revived ?? [])],
+    refills: [],
     uidFills: [],
     adoptions: [],
     instanceRetags: [],
@@ -1933,12 +2065,29 @@ export function planSync(input: SyncState): SyncPlan {
     }
   }
 
+  // Before the masters, so a series rewritten below fills the freed slots itself.
+  // A row that must stay (fixed, completed, checked in or begun) stands for its
+  // occurrence: its link is detached and goes on holding the slot.
+  const unfilled: LinkRow[] = []
+  for (const { link, restored } of state.fullReads ? undoneChildren(items, state) : []) {
+    if (!removeEvent(link.eventId)) {
+      write(linkWrite(link, { state: 'detached' }))
+      continue
+    }
+    plan.linkDrops.push(link.googleEventId)
+    links.delete(link.googleEventId)
+    if (restored) unfilled.push(link)
+  }
+
   // Masters first, so their children find the link this run writes.
   const masters = items.filter((i) => !i.recurringEventId)
   const children = items.filter((i) => i.recurringEventId)
   for (const item of masters) applyItem(item)
   for (const item of children) applyItem(item)
 
+  // A full read has no cancellation for an override kept since its master fell
+  // back, so its instances tell when one is gone, as they do an `instance` link's.
+  const expandedKinds: GoogleLinkKind[] = state.fullReads ? ['instance', 'override'] : ['instance']
   for (const expansion of state.expansions) {
     const master = current(expansion.masterId)
     if (!master || master.kind !== 'fallback' || master.state !== 'active') continue
@@ -1949,7 +2098,10 @@ export function planSync(input: SyncState): SyncPlan {
     for (const instance of normalise(expansion.instances)) {
       seen.add(instance.id)
       if (written.has(instance.id)) continue
-      const link = state.links.get(instance.id)
+      const stored = state.links.get(instance.id)
+      const back = state.fullReads !== undefined && stored !== undefined && isReleased(stored)
+      if (back) plan.linkDrops.push(instance.id)
+      const link = back ? undefined : stored
       if (link && (!isLive(link) || link.etag === instance.etag)) continue
       applyInstance(
         instance,
@@ -1959,7 +2111,7 @@ export function planSync(input: SyncState): SyncPlan {
       )
     }
     if (!expansion.full) continue
-    retireChildren(expansion.masterId, ['instance'], true, (link) => {
+    retireChildren(expansion.masterId, expandedKinds, true, (link) => {
       const at = link.originalStartAt?.getTime() ?? Number.NaN
       return (
         seen.has(link.googleEventId) ||
@@ -1972,7 +2124,9 @@ export function planSync(input: SyncState): SyncPlan {
   // A full list (the first, or the one 410 resync) holds every live item in its
   // window: a live link missing from it was deleted on Google's side while the
   // token was expired, and retires exactly as a cancelled item does.
-  if (state.fullList) {
+  // Not for a provider read in full every run: its list can miss an item, so the
+  // caller asks for each missing one and lists a gone one as cancelled.
+  if (state.fullList && !state.fullReads) {
     const listed = new Set(items.map((item) => item.id))
     const { from } = expansionWindow(now)
     for (const link of state.links.values()) {
@@ -2024,6 +2178,30 @@ export function planSync(input: SyncState): SyncPlan {
     }
     return kept
   }
+
+  /**
+   * Puts back the occurrence of each slot an undone exception freed, in a
+   * series this run does not rebuild: upcoming, in the part already generated
+   * (a later sweep fills the rest), and with no row of the series on it.
+   */
+  const refill = (link: LinkRow): void => {
+    const master = current(link.recurringEventId!)
+    const series = master?.kind === 'series' ? state.series.get(master.seriesId!) : undefined
+    if (!series || master!.state !== 'active' || rewrittenSeries.has(series.id)) return
+    const starts = seriesOccurrenceStarts(series, link.originalStartAt!)
+    const through = series.generatedThrough?.getTime() ?? 0
+    if (starts.some((at) => at.getTime() <= now.getTime() || at.getTime() > through)) return
+    const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
+    const standing = [...state.events.values()]
+      .filter((row) => row.seriesId === series.id && !plan.eventDeletes.includes(row.id))
+      .map((row) => moved.get(row.id) ?? row.startAt)
+    const added = plan.eventInserts.filter((row) => row.seriesId === series.id)
+    const taken = new Set(
+      [...standing, ...added.map((row) => row.startAt)].map((at) => at?.getTime()),
+    )
+    if (!starts.some((at) => taken.has(at.getTime()))) plan.refills.push({ series, starts })
+  }
+  for (const link of unfilled) refill(link)
 
   const kept = keptStarts()
   plan.links.push(...written.values())

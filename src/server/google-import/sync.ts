@@ -42,8 +42,9 @@ import { importErrorFields } from '@/lib/import-error'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
-import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
+import { occurrenceAt, planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import {
+  absentLinks,
   eventFields,
   fallbackExpansions,
   generationOptions,
@@ -56,6 +57,7 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  revivedLinks,
   seriesMatchKey,
   uidKey,
   uidKeyOf,
@@ -312,6 +314,33 @@ async function listChanges(
     reader.listEvents({ calendarId, syncToken: null, now }),
   )) as CalendarEvents
   return { items: full.events, nextSyncToken: full.nextSyncToken, fullList: true }
+}
+
+/** The items a full-read provider's list left out, as it answers for each now; else none. */
+async function confirmAbsent(
+  reader: CalendarReader,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+  state: Pick<SyncState, 'links' | 'events' | 'series'>,
+  now: Date,
+): Promise<readonly GoogleEvent[]> {
+  if (!reader.confirmAbsent) return []
+  const held = absentLinks(items, state, now).map(({ googleEventId, etag }) => ({
+    id: googleEventId,
+    etag,
+  }))
+  if (held.length === 0) return []
+  return at('list', () => reader.confirmAbsent!({ calendarId, now, held }))
+}
+
+/** The stored state without the links in `ids`. */
+function withoutLinks<T extends Pick<SyncState, 'links'>>(state: T, ids: ReadonlySet<string>): T {
+  return { ...state, links: new Map([...state.links].filter(([id]) => !ids.has(id))) }
+}
+
+/** The occurrences the plan puts back in their place, each from its series' stored rule. */
+function refillRows(plan: SyncPlan): GenerationPlan['rows'] {
+  return plan.refills.flatMap(({ series, starts }) => occurrenceAt(series, starts))
 }
 
 /**
@@ -1514,6 +1543,7 @@ function batchOf(
             : [],
         ),
         ...plan.linkDeletes,
+        ...plan.linkDrops,
       ]),
     ]
     for (const ids of chunks(releasing)) {
@@ -1592,6 +1622,31 @@ function batchOf(
             inArray(googleEventLinks.googleEventId, ids),
             inArray(googleEventLinks.kind, ['instance', 'override']),
             eq(googleEventLinks.state, 'active'),
+          ),
+        ),
+    )
+  }
+  // The links a full read frees (cybond-specs#62), still as the plan read them: an
+  // exception no longer one, or a link the provider's own delete released.
+  for (const ids of chunks(plan.linkDrops)) {
+    writes.push(
+      db
+        .delete(googleEventLinks)
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.googleEventId, ids),
+            or(
+              and(
+                eq(googleEventLinks.state, 'active'),
+                inArray(googleEventLinks.kind, ['override', 'cancelled']),
+              ),
+              and(
+                ne(googleEventLinks.state, 'active'),
+                isNotNull(googleEventLinks.releasedAt),
+                ne(googleEventLinks.etag, DESELECTED_ETAG),
+              ),
+            ),
           ),
         ),
     )
@@ -1844,12 +1899,12 @@ async function run(
   const firstSync = claimed.firstSyncedAt === null
   // Read before the list: whether this run must list in full to backfill
   // iCalUIDs (#377) turns on the stored links (`needsUidBackfill` says why it is bounded).
-  const stored = await at('read', () => readState(userId, calendarId, now))
+  const before = await at('read', () => readState(userId, calendarId, now))
   const uidBackfilled = claimed.lastSummary?.uidBackfilled
-  const uidBackfill = claimed.syncToken !== null && needsUidBackfill(stored, now, uidBackfilled)
+  const uidBackfill = claimed.syncToken !== null && needsUidBackfill(before, now, uidBackfilled)
   // A raised mapper (#756) lists in full once, so a fallback master it now repeats
   // is remapped and its rows adopted; its etag is unchanged, so no delta brings it.
-  const remap = claimed.syncToken !== null && needsRemap(stored, claimed.lastSummary?.mapperVersion)
+  const remap = claimed.syncToken !== null && needsRemap(before, claimed.lastSummary?.mapperVersion)
   // Adoption (#377): a copy this calendar skipped while another calendar owned
   // its meeting is never in its delta again, so each meeting released past its
   // cursor is looked up by iCalUID (by Google id when it has none, #740). Its
@@ -1878,7 +1933,7 @@ async function run(
   const adoptionRelist =
     !delta.fullList &&
     (await at('read', () =>
-      needsRelist(userId, calendarId, delta.items, stored.links, timeZone, now),
+      needsRelist(userId, calendarId, delta.items, before.links, timeZone, now),
     ))
   const listedChanges = adoptionRelist ? await listChanges(reader, calendarId, null, now) : delta
   const { nextSyncToken, fullList } = listedChanges
@@ -1889,17 +1944,24 @@ async function run(
     fullList &&
     listedChanges.items.length === 0 &&
     claimed.lastError !== EMPTY_LIST_ERROR &&
-    holdsListed(stored, now)
+    holdsListed(before, now)
   ) {
     throw new StageError('list', new EmptyListError())
   }
+  // Such a provider's list proves only what it holds: what it left out is asked
+  // about by id, and a released link whose item is back starts over as a new one.
+  const confirmed = await confirmAbsent(reader, calendarId, listedChanges.items, before, now)
+  const changes =
+    confirmed.length > 0 ? [...listedChanges.items, ...confirmed] : listedChanges.items
+  const fullReads = reader.confirmAbsent && { revived: revivedLinks(changes, before.links) }
+  const stored = fullReads ? withoutLinks(before, fullReads.revived) : before
   // A full list holds every copy already, so it looks nothing up, and raises the
   // cursor past every settled release (`fullListCursor`); a delta passes its page's.
   // (A page that reached the cap listed in full.)
   const adoptable: Adoptable =
     page === null || fullList ? { uids: [], ids: [], cursor: null } : page
   const lookedUp = await at('list', () => lookUpAdoptable(reader, calendarId, adoptable))
-  const listedItems = withAdopted(listedChanges.items, lookedUp.items)
+  const listedItems = withAdopted(changes, lookedUp.items)
   // Each meeting Google answered for is listed whole: an unlisted child of it is
   // no exception. A skipped lookup listed nothing, so it proves nothing (#744).
   const wholeUids = new Set(lookedUp.found)
@@ -1949,7 +2011,8 @@ async function run(
   })
   const expansions: FetchedExpansion[] = await at('expand', async () => {
     const out: FetchedExpansion[] = []
-    for (const expansion of fallbackExpansions(items, state.links, timeZone, now, fullList)) {
+    const due = fallbackExpansions(items, state.links, timeZone, now, fullList, fullReads !== null)
+    for (const expansion of due) {
       const instances = await reader.listInstances({
         calendarId,
         eventId: expansion.masterId,
@@ -1977,11 +2040,14 @@ async function run(
       ...state,
       matches,
       expansions,
+      ...(fullReads && { fullReads }),
       newId: randomUUID,
     }),
   )
   const generated = await at('generate', () => generate(planned, now))
-  const plan = await at('plan', async () => withGenerations(planned, generated))
+  const plan = await at('plan', async () =>
+    withGenerations(planned, generated, refillRows(planned)),
+  )
   // A list forced only by the backfill, the remap, a full adoption page or a
   // fallback master the delta brought back as a series keeps its prior token, so
   // the next run re-reads the delta since it: a change it holds is never lost to
@@ -2025,7 +2091,8 @@ async function run(
       adoptLookupsSkipped: lookedUp.skipped,
       adoptionList,
       adoptionRelist,
-      adopted: listedItems.length - listedChanges.items.length,
+      adopted: listedItems.length - changes.length,
+      confirmed: confirmed.length,
       copies: listedItems.length - items.length,
       expansions: expansions.length,
       fallbackReasons: plan.fallbackReasons,
