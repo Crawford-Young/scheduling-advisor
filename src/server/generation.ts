@@ -11,7 +11,7 @@
 // plain and import-only for the same reason.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, inArray, isNotNull, lt, or } from 'drizzle-orm'
+import { and, eq, gte, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { mergeRoots } from '@/lib/series-merge'
@@ -23,7 +23,7 @@ import {
   keptInstanceStarts,
 } from '@/server/google-import/skip-slots'
 import { writeGuardedGenerations, type GuardedWrite } from '@/server/guarded-generation'
-import { seriesFamilyOf } from '@/server/queries/series-family'
+import { outerSeriesFamily, seriesFamilyOf } from '@/server/queries/series-family'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -58,7 +58,7 @@ interface WindowRow {
 /** The rows that started before the window, and the window's first local day (#291, #301). */
 interface StartedRows {
   readonly dayStart: Date
-  readonly rows: readonly { readonly startAt: Date | null; readonly endAt: Date | null }[]
+  readonly rows: readonly Pick<WindowRow, 'startAt' | 'endAt' | 'allDay'>[]
 }
 
 /** The columns a window row is read with. */
@@ -235,7 +235,7 @@ async function readStartedRows(
 ): Promise<StartedRows> {
   const dayStart = localDayStart(series.timeZone, window.from)
   const rows = await db
-    .select({ startAt: events.startAt, endAt: events.endAt })
+    .select({ startAt: events.startAt, endAt: events.endAt, allDay: events.allDay })
     .from(events)
     .where(
       and(
@@ -249,6 +249,24 @@ async function readStartedRows(
       ),
     )
   return { dayStart, rows }
+}
+
+/**
+ * What `readStartedRows` would answer for one window, out of a read over
+ * several: `rows` is that of the earliest opening to the latest `before`.
+ */
+function startedRowsOf(
+  series: PlannedSeries,
+  { rows }: StartedRows,
+  window: GenerationWindow,
+  before: Date,
+): StartedRows {
+  const dayStart = localDayStart(series.timeZone, window.from)
+  const holds = ({ startAt, endAt, allDay }: StartedRows['rows'][number]): boolean =>
+    startAt !== null &&
+    startAt < before &&
+    (startAt >= dayStart || (allDay && endAt !== null && endAt >= window.from))
+  return { dayStart, rows: rows.filter(holds) }
 }
 
 /**
@@ -517,9 +535,14 @@ function freedWindow(
   }
 }
 
-/** One series' refill from the rows as they stand now, null when no day of it is free. */
+/**
+ * One series' refill from the rows as they stand now, null when no day of it is
+ * free. `family` is the series and those merged into it, which its occurrences
+ * can still stand on (cybond-specs#57). One read of its rows, however many of
+ * its days were freed.
+ */
 async function planRefill(
-  series: SeriesRow,
+  { series, family }: { readonly series: SeriesRow; readonly family: readonly string[] },
   holds: GenerationOptions,
   deleted: readonly DeletedRow[],
   now: Date,
@@ -527,21 +550,26 @@ async function planRefill(
   const { id, generatedThrough } = series
   if (generatedThrough === null) return null
   const skipStartAtMs = new Set(holds.skipStartAtMs)
+  const own = new Set<string | null>(family)
   const windows: ReturnType<typeof freedWindow>[] = []
   for (const row of deleted) {
     if (row.startAt === null) continue
     const heldIt = row.held?.includes(id) === true
-    if (heldIt || row.seriesId === id) skipStartAtMs.add(row.startAt.getTime())
-    if (heldIt) windows.push(freedWindow(series, generatedThrough, row, row.startAt, now))
+    if (heldIt || own.has(row.seriesId)) skipStartAtMs.add(row.startAt.getTime())
+    if (!heldIt) continue
+    const window = freedWindow(series, generatedThrough, row, row.startAt, now)
+    if (window.from < window.to) windows.push(window)
   }
+  if (windows.length === 0) return null
 
+  const earliest = new Date(Math.min(...windows.map(({ from }) => from.getTime())))
+  const latest = new Date(Math.max(...windows.map(({ dayEnd }) => dayEnd.getTime())))
+  const read = await readStartedRows(series, { from: earliest, to: latest }, latest)
   const unmarked = { ...series, generatedThrough: null }
-  const plans = await Promise.all(
-    windows.map(async ({ dayEnd, ...window }) => {
-      const own = await readStartedRows(series, window, dayEnd)
-      return planFromRows(unmarked, window, { ...holds, skipStartAtMs }, [], own).rows
-    }),
-  )
+  const plans = windows.map(({ dayEnd, ...window }) => {
+    const started = startedRowsOf(series, read, window, dayEnd)
+    return planFromRows(unmarked, window, { ...holds, skipStartAtMs }, [], started).rows
+  })
   // Two deleted rows can have held the same day: each slot once.
   const rows = new Map(plans.flat().map((row) => [row.startAt?.getTime(), row]))
   return rows.size > 0 ? { series, plan: { rows: [...rows.values()], generatedThrough } } : null
@@ -554,8 +582,8 @@ async function planRefill(
  * every row of that DELETE. Only what is still ahead and up to the mark, which
  * stays where it is. A day anything else holds stays empty: another kept row, a
  * slot Google skips, or any row of the series' own. So does a slot at the very
- * instant of a deleted row that held it, or was the series' own: that is the
- * occurrence the person deleted.
+ * instant of a deleted row that held it, or was the series' own (or that of a
+ * series merged into it): that is the occurrence the person deleted.
  *
  * All of a series' days go in its one guarded write. A series another write
  * changed in between (a sweep's mark, a second delete's refill) is read and
@@ -571,14 +599,17 @@ export async function refillHeldDays(
     const now = new Date()
     // The series first, as the sweep: a change after it is one the guard sees.
     const rows = await db
-      .select()
+      .select({
+        series: eventSeries,
+        family: sql<string[]>`array(${outerSeriesFamily(userId)})`,
+      })
       .from(eventSeries)
       .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, pending)))
     const holdsOn = await importedHolds(userId)
 
     const writes: GuardedWrite[] = []
-    for (const series of rows) {
-      const write = await planRefill(series, holdsOn(series), deleted, now)
+    for (const row of rows) {
+      const write = await planRefill(row, holdsOn(row.series), deleted, now)
       if (write !== null) writes.push(write)
     }
 

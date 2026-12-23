@@ -492,6 +492,68 @@ describe('deleting a selection', () => {
     expect(await startsOn(live, 3)).toEqual([])
   })
 
+  it('does not bring back an occurrence left on a series merged into it, at any depth', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const until = new Date(Date.now() - DAY_MS)
+    const merged = await newSeries(OWNER, { until, mergedIntoId: live })
+    const deeper = await newSeries(OWNER, { until, mergedIntoId: merged })
+    const unrelated = await newSeries(OWNER, { until })
+    const done = { fixed: false, status: 'completed' } as const
+    const ids = [
+      await newRow(merged, at(3, NOON), done),
+      await newRow(deeper, at(5, NOON), done),
+      await newRow(unrelated, at(7, NOON), done),
+    ]
+    for (const n of [3, 5, 7]) ids.push(await newRow(ended, at(n, 9)))
+    await generateEvents(OWNER)
+
+    expect(await deleteEvents({ ids, allowFixed: true })).toEqual({ data: { count: ids.length } })
+
+    expect(await startsIn(live, at(2, 0), at(9, 0))).toEqual(
+      iso(...[2, 4, 6, 7, 8].map((n) => at(n, NOON))),
+    )
+  })
+
+  it('sends as many statements for many rows of one series as for two', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const few = [await newRow(ended, at(2, 9)), await newRow(ended, at(3, 9))]
+    const many: string[] = []
+    for (let n = 5; n < 13; n += 1) many.push(await newRow(ended, at(n, 9)))
+    await generateEvents(OWNER)
+
+    const counts: number[] = []
+    for (const ids of [few, many]) {
+      const sent = recordSql()
+      expect(await deleteEvents({ ids, allowFixed: true })).toEqual({ data: { count: ids.length } })
+      restoreFetch()
+      counts.push(sent.length)
+    }
+
+    expect(counts[1]).toBe(counts[0])
+    expect(await startsIn(live, at(2, 0), at(13, 0))).toEqual(
+      iso(...Array.from({ length: 11 }, (_, i) => at(i + 2, NOON))),
+    )
+  })
+
+  it('lets a row of the series’ own hold only the days it would hold alone', async () => {
+    const { live, ended } = await importMeeting(OWNER)
+    const ids: string[] = []
+    for (const n of [3, 4, 6, 9]) ids.push(await newRow(ended, at(n, 8)))
+    await generateEvents(OWNER)
+    // All-day from the 2nd, under way as the 3rd opens and over before the 4th.
+    await newRow(live, at(2, 0), { allDay: true, endAt: new Date(+at(4, 0) - 1) })
+    await newRow(live, at(6, 20))
+    // Overnight and past noon, but timed: it holds the day it starts on, not the next.
+    await newRow(live, at(8, 20), { endAt: at(9, 14) })
+
+    expect(await deleteEvents({ ids, allowFixed: true })).toEqual({ data: { count: ids.length } })
+
+    expect(await startsOn(live, 3)).toEqual([])
+    expect(await startsOn(live, 4)).toEqual(iso(at(4, NOON)))
+    expect(await startsOn(live, 6)).toEqual(iso(at(6, 20)))
+    expect(await startsOn(live, 9)).toEqual(iso(at(9, NOON)))
+  })
+
   it('leaves everything as it was without the confirmation', async () => {
     const { ended } = await importMeeting(OWNER)
     const ids = [await newRow(ended, at(3, 9))]

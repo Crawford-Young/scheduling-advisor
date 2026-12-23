@@ -37,10 +37,16 @@ vi.mock('drizzle-orm', () => ({
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
   inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
+  sql: vi.fn((strings: TemplateStringsArray, ...params: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    params,
+  })),
 }))
 // A series' family (cybond-specs#57): its SQL is pinned in its own test.
 vi.mock('@/server/queries/series-family', () => ({
   seriesFamilyOf: (ids: readonly string[], userId: string) => ({ op: 'family', ids, userId }),
+  outerSeriesFamily: (userId: string) => ({ op: 'outerFamily', userId }),
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }))
@@ -1322,6 +1328,12 @@ describe('refillHeldDays (#1119)', () => {
     allDay: false,
     held: ['series-1'],
   }
+  /** The refill's series read answers `series`, each with those in `merged` merged into it. */
+  const withFamily = (series: readonly SeriesRow[], merged: readonly string[] = []) =>
+    series.map((row) => ({ series: row, family: [row.id, ...merged] }))
+  const seriesRead = (series: readonly SeriesRow[], merged?: readonly string[]): void => {
+    mockSelectWhere.mockResolvedValueOnce(withFamily(series, merged))
+  }
   /** The guarded write finding the series changed, `times` times over. */
   const loseTheClaim = (times: number): void => {
     for (let i = 0; i < times; i += 1) {
@@ -1344,7 +1356,7 @@ describe('refillHeldDays (#1119)', () => {
 
   it('writes the one slot of a timed row’s day, and keeps the series’ mark', async () => {
     const series = makeSeriesRow({ generatedThrough: MARK })
-    mockSelectWhere.mockResolvedValueOnce([series])
+    seriesRead([series])
 
     expect(await refillHeldDays('user-123', [timed])).toBe(1)
 
@@ -1355,15 +1367,23 @@ describe('refillHeldDays (#1119)', () => {
         { op: 'inArray', col: 'eventSeries.id', val: ['series-1'] },
       ],
     })
+    expect(mockSelect.mock.calls[0]).toEqual([
+      {
+        series: eventSeries,
+        family: {
+          op: 'sql',
+          text: 'array(?)',
+          params: [{ op: 'outerFamily', userId: 'user-123' }],
+        },
+      },
+    ])
     expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
     expect(guardedPlan(0).rows.map((row) => row.startAt)).toEqual([MONDAY])
     expect(guardedPlan(0).generatedThrough).toEqual(MARK)
   })
 
   it('writes the slots inside an all-day row’s span', async () => {
-    mockSelectWhere.mockResolvedValueOnce([
-      makeSeriesRow({ generatedThrough: MARK, freq: 'daily', weekdays: null }),
-    ])
+    seriesRead([makeSeriesRow({ generatedThrough: MARK, freq: 'daily', weekdays: null })])
     const startAt = new Date('2026-01-12T00:00:00.000Z')
     const endAt = new Date('2026-01-13T23:59:59.999Z')
 
@@ -1376,10 +1396,7 @@ describe('refillHeldDays (#1119)', () => {
   })
 
   it('writes nothing for a series never generated, nor for a day its rule leaves out', async () => {
-    mockSelectWhere.mockResolvedValueOnce([
-      makeSeriesRow(),
-      makeSeriesRow({ generatedThrough: MARK, weekdays: [2] }),
-    ])
+    seriesRead([makeSeriesRow(), makeSeriesRow({ generatedThrough: MARK, weekdays: [2] })])
 
     expect(await refillHeldDays('user-123', [timed])).toBe(0)
 
@@ -1387,7 +1404,7 @@ describe('refillHeldDays (#1119)', () => {
   })
 
   it('writes the days of several rows once each, all of a series’ in its one write', async () => {
-    mockSelectWhere.mockResolvedValueOnce([
+    seriesRead([
       makeSeriesRow({ generatedThrough: MARK }),
       makeSeriesRow({ id: 'series-2', generatedThrough: MARK }),
     ])
@@ -1415,21 +1432,70 @@ describe('refillHeldDays (#1119)', () => {
   it('leaves out where a row of the call stood: the holder’s own instant, or the series’ own', async () => {
     const series = makeSeriesRow({ generatedThrough: MARK })
     for (const seriesId of ['series-1', 'other']) {
-      mockSelectWhere.mockResolvedValueOnce([series])
+      seriesRead([series])
       const own = { ...timed, seriesId, startAt: MONDAY, held: null }
       expect(await refillHeldDays('user-123', [timed, own])).toBe(seriesId === 'other' ? 1 : 0)
     }
-    mockSelectWhere.mockResolvedValueOnce([series])
+    seriesRead([series])
     expect(await refillHeldDays('user-123', [timed, { ...timed, startAt: MONDAY }])).toBe(0)
+  })
+
+  it('leaves out where a row of a series merged into it stood', async () => {
+    seriesRead([makeSeriesRow({ generatedThrough: MARK })], ['merged-1'])
+    const own = { ...timed, seriesId: 'merged-1', startAt: MONDAY, held: null }
+
+    expect(await refillHeldDays('user-123', [timed, own])).toBe(0)
+  })
+
+  it('reads the series’ rows once for all its days, and holds each day by its own', async () => {
+    seriesRead([makeSeriesRow({ generatedThrough: MARK, freq: 'daily', weekdays: null })])
+    const day = (n: number, hour: number) => new Date(Date.UTC(2026, 0, n, hour))
+    mockSelectWhere.mockResolvedValueOnce([
+      // All-day, under way as the 12th opens and over before the 14th.
+      { startAt: day(11, 0), endAt: new Date(+day(13, 0) - 1), allDay: true },
+      { startAt: day(16, 20), endAt: null, allDay: false },
+      // Timed, past the next day's slot; and an all-day one with no end stored.
+      { startAt: day(17, 20), endAt: day(18, 14), allDay: false },
+      { startAt: day(17, 0), endAt: null, allDay: true },
+      { startAt: null, endAt: null, allDay: false },
+    ])
+
+    const deleted = [12, 14, 16, 18].map((n) => ({ ...timed, startAt: day(n, 18) }))
+    expect(await refillHeldDays('user-123', deleted)).toBe(2)
+
+    expect(guardedPlan(0).rows.map((row) => row.startAt)).toEqual([day(14, 10), day(18, 10)])
+    // The series, then its rows from the first day's opening to the last one's end.
+    expect(mockSelectWhere).toHaveBeenCalledTimes(2)
+    expect(mockSelectWhere.mock.calls[1]![0]).toMatchObject({
+      conds: [
+        {},
+        {},
+        { op: 'lt', col: 'events.startAt', val: day(19, 0) },
+        {
+          conds: [
+            { op: 'gte', col: 'events.startAt', val: day(12, 0) },
+            { conds: [{}, { op: 'gte', col: 'events.endAt', val: day(12, 0) }] },
+          ],
+        },
+      ],
+    })
+  })
+
+  it('reads no rows when every day the deleted ones held is past the series’ mark', async () => {
+    seriesRead([makeSeriesRow({ generatedThrough: new Date('2026-01-10T00:00:00.000Z') })])
+
+    expect(await refillHeldDays('user-123', [timed])).toBe(0)
+
+    expect(mockSelectWhere).toHaveBeenCalledTimes(1)
   })
 
   it('reads and plans again only the series that changed since its read', async () => {
     const one = makeSeriesRow({ generatedThrough: MARK })
     const two = makeSeriesRow({ id: 'series-2', generatedThrough: MARK })
     const moved = { ...two, startMinutes: 660, updatedAt: new Date('2026-01-05T00:00:01.000Z') }
-    mockSelectWhere.mockResolvedValueOnce([one, two])
+    seriesRead([one, two])
     mockWriteGuarded.mockImplementationOnce(async () => {
-      mockSelectWhere.mockResolvedValueOnce([moved])
+      seriesRead([moved])
       return [
         { claimed: true, inserted: 1, failed: false },
         { claimed: false, inserted: 0, failed: false },
@@ -1450,10 +1516,10 @@ describe('refillHeldDays (#1119)', () => {
 
   it('leaves the day to a row the other write added', async () => {
     const series = makeSeriesRow({ generatedThrough: MARK })
-    mockSelectWhere.mockResolvedValueOnce([series])
+    seriesRead([series])
     mockWriteGuarded.mockImplementationOnce(async () => {
-      mockSelectWhere.mockResolvedValueOnce([series])
-      mockSelectWhere.mockResolvedValueOnce([{ startAt: MONDAY, endAt: null }])
+      seriesRead([series])
+      mockSelectWhere.mockResolvedValueOnce([{ startAt: MONDAY, endAt: null, allDay: false }])
       return [{ claimed: false, inserted: 0, failed: false }]
     })
 
@@ -1470,7 +1536,7 @@ describe('refillHeldDays (#1119)', () => {
     const series = makeSeriesRow({ generatedThrough: MARK })
     loseTheClaim(lost)
     mockSelectWhere.mockImplementation(async (condition: { conds: { col?: string }[] }) =>
-      condition.conds[0]!.col === 'eventSeries.userId' ? [series] : [],
+      condition.conds[0]!.col === 'eventSeries.userId' ? withFamily([series]) : [],
     )
 
     expect(await refillHeldDays('user-123', [timed])).toBe(written)
