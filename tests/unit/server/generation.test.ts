@@ -388,6 +388,8 @@ describe('planSeriesGeneration — rows and mark', () => {
       fixed: events.fixed,
       status: events.status,
       checkedIn: 'hasCheckIn',
+      seriesId: events.seriesId,
+      seriesSlot: events.seriesSlot,
     })
   })
 
@@ -1098,6 +1100,7 @@ describe('generateEvents', () => {
       fixed: events.fixed,
       status: events.status,
       checkedIn: 'hasCheckIn',
+      seriesSlot: events.seriesSlot,
     })
     const starts = guardedWrites().map((write) => write.plan.rows.map((row) => row.startAt))
     expect(starts[0]).not.toContainEqual(slot)
@@ -1306,5 +1309,82 @@ describe('planSeriesGeneration — day variants', () => {
     const plan = await planSeriesGeneration(series, now, week, { onlyWeekday: 2 })
 
     expect(plan.rows.map((row) => row.startAt!.toISOString())).toEqual(['2026-01-06T10:00:00.000Z'])
+  })
+})
+
+// cybond-specs#58: several times a day. A kept occurrence holds its own slot of
+// its day, so the day's other times are still made.
+describe('planSeriesGeneration: several times a day', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const monday = new Date('2026-01-05T00:00:00.000Z')
+  const day = { from: monday, to: new Date('2026-01-06T00:00:00.000Z') }
+  const slots: SeriesSlot[] = [{ slot: 1, startMinutes: 1080, durationMin: 30 }]
+  const series = makeSeriesRow({ slots })
+  const REBUILD = { skipFixedDays: true, skipStartedDay: true }
+  const planned = (rows: readonly { startAt?: Date | null; seriesSlot?: number }[]): unknown[] =>
+    rows.map((row) => [row.startAt!.toISOString().slice(11, 16), row.seriesSlot])
+
+  function keptRow(overrides: object = {}): object {
+    return {
+      seriesId: 'series-1',
+      seriesSlot: 0,
+      startAt: new Date('2026-01-05T14:00:00.000Z'),
+      endAt: new Date('2026-01-05T15:00:00.000Z'),
+      allDay: false,
+      fixed: true,
+      status: 'pending',
+      ...overrides,
+    }
+  }
+
+  it('stamps each row with the slot it is for', async () => {
+    const plan = await planSeriesGeneration(series, monday, day)
+    expect(planned(plan.rows)).toEqual([
+      ['10:00', 0],
+      ['18:00', 1],
+    ])
+  })
+
+  it.each([
+    [0, [['18:00', 1]]],
+    [1, [['10:00', 0]]],
+  ])('keeps the other time of a day whose slot %i holds a fixed one', async (seriesSlot, rows) => {
+    mockSelectWhere.mockResolvedValueOnce([keptRow({ seriesSlot })]).mockResolvedValueOnce([])
+    const plan = await planSeriesGeneration(series, monday, day, REBUILD)
+    expect(planned(plan.rows)).toEqual(rows)
+  })
+
+  it('reads a fixed one of a merged series as the nearest time, never by its own number', async () => {
+    const startAt = new Date('2026-01-05T17:00:00.000Z')
+    mockSelectWhere
+      .mockResolvedValueOnce([keptRow({ seriesId: 'merged-away', seriesSlot: 0, startAt })])
+      .mockResolvedValueOnce([])
+    const plan = await planSeriesGeneration(series, monday, day, REBUILD)
+    expect(planned(plan.rows)).toEqual([['10:00', 0]])
+  })
+
+  it('makes a later time today when only an earlier one has started', async () => {
+    const now = new Date('2026-01-05T09:30:00.000Z')
+    const moved = makeSeriesRow({ startMinutes: 600, slots })
+    mockSelectWhere
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([keptRow({ startAt: new Date('2026-01-05T09:00:00.000Z') })])
+    const plan = await planSeriesGeneration(moved, now, { from: now, to: day.to }, REBUILD)
+    expect(planned(plan.rows)).toEqual([['18:00', 1]])
+  })
+
+  it('makes nothing on a day whose started occurrence is all day', async () => {
+    const now = new Date('2026-01-05T09:30:00.000Z')
+    mockSelectWhere
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([keptRow({ allDay: true, startAt: monday })])
+    const plan = await planSeriesGeneration(series, now, { from: now, to: day.to }, REBUILD)
+    expect(plan.rows).toEqual([])
+  })
+
+  it('onlySlots plans those times alone', async () => {
+    const plan = await planSeriesGeneration(series, monday, day, { onlySlots: [1] })
+    expect(planned(plan.rows)).toEqual([['18:00', 1]])
   })
 })

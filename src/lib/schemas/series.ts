@@ -16,7 +16,9 @@ import {
   MIN_START_MINUTES,
   MIN_WEEKDAY,
   dayVariantsSchema,
+  seriesSlotsSchema,
 } from '@/lib/schemas/series-variants'
+import { ruleWeekdays, slotClash, slotDays } from '@/lib/series-slots'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
 // Day-of-month for monthly day-mode and yearly rules; clamped to short months
@@ -133,15 +135,10 @@ const seriesBaseShape = z.object({
     .optional(),
   nthWeekday: z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY).optional(),
   month: z.number().int().min(MIN_MONTH).max(MAX_MONTH).optional(),
-  // Per-weekday overrides (cybond-specs#46): weekly and daily rules only.
-  // A variant that names a slot is refused: generation and every edit still
-  // read variants by weekday alone, and no input takes `slots` yet.
-  dayVariants: dayVariantsSchema
-    .refine(
-      (variants) => variants.every((variant) => variant.slot === undefined),
-      'This series has one time a day',
-    )
-    .optional(),
+  // Extra times a day (cybond-specs#58) and per-weekday overrides of any of a
+  // day's times (cybond-specs#46): weekly and daily rules only.
+  slots: seriesSlotsSchema.optional(),
+  dayVariants: dayVariantsSchema.optional(),
   startMinutes: z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES),
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
@@ -154,6 +151,10 @@ const seriesBaseShape = z.object({
 
 type SeriesBase = z.infer<typeof seriesBaseShape>
 
+/** Two times of one series that would start at the same moment of one day. */
+export const SERIES_SLOT_CLASH_ERROR =
+  'Two times of this series start together on the same day. Change one of them.'
+
 /**
  * A rule's slot as typed (#616): "All in series" sends it beside a time typed
  * in a spring-forward gap, its start bounded as the rule's own `startMinutes`
@@ -165,11 +166,34 @@ export const wallClockSlotSchema = seriesBaseShape
   .strict()
   .readonly()
 
+type Reject = (path: keyof SeriesBase, message: string) => void
+
+// Extra times (cybond-specs#58): on the rule's own days, every variant that
+// names one names a time of its day, and no two of a day start together.
+function refineSlots(data: SeriesBase, reject: Reject): void {
+  const { slots = [], dayVariants = [] } = data
+  if (slots.length === 0 && dayVariants.every((variant) => variant.slot === undefined)) return
+  if (data.freq !== 'weekly' && data.freq !== 'daily') {
+    if (slots.length > 0) reject('slots', 'Only weekly and daily series take several times a day')
+    return
+  }
+  const rule = { ...data, weekdays: data.weekdays ?? null, slots, dayVariants }
+  const days = new Set(ruleWeekdays(rule))
+  if (slots.some((slot) => slot.weekdays?.some((day) => !days.has(day)))) {
+    reject('slots', 'A time must be on one of the series weekdays')
+  }
+  const named = dayVariants.filter((variant) => variant.slot !== undefined)
+  if (named.some(({ weekday, slot }) => !slotDays(rule, slot!).includes(weekday))) {
+    reject('dayVariants', 'A day variant must be for a time the series has that day')
+  }
+  if (slotClash(rule) !== null) reject('slots', SERIES_SLOT_CLASH_ERROR)
+}
+
 // Enforce per-freq field validity — fields belonging to another frequency are
 // rejected outright, so a stored rule is unambiguous.
 function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {
   const { freq, weekdays, dayOfMonth, nthOrdinal, nthWeekday, month, dayVariants = [] } = data
-  const reject = (path: keyof SeriesBase, message: string): void => {
+  const reject: Reject = (path, message) => {
     ctx.addIssue({ code: 'custom', message, path: [path] })
   }
 
@@ -185,6 +209,8 @@ function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {
       reject('dayVariants', 'A day variant must be one of the series weekdays')
     }
   }
+
+  refineSlots(data, reject)
 
   switch (freq) {
     case 'daily': {

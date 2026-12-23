@@ -409,6 +409,7 @@ function lastOccurrenceMs(series: SeriesMatchFields): number | null {
       startMinutes: first.hour * MINUTES_PER_HOUR + first.minute,
       durationMin: 0,
       generatedThrough: null,
+      slots: [],
       dayVariants: [],
     },
     window: {

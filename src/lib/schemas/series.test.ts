@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  SERIES_SLOT_CLASH_ERROR,
   seriesFreqSchema,
   createSeriesSchema,
   updateSeriesSchema,
@@ -754,17 +755,66 @@ describe('series schemas — dayVariants', () => {
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 2 }] }).success).toBe(true)
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 9 }] }).success).toBe(false)
   })
+})
 
-  // Generation and the edits read one time a day until slots are in use, so no
-  // write may store a variant that names a slot.
-  it('refuses a variant that names a slot, on a create and on an update', () => {
-    const dayVariants = [{ weekday: 1 }, { weekday: 1, slot: 1, title: 'Legs' }]
-    expect(messages({ ...base, freq: 'daily', dayVariants })).toEqual([
-      'This series has one time a day',
+// cybond-specs#58: extra times a day ride on weekly and daily rules, on days of
+// the rule, and no two times of one day start together.
+describe('series schemas: slots', () => {
+  const messages = (input: unknown): string[] => {
+    const r = createSeriesSchema.safeParse(input)
+    return r.success ? [] : r.error.issues.map((issue) => issue.message)
+  }
+  const evening = { slot: 1, startMinutes: 1080, durationMin: 30 }
+  const weekly = { ...base, freq: 'weekly', weekdays: [1, 3] }
+
+  it('takes slots, and a variant that names one, on a weekly and a daily rule', () => {
+    const dayVariants = [{ weekday: 1, slot: 1, title: 'Legs' }]
+    expect(messages({ ...weekly, slots: [{ ...evening, weekdays: [1] }], dayVariants })).toEqual([])
+    expect(messages({ ...base, freq: 'daily', slots: [evening], dayVariants })).toEqual([])
+  })
+
+  it('takes slots as an optional update field, validated as a list', () => {
+    const id = crypto.randomUUID()
+    expect(updateSeriesSchema.safeParse({ id, slots: [evening] }).success).toBe(true)
+    expect(updateSeriesSchema.safeParse({ id, slots: [{ ...evening, slot: 0 }] }).success).toBe(
+      false,
+    )
+  })
+
+  it.each([
+    ['monthly', { dayOfMonth: 3 }],
+    ['yearly', { month: 2, dayOfMonth: 3 }],
+  ])('refuses slots on a %s rule', (freq, fields) => {
+    expect(messages({ ...base, freq, ...fields, slots: [evening] })).toEqual([
+      'Only weekly and daily series take several times a day',
     ])
-    const update = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), dayVariants })
-    expect(update.error?.issues.map((issue) => issue.message)).toEqual([
-      'This series has one time a day',
+    expect(messages({ ...base, freq, ...fields, slots: [] })).toEqual([])
+  })
+
+  it('refuses a slot on a day the rule does not run', () => {
+    expect(messages({ ...weekly, slots: [{ ...evening, weekdays: [1, 2] }] })).toEqual([
+      'A time must be on one of the series weekdays',
+    ])
+  })
+
+  it('refuses a variant of a slot the series does not have, or that does not run that day', () => {
+    const missing = [{ weekday: 1, slot: 2, title: 'Legs' }]
+    expect(messages({ ...weekly, slots: [evening], dayVariants: missing })).toEqual([
+      'A day variant must be for a time the series has that day',
+    ])
+    const otherDay = [{ weekday: 3, slot: 1, title: 'Legs' }]
+    expect(
+      messages({ ...weekly, slots: [{ ...evening, weekdays: [1] }], dayVariants: otherDay }),
+    ).toEqual(['A day variant must be for a time the series has that day'])
+  })
+
+  it('refuses two times that start together on one day', () => {
+    expect(messages({ ...weekly, slots: [{ ...evening, startMinutes: 540 }] })).toEqual([
+      SERIES_SLOT_CLASH_ERROR,
+    ])
+    const dayVariants = [{ weekday: 3, slot: 1, startMinutes: 540 }]
+    expect(messages({ ...weekly, slots: [evening], dayVariants })).toEqual([
+      SERIES_SLOT_CLASH_ERROR,
     ])
   })
 })

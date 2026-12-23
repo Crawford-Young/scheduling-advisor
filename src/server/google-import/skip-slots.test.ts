@@ -202,6 +202,7 @@ describe('foldSkipSlots: only a slot on the rule’s own time skips (#756)', () 
       timeZone: NY,
       until: null,
       generatedThrough: new Date('2026-12-01T00:00:00Z'),
+      slots: [],
       dayVariants: [],
     }
   }

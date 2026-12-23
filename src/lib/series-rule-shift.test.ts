@@ -286,6 +286,7 @@ describe('shiftSeriesRule — regenerating after the move', () => {
     fixed: false,
     remindMinutesBefore: null,
     details: [],
+    slots: [],
     dayVariants: [],
   } as const
 
