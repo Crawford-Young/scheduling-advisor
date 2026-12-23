@@ -24,6 +24,7 @@ import {
   DialogTitle,
   toast,
 } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { MeasureLogForm, type LoggedMeasure } from './measure-log-form'
 import { noticeActionError } from '@/lib/action-error-notice'
 
@@ -113,24 +114,28 @@ export function EntryList({
                 <p className="text-muted-foreground truncate">{entry.note}</p>
               )}
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`Edit ${describeEntry(entry)}`}
-              onClick={() => openEdit(entry)}
-            >
-              <Pencil aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`Delete ${describeEntry(entry)}`}
-              onClick={() => openDelete(entry)}
-            >
-              <Trash2 aria-hidden="true" />
-            </Button>
+            <IconTooltip label="Edit">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Edit ${describeEntry(entry)}`}
+                onClick={() => openEdit(entry)}
+              >
+                <Pencil aria-hidden="true" />
+              </Button>
+            </IconTooltip>
+            <IconTooltip label="Delete">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Delete ${describeEntry(entry)}`}
+                onClick={() => openDelete(entry)}
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            </IconTooltip>
           </li>
         ))}
       </ul>

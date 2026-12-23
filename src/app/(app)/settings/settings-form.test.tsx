@@ -804,6 +804,13 @@ describe('Day overrides section', () => {
     expect(within(section()).queryByText('No overrides yet.')).toBeNull()
   })
 
+  it('gives a day’s hours and Clear their own wrapping line on phones', () => {
+    renderForm({ initialDayOverrides: { '1': { wake: 360, sleep: 1200 } } })
+    const trailing = screen.getByRole('button', { name: 'Clear Monday' }).parentElement!
+    expect(trailing).toHaveClass('flex', 'flex-wrap')
+    expect(trailing.parentElement).toHaveClass('max-md:w-full')
+  })
+
   it('adding a day lists it with the default hours and drops it from the add options', async () => {
     const user = userEvent.setup()
     renderForm()

@@ -11,12 +11,16 @@ export default function MeLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl space-y-6" aria-busy="true">
-        <div className="flex items-center gap-4">
-          <Skeleton className="size-12 shrink-0 rounded-full" />
-          <div className="flex-1 space-y-2">
-            <Skeleton className="h-6 w-40 rounded-md" />
-            <Skeleton className="h-4 w-28 rounded-md" />
+        <div className="bg-card border-border space-y-3 rounded-xl border p-4 sm:p-6">
+          <div className="flex items-center gap-4">
+            <Skeleton className="size-12 shrink-0 rounded-full" />
+            <div className="flex-1 space-y-2">
+              <Skeleton className="h-6 w-40 rounded-md" />
+              <Skeleton className="h-4 w-28 rounded-md" />
+            </div>
           </div>
+          <Skeleton className="h-11 w-full rounded-md sm:w-60" />
+          <Skeleton className="h-11 w-44 rounded-md" />
         </div>
         <div className="space-y-px">
           <Skeleton className="h-15 w-full rounded-md" />

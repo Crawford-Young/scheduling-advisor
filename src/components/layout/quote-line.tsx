@@ -12,6 +12,7 @@ import {
   startRotation,
   type QuoteRotation,
 } from '@/lib/quote-rotation'
+import { PHONE_QUERY } from '@/lib/phone-width'
 
 /** How long one quote stays up before the next (cybond-specs#35: about 20 s). */
 export const QUOTE_INTERVAL_MS = 20_000
@@ -44,12 +45,13 @@ function storeRotation(rotation: QuoteRotation): void {
 const FOCUSED_ROUTE_PATTERN = /^\/(?:chat(?:\/|$)|sessions\/)/
 
 /**
- * The quote line under the top bar (cybond-specs#35), on every main screen at
- * every width but never in a focused flow. It shows one whole line at a time,
- * wrapped rather than cut off, swapped every QUOTE_INTERVAL_MS with a fade (a
- * plain swap under reduced motion); a tap shows the next. A button, not a live
- * region, so a screen reader is never interrupted. The timer stops while the
- * tab is hidden.
+ * The quote line under the top bar (cybond-specs#35), on every main screen
+ * from md up but never in a focused flow; CSS hides it on a phone, so nothing
+ * shifts at hydration. It shows one whole line at a time, wrapped rather than
+ * cut off, swapped every QUOTE_INTERVAL_MS with a fade (a plain swap under
+ * reduced motion); a tap shows the next. A button, not a live region, so a
+ * screen reader is never interrupted. The timer stops while the tab or the
+ * line is hidden.
  */
 export function QuoteLine(): React.JSX.Element | null {
   return FOCUSED_ROUTE_PATTERN.test(usePathname()) ? null : <RotatingQuote />
@@ -113,19 +115,23 @@ function RotatingQuote(): React.JSX.Element {
       interval = undefined
       fade = undefined
     }
-    function start(): void {
+    const phone = window.matchMedia(PHONE_QUERY)
+    function startIfShown(): void {
+      if (document.visibilityState !== 'visible' || phone.matches) return
       interval = setInterval(tick, QUOTE_INTERVAL_MS)
     }
-    function handleVisibility(): void {
+    function handleShownChange(): void {
       clearTimers()
       setFading(false)
-      if (document.visibilityState === 'visible') start()
+      startIfShown()
     }
 
-    if (document.visibilityState === 'visible') start()
-    document.addEventListener('visibilitychange', handleVisibility)
+    startIfShown()
+    document.addEventListener('visibilitychange', handleShownChange)
+    phone.addEventListener('change', handleShownChange)
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility)
+      document.removeEventListener('visibilitychange', handleShownChange)
+      phone.removeEventListener('change', handleShownChange)
       clearTimers()
     }
   }, [restartKey])
@@ -140,7 +146,7 @@ function RotatingQuote(): React.JSX.Element {
   const hidden = !ready || fading
 
   return (
-    <div data-quote-line className="border-border shrink-0 border-b px-4 py-0.5">
+    <div data-quote-line className="border-border shrink-0 border-b px-4 py-0.5 max-md:hidden">
       <button
         type="button"
         onClick={handleClick}

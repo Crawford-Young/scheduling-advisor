@@ -48,12 +48,15 @@ export default async function MePage(): Promise<React.JSX.Element> {
       <div>
         <h1 className="sr-only">Me</h1>
         <StaggerReveal className="mx-auto max-w-2xl space-y-6">
-          <ProfileCard
-            name={profileUser?.name ?? null}
-            username={profileUser?.username ?? null}
-            image={profileUser?.image ?? null}
-            bio={profileUser?.bio ?? null}
-          />
+          <div className="bg-card border-border space-y-3 rounded-xl border p-4 sm:p-6">
+            <ProfileCard
+              name={profileUser?.name ?? null}
+              username={profileUser?.username ?? null}
+              image={profileUser?.image ?? null}
+              bio={profileUser?.bio ?? null}
+            />
+            <FriendCounts friends={counts.friends} requests={counts.requests} />
+          </div>
           <section aria-labelledby={FRIENDS_SEE_HEADING_ID} className="space-y-2">
             <h2 id={FRIENDS_SEE_HEADING_ID} className="text-foreground text-base font-semibold">
               What friends see
@@ -62,7 +65,6 @@ export default async function MePage(): Promise<React.JSX.Element> {
               defaultVisibility={prefs?.defaultVisibility ?? 'private'}
               shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
             />
-            <FriendCounts friends={counts.friends} requests={counts.requests} />
           </section>
           <MyGear gear={gear} />
           <nav aria-label="Account">

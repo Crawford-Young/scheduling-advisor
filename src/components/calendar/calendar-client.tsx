@@ -30,6 +30,7 @@ import {
   TIME_GAP_ERROR,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
@@ -327,6 +328,11 @@ const MONTH_FILL_CLASS = cn(
   '[&>[role=grid]>[role=row]:not(:first-child)]:basis-0',
 )
 
+/** The New menu trigger's name, and its tooltip while the word is not shown. */
+const NEW_LABEL = 'New'
+/** `sr-only` clips a word to 1px, so anything wider is on screen. */
+const SR_ONLY_WIDTH_PX = 1
+
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
 
@@ -430,7 +436,7 @@ export function CalendarClient({
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
-  // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
+  // Header New menu ("Event" / "Habit"): non-null opens EventFormDialog in
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
   const [newEventDefaults, setNewEventDefaults] = useState<Partial<EventFormValues> | null>(null)
@@ -945,7 +951,7 @@ export function CalendarClient({
     createOneOffs(inputs)
   })
 
-  // Header Add menu (Event / Habit) submit. Present `values.recurrence` routes
+  // Header New menu (Event / Habit) submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
   // along on either. "Repeat on…" days (cybond-specs#19) make one independent
   // event per day in ONE createEvents call. resyncToken: every path ends in
@@ -981,13 +987,17 @@ export function CalendarClient({
     setNewEventDefaults(newEventValues())
   }
 
-  // The Add trigger that opened the menu (two mount on a phone, one hidden),
+  // The New trigger that opened the menu (two mount on a phone, one hidden),
   // and the one a dialog opened from that menu hands focus back to on close:
   // its menu item is gone by then and the dialog has no trigger of its own.
   const addTrigger = React.useRef<HTMLElement | null>(null)
   const dialogReturnFocus = React.useRef<HTMLElement | null>(null)
   function rememberAddTrigger(event: React.SyntheticEvent<HTMLElement>): void {
     addTrigger.current = event.currentTarget
+  }
+  const newWordRef = React.useRef<HTMLSpanElement>(null)
+  function isNewWordShown(): boolean {
+    return (newWordRef.current?.offsetWidth ?? 0) > SR_ONLY_WIDTH_PX
   }
   function openFromAddMenu(values: Partial<EventFormValues>): void {
     dialogReturnFocus.current = addTrigger.current
@@ -1170,23 +1180,28 @@ export function CalendarClient({
     )
   }
 
-  // One Add menu (44px), which ends the navigator's one-row header at every width (#803).
+  // One New menu (44px), which ends the navigator's one-row header at every width (#803).
+  // From the header's widest tier it shows its word beside the plus; its name is "New" always.
   // Non-modal, so its siblings never sit aria-hidden around focusable controls
   // (axe aria-hidden-focus).
   const addMenu = (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          size="icon"
-          className="h-11 w-11 shrink-0"
-          aria-label="Add"
-          onPointerDown={rememberAddTrigger}
-          onKeyDown={rememberAddTrigger}
-        >
-          <Plus className="size-5" aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
+      <IconTooltip label={NEW_LABEL} isRedundant={isNewWordShown}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="icon"
+            className="h-11 w-11 shrink-0 @min-[53rem]:w-auto @min-[53rem]:gap-1.5 @min-[53rem]:pr-3 @min-[53rem]:pl-2.5"
+            onPointerDown={rememberAddTrigger}
+            onKeyDown={rememberAddTrigger}
+          >
+            <Plus className="size-5" aria-hidden="true" />
+            <span ref={newWordRef} className="sr-only @min-[53rem]:not-sr-only">
+              {NEW_LABEL}
+            </span>
+          </Button>
+        </DropdownMenuTrigger>
+      </IconTooltip>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
           Event

@@ -41,11 +41,22 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
     id,
     value,
     onChange,
+    ...aria
   }: {
     readonly id: string
     readonly value: string
     readonly onChange: (v: string) => void
-  }) => <input id={id} value={value} onChange={(e) => onChange(e.target.value)} />,
+    readonly 'aria-invalid'?: boolean
+    readonly 'aria-describedby'?: string
+  }) => (
+    <input
+      id={id}
+      value={value}
+      aria-invalid={aria['aria-invalid']}
+      aria-describedby={aria['aria-describedby']}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  ),
 }))
 
 const PROPS: FirstRunProps = {
@@ -398,5 +409,111 @@ describe('FirstRun accessibility', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('FirstRun step card and field errors', () => {
+  const NAME_REQUIRED = 'Enter your name.'
+  const USERNAME_TAKEN = "That username isn't available. Try another."
+  const ORDER = 'Pick a wind-down time after your wake-up time.'
+
+  function expectCard(inside: HTMLElement): void {
+    const card = inside.closest('.bg-card.border-border.rounded-xl.border')
+    expect(card).not.toBeNull()
+    expect(card).toHaveClass('p-4', 'sm:p-6')
+  }
+
+  function expectUnmarked(...fields: readonly HTMLElement[]): void {
+    for (const field of fields) expect(field).not.toHaveAttribute('aria-invalid', 'true')
+  }
+
+  async function toStep2(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+  }
+
+  // In dark mode the library's muted fill is the card's own colour, so the circle would vanish.
+  it('raises the initial off the card behind it', () => {
+    renderFirstRun()
+    expect(screen.getByText('M')).toHaveClass('bg-surface-raised')
+    expect(screen.getByText('M')).not.toHaveClass('bg-muted')
+  })
+
+  it('puts each step’s content in a card', async () => {
+    const { user } = renderFirstRun()
+    expectCard(screen.getByLabelText('Username'))
+    await toStep2(user)
+    expectCard(screen.getByLabelText("I'm usually up"))
+  })
+
+  it('makes the step 3 Skip a ghost button', async () => {
+    const { user } = renderFirstRun()
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    const skip = screen.getByRole('button', { name: 'Skip' })
+    expect(skip).toHaveClass('hover:bg-accent')
+    expect(skip.className).not.toMatch(/(^| )bg-primary( |$)/)
+  })
+
+  it('ties an empty name to its field, until the next submit', async () => {
+    const { user } = renderFirstRun()
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(name).toHaveAccessibleDescription(NAME_REQUIRED)
+    expectUnmarked(screen.getByLabelText('Username'))
+
+    await user.type(name, 'Maya')
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expectUnmarked(screen.getByLabelText('Name'), screen.getByLabelText('Username'))
+  })
+
+  it('ties a username error to its field, keeping the help text', async () => {
+    setUsernameMock.mockResolvedValueOnce({ error: 'Username unavailable' })
+    const { user } = renderFirstRun()
+    const username = screen.getByLabelText('Username')
+    await user.type(username, 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(USERNAME_TAKEN)
+
+    expect(username).toHaveAttribute('aria-invalid', 'true')
+    expect(username).toHaveAccessibleDescription(/Your profile link is/)
+    expect(username).toHaveAccessibleDescription(new RegExp(USERNAME_TAKEN))
+    expectUnmarked(screen.getByLabelText('Name'))
+  })
+
+  it('ties the hours-order error to both times', async () => {
+    const { user } = renderFirstRun({ wakeMinutes: 1380, sleepMinutes: 420 })
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+
+    for (const label of ["I'm usually up", 'I wind down']) {
+      const field = screen.getByLabelText(label)
+      expect(field).toHaveAttribute('aria-invalid', 'true')
+      expect(field).toHaveAccessibleDescription(ORDER)
+    }
+    expect(await axe(document.body)).toHaveNoViolations()
+  })
+
+  it('marks no field when saving the hours fails', async () => {
+    setCalendarWindowMock.mockResolvedValueOnce({ error: 'nope' })
+    const { user } = renderFirstRun()
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save your hours. Try again.')
+    expectUnmarked(screen.getByLabelText("I'm usually up"), screen.getByLabelText('I wind down'))
+  })
+
+  it('marks no field when finishing fails', async () => {
+    completeFirstRunMock.mockResolvedValueOnce({ error: 'nope' })
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Skip setup' }))
+    await screen.findByText("Couldn't finish setup. Try again.")
+    expectUnmarked(screen.getByLabelText('Username'), screen.getByLabelText('Name'))
   })
 })

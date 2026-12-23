@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -297,4 +297,13 @@ describe('EntryList', () => {
       expect(await axe(await screen.findByRole('dialog'))).toHaveNoViolations()
     },
   )
+})
+
+describe('EntryList icon tooltips', () => {
+  it.each(['Edit', 'Delete'])('says "%s" on keyboard focus', (verb) => {
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const button = screen.getByRole('button', { name: `${verb} 6.21 mi on Feb 16, 2027` })
+    act(() => button.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe(verb)
+  })
 })

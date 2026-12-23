@@ -586,3 +586,18 @@ describe('CheckInPrompt', () => {
     })
   })
 })
+
+describe('CheckInPrompt — dismiss tooltip', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(EVENING))
+    window.localStorage.clear()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('says "Dismiss" on keyboard focus', () => {
+    renderPrompt()
+    act(() => dismissButton().focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Dismiss$/)
+  })
+})

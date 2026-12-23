@@ -278,7 +278,7 @@ test.describe('at 1280px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openCalendar(page, 'week', await sundayOf(FIRST_FREE_WEEK + WEEKS.trackingDefaults))
 
-    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    await page.getByRole('button', { name: 'New', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Event' }).click()
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await expect(dialog.getByRole('combobox', { name: 'Repeat' })).toHaveText('Does not repeat')
@@ -562,7 +562,7 @@ test.describe('at 375px', () => {
     })
     const calls = recordServerActions(page)
 
-    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    await page.getByRole('button', { name: 'New', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Event' }).click()
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await dialog.getByLabel('Title').fill(prefix)

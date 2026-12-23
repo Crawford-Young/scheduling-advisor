@@ -59,3 +59,16 @@ describe('MeLoading', () => {
     expect(gear?.compareDocumentPosition(account as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 })
+
+describe('MeLoading profile card', () => {
+  it('draws the avatar and the friend counts inside one card, the rest flat', () => {
+    const { container } = render(<MeLoading />)
+    const card = container
+      .querySelector('.size-12.rounded-full')!
+      .closest('.bg-card.border-border.rounded-xl.border')
+    expect(card).not.toBeNull()
+    expect(card).toHaveClass('p-4', 'sm:p-6')
+    expect(card!.querySelector('.h-11')).not.toBeNull()
+    expect(card!.querySelector('.h-15, .h-12, [data-skeleton="gear"]')).toBeNull()
+  })
+})

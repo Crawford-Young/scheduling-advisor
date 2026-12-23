@@ -34,6 +34,10 @@ vi.mock('@/lib/ui', async () => {
   const CloseContext = React.createContext<(open: boolean) => void>(() => undefined)
   return {
     toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
+    TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipContent: () => null,
     Badge: ({
       children,
       variant,

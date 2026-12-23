@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import React from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -319,7 +319,7 @@ describe('CalendarClient (unit tree)', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22)) // a Tuesday, local
     renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('button', { name: 'New' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
 
     const dialog = await screen.findByRole('dialog', { name: 'New habit' })
@@ -355,7 +355,7 @@ describe('CalendarClient (unit tree)', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
     renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('button', { name: 'New' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
 
     const dialog = await screen.findByRole('dialog')
@@ -385,7 +385,7 @@ describe('CalendarClient (unit tree)', () => {
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
     renderClient()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('button', { name: 'New' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
     const dialog = await screen.findByRole('dialog')
 
@@ -457,5 +457,31 @@ describe('CalendarClient (unit tree)', () => {
     ;(capturedProps.onCreateRequestDismiss as () => void)()
     await vi.waitFor(() => expect(capturedProps.createRequest ?? null).toBeNull())
     expect(mockRefresh).toHaveBeenCalled()
+  })
+})
+
+describe('CalendarClient — the New trigger', () => {
+  it('reads "New" at every width, showing the word only from the wide header tier', () => {
+    renderClient()
+    const trigger = screen.getByRole('button', { name: 'New' })
+    const word = within(trigger).getByText('New')
+    const wordTokens = word.className.split(' ')
+    expect(wordTokens).toContain('sr-only')
+    expect(wordTokens).toContain('@min-[53rem]:not-sr-only')
+    expect(trigger).toHaveClass('h-11', 'w-11')
+    expect(trigger.className).toContain('@min-[53rem]:w-auto')
+  })
+
+  it('shows a "New" tooltip on keyboard focus and still opens its menu', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const trigger = screen.getByRole('button', { name: 'New' })
+
+    act(() => trigger.focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent('New')
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByRole('menuitem', { name: 'Event' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Habit' })).toBeInTheDocument()
   })
 })

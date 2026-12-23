@@ -28,6 +28,9 @@ const SWIPE_PX = 160
 const DRAG_STEPS = 8
 // The middle of a 3-day range that crosses a year, so its title is the longest one.
 const LONGEST_TITLE_DATE = '2027-01-01'
+const PHONE_WIDTHS = [375, 390] as const
+const TITLE_MAX_LINES = 2
+const MIN_TITLE_WIDTH_PX = 140
 
 type View = (typeof VIEWS)[number]
 type Theme = (typeof THEMES)[number]
@@ -164,7 +167,7 @@ async function expectOnePhoneRow(page: Page, label: string): Promise<void> {
     steps: await boxOf(page.getByRole('button', { name: /^Previous / }).locator('..'), 'steps'),
     title: await boxOf(titleButton(page), 'the title'),
     view: await boxOf(viewMenu(page), 'the view menu'),
-    add: await boxOf(page.getByRole('button', { name: 'Add', exact: true }), 'Add'),
+    add: await boxOf(page.getByRole('button', { name: 'New', exact: true }), 'New'),
   }
   const entries = Object.entries(parts)
   for (const [name, box] of entries) {
@@ -360,19 +363,18 @@ test.describe('at 375px', () => {
 
         await expectNoSidewaysOverflow(page)
         const noun = STEP_NOUNS[view]
-        // The steps are 44 px tall but 36 px wide, leaving the title its room.
+        // One joined control; each step is a 44 px target both ways.
         const previous = page.getByRole('button', { name: `Previous ${noun}`, exact: true })
-        await expectTapTarget(previous, 'Previous', true)
+        await expectTapTarget(previous, 'Previous')
         await expectTapTarget(page.getByRole('button', { name: 'Today', exact: true }), 'Today')
         await expectTapTarget(
           page.getByRole('button', { name: `Next ${noun}`, exact: true }),
           'Next',
-          true,
         )
         await expectTapTarget(titleButton(page), 'the title')
         await expectTapTarget(viewMenu(page), 'the view menu')
         await expect(viewMenu(page)).toHaveAccessibleName(`Calendar view, ${VIEW_LABELS[view]}`)
-        await expectTapTarget(page.getByRole('button', { name: 'Add', exact: true }), 'Add')
+        await expectTapTarget(page.getByRole('button', { name: 'New', exact: true }), 'New')
         // The desktop switcher and toolbar are gone: one header row, the grid under it.
         await expect(page.getByRole('radiogroup', { name: 'Calendar view' })).toHaveCount(0)
         await expect(page.getByRole('switch', { name: 'Show sleeping hours' })).toBeHidden()
@@ -548,11 +550,11 @@ test.describe('at 375px', () => {
     })
   }
 
-  test('the Add menu opens from the keyboard and starts a new event', async ({ page }) => {
+  test('the New menu opens from the keyboard and starts a new event', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openView(page, '3day')
-    const add = page.getByRole('button', { name: 'Add', exact: true })
-    await expectTapTarget(add, 'Add')
+    const add = page.getByRole('button', { name: 'New', exact: true })
+    await expectTapTarget(add, 'New')
 
     await add.focus()
     await page.keyboard.press('Enter')
@@ -566,10 +568,10 @@ test.describe('at 375px', () => {
     await expect(page.getByRole('dialog', { name: 'New event' })).toBeVisible()
   })
 
-  test('closing the new event dialog returns focus to Add', async ({ page }) => {
+  test('closing the new event dialog returns focus to New', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openView(page, '3day')
-    const add = page.getByRole('button', { name: 'Add', exact: true })
+    const add = page.getByRole('button', { name: 'New', exact: true })
     await add.focus()
     await page.keyboard.press('Enter')
     await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
@@ -1000,6 +1002,42 @@ test.describe('at 800px', () => {
     const box = await viewRegion(page, 'week').boundingBox()
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_WEEK_GRID_PX)
   })
+
+  // The longest range crosses a year: it must stay readable beside 44 px steps.
+  for (const width of PHONE_WIDTHS) {
+    test(`at ${width}px the cross-year 3-day title takes two lines inside 44px`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await page.setViewportSize({ width, height: PHONE_VIEWPORT.height })
+      await openView(page, '3day', { date: LONGEST_TITLE_DATE })
+
+      const title = titleButton(page)
+      const box = await boxOf(title, 'the title')
+      expect(Math.round(box.height), 'title height').toBe(MIN_TAP_TARGET_PX)
+      const text = await title.evaluate((el) => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        // One rect per fragment: count the distinct line tops.
+        const tops = [...range.getClientRects()]
+          .filter((rect) => rect.width > 0 && rect.height < el.clientHeight)
+          .map((rect) => Math.round(rect.top))
+        return {
+          lines: new Set(tops).size,
+          spill: [el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth],
+        }
+      })
+      expect(text.lines, 'title lines').toBeLessThanOrEqual(TITLE_MAX_LINES)
+      expect(text.spill, 'title text spill').toEqual([0, 0])
+
+      for (const name of ['Previous 3 days', 'Next 3 days', 'Today', 'New']) {
+        await expectTapTarget(page.getByRole('button', { name, exact: true }), name)
+      }
+      const group = await boxOf(page.getByRole('group', { name: 'Move the date' }), 'the steps')
+      expect(Math.round(group.height), 'step control height').toBe(MIN_TAP_TARGET_PX)
+      await expectNoSidewaysOverflow(page)
+    })
+  }
 })
 
 // From md the app sidebar is expanded beside the calendar, so the header has
@@ -1012,7 +1050,11 @@ const HEADER_TIERS = [
   { width: 768, folded: true },
   { width: 800, folded: true },
   { width: 900, folded: true },
+  // The viewports that put the header container at exactly 43rem and 53rem
+  // (256px sidebar and 48px of gutters beside it).
+  { width: 992, folded: false },
   { width: 1024, folded: false },
+  { width: 1152, folded: false },
   { width: 1280, folded: false },
   { width: 1440, folded: false },
 ] as const
@@ -1050,6 +1092,9 @@ for (const { width, folded } of HEADER_TIERS) {
           await expect(viewMenu(page)).toBeHidden()
         }
         const title = await boxOf(titleButton(page), 'the title')
+        // The room the row leaves the title: a short title's own button is narrower.
+        const slot = await boxOf(titleButton(page).locator('xpath=..'), 'the title slot')
+        expect(slot.width, `${view}: title room`).toBeGreaterThanOrEqual(MIN_TITLE_WIDTH_PX)
         const parts: Record<string, Box> = {
           steps: await boxOf(
             row.getByRole('button', { name: /^Previous / }).locator('..'),
@@ -1062,7 +1107,7 @@ for (const { width, folded } of HEADER_TIERS) {
                 switcher: await boxOf(switcher, 'switcher'),
                 sleep: await boxOf(sleep.locator('..'), 'the sleeping-hours switch'),
               }),
-          add: await boxOf(page.getByRole('button', { name: 'Add', exact: true }), 'Add'),
+          add: await boxOf(page.getByRole('button', { name: 'New', exact: true }), 'New'),
         }
         const entries = Object.entries(parts)
         for (const [name, box] of entries) {

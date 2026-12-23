@@ -97,6 +97,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   // h-10 w-10: a 40px tap target. On the collapsed w-14 rail (minus its border-r and the
   // footer's p-2) the content box is 39px; the extra pixel lands in the footer's padding,
   // which its overflow-hidden does not clip.
+  // The focus ring is inset, so that box never cuts it off either.
   const signOutForm = (
     <form
       action={async () => {
@@ -107,7 +108,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <button
         type="submit"
         aria-label="Sign out"
-        className="text-muted-foreground hover:text-foreground hover:bg-muted flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors"
+        className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
       >
         <LogOut className="h-4 w-4" aria-hidden="true" />
       </button>

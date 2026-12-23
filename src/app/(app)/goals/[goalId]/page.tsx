@@ -53,7 +53,7 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
         <section className="space-y-4">
           <Link
             href="/goals"
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm"
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex min-h-11 items-center gap-1 rounded-sm text-sm focus-visible:ring-2 focus-visible:outline-none"
           >
             <ArrowLeft aria-hidden="true" className="size-4" />
             Goals

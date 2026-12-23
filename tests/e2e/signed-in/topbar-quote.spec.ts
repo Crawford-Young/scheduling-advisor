@@ -5,18 +5,16 @@ import { CHAT_FIXTURE_ID } from '../support/database'
 import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 
 // cybond-specs#35: a slim quote line sits directly under the top bar on every
-// main screen, phones included, and never on a focused flow. Happy-dom does no
-// layout, so where it sits, how many lines a quote takes and whether a swap
+// main screen from md up (it is hidden on phones), and never on a focused flow.
+// Happy-dom does no layout, so where it sits, how many lines a quote takes and whether a swap
 // moves the page are measured here.
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const NEXT_QUOTE = /\(Next quote\)$/
 // Sub-pixel layout rounding allowance when comparing edges.
 const EDGE_TOLERANCE_PX = 1
-// Measured at text-xs in the app's system-ui font stack: at 1280 every line fits on one; at 375 every line fits in two
-// (QUOTE_LABEL_MAX_LENGTH in src/lib/quotes.ts keeps it so).
+// Measured at text-xs in the app's system-ui font stack: at 1280 every line fits on one.
 const DESKTOP_MAX_LINES = 1
-const PHONE_MAX_LINES = 2
 // Taps that walk the rotation while watching the page's top edge.
 const TAPS_FOR_SHIFT_CHECK = 12
 const THEMES = ['light', 'dark'] as const
@@ -148,16 +146,15 @@ test.describe('desktop', () => {
 test.describe('phone', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('shows the whole quote under the top bar, wrapped, and search keeps the bar', async ({
-    page,
-  }) => {
+  test('hides the quote line, and the page starts right under the top bar', async ({ page }) => {
     await page.goto(calendarUrl())
-    await expect(page.getByRole('combobox', { name: 'Global search' })).toBeVisible()
-    const quote = await hydratedQuote(page)
-    await expect(quote).toBeVisible()
-    await expectUnderTopBar(page, quote)
-    expect(await mostLines(quote)).toBeLessThanOrEqual(PHONE_MAX_LINES)
+    await expect(page.getByRole('main')).toBeVisible()
+
+    await expect(page.locator('[data-quote-line]')).toBeHidden()
+    const banner = await page.getByRole('banner').boundingBox()
+    const main = await page.getByRole('main').boundingBox()
+    if (banner === null || main === null) throw new Error('the top bar or main has no box')
+    expect(Math.abs(main.y - (banner.y + banner.height))).toBeLessThanOrEqual(EDGE_TOLERANCE_PX)
     expect(await headerOverflows(page)).toBe(false)
-    await expectNoShift(page, quote)
   })
 })

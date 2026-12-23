@@ -9,6 +9,7 @@ import {
   startRotation,
   type QuoteRotation,
 } from '@/lib/quote-rotation'
+import { PHONE_QUERY } from '@/lib/phone-width'
 import {
   QUOTE_FADE_MS,
   QUOTE_INTERVAL_MS,
@@ -48,14 +49,39 @@ function storedRotation(): QuoteRotation {
   return JSON.parse(sessionStorage.getItem(QUOTE_ROTATION_STORAGE_KEY) ?? 'null') as QuoteRotation
 }
 
-function setReducedMotion(reduce: boolean): void {
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
+const media = { reduce: false, phone: false }
+const phoneListeners = new Set<() => void>()
+
+/** Answers the reduced-motion and phone-width queries, and tells listeners of a resize. */
+function stubMedia(): void {
   vi.spyOn(window, 'matchMedia').mockImplementation(
     (query: string) =>
       ({
-        matches: reduce && query === '(prefers-reduced-motion: reduce)',
+        get matches(): boolean {
+          if (query === REDUCED_MOTION) return media.reduce
+          return query === PHONE_QUERY && media.phone
+        },
         media: query,
-      }) as MediaQueryList,
+        addEventListener: (_type: string, listener: () => void) => {
+          if (query === PHONE_QUERY) phoneListeners.add(listener)
+        },
+        removeEventListener: (_type: string, listener: () => void) => {
+          phoneListeners.delete(listener)
+        },
+      }) as unknown as MediaQueryList,
   )
+}
+
+function setReducedMotion(reduce: boolean): void {
+  media.reduce = reduce
+}
+
+function resizeTo(phone: boolean): void {
+  media.phone = phone
+  act(() => {
+    for (const listener of phoneListeners) listener()
+  })
 }
 
 function setVisibility(state: DocumentVisibilityState): void {
@@ -76,7 +102,10 @@ beforeEach(() => {
   vi.useFakeTimers()
   sessionStorage.clear()
   sessionStorage.setItem(QUOTE_ROTATION_STORAGE_KEY, JSON.stringify(STORED))
+  media.phone = false
+  phoneListeners.clear()
   setReducedMotion(false)
+  stubMedia()
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
 })
 
@@ -159,16 +188,49 @@ describe('QuoteLine', () => {
     expect(sizer()).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('shows on phones too: no breakpoint or container query hides it', () => {
+  it('is hidden below md by CSS, in the server markup too, and shown from md', () => {
+    expect(renderToString(<QuoteLine />)).toContain('max-md:hidden')
     const { container } = render(<QuoteLine />)
-    for (const element of [container.firstElementChild!, button()]) {
-      expect(classes(element)).not.toContain('hidden')
-      expect(
-        classes(element).some(
-          (token) => /^(sm|md|lg|@[^:]+):/.test(token) && token.endsWith('block'),
-        ),
-      ).toBe(false)
-    }
+    expect(classes(container.firstElementChild!)).toContain('max-md:hidden')
+    expect(classes(container.firstElementChild!)).not.toContain('hidden')
+  })
+
+  it('runs no timer on a phone', () => {
+    media.phone = true
+    render(<QuoteLine />)
+    expect(vi.getTimerCount()).toBe(0)
+    advance(QUOTE_INTERVAL_MS * 3)
+    expect(storedRotation()).toEqual(STORED)
+  })
+
+  it('stops its timer, a fade included, when the window narrows below md', () => {
+    render(<QuoteLine />)
+    advance(QUOTE_INTERVAL_MS)
+    resizeTo(true)
+    expect(vi.getTimerCount()).toBe(0)
+    advance(QUOTE_INTERVAL_MS * 3)
+    expect(storedRotation()).toEqual(STORED)
+    expect(shownText()).toHaveClass('opacity-100')
+  })
+
+  it('starts a full interval when the window widens to md', () => {
+    media.phone = true
+    render(<QuoteLine />)
+    advance(QUOTE_INTERVAL_MS)
+    resizeTo(false)
+
+    advance(QUOTE_INTERVAL_MS - 1)
+    expect(shownText()).toHaveTextContent(labelAt(STORED))
+    advance(1 + QUOTE_FADE_MS)
+    expect(shownText()).toHaveTextContent(labelAt(nextRotation(STORED, QUOTES.length)))
+  })
+
+  it('stays stopped on a phone when the tab becomes visible again', () => {
+    media.phone = true
+    render(<QuoteLine />)
+    setVisibility('hidden')
+    setVisibility('visible')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('is a slim strip of its own under the top bar, ruled off from the page', () => {

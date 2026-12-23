@@ -60,6 +60,10 @@ vi.mock('@/lib/ui', () => ({
   DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   DropdownMenuContent: () => null,
   DropdownMenuItem: () => null,
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  TooltipContent: () => null,
 }))
 
 function calendar(): React.JSX.Element {
@@ -83,11 +87,11 @@ function renderCalendar(): void {
 describe('CalendarClient at phone width', () => {
   // #803: every control sits in the navigator's one header row, so with an
   // empty calendar the only row above it is the cue.
-  it('keeps Add in the header row and above it only the empty cue', () => {
+  it('keeps New in the header row and above it only the empty cue', () => {
     renderCalendar()
 
     const navigator = screen.getByTestId('navigator')
-    expect(navigator).toContainElement(screen.getByRole('button', { name: 'Add' }))
+    expect(navigator).toContainElement(screen.getByRole('button', { name: 'New' }))
     expect(screen.queryByRole('button', { name: 'sleep-toggle' })).not.toBeInTheDocument()
     const cueRow = screen.getByTestId('calendar-empty-cue').parentElement as HTMLElement
     expect(cueRow.nextElementSibling).toBe(navigator)
