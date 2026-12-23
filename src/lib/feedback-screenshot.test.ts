@@ -63,6 +63,24 @@ describe('captureViewportScreenshot', () => {
     expect(seen).toEqual([null, null, null, 'own'])
   })
 
+  // #939: an empty box can still show what overflows it.
+  it('keeps empty boxes and off-screen fixed or sticky elements', async () => {
+    const noHeight = chip('absolute', { top: 0, bottom: 0 })
+    const noWidth = chip('absolute', { left: 0, right: 0 })
+    const fixed = chip('fixed', { top: 900, bottom: 940 })
+    const sticky = chip('sticky', { top: 900, bottom: 940 })
+    const seen: boolean[] = []
+    vi.mocked(captureFeedbackScreenshot).mockImplementation(async () => {
+      seen.push(
+        ...[noHeight, noWidth, fixed, sticky].map((e) => e.hasAttribute(FEEDBACK_WIDGET_ATTR)),
+      )
+      return 'data:image/png;base64,AAAA'
+    })
+
+    await captureViewportScreenshot()
+    expect(seen).toEqual([false, false, false, false])
+  })
+
   it('removes only the marks it added, after a capture and after a failed one', async () => {
     const below = chip('absolute', { top: 900, bottom: 940 })
     const own = chip('absolute', { top: 900, bottom: 940 }, { [FEEDBACK_WIDGET_ATTR]: '' })
