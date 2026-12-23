@@ -19,6 +19,7 @@ import {
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
+import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
@@ -310,6 +311,7 @@ export function useEventActions({
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
   const returnFocus = useReturnFocus()
+  const { myTemplates, saveEventAsTemplate } = useEventTemplates()
 
   const isComplete = event.status === 'completed'
   const completeLabel = isComplete ? 'Mark pending' : 'Mark complete'
@@ -408,6 +410,12 @@ export function useEventActions({
           use24h={use24h}
           showRecurrence={false}
           shareDetailsByDefault={shareDetailsByDefault}
+          myTemplates={myTemplates}
+          onSaveAsTemplate={
+            saveEventAsTemplate === undefined
+              ? undefined
+              : (name) => saveEventAsTemplate({ eventId: event.id, name })
+          }
           imported={importNoteApplies(event.imported, event.startAt)}
           initialValues={{
             title: event.title,
