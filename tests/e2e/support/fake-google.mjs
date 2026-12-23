@@ -8,9 +8,10 @@
 //                                              its colour (#674)
 //   GET  /calendar/v3/calendars/:id/events     the Team calendar's one-offs;
 //                                              with a syncToken, no changes
-//   GET  /authorize                            agrees at once: back to redirect_uri
+//   GET  /authorize                            agrees at once: back to redirect_uri;
+//                                              with the "ask" cookie, a page to agree on
 //   POST /token                                code (PKCE checked) and refresh
-//   POST /revoke                               200 (disconnect)
+//   POST /revoke                               200 (disconnect), or 503 for one token
 //   GET  /                                     200 (Playwright's readiness probe)
 // Anything else is a 404, so a new call the app makes fails loudly.
 import { createHash, randomUUID } from 'node:crypto'
@@ -55,6 +56,10 @@ export const FAKE_GOOGLE_ACCOUNT_COOKIE = 'fake-google-account'
 export const FAKE_GOOGLE_REVOKED_TOKEN = 'e2e-revoked-refresh-token'
 /** An account with this in its name has an address Google has not verified. */
 export const FAKE_GOOGLE_UNVERIFIED_MARK = 'unverified'
+/** Google cannot end this grant right now. */
+export const FAKE_GOOGLE_KEPT_TOKEN = 'e2e-kept-refresh-token'
+/** Set to anything, the consent page waits for its "Allow" link to be pressed. */
+export const FAKE_GOOGLE_ASK_COOKIE = 'fake-google-ask'
 const DEFAULT_ACCOUNT = 'e2e-google-account'
 const TOKEN_SECONDS = 3600
 
@@ -110,6 +115,11 @@ function authorize(req, res, params) {
   })
   const back = new URL(params.get('redirect_uri'))
   back.search = new URLSearchParams({ code, state: params.get('state') }).toString()
+  if (req.headers.cookie?.includes(`${FAKE_GOOGLE_ASK_COOKIE}=`)) {
+    const href = back.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+    res.writeHead(200, { 'content-type': 'text/html' })
+    return res.end(`<!doctype html><title>Fake Google</title><a href="${href}">Allow</a>`)
+  }
   res.writeHead(302, { location: back.href })
   res.end()
 }
@@ -168,7 +178,10 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/token') {
     return token(res, new URLSearchParams(await bodyOf(req)))
   }
-  if (req.method === 'POST' && url.pathname === '/revoke') return json(res, 200, {})
+  if (req.method === 'POST' && url.pathname === '/revoke') {
+    const kept = new URLSearchParams(await bodyOf(req)).get('token') === FAKE_GOOGLE_KEPT_TOKEN
+    return kept ? json(res, 503, { error: 'backend_error' }) : json(res, 200, {})
+  }
   if (req.method === 'GET' && url.pathname === '/calendar/v3/users/me/calendarList') {
     return json(res, 200, { kind: 'calendar#calendarList', items: CALENDAR_LIST })
   }

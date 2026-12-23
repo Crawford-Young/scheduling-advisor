@@ -23,8 +23,8 @@ import {
   newConnectTicket,
   sealConnect,
 } from '@/server/connections/connect-cookie'
-import { revokeAtGoogle } from '@/server/connections/forget'
 import { googleConnectUrl } from '@/server/connections/google-oauth'
+import { revokeAtGoogle } from '@/server/connections/google-revoke'
 import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
 import { mustConfirm } from '@/server/mfa/actor'
@@ -81,6 +81,12 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
   await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
 }
 
+/** How a disconnect ended. Cybond has forgotten the calendar either way. */
+export interface GoogleDisconnectResult {
+  /** True when Google may still list Cybond, so the person is told how to end that. */
+  readonly leftAtGoogle: boolean
+}
+
 /**
  * Disconnects Google Calendar: forgets the connection (never the sign-in) and
  * revokes its grant unless someone else has that Google account connected, then
@@ -92,7 +98,7 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
  * cleared (#407): Settings offers it while a calendar is still selected. Its own
  * limiter, failing open, so other actions' bursts never block it.
  */
-export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
+export async function disconnectGoogleCalendar(input?: unknown): Promise<GoogleDisconnectResult> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const limit = await checkRateLimit(session.user.id, { limiter: googleDisconnectRatelimit })
@@ -101,9 +107,10 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
-  const forgotten = await deleteGoogleConnection(userId)
-  await Promise.all(forgotten.map((token) => revokeAtGoogle(userId, token)))
+  const { tokens, unknown } = await deleteGoogleConnection(userId)
+  const revoked = await Promise.all(tokens.map((token) => revokeAtGoogle(userId, token)))
   // After the tokens: access stops first, and a failed import step can be retried.
   await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
   revalidatePath('/', 'layout')
+  return { leftAtGoogle: unknown || revoked.includes(false) }
 }
