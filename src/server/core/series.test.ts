@@ -589,6 +589,7 @@ describe('a series create is safe to retry after a lost reply (#646)', () => {
     usesGear: false,
     importOffsetMin: 0,
     mergedIntoId: null,
+    slots: [],
     generatedThrough: new Date('2026-05-01T00:00:00.000Z'),
     createdAt: new Date('2026-03-01T12:00:00.000Z'),
     updatedAt: new Date('2026-03-02T12:00:00.000Z'),
@@ -1141,6 +1142,16 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
     expect(plannedSeries()).toEqual(expect.objectContaining({ dayVariants, mergedIntoId: null }))
     expect(insertedSeries()).toEqual(expect.objectContaining({ dayVariants, mergedIntoId: null }))
+  })
+
+  it('a create plans and stores no extra slots', async () => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    mockPlanSeriesGeneration.mockResolvedValueOnce(CREATE_PLAN)
+
+    await createSeriesFor(USER_B, WEEKLY)
+
+    expect(plannedSeries()).toEqual(expect.objectContaining({ slots: [] }))
+    expect(insertedSeries()).toEqual(expect.objectContaining({ slots: [] }))
   })
 
   it('a create with none stores []', async () => {

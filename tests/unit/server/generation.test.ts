@@ -71,7 +71,7 @@ import { and, eq, gte, inArray, isNotNull, lt, or } from 'drizzle-orm'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 
 interface SeriesRow {
   id: string
@@ -104,6 +104,7 @@ interface SeriesRow {
   importOffsetMin: number
   dayVariants: readonly DayVariant[]
   mergedIntoId: string | null
+  slots: readonly SeriesSlot[]
   createdAt: Date
   updatedAt: Date
 }
@@ -140,6 +141,7 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     importOffsetMin: 0,
     dayVariants: [],
     mergedIntoId: null,
+    slots: [],
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,

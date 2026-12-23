@@ -714,6 +714,7 @@ async function newSeriesRow(
     importOffsetMin: 0,
     // Generation reads each weekday's overrides (cybond-specs#46).
     dayVariants: data.dayVariants ?? [],
+    slots: [],
     mergedIntoId: null,
   }
 }
