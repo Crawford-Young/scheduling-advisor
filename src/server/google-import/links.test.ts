@@ -269,14 +269,14 @@ describe('googleLinkedSeries (cybond-specs#57, merge)', () => {
 })
 
 describe('isImportedSeries (cybond-specs#58)', () => {
-  it('asks for one person’s series link to that series alone', async () => {
+  it('asks for one person’s active series link to that series alone', async () => {
     expect(await isImportedSeries(USER, SERIES)).toBe(false)
     expect(proxy.calls).toHaveLength(1)
     const { sql, params } = proxy.calls[0]!
     expect(sql).toContain(
-      '("google_event_links"."user_id" = $1 and "google_event_links"."series_id" = $2 and "google_event_links"."kind" = $3)',
+      '("google_event_links"."user_id" = $1 and "google_event_links"."series_id" = $2 and "google_event_links"."kind" = $3 and "google_event_links"."state" = $4)',
     )
-    expect(params).toEqual([USER, SERIES, 'series', 1])
+    expect(params).toEqual([USER, SERIES, 'series', 'active', 1])
   })
 
   it('answers yes when a link names it', async () => {
