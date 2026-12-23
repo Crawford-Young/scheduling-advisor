@@ -15,6 +15,8 @@ vi.mock('@/env', () => ({
 }))
 const error = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/logger', () => ({ logger: { error } }))
+const lock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/connections/google-account-lock', () => ({ lockGoogleAccount: lock }))
 
 import * as database from '@/db'
 import { encryptToken } from '@/lib/token-crypto'
@@ -172,12 +174,26 @@ describe('revokeForgotten', () => {
   beforeEach(() => {
     answers.mockReset()
     vi.stubGlobal('fetch', answers)
+    lock.mockReset().mockResolvedValue({ status: 'held', release: vi.fn() })
   })
 
   it('has nothing to do for someone who connected nothing', async () => {
-    neon.answer([], [])
     await revokeForgotten('ada', [])
+    expect(lock).not.toHaveBeenCalled()
     expect(answers).not.toHaveBeenCalled()
+  })
+
+  it('ends one grant for each account, with the token listed last', async () => {
+    neon.answer([], [], [], [])
+    answers.mockImplementation(async () => new Response())
+    await revokeForgotten('ada', [
+      ...GRANT,
+      { account: 'g2', token: encryptToken('other') },
+      { account: 'g1', token: encryptToken('refresh-2') },
+    ])
+    expect(lock.mock.calls).toEqual([['g1'], ['g2']])
+    const bodies = answers.mock.calls.map(([, init]) => String(init?.body))
+    expect(bodies.sort()).toEqual(['token=other', 'token=refresh-2'])
   })
 
   it('ends each grant at Google, with the token in the body', async () => {
