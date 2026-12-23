@@ -174,28 +174,35 @@ export function ChatSurface({
   const turnRef = React.useRef(false)
   const [turnOpen, setTurnOpen] = React.useState(false)
   const [lineDropped, setLineDropped] = React.useState(false)
+  // The newest send of ours is a Retry: its question is stored, so a refusal
+  // hands nothing back to the composer (#898).
+  const [isRetry, setIsRetry] = React.useState(false)
   // The newest send of ours, settled or not: a card line sent after the surface
   // unmounts goes once it has settled.
   const lastSendRef = React.useRef<Promise<void>>(Promise.resolve())
   // The error the newest send ended with, if any: what a card line answering
   // after unmount reads in place of the error row.
   const lastErrorRef = React.useRef<Error | undefined>(undefined)
-  const runTurn = React.useCallback((turn: () => Promise<void>): Promise<void> => {
-    turnRef.current = true
-    lastErrorRef.current = undefined
-    setTurnOpen(true)
-    setLineDropped(false)
-    const run = (async (): Promise<void> => {
-      try {
-        await turn()
-      } finally {
-        turnRef.current = false
-        setTurnOpen(false)
-      }
-    })()
-    lastSendRef.current = run
-    return run
-  }, [])
+  const runTurn = React.useCallback(
+    (turn: () => Promise<void>, retrying = false): Promise<void> => {
+      turnRef.current = true
+      lastErrorRef.current = undefined
+      setTurnOpen(true)
+      setIsRetry(retrying)
+      setLineDropped(false)
+      const run = (async (): Promise<void> => {
+        try {
+          await turn()
+        } finally {
+          turnRef.current = false
+          setTurnOpen(false)
+        }
+      })()
+      lastSendRef.current = run
+      return run
+    },
+    [],
+  )
 
   // The id of the last message when a reply was refused. A refusal ends the
   // stream normally (no useChat error) and its reply is often empty, so the
@@ -292,7 +299,10 @@ export function ChatSurface({
   // and the same page re-read brought the new balance: the composer takes it,
   // and the token chip is told to re-read its own. A turn that ended refused or
   // failed stored no reply, so the history still ends on the user's question:
-  // it gets the error row with Retry, as on the page that sent it (#883).
+  // it gets the error row with Retry, as on the page that sent it (#883). So
+  // does one that ends on the cut-off marker it began with: the turn awaited was
+  // a Retry that stored nothing (#898). A wait only ever begins at mount.
+  const [firstAwaitedId] = React.useState(replayedMessages.at(-1)?.id)
   const wasAwaitingRef = React.useRef(awaitingReply)
   // Still true in the render where the wait ends, until the outcome below is in.
   const [awaitUnsettled, setAwaitUnsettled] = React.useState(awaitingReply)
@@ -306,10 +316,11 @@ export function ChatSurface({
     const last = replayedMessages.at(-1)
     // A recorded card line gets no reply by design (cybond-specs#52).
     const unanswered = last?.role === 'user' && !isRecordOnlySignal(extractText(last.parts))
-    setRefusedAfterId(unanswered ? last.id : null)
+    const retryFailed = last !== undefined && isCutOffMessage(last) && last.id === firstAwaitedId
+    setRefusedAfterId(unanswered || retryFailed ? last.id : null)
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
-  }, [awaitingReply, replayedMessages, setMessages, initialTokenBalance])
+  }, [awaitingReply, replayedMessages, firstAwaitedId, setMessages, initialTokenBalance])
   const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 
   // cybond-specs#50: card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM])
@@ -412,7 +423,7 @@ export function ChatSurface({
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
     unsentRef.current = null
-    void runTurn(() => regenerate()).catch(reportError)
+    void runTurn(() => regenerate(), true).catch(reportError)
   }, [regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
@@ -551,6 +562,7 @@ export function ChatSurface({
         inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
         error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
         onRetry={retry}
+        retryRefused={isRetry}
         onReload={reloadKeepingDraft}
       />
     </>

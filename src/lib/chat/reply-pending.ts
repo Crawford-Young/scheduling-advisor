@@ -2,6 +2,7 @@
 // page that asked for it reloads or closes. These are the pure rules the chat
 // route, the chat page and the client share for that: client-safe, no server
 // imports.
+import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 
 /**
  * The chat route's `maxDuration`, in seconds. Next reads that export as a
@@ -34,17 +35,22 @@ export function turnDeadlineMs(startedAtMs: number, nowMs: number): number {
 const SETTLE_MARGIN_MS = 30_000
 
 /**
- * How long after the user turn was stored a reply can still be arriving. No
- * turn outlives its deadline, so past this window a user turn with no reply
- * is one whose turn ended without one, never one still generating.
+ * How long after its turn started a reply can still be arriving: no turn
+ * outlives its deadline and settle. The turn lock's TTL is built on it.
  */
 export const REPLY_PENDING_WINDOW_MS = CHAT_TURN_DEADLINE_MS + SETTLE_MARGIN_MS
 
 /** How often a reloaded page re-reads the conversation while the reply is pending. */
 export const REPLY_POLL_INTERVAL_MS = 4_000
 
-/** The most re-reads one page load makes: enough to cover the whole window. */
-export const REPLY_POLL_LIMIT = Math.ceil(REPLY_PENDING_WINDOW_MS / REPLY_POLL_INTERVAL_MS)
+// The turn lock outlives the window by this much (`CHAT_TURN_LOCK_TTL_MS`, a
+// server module this file cannot import; the test holds the two together).
+const LOCK_MARGIN_MS = 10_000
+
+/** The most re-reads one page load makes: enough to outlast a lock a crash left behind. */
+export const REPLY_POLL_LIMIT = Math.ceil(
+  (REPLY_PENDING_WINDOW_MS + LOCK_MARGIN_MS) / REPLY_POLL_INTERVAL_MS,
+)
 
 /** The newest stored message of a conversation: who wrote it, and when. */
 export interface NewestTurn {
@@ -53,19 +59,16 @@ export interface NewestTurn {
 }
 
 /**
- * Whether the conversation's last turn is still being generated: its newest
- * row is the user's, a turn is in flight in this conversation (the route's
- * per-user turn lock, held from before the user row is stored until the turn
- * has ended: a stored reply, a refused or failed turn, the deadline, or a
- * throw), and the user turn is recent enough that it cannot have hit its
- * deadline yet. The lock is the turn's own signal: a title or model write
- * mid-turn moves `conversations.updated_at`, never the lock (#48 review).
+ * Whether the conversation's last turn is still being generated: a turn is in
+ * flight in this conversation (the route's per-user turn lock, held from
+ * before the user row is stored until the turn has ended: a stored reply, a
+ * refused or failed turn, the deadline, or a throw) and its newest row is not
+ * a reply. That row is the user's, or the cut-off marker of the turn a Retry
+ * is running again (#898): a Retry stores no row of its own, so the row's age
+ * says nothing. The lock lapses by itself, so one a crash left behind stops
+ * reading as pending. A title or model write mid-turn moves
+ * `conversations.updated_at`, never the lock (#48 review).
  */
-export function isReplyPending(
-  newest: NewestTurn | undefined,
-  turnInFlight: boolean,
-  now: Date,
-): boolean {
-  if (!turnInFlight || newest?.role !== 'user') return false
-  return now.getTime() - newest.createdAt.getTime() < REPLY_PENDING_WINDOW_MS
+export function isReplyPending(newest: NewestTurn | undefined, turnInFlight: boolean): boolean {
+  return turnInFlight && (newest?.role === 'user' || newest?.role === CUT_OFF_ROLE)
 }

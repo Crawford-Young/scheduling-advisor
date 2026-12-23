@@ -56,7 +56,6 @@ import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { getNewestTurn } from '@/server/queries/chat-turns'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { CONVERSATION_TITLE_MAX_LENGTH } from '@/lib/chat/conversation-title'
-import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 // Helper: wires the select().from().where().orderBy().limit() chain used by
@@ -517,14 +516,17 @@ describe('getLatestConversation', () => {
       await expect(getLatestConversation()).resolves.toMatchObject({ replyPending: false })
     })
 
-    // A Retry stores no second user row: its question, stored by the turn
-    // that failed, stays the newest row while the Retry's turn holds the lock.
-    it('is pending while a Retry of a failed turn runs', async () => {
-      vi.mocked(getChatTurnInFlight).mockResolvedValue('c1')
-      const failedAt = new Date(Date.now() - REPLY_PENDING_WINDOW_MS / 2)
-      vi.mocked(getNewestTurn).mockResolvedValue({ role: 'user', createdAt: failedAt })
-      await expect(getLatestConversation()).resolves.toMatchObject({ replyPending: true })
-    })
+    // A Retry stores no second user row: the question, or the marker of a cut
+    // turn, stays the newest row, however old, while the Retry runs (#898).
+    it.each(['user', 'cut_off'])(
+      'is pending while a Retry runs over an old %s row',
+      async (role) => {
+        vi.mocked(getChatTurnInFlight).mockResolvedValue('c1')
+        const createdAt = new Date('2026-01-01T00:00:00Z')
+        vi.mocked(getNewestTurn).mockResolvedValue({ role, createdAt })
+        await expect(getLatestConversation()).resolves.toMatchObject({ replyPending: true })
+      },
+    )
   })
 })
 

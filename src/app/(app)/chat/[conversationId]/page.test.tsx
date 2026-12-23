@@ -1,6 +1,5 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import ChatPage from './page'
 
 const authMock = vi.hoisted(() => vi.fn())
@@ -297,16 +296,17 @@ describe('ChatPage', () => {
       expect(replyPending()).toBe('false')
     })
 
-    it('is not pending once the reply window has passed', async () => {
-      vi.useFakeTimers({
-        now: NOW.getTime() + SECOND_MS + REPLY_PENDING_WINDOW_MS,
-        toFake: ['Date'],
-      })
-      pendingAt(new Date(NOW.getTime() + SECOND_MS))
-      inFlightMock.mockResolvedValueOnce(CONVO_ID)
-      await renderPage()
-      expect(replyPending()).toBe('false')
-    })
+    // #898: a Retry stores no new row, so the newest is still the old question,
+    // or the marker of the turn that was cut.
+    it.each(['user', 'cut_off'])(
+      'is pending while a Retry runs over an old %s row',
+      async (role) => {
+        newestTurnMock.mockResolvedValueOnce({ role, createdAt: new Date('2026-01-01T00:00:00Z') })
+        inFlightMock.mockResolvedValueOnce(CONVO_ID)
+        await renderPage()
+        expect(replyPending()).toBe('true')
+      },
+    )
 
     // #48 review round 2: a turn frees its lock only after its reply is
     // stored, so the lock is read first: one read as free means the history

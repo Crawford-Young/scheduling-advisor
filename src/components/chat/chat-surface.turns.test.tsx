@@ -53,9 +53,15 @@ let nextStatus: number | undefined
 // The route's per-user turn lock. A test can hold it for a turn the server
 // runs on its own: one a reload waits for, or one the page stopped reading.
 let locked = false
+// What the 409 says of the turn holding the lock.
+const LOCKED_HERE = '{"error":"turn_in_flight","here":true}'
+const LOCKED_ELSEWHERE = '{"error":"turn_in_flight","here":false}'
+const LOCKED_UNKNOWN = '{"error":"turn_in_flight"}'
+let lockedBody = LOCKED_HERE
 
 function stubRoute(): void {
   locked = false
+  lockedBody = LOCKED_HERE
   vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
     const content = (JSON.parse(init.body) as { messages: { content: string }[] }).messages[0]!
       .content
@@ -67,7 +73,7 @@ function stubRoute(): void {
     }
     if (locked) {
       conflicts.push(content)
-      return new Response('{"error":"turn_in_flight","here":true}', { status: 409 })
+      return new Response(lockedBody, { status: 409 })
     }
     locked = true
     const encoder = new TextEncoder()
@@ -184,6 +190,7 @@ const question: ConversationMessage = { id: 'm1', role: 'user', content: 'Plan m
 // The most a line held at unmount may ask the route: it must stay a few, not a flood.
 const MOST_POSTS_PER_LINE = 11
 const MINUTE_MS = 60_000
+const marker = (id: string): ConversationMessage => ({ id, role: CUT_OFF_ROLE, content: '' })
 
 describe('ChatSurface card lines against the real useChat', () => {
   const originalScrollIntoView = Element.prototype.scrollIntoView
@@ -232,7 +239,7 @@ describe('ChatSurface card lines against the real useChat', () => {
     expect(conflicts).toEqual([])
   })
 
-  it.each(['failed', 'refused'] as const)(
+  it.each(['failed', 'refused', 'cut'] as const)(
     'keeps Retry offered when the turn ahead of a held line %s',
     async (ending) => {
       render(surface())
@@ -390,6 +397,70 @@ describe('ChatSurface card lines against the real useChat', () => {
     await endTurn(1, 'failed')
     expect(screen.getByText(/couldn.t respond/i)).toBeInTheDocument()
     expect(screen.queryByText('Cy was cut off.')).not.toBeInTheDocument()
+  })
+
+  // #898: a reload during a Retry of a cut turn waits with the old marker on
+  // screen. The same marker at the end is a Retry that left nothing new.
+  it('says a Retry failed when the wait ends on the marker it began with', async () => {
+    const history = [question, marker('m2')]
+    const view = render(surface({ history, awaitingReply: true }))
+    expect(retryButton()).not.toBeInTheDocument()
+    view.rerender(surface({ history: [...history], awaitingReply: true }))
+    view.rerender(surface({ history: [...history] }))
+    await settle()
+    expect(screen.getByRole('alert')).toHaveTextContent("Cy couldn't respond. Try again.")
+    // One Retry, the error row's: the marker offers none beside it.
+    fireEvent.click(retryButton()!)
+    await settle()
+    expect(sent()).toEqual([question.content])
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await endTurn(0)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows a Retry that was cut off again as cut off, not failed', async () => {
+    const view = render(surface({ history: [question, marker('m2')], awaitingReply: true }))
+    view.rerender(surface({ history: [question, marker('m3')] }))
+    await settle()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('Cy was cut off.')).toBeInTheDocument()
+    expect(retryButton()).toBeInTheDocument()
+  })
+
+  // #898: a refused Retry hands nothing back to the composer, so the row that
+  // says to try again must be able to.
+  it.each([
+    ['in another chat', LOCKED_ELSEWHERE, 'Cy is still answering in another chat.'],
+    ['somewhere unread', LOCKED_UNKNOWN, 'Cy is still answering.'],
+  ])('keeps Retry on a Retry refused for a turn %s', async (_name, body, message) => {
+    render(surface({ history: [question, marker('m2')] }))
+    locked = true
+    lockedBody = body
+    fireEvent.click(retryButton()!)
+    await settle()
+    expect(conflicts).toEqual([question.content])
+    expect(screen.getByRole('alert')).toHaveTextContent(`${message} Try again in a moment.`)
+    expect(retryButton()).toBeInTheDocument()
+    locked = false
+    fireEvent.click(retryButton()!)
+    await settle()
+    expect(sent()).toEqual([question.content])
+  })
+
+  it('offers no Retry when a typed send is refused for a turn in another chat', async () => {
+    render(surface())
+    await type('Hello')
+    await endTurn(0, 'failed')
+    fireEvent.click(retryButton()!)
+    await settle()
+    await endTurn(1, 'failed')
+    locked = true
+    lockedBody = LOCKED_ELSEWHERE
+    await type('Second question')
+    // Its text waits in the composer; a Retry would resend the first question.
+    expect(screen.getByRole('textbox')).toHaveValue('Second question')
+    expect(screen.getByRole('alert')).toHaveTextContent(/in another chat/)
+    expect(retryButton()).not.toBeInTheDocument()
   })
 
   it('says a held line is waiting while a turn that did not end well holds it', async () => {
