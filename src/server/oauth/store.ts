@@ -630,10 +630,11 @@ export async function revokeConnection(userId: string, grantId: string): Promise
 /**
  * Settings → Connected apps: the user's live grants, newest first, each with
  * its last `CONNECTION_ACTIVITY_LIMIT` audit rows (newest first). One
- * statement. Audit rows are matched on the grant AND its user. There is no
- * `(grant_id, created_at)` index yet: each grant's rows come off
- * `mcp_audit_user_created_idx` (the user's rows, newest first) filtered by
- * grant and cut by the LIMIT. `userId` must come from `auth()`.
+ * statement. Audit rows are matched on the grant AND its user. Each grant's
+ * rows come off `mcp_audit_grant_created_idx` (`grant_id, created_at, id`)
+ * read backward, which is this ORDER BY as it stands, so the LIMIT stops the
+ * scan with no sort; the user id is a filter on top. `userId` must come from
+ * `auth()`.
  */
 export async function listConnections(userId: string): Promise<Connection[]> {
   const rows = await rowsOf<ConnectionRow>(sql`
