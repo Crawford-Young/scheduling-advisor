@@ -11,7 +11,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // A throw has no response to carry the clear, so the wrapper clears the
 // connect cookie through Next's cookie store, which Next sends with what it answers.
 const mockCookieSet = vi.fn()
-vi.mock('next/headers', () => ({ cookies: async () => ({ set: mockCookieSet }) }))
+const mockCookies = vi.fn(async () => ({ set: mockCookieSet }))
+vi.mock('next/headers', () => ({ cookies: () => mockCookies() }))
 
 import {
   GOOGLE_CONNECT_COOKIE,
@@ -23,6 +24,7 @@ import {
 } from '@/server/google-link-refusal'
 
 const ORIGIN = 'https://cybond.example.test'
+const OTHER_ORIGIN = 'https://auth.example.test'
 const AUTH_ERROR = `${ORIGIN}/api/auth/error?error=Configuration`
 const FOUND = 302
 const OK = 200
@@ -72,6 +74,7 @@ function refusing(seen: OneGoogleAccountError[] = []): () => Promise<Response> {
 describe('withGoogleRefusal', () => {
   beforeEach(() => {
     mockCookieSet.mockReset()
+    mockCookies.mockClear()
   })
 
   it('passes the handler’s own response through when nothing was refused', async () => {
@@ -218,6 +221,49 @@ describe('withGoogleRefusal', () => {
     expect(response.headers.get('location')).toBe(`${ORIGIN}/login?next=1`)
   })
 
+  // Auth.js sends errors it can't show on the sign-in page to its own error
+  // page; from a connect, that is no refusal and no Google answer either.
+  it('passes a connect’s redirect to Auth.js’s error page through, clearing the connect cookie', async () => {
+    const handler = async (): Promise<Response> => authRedirect(AUTH_ERROR)
+
+    const response = await withGoogleRefusal(handler)(callback(true))
+
+    expect(response.status).toBe(FOUND)
+    expect(response.headers.get('location')).toBe(AUTH_ERROR)
+    expect(response.headers.getSetCookie()).toEqual([STATE_CLEARED, PKCE_CLEARED, CONNECT_CLEARED])
+  })
+
+  it('passes a response whose Location does not parse through untouched', async () => {
+    const response = new Response(null, { status: FOUND, headers: { location: 'http://[' } })
+
+    expect(await withGoogleRefusal(async () => response)(callback())).toBe(response)
+  })
+
+  // The landing is on the app being served, the request's own origin, even
+  // when Auth.js redirected to another one.
+  it('lands a refused sign-in on the request’s origin, carrying its callback-url from that origin', async () => {
+    const handler = async (): Promise<Response> => {
+      refuseGoogleLink()
+      return authRedirect(`${OTHER_ORIGIN}/api/auth/error?error=Configuration`)
+    }
+    const request = callback(false, {
+      callbackUrl: ['__Secure-authjs.callback-url', encodeURIComponent(`${ORIGIN}/events`)],
+    })
+
+    const response = await withGoogleRefusal(handler)(request)
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/login?callbackUrl=%2Fevents`)
+  })
+
+  it('lands a connect that Auth.js refused on the request’s origin, not the one it redirected to', async () => {
+    const handler = async (): Promise<Response> =>
+      authRedirect(`${OTHER_ORIGIN}/login?error=OAuthAccountNotLinked`)
+
+    const response = await withGoogleRefusal(handler)(callback(true))
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}${GOOGLE_REFUSAL_LANDING.connect}`)
+  })
+
   // Where the sign-in was to land is in Auth.js's callback-url cookie, an
   // absolute URL; it comes back as /login's callbackUrl only when that page
   // would honour it (`loginPath`), so the refusal is no open redirect.
@@ -241,6 +287,23 @@ describe('withGoogleRefusal', () => {
     )
 
     expect(response.headers.get('location')).toBe(`${ORIGIN}${landing}`)
+  })
+
+  // Over https Auth.js names its cookies `__Secure-` (@auth/core
+  // `defaultCookies`), so that is the one it reads; the plain one is stale.
+  it('takes the __Secure-authjs.callback-url cookie over authjs.callback-url, as Auth.js does over https', async () => {
+    const request = new Request(`${ORIGIN}/api/auth/callback/google?code=c&state=s`, {
+      headers: {
+        cookie: [
+          `authjs.callback-url=${encodeURIComponent(`${ORIGIN}/calendar`)}`,
+          `__Secure-authjs.callback-url=${encodeURIComponent(`${ORIGIN}/events`)}`,
+        ].join('; '),
+      },
+    })
+
+    const response = await withGoogleRefusal(refusing())(request)
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/login?callbackUrl=%2Fevents`)
   })
 
   it('sends a refused sign-in that came with no cookies at all to the bare /login', async () => {
@@ -269,6 +332,28 @@ describe('withGoogleRefusal', () => {
 
     await expect(withGoogleRefusal(handler)(callback(true))).rejects.toBe(failure)
     expect(mockCookieSet).toHaveBeenCalledWith({ ...GOOGLE_CONNECT_COOKIE, value: '', maxAge: 0 })
+  })
+
+  it.each([
+    [
+      'the cookie store is out of reach',
+      (): void => void mockCookies.mockRejectedValueOnce(new Error('no store')),
+    ],
+    [
+      'the cookie store refuses the clear',
+      (): void =>
+        void mockCookieSet.mockImplementationOnce(() => {
+          throw new Error('read-only store')
+        }),
+    ],
+  ])('throws the handler’s own error on when %s', async (_case, breakStore) => {
+    const failure = new Error('handler failed')
+    const handler = async (): Promise<Response> => {
+      throw failure
+    }
+    breakStore()
+
+    await expect(withGoogleRefusal(handler)(callback(true))).rejects.toBe(failure)
   })
 
   it('leaves the cookie store alone when a sign-in’s handler throws', async () => {
@@ -300,6 +385,25 @@ describe('GOOGLE_CONNECT_COOKIE', () => {
       sameSite: 'lax',
     })
     expect(GOOGLE_CONNECT_COOKIE.maxAge).toBeGreaterThan(0)
+  })
+
+  // The clear is written by hand from these fields: one it doesn't write (a
+  // future `domain` or `partitioned`) would leave the set cookie in place.
+  it('has every one of its attributes written into the clear', async () => {
+    const response = await withGoogleRefusal(async () => authRedirect(`${ORIGIN}/settings`))(
+      callback(true),
+    )
+    const clear = response.headers.getSetCookie().at(-1) ?? ''
+    const written = clear
+      .split('; ')
+      .slice(1)
+      .map((attribute) => attribute.replace(/=.*/, '').replaceAll('-', '').toLowerCase())
+    const attributes = Object.entries<unknown>(GOOGLE_CONNECT_COOKIE)
+      .filter(([field, value]) => field !== 'name' && field !== 'value' && value !== false)
+      .map(([field]) => field.toLowerCase())
+
+    expect(clear.startsWith(`${GOOGLE_CONNECT_COOKIE.name}=;`)).toBe(true)
+    expect(written.toSorted()).toEqual(attributes.toSorted())
   })
 })
 

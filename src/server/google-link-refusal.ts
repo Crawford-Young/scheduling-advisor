@@ -95,8 +95,9 @@ function requestCookie(request: Request, name: string): string | undefined {
 
 /**
  * Where a refused sign-in was to land, as /login's address carrying it back:
- * only a page /login would honour (`loginPath`) on the origin the person is
- * sent to, so this is no open redirect; anything else is the bare /login.
+ * only a page /login would honour (`loginPath`) on the app's own origin, so
+ * this is no open redirect; anything else is the bare /login. Over https
+ * Auth.js reads only the `__Secure-` cookie, so it comes first.
  */
 function signInLanding(request: Request, origin: string): string {
   const raw = AUTH_CALLBACK_URL_COOKIES.map((name) => requestCookie(request, name)).find(Boolean)
@@ -138,6 +139,7 @@ export function refuseGoogleLink(): OneGoogleAccountError {
  */
 function landingFor(
   request: Request,
+  requestUrl: URL,
   location: URL,
   note: RefusalNote,
   connect: boolean,
@@ -145,11 +147,20 @@ function landingFor(
   if (note.refused) {
     return note.way === 'connect'
       ? GOOGLE_REFUSAL_LANDING.connect
-      : signInLanding(request, location.origin)
+      : signInLanding(request, requestUrl.origin)
   }
   if (!connect || !isSignInError(location)) return null
-  const cancelled = new URL(request.url).searchParams.get('error') === GOOGLE_CANCEL
+  const cancelled = requestUrl.searchParams.get('error') === GOOGLE_CANCEL
   return cancelled ? GOOGLE_CONNECT_HOME : GOOGLE_REFUSAL_LANDING.connect
+}
+
+/** Where the response redirects, against the request's address; none when its Location doesn't parse. */
+function responseLocation(response: Response, requestUrl: URL): URL | null {
+  try {
+    return new URL(response.headers.get('location') ?? requestUrl, requestUrl)
+  } catch {
+    return null
+  }
 }
 
 /** Runs the handler with the request's note; a connect that throws still has its cookie cleared. */
@@ -164,16 +175,24 @@ async function run<R extends Request>(
     // No response to carry the clear, so it goes through Next's cookie store.
     // Next 16 sends the store with a thrown redirect; its 500 for any other
     // error drops it, and the cookie's own 15 minutes are then the backstop.
-    if (note.way === 'connect') (await cookies()).set(CLEARED_CONNECT_COOKIE)
+    if (note.way === 'connect') {
+      try {
+        const store = await cookies()
+        store.set(CLEARED_CONNECT_COOKIE)
+      } catch {
+        // A store that fails too must not hide the handler's own error.
+      }
+    }
     throw error
   }
 }
 
 /**
  * Wraps an Auth.js route handler: a refused link, and an error or cancel on
- * a connect, redirect to their landing (`landingFor`) on the origin Auth.js
- * redirected to, with every header (its cookies) kept. The connect cookie is
- * cleared whenever it came along, a throw included.
+ * a connect, redirect to their landing (`landingFor`) on the request's own
+ * origin, the app being served, with every header (its cookies) kept. The
+ * connect cookie is cleared whenever it came along, a throw included; a
+ * response whose Location doesn't parse goes through untouched.
  */
 export function withGoogleRefusal<R extends Request>(
   handler: (request: R) => Promise<Response>,
@@ -182,8 +201,10 @@ export function withGoogleRefusal<R extends Request>(
     const connect = requestCookie(request, GOOGLE_CONNECT_COOKIE.name) !== undefined
     const note: RefusalNote = { way: connect ? 'connect' : 'sign-in', refused: false }
     const response = await run(handler, request, note)
-    const location = new URL(response.headers.get('location') ?? request.url, request.url)
-    const landing = landingFor(request, location, note, connect)
+    const requestUrl = new URL(request.url)
+    const location = responseLocation(response, requestUrl)
+    if (!location) return response
+    const landing = landingFor(request, requestUrl, location, note, connect)
     if (!connect && !landing) return response
     const headers = new Headers(response.headers)
     if (connect) headers.append('set-cookie', CLEAR_CONNECT_HEADER)
@@ -194,7 +215,7 @@ export function withGoogleRefusal<R extends Request>(
         headers,
       })
     }
-    headers.set('location', new URL(landing, location).href)
+    headers.set('location', new URL(landing, requestUrl.origin).href)
     return new Response(null, { status: FOUND, headers })
   }
 }
