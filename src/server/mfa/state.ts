@@ -1,0 +1,50 @@
+import { and, count, eq, isNotNull, or, sql, type SQL } from 'drizzle-orm'
+import { db } from '@/db'
+import { authenticatorApps, passkeys, recoveryCodes } from '@/db/schema'
+import type { OpenSession } from '@/server/auth/session'
+
+// Whether someone has a second step, and whether a session passed it
+// (docs/agents/mfa.md). A plain server-only module: it takes a user id, so it
+// is never `'use server'`. There is no "MFA is on" flag to fall out of step:
+// it is on while there is something to pass it with.
+
+const MINUTE_MS = 60_000
+/** How long a passed second step counts for a change to the account itself. */
+export const FRESH_MS = 15 * MINUTE_MS
+
+/** SQL: this person has a passkey or an authenticator app in use. */
+export function hasSecondStepSql(userId: string): SQL<boolean> {
+  const passkey = db
+    .select({ one: sql`1` })
+    .from(passkeys)
+    .where(eq(passkeys.userId, userId))
+  const app = db
+    .select({ one: sql`1` })
+    .from(authenticatorApps)
+    .where(and(eq(authenticatorApps.userId, userId), isNotNull(authenticatorApps.secret)))
+  return sql<boolean>`${or(sql`exists ${passkey}`, sql`exists ${app}`)}`
+}
+
+export async function hasSecondStep(userId: string): Promise<boolean> {
+  const { rows } = await db.execute<{ on: boolean }>(
+    sql`select ${hasSecondStepSql(userId)} as "on"`,
+  )
+  return rows[0]!.on
+}
+
+/** Signed in, with a second step still to pass: such a session opens nothing. */
+export async function isPending(session: OpenSession): Promise<boolean> {
+  return session.mfaPassedAt === null && (await hasSecondStep(session.user.id))
+}
+
+export function isFresh(at: Date | null, now: Date = new Date()): boolean {
+  return at !== null && now.getTime() - at.getTime() < FRESH_MS
+}
+
+export async function recoveryCodesLeft(userId: string): Promise<number> {
+  const [row] = await db
+    .select({ left: count() })
+    .from(recoveryCodes)
+    .where(eq(recoveryCodes.userId, userId))
+  return row!.left
+}

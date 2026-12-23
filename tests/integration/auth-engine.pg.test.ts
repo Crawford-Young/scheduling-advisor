@@ -97,7 +97,11 @@ describe('a new person', () => {
     expect(user?.username).toMatch(/^[a-z0-9_]+$/)
 
     const { session } = await engine.readSession(browser.headers())
+    const [row] = await readSessions()
     expect(session).toEqual({
+      id: row?.id,
+      startedAt: row?.createdAt,
+      mfaPassedAt: null,
       user: {
         id: user?.id,
         name: 'Ada Example',
@@ -123,8 +127,18 @@ describe('a new person', () => {
     })
     const [session] = await readSessions()
     expect(Object.keys(session ?? {}).sort()).toEqual(
-      ['createdAt', 'expiresAt', 'id', 'token', 'updatedAt', 'userId'].sort(),
+      [
+        'createdAt',
+        'deviceLabel',
+        'expiresAt',
+        'id',
+        'mfaPassedAt',
+        'token',
+        'updatedAt',
+        'userId',
+      ].sort(),
     )
+    expect(session).toMatchObject({ mfaPassedAt: null })
     const lifetime = (session?.expiresAt.getTime() ?? 0) - Date.now()
     expect(Math.round(lifetime / DAY_MS)).toBe(SESSION_DAYS)
   })
@@ -372,5 +386,51 @@ describe('a session', () => {
     await db.delete(users)
     expect(await readSessions()).toEqual([])
     expect((await engine.readSession(browser.headers())).session).toBeNull()
+  })
+})
+
+describe('a passkey sign-in', () => {
+  it('opens a session with the second step passed, in this browser', async () => {
+    await signInWithGoogle(engine, ada)
+    const [person] = await readUsers()
+    await db.delete(authSessions)
+
+    const browser = new Browser()
+    browser.take(await engine.openPasskeySession(browser.headers(), person!.id))
+    const { session } = await engine.readSession(browser.headers())
+    expect(session?.user.id).toBe(person!.id)
+    expect(Date.now() - session!.mfaPassedAt!.getTime()).toBeLessThan(DAY_MS)
+    expect(session!.id).toBe((await readSessions())[0]!.id)
+  })
+
+  it('opens nothing for an account that is gone', async () => {
+    await expect(engine.openPasskeySession(new Headers(), OWNER)).rejects.toThrow()
+    expect(await readSessions()).toEqual([])
+  })
+
+  it('has no address on the engine’s own router', async () => {
+    const answer = await engine.handleCallback(
+      new Request('http://localhost:3000/api/auth/open-passkey-session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: OWNER }),
+      }),
+    )
+    expect(answer.status).toBe(404)
+  })
+})
+
+describe('the name of a signed-in device', () => {
+  it('is the browser and the system, and none of the rest of what it says', async () => {
+    const browser = new Browser(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0.0.0 Safari/537.36',
+    )
+    await signInWithGoogle(engine, ada, browser)
+    expect((await readSessions())[0]).toMatchObject({ deviceLabel: 'Chrome on Windows' })
+  })
+
+  it('is left out for a browser it does not know', async () => {
+    await signInWithGoogle(engine, ada, new Browser('curl/8.0'))
+    expect((await readSessions())[0]).toMatchObject({ deviceLabel: null })
   })
 })

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import type { ProxyMatcher } from 'next/dist/build/analysis/get-page-static-info'
-import type { SessionRead } from '@/server/auth/engine'
+import type { ProxyRead } from '@/auth'
 
 // Shared by the proxy tests (proxy.test.ts, api-auth-gate.test.ts): the REAL
 // matcher compiled by Next's own code, and requests whose session the stubbed
@@ -43,16 +43,24 @@ const SIGNED_IN = {
   },
 } as const
 
-const signedInRequests = new WeakSet<Request>()
+/** `'pending'`: signed in, with the second step still to pass. */
+type SignedIn = boolean | 'pending'
+
+const signedInRequests = new WeakMap<Request, SignedIn>()
 
 /** What the engine would read for a request `proxyRequest` made; pass it to the `@/auth` mock. */
-export async function proxySessionOf(request: Request): Promise<SessionRead> {
-  return { session: signedInRequests.has(request) ? SIGNED_IN : null, setCookies: [] }
+export async function proxySessionOf(request: Request): Promise<ProxyRead> {
+  const signedIn = signedInRequests.get(request)
+  return {
+    session: signedIn === true ? SIGNED_IN : null,
+    pending: signedIn === 'pending',
+    setCookies: [],
+  }
 }
 
 interface ProxyRequestInit {
   readonly method?: string
-  readonly signedIn?: boolean
+  readonly signedIn?: SignedIn
 }
 
 export function proxyRequest(
@@ -60,7 +68,7 @@ export function proxyRequest(
   { method = 'GET', signedIn = false }: ProxyRequestInit = {},
 ): NextRequest {
   const request = new NextRequest(`${PROXY_TEST_ORIGIN}${pathAndQuery}`, { method })
-  if (signedIn) signedInRequests.add(request)
+  signedInRequests.set(request, signedIn)
   return request
 }
 

@@ -2,11 +2,16 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { signInWithGoogle } from '@/auth'
+import { openSession, signInWithGoogle } from '@/auth'
 
 import LoginPage, { metadata } from './page'
 
-vi.mock('@/auth', () => ({ signInWithGoogle: vi.fn() }))
+vi.mock('@/auth', () => ({ openSession: vi.fn(), signInWithGoogle: vi.fn() }))
+vi.mock('next/navigation', () => ({
+  redirect: (url: string) => {
+    throw new Error(`redirect ${url}`)
+  },
+}))
 
 const ORIGIN = 'https://cybond.crawfordyoung.dev'
 
@@ -19,6 +24,7 @@ async function loginPage(
 describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(openSession).mockResolvedValue({ session: null, pending: false })
   })
 
   it('shows the app name, the tagline and the Google sign-in button', async () => {
@@ -172,6 +178,13 @@ describe('LoginPage', () => {
   it.each([undefined, 'access_denied'])('shows no alert for the error %s', async (error) => {
     render(await loginPage({ error }))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('sends a person who still has the second step to pass on to it', async () => {
+    vi.mocked(openSession).mockResolvedValue({ session: { id: 's1' }, pending: true } as never)
+    await expect(loginPage({ callbackUrl: '/calendar' })).rejects.toThrow(
+      'redirect /login/verify?callbackUrl=%2Fcalendar',
+    )
   })
 
   it('has no axe violations', async () => {

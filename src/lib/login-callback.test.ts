@@ -9,6 +9,7 @@ import {
   loginPath,
   redirectToLogin,
   SIGNED_OUT_ACTION_MESSAGE,
+  verifyPath,
 } from './login-callback'
 
 // Open-redirect defence (cybond-specs#37, design note §10, §11 "Open
@@ -110,6 +111,19 @@ describe('loginCallbackTarget', () => {
 
   it('falls back to the home page', () => {
     expect(DEFAULT_LOGIN_REDIRECT).toBe('/')
+  })
+})
+
+describe('verifyPath', () => {
+  it('carries the page to the second step as loginPath does', () => {
+    expect(verifyPath(AUTHORIZE)).toMatch(/^\/login\/verify\?callbackUrl=/)
+    expect(callbackOf(verifyPath(AUTHORIZE))).toBe(AUTHORIZE)
+  })
+
+  it('carries nothing the login page would refuse, itself included', () => {
+    for (const target of ['/', '//evil.example', '/login/verify']) {
+      expect(verifyPath(target)).toBe('/login/verify')
+    }
   })
 })
 

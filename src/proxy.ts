@@ -4,6 +4,7 @@ import {
   loginPath,
   PATHNAME_HEADER,
   SIGNED_OUT_ACTION_MESSAGE,
+  verifyPath,
 } from '@/lib/login-callback'
 import { NextResponse, type NextRequest } from 'next/server'
 
@@ -50,8 +51,8 @@ function isPublicHandlerPath(pathname: string): boolean {
   )
 }
 
-/** The answer to a signed-out request, in the shape its caller can read (see `proxy`). */
-function refuse(req: NextRequest): NextResponse {
+/** The answer to a refused request, in the shape its caller can read (see `proxy`). */
+function refuse(req: NextRequest, pending: boolean): NextResponse {
   const { pathname, search } = req.nextUrl
   if (isApiPath(pathname)) {
     return NextResponse.json(
@@ -65,7 +66,8 @@ function refuse(req: NextRequest): NextResponse {
       headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' },
     })
   }
-  return NextResponse.redirect(new URL(loginPath(`${pathname}${search}`), req.url))
+  const toPage = pending ? verifyPath : loginPath
+  return NextResponse.redirect(new URL(toPage(`${pathname}${search}`), req.url))
 }
 
 /**
@@ -89,13 +91,17 @@ function refuse(req: NextRequest): NextResponse {
  *   one the login page would refuse, and the login page checks it again when
  *   it reads it (`loginCallbackTarget`).
  *
+ * Someone with a second step still to pass is refused the same way, except
+ * that a page sends them to /login/verify. `proxySession` gives no session for
+ * them, so forgetting to ask would still refuse.
+ *
  * Every branch refuses. Which one a request takes decides only the shape of
  * the refusal, so a path misread as a page is still refused.
  */
 export default async function proxy(req: NextRequest): Promise<NextResponse> {
   if (isPublicHandlerPath(req.nextUrl.pathname)) return passThrough(req)
-  const { session, setCookies } = await proxySession(req)
-  const response = session ? passThrough(req) : refuse(req)
+  const { session, pending, setCookies } = await proxySession(req)
+  const response = session ? passThrough(req) : refuse(req, pending)
   // The one place a session's cookie is renewed; pages cannot set one.
   for (const cookie of setCookies) response.headers.append('Set-Cookie', cookie)
   return response

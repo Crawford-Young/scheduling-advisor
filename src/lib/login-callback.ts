@@ -15,6 +15,8 @@ import { isSameOriginPath } from '@/lib/same-origin-path'
 
 export const DEFAULT_LOGIN_REDIRECT = '/'
 export const LOGIN_PATH = '/login'
+/** The second step of signing in, and where a change that needs it again asks for it. */
+export const VERIFY_PATH = `${LOGIN_PATH}/verify`
 /** What the proxy answers a signed-out API call with (`src/proxy.ts`). */
 export const HTTP_UNAUTHORIZED = 401
 
@@ -94,8 +96,17 @@ export function loginCallbackTarget(raw: string | readonly string[] | undefined)
  * defence.
  */
 export function loginPath(target: string): string {
-  if (loginCallbackTarget(target) === DEFAULT_LOGIN_REDIRECT) return LOGIN_PATH
-  return `${LOGIN_PATH}?${new URLSearchParams({ callbackUrl: target }).toString()}`
+  return withCallback(LOGIN_PATH, target)
+}
+
+/** The second step's address, carrying `target` the way `loginPath` does. */
+export function verifyPath(target: string): string {
+  return withCallback(VERIFY_PATH, target)
+}
+
+function withCallback(page: string, target: string): string {
+  if (loginCallbackTarget(target) === DEFAULT_LOGIN_REDIRECT) return page
+  return `${page}?${new URLSearchParams({ callbackUrl: target }).toString()}`
 }
 
 /** The parts of `window.location` that `redirectToLogin` reads and calls. */

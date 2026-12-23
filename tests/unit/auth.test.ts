@@ -3,22 +3,27 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The app's side of the sign-in engine (src/auth.ts). The engine itself runs
 // for real, against Postgres, in tests/integration/auth-engine.pg.test.ts.
-const { engine, createAuthPool, jar, redirect, envMock, REQUEST_HEADERS } = vi.hoisted(() => ({
-  engine: {
-    readSession: vi.fn(),
-    startGoogleSignIn: vi.fn(),
-    handleCallback: vi.fn(),
-    signOut: vi.fn(),
-  },
-  createAuthPool: vi.fn(),
-  jar: { set: vi.fn() },
-  redirect: vi.fn(),
-  envMock: { DATABASE_URL: 'postgresql://app' } as Record<string, string>,
-  REQUEST_HEADERS: new Headers({ cookie: 'cybond.session_token=a.b' }),
-}))
+const { engine, isPending, createAuthPool, jar, redirect, envMock, REQUEST_HEADERS } = vi.hoisted(
+  () => ({
+    engine: {
+      readSession: vi.fn(),
+      startGoogleSignIn: vi.fn(),
+      handleCallback: vi.fn(),
+      signOut: vi.fn(),
+      openPasskeySession: vi.fn(),
+    },
+    isPending: vi.fn(),
+    createAuthPool: vi.fn(),
+    jar: { set: vi.fn() },
+    redirect: vi.fn(),
+    envMock: { DATABASE_URL: 'postgresql://app' } as Record<string, string>,
+    REQUEST_HEADERS: new Headers({ cookie: 'cybond.session_token=a.b' }),
+  }),
+)
 vi.mock('@/env', () => ({ env: envMock }))
 vi.mock('@/lib/logger', () => ({ logger: {} }))
 vi.mock('@/server/auth/pool', () => ({ createAuthPool }))
+vi.mock('@/server/mfa/state', () => ({ isPending }))
 vi.mock('@/server/auth/engine', () => ({ createAuthEngine: () => engine }))
 vi.mock('next/headers', () => ({
   headers: async () => REQUEST_HEADERS,
@@ -26,12 +31,22 @@ vi.mock('next/headers', () => ({
 }))
 vi.mock('next/navigation', () => ({ redirect }))
 
-import { auth, handleGoogleCallback, proxySession, signInWithGoogle, signOut } from '@/auth'
+import {
+  auth,
+  handleGoogleCallback,
+  openPasskeySession,
+  openSession,
+  proxySession,
+  signInWithGoogle,
+  signOut,
+} from '@/auth'
 
 const SESSION = { user: { id: 'user-1' } }
+const OPEN = { ...SESSION, id: 'session-1', startedAt: new Date(0), mfaPassedAt: null }
 
 beforeEach(() => {
   for (const mock of [...Object.values(engine), jar.set, redirect]) mock.mockReset()
+  isPending.mockReset().mockResolvedValue(false)
   redirect.mockImplementation((url: string) => {
     throw new Error(`redirect ${url}`)
   })
@@ -52,8 +67,8 @@ describe('the database the engine uses', () => {
 
 describe('auth', () => {
   it('reads the session, and never extends it: a page cannot set the cookie', async () => {
-    engine.readSession.mockResolvedValue({ session: SESSION, setCookies: [] })
-    expect(await auth()).toBe(SESSION)
+    engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
+    expect(await auth()).toEqual(SESSION)
     expect(engine.readSession).toHaveBeenCalledExactlyOnceWith(REQUEST_HEADERS, { refresh: false })
   })
 
@@ -61,21 +76,61 @@ describe('auth', () => {
     engine.readSession.mockRejectedValue(new Error('db down'))
     expect(await auth()).toBeNull()
   })
+
+  it('reads as signed out while the second step is still to pass', async () => {
+    engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
+    isPending.mockResolvedValue(true)
+    expect(await auth()).toBeNull()
+    expect(isPending).toHaveBeenCalledExactlyOnceWith(OPEN)
+  })
+
+  it('reads as signed out when nobody can say whether there is a second step', async () => {
+    engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
+    isPending.mockRejectedValue(new Error('db down'))
+    expect(await auth()).toBeNull()
+  })
+})
+
+describe('openSession', () => {
+  it.each([true, false])('hands on the session and whether it is pending: %s', async (pending) => {
+    engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
+    isPending.mockResolvedValue(pending)
+    expect(await openSession()).toEqual({ session: OPEN, pending })
+  })
+
+  it('is nobody for a signed-out browser', async () => {
+    engine.readSession.mockResolvedValue({ session: null, setCookies: [] })
+    expect(await openSession()).toEqual({ session: null, pending: false })
+    expect(isPending).not.toHaveBeenCalled()
+  })
 })
 
 describe('proxySession', () => {
   const request = new Request('http://localhost/calendar')
 
   it('extends the session and hands on the cookies that go with it', async () => {
-    const read = { session: SESSION, setCookies: ['a=b'] }
-    engine.readSession.mockResolvedValue(read)
-    expect(await proxySession(request)).toBe(read)
+    engine.readSession.mockResolvedValue({ session: OPEN, setCookies: ['a=b'] })
+    expect(await proxySession(request)).toEqual({
+      session: SESSION,
+      pending: false,
+      setCookies: ['a=b'],
+    })
     expect(engine.readSession).toHaveBeenCalledExactlyOnceWith(request.headers, { refresh: true })
+  })
+
+  it('gives no session while the second step is still to pass, and says so', async () => {
+    engine.readSession.mockResolvedValue({ session: OPEN, setCookies: ['a=b'] })
+    isPending.mockResolvedValue(true)
+    expect(await proxySession(request)).toEqual({
+      session: null,
+      pending: true,
+      setCookies: ['a=b'],
+    })
   })
 
   it('opens nothing and clears nothing when the database cannot be asked', async () => {
     engine.readSession.mockRejectedValue(new Error('db down'))
-    expect(await proxySession(request)).toEqual({ session: null, setCookies: [] })
+    expect(await proxySession(request)).toEqual({ session: null, pending: false, setCookies: [] })
   })
 })
 
@@ -106,6 +161,17 @@ describe('signing in and out', () => {
     const request = new Request('http://localhost/api/auth/callback/google?code=c&state=s')
     expect(await handleGoogleCallback(request)).toBe(response)
     expect(engine.handleCallback).toHaveBeenCalledExactlyOnceWith(request)
+  })
+
+  it('opens a session for the owner of a passkey, and writes its cookie', async () => {
+    engine.openPasskeySession.mockResolvedValue(['cybond.session_token=a.b; Path=/; HttpOnly'])
+    await openPasskeySession('user-1')
+    expect(engine.openPasskeySession).toHaveBeenCalledExactlyOnceWith(REQUEST_HEADERS, 'user-1')
+    expect(jar.set).toHaveBeenCalledExactlyOnceWith(
+      'cybond.session_token',
+      'a.b',
+      expect.objectContaining({ path: '/', httpOnly: true }),
+    )
   })
 
   it('ends the session, clears its cookie, then shows the sign-in page', async () => {

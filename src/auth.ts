@@ -5,9 +5,10 @@ import { redirect } from 'next/navigation'
 import { env } from '@/env'
 import { LOGIN_PATH, loginPath } from '@/lib/login-callback'
 import { logger } from '@/lib/logger'
-import { createAuthEngine, type SessionRead } from '@/server/auth/engine'
+import { createAuthEngine } from '@/server/auth/engine'
 import { createAuthPool } from '@/server/auth/pool'
-import type { Session } from '@/server/auth/session'
+import type { OpenSession, Session } from '@/server/auth/session'
+import { isPending } from '@/server/mfa/state'
 
 // The app's one door to who is signed in (docs/agents/auth-and-google.md).
 // Never `'use server'`: sign-in and sign-out are called from inside the
@@ -15,34 +16,70 @@ import type { Session } from '@/server/auth/session'
 
 const engine = createAuthEngine(createAuthPool(env.AUTH_DATABASE_URL ?? env.DATABASE_URL), logger)
 
-const NOBODY: SessionRead = { session: null, setCookies: [] }
+/** A browser's session, and whether its second step is still to pass. */
+export interface OpenRead {
+  readonly session: OpenSession | null
+  readonly pending: boolean
+}
+
+interface FullRead extends OpenRead {
+  readonly setCookies: readonly string[]
+}
+
+/** The proxy's answer: `session` is null while the second step is still to pass. */
+export interface ProxyRead {
+  readonly session: Session | null
+  readonly pending: boolean
+  readonly setCookies: readonly string[]
+}
+
+const NOBODY: FullRead = { session: null, pending: false, setCookies: [] }
 
 /** A database that cannot be asked opens nothing: the person reads as signed out, their cookie kept. */
 async function readSession(
   requestHeaders: Headers,
   options: { readonly refresh: boolean },
-): Promise<SessionRead> {
+): Promise<FullRead> {
   try {
-    return await engine.readSession(requestHeaders, options)
+    const { session, setCookies } = await engine.readSession(requestHeaders, options)
+    return { session, pending: session !== null && (await isPending(session)), setCookies }
   } catch {
-    // The engine has logged it (src/server/auth/engine-log.ts).
+    // Nothing is known, so nothing opens. The engine logs its own failures
+    // (src/server/auth/engine-log.ts).
     return NOBODY
   }
+}
+
+/** What the app may see: a session whose second step is still to pass is nobody. */
+function passedSession({ session, pending }: OpenRead): Session | null {
+  return session === null || pending ? null : { user: session.user }
 }
 
 /**
  * The signed-in person, or null. Read from the database every time and never
  * remembered, so an ended session ends at once everywhere. It never extends a
  * session: a page cannot set the cookie that would go with it (`proxySession`).
+ * Someone who still has a second step to pass is null here too, so no page,
+ * action or route has to ask (docs/agents/mfa.md).
  */
 export async function auth(): Promise<Session | null> {
-  const { session } = await readSession(await headers(), { refresh: false })
-  return session
+  return passedSession(await readSession(await headers(), { refresh: false }))
+}
+
+/**
+ * This browser's session even while its second step is still to pass. Only for
+ * the sign-in pages, the second step itself and the account-security actions
+ * (tests/unit/open-session.test.ts holds the list); everything else is `auth()`.
+ */
+export async function openSession(): Promise<OpenRead> {
+  const { session, pending } = await readSession(await headers(), { refresh: false })
+  return { session, pending }
 }
 
 /** The proxy's read, which also extends the session once a day: it can answer with the cookie. */
-export function proxySession(request: Request): Promise<SessionRead> {
-  return readSession(request.headers, { refresh: true })
+export async function proxySession(request: Request): Promise<ProxyRead> {
+  const read = await readSession(request.headers, { refresh: true })
+  return { session: passedSession(read), pending: read.pending, setCookies: read.setCookies }
 }
 
 /** Writes the engine's `Set-Cookie` values to the answer of the running action. */
@@ -69,6 +106,11 @@ export async function signInWithGoogle(returnTo: string): Promise<never> {
 /** Google's answer to `signInWithGoogle`: a session and their page, or /login with an error. */
 export function handleGoogleCallback(request: Request): Promise<Response> {
   return engine.handleCallback(request)
+}
+
+/** Opens a session for the owner of a passkey that src/server/mfa/passkeys.ts has just checked. */
+export async function openPasskeySession(userId: string): Promise<void> {
+  await writeCookies(await engine.openPasskeySession(await headers(), userId))
 }
 
 /** Ends the session on the server and in this browser, then shows the sign-in page. */

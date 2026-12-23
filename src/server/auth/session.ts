@@ -14,3 +14,16 @@ export interface SessionUser {
 export interface Session {
   readonly user: SessionUser
 }
+
+/**
+ * A browser's session as the engine reads it, before anyone has asked whether
+ * the second step was passed. Only the second step's own page and actions
+ * work from one (`openSession` in src/auth.ts); everything else calls `auth()`.
+ */
+export interface OpenSession {
+  readonly id: string
+  readonly user: SessionUser
+  readonly startedAt: Date
+  /** When this session last passed the second step, or null if it never did. */
+  readonly mfaPassedAt: Date | null
+}

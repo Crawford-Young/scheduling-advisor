@@ -146,9 +146,16 @@ type Outcome =
   /** Anything else, which is neither the gate's answer nor a pass. */
   | 'other'
 
-async function signedOutOutcome(pathname: string, method: string): Promise<Outcome> {
+/** Who a request comes from: nobody, or someone whose second step is still to pass. */
+const REFUSED = [false, 'pending'] as const
+
+async function outcomeOf(
+  pathname: string,
+  method: string,
+  signedIn: (typeof REFUSED)[number],
+): Promise<Outcome> {
   if (!matches(pathname)) return 'unmatched'
-  const response = await proxy(proxyRequest(pathname, { method }))
+  const response = await proxy(proxyRequest(pathname, { method, signedIn }))
   if (passedThrough(response)) return 'passed'
   const refused =
     response.status === 401 &&
@@ -172,9 +179,11 @@ async function gateProblems(route: string): Promise<string[]> {
   const problems: string[] = []
   for (const pathname of samplePaths(route)) {
     for (const method of METHODS) {
-      const outcome = await signedOutOutcome(pathname, method)
-      if (outcome !== expected) {
-        problems.push(`${method} ${pathname}: expected ${expected}, got ${outcome}`)
+      for (const signedIn of REFUSED) {
+        const outcome = await outcomeOf(pathname, method, signedIn)
+        if (outcome !== expected) {
+          problems.push(`${method} ${pathname}: expected ${expected}, got ${outcome}`)
+        }
       }
     }
   }
@@ -191,9 +200,12 @@ describe('API auth gate', () => {
     expect(ROUTES.length).toBeGreaterThanOrEqual(Object.keys(EXEMPT).length)
   })
 
-  it.each(ROUTES)('%s is refused signed out, or is exempt as listed', async (route) => {
-    expect(await gateProblems(route)).toEqual([])
-  })
+  it.each(ROUTES)(
+    '%s is refused signed out and before the second step, or is exempt as listed',
+    async (route) => {
+      expect(await gateProblems(route)).toEqual([])
+    },
+  )
 
   it('refuses at least the session-bound routes', () => {
     const guarded = ROUTES.filter((route) => EXEMPT[route] === undefined)

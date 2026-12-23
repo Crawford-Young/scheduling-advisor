@@ -1,11 +1,12 @@
 import type { Metadata } from 'next'
 import { Bell, CalendarClock, Users } from 'lucide-react'
 import Link from 'next/link'
+import { redirect } from 'next/navigation'
 
-import { signInWithGoogle } from '@/auth'
+import { openSession, signInWithGoogle } from '@/auth'
 import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
-import { loginCallbackTarget } from '@/lib/login-callback'
+import { loginCallbackTarget, verifyPath } from '@/lib/login-callback'
 import { loginErrorMessage } from '@/lib/login-error'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 import { MagneticButton } from '@/lib/ui'
@@ -52,6 +53,8 @@ export default async function LoginPage({
 }: LoginPageProps): Promise<React.JSX.Element> {
   const params = await searchParams
   const callbackUrl = loginCallbackTarget(params.callbackUrl)
+  // Google's half is done and the second step is not: that is where they go on.
+  if ((await openSession()).pending) redirect(verifyPath(callbackUrl))
   const problem = loginErrorMessage(params.error)
   return (
     <main className="bg-background relative flex min-h-dvh flex-col items-center justify-center px-4">

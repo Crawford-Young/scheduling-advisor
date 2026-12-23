@@ -31,7 +31,13 @@ import { E2E_PG_URL } from '../e2e/support/e2e-config'
 import { Browser, signInWithGoogle, type GooglePerson } from './support/google-sign-in'
 import { migrationStatements, runStatements } from './support/migrations'
 
-const STATEMENTS = migrationStatements('0066_auth_engine')
+const STATEMENTS = [
+  ...migrationStatements('0066_auth_engine'),
+  // The columns 0067 adds to the table made here: the code under test names them.
+  ...migrationStatements('0067_mfa').filter((line) =>
+    line.startsWith('ALTER TABLE "auth_sessions"'),
+  ),
+]
 const BEFORE_0066 = [
   'DROP TABLE auth_sessions',
   'ALTER TABLE accounts DROP COLUMN id, DROP COLUMN created_at, DROP COLUMN updated_at',

@@ -364,6 +364,35 @@ describe('proxy handler', () => {
     },
   )
 
+  // Signed in with a second step still to pass (docs/agents/mfa.md): refused as
+  // a signed-out request is, but a page goes to the second step.
+  describe('a request before the second step', () => {
+    it.each(['/calendar?view=week', '/settings', '/oauth/consent'])(
+      'sends the page %s to the second step, to come back to it',
+      async (target) => {
+        const response = await proxy(proxyRequest(target, { signedIn: 'pending' }))
+        expect(response.status).toBe(307)
+        const location = new URL(response.headers.get('location')!)
+        expect(location.pathname).toBe('/login/verify')
+        expect(location.searchParams.get('callbackUrl')).toBe(target)
+      },
+    )
+
+    it('gets 401 for an API route', async () => {
+      const response = await proxy(proxyRequest('/api/chat', { signedIn: 'pending' }))
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'Unauthorized' })
+    })
+
+    it('gets 401 for a server action', async () => {
+      const request = proxyRequest('/calendar', { method: 'POST', signedIn: 'pending' })
+      request.headers.set('next-action', 'abc')
+      const response = await proxy(request)
+      expect(response.status).toBe(401)
+      expect(await response.text()).toBe(SIGNED_OUT_ACTION_MESSAGE)
+    })
+  })
+
   // The proxy is the only place a session's cookie can be renewed or cleared.
   describe('the cookies the session read sets', () => {
     const COOKIES = ['cybond.session_token=a.b; Path=/; HttpOnly', 'other=1; Path=/']

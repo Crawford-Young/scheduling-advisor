@@ -8,9 +8,11 @@ import { z } from 'zod'
 import { accounts, authSessions, users } from '@/db/schema'
 import { env } from '@/env'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
+import { deviceLabel } from '@/lib/device-label'
 import { LOGIN_PATH } from '@/lib/login-callback'
 import { createEngineLog } from './engine-log'
-import type { Session } from './session'
+import { passkeySignIn } from './passkey-sign-in'
+import type { OpenSession, SessionUser } from './session'
 import { afterSignIn, emailIsTaken, markEmailVerified, welcomeNewUser } from './sign-in-steps'
 
 // The sign-in engine (cybond-specs#63): Better Auth, over the `users`,
@@ -29,7 +31,7 @@ const EMAIL_TAKEN = { error: 'account_not_linked' } as const
 const EMAIL_UNVERIFIED = { error: 'email_not_verified' } as const
 
 export interface SessionRead {
-  readonly session: Session | null
+  readonly session: OpenSession | null
   /** `Set-Cookie` values that keep the browser's cookie as long-lived as the session. */
   readonly setCookies: readonly string[]
 }
@@ -54,6 +56,12 @@ export interface AuthEngine {
   /** The session a request's cookie opens. Never writes unless `refresh` is set. */
   readSession(headers: Headers, options?: { readonly refresh: boolean }): Promise<SessionRead>
   startGoogleSignIn(headers: Headers, signIn: GoogleSignIn): Promise<StartedSignIn>
+  /**
+   * Opens a session for the owner of a passkey the caller has just checked. A
+   * passkey is both steps at once, so the session starts with the second one
+   * passed. Answers the `Set-Cookie` values that carry it.
+   */
+  openPasskeySession(headers: Headers, userId: string): Promise<readonly string[]>
   /** Ends the session on the server; answers the `Set-Cookie` values that clear its cookie. */
   signOut(headers: Headers): Promise<readonly string[]>
 }
@@ -114,7 +122,12 @@ function buildEngine(pool: Pool, log: Logger) {
       updateAge: SECONDS_PER_DAY,
       // Every read asks the database, so an ended session ends everywhere at once.
       cookieCache: { enabled: false },
+      additionalFields: {
+        mfaPassedAt: { type: 'date', required: false, input: false },
+        deviceLabel: { type: 'string', required: false, input: false },
+      },
     },
+    plugins: [passkeySignIn()],
     databaseHooks: {
       user: {
         create: {
@@ -138,8 +151,15 @@ function buildEngine(pool: Pool, log: Logger) {
       },
       session: {
         create: {
-          // Not kept, so `auth_sessions` has no column for either.
-          before: async () => ({ data: { ipAddress: undefined, userAgent: undefined } }),
+          // The address and the browser's own text are not kept, so
+          // `auth_sessions` has no column for either; only a coarse name is.
+          before: async (session) => ({
+            data: {
+              ipAddress: undefined,
+              userAgent: undefined,
+              deviceLabel: deviceLabel(session.userAgent),
+            },
+          }),
           after: async (session) => afterSignIn(session.userId),
         },
       },
@@ -185,9 +205,13 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
         email,
         emailVerified,
         image: image ?? null,
-        plan: (plan ?? null) as Session['user']['plan'],
+        plan: (plan ?? null) as SessionUser['plan'],
       }
-      return { session: { user }, setCookies }
+      const { id: sessionId, createdAt: startedAt, mfaPassedAt } = response.session
+      return {
+        session: { id: sessionId, user, startedAt, mfaPassedAt: mfaPassedAt ?? null },
+        setCookies,
+      }
     },
 
     async startGoogleSignIn(headers, { returnTo, errorTo }) {
@@ -197,6 +221,15 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
         returnHeaders: true,
       })
       return { url: z.url().parse(response.url), setCookies: answered.getSetCookie() }
+    },
+
+    async openPasskeySession(headers, userId) {
+      const { headers: answered } = await engine.api.openPasskeySession({
+        headers,
+        body: { userId },
+        returnHeaders: true,
+      })
+      return answered.getSetCookie()
     },
 
     async signOut(headers) {

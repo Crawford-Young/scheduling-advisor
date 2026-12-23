@@ -21,6 +21,8 @@ export interface GooglePerson {
 export class Browser {
   readonly cookies = new Map<string, string>()
 
+  constructor(readonly userAgent?: string) {}
+
   take(setCookies: readonly string[]): void {
     for (const line of setCookies) {
       const [pair = '', ...attributes] = line.split(';')
@@ -34,7 +36,10 @@ export class Browser {
 
   headers(): Headers {
     const cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ')
-    return new Headers(cookie ? { cookie } : {})
+    return new Headers({
+      ...(cookie ? { cookie } : {}),
+      ...(this.userAgent === undefined ? {} : { 'user-agent': this.userAgent }),
+    })
   }
 }
 
