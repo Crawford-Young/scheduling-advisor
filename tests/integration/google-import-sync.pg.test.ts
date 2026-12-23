@@ -4502,6 +4502,68 @@ describe('#1116: an RDATE a rule at the same start replaces keeps its session', 
     })
   }
 
+  // A series moved in from a deselected calendar on its unchanged schedule is not
+  // rewritten, so nothing generates in that run (#909): the RDATE Google dropped
+  // meanwhile must not leave its time empty where Cybond's series covers it.
+  const EDIT_ROWS = [
+    [
+      'the person’s weekly rule',
+      { weekdays: [2, 5] },
+      [TUESDAYS, RDATE],
+      [TUESDAYS_AND_FRIDAYS],
+      FRIDAY,
+    ],
+    [
+      'an extra time the person added',
+      { slots: [{ slot: 1, startMinutes: EXTRA_MINUTES, durationMin: 30 }] },
+      [TUESDAYS, 'RDATE:20270112T150000Z'],
+      [TUESDAYS],
+      new Date('2027-01-12T15:00:00Z'),
+    ],
+  ] as const
+  for (const [covers, edit, imported, moved, at] of EDIT_ROWS) {
+    for (const how of ['a delta', 'a full list'] as const) {
+      it(`a series moved in by ${how} keeps a dropped RDATE’s time that ${covers} covers`, async () => {
+        onTestFinished(() => {
+          read.listGoogleEventsByUid.mockReset()
+          read.listGoogleEventsByUid.mockResolvedValue([])
+        })
+        await run([master('"m1"', imported)], TOKEN_1, NOW)
+        const seriesId = (await linkOf(MASTER))!.seriesId!
+        await db
+          .update(eventSeries)
+          .set({ ...edit, title: 'My swim' })
+          .where(eq(eventSeries.id, seriesId))
+        const day = at.toISOString().slice(0, 10)
+        const sessions = async () => (await startsOn(day)).filter((s) => s === at.toISOString())
+        expect(await sessions()).toHaveLength(1)
+
+        const moveAt = new Date(LATER.getTime() + HOUR_MS)
+        const copy = master('"m2"', moved)
+        await addCalendar(OTHER_CAL)
+        if (how === 'a delta') {
+          read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+          await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+          read.listGoogleEventsByUid.mockResolvedValue([copy])
+        }
+        await setImportCalendarSelected(OWNER, CAL, false, LATER)
+        for (const [token, now] of [
+          [TOKEN_2, moveAt],
+          ['token-3', new Date(moveAt.getTime() + HOUR_MS)],
+        ] as const) {
+          read.listGoogleEvents.mockResolvedValueOnce(
+            listed(how === 'a delta' ? [] : [copy], token),
+          )
+          expect(await syncGoogleCalendar(OWNER, OTHER_CAL, now)).toMatchObject({ kind: 'synced' })
+          // Moved, and not rewritten: the person's title stands.
+          expect(await linkOf(MASTER, OTHER_CAL)).toMatchObject({ seriesId, state: 'active' })
+          expect(await eventSeriesById(seriesId)).toMatchObject({ title: 'My swim' })
+          expect(await sessions()).toHaveLength(1)
+        }
+      })
+    }
+  }
+
   it('a session the person deleted stays deleted, through a later change too', async () => {
     const link = await importRdate()
     await db.delete(events).where(eq(events.id, link.eventId!))
