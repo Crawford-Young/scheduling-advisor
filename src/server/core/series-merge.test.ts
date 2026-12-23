@@ -209,10 +209,10 @@ describe('previewSeriesMergeFor', () => {
 })
 
 describe('mergeSeriesFor', () => {
-  function mergeable(): void {
+  function mergeable(rows: readonly Row[] = [push(), pull()]): void {
     proxy.respond = ({ sql }) => {
       if (sql.startsWith('select') && sql.includes('from "event_series"')) {
-        return seriesRows([push(), pull()])
+        return seriesRows(rows)
       }
       if (sql.startsWith('with "ended"')) return [[null]]
       return []
@@ -270,6 +270,7 @@ describe('mergeSeriesFor', () => {
                 title: 'Gym - pull',
                 startAt: new Date(NEXT_TUESDAY),
                 endAt: new Date(NEXT_TUESDAY),
+                seriesSlot: 0,
               },
             ]
           : [],
@@ -289,6 +290,39 @@ describe('mergeSeriesFor', () => {
     expect(events!.params).not.toContain(PULL)
     expect(records!.sql).toMatch(/^insert into "series_merge_events"/)
     expect(records!.params).toEqual(expect.arrayContaining([mergeId, PULL, 'inserted']))
+  })
+
+  // cybond-specs#58: Pull shares Push's Monday, so there it is an extra time,
+  // numbered above the highest number the sources' events have (4).
+  it('moves the events of a time that becomes an extra one onto its new number', async () => {
+    mergeable([push(), pull({ weekdays: [MONDAY, TUESDAY], startMinutes: START + 60 })])
+    const respond = proxy.respond
+    proxy.respond = (call) => (call.sql.includes('max(') ? [[4]] : respond(call))
+
+    expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toHaveProperty(
+      'data',
+    )
+
+    const highest = proxy.calls.find((call) => call.sql.includes('max('))
+    expect(highest!.params).toEqual([USER, PUSH, PULL])
+    const [insert, , , , move] = batched()
+    expect(insert!.params).toContain(
+      JSON.stringify([
+        {
+          slot: 5,
+          startMinutes: START + 60,
+          durationMin: 30,
+          title: 'Gym - pull',
+          weekdays: [MONDAY],
+        },
+      ]),
+    )
+    expect(shape(move!.sql)).toContain(
+      '"series_slot" = case when ("events"."series_id" = ? and "events"."series_slot" = ? and ' +
+        'extract(dow from ("events"."start_at" at time zone ?))::int <> ?) then ?::smallint ' +
+        'else "events"."series_slot" end',
+    )
+    expect(move!.params.slice(1, 6)).toEqual([PULL, 0, 'UTC', TUESDAY, 5])
   })
 
   it('answers the refusals in words and writes nothing', async () => {
@@ -383,9 +417,9 @@ describe('undoSeriesMergeFor', () => {
       }
       if (sql.startsWith('select') && sql.includes('left join "series_merge_events"')) {
         return [
-          [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL, FINGERPRINT],
-          [MADE, NEXT_TUESDAY, 'pending', false, null, null, FINGERPRINT],
-          [KEPT, PAST_MONDAY, 'completed', true, null, null, FINGERPRINT],
+          [MOVED, NEXT_TUESDAY, 'pending', false, 0, 'reparented', PULL, FINGERPRINT],
+          [MADE, NEXT_TUESDAY, 'pending', false, 0, null, null, FINGERPRINT],
+          [KEPT, PAST_MONDAY, 'completed', true, 0, null, null, FINGERPRINT],
         ]
       }
       if (sql.startsWith('with "claimed"')) return [[null]]
@@ -457,6 +491,28 @@ describe('undoSeriesMergeFor', () => {
     )
   })
 
+  it('gives an event moved back the number its time has on its own series', async () => {
+    const both = { weekdays: [MONDAY, TUESDAY], startMinutes: START + 60 }
+    stored({
+      target: targetOf([push({ until: LATER }), pull({ until: LATER, ...both })]),
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET }),
+        pull({ until: NOW, mergedIntoId: TARGET, ...both }),
+      ],
+    })
+
+    await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    const [, , , toPull, toPush] = batched()
+    expect(shape(toPull!.sql)).toContain(
+      'set "series_id" = ?, "series_slot" = case when "events"."series_slot" = ? then ?::smallint ' +
+        'else "events"."series_slot" end',
+    )
+    expect(toPull!.params).toEqual([PULL, 1, 0, USER, TARGET, MOVED])
+    // Push has no extra time on the merged series.
+    expect(toPush!.params).toEqual([PUSH, USER, TARGET, KEPT])
+  })
+
   it('answers Not found for a merge that is not the caller’s or was undone', async () => {
     stored({ merge: null })
 
@@ -498,7 +554,7 @@ describe('undoSeriesMergeFor', () => {
     await undoSeriesMergeFor(USER, { mergeId: MERGE })
 
     const fingerprint =
-      '(select md5(string_agg(concat_ws(?, "fingerprinted"."id", "fingerprinted"."status", ' +
+      '(select md5(string_agg(concat_ws(?, "fingerprinted"."id", "fingerprinted"."status", "fingerprinted"."series_slot", ' +
       'coalesce((extract(epoch from "fingerprinted"."start_at") * 1000)::bigint::text, ?), ' +
       'exists (select "id" from "check_ins" where "check_ins"."event_id" = "fingerprinted"."id")), ' +
       '? order by "fingerprinted"."id")) from "events" "fingerprinted" ' +

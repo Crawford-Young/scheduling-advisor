@@ -4,14 +4,20 @@
 // series is, writes it, and on Undo asks here where each of the merged
 // series' events goes back to. Model: docs/agents/series-and-habits.md.
 import type { eventSeries } from '@/db/schema'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import {
+  BASE_SLOT,
+  MAX_SERIES_SLOTS,
+  type DayVariant,
+  type SeriesSlot,
+} from '@/lib/schemas/series-variants'
 import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { weekdayName } from '@/lib/series-pattern-words'
+import { daySlots, nextSlotNumber, ruleWeekdays, variantAt } from '@/lib/series-slots'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 
-/** A merge takes two series at least; with no weekday shared, seven at most. */
+/** A merge takes two series at least and seven at most. */
 export const MIN_MERGE_SOURCES = 2
 export const MAX_MERGE_SOURCES = 7
 
@@ -39,6 +45,7 @@ export type MergeSourceRow = Pick<
   | 'timeZone'
   | 'until'
   | 'dayVariants'
+  | 'slots'
   | 'mergedIntoId'
 >
 
@@ -70,9 +77,10 @@ export interface MergedTarget {
   readonly startsAt: null
   readonly importOffsetMin: 0
   readonly dayVariants: readonly DayVariant[]
+  readonly slots: readonly SeriesSlot[]
 }
 
-/** One day of the merged week, as the preview lists it. */
+/** One time of one day of the merged week, as the preview lists it. */
 export interface MergeDay {
   readonly weekday: number
   readonly sourceId: string
@@ -82,12 +90,32 @@ export interface MergeDay {
   readonly durationMin: number
 }
 
-export interface SeriesMergePlan {
-  readonly target: MergedTarget
-  readonly days: readonly MergeDay[]
+/**
+ * A time of a source that is an extra time of the merged series
+ * (cybond-specs#58), on every day but `baseDays`: on those it is the first
+ * there, so it is the merged series' own time.
+ */
+export interface MergedSlot {
+  readonly sourceId: string
+  /** Its number on the source. */
+  readonly ownSlot: number
+  /** Its number on the merged series. */
+  readonly slot: number
+  readonly baseDays: readonly number[]
 }
 
-/** What a source's day is, its own variant applied. */
+export interface SeriesMergePlan {
+  readonly target: MergedTarget
+  /** By weekday, then time. */
+  readonly days: readonly MergeDay[]
+  readonly slots: readonly MergedSlot[]
+  /** The source whose time each weekday has as the merged series' own. */
+  readonly baseOwners: ReadonlyMap<number, string>
+  /** The source the merged series takes its own time and settings from. */
+  readonly baseId: string
+}
+
+/** One time of one source on one of its weekdays, its variant applied. */
 interface DayValues {
   readonly title: string
   readonly description: string | null
@@ -157,10 +185,76 @@ function daysOf(row: MergeSourceRow): readonly number[] {
   return row.weekdays ?? []
 }
 
-/** The sources in the order their days fall, Sunday first: the first one is the base. */
+/**
+ * The sources in the order their days fall, Sunday first, then by their time:
+ * the first one is the base. Then by id, so the order, and every number a
+ * merge gives from it, is the same however the rows were read.
+ */
 export function inWeekOrder<S extends MergeSourceRow>(sources: readonly S[]): S[] {
   const firstDay = (row: MergeSourceRow): number => Math.min(...daysOf(row))
-  return [...sources].sort((a, b) => firstDay(a) - firstDay(b))
+  return [...sources].sort(
+    (a, b) =>
+      firstDay(a) - firstDay(b) || a.startMinutes - b.startMinutes || (a.id < b.id ? -1 : 1),
+  )
+}
+
+/** One time of a source on one weekday, and whether it is the merged series' own there. */
+interface MergeEntry {
+  readonly row: MergeSourceRow
+  readonly weekday: number
+  readonly ownSlot: number
+  readonly startMinutes: number
+  /** The first source on a weekday gives it its own time; every other time is an extra one. */
+  readonly isBase: boolean
+}
+
+/** Every time of `ordered`'s week, by source, its weekdays, then its own numbers. */
+function mergeEntries(ordered: readonly MergeSourceRow[]): MergeEntry[] {
+  const taken = new Set<number>()
+  return ordered.flatMap((row) =>
+    ruleWeekdays(row).flatMap((weekday) => {
+      const first = !taken.has(weekday)
+      taken.add(weekday)
+      return daySlots(row, weekday)
+        .map(({ slot, startMinutes }) => ({
+          row,
+          weekday,
+          ownSlot: slot,
+          startMinutes,
+          isBase: first && slot === BASE_SLOT,
+        }))
+        .sort((a, b) => a.ownSlot - b.ownSlot)
+    }),
+  )
+}
+
+/** The sources' times that are extra ones on some weekday, numbered from `firstSlot`. */
+function extraSlots(entries: readonly MergeEntry[], firstSlot: number): MergedSlot[] {
+  const extras = new Map<string, Omit<MergedSlot, 'slot' | 'baseDays'>>()
+  for (const { row, ownSlot, isBase } of entries) {
+    if (!isBase) extras.set(`${row.id}/${ownSlot}`, { sourceId: row.id, ownSlot })
+  }
+  return [...extras.values()].map(({ sourceId, ownSlot }, index) => ({
+    sourceId,
+    ownSlot,
+    slot: firstSlot + index,
+    baseDays: entries
+      .filter((entry) => entry.isBase && entry.row.id === sourceId && entry.ownSlot === ownSlot)
+      .map((entry) => entry.weekday),
+  }))
+}
+
+/**
+ * The merged series' number for an event of `sourceId` in its `slot` on
+ * `weekday`. A number no time of the source has now (its time was removed) is
+ * kept as it is: `firstSlot` is above every one of those.
+ */
+export function mergedSlotFor(
+  slots: readonly MergedSlot[],
+  { sourceId, slot, weekday }: { sourceId: string; slot: number; weekday: number },
+): number {
+  const extra = slots.find((entry) => entry.sourceId === sourceId && entry.ownSlot === slot)
+  return extra === undefined || extra.baseDays.includes(weekday) ? slot : extra.slot
 }
 
 /** A series as `mergeRoots` reads it: the series it was merged into, if any. */
@@ -191,7 +285,8 @@ export function mergeRoots(rows: readonly MergeLink[]): Map<string, string> {
   return roots
 }
 
-function zoneOf(row: MergeSourceRow): string {
+/** The zone a series's weekdays are read in. */
+export function zoneOf(row: MergeSourceRow): string {
   return row.timeZone ?? DEFAULT_TIME_ZONE
 }
 
@@ -205,16 +300,16 @@ export interface MergeRefusalContext {
  * Why these series cannot merge, each in a sentence for the preview; empty
  * when they can. Each source must be a weekly series on set weekdays that has
  * not ended, was not merged already and does not come from Google Calendar
- * (the import owns its rule); no two may share a weekday, since a series holds
- * one occurrence a day; and they must share a zone and an end, which a weekday
- * variant cannot carry.
+ * (the import owns its rule); no two may start together on a weekday, nor need
+ * more extra times than a series holds (cybond-specs#58); and they must share a
+ * zone and an end, which neither a variant nor an extra time can carry.
  */
 export function mergeRefusals(
   sources: readonly MergeSourceRow[],
   { now, googleLinked }: MergeRefusalContext,
 ): string[] {
   const refusals: string[] = []
-  const owners = new Map<number, MergeSourceRow>()
+  const weekly: MergeSourceRow[] = []
   for (const row of inWeekOrder(sources)) {
     const name = `“${row.title}”`
     if (row.mergedIntoId !== null) {
@@ -229,11 +324,25 @@ export function mergeRefusals(
     if (row.until !== null && row.until.getTime() <= now.getTime()) {
       refusals.push(`${name} has ended.`)
     }
-    for (const weekday of daysOf(row)) {
-      const owner = owners.get(weekday)
-      if (owner === undefined) owners.set(weekday, row)
-      else refusals.push(`“${owner.title}” and ${name} both fall on ${weekdayName(weekday)}.`)
+    weekly.push(row)
+  }
+  const entries = mergeEntries(weekly)
+  const starts = new Map<string, string>()
+  for (const { row, weekday, startMinutes } of entries) {
+    const start = `${weekday}/${startMinutes}`
+    const other = starts.get(start)
+    if (other === undefined) starts.set(start, row.title)
+    else {
+      refusals.push(
+        `“${other}” and “${row.title}” both start at the same time on ${weekdayName(weekday)}.`,
+      )
     }
+  }
+  const extra = extraSlots(entries, BASE_SLOT + 1).length
+  if (extra > MAX_SERIES_SLOTS) {
+    refusals.push(
+      `Together these series need ${extra} extra times. One series holds ${MAX_SERIES_SLOTS} at most.`,
+    )
   }
   if (new Set(sources.map(zoneOf)).size > 1) {
     refusals.push('The series are in different time zones.')
@@ -244,19 +353,37 @@ export function mergeRefusals(
   return refusals
 }
 
-/** A source's own values on `weekday`, its variant for the day applied. */
-function dayValues(row: MergeSourceRow, weekday: number): DayValues {
-  const variant = row.dayVariants.find((entry) => entry.weekday === weekday)
+/** What one of a source's times is before its variants: the source's own fields, its time read. */
+function slotValues(row: MergeSourceRow, ownSlot: number): DayValues {
+  const own = row.slots.find((entry) => entry.slot === ownSlot)
   return {
-    title: variant?.title ?? row.title,
+    title: own?.title ?? row.title,
+    description: row.description,
+    startMinutes: own?.startMinutes ?? row.startMinutes,
+    durationMin: own?.durationMin ?? row.durationMin,
+    details: row.details,
+  }
+}
+
+/** One of a source's times on `weekday`, its variant for the day applied. */
+function dayValues(row: MergeSourceRow, weekday: number, ownSlot: number): DayValues {
+  const variant = variantAt(row.dayVariants, weekday, ownSlot)
+  const own = slotValues(row, ownSlot)
+  return {
+    title: variant?.title ?? own.title,
     description:
       variant !== undefined && variant.description !== undefined
         ? variant.description
-        : row.description,
-    startMinutes: variant?.startMinutes ?? row.startMinutes,
-    durationMin: variant?.durationMin ?? row.durationMin,
-    details: variant?.details ?? row.details,
+        : own.description,
+    startMinutes: variant?.startMinutes ?? own.startMinutes,
+    durationMin: variant?.durationMin ?? own.durationMin,
+    details: variant?.details ?? own.details,
   }
+}
+
+/** How many sessions a week a source has: every time of every one of its weekdays. */
+function sessionsOf(row: MergeSourceRow): number {
+  return ruleWeekdays(row).reduce((sum, weekday) => sum + daySlots(row, weekday).length, 0)
 }
 
 /**
@@ -265,29 +392,49 @@ function dayValues(row: MergeSourceRow, weekday: number): DayValues {
  * details, colour, place, sharing, reminder) is the first source's in week
  * order, and each source's day becomes that weekday's variant, holding only
  * what differs from the base, so each day still generates what its source
- * did. It is tracked, fixed or using gear when any source is; its weekly
- * target, when any source has one, adds up each source's (or its day count),
- * capped at the largest allowed. Zone and end are the sources' shared ones.
+ * did. On a weekday two sources share, the first keeps that place and every
+ * other time becomes an extra one (cybond-specs#58), numbered from `firstSlot`,
+ * with its own title and, per weekday, a variant for what else differs. An
+ * extra time always names its title, so renaming the merged series changes
+ * nothing here and Undo still finds the merge as it was. It is tracked, fixed
+ * or using gear when any source is; its weekly target, when any source has one,
+ * adds up each source's (or its sessions a week), capped at the largest
+ * allowed. Zone and end are the sources' shared ones.
  */
 export function planSeriesMerge(
   sources: readonly MergeSourceRow[],
   title: string,
+  firstSlot: number = nextSlotNumber([]),
 ): SeriesMergePlan {
   const ordered = inWeekOrder(sources)
   const base = ordered[0]!
-  const days: MergeDay[] = ordered
-    .flatMap((row) =>
-      daysOf(row).map((weekday) => ({ row, weekday, values: dayValues(row, weekday) })),
-    )
-    .sort((a, b) => a.weekday - b.weekday)
-    .map(({ row, weekday, values }) => ({
+  const entries = mergeEntries(ordered)
+  const slots = extraSlots(entries, firstSlot)
+  const merged = entries
+    .map(({ row, weekday, ownSlot }) => ({
+      row,
       weekday,
-      sourceId: row.id,
-      sourceTitle: row.title,
-      title: values.title,
-      startMinutes: values.startMinutes,
-      durationMin: values.durationMin,
+      slot: mergedSlotFor(slots, { sourceId: row.id, slot: ownSlot, weekday }),
+      values: dayValues(row, weekday, ownSlot),
     }))
+    .sort((a, b) => a.weekday - b.weekday || a.slot - b.slot)
+  const weekdays = [...new Set(merged.map((entry) => entry.weekday))]
+  const targetSlots = slots.map(({ sourceId, ownSlot, slot }): SeriesSlot => {
+    const own = slotValues(
+      ordered.find((row) => row.id === sourceId)!,
+      ownSlot,
+    )
+    const { startMinutes, durationMin } = own
+    const on = merged.filter((entry) => entry.slot === slot).map((entry) => entry.weekday)
+    const [first, ...rest] = on
+    return {
+      slot,
+      startMinutes,
+      durationMin,
+      title: own.title,
+      ...(on.length < weekdays.length && { weekdays: [first!, ...rest] }),
+    }
+  })
   const baseValues: DayValues = {
     title,
     description: base.description,
@@ -295,21 +442,19 @@ export function planSeriesMerge(
     durationMin: base.durationMin,
     details: base.details,
   }
-  const dayVariants = days.flatMap(({ weekday, sourceId }) => {
-    const values = dayValues(
-      ordered.find((row) => row.id === sourceId)!,
-      weekday,
-    )
-    const changed = VARIANT_KEYS.filter((key) => !sameValue(values[key], baseValues[key]))
+  const dayVariants = merged.flatMap(({ weekday, slot, values }) => {
+    const usual = { ...baseValues, ...targetSlots.find((entry) => entry.slot === slot) }
+    const changed = VARIANT_KEYS.filter((key) => !sameValue(values[key], usual[key]))
     if (changed.length === 0) return []
-    return [Object.fromEntries([['weekday', weekday], ...changed.map((key) => [key, values[key]])])]
+    const at = slot === BASE_SLOT ? { weekday } : { weekday, slot }
+    return [{ ...at, ...Object.fromEntries(changed.map((key) => [key, values[key]])) }]
   }) as DayVariant[]
   const targets = ordered.map((row) => row.weeklyTarget)
   const weeklyTarget = targets.every((target) => target === null)
     ? null
     : Math.min(
         MAX_WEEKLY_TARGET,
-        ordered.reduce((sum, row) => sum + (row.weeklyTarget ?? daysOf(row).length), 0),
+        ordered.reduce((sum, row) => sum + (row.weeklyTarget ?? sessionsOf(row)), 0),
       )
 
   return {
@@ -328,7 +473,7 @@ export function planSeriesMerge(
       remindMinutesBefore: base.remindMinutesBefore,
       usesGear: ordered.some((row) => row.usesGear),
       freq: 'weekly',
-      weekdays: days.map((day) => day.weekday),
+      weekdays,
       dayOfMonth: null,
       nthOrdinal: null,
       nthWeekday: null,
@@ -340,8 +485,25 @@ export function planSeriesMerge(
       startsAt: null,
       importOffsetMin: 0,
       dayVariants,
+      slots: targetSlots,
     },
-    days,
+    days: merged
+      .map(({ row, weekday, values }) => ({
+        weekday,
+        sourceId: row.id,
+        sourceTitle: row.title,
+        title: values.title,
+        startMinutes: values.startMinutes,
+        durationMin: values.durationMin,
+      }))
+      .sort((a, b) => a.weekday - b.weekday || a.startMinutes - b.startMinutes),
+    slots,
+    baseOwners: new Map(
+      merged
+        .filter((entry) => entry.slot === BASE_SLOT)
+        .map((entry) => [entry.weekday, entry.row.id]),
+    ),
+    baseId: base.id,
   }
 }
 
@@ -365,6 +527,7 @@ export interface MergedEventState {
   readonly startAt: Date | null
   readonly status: 'pending' | 'completed'
   readonly checkedIn: boolean
+  readonly seriesSlot: number
   readonly record: {
     readonly kind: 'reparented' | 'inserted'
     readonly fromSeriesId: string | null
@@ -375,8 +538,10 @@ export interface MergeUndoContext {
   readonly now: Date
   /** The merged series' zone, its weekdays read in it. */
   readonly timeZone: string | null
-  /** Each weekday's source. */
+  /** The source of each weekday's own time (`baseOwners`). */
   readonly owners: ReadonlyMap<number, string>
+  /** The merged series' extra times, each its source's. */
+  readonly slots: readonly MergedSlot[]
   /** The source an event on no source's weekday goes back to: the base. */
   readonly fallback: string
 }
@@ -394,18 +559,21 @@ export interface MergeUndoPlan {
  * merged series made itself (at the merge, or by later generation) is
  * deleted while it is upcoming, pending and has no check-in, since its
  * source generates it again; otherwise (done, checked in, or past) it is kept
- * and goes to the source it was made for, or to the source of its weekday.
+ * and goes to the source it was made for, or to the source of its extra time
+ * or of its weekday.
  */
 export function planMergeUndo(
   events: readonly MergedEventState[],
-  { now, timeZone, owners, fallback }: MergeUndoContext,
+  { now, timeZone, owners, slots, fallback }: MergeUndoContext,
 ): MergeUndoPlan {
   const moves = new Map<string, string[]>()
   const deletes: string[] = []
   const move = (seriesId: string, eventId: string): void => {
     moves.set(seriesId, [...(moves.get(seriesId) ?? []), eventId])
   }
-  const ownerOf = (startAt: Date | null): string => {
+  const ownerOf = ({ startAt, seriesSlot }: MergedEventState): string => {
+    const extra = slots.find((entry) => entry.slot === seriesSlot)
+    if (extra !== undefined) return extra.sourceId
     if (startAt === null) return fallback
     const day = zonedWallClock(timeZone ?? DEFAULT_TIME_ZONE, startAt)
     return owners.get(localWeekday(day.year, day.month, day.day)) ?? fallback
@@ -421,7 +589,7 @@ export function planMergeUndo(
       deletes.push(event.id)
       continue
     }
-    move(record?.fromSeriesId ?? ownerOf(event.startAt), event.id)
+    move(record?.fromSeriesId ?? ownerOf(event), event.id)
   }
   return { moves, deletes }
 }
