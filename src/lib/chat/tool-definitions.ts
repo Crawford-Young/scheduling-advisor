@@ -336,7 +336,9 @@ export const CHAT_TOOL_DEFINITIONS = {
       date: z.string().regex(ISO_DATE).describe('The first day the habit runs from, YYYY-MM-DD'),
       weeklyTarget: weeklyTargetSchema
         .optional()
-        .describe('Sessions a week to aim for; leave it out for all of them'),
+        .describe(
+          'Sessions a week to aim for, no more than there are; leave it out for all of them',
+        ),
       weeks: z
         .number()
         .int()
