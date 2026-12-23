@@ -3,12 +3,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // Merging series against a real Postgres (cybond-specs#57, slice 2,
 // docs/agents/series-and-habits.md): the preview, the merge's one batch and
 // its Undo, read back from the tables after every call, then the reads that
-// roll a merged series' events up. Only `next/cache`, `server-only` and the
-// session (auth(), for the page reads) are mocked. Invented fixtures only.
+// roll a merged series' events up. Only `next/cache`, `server-only`, the
+// limiter and the session (auth(), for the page reads and the unlink action)
+// are mocked. Invented fixtures only.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import { auth } from '@/auth'
@@ -18,6 +20,7 @@ import {
   events,
   eventSeries,
   goals,
+  friendships,
   goalSeriesLinks,
   googleEventLinks,
   googleImportCalendars,
@@ -26,6 +29,7 @@ import {
   users,
 } from '@/db/schema'
 import { SERIES_MERGED } from '@/lib/refusals'
+import { unlinkSeries } from '@/server/actions/goal-links'
 import { listSeriesFor } from '@/server/core/reads'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -37,11 +41,13 @@ import {
 import { DEFAULT_EVENTS_VIEW, SERIES_EVENTS_FIRST } from '@/lib/events-view'
 import { generateEvents } from '@/server/generation'
 import { getEventTable } from '@/server/queries/event-table'
+import { getProfileWeekEvents } from '@/server/queries/profile'
 import { getSeriesEvents } from '@/server/queries/series-events'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '57000000-0000-4000-8000-000000000057'
 const STRANGER = '57000000-0000-4000-8000-000000000058'
+const FRIEND = '57000000-0000-4000-8000-000000000059'
 const CAL = 'person@example.com'
 const ZONE = 'Europe/Berlin'
 const MONDAY = 1
@@ -64,6 +70,15 @@ interface SeedOptions {
   readonly durationMin?: number
   readonly userId?: string
   readonly fixed?: boolean
+  readonly sharing?: SeedSharing
+  /** When the series starts, if not now. */
+  readonly anchorStartAt?: Date
+}
+
+interface SeedSharing {
+  readonly visibility: 'public' | 'friends' | 'busy' | 'private'
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
 }
 
 beforeAll(async () => {
@@ -71,7 +86,11 @@ beforeAll(async () => {
   await db.insert(users).values([
     { id: OWNER, email: 'pg-57@example.test', name: 'Owner', username: 'pg_57' },
     { id: STRANGER, email: 'pg-58@example.test', name: 'Stranger', username: 'pg_58' },
+    { id: FRIEND, email: 'pg-59@example.test', name: 'Friend', username: 'pg_59' },
   ])
+  await db
+    .insert(friendships)
+    .values({ requesterId: OWNER, addresseeId: FRIEND, status: 'accepted' })
   await db.insert(googleImportCalendars).values({
     userId: OWNER,
     calendarId: CAL,
@@ -104,6 +123,12 @@ async function seedSeries(title: string, options: SeedOptions): Promise<string> 
     durationMin: options.durationMin ?? DURATION_MIN,
     timeZone: ZONE,
     fixed: options.fixed ?? false,
+    ...(options.sharing && {
+      ...options.sharing,
+      location: 'North hall',
+      description: 'Bring a towel',
+    }),
+    ...(options.anchorStartAt && { anchorStartAt: options.anchorStartAt }),
   })
   if (!('data' in created)) throw new Error('the series was not created')
   return created.data.id
@@ -204,8 +229,28 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
         moving: pushRows.length + pullRows.length,
         fixedMoving: pushRows.length,
         refusals: [],
+        sharing: {
+          visibility: 'private',
+          locationVisible: false,
+          descriptionVisible: false,
+          mixed: false,
+        },
       },
     })
+  })
+
+  it('refuses a series that has not started yet', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const later = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
+    const pull = await seedSeries('Pull', { weekdays: [TUESDAY], anchorStartAt: later })
+
+    const preview = await previewSeriesMergeFor(OWNER, { seriesIds: [push, pull] })
+    const merge = await mergeSeriesFor(OWNER, { seriesIds: [push, pull], title: 'Gym' })
+
+    const refusal = '“Pull” hasn’t started yet. Merge it once it starts.'
+    expect(preview).toMatchObject({ data: { refusals: [refusal] } })
+    expect(merge).toEqual({ error: refusal })
+    expect((await seriesRow(pull))!.mergedIntoId).toBeNull()
   })
 
   it('says why two series on one weekday, or one from Google Calendar, cannot merge', async () => {
@@ -358,6 +403,168 @@ describe('mergeSeriesFor on Postgres (cybond-specs#57)', () => {
   })
 })
 
+/** The local 'YYYY-MM-DD' of `at` in ZONE: a day of the week the profile shows. */
+function zonedDay(at: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: ZONE }).format(at)
+}
+
+/**
+ * Merges `first` and `second`, then has generation write the merged series'
+ * later weeks again, as it does once time passes: the rows after the cut
+ * come from the merged series alone. Answers the first of them.
+ */
+async function generatedAfterMerge(
+  first: SeedSharing,
+  second: SeedSharing,
+): Promise<{ id: string; startAt: Date }> {
+  const push = await seedSeries('Push', { weekdays: [MONDAY], sharing: first })
+  const pull = await seedSeries('Pull', { weekdays: [TUESDAY], sharing: second })
+  const { id } = await merged([push, pull])
+  const cut = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
+  const ahead = (await eventsOf(id)).filter((row) => row.startAt! > cut)
+  await db.delete(events).where(
+    inArray(
+      events.id,
+      ahead.map((row) => row.id),
+    ),
+  )
+  await db.update(eventSeries).set({ generatedThrough: cut }).where(eq(eventSeries.id, id))
+
+  expect(await generateEvents(OWNER)).toBe(ahead.length)
+
+  const [row] = (await eventsOf(id)).filter((event) => event.startAt! > cut)
+  return { id: row!.id, startAt: row!.startAt! }
+}
+
+describe('a merged series’ sharing on Postgres (cybond-specs#57)', () => {
+  it('generates with the strictest source’s sharing, so a friend sees no more than before', async () => {
+    const generated = await generatedAfterMerge(
+      { visibility: 'public', locationVisible: true, descriptionVisible: true },
+      { visibility: 'friends', locationVisible: false, descriptionVisible: true },
+    )
+    const day = zonedDay(generated.startAt)
+
+    const [stored] = await db
+      .select({
+        visibility: events.visibility,
+        locationVisible: events.locationVisible,
+        descriptionVisible: events.descriptionVisible,
+      })
+      .from(events)
+      .where(eq(events.id, generated.id))
+    expect(stored).toEqual({
+      visibility: 'friends',
+      locationVisible: false,
+      descriptionVisible: true,
+    })
+    const friendView = await getProfileWeekEvents(FRIEND, OWNER, day, ZONE)
+    expect(friendView.find((event) => event.id === generated.id)).toMatchObject({
+      kind: 'public',
+      location: null,
+      description: 'Bring a towel',
+    })
+    const strangerView = await getProfileWeekEvents(STRANGER, OWNER, day, ZONE)
+    expect(strangerView.find((event) => event.id === generated.id)).toEqual({
+      kind: 'busy',
+      id: generated.id,
+      startAt: generated.startAt,
+      endAt: expect.any(Date),
+    })
+  })
+
+  type Level = SeedSharing['visibility']
+  const SHOWN = { locationVisible: true, descriptionVisible: true } as const
+  const cases: [Level, Level, 'first' | 'second'][] = []
+  for (const strict of ['busy', 'private'] as const) {
+    for (const loose of ['friends', 'public'] as const) {
+      for (const order of ['first', 'second'] as const) cases.push([strict, loose, order])
+    }
+  }
+
+  it.each(cases)(
+    'shows a friend no more of a %s day merged with a %s one (%s), before and after an edit',
+    async (strict, loose, order) => {
+      const strictTitle = order === 'first' ? 'Push' : 'Pull'
+      const levels = order === 'first' ? [strict, loose] : [loose, strict]
+      const push = await seedSeries('Push', {
+        weekdays: [MONDAY],
+        sharing: { visibility: levels[0]!, ...SHOWN },
+      })
+      const pull = await seedSeries('Pull', {
+        weekdays: [TUESDAY],
+        sharing: { visibility: levels[1]!, ...SHOWN },
+      })
+      const { id } = await merged([push, pull])
+
+      /** The strict and the loose day of the week starting a week out, as a friend sees them. */
+      const friendSees = async (): Promise<{
+        strictDay: EventRow
+        looseDay: EventRow
+        view: Awaited<ReturnType<typeof getProfileWeekEvents>>
+      }> => {
+        const weekOut = new Date(Date.now() + DAYS_PER_WEEK * MS_PER_DAY)
+        const rows = await eventsOf(id)
+        const monday = rows.find((row) => row.startAt! > weekOut && row.title === 'Push')!
+        const tuesday = rows.find((row) => row.startAt! > monday.startAt! && row.title === 'Pull')!
+        const [strictDay, looseDay] = strictTitle === 'Push' ? [monday, tuesday] : [tuesday, monday]
+        const view = await getProfileWeekEvents(FRIEND, OWNER, zonedDay(monday.startAt!), ZONE)
+        return { strictDay: strictDay!, looseDay: looseDay!, view }
+      }
+      const expectHidden = (
+        view: Awaited<ReturnType<typeof getProfileWeekEvents>>,
+        row: EventRow,
+      ): void => {
+        const seen = view.find((event) => event.id === row.id)
+        if (strict === 'private') expect(seen).toBeUndefined()
+        else
+          expect(seen).toEqual({
+            kind: 'busy',
+            id: row.id,
+            startAt: row.startAt,
+            endAt: expect.any(Date),
+          })
+      }
+
+      // Before any edit: each day's upcoming sessions as its own series shared them.
+      const before = await friendSees()
+      expectHidden(before.view, before.strictDay)
+      expect(before.view.find((event) => event.id === before.looseDay.id)).toMatchObject({
+        kind: 'public',
+        title: before.looseDay.title,
+      })
+
+      // A time change regenerates every upcoming session from the merged series.
+      const edited = await updateSeriesFor(OWNER, {
+        id,
+        startMinutes: LATER_HOUR * MINUTES_PER_HOUR,
+      })
+      expect(edited).toHaveProperty('data')
+      const after = await friendSees()
+      expect(after.strictDay.id).not.toBe(before.strictDay.id)
+      expectHidden(after.view, after.strictDay)
+      expectHidden(after.view, after.looseDay)
+      for (const event of after.view) {
+        expect(event).not.toHaveProperty('description', 'Bring a towel')
+      }
+    },
+  )
+
+  it('keeps a private source’s days, and every later one, hidden from a friend', async () => {
+    const generated = await generatedAfterMerge(
+      { visibility: 'public', locationVisible: true, descriptionVisible: true },
+      { visibility: 'private', locationVisible: true, descriptionVisible: true },
+    )
+    const day = zonedDay(generated.startAt)
+
+    for (const viewer of [FRIEND, STRANGER]) {
+      const view = await getProfileWeekEvents(viewer, OWNER, day, ZONE)
+      expect(view.map((event) => event.id)).not.toContain(generated.id)
+    }
+    const ownView = await getProfileWeekEvents(OWNER, OWNER, day, ZONE)
+    expect(ownView.map((event) => event.id)).toContain(generated.id)
+  })
+})
+
 describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
   it('restores every source exactly and removes the merged series', async () => {
     const push = await seedSeries('Gym - push', { weekdays: [MONDAY, WEDNESDAY] })
@@ -469,6 +676,49 @@ describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
 
     expect(await undoSeriesMergeFor(STRANGER, { mergeId })).toEqual({ error: 'Not found' })
     expect((await seriesRow(push))!.mergedIntoId).toBe(id)
+  })
+})
+
+describe('unlinking a merged series from a goal on Postgres (cybond-specs#57)', () => {
+  it('removes the links of every series merged into it, and the owner’s only', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const pull = await seedSeries('Pull', { weekdays: [TUESDAY] })
+    const [strength] = await db
+      .insert(goals)
+      .values({ userId: OWNER, title: 'Strength', kind: 'ongoing', startedOn: '2026-01-01' })
+      .returning({ id: goals.id })
+    await db.insert(goalSeriesLinks).values([
+      { goalId: strength!.id, userId: OWNER, seriesId: push },
+      { goalId: strength!.id, userId: OWNER, seriesId: pull },
+    ])
+    const { id, mergeId } = await merged([push, pull])
+    const linksOf = async (): Promise<string[]> =>
+      (
+        await db
+          .select({ seriesId: goalSeriesLinks.seriesId })
+          .from(goalSeriesLinks)
+          .where(eq(goalSeriesLinks.goalId, strength!.id))
+      )
+        .map((link) => link.seriesId)
+        .sort()
+    expect(await linksOf()).toEqual([push, pull, id].sort())
+
+    vi.mocked(auth).mockResolvedValue({ user: { id: STRANGER } } as never)
+    expect(await unlinkSeries({ goalId: strength!.id, seriesId: id })).toEqual({
+      error: 'Link not found',
+    })
+    expect(await linksOf()).toEqual([push, pull, id].sort())
+
+    vi.mocked(auth).mockResolvedValue({ user: { id: OWNER } } as never)
+    expect(await unlinkSeries({ goalId: strength!.id, seriesId: id })).toEqual({
+      data: { goalId: strength!.id, seriesId: id },
+    })
+    expect(await linksOf()).toEqual([])
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toEqual({
+      data: { seriesIds: [push, pull] },
+    })
+    expect(await linksOf()).toEqual([])
   })
 })
 

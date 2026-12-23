@@ -40,6 +40,7 @@ import {
   planSeriesMerge,
   suggestedMergeName,
   type MergeDay,
+  type MergedSharing,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
@@ -98,9 +99,11 @@ interface Failure {
 export interface SeriesMergePreview {
   /** The suggested name: the titles' common start. */
   readonly name: string
-  /** The source whose time, length, colour, place, sharing and reminder the merge keeps. */
+  /** The source whose time, length, colour, place and reminder the merge keeps. */
   readonly baseTitle: string
   readonly days: readonly MergeDay[]
+  /** Who sees the merged series' events: the strictest source's sharing. */
+  readonly sharing: MergedSharing
   /** The sources' untouched upcoming events, which move to the merged series. */
   readonly moving: number
   /** How many of those are fixed: the person confirms their move in the preview. */
@@ -254,12 +257,13 @@ export async function previewSeriesMergeFor(
       .where(movable(userId, sourceIds, now)),
   ])
   const name = suggestedMergeName(sources.map((row) => row.title))
-  const { days } = planSeriesMerge(sources, name)
+  const { days, sharing } = planSeriesMerge(sources, name)
   return {
     data: {
       name,
       baseTitle: sources[0]!.title,
       days,
+      sharing,
       moving: counted!.moving,
       fixedMoving: counted!.fixedMoving,
       refusals,
