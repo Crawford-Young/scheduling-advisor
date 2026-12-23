@@ -2,6 +2,7 @@ import { jsonSchema } from 'ai'
 import { z } from 'zod'
 import { proposeMeasureEntryInputSchema } from '@/lib/chat/measure-proposal'
 import { MAX_PROPOSED_CHANGES, proposedRefCount } from '@/lib/chat/change-proposal'
+import { isCalendarDate } from '@/lib/chat/proposal-date'
 
 /**
  * Pure chat tool definitions: each tool's name, description and input schema,
@@ -267,7 +268,14 @@ export const CHAT_TOOL_DEFINITIONS = {
     inputSchema: z
       .object({
         title: z.string().min(1),
-        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        // A day the calendar lacks (Feb 30) would roll over on the card and save on another day.
+        date: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .refine(isCalendarDate, {
+            error: (issue) =>
+              `${String(issue.input)} is not a day on the calendar. Pick a date that exists.`,
+          }),
         start: z.string().regex(/^\d{2}:\d{2}$/),
         end: z.string().regex(/^\d{2}:\d{2}$/),
         description: z.string().optional(),

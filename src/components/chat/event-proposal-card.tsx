@@ -10,6 +10,7 @@ import type { DayRange } from '@/lib/chat/day-range'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
+import { skippedProposalTime } from '@/lib/chat/proposal-date'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
 import { localEndOfDay } from '@/lib/local-end-of-day'
@@ -280,6 +281,8 @@ export function EventProposalCard({
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
+  // A one-off time the spring change skips in this browser's zone: no create can succeed.
+  const [skippedTime, setSkippedTime] = React.useState<string | null>(null)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
   // Every line this card sends names the proposal (cybond-specs#52).
   const summary = eventCardSummary({ title, date, start, end, recurring: Boolean(recurrence) })
@@ -298,6 +301,12 @@ export function EventProposalCard({
   )
 
   async function handleConfirm(): Promise<void> {
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const skipped = skippedProposalTime(browserZone, { date, start, end, recurrence })
+    if (skipped !== null) {
+      setSkippedTime(skipped)
+      return
+    }
     setSubmitting(true)
     const anchorStart = localDateTime(date, start)
     const anchorEnd = localDateTime(date, end)
@@ -420,7 +429,7 @@ export function EventProposalCard({
 
           {showActions ? (
             <div className="flex shrink-0 items-center gap-2">
-              {!checkingDay && !warnFixed && (
+              {!checkingDay && !warnFixed && skippedTime === null && (
                 <Button
                   ref={confirmRef}
                   variant="ghost"
@@ -496,6 +505,12 @@ export function EventProposalCard({
         </div>
 
         {preview && <div className="mt-3">{preview}</div>}
+
+        {showActions && skippedTime !== null && (
+          <p role="alert" className="text-destructive-text mt-2 text-xs">
+            {`${skippedTime} doesn't exist on ${date} because the clocks change that night. Deny this and ask Cy for another time.`}
+          </p>
+        )}
 
         {state === 'error' && (
           <p role="alert" className="text-destructive-text mt-2 text-xs">

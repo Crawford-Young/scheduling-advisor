@@ -31,6 +31,7 @@ import {
 export { CHAT_TOOL_NAMES, type ChatToolName }
 import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
+import { isCalendarDate, skippedProposalTime, skippedTimeMessage } from '@/lib/chat/proposal-date'
 import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/context-format'
 import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
@@ -208,13 +209,9 @@ const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
 function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
   const date = DATE_ONLY.exec(weekStart)
   if (date !== null) {
+    if (!isCalendarDate(weekStart)) return null
     const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
-    const probe = new Date(Date.UTC(day.year, day.month, day.day))
-    const exists =
-      probe.getUTCFullYear() === day.year &&
-      probe.getUTCMonth() === day.month &&
-      probe.getUTCDate() === day.day
-    return exists ? zonedWeekBoundsForDay(timeZone, day) : null
+    return zonedWeekBoundsForDay(timeZone, day)
   }
   const instant = new Date(weekStart)
   return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)
@@ -447,6 +444,9 @@ export function buildChatTools(
       // A template id resolves against the caller's own templates only, and
       // never reaches the card: it carries the blocks (fresh ids), colour and name.
       execute: async ({ templateId, ...props }) => {
+        // A one-off time the spring change skips names no instant: its card could never confirm.
+        const skipped = skippedProposalTime(timeZone, props)
+        if (skipped !== null) return { error: skippedTimeMessage(skipped, props.date, timeZone) }
         if (templateId === undefined) return props
         const template = await applyCyTemplate(templateId)
         if (template === null) return TEMPLATE_NOT_FOUND

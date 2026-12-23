@@ -949,6 +949,48 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
     expect(seeds[0]!.startAt.toISOString()).toBe('2026-03-08T07:00:00.000Z')
   })
 
+  // The tool refuses these in the viewer zone the server knows (the tz cookie);
+  // a browser in another zone still never sends a create that fails every time.
+  describe('a one-off time the spring change skips (2027-03-14 in New York)', () => {
+    function renderSkipped(start: string, end: string) {
+      const props = { ...baseProps(), date: '2027-03-14', dayRange: localDayRange('2027-03-14') }
+      render(<EventProposalCard {...props} start={start} end={end} />)
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      return props
+    }
+
+    beforeEach(() => {
+      createEventMock.mockReset()
+      createEventMock.mockResolvedValue({
+        data: { id: 'event-1', title: 'Standup' },
+      } as CreateEventResult)
+    })
+
+    it('says the start does not exist, creates nothing and offers no Confirm or Retry', async () => {
+      const props = renderSkipped('02:30', '03:30')
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        "02:30 doesn't exist on 2027-03-14 because the clocks change that night. " +
+          'Deny this and ask Cy for another time.',
+      )
+      expect(createEventMock).not.toHaveBeenCalled()
+      expect(props.onConfirmed).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: /confirm/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /deny/i })).toBeInTheDocument()
+    })
+
+    it('names an end in the skipped hour', async () => {
+      renderSkipped('01:30', '02:30')
+      expect(await screen.findByRole('alert')).toHaveTextContent(/^02:30 doesn't exist/)
+      expect(createEventMock).not.toHaveBeenCalled()
+    })
+
+    it('still creates a one-off either side of the gap', async () => {
+      renderSkipped('01:00', '03:00')
+      await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    })
+  })
+
   describe('a gap that ends the day (Nuuk, 23:15 on Sat 2026-03-28)', () => {
     // The outer describe restores the original zone after every test.
     beforeEach(() => {

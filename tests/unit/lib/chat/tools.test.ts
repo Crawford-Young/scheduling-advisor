@@ -2344,6 +2344,50 @@ describe('buildChatTools (habits model)', () => {
     await expect(execute(all, 'proposeEvent', props)).resolves.toEqual(props)
   })
 
+  // A one-off time the spring clock change skips names no instant, so its card
+  // could never be confirmed: the tool refuses it with a sentence the model can act on.
+  describe('proposeEvent on a spring-forward day (America/New_York, 2027-03-14)', () => {
+    const ZONE = 'America/New_York'
+    const inGap = { title: 'Run', date: '2027-03-14', start: '02:30', end: '03:30' }
+    const gapError = {
+      error:
+        "02:30 doesn't exist on 2027-03-14 in America/New_York because the clocks change " +
+        'that night. Pick another time.',
+    }
+
+    it('refuses a start in the skipped hour, in the viewer zone, and draws no card', async () => {
+      const all = buildChatTools('u1', ZONE, REQUEST_STARTED_MS, refs, CONFIRM)
+      await expect(execute(all, 'proposeEvent', inGap)).resolves.toEqual(gapError)
+    })
+
+    it('refuses an end in the skipped hour', async () => {
+      const all = buildChatTools('u1', ZONE, REQUEST_STARTED_MS, refs, CONFIRM)
+      await expect(
+        execute(all, 'proposeEvent', { ...inGap, start: '01:30', end: '02:30' }),
+      ).resolves.toEqual(gapError)
+    })
+
+    it('refuses before reading a template', async () => {
+      vi.mocked(applyCyTemplate).mockReset()
+      const all = buildChatTools('u1', ZONE, REQUEST_STARTED_MS, refs, CONFIRM)
+      await expect(
+        execute(all, 'proposeEvent', { ...inGap, templateId: 'tpl-1' }),
+      ).resolves.toEqual(gapError)
+      expect(applyCyTemplate).not.toHaveBeenCalled()
+    })
+
+    it('echoes the same times in a zone with no change that night', async () => {
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
+      await expect(execute(all, 'proposeEvent', inGap)).resolves.toEqual(inGap)
+    })
+
+    it('echoes a recurring proposal: its series slot resolves past the gap (#628)', async () => {
+      const all = buildChatTools('u1', ZONE, REQUEST_STARTED_MS, refs, CONFIRM)
+      const daily = { ...inGap, recurrence: 'daily', recurrenceCount: 5 }
+      await expect(execute(all, 'proposeEvent', daily)).resolves.toEqual(daily)
+    })
+  })
+
   // cybond-specs#45: Cy reads the session user's own templates and can build a
   // proposal from one; the card still writes nothing until the person approves.
   describe('templates', () => {
@@ -2528,6 +2572,26 @@ describe('buildChatTools (habits model)', () => {
 
     it('rejects a malformed date', () => {
       expect(schema.safeParse({ ...valid, date: '2026/01/01' }).success).toBe(false)
+    })
+
+    // A day the calendar does not have would roll over on the card (Feb 30 → Mar 2).
+    it.each(['2028-02-29', '2027-04-30', '2027-01-31'])('accepts the real day %s', (date) => {
+      expect(schema.safeParse({ ...valid, date }).success).toBe(true)
+    })
+
+    it.each([
+      ['2027-02-29', 'Feb 29 outside a leap year'],
+      ['2027-02-30', 'Feb 30'],
+      ['2027-04-31', 'the 31st of a 30-day month'],
+    ])('rejects %s (%s) with a message the model can act on', (date) => {
+      const parsed = schema.safeParse({ ...valid, date })
+      expect(parsed.success).toBe(false)
+      expect(parsed.error?.issues).toEqual([
+        expect.objectContaining({
+          path: ['date'],
+          message: `${date} is not a day on the calendar. Pick a date that exists.`,
+        }),
+      ])
     })
 
     it('rejects a malformed start time', () => {
