@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { useId, useState } from 'react'
 import { KeyRound } from 'lucide-react'
+import { loginPath } from '@/lib/login-callback'
 import { Button, Input } from '@/lib/ui'
 import {
   askForMyPasskey,
@@ -26,16 +27,25 @@ export function VerifyStep({
   hasPasskey,
   hasAuthenticator,
 }: VerifyStepProps): React.JSX.Element {
-  const { busy, error, attempt, clearError } = useSignInStep(target)
+  const { busy, error, ended, attempt, clearError } = useSignInStep(target)
   const [recovering, setRecovering] = useState(false)
   const [code, setCode] = useState('')
+  /** Whether the last try was a typed code, so a refused passkey does not mark the field wrong. */
+  const [typed, setTyped] = useState(false)
   const fieldId = useId()
   const errorId = useId()
   const typing = recovering || hasAuthenticator
+  const codeRefused = typed && error !== null
 
   function submit(event: React.FormEvent): void {
     event.preventDefault()
+    setTyped(true)
     attempt(() => (recovering ? passWithRecoveryCode(code) : passWithCode(code)))
+  }
+
+  function givePasskey(): void {
+    setTyped(false)
+    attempt(() => passkeyRound(askForMyPasskey, passWithPasskey))
   }
 
   function switchCode(): void {
@@ -51,7 +61,7 @@ export function VerifyStep({
           type="button"
           className="min-h-11 w-full gap-2"
           disabled={busy}
-          onClick={() => attempt(() => passkeyRound(askForMyPasskey, passWithPasskey))}
+          onClick={givePasskey}
         >
           <KeyRound className="size-4" aria-hidden="true" />
           Use your passkey
@@ -67,7 +77,8 @@ export function VerifyStep({
             key={String(recovering)}
             id={fieldId}
             className="min-h-11 font-mono"
-            autoFocus
+            // Never past the passkey button, which comes first.
+            autoFocus={recovering || !hasPasskey}
             required
             maxLength={MAX_CODE_LENGTH}
             autoComplete={recovering ? 'off' : 'one-time-code'}
@@ -75,8 +86,8 @@ export function VerifyStep({
             autoCapitalize="characters"
             spellCheck={false}
             value={code}
-            aria-invalid={error !== null}
-            aria-describedby={error === null ? undefined : errorId}
+            aria-invalid={codeRefused}
+            aria-describedby={codeRefused ? errorId : undefined}
             onChange={(event) => setCode(event.target.value)}
           />
           <Button
@@ -94,7 +105,18 @@ export function VerifyStep({
           {error}
         </p>
       )}
-      <Button type="button" variant="ghost" className="min-h-11" onClick={switchCode}>
+      {ended && (
+        <Button asChild variant="outline" className="min-h-11 w-full">
+          <a href={loginPath(target)}>Sign in again</a>
+        </Button>
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        className="min-h-11"
+        disabled={busy}
+        onClick={switchCode}
+      >
         {recovering ? 'Go back' : 'Use a recovery code'}
       </Button>
     </div>

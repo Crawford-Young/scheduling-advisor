@@ -10,10 +10,17 @@ import { env } from '@/env'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
 import { deviceLabel } from '@/lib/device-label'
 import { LOGIN_PATH } from '@/lib/login-callback'
+import type { PasskeyOwner } from '@/server/mfa/passkeys'
 import { createEngineLog } from './engine-log'
 import { passkeySignIn } from './passkey-sign-in'
 import type { OpenSession, SessionUser } from './session'
-import { afterSignIn, emailIsTaken, markEmailVerified, welcomeNewUser } from './sign-in-steps'
+import {
+  afterSignIn,
+  emailIsTaken,
+  endReplacedSession,
+  markEmailVerified,
+  welcomeNewUser,
+} from './sign-in-steps'
 
 // The sign-in engine (cybond-specs#63): Better Auth, over the `users`,
 // `accounts` and `auth_sessions` tables. Everything it can do that Cybond does
@@ -59,9 +66,10 @@ export interface AuthEngine {
   /**
    * Opens a session for the owner of a passkey the caller has just checked. A
    * passkey is both steps at once, so the session starts with the second one
-   * passed. Answers the `Set-Cookie` values that carry it.
+   * passed. Answers the `Set-Cookie` values that carry it, or null when the
+   * passkey was removed since.
    */
-  openPasskeySession(headers: Headers, userId: string): Promise<readonly string[]>
+  openPasskeySession(headers: Headers, owner: PasskeyOwner): Promise<readonly string[] | null>
   /** Ends the session on the server; answers the `Set-Cookie` values that clear its cookie. */
   signOut(headers: Headers): Promise<readonly string[]>
 }
@@ -160,7 +168,12 @@ function buildEngine(pool: Pool, log: Logger) {
               deviceLabel: deviceLabel(session.userAgent),
             },
           }),
-          after: async (session) => afterSignIn(session.userId),
+          after: async (session, ctx) => {
+            const { name } = ctx!.context.authCookies.sessionToken
+            const before = await ctx!.getSignedCookie(name, ctx!.context.secret)
+            if (before) await endReplacedSession(before)
+            await afterSignIn(session.userId)
+          },
         },
       },
     },
@@ -223,13 +236,13 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
       return { url: z.url().parse(response.url), setCookies: answered.getSetCookie() }
     },
 
-    async openPasskeySession(headers, userId) {
-      const { headers: answered } = await engine.api.openPasskeySession({
+    async openPasskeySession(headers, { userId, passkeyId }) {
+      const { response, headers: answered } = await engine.api.openPasskeySession({
         headers,
-        body: { userId },
+        body: { userId, passkeyId },
         returnHeaders: true,
       })
-      return answered.getSetCookie()
+      return response.ok ? answered.getSetCookie() : null
     },
 
     async signOut(headers) {

@@ -5,6 +5,7 @@ import { useId, useState, useTransition } from 'react'
 
 import { NOTICED, noticeStaleBuild } from '@/lib/action-error-notice'
 import { Button, Checkbox, Label } from '@/lib/ui'
+import { useLeaving } from '@/lib/use-leaving'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import type { McpScope } from '@/server/mcp/actor'
 import { scopeCopyOf } from './scope-copy'
@@ -50,7 +51,7 @@ export function ConsentScreen({
   const [ticked, setTicked] = useState<ReadonlySet<McpScope>>(() => new Set(scopes))
   const [error, setError] = useState<string | null>(null)
   const [pending, startTransition] = useTransition()
-  const [leaving, setLeaving] = useState(false)
+  const { leaving, leaveFor } = useLeaving()
   const offered = scopeCopyOf(scopes)
 
   function toggle(scope: McpScope, on: boolean): void {
@@ -74,8 +75,7 @@ export function ConsentScreen({
         setError(result.error)
         return
       }
-      setLeaving(true)
-      window.location.assign('confirm' in result ? result.confirm : result.redirectTo)
+      leaveFor('confirm' in result ? result.confirm : result.redirectTo)
     })
   }
 

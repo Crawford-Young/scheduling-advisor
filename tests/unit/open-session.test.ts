@@ -20,8 +20,10 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
 
 const GUARDED = ['openPasskeySession', 'openSession'] as const
 const AUTH = path.join('src', 'auth.ts')
-/** The engine defines the passkey half; src/auth.ts is the one caller of it. */
-const ENGINE = path.join('src', 'server', 'auth') + path.sep
+/** Where the engine defines both halves; src/auth.ts is the one caller of them. */
+const ENGINE: readonly string[] = ['engine', 'passkey-sign-in', 'session'].map((name) =>
+  path.join('src', 'server', 'auth', `${name}.ts`),
+)
 const SCAN_TIMEOUT_MS = 60_000
 
 function used(source: string, file = 'probe.ts'): string[] {
@@ -44,7 +46,7 @@ describe('who may see a session before its second step', () => {
       const found = allFiles
         .filter((file) => !TEST_FILE.test(file))
         .map((file) => path.relative(ROOT, file))
-        .filter((file) => file !== AUTH && !file.startsWith(ENGINE))
+        .filter((file) => file !== AUTH && !ENGINE.includes(file))
         .map((file) => [file, used(readFileSync(path.join(ROOT, file), 'utf8'), file)] as const)
         .filter(([, names]) => names.length > 0)
       expect(Object.fromEntries(found)).toEqual(ALLOWED)

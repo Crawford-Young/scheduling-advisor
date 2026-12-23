@@ -202,12 +202,25 @@ export const clientErrorsRatelimit = new Ratelimit({
 
 const MFA_TRIES_PER_ACCOUNT = 5
 const MFA_TRIES_PER_IP = 30
+const RECOVERY_TRIES_PER_ACCOUNT = 300
 
-/** Typed codes, per account; authenticator and recovery codes count apart. */
+/** Authenticator codes, per account: six digits can be guessed, so few tries. */
 export const mfaAccountRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(MFA_TRIES_PER_ACCOUNT, '15 m'),
   prefix: 'ratelimit:mfa-account',
+  analytics: false,
+})
+
+/**
+ * Recovery codes, per account. Their 80 random bits cannot be guessed, so this
+ * is far above what one IP may try: a stranger's wrong codes never use up the
+ * owner's way back in.
+ */
+export const mfaRecoveryRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(RECOVERY_TRIES_PER_ACCOUNT, '15 m'),
+  prefix: 'ratelimit:mfa-recovery',
   analytics: false,
 })
 

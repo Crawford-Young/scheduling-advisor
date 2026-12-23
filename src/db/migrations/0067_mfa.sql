@@ -2,6 +2,7 @@ CREATE TABLE "authenticator_apps" (
 	"user_id" text PRIMARY KEY NOT NULL,
 	"secret" text,
 	"pending_secret" text,
+	"pending_since" timestamp with time zone,
 	"last_used_step" bigint,
 	"confirmed_at" timestamp with time zone
 );
@@ -11,7 +12,8 @@ CREATE TABLE "passkey_challenges" (
 	"challenge" text NOT NULL,
 	"purpose" text NOT NULL,
 	"user_id" text,
-	"expires_at" timestamp with time zone NOT NULL
+	"expires_at" timestamp with time zone NOT NULL,
+	CONSTRAINT "passkey_challenges_purpose_known" CHECK ("passkey_challenges"."purpose" IN ('register', 'sign-in', 'confirm'))
 );
 --> statement-breakpoint
 CREATE TABLE "passkeys" (
@@ -30,7 +32,8 @@ CREATE TABLE "passkeys" (
 CREATE TABLE "recovery_codes" (
 	"code_hash" text PRIMARY KEY NOT NULL,
 	"user_id" text NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"saved_at" timestamp with time zone
 );
 --> statement-breakpoint
 ALTER TABLE "auth_sessions" ADD COLUMN "mfa_passed_at" timestamp with time zone;--> statement-breakpoint

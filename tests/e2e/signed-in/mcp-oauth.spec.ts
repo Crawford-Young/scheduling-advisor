@@ -349,9 +349,10 @@ test.describe('MCP OAuth connect', () => {
 
     await openConsent(page, client, pkce().challenge, state)
     await page.getByRole('button', { name: 'Allow', exact: true }).click()
-    await expect(page).toHaveURL('/login/verify?callbackUrl=%2Foauth%2Fconsent')
+    await expect(page).toHaveURL('/login/verify?callbackUrl=%2Foauth%2Fconsent%3Fconfirmed%3D1')
     await page.waitForLoadState('networkidle')
     await page.getByRole('button', { name: 'Use your passkey' }).click()
+    await expect(page.getByText(/Nothing has changed yet/)).toBeVisible()
     await expect(page).toHaveURL(/\/oauth\/consent$/)
     await page.waitForLoadState('networkidle')
 

@@ -65,7 +65,7 @@ describe('securityActor', () => {
     await expect(securityActor('/settings/security')).resolves.toMatchObject({ id: 's1' })
     read({ session: session({ mfaPassedAt: ago(STALE) }) })
     await expect(securityActor('/settings/security')).resolves.toEqual({
-      confirm: '/login/verify?callbackUrl=%2Fsettings%2Fsecurity',
+      confirm: '/login/verify?callbackUrl=%2Fsettings%2Fsecurity%3Fconfirmed%3D1',
     })
   })
 
@@ -77,12 +77,17 @@ describe('securityActor', () => {
 
 describe('mustConfirm', () => {
   it.each([
-    ['nobody', null, false],
+    ['nobody, or a read that failed', null, true],
     ['no second step, however old the sign-in', session({ startedAt: ago(STALE) }), false],
     ['a second step just passed', session({ mfaPassedAt: ago(RECENT) }), false],
     ['a second step passed a while ago', session({ mfaPassedAt: ago(STALE) }), true],
   ])('%s', async (_name, value, expected) => {
     read({ session: value })
     await expect(mustConfirm()).resolves.toBe(expected)
+  })
+
+  it('asks a session whose second step is still to pass', async () => {
+    read({ session: session({}), pending: true })
+    await expect(mustConfirm()).resolves.toBe(true)
   })
 })

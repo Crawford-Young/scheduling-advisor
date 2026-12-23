@@ -12,15 +12,19 @@ import { redirectToLoginAt } from '@/server/login-redirect'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { signedInDevices } from '@/server/mfa/devices'
 import { listPasskeys } from '@/server/mfa/passkeys'
-import { recoveryCodesLeft } from '@/server/mfa/state'
+import { recoveryCodesHeld } from '@/server/mfa/state'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { SettingsSection } from '../settings-section'
 
 export const metadata: Metadata = { title: 'Security | Cybond' }
 
-const ONE_STEP_LEFT =
-  'It is your only second step. Signing in will need just your Google account, and your recovery codes stop working.'
-const MORE_LEFT = 'You can no longer sign in with it.'
+const STILL_SIGNED_IN =
+  'Devices signed in now stay signed in. If you lost one, sign it out under Signed-in devices.'
+const ONE_STEP_LEFT = `It is your only second step. Signing in will need just your Google account, and your recovery codes stop working. ${STILL_SIGNED_IN}`
+const MORE_LEFT = `You can no longer sign in with it. ${STILL_SIGNED_IN}`
+const TURNS_ON =
+  'Once you add a passkey or an app, signing in with Google asks for it too. Your other devices ask for it the next time you use them.'
+const ONLY_A_PASSKEY = 'Your passkey is your only second step. Add an app too, in case you lose it.'
 
 /**
  * How this person signs in, and where they are signed in (docs/agents/mfa.md).
@@ -30,10 +34,10 @@ export default async function SecurityPage(): Promise<React.JSX.Element> {
   const { session, pending } = await openSession()
   if (session === null || pending) redirectToLoginAt('/settings/security')
   const userId = session.user.id
-  const [passkeys, authenticator, codesLeft, devices, timeZone] = await Promise.all([
+  const [passkeys, authenticator, codes, devices, timeZone] = await Promise.all([
     listPasskeys(userId),
     authenticatorSince(userId),
-    recoveryCodesLeft(userId),
+    recoveryCodesHeld(userId),
     signedInDevices(userId),
     getViewerTimeZone(),
   ])
@@ -48,7 +52,10 @@ export default async function SecurityPage(): Promise<React.JSX.Element> {
         <div>
           <BackLink href={BACK_TO_SETTINGS.href} label={BACK_TO_SETTINGS.label} />
         </div>
-        <h1 className="text-foreground text-2xl font-bold tracking-tight">Security</h1>
+        <div className="space-y-1">
+          <h1 className="text-foreground text-2xl font-bold tracking-tight">Security</h1>
+          {steps === 0 && <p className="text-muted-foreground text-sm">{TURNS_ON}</p>}
+        </div>
         <SettingsSection
           id="passkeys"
           title="Passkeys"
@@ -68,6 +75,9 @@ export default async function SecurityPage(): Promise<React.JSX.Element> {
           title="Authenticator app"
           description="An app on your phone shows a code, asked for after you sign in with Google."
         >
+          {passkeys.length === 1 && authenticator === null && (
+            <p className="text-foreground mb-2 text-sm">{ONLY_A_PASSKEY}</p>
+          )}
           <AuthenticatorSetup
             removal={removal}
             detail={authenticator === null ? null : `Set up ${day(authenticator)}`}
@@ -79,15 +89,18 @@ export default async function SecurityPage(): Promise<React.JSX.Element> {
             title="Recovery codes"
             description="For when you have lost your device. Each works once."
           >
-            <RecoveryCodes left={codesLeft} />
+            <RecoveryCodes left={codes.left} saved={codes.saved} />
           </SettingsSection>
         )}
         <SettingsSection id="devices" title="Signed-in devices">
           <DeviceList
-            devices={devices.map(({ id, label, signedInAt }) => ({
+            devices={devices.map(({ id, label, signedInAt, passedAt }) => ({
               id,
               name: label ?? 'Unknown device',
-              detail: `Signed in ${day(signedInAt)}`,
+              detail:
+                steps > 0 && passedAt === null
+                  ? `Signed in ${day(signedInAt)} · Waiting for its second step`
+                  : `Signed in ${day(signedInAt)}`,
               current: id === session.id,
             }))}
           />

@@ -1,5 +1,5 @@
 import { openSession } from '@/auth'
-import { verifyPath } from '@/lib/login-callback'
+import { confirmPath } from '@/lib/login-callback'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import type { OpenSession } from '@/server/auth/session'
 import { isFresh } from './state'
@@ -30,14 +30,17 @@ export async function securityActor(
   const { session, pending } = await openSession()
   if (session === null || pending) return { error: 'Unauthorized' }
   if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
-  return isFresh(provenAt(session)) ? session : { confirm: verifyPath(returnTo) }
+  return isFresh(provenAt(session)) ? session : { confirm: confirmPath(returnTo) }
 }
 
 /**
  * Whether this person must pass their second step again before connecting a
- * calendar or an outside app. Never asked of someone who has none.
+ * calendar or an outside app. Never asked of someone who has none. This is a
+ * second read, after the caller's own `auth()`: one that finds nobody, or could
+ * not ask, proves nothing, so it asks for the confirmation too.
  */
 export async function mustConfirm(): Promise<boolean> {
-  const { session } = await openSession()
-  return session !== null && session.mfaPassedAt !== null && !isFresh(session.mfaPassedAt)
+  const { session, pending } = await openSession()
+  if (session === null || pending) return true
+  return session.mfaPassedAt !== null && !isFresh(session.mfaPassedAt)
 }

@@ -30,7 +30,7 @@ async function newPasskey(): ReturnType<typeof addPasskey> {
 }
 
 export function PasskeyList({ passkeys, removal }: PasskeyListProps): React.JSX.Element {
-  const { busy, change } = useSecurityChange()
+  const { busy, change, anchor, focusAnchor } = useSecurityChange()
   const [codes, setCodes] = useState<readonly string[] | null>(null)
 
   function add(): void {
@@ -68,10 +68,23 @@ export function PasskeyList({ passkeys, removal }: PasskeyListProps): React.JSX.
           ))}
         </ul>
       )}
-      <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={add}>
+      <Button
+        ref={anchor}
+        type="button"
+        variant="outline"
+        className="min-h-11"
+        disabled={busy}
+        onClick={add}
+      >
         Add a passkey
       </Button>
-      {codes !== null && <RecoveryCodesDialog codes={codes} onSaved={() => setCodes(null)} />}
+      {codes !== null && (
+        <RecoveryCodesDialog
+          codes={codes}
+          onClose={() => setCodes(null)}
+          returnFocus={focusAnchor}
+        />
+      )}
     </div>
   )
 }

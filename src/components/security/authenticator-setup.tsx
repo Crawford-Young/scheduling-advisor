@@ -42,7 +42,7 @@ export function AuthenticatorSetup({
   detail,
   removal,
 }: AuthenticatorSetupProps): React.JSX.Element {
-  const { busy, change } = useSecurityChange()
+  const { busy, change, anchor, focusAnchor } = useSecurityChange()
   const [setup, setSetup] = useState<Setup | null>(null)
   const [codes, setCodes] = useState<readonly string[] | null>(null)
 
@@ -57,6 +57,7 @@ export function AuthenticatorSetup({
       {detail !== null && <p className="text-foreground text-sm">{detail}</p>}
       <div className="flex flex-wrap gap-2">
         <Button
+          ref={anchor}
           type="button"
           variant="outline"
           className="min-h-11"
@@ -79,9 +80,20 @@ export function AuthenticatorSetup({
         )}
       </div>
       {setup !== null && (
-        <SetupDialog setup={setup} onAdded={added} onClose={() => setSetup(null)} />
+        <SetupDialog
+          setup={setup}
+          onAdded={added}
+          onClose={() => setSetup(null)}
+          returnFocus={focusAnchor}
+        />
       )}
-      {codes !== null && <RecoveryCodesDialog codes={codes} onSaved={() => setCodes(null)} />}
+      {codes !== null && (
+        <RecoveryCodesDialog
+          codes={codes}
+          onClose={() => setCodes(null)}
+          returnFocus={focusAnchor}
+        />
+      )}
     </div>
   )
 }
@@ -90,9 +102,16 @@ interface SetupDialogProps {
   readonly setup: Setup
   readonly onAdded: (recoveryCodes: readonly string[] | null) => void
   readonly onClose: () => void
+  /** Where focus goes once it has closed. */
+  readonly returnFocus: () => void
 }
 
-function SetupDialog({ setup, onAdded, onClose }: SetupDialogProps): React.JSX.Element {
+function SetupDialog({
+  setup,
+  onAdded,
+  onClose,
+  returnFocus,
+}: SetupDialogProps): React.JSX.Element {
   const { busy, change } = useSecurityChange()
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -109,9 +128,23 @@ function SetupDialog({ setup, onAdded, onClose }: SetupDialogProps): React.JSX.E
     )
   }
 
+  async function copyKey(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(setup.secret)
+      toast.success('Key copied.')
+    } catch {
+      toast.error('Could not copy. Type the key in instead.')
+    }
+  }
+
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className={DIALOG_GUTTER_CLASS}>
+      <DialogContent
+        className={DIALOG_GUTTER_CLASS}
+        // Going to the app and back often ends in a press outside: it must not start this over.
+        onInteractOutside={(event) => event.preventDefault()}
+        onCloseAutoFocus={returnFocus}
+      >
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>Set up an authenticator app</DialogTitle>
@@ -124,6 +157,15 @@ function SetupDialog({ setup, onAdded, onClose }: SetupDialogProps): React.JSX.E
             {'Key: '}
             <code className="text-foreground font-mono break-words">{inGroups(setup.secret)}</code>
           </p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button type="button" variant="outline" className="min-h-11" onClick={copyKey}>
+              Copy key
+            </Button>
+            {/* On a phone the app is on this same screen, where no camera can see the code. */}
+            <Button asChild variant="outline" className="min-h-11 md:hidden">
+              <a href={setup.link}>Open in your app</a>
+            </Button>
+          </div>
           <div className="space-y-1.5">
             <label htmlFor={fieldId} className="text-foreground text-sm font-medium">
               Code from the app
@@ -146,10 +188,10 @@ function SetupDialog({ setup, onAdded, onClose }: SetupDialogProps): React.JSX.E
             )}
           </div>
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" className="min-h-11" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" className="min-h-11" disabled={busy}>
               Turn on
             </Button>
           </DialogFooter>

@@ -11,7 +11,9 @@ const { store, steps, log } = vi.hoisted(() => ({
   steps: {
     afterSignIn: vi.fn(),
     emailIsTaken: vi.fn(),
+    endReplacedSession: vi.fn(),
     markEmailVerified: vi.fn(),
+    passkeyIsHeld: vi.fn(),
     welcomeNewUser: vi.fn(),
   },
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -175,6 +177,17 @@ describe('the trip to Google and the session', () => {
   })
 })
 
+describe('signing in again in the same browser', () => {
+  it('ends the session that browser held, and no other', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    expect(steps.endReplacedSession).not.toHaveBeenCalled()
+    const { token } = store.session![0]!
+    await signInWithGoogle(engine, ada, browser)
+    expect(steps.endReplacedSession).toHaveBeenCalledExactlyOnceWith(token)
+  })
+})
+
 describe('a session opened by a passkey', () => {
   it('has passed the second step from the start', async () => {
     await signInWithGoogle(engine, ada, new Browser())
@@ -182,13 +195,29 @@ describe('a session opened by a passkey', () => {
     store.session!.length = 0
 
     const browser = new Browser()
-    browser.take(await engine.openPasskeySession(browser.headers(), userId))
+    steps.passkeyIsHeld.mockResolvedValue(true)
+    const setCookies = await engine.openPasskeySession(browser.headers(), {
+      userId,
+      passkeyId: 'p1',
+    })
+    browser.take(setCookies!)
+    expect(steps.passkeyIsHeld).toHaveBeenCalledExactlyOnceWith('p1')
     const { session } = await engine.readSession(browser.headers())
     expect(session).toMatchObject({ user: { id: userId }, mfaPassedAt: expect.any(Date) })
   })
 
+  it('is not left open when the passkey was removed since its check', async () => {
+    await signInWithGoogle(engine, ada, new Browser())
+    const owner = { userId: String(store.user![0]!.id), passkeyId: 'p1' }
+    store.session!.length = 0
+    steps.passkeyIsHeld.mockResolvedValue(false)
+    expect(await engine.openPasskeySession(new Headers(), owner)).toBeNull()
+    expect(store.session).toEqual([])
+  })
+
   it('is not opened for an account that is gone', async () => {
-    await expect(engine.openPasskeySession(new Headers(), 'nobody')).rejects.toThrow()
+    const owner = { userId: 'nobody', passkeyId: 'p1' }
+    await expect(engine.openPasskeySession(new Headers(), owner)).rejects.toThrow()
     expect(store.session).toEqual([])
   })
 })

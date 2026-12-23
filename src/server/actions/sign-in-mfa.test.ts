@@ -32,6 +32,7 @@ vi.mock('@/server/mfa/passkeys', () => ({
 vi.mock('@/server/mfa/statements', () => ({ spendRecoveryCode: vi.fn() }))
 
 const OPTIONS = { challenge: 'abc' }
+const OWNER = { userId: 'u7', passkeyId: 'p1' }
 const ANSWER = {
   id: 'YWJj',
   rawId: 'YWJj',
@@ -41,7 +42,11 @@ const ANSWER = {
 }
 const TOO_MANY = { error: 'Too many tries. Wait a few minutes and try again.' }
 const DOWN = { error: 'Service unavailable, try again' }
-const SIGNED_OUT = { error: 'Your sign-in ended. Sign in again.' }
+const SIGNED_OUT = { error: 'Your sign-in ended. Sign in again.', ended: true }
+const PASSKEY_REFUSED = {
+  error:
+    'That passkey did not work. It may have been removed from your account, so try another way in.',
+}
 
 const signedOut = (): void => {
   vi.mocked(openSession).mockResolvedValue({ session: null, pending: false })
@@ -64,17 +69,23 @@ describe('signing in with a passkey', () => {
   it('asks for any passkey, then signs in the owner of the one that answered', async () => {
     signedOut()
     await expect(askForPasskey()).resolves.toEqual({ options: OPTIONS })
-    vi.mocked(finishPasskeySignIn).mockResolvedValue('u7')
+    vi.mocked(finishPasskeySignIn).mockResolvedValue(OWNER)
+    vi.mocked(openPasskeySession).mockResolvedValue(true)
     await expect(signInWithPasskey(ANSWER)).resolves.toEqual({ passed: true })
-    expect(openPasskeySession).toHaveBeenCalledExactlyOnceWith('u7')
+    expect(openPasskeySession).toHaveBeenCalledExactlyOnceWith(OWNER)
+  })
+
+  it('refuses when the passkey was removed before the session opened', async () => {
+    vi.mocked(finishPasskeySignIn).mockResolvedValue(OWNER)
+    vi.mocked(openPasskeySession).mockResolvedValue(false)
+    await expect(signInWithPasskey(ANSWER)).resolves.toHaveProperty('error')
   })
 
   it('opens nothing for a refused or malformed answer', async () => {
     vi.mocked(finishPasskeySignIn).mockResolvedValue(null)
-    const refused = { error: 'That passkey did not work. Try again.' }
-    await expect(signInWithPasskey(ANSWER)).resolves.toEqual(refused)
+    await expect(signInWithPasskey(ANSWER)).resolves.toEqual(PASSKEY_REFUSED)
     vi.mocked(finishPasskeySignIn).mockClear()
-    await expect(signInWithPasskey({ id: 1 })).resolves.toEqual(refused)
+    await expect(signInWithPasskey({ id: 1 })).resolves.toEqual(PASSKEY_REFUSED)
     expect(finishPasskeySignIn).not.toHaveBeenCalled()
     expect(openPasskeySession).not.toHaveBeenCalled()
   })
@@ -98,12 +109,11 @@ describe('passing the second step with a passkey', () => {
   })
 
   it('refuses when they have none, or the answer is wrong or malformed', async () => {
-    const refused = { error: 'That passkey did not work. Try again.' }
     vi.mocked(startPasskeyCheck).mockResolvedValue(null)
-    await expect(askForMyPasskey()).resolves.toEqual(refused)
+    await expect(askForMyPasskey()).resolves.toEqual(PASSKEY_REFUSED)
     vi.mocked(finishPasskeyCheck).mockResolvedValue(false)
-    await expect(passWithPasskey(ANSWER)).resolves.toEqual(refused)
-    await expect(passWithPasskey('nope')).resolves.toEqual(refused)
+    await expect(passWithPasskey(ANSWER)).resolves.toEqual(PASSKEY_REFUSED)
+    await expect(passWithPasskey('nope')).resolves.toEqual(PASSKEY_REFUSED)
     expect(finishPasskeyCheck).toHaveBeenCalledTimes(1)
   })
 

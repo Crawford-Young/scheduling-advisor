@@ -9,7 +9,10 @@ import { ROOT, TEST_FILE, allFiles, descendants, parse } from './support/source-
 // proxy alone does not guard it. This file walks the action FILES and calls
 // each export with no session, which is also what `auth()` answers while a
 // second step is still to pass: it must ask who is there before it asks the
-// database anything. A new action is checked the day it is added.
+// database anything, and answer with a refusal. Asking and then going on is
+// caught by the answer, not only by a database call: an action that writes
+// elsewhere first, or stops for its missing input, does not pass for one that
+// refused. A new action is checked the day it is added.
 
 const seen = vi.hoisted(() => ({ order: [] as string[] }))
 
@@ -64,43 +67,80 @@ const BEFORE_A_SESSION: readonly string[] = [
 ]
 
 /** Files with an action written inline: each one only signs in or out. */
-const INLINE: readonly string[] = [
-  'src/app/(app)/layout.tsx',
-  'src/app/(app)/me/page.tsx',
-  'src/app/login/page.tsx',
-  'src/app/login/verify/page.tsx',
+const INLINE: Readonly<Record<string, number>> = {
+  'src/app/(app)/layout.tsx': 1,
+  'src/app/(app)/me/page.tsx': 1,
+  'src/app/login/page.tsx': 1,
+  'src/app/login/verify/page.tsx': 2,
+}
+
+/** What a refusal says, whether returned as `error` or thrown. */
+const REFUSALS: readonly string[] = [
+  'Unauthorized',
+  'unauthorized',
+  'Sign in to continue',
+  'Your sign-in ended. Sign in again.',
 ]
+
+/** What answers nobody with nothing, which gives nothing away. */
+const EMPTY_ANSWER: Readonly<Record<string, unknown>> = {
+  'day-events.ts getEventsForDay': [],
+  'event-generation.ts safeGenerateEvents': undefined,
+  'event-ttl.ts safeDeleteExpiredEvents': undefined,
+  'reminders.ts fetchDueReminders': [],
+  // Signing out needs nobody to be signed in.
+  'security.ts endEveryDevice': undefined,
+}
 
 const SCAN_TIMEOUT_MS = 60_000
 
-/** Whether the file, or one function in it, carries the directive. */
-function directive(file: string): 'file' | 'inline' | null {
+interface Marked {
+  readonly file: string
+  /** The whole file is actions, or this many functions in it are. */
+  readonly whole: boolean
+  readonly inline: number
+}
+
+function directives(file: string): Marked {
   const source = readFileSync(file, 'utf8')
-  if (!source.includes('use server')) return null
+  if (!source.includes('use server')) return { file, whole: false, inline: 0 }
   const tree = parse(file, source)
   const isDirective = (node: ts.Node | undefined): boolean =>
     node !== undefined &&
     ts.isExpressionStatement(node) &&
     ts.isStringLiteral(node.expression) &&
     node.expression.text === 'use server'
-  if (isDirective(tree.statements[0])) return 'file'
-  return descendants(tree).some(isDirective) ? 'inline' : null
+  if (isDirective(tree.statements[0])) return { file, whole: true, inline: 0 }
+  return { file, whole: false, inline: descendants(tree).filter(isDirective).length }
 }
 
-const marked = allFiles
-  .filter((file) => !TEST_FILE.test(file))
-  .map((file) => ({ file, kind: directive(file) }))
-const actionFiles = marked.filter(({ kind }) => kind === 'file').map(({ file }) => file)
+const marked = allFiles.filter((file) => !TEST_FILE.test(file)).map(directives)
+const actionFiles = marked
+  .filter(({ whole }) => whole)
+  .map(({ file }) => path.relative(ROOT, file))
+  .sort()
 
-/** Calls `action` as a bare request would, and answers what it asked, in order. */
-async function askedBy(action: () => unknown): Promise<readonly string[]> {
+interface Outcome {
+  /** What it asked, in order. */
+  readonly asked: readonly string[]
+  readonly answer: unknown
+}
+
+/** What a returned or thrown refusal says, else the answer itself. */
+function said(answer: unknown): unknown {
+  if (answer instanceof Error) return answer.message
+  if (typeof answer === 'object' && answer !== null && 'error' in answer) return answer.error
+  return answer
+}
+
+/** Calls `action` as a bare request would. */
+async function outcomeOf(action: () => unknown): Promise<Outcome> {
   seen.order = []
   try {
-    await action()
-  } catch {
-    // A refusal may be thrown; what it asked first is what counts.
+    return { answer: said(await action()), asked: seen.order }
+  } catch (error) {
+    return { answer: said(error), asked: seen.order }
   }
-  return seen.order
 }
 
 beforeEach(() => {
@@ -112,26 +152,40 @@ describe('server actions without a session', () => {
     expect(actionFiles.length).toBeGreaterThan(30)
   })
 
-  it.each(actionFiles.map((file) => path.basename(file)).sort())(
-    '%s asks for the session and nothing else',
-    async (name) => {
-      const file = actionFiles.find((candidate) => path.basename(candidate) === name)!
-      const exports = Object.entries((await import(file)) as Record<string, unknown>)
+  it('tells a refusal from any other answer', async () => {
+    const went = await outcomeOf(async () => ({ saved: true }))
+    expect(REFUSALS).not.toContain(went.answer)
+    expect((await outcomeOf(async () => ({ error: 'Unauthorized' }))).answer).toBe('Unauthorized')
+    const threw = await outcomeOf(async () => {
+      throw new Error('Invalid input')
+    })
+    expect(REFUSALS).not.toContain(threw.answer)
+  })
+
+  it.each(actionFiles)(
+    '%s refuses, having asked for the session and nothing else',
+    async (file) => {
+      const loaded = (await import(path.join(ROOT, file))) as Record<string, unknown>
+      const exports = Object.entries(loaded)
       expect(exports.length).toBeGreaterThan(0)
       for (const [key, action] of exports) {
-        const label = `${name} ${key}`
+        const label = `${path.basename(file)} ${key}`
         if (BEFORE_A_SESSION.includes(label)) continue
         expect(action, label).toBeTypeOf('function')
-        const asked = await askedBy(action as () => unknown)
+        const { asked, answer } = await outcomeOf(action as () => unknown)
         expect(asked.length, `${label} never asked for the session`).toBeGreaterThan(0)
         expect(asked, `${label} went on without one`).not.toContain('database')
+        if (label in EMPTY_ANSWER) expect(answer, label).toEqual(EMPTY_ANSWER[label])
+        else expect(REFUSALS, `${label} answered ${JSON.stringify(answer)}`).toContain(answer)
       }
     },
     SCAN_TIMEOUT_MS,
   )
 
-  it('names each file with an action written inline', () => {
-    const inline = marked.filter(({ kind }) => kind === 'inline')
-    expect(inline.map(({ file }) => path.relative(ROOT, file)).sort()).toEqual(INLINE)
+  it('counts the actions written inline', () => {
+    const inline = marked.filter((found) => found.inline > 0)
+    expect(
+      Object.fromEntries(inline.map((found) => [path.relative(ROOT, found.file), found.inline])),
+    ).toEqual(INLINE)
   })
 })

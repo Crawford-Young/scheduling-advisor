@@ -9,7 +9,7 @@ import { env } from '@/env'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
-import { verifyPath } from '@/lib/login-callback'
+import { confirmPath } from '@/lib/login-callback'
 import { sameOriginPathOr } from '@/lib/same-origin-path'
 import { decryptToken } from '@/lib/token-crypto'
 import {
@@ -63,7 +63,7 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   if (await mustConfirm()) {
     // The way back takes no fragment, and one would send them home instead.
     const [page = '/'] = returnTo.split('#')
-    redirect(verifyPath(page))
+    redirect(confirmPath(page))
   }
   // Reconnecting asks again for the import access they already gave, so the import resumes.
   const held = await getConnection(session.user.id, PROVIDER)

@@ -22,6 +22,7 @@ import { reportError } from '@/lib/report-error'
 import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
 import { env } from '@/env'
 import { SessionReminders } from '@/components/reminders/session-reminders'
+import { ConfirmedNotice } from '@/components/security/confirmed-notice'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { LogOut } from 'lucide-react'
@@ -213,6 +214,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <PwaBootstrap vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY} />
       {/* In-app session reminders, fetched on navigation and focus (cybond-specs#5). */}
       <SessionReminders />
+      {/* Back from confirming who they are (docs/agents/mfa.md). */}
+      <ConfirmedNotice />
     </SplashProvider>
   )
 }

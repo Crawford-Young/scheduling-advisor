@@ -1,8 +1,13 @@
-import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
+import {
+  browserSupportsWebAuthn,
+  startAuthentication,
+  startRegistration,
+} from '@simplewebauthn/browser'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { answerWithPasskey, makePasskey } from './passkey-browser'
 
 vi.mock('@simplewebauthn/browser', () => ({
+  browserSupportsWebAuthn: vi.fn(),
   startAuthentication: vi.fn(),
   startRegistration: vi.fn(),
 }))
@@ -13,6 +18,7 @@ const OPTIONS = { challenge: 'abc' } as Options
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(browserSupportsWebAuthn).mockReturnValue(true)
 })
 
 describe('the device half of a passkey', () => {
@@ -26,11 +32,23 @@ describe('the device half of a passkey', () => {
   })
 
   it('says a closed prompt in our words, never the browser ones', async () => {
-    const error = 'No passkey was used. Try again when you are ready.'
     vi.mocked(startAuthentication).mockRejectedValue(named('NotAllowedError'))
     vi.mocked(startRegistration).mockRejectedValue('not even an error')
+    await expect(answerWithPasskey(OPTIONS)).resolves.toEqual({
+      error: 'No passkey was used. Try again when you are ready.',
+    })
+    await expect(makePasskey(OPTIONS)).resolves.toEqual({
+      error: 'No passkey was added. Try again when you are ready.',
+    })
+  })
+
+  it('does not blame the person when the browser has no passkeys', async () => {
+    vi.mocked(browserSupportsWebAuthn).mockReturnValue(false)
+    const error = "This browser can't use passkeys. Try another browser, or another way in."
     await expect(answerWithPasskey(OPTIONS)).resolves.toEqual({ error })
     await expect(makePasskey(OPTIONS)).resolves.toEqual({ error })
+    expect(startAuthentication).not.toHaveBeenCalled()
+    expect(startRegistration).not.toHaveBeenCalled()
   })
 
   it('says when this device has one already', async () => {

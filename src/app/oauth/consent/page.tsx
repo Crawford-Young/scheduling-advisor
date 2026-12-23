@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation'
 
 import { auth } from '@/auth'
 import { ConsentScreen } from '@/components/oauth/consent-screen'
+import { ConfirmedNotice } from '@/components/security/confirmed-notice'
 import { env } from '@/env'
 import { isActivePlan } from '@/lib/plan'
 import { checkConsent, consentView } from '@/server/oauth/consent'
@@ -65,6 +66,7 @@ export default async function ConsentPage(): Promise<React.JSX.Element> {
   return (
     <main className={PAGE_CLASS}>
       <ConsentScreen {...view} />
+      <ConfirmedNotice />
     </main>
   )
 }

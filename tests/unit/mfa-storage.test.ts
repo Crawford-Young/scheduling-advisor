@@ -21,7 +21,8 @@ vi.mock('next/headers', () => ({
 vi.mock('@/env', () => ({
   env: { NEXT_PUBLIC_APP_URL: 'https://cybond.example', TOKEN_ENC_KEY: `${'A'.repeat(43)}=` },
 }))
-vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn() } }))
+const warn = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/logger', () => ({ logger: { warn } }))
 
 import * as database from '@/db'
 import { encryptToken } from '@/lib/token-crypto'
@@ -45,8 +46,12 @@ import {
   startPasskeyRegistration,
   startPasskeySignIn,
 } from '@/server/mfa/passkeys'
-import { recoveryCodesLeft } from '@/server/mfa/state'
-import { replaceRecoveryCodes, spendRecoveryCode } from '@/server/mfa/statements'
+import { recoveryCodesHeld } from '@/server/mfa/state'
+import {
+  markRecoveryCodesSaved,
+  replaceRecoveryCodes,
+  spendRecoveryCode,
+} from '@/server/mfa/statements'
 import { STEP_MS, codeAt } from '@/server/mfa/totp'
 import { SoftwarePasskey } from '../integration/support/software-passkey'
 import type { FakeNeon } from './support/fake-neon'
@@ -68,13 +73,17 @@ const app = (over: Record<string, unknown> = {}) => [
     user_id: USER,
     secret: null,
     pending_secret: null,
+    pending_since: null,
     last_used_step: null,
     confirmed_at: null,
     ...over,
   },
 ]
-const device = () =>
-  new SoftwarePasskey({ origin: 'https://cybond.example', rpId: 'cybond.example' })
+function device(): SoftwarePasskey {
+  const key = new SoftwarePasskey({ origin: 'https://cybond.example', rpId: 'cybond.example' })
+  key.owner = USER
+  return key
+}
 
 /** The columns of a stored passkey, in the table's own order. */
 const held = (key: { readonly id: string }, publicKey = '') => ({
@@ -94,12 +103,14 @@ beforeEach(() => {
   jar.clear()
   jar.set(PASSKEY_COOKIE, CHALLENGE_ID)
   jarSet.mockClear()
+  warn.mockClear()
 })
 
 describe('the authenticator app', () => {
   it('starts with a secret to read or type', async () => {
+    neon.answer([{ pending_secret: encryptToken(SECRET) }])
     const { secret, qr } = await startAuthenticator(USER, 'ada@example.test')
-    expect(secret).toMatch(/^[A-Z2-7]{32}$/)
+    expect(secret).toBe(SECRET)
     expect(qr.path).toMatch(/^M/)
     expect(JSON.stringify(neon.sent)).not.toContain(secret)
   })
@@ -134,6 +145,13 @@ describe('the authenticator app', () => {
     expect(await authenticatorSince(USER)).toBeNull()
   })
 
+  it('is refused, not an error, when its secret can no longer be read', async () => {
+    neon.answer(app({ pending_secret: 'v1:lost' }), app({ secret: 'v1:lost', confirmed_at: AT }))
+    expect(await confirmAuthenticator(USER, SESSION, code())).toBeNull()
+    expect(await acceptAuthenticatorCode(USER, SESSION, code())).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
+
   it('says whether there was one to remove', async () => {
     neon.answer(NOTHING, ONE)
     expect(await removeAuthenticator(USER)).toBe(true)
@@ -143,8 +161,9 @@ describe('the authenticator app', () => {
 
 describe('recovery codes', () => {
   it('are counted, spent and replaced', async () => {
-    neon.answer([{ count: 4 }])
-    expect(await recoveryCodesLeft(USER)).toBe(4)
+    neon.answer([{ left: 4, saved: 4 }], [{ left: 10, saved: 0 }])
+    expect(await recoveryCodesHeld(USER)).toEqual({ left: 4, saved: true })
+    expect(await recoveryCodesHeld(USER)).toEqual({ left: 10, saved: false })
     neon.answer(ONE)
     expect(await spendRecoveryCode(USER, SESSION, 'AAAA-AAAA-AAAA-AAAA')).toBe(true)
     neon.reset()
@@ -157,6 +176,15 @@ describe('recovery codes', () => {
     )
     expect(await replaceRecoveryCodes(USER)).toHaveLength(10)
     expect(await replaceRecoveryCodes(USER)).toBeNull()
+  })
+
+  it('are marked as written down by one of them', async () => {
+    neon.answer(ONE, NOTHING)
+    expect(await markRecoveryCodesSaved(USER, 'AAAA-AAAA-AAAA-AAAA')).toBe(true)
+    expect(await markRecoveryCodesSaved(USER, 'AAAA-AAAA-AAAA-AAAA')).toBe(false)
+    neon.reset()
+    expect(await markRecoveryCodesSaved(USER, 'no code')).toBe(false)
+    expect(neon.sent).toEqual([])
   })
 })
 
@@ -215,7 +243,10 @@ describe('passkeys', () => {
     const key = device()
     const stored = [held(key, await register(key, 'Chrome on Mac'))]
     neon.answer(challenge, stored, [{ user_id: USER }], challenge, stored, NOTHING)
-    expect(await finishPasskeySignIn(key.answer(CHALLENGE))).toBe(USER)
+    expect(await finishPasskeySignIn(key.answer(CHALLENGE))).toEqual({
+      userId: USER,
+      passkeyId: 'passkey-1',
+    })
     expect(await finishPasskeySignIn(key.answer(CHALLENGE))).toBeNull()
     neon.answer(challenge, stored, ONE)
     expect(await finishPasskeyCheck(USER, SESSION, key.answer(CHALLENGE))).toBe(true)
@@ -242,6 +273,9 @@ describe('passkeys', () => {
     // Signed by another device under this one's name.
     const forged = { ...device().answer(CHALLENGE), id: key.id, rawId: key.id }
     expect(await finishPasskeySignIn(forged)).toBeNull()
+    neon.answer(challenge, [held(key, publicKey)])
+    key.owner = 'someone-else'
+    expect(await finishPasskeySignIn(key.answer(CHALLENGE))).toBeNull()
     neon.answer(challenge)
     const unverified = key.register(CHALLENGE, { verified: false })
     expect(await finishPasskeyRegistration(USER, SESSION, unverified, null)).toBeNull()

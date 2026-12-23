@@ -22,15 +22,17 @@ import { z } from 'zod'
 // then goes to the page it was given; nothing here takes an address.
 
 const MAX_CODE_LENGTH = 64
-const PASSKEY_REFUSED = 'That passkey did not work. Try again.'
+const PASSKEY_REFUSED =
+  'That passkey did not work. It may have been removed from your account, so try another way in.'
 const CODE_REFUSED: Readonly<Record<TypedCode, string>> = {
   authenticator: 'That code did not work. Type the newest one from the app.',
   recovery: 'That recovery code did not work. Each one works once.',
 }
-const SIGNED_OUT = 'Your sign-in ended. Sign in again.'
 
 interface Failed {
   readonly error: string
+  /** The session is gone: only signing in again helps. */
+  readonly ended?: true
 }
 interface Passed {
   readonly passed: true
@@ -39,6 +41,7 @@ interface Asked {
   readonly options: PublicKeyCredentialRequestOptionsJSON
 }
 
+const SIGNED_OUT: Failed = { error: 'Your sign-in ended. Sign in again.', ended: true }
 const REFUSED: Readonly<Record<Exclude<RateLimitOutcome, 'ok'>, Failed>> = {
   limited: { error: 'Too many tries. Wait a few minutes and try again.' },
   unavailable: { error: UNAVAILABLE_MESSAGE },
@@ -56,16 +59,15 @@ export async function signInWithPasskey(answer: unknown): Promise<Passed | Faile
   const limit = await passkeyLimit()
   if (limit !== 'ok') return REFUSED[limit]
   const parsed = passkeyAnswerSchema.safeParse(answer)
-  const userId = parsed.success ? await finishPasskeySignIn(parsed.data) : null
-  if (userId === null) return { error: PASSKEY_REFUSED }
-  await openPasskeySession(userId)
-  return { passed: true }
+  const owner = parsed.success ? await finishPasskeySignIn(parsed.data) : null
+  const passed = owner !== null && (await openPasskeySession(owner))
+  return passed ? { passed } : { error: PASSKEY_REFUSED }
 }
 
 /** Asks for one of this person's own passkeys. */
 export async function askForMyPasskey(): Promise<Asked | Failed> {
   const session = await mine()
-  if (session === null) return { error: SIGNED_OUT }
+  if (session === null) return SIGNED_OUT
   const limit = await passkeyLimit()
   if (limit !== 'ok') return REFUSED[limit]
   const options = await startPasskeyCheck(session.user.id)
@@ -74,7 +76,7 @@ export async function askForMyPasskey(): Promise<Asked | Failed> {
 
 export async function passWithPasskey(answer: unknown): Promise<Passed | Failed> {
   const session = await mine()
-  if (session === null) return { error: SIGNED_OUT }
+  if (session === null) return SIGNED_OUT
   const limit = await passkeyLimit()
   if (limit !== 'ok') return REFUSED[limit]
   const parsed = passkeyAnswerSchema.safeParse(answer)
@@ -97,7 +99,7 @@ async function passWith(
   code: unknown,
 ): Promise<Passed | Failed> {
   const session = await mine()
-  if (session === null) return { error: SIGNED_OUT }
+  if (session === null) return SIGNED_OUT
   // Before the code is even looked at, so a try costs the same whatever was typed.
   const limit = await codeLimit(kind, session.user.id)
   if (limit !== 'ok') return REFUSED[limit]

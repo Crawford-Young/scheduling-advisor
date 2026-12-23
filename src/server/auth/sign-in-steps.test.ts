@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mocks, rows } = vi.hoisted(() => ({
+const { mocks, rows, held } = vi.hoisted(() => ({
   mocks: {
     compedEmails: new Set(['maya@example.test']),
     grantCompIfListed: vi.fn(),
@@ -10,14 +10,22 @@ const { mocks, rows } = vi.hoisted(() => ({
     healPromotionGrants: vi.fn(),
     reportError: vi.fn(),
     updated: vi.fn(),
+    deleted: vi.fn(),
   },
   rows: vi.fn(),
+  held: vi.fn(),
 }))
 vi.mock('@/env', () => ({ env: { COMPED_EMAILS: 'maya@example.test' } }))
 // What the queries match is held against Postgres (tests/integration/auth-engine.pg.test.ts).
 vi.mock('@/db', () => ({
   db: {
-    select: () => ({ from: () => ({ where: () => ({ limit: rows }) }) }),
+    // One read stops at a row, the other is awaited as it is.
+    select: () => ({
+      from: () => ({
+        where: () => ({ limit: rows, then: (done: (found: unknown) => void) => done(held()) }),
+      }),
+    }),
+    delete: () => ({ where: mocks.deleted }),
     update: () => ({ set: (values: unknown) => ({ where: async () => mocks.updated(values) }) }),
   },
 }))
@@ -32,7 +40,14 @@ vi.mock('@/server/promotions', () => ({
   healPromotionGrants: mocks.healPromotionGrants,
 }))
 
-import { afterSignIn, emailIsTaken, markEmailVerified, welcomeNewUser } from './sign-in-steps'
+import {
+  afterSignIn,
+  emailIsTaken,
+  endReplacedSession,
+  markEmailVerified,
+  passkeyIsHeld,
+  welcomeNewUser,
+} from './sign-in-steps'
 
 const order: string[] = []
 /** Finishes a tick late, so a step that is not awaited shows. */
@@ -56,6 +71,26 @@ describe('welcomeNewUser', () => {
     expect(order).toEqual(['username', 'promotions'])
     expect(mocks.assignDefaultUsername).toHaveBeenCalledWith('user-1', 'Maya')
     expect(mocks.grantSignupPromotions).toHaveBeenCalledWith('user-1')
+  })
+})
+
+describe('passkeyIsHeld', () => {
+  it('says whether the passkey is still there', async () => {
+    held.mockReturnValueOnce([{ id: 'p1' }]).mockReturnValueOnce([])
+    expect(await passkeyIsHeld('p1')).toBe(true)
+    expect(await passkeyIsHeld('p1')).toBe(false)
+  })
+})
+
+describe('endReplacedSession', () => {
+  it('ends it, and lets the sign-in go on when it could not', async () => {
+    await endReplacedSession('old-token')
+    expect(mocks.deleted).toHaveBeenCalledOnce()
+    expect(mocks.reportError).not.toHaveBeenCalled()
+    const failure = new Error('database away')
+    mocks.deleted.mockRejectedValueOnce(failure)
+    await expect(endReplacedSession('old-token')).resolves.toBeUndefined()
+    expect(mocks.reportError).toHaveBeenCalledExactlyOnceWith(failure)
   })
 })
 

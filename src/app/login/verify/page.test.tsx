@@ -3,7 +3,6 @@ import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession, signInWithGoogle, signOut } from '@/auth'
 import { authenticatorSince } from '@/server/mfa/authenticator'
-import { signOutDevice } from '@/server/mfa/devices'
 import { listPasskeys } from '@/server/mfa/passkeys'
 import VerifyPage, { metadata } from './page'
 
@@ -16,10 +15,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/login/verify-step', () => ({
   VerifyStep: (props: object) => <output>{JSON.stringify(props)}</output>,
 }))
-vi.mock('@/db', () => ({ db: {} }))
-vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
-vi.mock('@/server/mfa/devices', () => ({ signOutDevice: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
 
 const NOW = new Date()
@@ -65,27 +61,29 @@ describe('VerifyPage', () => {
       JSON.stringify({ target: '/goals', hasPasskey: false, hasAuthenticator: true }),
     )
     expect(screen.getByText('Signed in as someone@example.com.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Not now' })).not.toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
   })
 
   it('asks for it again when it was passed a while ago', async () => {
     reads({ mfaPassedAt: LONG_AGO })
     vi.mocked(listPasskeys).mockResolvedValue([{ id: 'p' } as never])
-    render(await page())
+    render(await page('/settings?tab=a&confirmed=1'))
     expect(screen.getByRole('status')).toHaveTextContent('"hasPasskey":true')
+    expect(screen.getByText(/You are changing how your account is opened/)).toBeInTheDocument()
+    // Leaving confirms nothing, so the way back is not marked as if it had.
+    expect(screen.getByRole('link', { name: 'Not now' })).toHaveAttribute('href', '/settings?tab=a')
   })
 
-  it('has someone with no second step sign in again, ending the old session first', async () => {
+  it('has someone with no second step sign in again', async () => {
     render(await page('/settings/security'))
     const button = screen.getByRole('button', { name: 'Sign in again with Google' })
     fireEvent.submit(button.closest('form')!)
     await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith('/settings/security'))
-    expect(signOutDevice).toHaveBeenCalledExactlyOnceWith('u1', 's1')
   })
 
-  it('takes only a page of ours from the form, and copes with the session having ended', async () => {
+  it('takes only a page of ours from the form', async () => {
     const { container } = render(await page('/settings/security'))
-    vi.mocked(openSession).mockResolvedValue({ session: null, pending: false })
     const field = container.querySelector<HTMLInputElement>('input[name=callbackUrl]')!
     field.value = '//elsewhere.example'
     fireEvent.submit(field.closest('form')!)
@@ -94,7 +92,6 @@ describe('VerifyPage', () => {
     fireEvent.submit(screen.getByRole('button', { name: /again/ }).closest('form')!)
     await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledTimes(2))
     expect(signInWithGoogle).toHaveBeenLastCalledWith('/')
-    expect(signOutDevice).not.toHaveBeenCalled()
   })
 
   it('lets them leave for another account', async () => {

@@ -16,7 +16,7 @@ import {
   removePasskey,
   startPasskeyRegistration,
 } from '@/server/mfa/passkeys'
-import { replaceRecoveryCodes, type Added } from '@/server/mfa/statements'
+import { markRecoveryCodesSaved, replaceRecoveryCodes, type Added } from '@/server/mfa/statements'
 import { sessionUserId } from '@/server/session-user'
 import type { PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/server'
 import { revalidatePath } from 'next/cache'
@@ -115,6 +115,21 @@ export async function makeRecoveryCodes(): Promise<
   }
   revalidatePath(PAGE)
   return { recoveryCodes }
+}
+
+interface CodesSaved {
+  /** False when the codes were replaced since they were shown. */
+  readonly saved: boolean
+}
+
+/** Notes that the codes on screen were saved. It opens nothing, so it asks for no recent proof. */
+export async function markCodesSaved(shown: unknown): Promise<Refusal | CodesSaved> {
+  const userId = await sessionUserId()
+  if (typeof userId !== 'string') return userId
+  const code = codeSchema.safeParse(shown)
+  const saved = code.success && (await markRecoveryCodesSaved(userId, code.data))
+  revalidatePath(PAGE)
+  return { saved }
 }
 
 interface DeviceEnded {

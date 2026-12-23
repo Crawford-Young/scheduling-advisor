@@ -25,6 +25,7 @@ const THEMES = ['light', 'dark'] as const
 const SETTLE_TIMEOUT_MS = 15_000
 const TEST_TIMEOUT_MS = 180_000
 const PHONE = { width: 375, height: 812 } as const
+const NOTHING_YET = /Nothing has changed yet/
 const CODE_COUNT = 10
 const WRONG_CODE = '000000'
 
@@ -170,16 +171,19 @@ test('a passkey signs in by itself, and removing it takes a recent proof', async
   const remove = page.getByRole('button', { name: /^Remove passkey / })
   await remove.click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
-  await expect(page).toHaveURL('/login/verify?callbackUrl=%2Fsettings%2Fsecurity', {
+  await expect(page).toHaveURL('/login/verify?callbackUrl=%2Fsettings%2Fsecurity%3Fconfirmed%3D1', {
     timeout: SETTLE_TIMEOUT_MS,
   })
   await page.waitForLoadState('networkidle')
   await page.getByRole('button', { name: 'Use your passkey' }).click()
-  await expect(page).toHaveURL(/\/settings\/security$/, { timeout: SETTLE_TIMEOUT_MS })
+  await expect(page.getByText(NOTHING_YET)).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
+  await expect(page).toHaveURL(/\/settings\/security$/)
   await page.waitForLoadState('networkidle')
   await remove.click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
   await expect(remove).toHaveCount(0, { timeout: SETTLE_TIMEOUT_MS })
+  // The pressed button went with its row, so focus moves to one that stayed.
+  await expect(page.getByRole('button', { name: 'Add a passkey' })).toBeFocused()
   await expect(page.getByRole('heading', { name: 'Recovery codes' })).toHaveCount(0)
 })
 
@@ -198,12 +202,13 @@ test('connecting a calendar takes a recent proof, and comes back to Settings', a
   await page.goto('/settings')
   await page.waitForLoadState('networkidle')
   await integrations.getByRole('button', { name: 'Connect' }).click()
-  await expect(page).toHaveURL('/login/verify?callbackUrl=%2Fsettings', {
+  await expect(page).toHaveURL('/login/verify?callbackUrl=%2Fsettings%3Fconfirmed%3D1', {
     timeout: SETTLE_TIMEOUT_MS,
   })
   await page.waitForLoadState('networkidle')
   await page.getByRole('button', { name: 'Use your passkey' }).click()
-  await expect(page).toHaveURL(/\/settings$/, { timeout: SETTLE_TIMEOUT_MS })
+  await expect(page.getByText(NOTHING_YET)).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
+  await expect(page).toHaveURL(/\/settings$/)
   await page.waitForLoadState('networkidle')
   await integrations.getByRole('button', { name: 'Connect' }).click()
   await expect(integrations.getByText(/^Connected\./)).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })

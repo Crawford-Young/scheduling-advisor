@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
-import { mfaAccountRatelimit, mfaIpRatelimit, passkeyRatelimit } from '@/lib/redis'
+import {
+  mfaAccountRatelimit,
+  mfaIpRatelimit,
+  mfaRecoveryRatelimit,
+  passkeyRatelimit,
+} from '@/lib/redis'
 import { codeLimit, passkeyLimit } from './limits'
 
 vi.mock('next/headers', () => ({
@@ -13,6 +18,7 @@ vi.mock('@/lib/client-ip', () => ({
 vi.mock('@/lib/redis', () => ({
   mfaAccountRatelimit: { name: 'account' },
   mfaIpRatelimit: { name: 'ip' },
+  mfaRecoveryRatelimit: { name: 'recovery' },
   passkeyRatelimit: { name: 'passkey' },
 }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
@@ -32,9 +38,12 @@ describe('codeLimit', () => {
     ])
   })
 
-  it('counts recovery codes apart from authenticator codes', async () => {
+  it('counts recovery codes apart, in a limiter of their own', async () => {
     await codeLimit('recovery', 'u1')
-    expect(limited.mock.lastCall?.[0]).toBe('mfa:recovery:u:u1')
+    expect(limited.mock.lastCall).toEqual([
+      'mfa:recovery:u:u1',
+      { failClosed: true, limiter: mfaRecoveryRatelimit },
+    ])
   })
 
   it.each(['limited', 'unavailable'] as const)(

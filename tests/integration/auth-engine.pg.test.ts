@@ -10,12 +10,13 @@ vi.hoisted(() => {
   process.env.COMPED_EMAILS = 'comped@example.test'
 })
 
+import { randomUUID } from 'node:crypto'
 import { DrizzleAdapter } from '@auth/drizzle-adapter'
 import { sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import pino from 'pino'
 import { db } from '@/db'
-import { accounts, authSessions, sessions, users, verificationTokens } from '@/db/schema'
+import { accounts, authSessions, passkeys, sessions, users, verificationTokens } from '@/db/schema'
 import { createAuthEngine, type AuthEngine } from '@/server/auth/engine'
 import { createAuthPool } from '@/server/auth/pool'
 import { resetDatabase } from '../e2e/support/database'
@@ -389,22 +390,74 @@ describe('a session', () => {
   })
 })
 
+describe('signing in again', () => {
+  it('ends the session this browser held, and leaves the other devices', async () => {
+    const [here, there] = [new Browser(), new Browser()]
+    await signInWithGoogle(engine, ada, here)
+    await signInWithGoogle(engine, ada, there)
+    const [first] = await readSessions()
+    await signInWithGoogle(engine, ada, here)
+    const left = await readSessions()
+    expect(left).toHaveLength(2)
+    expect(left.map(({ id }) => id)).not.toContain(first!.id)
+    expect((await engine.readSession(here.headers())).session).not.toBeNull()
+    expect((await engine.readSession(there.headers())).session).not.toBeNull()
+  })
+
+  it('ends it for someone else’s sign-in in the same browser too', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    await signInWithGoogle(
+      engine,
+      { ...ada, sub: 'google-eve', email: 'eve@example.test' },
+      browser,
+    )
+    expect(await readSessions()).toHaveLength(1)
+  })
+})
+
 describe('a passkey sign-in', () => {
+  async function holdPasskey(userId: string): Promise<string> {
+    const made = {
+      userId,
+      credentialId: 'b2Jz',
+      publicKey: '',
+      counter: 0,
+      transports: [],
+      name: '',
+    }
+    const [row] = await db.insert(passkeys).values(made).returning({ id: passkeys.id })
+    return row!.id
+  }
+
   it('opens a session with the second step passed, in this browser', async () => {
     await signInWithGoogle(engine, ada)
     const [person] = await readUsers()
     await db.delete(authSessions)
 
     const browser = new Browser()
-    browser.take(await engine.openPasskeySession(browser.headers(), person!.id))
+    const owner = { userId: person!.id, passkeyId: await holdPasskey(person!.id) }
+    browser.take((await engine.openPasskeySession(browser.headers(), owner))!)
     const { session } = await engine.readSession(browser.headers())
     expect(session?.user.id).toBe(person!.id)
     expect(Date.now() - session!.mfaPassedAt!.getTime()).toBeLessThan(DAY_MS)
     expect(session!.id).toBe((await readSessions())[0]!.id)
   })
 
+  it('leaves nothing open when the passkey was removed since its check', async () => {
+    await signInWithGoogle(engine, ada)
+    const [person] = await readUsers()
+    await db.delete(authSessions)
+    const passkeyId = await holdPasskey(person!.id)
+    await db.delete(passkeys)
+    const owner = { userId: person!.id, passkeyId }
+    expect(await engine.openPasskeySession(new Headers(), owner)).toBeNull()
+    expect(await readSessions()).toEqual([])
+  })
+
   it('opens nothing for an account that is gone', async () => {
-    await expect(engine.openPasskeySession(new Headers(), OWNER)).rejects.toThrow()
+    const owner = { userId: OWNER, passkeyId: randomUUID() }
+    await expect(engine.openPasskeySession(new Headers(), owner)).rejects.toThrow()
     expect(await readSessions()).toEqual([])
   })
 

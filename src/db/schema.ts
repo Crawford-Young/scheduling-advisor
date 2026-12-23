@@ -174,12 +174,15 @@ export const authenticatorApps = pgTable('authenticator_apps', {
     .references(() => users.id, { onDelete: 'cascade' }),
   secret: text('secret'),
   pendingSecret: text('pending_secret'),
+  /** When the waiting secret was made. Starting again soon after gives the same one. */
+  pendingSince: timestamp('pending_since', { withTimezone: true, mode: 'date' }),
   /** The 30-second step of the last accepted code: no code is taken twice. */
   lastUsedStep: bigint('last_used_step', { mode: 'number' }),
   confirmedAt: timestamp('confirmed_at', { withTimezone: true, mode: 'date' }),
 })
 
-// Unused recovery codes, as hashes. Using one deletes its row.
+// Unused recovery codes, as hashes. Using one deletes its row. `saved_at` is
+// null until their owner said they were written down.
 export const recoveryCodes = pgTable(
   'recovery_codes',
   {
@@ -188,6 +191,7 @@ export const recoveryCodes = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    savedAt: timestamp('saved_at', { withTimezone: true, mode: 'date' }),
   },
   (t) => [index('recovery_codes_user_id_idx').on(t.userId)],
 )
@@ -203,7 +207,13 @@ export const passkeyChallenges = pgTable(
     userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
   },
-  (t) => [index('passkey_challenges_expires_at_idx').on(t.expiresAt)],
+  (t) => [
+    index('passkey_challenges_expires_at_idx').on(t.expiresAt),
+    check(
+      'passkey_challenges_purpose_known',
+      sql`${t.purpose} IN ('register', 'sign-in', 'confirm')`,
+    ),
+  ],
 )
 
 export const sessions = pgTable('sessions', {

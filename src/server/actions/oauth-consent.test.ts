@@ -175,7 +175,7 @@ describe('decideAuthorization: a recent second step', () => {
   it('Allow asks for it first: no grant, no code, and the request is kept', async () => {
     mockMustConfirm.mockResolvedValue(true)
     expect(await allow()).toEqual({
-      confirm: '/login/verify?callbackUrl=%2Foauth%2Fconsent',
+      confirm: '/login/verify?callbackUrl=%2Foauth%2Fconsent%3Fconfirmed%3D1',
     })
     expect(mockUpsertGrant).not.toHaveBeenCalled()
     expect(mockIssueCode).not.toHaveBeenCalled()

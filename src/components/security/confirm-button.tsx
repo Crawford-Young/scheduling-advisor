@@ -15,6 +15,7 @@ import {
 } from '@/lib/ui'
 
 interface ConfirmButtonProps {
+  readonly buttonRef?: React.Ref<HTMLButtonElement>
   /** On the button, and again on the one that goes ahead. */
   readonly action: string
   /** Names what the button acts on, where several share a word. */
@@ -27,6 +28,7 @@ interface ConfirmButtonProps {
 
 /** A button that asks before it acts. */
 export function ConfirmButton({
+  buttonRef,
   action,
   label,
   title,
@@ -38,6 +40,7 @@ export function ConfirmButton({
     <AlertDialog>
       <AlertDialogTrigger asChild>
         <Button
+          ref={buttonRef}
           type="button"
           variant="outline"
           className="min-h-11"
@@ -53,8 +56,10 @@ export function ConfirmButton({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>{action}</AlertDialogAction>
+          <AlertDialogCancel className="min-h-11">Cancel</AlertDialogCancel>
+          <AlertDialogAction className="min-h-11" onClick={onConfirm}>
+            {action}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

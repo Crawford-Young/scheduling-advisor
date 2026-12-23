@@ -9,6 +9,8 @@ export interface SignedInDevice {
   /** "Chrome on Windows", or null for a browser with no known name. */
   readonly label: string | null
   readonly signedInAt: Date
+  /** Null while this session has passed no second step. */
+  readonly passedAt: Date | null
 }
 
 /** Newest first. The session's token stays here: it opens the account. */
@@ -18,6 +20,7 @@ export function signedInDevices(userId: string): Promise<SignedInDevice[]> {
       id: authSessions.id,
       label: authSessions.deviceLabel,
       signedInAt: authSessions.createdAt,
+      passedAt: authSessions.mfaPassedAt,
     })
     .from(authSessions)
     .where(and(eq(authSessions.userId, userId), gt(authSessions.expiresAt, sql`now()`)))

@@ -26,6 +26,8 @@ const base64url = (value: Uint8Array | string): string => Buffer.from(value).toS
 export class SoftwarePasskey {
   readonly id = base64url(randomBytes(ID_BYTES))
   counter = 0
+  /** The user id it was made for; a passkey names its owner in every answer. */
+  owner = 'ada'
   private readonly privateKey: KeyObject
   private readonly cosePublicKey: Uint8Array
 
@@ -85,6 +87,7 @@ export class SoftwarePasskey {
         clientDataJSON: base64url(clientData),
         authenticatorData: base64url(authData),
         signature: base64url(signature),
+        userHandle: base64url(Buffer.from(this.owner)),
       },
     }
   }

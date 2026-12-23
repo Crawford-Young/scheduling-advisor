@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import {
   endDevice,
   endEveryDevice,
   makeRecoveryCodes,
+  markCodesSaved,
   startAddingAuthenticator,
   startAddingPasskey,
 } from '@/server/actions/security'
@@ -35,6 +36,7 @@ vi.mock('@/server/actions/security', () => ({
   endDevice: vi.fn(),
   endEveryDevice: vi.fn(),
   makeRecoveryCodes: vi.fn(),
+  markCodesSaved: vi.fn(),
   startAddingAuthenticator: vi.fn(),
   startAddingPasskey: vi.fn(),
 }))
@@ -48,6 +50,7 @@ const button = (name: string | RegExp): HTMLElement => screen.getByRole('button'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(markCodesSaved).mockResolvedValue({ saved: true })
   vi.stubGlobal('location', { ...window.location, assign })
 })
 
@@ -101,10 +104,15 @@ describe('PasskeyList', () => {
         .getAllByRole('listitem')
         .map((item) => item.textContent),
     ).toEqual(CODES)
+    // A second Enter must not close them unread.
+    expect(button('Copy codes')).toHaveFocus()
     await user.keyboard('{Escape}')
     expect(screen.getByRole('alertdialog')).toBeInTheDocument()
     await user.click(button('I saved them'))
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(markCodesSaved).toHaveBeenCalledExactlyOnceWith(CODES[0])
+    expect(toast.error).not.toHaveBeenCalled()
+    await waitFor(() => expect(button('Add a passkey')).toHaveFocus())
   })
 
   it('goes to confirm who this is when the server wants that first', async () => {
@@ -147,7 +155,8 @@ describe('PasskeyList', () => {
 })
 
 describe('AuthenticatorSetup', () => {
-  const setup = { secret: 'ABCDEFGHIJ', qr: { size: 21, path: 'M0 0h1v1h-1z' } }
+  const LINK = 'otpauth://totp/Cybond?secret=ABCDEFGHIJ'
+  const setup = { secret: 'ABCDEFGHIJ', link: LINK, qr: { size: 21, path: 'M0 0h1v1h-1z' } }
   const FIELD = 'Code from the app'
 
   beforeEach(() => {
@@ -187,7 +196,22 @@ describe('AuthenticatorSetup', () => {
     expect(addAuthenticator).toHaveBeenLastCalledWith('123456')
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
     await user.click(button('I saved them'))
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  })
+
+  it('hands the key over without a camera, and stays through a press outside', async () => {
+    const user = await open()
+    expect(screen.getByRole('link', { name: 'Open in your app' })).toHaveAttribute('href', LINK)
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce()
+    await user.click(button('Copy key'))
+    expect(writeText).toHaveBeenCalledWith(setup.secret)
+    expect(toast.success).toHaveBeenCalledWith('Key copied.')
+    writeText.mockRejectedValueOnce(new Error('refused'))
+    await user.click(button('Copy key'))
+    expect(toast.error).toHaveBeenCalledWith('Could not copy. Type the key in instead.')
+    fireEvent.pointerDown(document.body)
+    fireEvent.click(document.body)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('can be left without turning anything on', async () => {
@@ -214,16 +238,55 @@ describe('AuthenticatorSetup', () => {
 
 describe('RecoveryCodes', () => {
   it('says how many are left', () => {
-    const { rerender } = render(<RecoveryCodes left={1} />)
+    const { rerender } = render(<RecoveryCodes left={1} saved />)
     expect(screen.getByText('1 code left')).toBeInTheDocument()
-    rerender(<RecoveryCodes left={0} />)
+    expect(screen.getByText('You are running out. Make new ones.')).toBeInTheDocument()
+    rerender(<RecoveryCodes left={0} saved />)
     expect(screen.getByText('0 codes left')).toBeInTheDocument()
+    expect(screen.getByText(/you will have no way in/)).toBeInTheDocument()
+  })
+
+  it('warns while the codes were never said to be saved, and is quiet otherwise', () => {
+    const { rerender } = render(<RecoveryCodes left={10} saved={false} />)
+    expect(screen.getByText(/You have not saved your recovery codes/)).toBeInTheDocument()
+    rerender(<RecoveryCodes left={10} saved />)
+    expect(screen.queryByText(/Make new ones/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['they were replaced', () => Promise.resolve({ saved: false }), /These codes were replaced/],
+    ['it is refused', () => Promise.resolve({ error: 'Too many requests' }), 'Too many requests'],
+  ])('closes and says so when %s', async (_name, answer, says) => {
+    vi.mocked(makeRecoveryCodes).mockResolvedValue({ recoveryCodes: CODES })
+    vi.mocked(markCodesSaved).mockImplementation(answer)
+    render(<RecoveryCodes left={3} saved />)
+    await pressAndConfirm('Make new codes', 'The codes you have now stop working.')
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'I saved them' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(toast.error).toHaveBeenCalledWith(
+      typeof says === 'string' ? says : expect.stringMatching(says),
+    )
+  })
+
+  it('asks before the page goes while they show, and closes even when the call fails', async () => {
+    const leave = (): boolean =>
+      window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    vi.mocked(makeRecoveryCodes).mockResolvedValue({ recoveryCodes: CODES })
+    vi.mocked(markCodesSaved).mockRejectedValue(new Error('offline'))
+    render(<RecoveryCodes left={3} saved />)
+    await pressAndConfirm('Make new codes', 'The codes you have now stop working.')
+    const done = await screen.findByRole('button', { name: 'I saved them' })
+    expect(leave()).toBe(false)
+    await userEvent.setup().click(done)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(noticeActionError).toHaveBeenCalledOnce()
+    expect(leave()).toBe(true)
   })
 
   it('makes new ones, which can be copied', async () => {
     const user = userEvent.setup()
     vi.mocked(makeRecoveryCodes).mockResolvedValue({ recoveryCodes: CODES })
-    render(<RecoveryCodes left={3} />)
+    render(<RecoveryCodes left={3} saved />)
     await pressAndConfirm('Make new codes', 'The codes you have now stop working.')
     const dialog = await screen.findByRole('alertdialog', { name: 'Save your recovery codes' })
     expect(await axe(dialog)).toHaveNoViolations()
@@ -235,7 +298,7 @@ describe('RecoveryCodes', () => {
     await user.click(button('Copy codes'))
     expect(toast.error).toHaveBeenCalledWith('Could not copy. Write the codes down instead.')
     await user.click(button('I saved them'))
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   })
 })
 

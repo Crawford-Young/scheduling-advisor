@@ -8,6 +8,7 @@ import { logger } from '@/lib/logger'
 import { createAuthEngine } from '@/server/auth/engine'
 import { createAuthPool } from '@/server/auth/pool'
 import type { OpenSession, Session } from '@/server/auth/session'
+import type { PasskeyOwner } from '@/server/mfa/passkeys'
 import { isPending } from '@/server/mfa/state'
 
 // The app's one door to who is signed in (docs/agents/auth-and-google.md).
@@ -108,9 +109,15 @@ export function handleGoogleCallback(request: Request): Promise<Response> {
   return engine.handleCallback(request)
 }
 
-/** Opens a session for the owner of a passkey that src/server/mfa/passkeys.ts has just checked. */
-export async function openPasskeySession(userId: string): Promise<void> {
-  await writeCookies(await engine.openPasskeySession(await headers(), userId))
+/**
+ * Opens a session for the owner of a passkey that src/server/mfa/passkeys.ts
+ * has just checked. False when that passkey was removed since.
+ */
+export async function openPasskeySession(owner: PasskeyOwner): Promise<boolean> {
+  const setCookies = await engine.openPasskeySession(await headers(), owner)
+  if (setCookies === null) return false
+  await writeCookies(setCookies)
+  return true
 }
 
 /** Ends the session on the server and in this browser, then shows the sign-in page. */

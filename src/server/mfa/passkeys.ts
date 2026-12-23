@@ -10,7 +10,7 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server'
 import { isoBase64URL, isoUint8Array } from '@simplewebauthn/server/helpers'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, lt, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { passkeys } from '@/db/schema'
 import { env } from '@/env'
@@ -88,19 +88,39 @@ export async function finishPasskeyRegistration(
   )
   if (!answer?.verified) return null
   const { id, publicKey, counter, transports = [] } = answer.registrationInfo.credential
-  const added = db
-    .insert(passkeys)
-    .values({
-      userId,
-      credentialId: id,
-      publicKey: isoBase64URL.fromBuffer(publicKey),
-      counter,
-      transports,
-      name: deviceName ?? UNNAMED,
-    })
-    .onConflictDoNothing({ target: passkeys.credentialId })
-    .returning({ userId: passkeys.userId })
-  return addSecondStep(userId, sessionId, added)
+  const made = {
+    userId,
+    credentialId: id,
+    publicKey: isoBase64URL.fromBuffer(publicKey),
+    counter,
+    transports,
+    name: deviceName ?? UNNAMED,
+  }
+  return addSecondStep(userId, sessionId, (mayAdd) => insertPasskey(made, mayAdd))
+}
+
+/** Keeps a new passkey while `mayAdd` holds and there is room for one more. */
+function insertPasskey(
+  made: Omit<StoredPasskey, 'id' | 'createdAt' | 'lastUsedAt'>,
+  mayAdd: SQL,
+): SQL {
+  const columns = [
+    passkeys.userId,
+    passkeys.credentialId,
+    passkeys.publicKey,
+    passkeys.counter,
+    passkeys.transports,
+    passkeys.name,
+  ]
+  const names = columns.map((column) => sql.identifier(column.name))
+  return sql`(
+    insert into ${passkeys} (${sql.join(names, sql`, `)})
+    select ${made.userId}, ${made.credentialId}, ${made.publicKey}, ${made.counter}::bigint,
+      ${sql.param(made.transports, passkeys.transports)}::text[], ${made.name}
+    where ${mayAdd}
+      and (select count(*) from ${passkeys} where ${ofUser(made.userId)}) < ${MAX_PASSKEYS}
+    on conflict (${sql.identifier(passkeys.credentialId.name)}) do nothing
+    returning user_id)`
 }
 
 /** Asks for any passkey of this site: nobody is known yet. */
@@ -108,14 +128,19 @@ export async function startPasskeySignIn(): Promise<PublicKeyCredentialRequestOp
   return ask([], 'sign-in', null)
 }
 
-/** Whose passkey answered, or null. The caller opens the session. */
+export interface PasskeyOwner {
+  readonly userId: string
+  readonly passkeyId: string
+}
+
+/** Whose passkey answered, and which, or null. The caller opens the session. */
 export async function finishPasskeySignIn(
   response: AuthenticationResponseJSON,
-): Promise<string | null> {
+): Promise<PasskeyOwner | null> {
   const used = await answered(response, 'sign-in', null)
   if (used === null) return null
   const [row] = await recordUse(used)
-  return row?.userId ?? null
+  return row === undefined ? null : { userId: row.userId, passkeyId: used.id }
 }
 
 /** Asks for one of this person's own passkeys, or null when they have none. */
@@ -167,6 +192,9 @@ const expected = (expectedChallenge: string) => ({
   requireUserVerification: true,
 })
 
+/** How a passkey names its owner: what `userID` above was made of. */
+const handleOf = (userId: string): string => isoBase64URL.fromUTF8String(userId)
+
 interface UsedPasskey {
   readonly id: string
   readonly counter: number
@@ -187,6 +215,8 @@ async function answered(
       and(eq(passkeys.credentialId, response.id), userId === null ? undefined : ofUser(userId)),
     )
   if (passkey === undefined) return null
+  // Asked of nobody in particular, the browser also says whose passkey it is.
+  if (userId === null && response.response.userHandle !== handleOf(passkey.userId)) return null
   const answer = await checked(() =>
     verifyAuthenticationResponse({
       ...expected(expectedChallenge),
@@ -202,13 +232,21 @@ async function answered(
   return { id: passkey.id, counter: answer.authenticationInfo.newCounter }
 }
 
-/** Not sent until it is awaited or put in a larger statement. Takes nothing once the passkey is gone. */
+/** Not sent until it is awaited or put in a larger statement. Takes nothing once the passkey is gone or was used since. */
 function recordUse({ id, counter }: UsedPasskey) {
-  return db
-    .update(passkeys)
-    .set({ counter, lastUsedAt: sql`now()` })
-    .where(eq(passkeys.id, id))
-    .returning({ userId: passkeys.userId })
+  return (
+    db
+      .update(passkeys)
+      .set({ counter, lastUsedAt: sql`now()` })
+      // A count of 0 means the device keeps none; any other must have grown.
+      .where(
+        and(
+          eq(passkeys.id, id),
+          counter === 0 ? eq(passkeys.counter, 0) : lt(passkeys.counter, counter),
+        ),
+      )
+      .returning({ userId: passkeys.userId })
+  )
 }
 
 /** The library throws for an answer that does not hold; to us that is one more "no". */

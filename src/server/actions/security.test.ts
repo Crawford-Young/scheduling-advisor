@@ -14,7 +14,7 @@ import {
   removePasskey,
   startPasskeyRegistration,
 } from '@/server/mfa/passkeys'
-import { replaceRecoveryCodes } from '@/server/mfa/statements'
+import { markRecoveryCodesSaved, replaceRecoveryCodes } from '@/server/mfa/statements'
 import { sessionUserId } from '@/server/session-user'
 import {
   addAuthenticator,
@@ -24,6 +24,7 @@ import {
   endDevice,
   endEveryDevice,
   makeRecoveryCodes,
+  markCodesSaved,
   startAddingAuthenticator,
   startAddingPasskey,
 } from './security'
@@ -47,7 +48,10 @@ vi.mock('@/server/mfa/passkeys', () => ({
   removePasskey: vi.fn(),
   startPasskeyRegistration: vi.fn(),
 }))
-vi.mock('@/server/mfa/statements', () => ({ replaceRecoveryCodes: vi.fn() }))
+vi.mock('@/server/mfa/statements', () => ({
+  markRecoveryCodesSaved: vi.fn(),
+  replaceRecoveryCodes: vi.fn(),
+}))
 vi.mock('@/server/session-user', () => ({ sessionUserId: vi.fn() }))
 
 const PAGE = '/settings/security'
@@ -142,7 +146,7 @@ describe('passkeys', () => {
 
 describe('the authenticator app', () => {
   it('starts, confirms and removes', async () => {
-    const setup = { secret: 'ABC', qr: { size: 1, path: 'M0 0h1v1h-1z' } }
+    const setup = { secret: 'ABC', link: 'otpauth://totp/x', qr: { size: 1, path: 'M0 0h1v1h-1z' } }
     vi.mocked(startAuthenticator).mockResolvedValue(setup)
     await expect(startAddingAuthenticator()).resolves.toEqual(setup)
     expect(startAuthenticator).toHaveBeenCalledWith('u1', 'a@example.com')
@@ -170,6 +174,24 @@ describe('recovery codes', () => {
     await expect(makeRecoveryCodes()).resolves.toEqual({
       error: 'Add a passkey or an authenticator app first.',
     })
+  })
+})
+
+describe('saying the codes are saved', () => {
+  it('needs only a sign-in, and says when those codes were replaced', async () => {
+    vi.mocked(markRecoveryCodesSaved).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await expect(markCodesSaved('AAAA-BBBB')).resolves.toEqual({ saved: true })
+    expect(markRecoveryCodesSaved).toHaveBeenCalledWith('u1', 'AAAA-BBBB')
+    await expect(markCodesSaved('AAAA-BBBB')).resolves.toEqual({ saved: false })
+    expect(securityActor).not.toHaveBeenCalled()
+    expect(revalidatePath).toHaveBeenCalledWith(PAGE)
+  })
+
+  it('refuses a stranger, and anything that is not a short text', async () => {
+    await expect(markCodesSaved({})).resolves.toEqual({ saved: false })
+    vi.mocked(sessionUserId).mockResolvedValue({ error: 'Unauthorized' })
+    await expect(markCodesSaved('AAAA-BBBB')).resolves.toEqual({ error: 'Unauthorized' })
+    expect(markRecoveryCodesSaved).not.toHaveBeenCalled()
   })
 })
 

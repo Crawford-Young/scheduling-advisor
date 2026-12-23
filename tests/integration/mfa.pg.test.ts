@@ -43,8 +43,12 @@ import {
   startPasskeyRegistration,
   startPasskeySignIn,
 } from '@/server/mfa/passkeys'
-import { hasSecondStep, recoveryCodesLeft } from '@/server/mfa/state'
-import { replaceRecoveryCodes, spendRecoveryCode } from '@/server/mfa/statements'
+import { hasSecondStep, recoveryCodesHeld } from '@/server/mfa/state'
+import {
+  markRecoveryCodesSaved,
+  replaceRecoveryCodes,
+  spendRecoveryCode,
+} from '@/server/mfa/statements'
 import { STEP_MS, codeAt } from '@/server/mfa/totp'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, restoreFetch } from './support/race'
@@ -60,6 +64,7 @@ const SITE = { origin: 'http://localhost:3000', rpId: 'localhost' }
 const DAY_MS = 86_400_000
 const WRONG_CODE = 'AAAA-AAAA-AAAA-AAAA'
 
+const recoveryCodesLeft = async (userId: string) => (await recoveryCodesHeld(userId)).left
 const thisStep = () => Math.floor(Date.now() / STEP_MS)
 
 beforeAll(resetDatabase)
@@ -159,6 +164,21 @@ describe('an authenticator app', () => {
     expect(await acceptAuthenticatorCode(ADA, THERE, code)).toBe(false)
   })
 
+  it('waits with the same secret when it is started again soon, and a new one later', async () => {
+    const first = await startAuthenticator(ADA, EMAIL)
+    expect((await startAuthenticator(ADA, EMAIL)).secret).toBe(first.secret)
+    await db.update(authenticatorApps).set({ pendingSince: sql`now() - interval '16 minutes'` })
+    const later = await startAuthenticator(ADA, EMAIL)
+    expect(later.secret).not.toBe(first.secret)
+    // Counted from when it was made, so asking often does not keep it alive.
+    expect((await startAuthenticator(ADA, EMAIL)).secret).toBe(later.secret)
+  })
+
+  it('starts afresh once the last one was confirmed', async () => {
+    const { secret } = await addApp()
+    expect((await startAuthenticator(ADA, EMAIL)).secret).not.toBe(secret)
+  })
+
   it('does not take the code that confirmed it again', async () => {
     const { secret } = await startAuthenticator(ADA, EMAIL)
     const code = codeAt(secret, thisStep())
@@ -184,7 +204,10 @@ describe('an authenticator app', () => {
 
   it('is not confirmed by a code of a secret replaced meanwhile', async () => {
     const { secret } = await startAuthenticator(ADA, EMAIL)
-    const ran = justBefore('select "id" from "users"', () => startAuthenticator(ADA, EMAIL))
+    const ran = justBefore('select "id" from "users"', async () => {
+      await db.update(authenticatorApps).set({ pendingSince: sql`now() - interval '1 hour'` })
+      await startAuthenticator(ADA, EMAIL)
+    })
     expect(await confirmAuthenticator(ADA, HERE, codeAt(secret, thisStep()))).toBeNull()
     expect(ran()).toBe(true)
     expect(await hasSecondStep(ADA)).toBe(false)
@@ -193,6 +216,20 @@ describe('an authenticator app', () => {
 })
 
 describe('recovery codes', () => {
+  it('count as written down once their owner says so with one of them', async () => {
+    const { codes } = await addApp()
+    expect(await recoveryCodesHeld(ADA)).toEqual({ left: 10, saved: false })
+    expect(await markRecoveryCodesSaved(ADA, WRONG_CODE)).toBe(false)
+    expect(await markRecoveryCodesSaved(BOB, codes![0]!)).toBe(false)
+    expect((await recoveryCodesHeld(ADA)).saved).toBe(false)
+    expect(await markRecoveryCodesSaved(ADA, codes![0]!)).toBe(true)
+    expect((await recoveryCodesHeld(ADA)).saved).toBe(true)
+
+    await replaceRecoveryCodes(ADA)
+    expect((await recoveryCodesHeld(ADA)).saved).toBe(false)
+    expect(await markRecoveryCodesSaved(ADA, codes![0]!)).toBe(false)
+  })
+
   it('are stored only as hashes, each good once', async () => {
     const { codes } = await addApp()
     await forgetPassed()
@@ -257,7 +294,7 @@ describe('a passkey', () => {
     const { challenge, allowCredentials } = await startPasskeySignIn()
     // The page of someone nobody knows yet names no passkey.
     expect(allowCredentials).toEqual([])
-    expect(await finishPasskeySignIn(device.answer(challenge))).toBe(ADA)
+    expect(await finishPasskeySignIn(device.answer(challenge))).toMatchObject({ userId: ADA })
     expect((await listPasskeys(ADA))[0]!.lastUsedAt).toBeInstanceOf(Date)
   })
 
@@ -295,7 +332,7 @@ describe('a passkey', () => {
     expect(await finishPasskeySignIn(device.answer(challenge))).toBeNull()
 
     for (const [name, value] of cookies) jar.set(name, value)
-    expect(await finishPasskeySignIn(device.answer(challenge))).toBe(ADA)
+    expect(await finishPasskeySignIn(device.answer(challenge))).toMatchObject({ userId: ADA })
     // The same cookie again, as a copied request would send it.
     for (const [name, value] of cookies) jar.set(name, value)
     expect(await finishPasskeySignIn(device.answer(challenge))).toBeNull()
@@ -338,13 +375,31 @@ describe('a passkey', () => {
     const { device } = await addPasskey()
     device.counter = 5
     const first = await startPasskeySignIn()
-    expect(await finishPasskeySignIn(device.answer(first.challenge))).toBe(ADA)
+    expect(await finishPasskeySignIn(device.answer(first.challenge))).toMatchObject({
+      userId: ADA,
+    })
     device.counter = 1
     const second = await startPasskeySignIn()
     expect(await finishPasskeySignIn(device.answer(second.challenge))).toBeNull()
   })
 
-  it('opens nothing once it was removed, however late', async () => {
+  it('is taken once when two answers with the same use count race', async () => {
+    const { device } = await addPasskey()
+    device.counter = 5
+    const { challenge } = await startPasskeySignIn()
+    const ran = justBefore('update "passkeys"', () => db.update(passkeys).set({ counter: 6 }))
+    expect(await finishPasskeySignIn(device.answer(challenge))).toBeNull()
+    expect(ran()).toBe(true)
+  })
+
+  it('is refused when it names another owner', async () => {
+    const { device } = await addPasskey()
+    device.owner = BOB
+    const { challenge } = await startPasskeySignIn()
+    expect(await finishPasskeySignIn(device.answer(challenge))).toBeNull()
+  })
+
+  it('is refused once it was removed, up to the write that records its use', async () => {
     const { device } = await addPasskey()
     const { challenge } = await startPasskeySignIn()
     const ran = justBefore('update "passkeys"', () => db.delete(passkeys))
@@ -376,6 +431,43 @@ describe('a passkey', () => {
       })),
     )
     expect(await startPasskeyRegistration(ADA, EMAIL)).toBeNull()
+  })
+
+  it('stays under the most there can be when two are added at once', async () => {
+    const options = await startPasskeyRegistration(ADA, EMAIL)
+    const answer = new SoftwarePasskey(SITE).register(options!.challenge)
+    const full = Array.from({ length: MAX_PASSKEYS }, (_, index) => ({
+      userId: ADA,
+      credentialId: `credential-${index}`,
+      publicKey: '',
+      counter: 0,
+      transports: [],
+      name: '',
+    }))
+    await db.update(authSessions).set({ mfaPassedAt: new Date() })
+    await db.insert(passkeys).values(full)
+    expect(await finishPasskeyRegistration(ADA, HERE, answer, null)).toBeNull()
+    expect(await db.select().from(passkeys)).toHaveLength(MAX_PASSKEYS)
+  })
+})
+
+describe('adding from a session that still owes the second step', () => {
+  // Both were read while nothing was set up; the first one there wins.
+  it('is refused for a passkey, once another device has added an app', async () => {
+    const options = await startPasskeyRegistration(ADA, EMAIL)
+    await addApp()
+    const answer = new SoftwarePasskey(SITE).register(options!.challenge)
+    expect(await finishPasskeyRegistration(ADA, THERE, answer, null)).toBeNull()
+    expect(await listPasskeys(ADA)).toEqual([])
+    expect(await passed()).toEqual([HERE])
+  })
+
+  it('is refused for an app, once another device has added a passkey', async () => {
+    const { secret } = await startAuthenticator(ADA, EMAIL)
+    await addPasskey()
+    expect(await confirmAuthenticator(ADA, THERE, codeAt(secret, thisStep()))).toBeNull()
+    expect(await authenticatorSince(ADA)).toBeNull()
+    expect(await passed()).toEqual([HERE])
   })
 })
 

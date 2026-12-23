@@ -92,11 +92,13 @@ export default function PrivacyPage(): React.JSX.Element {
             </li>
             <li>
               <strong className="text-foreground">Passkeys and sign-in codes.</strong> These are
-              optional. For a passkey, Cybond stores its public key, a name for it, and when it was
-              added and last used. Your face, fingerprint, or PIN never leaves your device. For an
-              authenticator app, Cybond stores the key it shares with the app, encrypted with
-              AES-256. Recovery codes are stored only as hashes, so nobody can read them back.
-              Removing a passkey or the app in Settings deletes what was stored for it.
+              optional. For a passkey, Cybond stores its identifier, its public key, a name for it,
+              how it can connect to a device, a count of its uses, and when it was added and last
+              used. Your face, fingerprint, or PIN never leaves your device. For an authenticator
+              app, Cybond stores the key it shares with the app, encrypted with AES-256, from the
+              moment you start setting it up. Recovery codes are stored only as hashes, so nobody
+              can read them back. Removing a passkey or the app in Settings deletes what was stored
+              for it.
             </li>
             <li>
               <strong className="text-foreground">Your content.</strong> Habits, events, and chat
@@ -277,6 +279,11 @@ export default function PrivacyPage(): React.JSX.Element {
             <li>
               The sign-in session cookie described above. It is HTTP-only and not readable by
               scripts.
+            </li>
+            <li>
+              <strong className="text-foreground">Passkey cookie.</strong> While you add or use a
+              passkey, a cookie named __Host-cy_passkey ties your device&apos;s answer to the
+              question Cybond asked. It lasts five minutes at most.
             </li>
             <li>Advertising cookies are set by Google as described above.</li>
             <li>

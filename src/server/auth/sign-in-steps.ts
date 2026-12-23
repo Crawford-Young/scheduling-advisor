@@ -1,7 +1,7 @@
 import 'server-only'
 import { and, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { users } from '@/db/schema'
+import { authSessions, passkeys, users } from '@/db/schema'
 import { env } from '@/env'
 import { reportError } from '@/lib/report-error'
 import { grantCompIfListed, parseCompedEmails } from '@/server/comped-accounts'
@@ -42,6 +42,24 @@ export async function markEmailVerified(userId: string, email: string): Promise<
         eq(sql`lower(${users.email})`, email.toLowerCase()),
       ),
     )
+}
+
+export async function passkeyIsHeld(passkeyId: string): Promise<boolean> {
+  const held = await db.select({ id: passkeys.id }).from(passkeys).where(eq(passkeys.id, passkeyId))
+  return held.length > 0
+}
+
+/**
+ * Ends the session this browser held before the one it was just given, whoever
+ * that belonged to: its cookie is replaced, so nobody could end it from here.
+ * Never throws: a failure here must not refuse the sign-in.
+ */
+export async function endReplacedSession(token: string): Promise<void> {
+  try {
+    await db.delete(authSessions).where(eq(authSessions.token, token))
+  } catch (error) {
+    reportError(error)
+  }
 }
 
 /**

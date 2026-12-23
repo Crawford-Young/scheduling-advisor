@@ -41,10 +41,17 @@ export function isFresh(at: Date | null, now: Date = new Date()): boolean {
   return at !== null && now.getTime() - at.getTime() < FRESH_MS
 }
 
-export async function recoveryCodesLeft(userId: string): Promise<number> {
+export interface RecoveryCodesHeld {
+  readonly left: number
+  /** Their owner said they were written down. False means they may exist nowhere but here. */
+  readonly saved: boolean
+}
+
+export async function recoveryCodesHeld(userId: string): Promise<RecoveryCodesHeld> {
   const [row] = await db
-    .select({ left: count() })
+    .select({ left: count(), saved: count(recoveryCodes.savedAt) })
     .from(recoveryCodes)
     .where(eq(recoveryCodes.userId, userId))
-  return row!.left
+  const { left, saved } = row!
+  return { left, saved: saved === left }
 }

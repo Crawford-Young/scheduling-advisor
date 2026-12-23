@@ -1,5 +1,5 @@
 {
-  "id": "5df43be2-68b0-47f4-bd35-3eaee5aaf6a8",
+  "id": "9abb175e-f28c-44d1-8438-740b47278c0b",
   "prevId": "b23cce01-146a-400c-9783-3efe9f5e4daa",
   "version": "7",
   "dialect": "postgresql",
@@ -239,6 +239,12 @@
         "pending_secret": {
           "name": "pending_secret",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_since": {
+          "name": "pending_since",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -3669,7 +3675,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "passkey_challenges_purpose_known": {
+          "name": "passkey_challenges_purpose_known",
+          "value": "\"passkey_challenges\".\"purpose\" IN ('register', 'sign-in', 'confirm')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.passkeys": {
@@ -4064,6 +4075,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "saved_at": {
+          "name": "saved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {

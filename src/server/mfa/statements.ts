@@ -17,6 +17,11 @@ const bare = (column: PgColumn): SQL => sql`${sql.identifier(column.name)}`
 /** A write that returns `user_id` for the one row it accepted, or nothing. */
 export type Accepting = SQLWrapper
 
+/** SQL: this session passed its second step, or its owner has none to pass. */
+const mayAddSql = (userId: string, sessionId: string): SQL => sql`(not (${hasSecondStepSql(userId)})
+  or exists (select 1 from ${authSessions}
+    where ${authSessions.id} = ${sessionId} and ${authSessions.mfaPassedAt} is not null))`
+
 /** Marks this session's second step as passed, only if `accepting` accepted something of its owner's. */
 export async function passSession(accepting: Accepting, sessionId: string): Promise<boolean> {
   const { rowCount } = await db.execute(sql`
@@ -38,19 +43,21 @@ export interface Added {
 
 /**
  * Adds a way to pass the second step, or answers null when `accepting` took
- * nothing. The session it was added from counts as passed; every other session
- * has it to pass from now on. Someone left with no recovery code gets ten.
+ * nothing. It is given a condition its write must carry: another device may
+ * have added the first way since this session was read. The session it was added
+ * from counts as passed; every other session has it to pass from now on.
+ * Someone left with no recovery code gets ten.
  */
 export async function addSecondStep(
   userId: string,
   sessionId: string,
-  accepting: Accepting,
+  accepting: (mayAdd: SQL) => Accepting,
 ): Promise<Added | null> {
   const codes = newRecoveryCodes()
   const [, { rows }] = await db.batch([
     lockPerson(userId),
     db.execute<{ added: number; made: number }>(sql`
-      with accepted as ${accepting},
+      with accepted as ${accepting(mayAddSql(userId, sessionId))},
       passed as (
         update ${authSessions} set ${bare(authSessions.mfaPassedAt)} = now() from accepted
         where ${authSessions.id} = ${sessionId} and ${authSessions.userId} = accepted.user_id
@@ -102,6 +109,21 @@ export async function replaceRecoveryCodes(userId: string): Promise<readonly str
       where ${hasSecondStepSql(userId)}`),
   ])
   return rowCount === codes.length ? codes : null
+}
+
+/**
+ * Records that the codes `shown` is one of were written down. False when they
+ * were replaced meanwhile, so what the person kept opens nothing.
+ */
+export async function markRecoveryCodesSaved(userId: string, shown: string): Promise<boolean> {
+  const codeHash = hashRecoveryCode(userId, shown)
+  if (codeHash === null) return false
+  const { rowCount } = await db.execute(sql`
+    update ${recoveryCodes} set ${bare(recoveryCodes.savedAt)} = now()
+    where ${recoveryCodes.userId} = ${userId} and exists (
+      select 1 from ${recoveryCodes} as held
+      where held.user_id = ${userId} and held.code_hash = ${codeHash})`)
+  return rowCount !== 0
 }
 
 /** Spends a recovery code to pass this session's second step. */

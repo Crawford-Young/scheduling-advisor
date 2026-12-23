@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -86,5 +86,43 @@ describe('VerifyStep', () => {
     await user.click(screen.getByRole('button', { name: 'Go back' }))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByLabelText(APP_CODE)).toHaveValue('')
+  })
+
+  it('keeps a refused passkey away from the code field, and the focus on what comes first', async () => {
+    vi.mocked(askForMyPasskey).mockResolvedValue({ error: 'Not that passkey.' })
+    render(<VerifyStep target="/" hasPasskey hasAuthenticator />)
+    const field = screen.getByLabelText(APP_CODE)
+    expect(field).not.toHaveFocus()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Use your passkey' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not that passkey.')
+    expect(field).toHaveAttribute('aria-invalid', 'false')
+    expect(field).not.toHaveAccessibleDescription()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('starts in the code field when that is all there is', () => {
+    render(<VerifyStep target="/" hasPasskey={false} hasAuthenticator />)
+    expect(screen.getByLabelText(APP_CODE)).toHaveFocus()
+  })
+
+  it('leads back to signing in once the sign-in has ended', async () => {
+    vi.mocked(passWithCode).mockResolvedValue({ error: 'Your sign-in ended.', ended: true })
+    render(<VerifyStep target="/goals" hasPasskey={false} hasAuthenticator />)
+    await userEvent.setup().type(screen.getByLabelText(APP_CODE), '123456{Enter}')
+    expect(await screen.findByRole('link', { name: 'Sign in again' })).toHaveAttribute(
+      'href',
+      '/login?callbackUrl=%2Fgoals',
+    )
+  })
+
+  it('takes no second press while the next page loads, until the browser comes back', async () => {
+    vi.mocked(passWithCode).mockResolvedValue({ passed: true })
+    render(<VerifyStep target="/goals" hasPasskey={false} hasAuthenticator />)
+    await userEvent.setup().type(screen.getByLabelText(APP_CODE), '123456{Enter}')
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce())
+    const other = screen.getByRole('button', { name: 'Use a recovery code' })
+    expect(other).toBeDisabled()
+    act(() => void window.dispatchEvent(new Event('pageshow')))
+    expect(other).toBeEnabled()
   })
 })

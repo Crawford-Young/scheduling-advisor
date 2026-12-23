@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { env } from '@/env'
 import { displayClientName } from '@/lib/oauth-client-name'
-import { verifyPath } from '@/lib/login-callback'
+import { confirmPath } from '@/lib/login-callback'
 import { isActivePlan } from '@/lib/plan'
 import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { mustConfirm, type ConfirmFirst } from '@/server/mfa/actor'
@@ -101,7 +101,7 @@ export async function decideAuthorization(raw: unknown): Promise<DecisionResult>
   )
 
   // Before the cookie is cleared: the person comes back to this same request.
-  if (await mustConfirm()) return { confirm: verifyPath(CONSENT_PAGE) }
+  if (await mustConfirm()) return { confirm: confirmPath(CONSENT_PAGE) }
 
   // Single use: cleared before the writes, so a failed write means authorizing again.
   clearCookie()

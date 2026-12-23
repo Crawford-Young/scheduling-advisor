@@ -31,7 +31,7 @@ interface DeviceListProps {
 }
 
 export function DeviceList({ devices }: DeviceListProps): React.JSX.Element {
-  const { busy, change } = useSecurityChange()
+  const { busy, change, anchor } = useSecurityChange()
   return (
     <div className="space-y-2">
       <ul className="divide-border divide-y">
@@ -62,16 +62,20 @@ export function DeviceList({ devices }: DeviceListProps): React.JSX.Element {
           />
         ))}
       </ul>
-      <SignOutEverywhere />
+      <SignOutEverywhere buttonRef={anchor} />
     </div>
   )
 }
 
-function SignOutEverywhere(): React.JSX.Element {
+interface SignOutEverywhereProps {
+  readonly buttonRef: React.Ref<HTMLButtonElement>
+}
+
+function SignOutEverywhere({ buttonRef }: SignOutEverywhereProps): React.JSX.Element {
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="outline" className="min-h-11">
+        <Button ref={buttonRef} type="button" variant="outline" className="min-h-11">
           Sign out everywhere
         </Button>
       </AlertDialogTrigger>
@@ -83,10 +87,10 @@ function SignOutEverywhere(): React.JSX.Element {
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel className="min-h-11">Cancel</AlertDialogCancel>
           {/* A plain submit button: one that also closed the dialog would drop the form unsent. */}
           <form action={endEveryDevice}>
-            <Button type="submit" className="w-full">
+            <Button type="submit" className="min-h-11 w-full">
               Sign out everywhere
             </Button>
           </form>

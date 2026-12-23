@@ -42,6 +42,7 @@ import {
 } from '@/auth'
 
 const SESSION = { user: { id: 'user-1' } }
+const PASSKEY_OWNER = { userId: 'user-1', passkeyId: 'passkey-1' }
 const OPEN = { ...SESSION, id: 'session-1', startedAt: new Date(0), mfaPassedAt: null }
 
 beforeEach(() => {
@@ -165,13 +166,22 @@ describe('signing in and out', () => {
 
   it('opens a session for the owner of a passkey, and writes its cookie', async () => {
     engine.openPasskeySession.mockResolvedValue(['cybond.session_token=a.b; Path=/; HttpOnly'])
-    await openPasskeySession('user-1')
-    expect(engine.openPasskeySession).toHaveBeenCalledExactlyOnceWith(REQUEST_HEADERS, 'user-1')
+    expect(await openPasskeySession(PASSKEY_OWNER)).toBe(true)
+    expect(engine.openPasskeySession).toHaveBeenCalledExactlyOnceWith(
+      REQUEST_HEADERS,
+      PASSKEY_OWNER,
+    )
     expect(jar.set).toHaveBeenCalledExactlyOnceWith(
       'cybond.session_token',
       'a.b',
       expect.objectContaining({ path: '/', httpOnly: true }),
     )
+  })
+
+  it('writes no cookie when the passkey was removed meanwhile', async () => {
+    engine.openPasskeySession.mockResolvedValue(null)
+    expect(await openPasskeySession(PASSKEY_OWNER)).toBe(false)
+    expect(jar.set).not.toHaveBeenCalled()
   })
 
   it('ends the session, clears its cookie, then shows the sign-in page', async () => {

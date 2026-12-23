@@ -94,14 +94,16 @@ describe('google-calendar actions', () => {
       async (connect) => {
         await expect(connect('/settings?tab=a')).rejects.toThrow('NEXT_REDIRECT')
         expect(mockRedirect.mock.calls).toEqual([
-          ['/login/verify?callbackUrl=%2Fsettings%3Ftab%3Da'],
+          ['/login/verify?callbackUrl=%2Fsettings%3Ftab%3Da%26confirmed%3D1'],
         ])
         expect(mockSetCookie).not.toHaveBeenCalled()
       },
     )
     it('comes back to the page, without the fragment the way back refuses', async () => {
       await expect(connectGoogleCalendarImport('/settings#import')).rejects.toThrow('NEXT_REDIRECT')
-      expect(mockRedirect).toHaveBeenCalledWith('/login/verify?callbackUrl=%2Fsettings')
+      expect(mockRedirect).toHaveBeenCalledWith(
+        '/login/verify?callbackUrl=%2Fsettings%3Fconfirmed%3D1',
+      )
     })
   })
 

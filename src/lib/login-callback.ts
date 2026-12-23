@@ -104,6 +104,29 @@ export function verifyPath(target: string): string {
   return withCallback(VERIFY_PATH, target)
 }
 
+/** Marks an address as returned to from a confirmation (`ConfirmedNotice` reads and clears it). */
+export const CONFIRMED_PARAM = 'confirmed'
+
+/**
+ * The second step's address for a change that needs it again. The way back is
+ * marked, so the page can say that nothing has changed yet.
+ */
+export function confirmPath(target: string): string {
+  const [pathname = '', query = ''] = target.split('?')
+  const params = new URLSearchParams(query)
+  params.set(CONFIRMED_PARAM, '1')
+  return verifyPath(`${pathname}?${params.toString()}`)
+}
+
+/** `target` as it was before `confirmPath` marked it. */
+export function withoutConfirmed(target: string): string {
+  const [pathname = '', query = ''] = target.split('?')
+  const params = new URLSearchParams(query)
+  if (!params.has(CONFIRMED_PARAM)) return target
+  params.delete(CONFIRMED_PARAM)
+  return params.size === 0 ? pathname : `${pathname}?${params.toString()}`
+}
+
 function withCallback(page: string, target: string): string {
   if (loginCallbackTarget(target) === DEFAULT_LOGIN_REDIRECT) return page
   return `${page}?${new URLSearchParams({ callbackUrl: target }).toString()}`

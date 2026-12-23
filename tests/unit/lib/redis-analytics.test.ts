@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 interface RatelimitConfig {
   readonly prefix?: string
   readonly analytics?: boolean
+  readonly limiter?: string
 }
 
 const configs = vi.hoisted(() => new Map<string, RatelimitConfig>())
@@ -10,8 +11,8 @@ const configs = vi.hoisted(() => new Map<string, RatelimitConfig>())
 vi.mock('@upstash/redis', () => ({ Redis: class {} }))
 vi.mock('@upstash/ratelimit', () => ({
   Ratelimit: class {
-    static slidingWindow(): string {
-      return 'window'
+    static slidingWindow(tries: number, window: string): string {
+      return `${tries} per ${window}`
     }
     constructor(config: RatelimitConfig) {
       configs.set(config.prefix ?? 'default', config)
@@ -50,5 +51,17 @@ describe('rate limiter analytics', () => {
       .filter(([, config]) => config.analytics !== false)
       .map(([prefix]) => prefix)
     expect(offenders).toEqual([])
+  })
+})
+
+// Six digits hold only while few of them can be tried, and nothing else in the
+// suite would notice a size changed by accident.
+describe('the second step’s limits', () => {
+  it.each([
+    ['ratelimit:mfa-account', '5 per 15 m'],
+    ['ratelimit:mfa-ip', '30 per 15 m'],
+    ['ratelimit:mfa-recovery', '300 per 15 m'],
+  ])('%s allows %s', (prefix, size) => {
+    expect(configs.get(prefix)?.limiter).toBe(size)
   })
 })

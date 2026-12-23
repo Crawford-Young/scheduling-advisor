@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  confirmPath,
   DEFAULT_LOGIN_REDIRECT,
   HTTP_UNAUTHORIZED,
   isSignedOutActionError,
@@ -10,6 +11,7 @@ import {
   redirectToLogin,
   SIGNED_OUT_ACTION_MESSAGE,
   verifyPath,
+  withoutConfirmed,
 } from './login-callback'
 
 // Open-redirect defence (cybond-specs#37, design note §10, §11 "Open
@@ -124,6 +126,29 @@ describe('verifyPath', () => {
     for (const target of ['/', '//evil.example', '/login/verify']) {
       expect(verifyPath(target)).toBe('/login/verify')
     }
+  })
+})
+
+describe('confirmPath', () => {
+  it.each([
+    ['/settings', '/settings?confirmed=1'],
+    ['/settings?tab=a', '/settings?tab=a&confirmed=1'],
+    ['/settings?confirmed=1', '/settings?confirmed=1'],
+    ['/', '/?confirmed=1'],
+  ])('marks the way back to %s', (target, marked) => {
+    expect(callbackOf(confirmPath(target))).toBe(marked)
+    expect(loginCallbackTarget(marked)).toBe(marked)
+  })
+})
+
+describe('withoutConfirmed', () => {
+  it.each([
+    ['/settings?confirmed=1', '/settings'],
+    ['/settings?tab=a&confirmed=1', '/settings?tab=a'],
+    ['/settings?tab=a%20b', '/settings?tab=a%20b'],
+    ['/settings', '/settings'],
+  ])('takes the mark off %s', (target, plain) => {
+    expect(withoutConfirmed(target)).toBe(plain)
   })
 })
 

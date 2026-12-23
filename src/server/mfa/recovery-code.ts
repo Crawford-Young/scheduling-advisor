@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { toBase32 } from './base32'
 
-// The recovery codes themselves; src/server/mfa/recovery.ts keeps their hashes.
+// The recovery codes themselves; src/server/mfa/statements.ts keeps their hashes.
 
 export const RECOVERY_CODE_COUNT = 10
 /** 80 random bits: too many to guess even from the stored hashes, so they need no slow hash. */
