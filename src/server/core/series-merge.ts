@@ -46,6 +46,12 @@ import {
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planSeriesGeneration } from '@/server/generation'
 import { googleLinkedSeries } from '@/server/google-import/links'
+import {
+  eventSharingBack,
+  hasSharingRecord,
+  moveWithSharing,
+  sourceSharingKept,
+} from '@/server/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // Merging series (cybond-specs#57, slice 2, docs/agents/series-and-habits.md):
@@ -280,14 +286,15 @@ interface CatchUp {
 /**
  * The occurrences a source generated behind the others has not made yet, up
  * to the furthest source's mark, written onto the merged series so every day
- * of it stands generated through one mark. Each is recorded as `inserted`,
- * for Undo.
+ * of it stands generated through one mark, with its sharing. Each is
+ * recorded as `inserted`, for Undo.
  */
 async function catchUp(
   sources: readonly SeriesRow[],
   now: Date,
   targetId: string,
   mergeId: string,
+  { visibility, locationVisible, descriptionVisible }: MergedSharing,
 ): Promise<CatchUp> {
   const window = resolveGenerationWindow(now)
   const generatedThrough = new Date(
@@ -304,7 +311,14 @@ async function catchUp(
   plans.forEach((plan, index) => {
     for (const row of plan.rows) {
       const id = randomUUID()
-      rows.push({ ...row, id, seriesId: targetId })
+      rows.push({
+        ...row,
+        id,
+        seriesId: targetId,
+        visibility,
+        locationVisible,
+        descriptionVisible,
+      })
       records.push({ mergeId, eventId: id, fromSeriesId: sources[index]!.id, kind: 'inserted' })
     }
   })
@@ -326,7 +340,9 @@ async function catchUp(
  *      refused (a sweep or an edit in between would otherwise double rows);
  *   3. the merge record, holding each source's end and stamp before;
  *   4. one record per untouched upcoming event of the sources, then
- *   5. those events moved onto the merged series by those records;
+ *   5. those events moved onto the merged series by those records, taking its
+ *      sharing where it is stricter than their own, which the merge record
+ *      keeps for Undo (`moveWithSharing`);
  *   6. the catch-up rows (`catchUp`) and their records;
  *   7. the sources' goal links copied onto the merged series.
  */
@@ -340,11 +356,11 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
   const refusals = await refusalsOf(userId, sources, now)
   if (refusals.length > 0) return { error: refusals.join(' ') }
 
-  const { target } = planSeriesMerge(sources, parsed.data.title)
+  const { target, sharing } = planSeriesMerge(sources, parsed.data.title)
   const sourceIds = sources.map((row) => row.id)
   const targetId = randomUUID()
   const mergeId = randomUUID()
-  const caughtUp = await catchUp(sources, now, targetId, mergeId)
+  const caughtUp = await catchUp(sources, now, targetId, mergeId, sharing)
 
   const ended = db.$with('ended').as(
     db
@@ -367,10 +383,6 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       )
       .returning({ id: eventSeries.id }),
   )
-  const reparented = db
-    .select({ id: seriesMergeEvents.eventId })
-    .from(seriesMergeEvents)
-    .where(and(eq(seriesMergeEvents.mergeId, mergeId), eq(seriesMergeEvents.kind, 'reparented')))
 
   const statements: BatchItem<'pg'>[] = [
     db.insert(eventSeries).values({
@@ -408,10 +420,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
         .from(events)
         .where(movable(userId, sourceIds, now)),
     ),
-    db
-      .update(events)
-      .set({ seriesId: targetId })
-      .where(and(eq(events.userId, userId), inArray(events.id, reparented))),
+    ...moveWithSharing(userId, mergeId, targetId, sharing),
     db
       .insert(goalSeriesLinks)
       .select(
@@ -622,17 +631,24 @@ export async function undoableMergesFor(
  * one of those. One the merge moved over goes back to its source instead,
  * with its edits.
  *
+ * Sharing goes back too, never looser than the person last set it: a moved
+ * event untouched since has its own again (`eventSharingBack`), and a source
+ * and its moved events are held to the merged series' only when it was set
+ * through that series since (`sourceSharingKept`). A merge recorded without its events' sharing undoes
+ * without either.
+ *
  * ONE `db.batch`, so it applies fully or not at all. In order: the merged
  * series' row locked (`for update`), first, as a generation claim and a
  * series edit take it before its events, so an in-flight claim commits
  * before the guard reads and neither deadlocks with Undo; its events locked,
  * so none changes before the end; the guard (the merge record marked undone,
  * only while it was not and the merged series still has the stamp and the
- * events' fingerprint read here); the events moved back; their
- * check-ins after them; the merged series' untouched upcoming rows deleted;
- * the sources restored; their goal links brought in line with the merged
- * series' (`goalLinksBack`); the merged series deleted, which takes the merge
- * record, its event records and its own goal links with it.
+ * events' fingerprint read here); the moved events' sharing back; the events
+ * moved back; their check-ins after them; the merged series' untouched
+ * upcoming rows deleted; the sources restored, then their sharing where it was
+ * set since; their goal links brought in line with the merged series'
+ * (`goalLinksBack`); the merged series deleted, which takes the merge record,
+ * its event records and its own goal links with it.
  *
  * A refused guard, or a deadlock Postgres breaks by aborting this batch (a
  * first check-in locks its event, then its series), answers
@@ -735,6 +751,7 @@ export async function undoSeriesMergeFor(
       )
       .returning({ id: seriesMerges.id }),
   )
+  const recorded = hasSharingRecord(merge.sources)
   const statements: BatchItem<'pg'>[] = [
     db
       .select({ id: eventSeries.id })
@@ -746,6 +763,7 @@ export async function undoSeriesMergeFor(
       .with(claimed)
       .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })
       .from(claimed),
+    ...(recorded ? [eventSharingBack(userId, merge.id, target.id)] : []),
     ...[...moves].map(([seriesId, ids]) =>
       db
         .update(events)
@@ -783,6 +801,7 @@ export async function undoSeriesMergeFor(
           ),
         ),
     ),
+    ...(recorded ? sourceSharingKept(userId, merge.id, sourceIds, plan.sharing) : []),
     ...goalLinksBack(userId, target.id, sourceIds),
     db
       .delete(eventSeries)

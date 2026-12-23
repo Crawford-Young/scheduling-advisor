@@ -100,7 +100,7 @@ export interface SeriesMergePlan {
 }
 
 /** Least to most strict: a later one shows a friend less. */
-const VISIBILITY_STRICTNESS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
+export const VISIBILITY_STRICTNESS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
 
 /**
  * The merged series' sharing: the strictest source's visibility, and a place

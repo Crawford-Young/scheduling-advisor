@@ -1,0 +1,208 @@
+import { and, asc, eq, exists, inArray, isNull, sql, type AnyColumn, type SQL } from 'drizzle-orm'
+import type { BatchItem } from 'drizzle-orm/batch'
+import { alias } from 'drizzle-orm/pg-core'
+import { db } from '@/db'
+import {
+  events,
+  eventSeries,
+  seriesMergeEvents,
+  seriesMerges,
+  type SeriesMergeSource,
+} from '@/db/schema'
+import type { Visibility } from '@/lib/schemas/visibility'
+import { VISIBILITY_STRICTNESS, type MergedSharing } from '@/lib/series-merge'
+
+// The sharing half of a series merge and its Undo (cybond-specs#57,
+// docs/agents/series-and-habits.md): moved sessions take the merged series'
+// sharing, never a looser one, and Undo gives each its own back. A PLAIN
+// module like the merge's core (src/server/core/series-merge.ts), which runs
+// these statements inside its batches: every one binds `user_id = userId`.
+
+/**
+ * The stricter of two visibility levels. A level's rank is its place in the
+ * list, least to most strict; one Postgres does not find there ranks as the
+ * strictest, so it never loosens the other.
+ */
+function stricter(one: SQL | AnyColumn, other: SQL | AnyColumn): SQL<Visibility> {
+  const levels = sql.raw(`array[${VISIBILITY_STRICTNESS.map((level) => `'${level}'`).join(', ')}]`)
+  const strictest = sql.raw(String(VISIBILITY_STRICTNESS.length))
+  const rank = (level: SQL | AnyColumn): SQL =>
+    sql`coalesce(array_position(${levels}, ${level}), ${strictest})`
+  return sql<Visibility>`(${levels})[greatest(${rank(one)}, ${rank(other)})]`
+}
+
+/** Whose events merge `mergeId` moved: `userId`'s, by its records. */
+function movedEvents(userId: string, mergeId: string): SQL | undefined {
+  const recorded = db
+    .select({ id: seriesMergeEvents.eventId })
+    .from(seriesMergeEvents)
+    .where(and(eq(seriesMergeEvents.mergeId, mergeId), eq(seriesMergeEvents.kind, 'reparented')))
+  return and(eq(events.userId, userId), inArray(events.id, recorded))
+}
+
+/** An event's sharing, held to a series' (`sharing`): the stricter of the two, field by field. */
+function heldTo(sharing: MergedSharing): Record<keyof Omit<MergedSharing, 'mixed'>, SQL> {
+  return {
+    visibility: stricter(events.visibility, sql`${sharing.visibility}::text`),
+    locationVisible: sql`${events.locationVisible} and ${sharing.locationVisible}`,
+    descriptionVisible: sql`${events.descriptionVisible} and ${sharing.descriptionVisible}`,
+  }
+}
+
+/**
+ * Moves the events merge `mergeId` recorded onto `targetId`, each taking the
+ * stricter of its own sharing and the merged series' (`sharing`). In order:
+ * the events locked, so none is reshared in between; each one's sharing and
+ * stamp kept in its source's entry of the merge record (`sharingBefore`),
+ * which Undo restores from; the move, which leaves `updated_at` alone, so an
+ * event with its recorded stamp is one nobody has edited since.
+ */
+export function moveWithSharing(
+  userId: string,
+  mergeId: string,
+  targetId: string,
+  sharing: MergedSharing,
+): BatchItem<'pg'>[] {
+  const moved = movedEvents(userId, mergeId)
+  const before = sql`(select jsonb_agg(jsonb_build_object(
+      'eventId', ${events.id},
+      'visibility', ${events.visibility},
+      'locationVisible', ${events.locationVisible},
+      'descriptionVisible', ${events.descriptionVisible},
+      'updatedAt', ${events.updatedAt}) order by ${events.id})
+    from ${events}
+    where ${moved} and ${events.seriesId} = (source.entry ->> 'seriesId')::uuid)`
+  return [
+    db.select({ id: events.id }).from(events).where(moved).orderBy(asc(events.id)).for('update'),
+    db
+      .update(seriesMerges)
+      .set({
+        sources: eachSource(
+          sql`jsonb_build_object('sharingBefore', coalesce(${before}, '[]'::jsonb))`,
+        ),
+      })
+      .where(and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))),
+    db
+      .update(events)
+      .set({ seriesId: targetId, ...heldTo(sharing) })
+      .where(moved),
+  ]
+}
+
+/** A merge record's `sources` with `added` merged into every entry, in their order. */
+function eachSource(added: SQL): SQL<SeriesMergeSource[]> {
+  return sql<SeriesMergeSource[]>`(select jsonb_agg(source.entry || ${added} order by source.place)
+    from jsonb_array_elements(${seriesMerges.sources}) with ordinality as source (entry, place))`
+}
+
+/** Marks every entry of the standing merges into `seriesIds`: sharing was set through the merged series. */
+function sharingMark(userId: string, seriesIds: readonly string[], when?: SQL): BatchItem<'pg'> {
+  return db
+    .update(seriesMerges)
+    .set({ sources: eachSource(sql`'{"sharingSet": true}'::jsonb`) })
+    .where(
+      and(
+        eq(seriesMerges.userId, userId),
+        isNull(seriesMerges.undoneAt),
+        inArray(seriesMerges.targetSeriesId, [...seriesIds]),
+        when,
+      ),
+    )
+}
+
+/**
+ * Records that `userId` set the sharing of `seriesId` themselves, when it is a
+ * merged series: Undo then brings its sources back no looser than that. Its
+ * caller writes the series row AFTER this, so an Undo in between either sees
+ * the mark or leaves that write no series to change. Not a merged series: no row.
+ */
+export async function noteSharingSet(userId: string, seriesId: string): Promise<void> {
+  await sharingMark(userId, [seriesId])
+}
+
+/** Whether the merge recorded its events' sharing: one made before that undoes without it. */
+export function hasSharingRecord(sources: readonly SeriesMergeSource[]): boolean {
+  return sources.some((source) => source.sharingBefore !== undefined)
+}
+
+/**
+ * Undo's events, still on `targetId`: each the merge moved gets its recorded
+ * sharing back. One edited since (its stamp moved on) keeps the stricter of
+ * that and what it has now, as whatever it holds was written under that.
+ */
+export function eventSharingBack(
+  userId: string,
+  mergeId: string,
+  targetId: string,
+): BatchItem<'pg'> {
+  const before = sql`(select (item.entry ->> 'eventId')::uuid as event_id,
+      item.entry ->> 'visibility' as visibility,
+      (item.entry ->> 'locationVisible')::boolean as location_visible,
+      (item.entry ->> 'descriptionVisible')::boolean as description_visible,
+      item.entry -> 'updatedAt' as updated_at
+    from ${seriesMerges},
+      jsonb_array_elements(${seriesMerges.sources}) as source (entry),
+      jsonb_array_elements(source.entry -> 'sharingBefore') as item (entry)
+    where ${and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))}) as before`
+  const untouched = sql`to_jsonb(${events.updatedAt}) = before.updated_at`
+  const shown = (column: AnyColumn, recorded: SQL): SQL =>
+    sql`${recorded} and (${untouched} or ${column})`
+  return db
+    .update(events)
+    .set({
+      visibility: sql`case when ${untouched} then before.visibility else ${stricter(events.visibility, sql`before.visibility`)} end`,
+      locationVisible: shown(events.locationVisible, sql`before.location_visible`),
+      descriptionVisible: shown(events.descriptionVisible, sql`before.description_visible`),
+    })
+    .from(before)
+    .where(
+      and(
+        eq(events.userId, userId),
+        eq(events.seriesId, targetId),
+        sql`${events.id} = before.event_id`,
+      ),
+    )
+}
+
+/**
+ * Undo's sources, once sharing was set through the merged series
+ * (`noteSharingSet`): each takes the merged series' sharing, the strictest of
+ * them all while Undo is open, so what it generates later is no looser than
+ * the person set it, and the sessions the merge moved are held to it with
+ * their series. A source that is itself a merged series passes the mark on to
+ * its own merge. Without the mark none of these writes, and each source and
+ * session keeps its own.
+ */
+export function sourceSharingKept(
+  userId: string,
+  mergeId: string,
+  sourceIds: readonly string[],
+  sharing: MergedSharing,
+): BatchItem<'pg'>[] {
+  const { visibility, locationVisible, descriptionVisible } = sharing
+  // A second name, for a condition on this merge while others are written.
+  const thisMerge = alias(seriesMerges, 'this_merge')
+  const set = exists(
+    db
+      .select({ id: thisMerge.id })
+      .from(thisMerge)
+      .where(
+        and(
+          eq(thisMerge.id, mergeId),
+          eq(thisMerge.userId, userId),
+          sql`${thisMerge.sources} @> '[{"sharingSet": true}]'::jsonb`,
+        ),
+      ),
+  )
+  return [
+    db
+      .update(eventSeries)
+      .set({ visibility, locationVisible, descriptionVisible })
+      .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...sourceIds]), set)),
+    db
+      .update(events)
+      .set(heldTo(sharing))
+      .where(and(movedEvents(userId, mergeId), set)),
+    sharingMark(userId, sourceIds, set),
+  ]
+}

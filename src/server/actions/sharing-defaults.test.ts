@@ -33,6 +33,7 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 // The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
+vi.mock('@/server/series-merge-sharing', () => ({ noteSharingSet: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: {

@@ -46,6 +46,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { noteSharingSet } from '@/server/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -1353,6 +1354,13 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const reminderChanged =
     (merged.remindMinutesBefore ?? null) !== (current.remindMinutesBefore ?? null)
   const trackedChanged = merged.tracked !== current.tracked
+  if (
+    merged.visibility !== current.visibility ||
+    merged.locationVisible !== current.locationVisible ||
+    merged.descriptionVisible !== current.descriptionVisible
+  ) {
+    await noteSharingSet(userId, id)
+  }
 
   const now = new Date()
   // The regeneration window, floored at the series' first day (#202).

@@ -733,11 +733,24 @@ export const goalSeriesLinks = pgTable(
 // `event_series.updated_at` it records, kept for diagnosis only: the sweep
 // stamps the target, so undo compares the target's own fields, never this.
 
+/** One event a merge moved, its sharing before, and its naive stamp as Postgres writes it in JSON. */
+export interface MovedEventSharing {
+  readonly eventId: string
+  readonly visibility: (typeof events)['$inferSelect']['visibility']
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  readonly updatedAt: string
+}
+
 /** One merged source as it stood before the merge, instants as ISO strings. */
 export interface SeriesMergeSource {
   readonly seriesId: string
   readonly untilBefore: string | null
   readonly updatedAtBefore: string
+  /** Its moved events' sharing. Absent on a merge made before it was kept: Undo then leaves sharing alone. */
+  readonly sharingBefore?: readonly MovedEventSharing[]
+  /** Sharing was set through the merged series since, so Undo keeps it on this source. */
+  readonly sharingSet?: true
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const

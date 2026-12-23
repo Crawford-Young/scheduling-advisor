@@ -44,6 +44,7 @@ import {
   type SeriesRow,
 } from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { noteSharingSet } from '@/server/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
@@ -666,6 +667,13 @@ export async function updateSeriesOccurrencesFor(
   let updated: { id: string }[]
   let seriesWritten = true
   try {
+    if (
+      fields.visibility !== undefined ||
+      fields.locationVisible !== undefined ||
+      fields.descriptionVisible !== undefined
+    ) {
+      await noteSharingSet(userId, seriesId)
+    }
     if (Object.keys(seriesValues).length > 0) {
       // ONE batch (one transaction), the series row FIRST (#446): a sweep that
       // read the old row before it fails its guarded claim on the new

@@ -36,6 +36,7 @@ vi.mock('@/auth', () => ({
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+vi.mock('@/server/series-merge-sharing', () => ({ noteSharingSet: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, batch: mockBatch, delete: vi.fn() },
@@ -91,6 +92,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { SERIES_EDIT_FAILED } from '@/server/core/series-edit'
+import { noteSharingSet } from '@/server/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
@@ -1041,6 +1043,29 @@ describe('updateSeriesOccurrences — fixed', () => {
 })
 
 describe('updateSeriesOccurrences — fields', () => {
+  it.each([{ visibility: 'private' }, { locationVisible: false }, { descriptionVisible: false }])(
+    'notes that the series’ sharing was set, before the write: %o',
+    async (fields) => {
+      reads()
+      vi.mocked(noteSharingSet).mockImplementationOnce(async () => {
+        expect(mockBatch).not.toHaveBeenCalled()
+      })
+
+      expect(await updateSeriesOccurrences({ eventId: EVENT, fields })).toHaveProperty('data')
+
+      expect(vi.mocked(noteSharingSet).mock.calls).toEqual([['user-123', SERIES]])
+      expect(mockBatch).toHaveBeenCalled()
+    },
+  )
+
+  it('notes no sharing when none is sent', async () => {
+    reads()
+
+    await updateSeriesOccurrences({ eventId: EVENT, fields: { title: 'Gym' } })
+
+    expect(noteSharingSet).not.toHaveBeenCalled()
+  })
+
   it('writes the fields to the target rows and to the series row, both user-scoped', async () => {
     reads()
     const fields = {
