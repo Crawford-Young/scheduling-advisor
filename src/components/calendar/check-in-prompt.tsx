@@ -148,7 +148,8 @@ export function CheckInPrompt({
         </h2>
         <p className="text-muted-foreground text-sm">How did your day go?</p>
       </div>
-      {/* Outlined: the header's Add, below, is the screen's one filled button. */}
+      {/* Outlined, so it never competes with the header's filled Add below. The
+          floating session reminder keeps its own filled button. */}
       <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0">
         <Link href="/check-in?from=calendar">
           Check in

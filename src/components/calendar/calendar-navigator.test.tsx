@@ -64,7 +64,7 @@ const JOINED = [
   '[&>button]:rounded-none',
   '[&>button:first-child]:rounded-l',
   '[&>button:last-child]:rounded-r',
-  '[&>button:not(:first-child)]:-ml-px',
+  '[&>button:not(:first-child)]:border-l-0',
   '[&>button:focus-visible]:z-10',
   '[@media(hover:hover)]:[&>button:hover]:bg-secondary',
   '[@media(hover:hover)]:[&>button:hover]:text-foreground',

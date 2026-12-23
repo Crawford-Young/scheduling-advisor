@@ -159,15 +159,16 @@ const MOON_UNDER_WIDEST = '@min-[53rem]:hidden'
 
 /**
  * A row of buttons as one bordered control. Each button carries its own border,
- * overlapping its neighbour's by a pixel, so the row stays 44px tall; the focused
- * one is lifted so the next one never covers its ring. Hover is a neutral fill,
+ * but only the first a left one: overlapping two borders would take a pixel off
+ * the earlier button's 44px target. The focused one is lifted so the next one
+ * never covers its ring. Hover is a neutral fill,
  * not the outline button's solid accent, so Add stays the one filled button; it
  * needs a pointer that hovers, or a tapped button would stay filled.
  */
 const JOINED_GROUP = [
   'gap-0 [&>button]:relative [&>button]:rounded-none [&>button]:border [&>button]:border-input',
   '[&>button:first-child]:rounded-l [&>button:last-child]:rounded-r',
-  '[&>button:not(:first-child)]:-ml-px [&>button:focus-visible]:z-10',
+  '[&>button:not(:first-child)]:border-l-0 [&>button:focus-visible]:z-10',
   '[@media(hover:hover)]:[&>button:hover]:bg-secondary',
   '[@media(hover:hover)]:[&>button:hover]:text-foreground',
 ].join(' ')

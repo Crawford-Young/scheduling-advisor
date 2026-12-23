@@ -316,8 +316,14 @@ interface Box {
   readonly height: number
 }
 
-/** A header button's painted fill, and the width of the bar drawn along its foot. */
-async function paintOf(button: Locator): Promise<{ fill: string; bar: string }> {
+interface ButtonPaint {
+  /** The button's own background colour. */
+  readonly fill: string
+  /** The width of the bar drawn along its foot. */
+  readonly bar: string
+}
+
+async function paintOf(button: Locator): Promise<ButtonPaint> {
   return button.evaluate((el) => ({
     fill: getComputedStyle(el).backgroundColor,
     bar: getComputedStyle(el, '::after').borderBottomWidth,
@@ -340,6 +346,19 @@ function overlaps(a: Box, b: Box): boolean {
     a.y + a.height > b.y + EDGE_TOLERANCE_PX &&
     b.y + b.height > a.y + EDGE_TOLERANCE_PX
   )
+}
+
+/** Joined buttons touch but never overlap, which would take a pixel off a 44px target. */
+async function expectJoinedWithoutOverlap(group: Locator, label: string): Promise<void> {
+  const boxes = await group
+    .locator(':scope > button')
+    .evaluateAll((buttons) => buttons.map((el) => el.getBoundingClientRect().toJSON() as Box))
+  expect(boxes.length, `${label}: buttons`).toBeGreaterThan(1)
+  for (const [i, box] of boxes.slice(1).entries()) {
+    const before = boxes[i]!
+    const gap = Math.abs(box.x - (before.x + before.width))
+    expect(gap, `${label}: gap after button ${i + 1}`).toBeLessThan(EDGE_TOLERANCE_PX)
+  }
 }
 
 function contains(outer: Box, inner: Box): boolean {
@@ -379,6 +398,7 @@ test.describe('at 375px', () => {
           'Next',
           true,
         )
+        await expectJoinedWithoutOverlap(previous.locator('..'), 'the steps')
         await expectTapTarget(titleButton(page), 'the title')
         await expectTapTarget(viewMenu(page), 'the view menu')
         await expect(viewMenu(page)).toHaveAccessibleName(`Calendar view, ${VIEW_LABELS[view]}`)
@@ -1104,7 +1124,12 @@ for (const { width, folded, addLabel } of HEADER_TIERS) {
           await expect(sleep).toBeHidden()
         } else {
           await expect(viewMenu(page)).toBeHidden()
+          await expectJoinedWithoutOverlap(switcher, `${view}: the view switcher`)
         }
+        await expectJoinedWithoutOverlap(
+          row.getByRole('button', { name: /^Previous / }).locator('..'),
+          `${view}: the steps`,
+        )
         const add = page.getByRole('button', { name: 'Add', exact: true })
         await expect(add.getByText('Add')).toBeVisible({ visible: addLabel })
         const title = await boxOf(titleButton(page), 'the title')

@@ -279,9 +279,11 @@ describe('CheckInPrompt', () => {
     expect(dismissButton()).toHaveClass('size-11')
   })
 
-  it('leaves the one filled button to the calendar header', () => {
+  it('outlines the link, leaving the filled button to the calendar header', () => {
     renderPrompt()
-    expect(screen.getByRole('link', { name: 'Check in' })).not.toHaveClass('bg-primary')
+    const link = screen.getByRole('link', { name: 'Check in' })
+    expect(link).toHaveClass('border', 'border-input', 'bg-background')
+    expect(link).not.toHaveClass('bg-primary')
   })
 
   it('stops its clock when it unmounts', () => {
