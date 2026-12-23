@@ -1252,6 +1252,15 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
   })
 
+  // The label shows once the header has room for it (53rem); the name is the
+  // same word at every width, so the visible text is always in it (WCAG 2.5.3).
+  it('spells out Add beside its icon only in the widest header, under one name', () => {
+    renderWith([])
+    const add = screen.getByRole('button', { name: 'Add' })
+    expect(within(add).getByText('Add')).toHaveClass('@max-[53rem]:hidden')
+    expect(add).toHaveClass('h-11', 'w-11', '@min-[53rem]:w-auto')
+  })
+
   // #803: the header holds every control, so the cue is the only thing above
   // it: one row, 16px over the header, while the calendar is empty.
   it('sits in its own row above the header, 16px over it, with a decorative icon', () => {

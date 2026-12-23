@@ -148,7 +148,8 @@ export function CheckInPrompt({
         </h2>
         <p className="text-muted-foreground text-sm">How did your day go?</p>
       </div>
-      <Button asChild size="sm" className="min-h-11 shrink-0">
+      {/* Outlined: the header's Add, below, is the screen's one filled button. */}
+      <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0">
         <Link href="/check-in?from=calendar">
           Check in
           <LinkPendingReporter />

@@ -157,6 +157,37 @@ const SWITCHER_PADDING = '[&>button]:px-2 @min-[53rem]:[&>button]:px-3'
 const LABEL_WIDEST_ONLY = '@max-[53rem]:sr-only'
 const MOON_UNDER_WIDEST = '@min-[53rem]:hidden'
 
+/**
+ * A row of buttons as one bordered control. Each button carries its own border,
+ * overlapping its neighbour's by a pixel, so the row stays 44px tall; the focused
+ * one is lifted so the next one never covers its ring. Hover is a neutral fill,
+ * not the outline button's solid accent, so Add stays the one filled button; it
+ * needs a pointer that hovers, or a tapped button would stay filled.
+ */
+const JOINED_GROUP = [
+  'gap-0 [&>button]:relative [&>button]:rounded-none [&>button]:border [&>button]:border-input',
+  '[&>button:first-child]:rounded-l [&>button:last-child]:rounded-r',
+  '[&>button:not(:first-child)]:-ml-px [&>button:focus-visible]:z-10',
+  '[@media(hover:hover)]:[&>button:hover]:bg-secondary',
+  '[@media(hover:hover)]:[&>button:hover]:text-foreground',
+].join(' ')
+
+/**
+ * The chosen button of a joined group (the view showing, or a Today that is
+ * holding its column wide): a raised fill and an accent bar, not the library's
+ * solid accent, so Add stays the header's one filled button. The bar is a
+ * border, which forced colours keep.
+ */
+const MARKED_IN_GROUP = [
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:bg-secondary',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:text-foreground',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:absolute',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:inset-x-2',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:bottom-0',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:border-b-2',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:border-accent-text',
+].join(' ')
+
 // The switcher option that is showing now.
 const CHECKED_OPTION_SELECTOR = '[role="radio"][aria-checked="true"]'
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
@@ -477,10 +508,10 @@ export function CalendarNavigator({
         {/* One row at every width (#803): the steps, the title, the view
             controls and Add. */}
         <div className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'gap-2')}>
-          <div className={cn('flex shrink-0 items-center', !phone && 'gap-1')}>
+          <div className={cn('flex shrink-0 items-center', JOINED_GROUP, MARKED_IN_GROUP)}>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="icon"
               className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
               aria-label={`Previous ${noun}`}
@@ -504,7 +535,7 @@ export function CalendarNavigator({
             </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="icon"
               className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
               aria-label={`Next ${noun}`}
@@ -630,7 +661,13 @@ export function CalendarNavigator({
                 onClick={rememberRepick}
                 labels={SWITCHER_LABELS}
                 size="lg"
-                className={cn('shrink-0', WIDE_ONLY, SWITCHER_PADDING)}
+                className={cn(
+                  'shrink-0',
+                  JOINED_GROUP,
+                  MARKED_IN_GROUP,
+                  WIDE_ONLY,
+                  SWITCHER_PADDING,
+                )}
               />
               {/* The switch is named by its aria-label at every width; the
                   visible label is the text from 53rem and a moon under it. */}
