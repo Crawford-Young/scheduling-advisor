@@ -109,6 +109,22 @@ describe('FormSheet', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus())
   })
 
+  it('selects the text it opens on, so typing replaces it', async () => {
+    const user = userEvent.setup()
+    renderSheet({
+      children: <input aria-label="Title" defaultValue="Dentist" />,
+    })
+    const title = screen.getByRole('textbox', { name: 'Title' })
+    await waitFor(() => expect(title).toHaveFocus())
+    await user.keyboard('Gym')
+    expect(title).toHaveValue('Gym')
+  })
+
+  it('marks its panel, so toasts rise over the footer', () => {
+    renderSheet()
+    expect(screen.getByRole('dialog')).toHaveAttribute('data-form-sheet')
+  })
+
   it('skips a field that takes no focus', async () => {
     renderSheet({
       children: (

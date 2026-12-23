@@ -68,6 +68,8 @@ export function FormSheet({
     if (field == null) return
     event.preventDefault()
     field.focus()
+    // As a dialog does: typing replaces the title it opens on.
+    if (field instanceof HTMLInputElement) field.select()
   }
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>

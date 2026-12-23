@@ -211,13 +211,20 @@ html:has([data-intro-splash]) [class*='vt-cy-'],
 }
 
 /* A form sheet (`FormSheet`) has its Save in the corner toasts use, and stays open when
-   a save is refused: they rise over its footer, which stacks its two buttons below `sm`. */
+   a save is refused: they rise over its footer, which stacks a note line and its two
+   buttons below `sm`. */
+:root {
+  --form-sheet-footer: 10rem;
+}
 body:has([data-form-sheet]) [data-sonner-toaster][data-y-position='bottom'][data-x-position] {
-  bottom: calc(env(safe-area-inset-bottom) + 8.5rem);
+  bottom: calc(var(--form-sheet-footer) + env(safe-area-inset-bottom));
 }
 @media (width >= 40rem) {
+  :root {
+    --form-sheet-footer: 5.5rem;
+  }
   body:has([data-form-sheet]) [data-sonner-toaster][data-y-position='bottom'][data-x-position] {
-    bottom: max(5.5rem, calc(var(--reminder-dock-top, 0px) + 0.5rem));
+    bottom: max(var(--form-sheet-footer), calc(var(--reminder-dock-top, 0px) + 0.5rem));
   }
 }
 
