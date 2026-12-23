@@ -268,6 +268,25 @@ describe('someone who already has an account', () => {
     })
   })
 
+  it('gets nothing from a second Google account signed in while they are', async () => {
+    await existingUser()
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    const other = { ...ada, sub: 'google-other', email: 'other@example.test' }
+    await signInWithGoogle(engine, other, browser)
+
+    const now = (await engine.readSession(browser.headers())).session?.user.id
+    expect(now).not.toBe(OWNER)
+    const signIns = (await readAccounts()).map((row) => [row.providerAccountId, row.userId])
+    expect(signIns).toHaveLength(2)
+    expect(signIns).toEqual(
+      expect.arrayContaining([
+        [ada.sub, OWNER],
+        [other.sub, now],
+      ]),
+    )
+  })
+
   it('is comped at the next sign-in after the address is listed', async () => {
     await existingUser({ email: 'comped@example.test' })
     await signInWithGoogle(engine, { ...ada, email: 'comped@example.test' })

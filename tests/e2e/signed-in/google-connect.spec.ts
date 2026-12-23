@@ -7,7 +7,9 @@ import {
   deleteUser,
   googleAccountOf,
   googleConnectionOf,
+  googleSignInsOf,
   seedGoogleImportUser,
+  userIdByEmail,
 } from '../support/database'
 import {
   E2E_TIMEZONE,
@@ -16,7 +18,11 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
-import { FAKE_GOOGLE_ACCOUNT_COOKIE, FAKE_GOOGLE_REVOKED_TOKEN } from '../support/fake-google.mjs'
+import {
+  FAKE_GOOGLE_ACCOUNT_COOKIE,
+  FAKE_GOOGLE_REVOKED_TOKEN,
+  fakeGoogleEmailOf,
+} from '../support/fake-google.mjs'
 
 // cybond-specs#63: a Google Calendar connection apart from the sign-in, against
 // the fake Google (support/fake-google.mjs). Each test signs in as its own user.
@@ -87,6 +93,9 @@ test('connects a calendar of another Google account, and disconnecting keeps the
     providerAccountId: calendarAccount,
     status: 'active',
   })
+  // It is a calendar and nothing more: it signs nobody in, here or to an account of its own.
+  expect(await googleSignInsOf(userId)).toEqual([googleAccountOf(userId)])
+  expect(await userIdByEmail(fakeGoogleEmailOf(calendarAccount))).toBeNull()
 
   // A refused connect's words go with the calendar they were about.
   await page.goto('/settings?connect=other-account#integrations')
@@ -120,7 +129,8 @@ test.describe('a calendar whose access was taken away', () => {
         .toBe('reconnect_needed')
 
       await page.goto('/calendar')
-      await expect(page.getByText(STOPPED)).toBeVisible()
+      // The streamed page is in the document twice for a moment, the arriving copy hidden.
+      await expect(page.getByText(STOPPED).filter({ visible: true })).toBeVisible()
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })
