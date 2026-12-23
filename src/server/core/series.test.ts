@@ -121,6 +121,10 @@ vi.mock('@/db/schema', () => ({
     durationMin: 'eventSeries.durationMin',
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
+    visibility: 'eventSeries.visibility',
+    locationVisible: 'eventSeries.locationVisible',
+    descriptionVisible: 'eventSeries.descriptionVisible',
+    details: 'eventSeries.details',
     dayVariants: 'eventSeries.dayVariants',
   },
 }))
@@ -828,6 +832,16 @@ describe('updateSeriesFor', () => {
             isNull('eventSeries.timeZone'),
             { op: 'eq', col: 'eventSeries.until', val: new Date('2026-06-01') },
             { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+          ],
+        },
+        // The planned rows take the sharing read with it.
+        {
+          op: 'and',
+          args: [
+            { op: 'eq', col: 'eventSeries.visibility', val: 'private' },
+            { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+            { op: 'eq', col: 'eventSeries.descriptionVisible', val: false },
+            { op: 'eq', col: 'eventSeries.details', val: [] },
           ],
         },
       ],
@@ -2872,6 +2886,22 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
       },
     ],
   }
+  /** The same, for a write of the variants: the sharing as read too. */
+  const GUARDED_BY_SHARING_AS_READ = {
+    op: 'and',
+    args: [
+      ...GUARDED_BY_RULE_AS_READ.args,
+      {
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'eventSeries.visibility', val: 'private' },
+          { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+          { op: 'eq', col: 'eventSeries.descriptionVisible', val: false },
+          { op: 'eq', col: 'eventSeries.details', val: [] },
+        ],
+      },
+    ],
+  }
   /** The commit point's select: the series row, dividing by zero unless this transaction wrote it. */
   const HELD = {
     held: {
@@ -2928,7 +2958,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow() })
     expect(ruleColumnsWritten()).toEqual(['dayVariants'])
     expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining({ dayVariants }))
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_RULE_AS_READ)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_SHARING_AS_READ)
     const [sent] = mockBatch.mock.calls[0]!
     expect(sent).toHaveLength(2)
     expect(sent[1]).toBe(mockSelectWhere.mock.results[1]!.value)

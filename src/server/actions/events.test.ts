@@ -54,6 +54,11 @@ vi.mock('@/db/schema', () => ({
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
@@ -803,7 +808,8 @@ describe('updateEvent', () => {
       expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details: DETAILS }))
     })
 
-    it('keeps the stored Shared of a block the save does not name as changed', async () => {
+    // What it comes to: `tests/integration/series-sharing-open-form.pg.test.ts`.
+    it('works out the Shared of a block it does not name as changed in SQL', async () => {
       const [block] = DETAILS
       mockSelectLimit.mockResolvedValue([
         eventRow({ details: [{ ...block, label: 'Old', shared: false }] }),
@@ -811,7 +817,7 @@ describe('updateEvent', () => {
       await updateEvent({ id: VALID_ID, details: DETAILS, detailsSharedChanged: [] })
 
       const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-      expect(written.details).toEqual([{ ...block, shared: false }])
+      expect(written.details).toMatchObject({ op: 'sql' })
       expect(written).not.toHaveProperty('detailsSharedChanged')
 
       await updateEvent({ id: VALID_ID, details: DETAILS, detailsSharedChanged: ['c1'] })

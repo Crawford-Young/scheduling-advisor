@@ -1,19 +1,19 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
-import { keepStoredShared } from '@/lib/changed-sharing'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
-import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
   MAX_TITLE_LENGTH,
   createEventSchema,
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
+import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
@@ -25,7 +25,6 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
 export type EventRow = (typeof events)['$inferSelect']
-type EventInsert = (typeof events)['$inferInsert']
 interface EventSaved {
   readonly data: EventRow
 }
@@ -246,7 +245,7 @@ export async function updateEventFor(
   // sibling lookup. Only explicitly-provided keys are written (undefined =
   // "leave unchanged"), so a partial payload from e.g. a fixed toggle never
   // clobbers unrelated fields.
-  const updateValues: Partial<EventInsert> = { updatedAt: new Date() }
+  const updateValues: PgUpdateSetSource<typeof events> = { updatedAt: new Date() }
   if (fields.title !== undefined) updateValues.title = fields.title
   if (fields.description !== undefined) updateValues.description = fields.description
   if (fields.location !== undefined) updateValues.location = fields.location
@@ -268,13 +267,14 @@ export async function updateEventFor(
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.
-  // A form's keeps the stored Shared of the blocks it did not change.
+  // A form's keeps the Shared of the blocks it did not change, read from the row
+  // as it is written, so one unshared since `current` was read stays so.
   if (fields.details !== undefined) {
-    updateValues.details = keepStoredShared(
-      fields.details,
-      parseStoredDetails(current.details, 'event'),
-      fields.detailsSharedChanged,
-    )
+    const kept = keptBlockIds(fields.details, fields.detailsSharedChanged)
+    updateValues.details =
+      kept.length === 0
+        ? fields.details
+        : withStoredShared(blocksSql(fields.details), events.details, kept)
   }
   if (fields.remindMinutesBefore !== undefined) {
     updateValues.remindMinutesBefore = fields.remindMinutesBefore

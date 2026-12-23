@@ -320,25 +320,22 @@ describe('"All in series" and what the other sessions keep', () => {
       stored({ series: { details: [note(false)] }, edited: { details: [note(true)] } })
       await save({ details: [{ ...note(true), text: 'Towels' }], detailsSharedChanged: [] })
 
-      const list = blockList([{ ...note(false), text: 'Towels' }])
-      expect(seriesUpdate().params).toContain(list)
-      const [{ set, call }, ...others] = occurrenceUpdates() as [{ set: string; call: Call }]
+      // The list as sent, its flags worked out from the rows as they are written:
+      // the edited row's blocks, then the series', then each session's own.
+      const list = blockList([{ ...note(true), text: 'Towels' }])
       const flags =
         /\(select jsonb_agg\(case when .*? then block \|\| '\{"shared": false\}'::jsonb when .*? then block \|\| '\{"shared": true\}'::jsonb else block end order by place\)/g
-      expect(set.match(flags)).toHaveLength(2)
-      const ids = blockList(['n1'])
-      expect(call.params.slice(0, 7)).toEqual([EVENT, ids, ids, list, ids, ids, list])
+      const { sql, params } = seriesUpdate()
+      expect(params).toContain(list)
+      expect(sql.match(flags)).toHaveLength(2)
+      expect(sql).toContain('select "events"."details" from "events" where')
+      const [{ set }, ...others] = occurrenceUpdates() as [{ set: string; call: Call }]
+      expect(set.match(flags)).toHaveLength(6)
+      expect(set).toContain('select "event_series"."details" from "event_series" where')
       // It switched nothing off.
       expect(others).toEqual([])
       expect(set).not.toContain('shared_changed')
       expect(seriesUpdate().sql).not.toContain('shared_changed')
-    })
-
-    it('a block the series has not: the edited session’s flag; one neither has: as sent', async () => {
-      stored({ series: { details: [] }, edited: { details: [note(false)] } })
-      await save({ details: [note(true), note(true, 'new')], detailsSharedChanged: [] })
-
-      expect(seriesUpdate().params).toContain(blockList([note(false), note(true, 'new')]))
     })
 
     it('a block it named goes on or off as sent, and one switched off reaches the other rows', async () => {

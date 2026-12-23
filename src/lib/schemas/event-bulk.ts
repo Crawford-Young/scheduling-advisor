@@ -136,9 +136,13 @@ export const updateSeriesOccurrencesSchema = z
       new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
     { message: 'endAt must be after startAt', path: ['endAt'] },
   )
-  .refine((u) => u.startAt !== undefined || Object.keys(u.fields ?? {}).length > 0, {
-    message: 'Nothing to change',
-  })
+  // `detailsSharedChanged` names blocks in `details`; it changes nothing alone.
+  .refine(
+    (u) =>
+      u.startAt !== undefined ||
+      Object.keys(u.fields ?? {}).some((key) => key !== 'detailsSharedChanged'),
+    { message: 'Nothing to change' },
+  )
 
 export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSchema>
 

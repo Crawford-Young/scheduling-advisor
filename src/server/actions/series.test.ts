@@ -1207,7 +1207,8 @@ describe('updateSeries', () => {
     })
 
     const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    expect(written.details).toEqual([note('n1', false), note('n2', true)])
+    // Worked out in SQL: `tests/integration/series-sharing-open-form.pg.test.ts`.
+    expect(written.details).toMatchObject({ op: 'sql' })
     expect(written.dayVariants).toEqual([
       { weekday: 1, details: [note('n1', true), note('n2', false)] },
       { weekday: 2, details: [note('n1', true), note('n2', false)] },

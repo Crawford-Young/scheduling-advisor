@@ -7,6 +7,7 @@ import { events, eventSeries } from '@/db/schema'
 import { and, count, eq, exists, gt, gte, lte, ne, notExists, or, sql } from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -49,6 +50,13 @@ import {
 } from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
+import {
+  blocksSql,
+  isOneOf,
+  keptBlockIds,
+  withBlocksUnshared,
+  withStoredShared,
+} from '@/server/core/shared-blocks'
 import { planSeriesGeneration } from '@/server/generation'
 import {
   importedSkipSlots,
@@ -268,21 +276,6 @@ export function sharingCarry(
     )
 }
 
-/** Whether `block` (`withBlocksUnshared`) is one of those `blockIds` names. */
-export function isOneOf(blockIds: readonly string[]): SQL {
-  return sql`${JSON.stringify(blockIds)}::jsonb @> jsonb_build_array(block -> 'id')`
-}
-
-/**
- * The blocks of `list` (jsonb) in their order, `shared` off on each `block` that
- * `unshared` holds for, and on where `shared` does.
- */
-export function withBlocksUnshared(list: Column | SQL, unshared: SQL, shared?: SQL): SQL {
-  const on =
-    shared === undefined ? sql`` : sql` when ${shared} then block || '{"shared": true}'::jsonb`
-  return sql`(select jsonb_agg(case when ${unshared} then block || '{"shared": false}'::jsonb${on} else block end order by place) from jsonb_array_elements(${list}) with ordinality as listed(block, place))`
-}
-
 /** This series' fixed occurrences, whatever their status or time. */
 function fixedOccurrences(seriesId: string, userId: string): SQL {
   return allOf(eq(events.seriesId, seriesId), eq(events.userId, userId), eq(events.fixed, true))
@@ -336,6 +329,20 @@ export function ruleAsRead(read: SeriesRule): SQL {
     sameAs(eventSeries.timeZone, read.timeZone),
     sameAs(eventSeries.until, read.until),
     eq(eventSeries.dayVariants, read.dayVariants),
+  )
+}
+
+/**
+ * The series row still holds the sharing as `read`, for a write that copies it
+ * onto rebuilt rows or a weekday's first own blocks. Beside `ruleAsRead`, so
+ * `ruleWriteHeld` fails the batch on either.
+ */
+function seriesSharingAsRead(read: SeriesRow): SQL {
+  return allOf(
+    eq(eventSeries.visibility, read.visibility),
+    eq(eventSeries.locationVisible, read.locationVisible),
+    eq(eventSeries.descriptionVisible, read.descriptionVisible),
+    eq(eventSeries.details, read.details),
   )
 }
 
@@ -467,6 +474,31 @@ function variantsKeepingShared(
     const ids = changed.find(on)?.ids ?? []
     return { ...variant, details: keepStoredShared(variant.details, before, ids) }
   })
+}
+
+/**
+ * The sharing a save with no rule change writes on the series row: what was
+ * sent alone, so a part made stricter since the read stands. A block `changed`
+ * does not name keeps its Shared as the row has it when it is written.
+ */
+function sentSharing(
+  { visibility, locationVisible, descriptionVisible, details }: Partial<Sharing>,
+  changed: readonly string[] | undefined,
+): PgUpdateSetSource<typeof eventSeries> {
+  const kept = keptBlockIds(details ?? [], changed)
+  return {
+    ...(visibility === undefined ? {} : { visibility }),
+    ...(locationVisible === undefined ? {} : { locationVisible }),
+    ...(descriptionVisible === undefined ? {} : { descriptionVisible }),
+    ...(details === undefined
+      ? {}
+      : {
+          details:
+            kept.length === 0
+              ? [...details]
+              : withStoredShared(blocksSql(details), eventSeries.details, kept),
+        }),
+  }
 }
 
 /**
@@ -1347,10 +1379,13 @@ async function editRule(
       db
         .update(eventSeries)
         .set({ ...values, generatedThrough: mark, updatedAt: SERIES_STAMP })
-        .where(allOf(ownSeriesRow(seriesId, userId), ruleAsRead(current)))
+        .where(
+          allOf(ownSeriesRow(seriesId, userId), ruleAsRead(current), seriesSharingAsRead(current)),
+        )
         .returning(),
-      // The commit point (#851): a rule edited since `current` was read fails
-      // the batch here, before any occurrence write, and rolls it all back.
+      // The commit point (#851): a rule, or sharing the planned rows were given,
+      // edited since `current` was read fails the batch here, before any
+      // occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
       ...(read.length > 0 ? [sharingAsRead(removed, read)] : []),
       db.delete(events).where(removed),
@@ -1461,7 +1496,7 @@ async function editRule(
 async function carryToOccurrences(
   userId: string,
   read: SeriesRow,
-  values: Partial<SeriesInsert>,
+  values: PgUpdateSetSource<typeof eventSeries>,
   now: Date,
   change: OccurrenceChange,
 ): Promise<SeriesResult> {
@@ -1470,8 +1505,9 @@ async function carryToOccurrences(
     // Built before the batch: a missing part throws with nothing sent.
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
     const { cut } = change.fills
+    const variantsWritten = values.dayVariants !== undefined
     const asRead =
-      values.dayVariants !== undefined ||
+      variantsWritten ||
       change.fills.days.length > 0 ||
       change.fills.base.length > 0 ||
       (cut !== null && cut.blocks.length > 0)
@@ -1480,7 +1516,11 @@ async function carryToOccurrences(
       .set({ ...values, updatedAt: SERIES_STAMP })
       .where(
         asRead
-          ? allOf(ownSeriesRow(seriesId, userId), ruleAsRead(read))
+          ? allOf(
+              ownSeriesRow(seriesId, userId),
+              ruleAsRead(read),
+              ...(variantsWritten ? [seriesSharingAsRead(read)] : []),
+            )
           : ownSeriesRow(seriesId, userId),
       )
       .returning()
@@ -1703,14 +1743,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     description: merged.description ?? null,
     location: merged.location ?? null,
     color: merged.color ?? null,
-    visibility: merged.visibility,
-    locationVisible: merged.locationVisible,
-    descriptionVisible: merged.descriptionVisible,
     tracked: merged.tracked,
     weeklyTarget: merged.weeklyTarget ?? null,
     fixed: merged.fixed,
     remindMinutesBefore: merged.remindMinutesBefore ?? null,
-    ...(merged.details !== undefined ? { details: merged.details } : {}),
     // The series row only: switching it off leaves the person's items where they are (#758).
     ...(usesGear !== undefined ? { usesGear } : {}),
   }
@@ -1753,7 +1789,15 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       until: merged.until ?? null,
       dayVariants: merged.dayVariants,
     }
-    const values = { ...fillValues, ...ruleValues }
+    // The rebuilt rows take this sharing too, so it is written only as read
+    // (`seriesSharingAsRead`).
+    const sharing: Partial<SeriesInsert> = {
+      visibility: merged.visibility,
+      locationVisible: merged.locationVisible,
+      descriptionVisible: merged.descriptionVisible,
+      ...(merged.details !== undefined ? { details: merged.details } : {}),
+    }
+    const values = { ...fillValues, ...sharing, ...ruleValues }
     const edited = await editRule(userId, current, values, editWindow, now, day, fills)
     if ('error' in edited) return edited
     updated = edited.data
@@ -1763,7 +1807,11 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     // (#922). The variants alone may change here (a title, a description or
     // details), and are written guarded (`carryToOccurrences`).
     const variantsChanged = !isDeepStrictEqual(merged.dayVariants, current.dayVariants)
-    const values = variantsChanged ? { ...fillValues, dayVariants: merged.dayVariants } : fillValues
+    const values: PgUpdateSetSource<typeof eventSeries> = {
+      ...fillValues,
+      ...sentSharing(fields, detailsSharedChanged),
+      ...(variantsChanged ? { dayVariants: merged.dayVariants } : {}),
+    }
     if (
       fixedChanged ||
       reminderChanged ||
