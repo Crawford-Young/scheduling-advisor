@@ -463,6 +463,13 @@
       "when": 1797994231004,
       "tag": "0065_connections",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1797999207595,
+      "tag": "0066_auth_engine",
+      "breakpoints": true
     }
   ]
 }

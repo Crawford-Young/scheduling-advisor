@@ -37,7 +37,11 @@ import type { CheckInResults } from '@/lib/schemas/session-plan'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { McpScope } from '@/server/mcp/actor'
 
-// ── Auth.js v5 required tables ────────────────────────────────────────────────
+// ── Sign-in tables ─────────────────────────────────────────────────────────────
+// Better Auth (src/server/auth) reads and writes `users`, `accounts` and
+// `auth_sessions`. `sessions` and `verification_tokens` belong to Auth.js, the
+// engine before it: kept, with every column it wrote, so that a deploy rolled
+// back to it still signs people in (docs/agents/auth-and-google.md).
 
 export const users = pgTable('users', {
   id: text('id')
@@ -45,7 +49,12 @@ export const users = pgTable('users', {
     .$defaultFn(() => crypto.randomUUID()),
   name: text('name'),
   email: text('email').notNull().unique(),
+  // Auth.js's stamp, which it never set for a Google sign-in. Read by nothing;
+  // `emailIsVerified` is the one to ask.
   emailVerified: timestamp('email_verified', { mode: 'date' }),
+  // The provider said this address belongs to the person. False until the next
+  // sign-in for anyone who joined before migration 0066.
+  emailIsVerified: boolean('email_is_verified').notNull().default(false),
   image: text('image'),
   timezone: text('timezone').notNull().default('UTC'),
   username: text('username').unique(),
@@ -74,15 +83,25 @@ export const users = pgTable('users', {
     .notNull()
     .default('km'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
 })
 
+// A way to sign in: which provider account opens which Cybond account. The
+// token columns are only the calendars connected before `connections` existed.
 export const accounts = pgTable(
   'accounts',
   {
+    id: text('id')
+      .notNull()
+      .unique()
+      .default(sql`gen_random_uuid()`)
+      .$defaultFn(() => crypto.randomUUID()),
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    type: text('type').notNull(),
+    type: text('type')
+      .notNull()
+      .$defaultFn(() => 'oidc'),
     provider: text('provider').notNull(),
     providerAccountId: text('provider_account_id').notNull(),
     refresh_token: text('refresh_token'),
@@ -92,8 +111,28 @@ export const accounts = pgTable(
     scope: text('scope'),
     id_token: text('id_token'),
     session_state: text('session_state'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   (account) => [primaryKey({ columns: [account.provider, account.providerAccountId] })],
+)
+
+// One signed-in browser. No IP address and no browser name is kept.
+export const authSessions = pgTable(
+  'auth_sessions',
+  {
+    id: text('id')
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    token: text('token').notNull().unique(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [index('auth_sessions_user_id_idx').on(t.userId)],
 )
 
 export const sessions = pgTable('sessions', {
