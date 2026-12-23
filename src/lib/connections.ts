@@ -21,10 +21,14 @@ export const CONNECT_PARAM = 'connect'
 
 /**
  * Why a connect ended without a new grant. The words stay true for a person who
- * was reconnecting, or adding access, and still has what they had. `cancelled`: they said no.
- * `no-access`: they agreed to less than Cybond needs. `other-account`: another
- * account is connected already. `expired`: it took too long, or the answer was
- * not for this person. `failed`: anything else.
+ * was reconnecting, or adding access, and still has what they had.
+ * - `cancelled`: they said no.
+ * - `no-access`: they agreed to less than Cybond needs.
+ * - `other-account`: another account is connected already, and works.
+ * - `other-needs-reconnect`: another account is connected, and does not work.
+ * - `not-saved`: Google agreed, and Cybond could not store it.
+ * - `expired`: it took too long, or the answer was not for this person.
+ * - `failed`: anything else.
  */
 const CONNECT_NOTICES = {
   cancelled: 'You cancelled at Google, so nothing changed.',
@@ -32,6 +36,9 @@ const CONNECT_NOTICES = {
     'Cybond needs every permission it asks Google for, so nothing changed. Connect again and leave each box ticked.',
   'other-account':
     'That is a different Google account from the one you connected. To change accounts, disconnect Google Calendar first.',
+  'other-needs-reconnect':
+    'Your calendar connection to another Google account needs reconnecting. Reconnect it or disconnect it first.',
+  'not-saved': "Couldn't save your calendar connection. Try again.",
   expired: 'That Google connection request is no longer valid, so nothing changed. Try again.',
   failed: 'Could not connect Google Calendar. Try again.',
 } as const

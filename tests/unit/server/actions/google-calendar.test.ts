@@ -13,15 +13,19 @@ vi.mock('@/auth', () => ({ auth: mockAuth }))
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockDisconnectLimit = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/redis', () => ({
+  redis: { set: () => Promise.resolve('OK'), eval: () => Promise.resolve(1) },
   ratelimit: { limit: mockLimit },
   googleDisconnectRatelimit: { limit: mockDisconnectLimit },
 }))
 const mockGetConnection = vi.hoisted(() => vi.fn())
 const mockDelete = vi.hoisted(() => vi.fn())
 vi.mock('@/server/mfa/actor', () => ({ mustConfirm: mockMustConfirm }))
+const mockInUse = vi.hoisted(() => vi.fn())
 vi.mock('@/server/connections/store', () => ({
   getConnection: mockGetConnection,
   deleteGoogleConnection: mockDelete,
+  isGoogleCalendarInUse: mockInUse,
+  markGoogleAccountEnded: vi.fn(),
 }))
 const mockSetCookie = vi.hoisted(() => vi.fn())
 vi.mock('next/headers', () => ({ cookies: () => Promise.resolve({ set: mockSetCookie }) }))
@@ -67,7 +71,8 @@ function asked(): { scope: string; userId: string; returnTo: string; verifier: s
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS_READ = 'https://www.googleapis.com/auth/calendar.events.readonly'
 /** What the store answers for the grants it let go. */
-const forgot = (tokens: readonly string[]) => ({ tokens, unknown: false })
+const forgot = (tokens: readonly string[]) =>
+  tokens.map((token, i) => ({ providerAccountId: `google-${i}`, token }))
 const LIST_READ = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
 
 describe('google-calendar actions', () => {
@@ -305,8 +310,12 @@ describe('google-calendar actions', () => {
       expect(mockFetch).not.toHaveBeenCalled()
       expect(mockDelete).toHaveBeenCalledOnce()
     })
-    it('says so when who else uses the account could not be told', async () => {
-      mockDelete.mockResolvedValue({ tokens: [], unknown: true })
+    it.each([
+      ['someone else uses the account', () => mockInUse.mockResolvedValueOnce(true)],
+      ['that could not be told', () => mockInUse.mockRejectedValueOnce(new Error('down'))],
+    ])('leaves the grant at Google, and says so, when %s', async (_case, given) => {
+      given()
+      mockDelete.mockResolvedValue(forgot([encryptToken('rt')]))
       expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true })
       expect(mockFetch).not.toHaveBeenCalled()
       expect(mockDisconnectImport).toHaveBeenCalled()

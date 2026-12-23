@@ -2,10 +2,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 // `connections` (cybond-specs#63) on a real Postgres: its rules, a calendar
 // that a sign-in connected, and what a disconnect leaves.
-// Every read, write and lock runs against Postgres; nothing is mocked but
-// `server-only`.
+// Every read and write runs against Postgres; a disconnect and a connect of one
+// Google account are in google-account-lock.pg.test.ts.
 
 vi.mock('server-only', () => ({}))
+vi.mock('@/lib/redis', () => ({ redis: { set: async () => 'OK', eval: async () => 1 } }))
 
 import { createCipheriv } from 'node:crypto'
 import { eq } from 'drizzle-orm'
@@ -17,6 +18,8 @@ import {
   deleteGoogleConnection,
   getConnection,
   isGoogleAccountHeld,
+  isGoogleCalendarInUse,
+  markGoogleAccountEnded,
   markReconnectNeeded,
   saveAccessToken,
   saveConnection,
@@ -81,9 +84,7 @@ function asRead(connection: Connection | null): ReadConnection {
 
 /** The tokens a disconnect hands back to revoke, in the clear. */
 async function forget(userId: string): Promise<string[]> {
-  const { tokens, unknown } = await deleteGoogleConnection(userId)
-  expect(unknown).toBe(false)
-  return tokens.map(decryptToken)
+  return (await deleteGoogleConnection(userId)).map(({ token }) => decryptToken(token))
 }
 
 beforeAll(async () => {
@@ -317,12 +318,60 @@ describe('saveConnection', () => {
     expect(await readConnections()).toMatchObject([{ providerAccountId: ACCOUNT }])
   })
 
-  it('is the truth from then on, whatever the sign-in still holds', async () => {
-    await signInRow({ refresh_token: encryptToken('sign-in') })
-    await saveConnection(grant)
+  // A disconnect by code that knows only `accounts` must find no second copy to leave behind.
+  it('takes the calendar off the sign-in of the same account, whose other fields stay', async () => {
+    await signInRow({
+      access_token: encryptToken('at'),
+      refresh_token: encryptToken('sign-in'),
+      id_token: 'kept',
+    })
+    await signInRow({ providerAccountId: 'google-b', refresh_token: 'v1:b' })
+    expect(await saveConnection(grant)).toBe(true)
+    const signIns = await readSignIns()
+    expect(signIns.find((row) => row.providerAccountId === ACCOUNT)).toMatchObject({
+      access_token: null,
+      refresh_token: null,
+      scope: IDENTITY_SCOPE,
+      id_token: 'kept',
+    })
+    expect(signIns.find((row) => row.providerAccountId === 'google-b')).toMatchObject({
+      refresh_token: 'v1:b',
+      scope: CONNECTED_SCOPE,
+    })
     const connection = await getConnection(OWNER, 'google')
     expect(connection!.id).not.toBeNull()
     expect(decryptToken(connection!.refreshToken!)).toBe('refresh')
+  })
+
+  it('leaves the sign-in’s calendar alone when another account connects just before', async () => {
+    await signInRow({ refresh_token: encryptToken('sign-in') })
+    const before = await readSignIns()
+    const ran = justBefore('insert into "connections"', () =>
+      db.insert(connections).values({
+        userId: OWNER,
+        provider: 'google',
+        providerAccountId: 'google-first',
+        refreshToken: encryptToken('first'),
+        scopes: CONNECTED_SCOPE,
+      }),
+    )
+    expect(await saveConnection(grant)).toBe(false)
+    expect(ran()).toBe(true)
+    expect(await readSignIns()).toEqual(before)
+  })
+
+  it('lets a Google account they sign in with replace another that needs a reconnect', async () => {
+    const other = { ...grant, providerAccountId: 'google-other' }
+    await saveConnection(other)
+    await signInRow({ scope: IDENTITY_SCOPE })
+    expect(await saveConnection(grant)).toBe(false)
+
+    await markReconnectNeeded(asRead(await getConnection(OWNER, 'google')))
+    expect(await saveConnection({ ...grant, providerAccountId: 'google-third' })).toBe(false)
+    expect(await saveConnection(grant)).toBe(true)
+    expect(await readConnections()).toMatchObject([
+      { providerAccountId: ACCOUNT, status: 'active' },
+    ])
   })
 })
 
@@ -375,26 +424,6 @@ describe('deleteGoogleConnection', () => {
     expect(tokens.sort()).toEqual(['b', 'refresh'])
   })
 
-  it('hands back nothing while another person has the same Google account connected', async () => {
-    await saveConnection(grant)
-    await saveConnection({ ...grant, userId: OTHER })
-    expect(await forget(OWNER)).toEqual([])
-    expect(await getConnection(OTHER, 'google')).toMatchObject({ status: 'active' })
-    expect(await forget(OTHER)).toEqual(['refresh'])
-  })
-
-  it('hands back one grant between two people who disconnect at the same time', async () => {
-    await saveConnection(grant)
-    await saveConnection({ ...grant, userId: OTHER })
-    const tokens: string[] = []
-    const ran = justBefore('delete from "connections"', async () => {
-      tokens.push(...(await forget(OTHER)))
-    })
-    tokens.push(...(await forget(OWNER)))
-    expect(ran()).toBe(true)
-    expect(tokens).toEqual(['refresh'])
-  })
-
   it('hands back the grant of a reconnect that lands just before the delete', async () => {
     const ran = justBefore('delete from "connections"', () =>
       saveConnection({ ...grant, refreshToken: 'newer' }),
@@ -402,29 +431,56 @@ describe('deleteGoogleConnection', () => {
     expect(await forget(OWNER)).toEqual(['newer'])
     expect(ran()).toBe(true)
   })
+})
 
-  it('counts neither a sign-in with no refresh token nor another provider', async () => {
+describe('isGoogleCalendarInUse', () => {
+  it('counts whoever still has it connected, one after the other', async () => {
+    await saveConnection(grant)
+    await saveConnection({ ...grant, userId: OTHER })
+    await forget(OWNER)
+    expect(await isGoogleCalendarInUse(ACCOUNT)).toBe(true)
+    await forget(OTHER)
+    expect(await isGoogleCalendarInUse(ACCOUNT)).toBe(false)
+  })
+
+  it('counts neither a sign-in with no refresh token, another provider nor another account', async () => {
     await signInRow({}, OTHER)
     await saveConnection({ ...grant, userId: OTHER, provider: 'outlook' })
-    await saveConnection(grant)
-    expect(await forget(OWNER)).toEqual(['refresh'])
+    await signInRow({ providerAccountId: 'google-b', refresh_token: encryptToken('b') })
+    expect(await isGoogleCalendarInUse(ACCOUNT)).toBe(false)
   })
 
-  it('counts a calendar a sign-in connected when its owner also has Outlook', async () => {
-    await signInRow({ refresh_token: 'old' }, OTHER)
-    await saveConnection({ ...grant, userId: OTHER, provider: 'outlook' })
-    await saveConnection(grant)
-    expect(await forget(OWNER)).toEqual([])
-  })
-
-  it('counts another person’s calendar their sign-in connected, until that stops working', async () => {
+  it('counts a calendar a sign-in connected, until that stops working', async () => {
     await signInRow({ refresh_token: encryptToken('theirs') }, OTHER)
-    await saveConnection(grant)
-    expect(await forget(OWNER)).toEqual([])
-
+    expect(await isGoogleCalendarInUse(ACCOUNT)).toBe(true)
     await markReconnectNeeded(asRead(await getConnection(OTHER, 'google')))
+    expect(await isGoogleCalendarInUse(ACCOUNT)).toBe(false)
+  })
+})
+
+describe('markGoogleAccountEnded', () => {
+  it('asks everyone with that Google account to reconnect, and nobody else', async () => {
     await saveConnection(grant)
-    expect(await forget(OWNER)).toEqual(['refresh'])
+    await signInRow({ refresh_token: encryptToken('sign-in') }, OTHER)
+    await markGoogleAccountEnded(ACCOUNT)
+    expect(await getConnection(OWNER, 'google')).toMatchObject({
+      status: 'reconnect_needed',
+      accessToken: null,
+      refreshToken: null,
+      expiresAt: null,
+    })
+    expect((await getConnection(OTHER, 'google'))?.status).toBe('reconnect_needed')
+
+    await saveConnection(grant)
+    await markGoogleAccountEnded('google-another')
+    expect((await getConnection(OWNER, 'google'))?.status).toBe('active')
+  })
+
+  it('leaves a calendar that was disconnected as it is', async () => {
+    await signInRow({ refresh_token: '' })
+    await markGoogleAccountEnded(ACCOUNT)
+    expect((await readSignIns())[0]?.refresh_token).toBe('')
+    expect(await getConnection(OWNER, 'google')).toBeNull()
   })
 })
 
