@@ -12,7 +12,7 @@ import { hasSecondStepSql } from './state'
 // without the session it opens, and a session never opened without the code.
 
 /** A column as the target of an insert or a `set`, where a qualified name is a syntax error. */
-const bare = (column: PgColumn): SQL => sql`${sql.identifier(column.name)}`
+export const bare = (column: PgColumn): SQL => sql`${sql.identifier(column.name)}`
 
 /** A write that returns `user_id` for the one row it accepted, or nothing. */
 export type Accepting = SQLWrapper
@@ -32,7 +32,7 @@ export async function passSession(accepting: Accepting, sessionId: string): Prom
 }
 
 /** Makes changes to one person's second steps wait for each other. First in every batch below. */
-function lockPerson(userId: string) {
+export function lockPerson(userId: string) {
   return db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update')
 }
 
@@ -46,7 +46,8 @@ export interface Added {
  * nothing. It is given a condition its write must carry: another device may
  * have added the first way since this session was read. The session it was added
  * from counts as passed; every other session has it to pass from now on.
- * Someone left with no recovery code gets ten.
+ * Someone left with no recovery code gets ten, and someone who had to set this
+ * up after a reset has.
  */
 export async function addSecondStep(
   userId: string,
@@ -61,6 +62,10 @@ export async function addSecondStep(
       passed as (
         update ${authSessions} set ${bare(authSessions.mfaPassedAt)} = now() from accepted
         where ${authSessions.id} = ${sessionId} and ${authSessions.userId} = accepted.user_id
+      ),
+      set_up as (
+        update ${users} set ${bare(users.mustSetUpMfa)} = false from accepted
+        where ${users.id} = accepted.user_id
       ),
       made as (
         insert into ${recoveryCodes} (${bare(recoveryCodes.codeHash)}, ${bare(recoveryCodes.userId)})

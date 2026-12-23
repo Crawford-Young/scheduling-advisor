@@ -28,13 +28,17 @@ const TABLE = 'connections'
 const IMPORTERS: readonly string[] = [
   'src/app/api/connect/google/callback/route.ts',
   'src/server/actions/google-calendar.ts',
+  'src/server/mfa/reset.ts',
   'src/server/outlook/oauth.ts',
   'src/server/queries/google-calendar-connection.ts',
   'src/server/services/impl/google-calendar.ts',
 ]
 
-/** The only file that may use the table itself. */
-const TABLE_USERS: readonly string[] = ['src/server/connections/store.ts']
+/** The only files that may use the table itself. */
+const TABLE_USERS: readonly string[] = [
+  'src/server/connections/forget.ts',
+  'src/server/connections/store.ts',
+]
 
 /** The whole-tree scan parses every source file; a loaded CI runner needs more than 5 s. */
 const SCAN_TIMEOUT_MS = 60_000
@@ -108,7 +112,7 @@ describe('connections stay on the server', () => {
   )
 
   it(
-    'only the store uses the table',
+    'only these use the table',
     () => {
       expect(relative(source.filter((file) => usesTable(nodesOf(file))))).toEqual(TABLE_USERS)
     },

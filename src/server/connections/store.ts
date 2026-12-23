@@ -6,7 +6,8 @@ import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-sc
 import { logger } from '@/lib/logger'
 import { TokenDecryptError, decryptToken, encryptToken } from '@/lib/token-crypto'
 
-// The one reader and writer of `connections` (cybond-specs#63). A PLAIN
+// The one reader and writer of `connections` (cybond-specs#63), but for the
+// reset, which empties it in a statement of its own (forget.ts). A PLAIN
 // server-only module, never 'use server': it returns live tokens, and every
 // `userId` must come from a verified identity. Tokens are encrypted here and
 // nowhere else, so no caller can store one in the clear.
@@ -224,6 +225,18 @@ export async function deleteGoogleConnection(userId: string): Promise<string[]> 
   for (const { account, token } of deleted) {
     if (token !== null) forgotten.set(account, token)
   }
+  return googleTokensToRevoke(userId, forgotten)
+}
+
+/**
+ * Of the tokens just forgotten, by Google account, those to revoke: none for an
+ * account someone still has connected, because Google's revoke ends the grant
+ * for all of them. Only right once the delete they came from is done.
+ */
+export async function googleTokensToRevoke(
+  userId: string,
+  forgotten: ReadonlyMap<string, string>,
+): Promise<string[]> {
   if (forgotten.size === 0) return []
   try {
     const inUse = await googleAccountsInUse([...forgotten.keys()])
