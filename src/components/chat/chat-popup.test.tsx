@@ -71,7 +71,8 @@ vi.mock('@/components/chat/chat-surface', () => ({
   }: MockChatSurfaceProps) => {
     // Like the real surface, the balance is seeded from the first render only.
     const [seededBalance] = React.useState(initialTokenBalance)
-    React.useEffect(() => {
+    // A layout effect: a passive one can run after a test has already read the count.
+    React.useLayoutEffect(() => {
       chatSurfaceMountCount += 1
     }, [])
     return (
