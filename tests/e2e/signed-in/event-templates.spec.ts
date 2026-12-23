@@ -185,7 +185,7 @@ async function openEditDialog(page: Page): Promise<Locator> {
 }
 
 async function openNewEventDialog(page: Page): Promise<Locator> {
-  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Event', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'New event' })
   await expect(dialog).toBeVisible()

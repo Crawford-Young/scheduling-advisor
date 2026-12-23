@@ -140,11 +140,11 @@ describe('IconTooltip', () => {
 
   it('stays closed while the button already shows its label as text', () => {
     render(
-      <IconTooltip label="New" isRedundant={() => true}>
-        <button type="button">New</button>
+      <IconTooltip label="Add" isRedundant={() => true}>
+        <button type="button">Add</button>
       </IconTooltip>,
     )
-    act(() => screen.getByRole('button', { name: 'New' }).focus())
+    act(() => screen.getByRole('button', { name: 'Add' }).focus())
 
     expect(screen.queryByRole('tooltip')).toBeNull()
   })

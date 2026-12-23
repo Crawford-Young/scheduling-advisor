@@ -96,7 +96,7 @@ interface CalendarNavigatorProps {
    */
   readonly showSleep: boolean
   readonly onShowSleepChange: (show: boolean) => void
-  /** The page's New menu, which the one-row header ends with at every width (#803). */
+  /** The page's Add menu, which the one-row header ends with at every width (#803). */
   readonly addMenu: React.ReactNode
   readonly children: (nav: CalendarNav) => React.ReactNode
 }
@@ -122,15 +122,6 @@ const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
  * `expandedDate` day counts. Day and Month keep a plain Today.
  */
 const TODAY_WIDENS: ReadonlySet<CalendarView> = new Set<CalendarView>(['3day', 'week'])
-
-/**
- * A segment of the joined Previous / Today / Next control. Each button lies over
- * the group's 1px border (its own is transparent and its hover fill stops short of
- * it), so the target is the full 44px. The focused one is raised, so a
- * neighbour never covers its ring.
- */
-const STEP_CLASS =
-  'h-11 -my-px shrink-0 rounded-none border-y border-transparent bg-clip-padding focus-visible:relative focus-visible:z-10'
 
 /**
  * A mouse hovering the title opens the month calendar after this pause, and
@@ -159,6 +150,38 @@ const NARROW_ONLY = '@min-[43rem]:hidden'
 const SWITCHER_PADDING = '[&>button]:px-2 @min-[53rem]:[&>button]:px-3'
 const LABEL_WIDEST_ONLY = '@max-[53rem]:sr-only'
 const MOON_UNDER_WIDEST = '@min-[53rem]:hidden'
+
+/**
+ * A row of buttons as one bordered control. Each button carries its own border,
+ * but only the first a left one: overlapping two borders would take a pixel off
+ * the earlier button's 44px target. The focused one is lifted so the next one
+ * never covers its ring. Hover is a neutral fill,
+ * not the outline button's solid accent, so Add stays the one filled button; it
+ * needs a pointer that hovers, or a tapped button would stay filled.
+ */
+const JOINED_GROUP = [
+  'gap-0 [&>button]:relative [&>button]:rounded-none [&>button]:border [&>button]:border-input',
+  '[&>button:first-child]:rounded-l [&>button:last-child]:rounded-r',
+  '[&>button:not(:first-child)]:border-l-0 [&>button:focus-visible]:z-10',
+  '[@media(hover:hover)]:[&>button:hover]:bg-secondary',
+  '[@media(hover:hover)]:[&>button:hover]:text-foreground',
+].join(' ')
+
+/**
+ * The chosen button of a joined group (the view showing, or a Today that is
+ * holding its column wide): a raised fill and an accent bar, not the library's
+ * solid accent, so Add stays the header's one filled button. The bar is a
+ * border, which forced colours keep.
+ */
+const MARKED_IN_GROUP = [
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:bg-secondary',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:text-foreground',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:absolute',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:inset-x-2',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:bottom-0',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:border-b-2',
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:border-accent-text',
+].join(' ')
 
 // The switcher option that is showing now.
 const CHECKED_OPTION_SELECTOR = '[role="radio"][aria-checked="true"]'
@@ -478,19 +501,19 @@ export function CalendarNavigator({
           viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
       <div className="@container flex min-w-0 grow flex-col">
         {/* One row at every width (#803): the steps, the title, the view
-            controls and New. */}
+            controls and Add. */}
         <div className={cn('mb-4 flex items-center', phone ? 'gap-0.5' : 'gap-2')}>
           <div
             role="group"
             aria-label="Move the date"
-            className="border-input flex h-11 shrink-0 rounded-md border"
+            className={cn('flex shrink-0 items-center', JOINED_GROUP, MARKED_IN_GROUP)}
           >
             <IconTooltip label={`Previous ${noun}`}>
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="icon"
-                className={cn(STEP_CLASS, '-ml-px w-11 rounded-l-md border-l')}
+                className="h-11 w-11"
                 aria-label={`Previous ${noun}`}
                 onClick={() => navigate(view, stepAnchor(view, anchor, -1))}
               >
@@ -499,12 +522,11 @@ export function CalendarNavigator({
             </IconTooltip>
             <Button
               type="button"
-              variant="ghost"
-              className={cn(
-                STEP_CLASS,
-                'border-x-input aria-pressed:bg-accent aria-pressed:text-accent-foreground border-x',
-                phone ? 'px-1.5' : 'px-3',
-              )}
+              variant="outline"
+              // Tighter than the button's own padding, for the title's room: two
+              // lines of the longest range ("Dec 31, 2026 – Jan 2, 2027") at
+              // 375px, and ~140px at 53rem beside Add's word.
+              className={cn('h-11', phone ? 'px-1.5' : 'px-3')}
               // A toggle only where Today widens a column (#762), pressed only
               // while today is the wide column: a held header click wins, and a
               // day left widened past midnight is not today (#784).
@@ -518,9 +540,9 @@ export function CalendarNavigator({
             <IconTooltip label={`Next ${noun}`}>
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="icon"
-                className={cn(STEP_CLASS, '-mr-px w-11 rounded-r-md border-r')}
+                className="h-11 w-11"
                 aria-label={`Next ${noun}`}
                 onClick={() => navigate(view, stepAnchor(view, anchor, 1))}
               >
@@ -647,7 +669,13 @@ export function CalendarNavigator({
                 onClick={rememberRepick}
                 labels={SWITCHER_LABELS}
                 size="lg"
-                className={cn('shrink-0', WIDE_ONLY, SWITCHER_PADDING)}
+                className={cn(
+                  'shrink-0',
+                  JOINED_GROUP,
+                  MARKED_IN_GROUP,
+                  WIDE_ONLY,
+                  SWITCHER_PADDING,
+                )}
               />
               {/* The switch is named by its aria-label at every width; the
                   visible label is the text from 53rem and a moon under it. */}

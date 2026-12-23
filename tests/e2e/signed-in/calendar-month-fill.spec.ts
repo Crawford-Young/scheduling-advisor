@@ -5,13 +5,13 @@ import { seededEventStart } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
 
 // cybond-specs#25: Month fills the height the page has (owner ruling), on a
-// tall desktop as on a phone. On a short phone its week rows keep their minimum
-// height and the page scrolls instead. The fill is app CSS over the library's grid
+// tall desktop as on a phone. On a phone too short for the rows, they keep
+// their minimum height and the page scrolls instead. The fill is app CSS over the library's grid
 // (calendar-client.tsx), so only a real browser can show where the grid ends.
 // The reporter's viewport: 1438x1134.
 const TALL_DESKTOP_VIEWPORT = { width: 1438, height: 1134 }
-// Short enough that a month's rows do not fit: at 375x812 five of them do.
-const PHONE_VIEWPORT = { width: 375, height: 667 }
+// Five minimum rows fit a 375x812 phone, so the scroll needs a shorter one.
+const SHORT_PHONE_VIEWPORT = { width: 375, height: 667 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 // From md the (app) shell pads its content 96px at the bottom (`md:pb-24`):
@@ -124,7 +124,7 @@ test.describe('on a tall desktop (1438x1134)', () => {
 })
 
 test.describe('on a short phone (375x667)', () => {
-  test.use({ viewport: PHONE_VIEWPORT })
+  test.use({ viewport: SHORT_PHONE_VIEWPORT })
 
   for (const theme of THEMES) {
     test(`Month rows keep their minimum height and the page scrolls, in the ${theme} theme`, async ({
