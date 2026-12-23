@@ -1000,6 +1000,24 @@ describe('buildChatTools (habits model)', () => {
       expect(result).toEqual({ weekStart: '2026-05-31T07:00:00.000Z', events: [] })
     })
 
+    // Sunday 2026-06-07 in LA, whatever the server's clock says: its week opens that day.
+    it.each([
+      '2026-06-07T00:00:00',
+      '2026-06-07T00:00',
+      '2026-06-07 00:00',
+      '2026-06-07T00:00:00-07:00',
+      '2026-06-07T00:00:00-0700',
+    ])("reads the week of %s on the viewer's clock", async (weekStart) => {
+      mockOrderBy.mockResolvedValueOnce([])
+      const result = await execute(
+        buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS, refs, CONFIRM),
+        'getWeekSchedule',
+        { weekStart },
+      )
+
+      expect(result).toEqual({ weekStart: '2026-06-07T07:00:00.000Z', events: [] })
+    })
+
     it('refuses a weekStart that is not a date, without reading', async () => {
       const result = await execute(
         buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
@@ -1021,10 +1039,13 @@ describe('buildChatTools (habits model)', () => {
       '2026-00-10',
       '2026-02-30T00:00:00Z',
       '2026-02-30T00:00:00-05:00',
+      '2026-02-30T00:00:00',
+      '2026-02-30 00:00',
       '2026-2-30',
       '2026/02/30',
       'Feb 30, 2026',
       '2026-06-07T99:00:00Z',
+      '2026-06-07T99:00:00',
     ])(
       'refuses an impossible date %s instead of rolling it over, without reading',
       async (weekStart) => {
