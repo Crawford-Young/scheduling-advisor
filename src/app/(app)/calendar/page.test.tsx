@@ -158,6 +158,7 @@ interface MockClientEvent {
   readonly tracked?: boolean
   readonly remindMinutesBefore?: number | null
   readonly seriesId?: string | null
+  readonly seriesSlot?: number
   readonly imported?: boolean
   readonly importLinked?: boolean
   readonly colorHex?: string | null
@@ -208,6 +209,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-evt0-tracked={String(events[0]?.tracked ?? '')}
       data-evt0-remind={String(events[0]?.remindMinutesBefore ?? '')}
       data-evt0-series-id={String(events[0]?.seriesId)}
+      data-evt0-series-slot={String(events[0]?.seriesSlot)}
       data-imported={JSON.stringify(events.map((e) => [e.id, e.imported]))}
       data-import-linked={JSON.stringify(events.map((e) => [e.id, e.importLinked]))}
       data-color-hexes={JSON.stringify(
@@ -684,7 +686,7 @@ describe('CalendarPage', () => {
 
   // cybond-specs#46: the popover and the edit dialog say how a series repeats.
   // Only the words, the link, whether some weekday has its own title or time,
-  // the series' zone and its rule days reach the client, from the session
+  // the series' zone and its times of each day reach the client, from the session
   // user's own series.
   it("gives the calendar each of the session user's series in words, with its link", async () => {
     getSeriesForUserMock.mockResolvedValue([
@@ -698,7 +700,9 @@ describe('CalendarPage', () => {
         nthWeekday: null,
         month: null,
         timeZone: 'Europe/Berlin',
+        startMinutes: 540,
         dayVariants: [{ weekday: 1, title: 'Long walk' }],
+        slots: [{ slot: 2, startMinutes: 1080, durationMin: 30, weekdays: [3] }],
       },
       {
         id: 'series-10',
@@ -709,27 +713,58 @@ describe('CalendarPage', () => {
         nthOrdinal: null,
         nthWeekday: null,
         month: null,
+        startMinutes: 540,
         dayVariants: [],
+        slots: [],
       },
     ])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(getSeriesForUserMock).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(JSON.parse(getByTestId('calendar-client').dataset.seriesInfo!)).toEqual({
       'series-9': {
-        pattern: 'Mon, Wed, Fri: 1 variant',
+        pattern: 'Mon, Wed, Fri at 9:00 AM, 6:00 PM (Wed): 1 variant',
         href: '/events?edit=series-9',
         hasVariants: true,
         timeZone: 'Europe/Berlin',
-        ruleDays: [1, 3, 5],
+        times: [
+          { weekday: 1, slot: 0, startMinutes: 540 },
+          { weekday: 3, slot: 0, startMinutes: 540 },
+          { weekday: 3, slot: 2, startMinutes: 1080 },
+          { weekday: 5, slot: 0, startMinutes: 540 },
+        ],
       },
       'series-10': {
         pattern: 'Monthly on the 3rd',
         href: '/events?edit=series-10',
         hasVariants: false,
         timeZone: 'UTC',
-        ruleDays: [],
+        times: [],
       },
     })
+  })
+
+  it("names a series' times of the day on the person's own clock", async () => {
+    getCalendarPrefsMock.mockResolvedValueOnce({ use24h: true })
+    getSeriesForUserMock.mockResolvedValue([
+      {
+        id: 'series-9',
+        freq: 'daily',
+        weekdays: null,
+        startMinutes: 540,
+        dayVariants: [],
+        slots: [{ slot: 1, startMinutes: 1080, durationMin: 30 }],
+      },
+    ])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(JSON.parse(getByTestId('calendar-client').dataset.seriesInfo!)).toMatchObject({
+      'series-9': { pattern: 'Every day at 9:00, 18:00' },
+    })
+  })
+
+  it('threads each event’s slot, the time of its series it stands for', async () => {
+    getUserEventsMock.mockResolvedValueOnce([makeEvent({ seriesId: 'series-9', seriesSlot: 2 })])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-evt0-series-slot', '2')
   })
 
   it('reads no series for the first run', async () => {

@@ -13,10 +13,18 @@ import {
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 /**
- * "This event", "Every <Weekday>" (this one and the series' upcoming events on
- * its weekday) or "All in series" (this one and the series' upcoming events).
+ * "This event", "Every <Weekday>, <time>" (this one and the series' upcoming
+ * events on its weekday at its time of the day) or "All in series" (this one and the series' upcoming events).
  */
 export type SeriesScope = 'one' | 'day' | 'all'
+
+/** The one time of a weekday an occurrence stands for, in words. */
+export interface ScopeWeekday {
+  /** The weekday in full: "Monday". */
+  readonly name: string
+  /** When the series runs then, on the person's own clock: "07:00" or "7:00 AM". */
+  readonly time: string
+}
 
 export interface SeriesScopeContext {
   /** The occurrence's title, as the calendar shows it. */
@@ -24,10 +32,11 @@ export interface SeriesScopeContext {
   /** A drag or resize ('move'), or an edit-dialog save ('edit'). */
   readonly action: 'move' | 'edit'
   /**
-   * The occurrence's weekday in full ("Monday"), given only when its series has
-   * per-day variants; it adds the "Every <Weekday>" choice.
+   * The occurrence's weekday and time of the day, given only when its series has
+   * per-day variants or several times a day; it adds the "Every <Weekday>,
+   * <time>" choice.
    */
-  readonly weekday?: string
+  readonly weekday?: ScopeWeekday
 }
 
 export interface SeriesScopeAsk {
@@ -41,8 +50,12 @@ export interface SeriesScopeAsk {
 const BUTTON_CLASS = 'h-11'
 
 function question({ title, action, weekday }: SeriesScopeContext): string {
-  const onDay = weekday === undefined ? '' : `, this one and every upcoming one on a ${weekday}`
-  const toDay = weekday === undefined ? '' : `, to this one and every upcoming one on a ${weekday}`
+  const upcoming =
+    weekday === undefined
+      ? ''
+      : `this one and every upcoming one on a ${weekday.name} at ${weekday.time}`
+  const onDay = weekday === undefined ? '' : `, ${upcoming}`
+  const toDay = weekday === undefined ? '' : `, to ${upcoming}`
   return action === 'move'
     ? `Move only this "${title}"${onDay}, or this one and every upcoming one in its series?`
     : `Save the changes to only this "${title}"${toDay}, or to this one and every upcoming one in its series?`
@@ -50,8 +63,9 @@ function question({ title, action, weekday }: SeriesScopeContext): string {
 
 /**
  * "This event / All in series" (cybond-specs#26 part 2), asked when a change
- * lands on one occurrence of a series; a series with per-day variants adds
- * "Every <Weekday>" between them (cybond-specs#46). Modelled on
+ * lands on one occurrence of a series; a series with per-day variants or
+ * several times a day adds "Every <Weekday>, <time>" between them
+ * (cybond-specs#46, #58). Modelled on
  * `useFixedConfirm`: one AlertDialog whose answer is a Promise. Any close other than the choices
  * (Cancel, Escape, a newer question, unmount) answers null. Escape is kept
  * from the calendar, so declining never also clears a selection.
@@ -100,7 +114,7 @@ export function useSeriesScope(): SeriesScopeAsk {
           </AlertDialogAction>
           {asked?.weekday !== undefined && (
             <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle('day')}>
-              Every {asked.weekday}
+              {`Every ${asked.weekday.name}, ${asked.weekday.time}`}
             </AlertDialogAction>
           )}
           <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle('all')}>

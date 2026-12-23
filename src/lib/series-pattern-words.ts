@@ -8,7 +8,9 @@
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
 import { formatTimeOfDay, slotDaysSuffix } from '@/lib/pattern-label'
+import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
+import { ruleWeekdays, slotRunsOn, variantAt } from '@/lib/series-slots'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
 const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
@@ -41,8 +43,6 @@ const SATURDAY = 6
 const DAYS_PER_WEEK = 7
 /** Monday to Friday, Sunday-first. */
 const WEEKDAYS: readonly number[] = [1, 2, 3, 4, 5]
-/** Every day of the week, Sunday-first: a daily series' days. */
-const EVERY_DAY: readonly number[] = [SUNDAY, ...WEEKDAYS, SATURDAY]
 const WEEKEND: readonly number[] = [SUNDAY, SATURDAY]
 const DAY_LIST_SEPARATOR = ', '
 
@@ -93,6 +93,23 @@ export interface PatternClock {
   readonly use24h: boolean
 }
 
+/** When one of a series' times runs on one weekday (cybond-specs#58). */
+export interface SeriesDayTime {
+  /** Sunday-first (0-6). */
+  readonly weekday: number
+  /** The number its occurrences carry (`events.series_slot`); 0 is the series' own time. */
+  readonly slot: number
+  readonly startMinutes: number
+}
+
+/** A series as `buildSeriesLinks` reads it: the words' fields and its times of each day. */
+export interface SeriesLinkInput extends SeriesPatternInput {
+  readonly id: string
+  readonly startMinutes: number
+  readonly slots?: readonly SeriesSlot[]
+  readonly dayVariants?: readonly DayVariant[]
+}
+
 /** A series' words and the link that opens it. */
 export interface SeriesPatternLink {
   readonly pattern: string
@@ -102,11 +119,12 @@ export interface SeriesPatternLink {
   /** The zone core reads an occurrence's weekday and date in (UTC when none is stored). */
   readonly timeZone: string
   /**
-   * The weekdays (Sunday-first) "Every <Weekday>" can stand on: a weekly
-   * series' own, all seven for a daily one, none otherwise, as core refuses
-   * the rest (`NOT_ON_SERIES_DAY`, `SERIES_DAY_FREQ_ERROR`).
+   * The times "Every <Weekday>, <time>" can stand for, on the series' own
+   * clock: each time of each weekday a weekly or daily series runs on, none
+   * otherwise, as core refuses the rest (`NOT_ON_SERIES_DAY`,
+   * `SERIES_DAY_FREQ_ERROR`).
    */
-  readonly ruleDays: readonly number[]
+  readonly times: readonly SeriesDayTime[]
 }
 
 /** A Sunday-first weekday (0-6, as `Date#getDay()` gives it) in full: "Monday". */
@@ -193,15 +211,22 @@ export function seriesHref(seriesId: string): string {
   return `/events?edit=${encodeURIComponent(seriesId)}`
 }
 
-function ruleDays(series: SeriesPatternInput): readonly number[] {
-  if (series.freq === 'daily') return EVERY_DAY
-  if (series.freq === 'weekly') return series.weekdays ?? []
-  return []
+function dayTimes(series: SeriesLinkInput): readonly SeriesDayTime[] {
+  const { startMinutes, slots = [], dayVariants = [] } = series
+  return ruleWeekdays(series).flatMap((weekday) =>
+    [{ slot: BASE_SLOT, startMinutes }, ...slots.filter((slot) => slotRunsOn(slot, weekday))].map(
+      (time) => ({
+        weekday,
+        slot: time.slot,
+        startMinutes: variantAt(dayVariants, weekday, time.slot)?.startMinutes ?? time.startMinutes,
+      }),
+    ),
+  )
 }
 
 /** Series id → its words and link, for the calendar's popover and edit dialog. */
 export function buildSeriesLinks(
-  series: readonly (SeriesPatternInput & { readonly id: string })[],
+  series: readonly SeriesLinkInput[],
   clock?: PatternClock,
 ): Readonly<Record<string, SeriesPatternLink>> {
   return Object.fromEntries(
@@ -212,7 +237,7 @@ export function buildSeriesLinks(
         href: seriesHref(s.id),
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
         timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
-        ruleDays: ruleDays(s),
+        times: dayTimes(s),
       },
     ]),
   )

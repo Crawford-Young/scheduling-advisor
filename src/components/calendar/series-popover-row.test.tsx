@@ -9,7 +9,7 @@ const LINK = {
   href: '/events?edit=series-1',
   hasVariants: false,
   timeZone: 'UTC',
-  ruleDays: [1, 2, 3, 4, 5],
+  times: [],
 }
 
 afterEach(() => {
