@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { inspect } from 'node:util'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { neon, neonConfig } from '@neondatabase/serverless'
 import { eq, sql } from 'drizzle-orm'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
@@ -9,7 +9,12 @@ import { pgTable, text, uuid } from 'drizzle-orm/pg-core'
 import * as appSchema from '@/db/schema'
 import { isUniqueViolation, sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { replaceGoal } from '@/server/goal-writes'
-import { redactQueryErrors } from './query-errors'
+import {
+  DatabaseDriverError,
+  DatabaseQueryError,
+  redactQueryErrors,
+  WITHHELD,
+} from './query-errors'
 
 // A failed statement goes through the real Neon HTTP client and the real
 // drizzle session; only the network is replaced, by a fetch answering the
@@ -218,6 +223,21 @@ describe('redactQueryErrors: a failed statement keeps its SQL text and loses its
     )
   })
 
+  it('withholds every part of two echoes that overlap, and each of two apart', async () => {
+    const tail = 'do-not-print-tail-91c2'
+    reply = () => ({
+      status: SERVER_ERROR,
+      body: `near sentinel-7f3a-${tail}, then ${OTHER_SENTINEL} and ${SENTINEL}`,
+    })
+    const error = await failure(() =>
+      testDb().execute(sql`select ${SENTINEL}, ${tail}, ${OTHER_SENTINEL}`),
+    )
+    expectNothingOf(error, tail)
+    expect((error.cause as Error).message).toBe(
+      'Server error (HTTP status 500): near [withheld], then [withheld] and [withheld]',
+    )
+  })
+
   it('withholds a value holding quotes, and a quoted part Postgres reworded', async () => {
     const quoted = `say "${SENTINEL}" twice`
     answerWith(() => ({
@@ -334,5 +354,142 @@ describe('redactQueryErrors keeps what the app reads off a failed statement', ()
     }))
     const error = await failure(() => replaceGoal(db, plan))
     expectNothingOf(error, SENTINEL)
+  })
+})
+
+describe('redactQueryErrors keeps what the SQL text itself writes', () => {
+  it('keeps a quoted literal of the SQL text whole when a bound value is part of it', async () => {
+    const db = drizzle(neon('postgresql://app:pw@db.example.invalid/app'), { schema: appSchema })
+    const plan = (title: string) => ({
+      userId: 'user-1',
+      goalId: '00000000-0000-4000-8000-000000000001',
+      title,
+      measures: [],
+      targets: [],
+      now: new Date('2026-01-01T00:00:00Z'),
+    })
+    answerWith(() => ({
+      message: 'invalid input syntax for type integer: "goal_not_editable"',
+      code: '22P02',
+    }))
+    await expect(replaceGoal(db, plan('goal'))).resolves.toBe(false)
+    await expect(replaceGoal(db, plan('not_editable'))).resolves.toBe(false)
+  })
+
+  it('withholds a bound value that writes quoted literals of the SQL text around its own text', async () => {
+    const crafted = `goal_not_editable" ${SENTINEL} "goal_not_editable`
+    const error = await failure(() =>
+      testDb().execute(sql`select (case when ${crafted} = '' then 'goal_not_editable' end)::int`),
+    )
+    expectRedactedQueryError(error, 'select (case when $1')
+    expect((error.cause as Error).message).toBe('invalid input syntax for type uuid: "[withheld]"')
+  })
+})
+
+describe('redactQueryErrors on errors it has already redacted or did not build', () => {
+  it('passes a DatabaseQueryError through a second guarded method unchanged', async () => {
+    const inner = new DatabaseQueryError(
+      'insert into "notes"',
+      new DatabaseDriverError('NeonDbError', 'duplicate key', { code: '23505' }),
+    )
+    const client = { query: () => Promise.reject(inner) }
+    const db = drizzle({ client: client as unknown as ReturnType<typeof neon> })
+    const session = db._.session as unknown as NeonHttpSession<
+      Record<string, unknown>,
+      Record<string, never>
+    >
+    const error = await failure(() => session.query('select $1', [SENTINEL]))
+    expect(error).toBe(inner)
+    expect(isUniqueViolation(error)).toBe(true)
+  })
+
+  it('withholds a batch whose statements could not be built, and the builder’s message', async () => {
+    const unbuildable = {
+      _prepare: () => {
+        throw new Error(`cannot build ${SENTINEL}`)
+      },
+    }
+    const db = testDb()
+    const error = await failure(() =>
+      db.batch([unbuildable] as unknown as Parameters<typeof db.batch>[0]),
+    )
+    expect(error).toBeInstanceOf(DatabaseQueryError)
+    expect(error.message).toBe(`Failed query: ${WITHHELD}`)
+    expect(error.cause).toMatchObject({ name: 'Error', message: WITHHELD })
+    expectNothingOf(error, SENTINEL)
+  })
+})
+
+/** Rejects with `error`, from a frame its stack names. */
+async function rejectFromNamedFrame(error: () => Error): Promise<never> {
+  throw error()
+}
+
+describe('redactQueryErrors keeps where a failure was thrown', () => {
+  function clientDb(error: () => Error) {
+    const client = { query: () => rejectFromNamedFrame(error) }
+    return drizzle({ client: client as unknown as ReturnType<typeof neon> })
+  }
+
+  it('gives the cause the stack frames of the error it stands for, under its cleaned message', async () => {
+    const error = await failure(() =>
+      clientDb(() => new Error(`refused near ${SENTINEL}`)).execute(sql`select ${SENTINEL}`),
+    )
+    expectRedactedQueryError(error, 'select $1')
+    const stack = String((error.cause as Error).stack)
+    expect(stack.startsWith(`Error: refused near ${WITHHELD}\n    at `)).toBe(true)
+    expect(stack).toContain('rejectFromNamedFrame')
+  })
+
+  it('keeps the frames of an error with no message', async () => {
+    const error = await failure(() => clientDb(() => new Error()).execute(sql`select 1`))
+    const stack = String((error.cause as Error).stack)
+    expect(stack.startsWith('Error: \n    at ')).toBe(true)
+    expect(stack).toContain('rejectFromNamedFrame')
+  })
+
+  it('keeps the frames of a stack whose header is the bare name', async () => {
+    const bare = (): Error =>
+      Object.assign(new Error(), { stack: 'Error\n    at bareFrame (file.js:1:1)\nnot a frame' })
+    const error = await failure(() => clientDb(bare).execute(sql`select 1`))
+    expect((error.cause as Error).stack).toBe('Error: \n    at bareFrame (file.js:1:1)')
+  })
+
+  it('keeps no frame of a stack whose first lines are not its message, or of no stack', async () => {
+    const reworded = (): Error => {
+      const error = new Error(`near ${SENTINEL}\n    at fake (${OTHER_SENTINEL})`)
+      void error.stack
+      error.message = 'reworded'
+      return error
+    }
+    const stackless = (): Error => Object.assign(new Error('no stack'), { stack: undefined })
+    for (const thrown of [reworded, stackless]) {
+      const error = await failure(() => clientDb(thrown).execute(sql`select ${SENTINEL}`))
+      expectRedactedQueryError(error, 'select $1')
+      expect(String((error.cause as Error).stack)).not.toContain('rejectFromNamedFrame')
+      expect(String((error.cause as Error).stack)).toContain('at redacted')
+    }
+  })
+})
+
+describe('redactQueryErrors refuses a driver it cannot patch', () => {
+  afterEach(() => {
+    vi.doUnmock('drizzle-orm/neon-http')
+    vi.resetModules()
+  })
+
+  it('throws at install when a method it replaces is not a function, and replaces none', async () => {
+    const batch = async (): Promise<unknown> => []
+    class NeonHttpSession {}
+    class NeonHttpPreparedQuery {}
+    Object.assign(NeonHttpSession.prototype, { batch, query: batch })
+    Object.assign(NeonHttpPreparedQuery.prototype, { execute: batch, all: batch, values: batch })
+    vi.resetModules()
+    vi.doMock('drizzle-orm/neon-http', () => ({ NeonHttpSession, NeonHttpPreparedQuery }))
+    const fresh = await import('./query-errors')
+    expect(() => fresh.redactQueryErrors()).toThrow(/NeonHttpSession\.queryObjects/)
+    expect((NeonHttpSession.prototype as { batch: unknown }).batch).toBe(batch)
+    expect((NeonHttpPreparedQuery.prototype as { execute: unknown }).execute).toBe(batch)
+    expect(() => fresh.redactQueryErrors()).toThrow(/NeonHttpSession\.queryObjects/)
   })
 })

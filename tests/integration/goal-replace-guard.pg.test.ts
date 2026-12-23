@@ -122,6 +122,17 @@ describe('replaceGoal on Postgres', () => {
     expect(targets).toHaveLength(1)
   })
 
+  it('answers false for an archived goal when a bound value is part of the marker', async () => {
+    // Bound values are withheld from the error's message (src/db/query-errors.ts); the marker is
+    // written in the SQL text itself, so a title or label inside it must not garble it.
+    const { goalId, measureId } = await seedGoal('Archived marker')
+    await db.update(goals).set({ archivedAt: new Date() }).where(eq(goals.id, goalId))
+    expect(await replaceGoal(db, edit(goalId, measureId, 'goal'))).toBe(false)
+    expect(await replaceGoal(db, edit(goalId, measureId, 'Renamed', 'edit'))).toBe(false)
+    expect(await replaceGoal(db, edit(goalId, measureId, 'not_editable', 'goal_not'))).toBe(false)
+    expect(await titleOf(goalId)).toBe('Archived marker')
+  })
+
   it('answers false for a goal that is gone', async () => {
     expect(await replaceGoal(db, edit(randomUUID(), randomUUID(), 'Nobody’s'))).toBe(false)
   })
