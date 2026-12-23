@@ -84,10 +84,9 @@ const {
 
 export { handlers, signIn, signOut }
 
-// auth() with no arguments is read once per server render and shared by every
-// server component in it. Route handlers and server actions run outside a
-// render, where cache() passes each call through. Calls with arguments (the
-// proxy's wrapper form) go straight to Auth.js.
+// One session lookup per server render: the layout and MemberAd both call
+// auth(). Outside a render, cache() passes each call through. Calls with
+// arguments (the proxy's wrapper form) go straight to Auth.js.
 const readSession = cache(() => authJs())
 const callAuthJs = authJs as unknown as (...args: unknown[]) => unknown
 
