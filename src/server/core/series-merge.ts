@@ -48,6 +48,7 @@ import {
   type KeptMeasure,
   type MergeDay,
   type MergedSharing,
+  type MergedTarget,
   type ReplacedSettings,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
@@ -359,15 +360,15 @@ interface CatchUp {
 /**
  * The occurrences a source generated behind the others has not made yet, up
  * to the furthest source's mark, written onto the merged series so every day
- * of it stands generated through one mark, with its sharing. Each is
- * recorded as `inserted`, for Undo.
+ * of it stands generated through one mark, with its sharing, tracking and
+ * fixed. Each is recorded as `inserted`, for Undo.
  */
 async function catchUp(
   sources: readonly SeriesRow[],
   now: Date,
   targetId: string,
   mergeId: string,
-  { visibility, locationVisible, descriptionVisible }: MergedSharing,
+  { visibility, locationVisible, descriptionVisible, tracked, fixed }: MergedTarget,
 ): Promise<CatchUp> {
   const window = resolveGenerationWindow(now)
   const generatedThrough = new Date(
@@ -391,6 +392,8 @@ async function catchUp(
         visibility,
         locationVisible,
         descriptionVisible,
+        tracked,
+        fixed,
       })
       records.push({ mergeId, eventId: id, fromSeriesId: sources[index]!.id, kind: 'inserted' })
     }
@@ -414,8 +417,9 @@ async function catchUp(
  *   3. the merge record, holding each source's end and stamp before;
  *   4. one record per untouched upcoming event of the sources, then
  *   5. those events moved onto the merged series by those records, taking its
- *      sharing where it is stricter than their own, which the merge record
- *      keeps for Undo (`moveWithSharing`);
+ *      sharing where it is stricter than their own, and tracking and fixed on
+ *      where it has them; the merge record keeps what changed for Undo
+ *      (`moveWithSharing`);
  *   6. the catch-up rows (`catchUp`) and their records;
  *   7. the merged series linked to each goal of the sources once, with the
  *      measure of the first source in week order that asks for one of the
@@ -431,11 +435,11 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
   const refusals = await refusalsOf(userId, sources, now)
   if (refusals.length > 0) return { error: refusals.join(' ') }
 
-  const { target, sharing } = planSeriesMerge(sources, parsed.data.title)
+  const { target } = planSeriesMerge(sources, parsed.data.title)
   const sourceIds = sources.map((row) => row.id)
   const targetId = randomUUID()
   const mergeId = randomUUID()
-  const caughtUp = await catchUp(sources, now, targetId, mergeId, sharing)
+  const caughtUp = await catchUp(sources, now, targetId, mergeId, target)
   const { links, ownMeasure, keptFirst } = sourceLinksRead(userId, sourceIds)
 
   const ended = db.$with('ended').as(
@@ -496,7 +500,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
         .from(events)
         .where(movable(userId, sourceIds, now)),
     ),
-    ...moveWithSharing(userId, mergeId, targetId, sharing),
+    ...moveWithSharing(userId, mergeId, targetId, target),
     // The merged series is new in this batch and each goal comes once, so no row can conflict.
     db.insert(goalSeriesLinks).select(
       db
@@ -710,7 +714,9 @@ export async function undoableMergesFor(
  * and its moved events are held to the merged series' only when it was set
  * through that series since (`sourceSharingKept`), and an event the merged
  * series made is held to the source it goes to (`madeEventsHeld`). A merge
- * recorded without its events' sharing undoes without any of these.
+ * recorded without its events' sharing undoes without any of these. Tracking
+ * and fixed go off, with the first of these, on the moved events the merge
+ * turned them on for, except one with a check-in.
  *
  * ONE `db.batch`, so it applies fully or not at all. In order: the merged
  * series' row locked (`for update`), first, as a generation claim and a
@@ -718,8 +724,8 @@ export async function undoableMergesFor(
  * before the guard reads and neither deadlocks with Undo; its events locked,
  * so none changes before the end; the guard (the merge record marked undone,
  * only while it was not and the merged series still has the stamp and the
- * events' fingerprint read here); the moved events' sharing back; the events
- * moved back; their check-ins after them; the merged series' untouched
+ * events' fingerprint read here); the moved events' sharing and flags back; the
+ * events moved back; their check-ins after them; the merged series' untouched
  * upcoming rows deleted; the sources restored, then their sharing where it was
  * set since; the kept events the merged series made held to their source's;
  * the sources' goal links brought in line with the merged series'

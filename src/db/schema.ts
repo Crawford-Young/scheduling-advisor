@@ -764,6 +764,9 @@ export interface SeriesMergeSource {
   readonly sharingBefore?: readonly MovedEventSharing[]
   /** Sharing was set through the merged series since, so Undo keeps it on this source. */
   readonly sharingSet?: true
+  /** Its moved events the merge turned tracking or fixed on for: Undo turns it off again. Absent on older merges. */
+  readonly trackedOn?: readonly string[]
+  readonly fixedOn?: readonly string[]
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const

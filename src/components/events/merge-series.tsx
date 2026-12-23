@@ -297,8 +297,8 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         <p>
           Tracking, fixed and gear are each on for the whole merged series if any of these series
           has it. If any has a weekly target, the targets add up (to at most {MAX_WEEKLY_TARGET}),
-          and a series without one adds its number of days. Sessions already planned keep their own
-          colour, place and reminder, and their own tracking and fixed settings.
+          and a series without one adds its number of days. Sessions that move keep their own
+          colour, place and reminder, and turn on tracking and fixed if the merged series has them.
         </p>
         <p>{sharingLine(preview.sharing)}</p>
       </div>

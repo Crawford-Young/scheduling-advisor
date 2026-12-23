@@ -327,16 +327,48 @@ describe('mergeSeriesFor', () => {
     expect(shape(keep!.sql)).toContain(
       'where ("series_merges"."id" = ? and "series_merges"."user_id" = ?)',
     )
-    expect(keep!.params).toEqual([USER, mergeId, 'reparented', mergeId, USER])
+    // No source is tracked or fixed, so neither flag is turned on.
+    expect(keep!.params).toEqual([false, false, USER, mergeId, 'reparented', mergeId, USER])
     expect(shape(move!.sql)).toContain(moved)
-    expect(shape(move!.sql)).toContain('"location_visible" = "events"."location_visible" and ?')
+    for (const column of ['location_visible', 'description_visible']) {
+      expect(shape(move!.sql)).toContain(`"${column}" = "events"."${column}" and ?`)
+    }
     expect(move!.sql).toContain(`array['public', 'friends', 'busy', 'private']`)
     expect(move!.sql).not.toContain('"updated_at"')
-    expect(move!.params).toEqual([seriesId, 'private', false, false, USER, mergeId, 'reparented'])
+    for (const flag of ['tracked', 'fixed']) {
+      expect(shape(move!.sql)).toContain(`"${flag}" = "events"."${flag}" or ?`)
+    }
+    // Neither place nor description shown, and no flag turned on: no source has one.
+    expect(move!.params).toEqual([
+      seriesId,
+      false,
+      'private',
+      false,
+      false,
+      false,
+      USER,
+      mergeId,
+      'reparented',
+    ])
     expect(shape(links!.sql)).toContain(
       'where ("goal_series_links"."user_id" = ? and "goal_series_links"."series_id" in (?, ?))',
     )
     expect(revalidatePath).toHaveBeenCalledWith('/events')
+  })
+
+  it('records the sessions each flag was turned on for beside their sharing, before the move', async () => {
+    mergeable()
+
+    await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })
+
+    const statements = batched()
+    const keep = statements.findIndex((call) => call.sql.startsWith('update "series_merges"'))
+    const move = statements.findIndex((call) => call.sql.startsWith('update "events"'))
+    expect(keep).toBeGreaterThan(-1)
+    expect(move).toBe(keep + 1)
+    for (const key of ['sharingBefore', 'trackedOn', 'fixedOn']) {
+      expect(statements[keep]!.sql).toContain(`'${key}'`)
+    }
   })
 
   it('writes the rows a source generated behind the others owes onto the merged series', async () => {

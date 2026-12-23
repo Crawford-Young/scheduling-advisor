@@ -10,11 +10,14 @@ import {
   type SeriesMergeSource,
 } from '@/db/schema'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { VISIBILITY_STRICTNESS, type MergedSharing } from '@/lib/series-merge'
+import { VISIBILITY_STRICTNESS, type MergedSharing, type MergedTarget } from '@/lib/series-merge'
+import { hasCheckIn } from '@/server/check-in-kept'
 
 // The sharing half of a series merge and its Undo (cybond-specs#57,
 // docs/agents/series-and-habits.md): moved sessions take the merged series'
-// sharing, never a looser one, and Undo gives each its own back. A PLAIN
+// sharing, never a looser one, and Undo gives each its own back. Tracking and
+// fixed go with it: the merge turns them on, never off, and Undo turns off
+// what the merge turned on. A PLAIN
 // module (docs/agents/mcp-core.md) of statements the merge (series-merge.ts)
 // and the series writes (series.ts, series-edit.ts) run inside their batches:
 // every one binds `user_id = userId`.
@@ -53,7 +56,7 @@ function heldTo(sharing: Record<SharingField, SQL | AnyColumn>): Record<SharingF
 }
 
 /** The merged series' sharing, as the values `heldTo` holds an event to. */
-function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> {
+function mergedValues(sharing: Pick<MergedTarget, SharingField>): Record<SharingField, SQL> {
   return {
     visibility: sql`${sharing.visibility}::text`,
     locationVisible: sql`${sharing.locationVisible}`,
@@ -63,40 +66,49 @@ function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> {
 
 /**
  * Moves the events merge `mergeId` recorded onto `targetId`, each taking the
- * stricter of its own sharing and the merged series' (`sharing`). In order:
- * the events locked, so none is reshared in between; each one's sharing and
- * stamp kept in its source's entry of the merge record (`sharingBefore`),
- * which Undo restores from; the move, which leaves `updated_at` alone, so an
- * event with its recorded stamp is one nobody has edited since.
+ * stricter of its own sharing and the merged series' (`target`), and turning
+ * tracking and fixed on where the merged series has them (an event with one
+ * the series lacks keeps it). In order: the events locked, so none changes in
+ * between; each one's sharing and stamp (`sharingBefore`), and the ids each
+ * flag is about to be turned on for (`trackedOn`, `fixedOn`), kept in its
+ * source's entry of the merge record, which Undo restores from; the move,
+ * which leaves `updated_at` alone, so an event with its recorded stamp is one
+ * nobody has edited since.
  */
 export function moveWithSharing(
   userId: string,
   mergeId: string,
   targetId: string,
-  sharing: MergedSharing,
+  target: MergedTarget,
 ): BatchItem<'pg'>[] {
   const moved = movedEvents(userId, mergeId)
-  const before = sql`(select jsonb_agg(jsonb_build_object(
-      'eventId', ${events.id},
-      'visibility', ${events.visibility},
-      'locationVisible', ${events.locationVisible},
-      'descriptionVisible', ${events.descriptionVisible},
-      'updatedAt', ${events.updatedAt}) order by ${events.id})
+  const turnedOn = (on: boolean, flag: AnyColumn): SQL =>
+    sql`coalesce(jsonb_agg(${events.id} order by ${events.id}) filter (where ${on} and not ${flag}), '[]'::jsonb)`
+  const before = sql`(select jsonb_build_object(
+      'sharingBefore', coalesce(jsonb_agg(jsonb_build_object(
+        'eventId', ${events.id},
+        'visibility', ${events.visibility},
+        'locationVisible', ${events.locationVisible},
+        'descriptionVisible', ${events.descriptionVisible},
+        'updatedAt', ${events.updatedAt}) order by ${events.id}), '[]'::jsonb),
+      'trackedOn', ${turnedOn(target.tracked, events.tracked)},
+      'fixedOn', ${turnedOn(target.fixed, events.fixed)})
     from ${events}
     where ${moved} and ${events.seriesId} = (source.entry ->> 'seriesId')::uuid)`
   return [
     db.select({ id: events.id }).from(events).where(moved).orderBy(asc(events.id)).for('update'),
     db
       .update(seriesMerges)
-      .set({
-        sources: eachSource(
-          sql`jsonb_build_object('sharingBefore', coalesce(${before}, '[]'::jsonb))`,
-        ),
-      })
+      .set({ sources: eachSource(before) })
       .where(and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))),
     db
       .update(events)
-      .set({ seriesId: targetId, ...heldTo(mergedValues(sharing)) })
+      .set({
+        seriesId: targetId,
+        ...heldTo(mergedValues(target)),
+        tracked: sql`${events.tracked} or ${target.tracked}`,
+        fixed: sql`${events.fixed} or ${target.fixed}`,
+      })
       .where(moved),
   ]
 }
@@ -153,6 +165,12 @@ export function hasSharingRecord(sources: readonly SeriesMergeSource[]): boolean
  * Undo's events, still on `targetId`: each the merge moved gets its recorded
  * sharing back. One edited since (its stamp moved on) keeps the stricter of
  * that and what it has now, as whatever it holds was written under that.
+ *
+ * Tracking and fixed go off where the merge turned them on, except on an event
+ * with a check-in: a "didn't" leaves it pending, and the TTL sweep
+ * (src/server/actions/event-ttl.ts) deletes a past pending event that is
+ * neither, its check-in with it. Undo has these events locked, so no check-in
+ * can land between this and its end. A merge that recorded no ids turns none off.
  */
 export function eventSharingBack(
   userId: string,
@@ -163,7 +181,9 @@ export function eventSharingBack(
       item.entry ->> 'visibility' as visibility,
       (item.entry ->> 'locationVisible')::boolean as location_visible,
       (item.entry ->> 'descriptionVisible')::boolean as description_visible,
-      item.entry -> 'updatedAt' as updated_at
+      item.entry -> 'updatedAt' as updated_at,
+      coalesce((source.entry -> 'trackedOn') @> (item.entry -> 'eventId'), false) as tracked_on,
+      coalesce((source.entry -> 'fixedOn') @> (item.entry -> 'eventId'), false) as fixed_on
     from ${seriesMerges},
       jsonb_array_elements(${seriesMerges.sources}) as source (entry),
       jsonb_array_elements(source.entry -> 'sharingBefore') as item (entry)
@@ -171,12 +191,16 @@ export function eventSharingBack(
   const untouched = sql`to_jsonb(${events.updatedAt}) = before.updated_at`
   const shown = (column: AnyColumn, recorded: SQL): SQL =>
     sql`${recorded} and (${untouched} or ${column})`
+  const flag = (column: AnyColumn, turnedOn: SQL): SQL =>
+    sql`${column} and (not ${turnedOn} or ${hasCheckIn()})`
   return db
     .update(events)
     .set({
       visibility: sql`case when ${untouched} then before.visibility else ${stricter(events.visibility, sql`before.visibility`)} end`,
       locationVisible: shown(events.locationVisible, sql`before.location_visible`),
       descriptionVisible: shown(events.descriptionVisible, sql`before.description_visible`),
+      tracked: flag(events.tracked, sql`before.tracked_on`),
+      fixed: flag(events.fixed, sql`before.fixed_on`),
     })
     .from(before)
     .where(

@@ -12,7 +12,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 
-import { and, asc, eq, gt, inArray } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import {
@@ -73,6 +73,7 @@ interface SeedOptions {
   readonly durationMin?: number
   readonly userId?: string
   readonly fixed?: boolean
+  readonly tracked?: boolean
   readonly sharing?: SeedSharing
   readonly place?: string
   readonly color?: string
@@ -130,6 +131,7 @@ async function seedSeries(title: string, options: SeedOptions): Promise<string> 
     durationMin: options.durationMin ?? DURATION_MIN,
     timeZone: ZONE,
     fixed: options.fixed ?? false,
+    ...(options.tracked !== undefined && { tracked: options.tracked }),
     ...(options.sharing && {
       ...options.sharing,
       location: 'North hall',
@@ -1207,6 +1209,311 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
 
     expect(before).toHaveLength(1)
     expect(await records()).toEqual(before)
+  })
+})
+
+describe('moved sessions’ tracking and fixed on Postgres (cybond-specs#57)', () => {
+  type Flag = 'tracked' | 'fixed'
+  type Flags = Readonly<Record<Flag, boolean>>
+
+  const NEITHER: Flags = { tracked: false, fixed: false }
+  const BOTH: Flags = { tracked: true, fixed: true }
+  const EACH_FLAG = [
+    ['tracked', 'fixed'],
+    ['fixed', 'tracked'],
+  ] as const
+
+  /** Each event's two flags, by id. */
+  async function flagsOf(ids: readonly string[]): Promise<Map<string, Flags>> {
+    const rows = await db
+      .select({ id: events.id, tracked: events.tracked, fixed: events.fixed })
+      .from(events)
+      .where(inArray(events.id, [...ids]))
+    return new Map(rows.map(({ id, ...flags }) => [id, flags]))
+  }
+
+  const all = (ids: readonly string[], flags: Flags): Map<string, Flags> =>
+    new Map(ids.map((id) => [id, flags]))
+
+  const idsOf = async (seriesId: string): Promise<string[]> =>
+    (await eventsOf(seriesId)).map((row) => row.id)
+
+  /** What the merge recorded for each source: the ids it turned each flag on for, sorted. */
+  async function turnedOn(
+    mergeId: string,
+  ): Promise<Map<string, Record<Flag, string[] | undefined>>> {
+    const [record] = await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId))
+    const sorted = (ids?: readonly string[]): string[] | undefined => ids && [...ids].sort()
+    return new Map(
+      record!.sources.map((source) => [
+        source.seriesId,
+        { tracked: sorted(source.trackedOn), fixed: sorted(source.fixedOn) },
+      ]),
+    )
+  }
+
+  async function checkInOn(eventId: string, seriesId: string): Promise<void> {
+    await db
+      .insert(checkIns)
+      .values({ userId: OWNER, eventId, seriesId, occurredAt: new Date(), results: [] })
+  }
+
+  /** A Monday `Push` with `first` and a Tuesday `Pull` with `second`. */
+  async function seedFlagged(first: Flags, second: Flags): Promise<{ push: string; pull: string }> {
+    const push = await seedSeries('Push', { weekdays: [MONDAY], ...first })
+    const pull = await seedSeries('Pull', { weekdays: [TUESDAY], ...second })
+    return { push, pull }
+  }
+
+  it.each(EACH_FLAG)(
+    'turns %s on for every moved session, and records per source the ones it was off for',
+    async (flag, other) => {
+      const { push, pull } = await seedFlagged({ ...NEITHER, [flag]: true }, NEITHER)
+      const pushIds = await idsOf(push)
+      const pullIds = await idsOf(pull)
+      // One session of each series differs from it.
+      await db
+        .update(events)
+        .set({ [flag]: false })
+        .where(eq(events.id, pushIds[0]!))
+      await db
+        .update(events)
+        .set({ [flag]: true })
+        .where(eq(events.id, pullIds[0]!))
+      const stamps = new Map((await allEvents()).map((row) => [row.id, row.updatedAt]))
+
+      const { id, mergeId } = await merged([push, pull])
+
+      const moved = [...pushIds, ...pullIds]
+      expect((await idsOf(id)).sort()).toEqual([...moved].sort())
+      expect(await flagsOf(moved)).toEqual(all(moved, { ...NEITHER, [flag]: true }))
+      expect(await turnedOn(mergeId)).toEqual(
+        new Map([
+          [push, { [flag]: [pushIds[0]], [other]: [] }],
+          [pull, { [flag]: pullIds.slice(1).sort(), [other]: [] }],
+        ]),
+      )
+      for (const row of await allEvents()) expect(row.updatedAt).toEqual(stamps.get(row.id))
+    },
+  )
+
+  it.each(EACH_FLAG)(
+    'turns %s off on Undo only for the sessions the merge turned it on for',
+    async (flag) => {
+      const { push, pull } = await seedFlagged({ ...NEITHER, [flag]: true }, NEITHER)
+      const pullIds = await idsOf(pull)
+      await db
+        .update(events)
+        .set({ [flag]: true })
+        .where(eq(events.id, pullIds[0]!))
+      const eventsBefore = await allEvents()
+      const seriesBefore = await allSeries()
+      const { mergeId } = await merged([push, pull])
+      expect(await flagsOf(pullIds)).toEqual(all(pullIds, { ...NEITHER, [flag]: true }))
+
+      await undone(mergeId)
+
+      expect((await flagsOf(pullIds)).get(pullIds[0]!)![flag]).toBe(true)
+      expect(await allEvents()).toEqual(eventsBefore)
+      expect(await allSeries()).toEqual(seriesBefore)
+    },
+  )
+
+  it('leaves a session its own flags when no series has them, and records none', async () => {
+    const { push, pull } = await seedFlagged(NEITHER, NEITHER)
+    const [alone, ...rest] = [...(await idsOf(push)), ...(await idsOf(pull))]
+    await db.update(events).set(BOTH).where(eq(events.id, alone!))
+    const expected = new Map([[alone!, BOTH], ...all(rest, NEITHER)])
+
+    const { mergeId } = await merged([push, pull])
+
+    expect(await flagsOf([alone!, ...rest])).toEqual(expected)
+    const none = { tracked: [], fixed: [] }
+    expect(await turnedOn(mergeId)).toEqual(
+      new Map([
+        [push, none],
+        [pull, none],
+      ]),
+    )
+    await undone(mergeId)
+    expect(await flagsOf([alone!, ...rest])).toEqual(expected)
+  })
+
+  it('turns neither on for any session when no series has them', async () => {
+    const { push, pull } = await seedFlagged(NEITHER, NEITHER)
+    const ids = [...(await idsOf(push)), ...(await idsOf(pull))]
+
+    const { id } = await merged([push, pull])
+
+    expect((await idsOf(id)).sort()).toEqual([...ids].sort())
+    expect(await flagsOf(ids)).toEqual(all(ids, NEITHER))
+  })
+
+  it('gives caught-up sessions the merged series’ flags, and records none of them', async () => {
+    const { push, pull } = await seedFlagged(BOTH, NEITHER)
+    const cut = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
+    await db.delete(events).where(and(eq(events.seriesId, pull), gt(events.startAt, cut)))
+    await db.update(eventSeries).set({ generatedThrough: cut }).where(eq(eventSeries.id, pull))
+    const pullIds = await idsOf(pull)
+
+    const { mergeId } = await merged([push, pull])
+
+    const inserted = await db
+      .select({ eventId: seriesMergeEvents.eventId })
+      .from(seriesMergeEvents)
+      .where(and(eq(seriesMergeEvents.mergeId, mergeId), eq(seriesMergeEvents.kind, 'inserted')))
+    const caughtUp = inserted.map((record) => record.eventId)
+    expect(caughtUp.length).toBeGreaterThan(0)
+    expect(await flagsOf(caughtUp)).toEqual(all(caughtUp, BOTH))
+    const own = [...pullIds].sort()
+    expect((await turnedOn(mergeId)).get(pull)).toEqual({ tracked: own, fixed: own })
+  })
+
+  it.each([
+    ['the flags it turned on', ['trackedOn', 'fixedOn']],
+    ['those or any sharing', ['trackedOn', 'fixedOn', 'sharingBefore']],
+  ])('touches no flag on Undo of a merge recorded without %s', async (_what, keys) => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY], sharing: PUBLIC_SHOWN, ...BOTH })
+    const pull = await seedSeries('Pull', {
+      weekdays: [TUESDAY],
+      sharing: PRIVATE_SHOWN,
+      ...NEITHER,
+    })
+    const pushRows = await eventsOf(push)
+    const pullIds = await idsOf(pull)
+    const { mergeId } = await merged([push, pull])
+    expect(await flagsOf(pullIds)).toEqual(all(pullIds, BOTH))
+    // As an earlier merge left one: this session's own flags, never turned on.
+    await db.update(events).set(NEITHER).where(eq(events.id, pullIds[0]!))
+    const stripped = sql.join(
+      keys.map((key) => sql`${key}::text`),
+      sql` - `,
+    )
+    await db.execute(sql`update series_merges set sources = (
+      select jsonb_agg(source.entry - ${stripped} order by source.place)
+      from jsonb_array_elements(sources) with ordinality as source (entry, place))
+      where id = ${mergeId}`)
+    const [record] = await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId))
+    for (const source of record!.sources) {
+      for (const key of keys) expect(source).not.toHaveProperty(key)
+    }
+    const sharingKept = !keys.includes('sharingBefore')
+    expect(record!.sources.every((source) => source.sharingBefore !== undefined)).toBe(sharingKept)
+    const ids = [...pushRows.map((row) => row.id), ...pullIds]
+    const flags = await flagsOf(ids)
+
+    await undone(mergeId)
+
+    expect(await flagsOf(ids)).toEqual(flags)
+    expect(await idsOf(pull)).toEqual(pullIds)
+    // Their own sharing back when it was recorded, else what the merge gave them.
+    const sharing = sharingKept ? PUBLIC_SHOWN : PRIVATE_SHOWN
+    expect(await sharingOfEach(pushRows)).toEqual(pushRows.map(() => sharing))
+  })
+
+  it('keeps both flags on Undo for a session checked in while merged, not for its neighbours', async () => {
+    const { push, pull } = await seedFlagged(BOTH, NEITHER)
+    const [checkedIn, ...rest] = await idsOf(pull)
+    const { id, mergeId } = await merged([push, pull])
+    expect(await flagsOf([checkedIn!, ...rest])).toEqual(all([checkedIn!, ...rest], BOTH))
+    await checkInOn(checkedIn!, id)
+
+    await undone(mergeId)
+
+    expect(await idsOf(pull)).toEqual([checkedIn, ...rest])
+    expect(await flagsOf([checkedIn!])).toEqual(all([checkedIn!], BOTH))
+    expect(await flagsOf(rest)).toEqual(all(rest, NEITHER))
+  })
+
+  it('turns them off on Undo for a session edited while merged, its edit and stamp kept', async () => {
+    const { push, pull } = await seedFlagged(BOTH, NEITHER)
+    const [edited] = await idsOf(pull)
+    const { mergeId } = await merged([push, pull])
+    await editAlone(edited!, { title: 'Pull heavy' })
+    const [whileMerged] = await db.select().from(events).where(eq(events.id, edited!))
+    expect(whileMerged).toMatchObject(BOTH)
+
+    await undone(mergeId)
+
+    const [after] = await db.select().from(events).where(eq(events.id, edited!))
+    expect(after).toEqual({ ...whileMerged!, ...NEITHER, seriesId: pull })
+  })
+
+  it('never writes another person’s session, in the merge or its Undo', async () => {
+    const { push, pull } = await seedFlagged(BOTH, NEITHER)
+    const pullIds = await idsOf(pull)
+    const theirSeries = await seedSeries('Row', {
+      weekdays: [TUESDAY],
+      userId: STRANGER,
+      ...NEITHER,
+    })
+    const [theirs] = await db.select().from(events).where(eq(events.seriesId, theirSeries))
+    const theirRow = async (): Promise<unknown> =>
+      (await db.select().from(events).where(eq(events.id, theirs!.id)))[0]
+    // Rows no app path writes: only the owner's id in each statement can hold them apart.
+    await db.update(events).set({ seriesId: pull }).where(eq(events.id, theirs!.id))
+
+    const { id, mergeId } = await merged([push, pull])
+
+    expect(await theirRow()).toEqual({ ...theirs!, seriesId: pull })
+    const own = [...pullIds].sort()
+    expect((await turnedOn(mergeId)).get(pull)).toEqual({ tracked: own, fixed: own })
+
+    const planted = { ...theirs!, ...BOTH, seriesId: id }
+    await db
+      .update(events)
+      .set({ ...BOTH, seriesId: id })
+      .where(eq(events.id, theirs!.id))
+    const [record] = await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId))
+    await db
+      .update(seriesMerges)
+      .set({
+        sources: record!.sources.map((source) => ({
+          ...source,
+          trackedOn: [...(source.trackedOn ?? []), theirs!.id],
+          fixedOn: [...(source.fixedOn ?? []), theirs!.id],
+        })),
+      })
+      .where(eq(seriesMerges.id, mergeId))
+
+    await undone(mergeId)
+
+    // The merged series is gone, and the foreign key with it; nothing else changed.
+    expect(await theirRow()).toEqual({ ...planted, seriesId: null })
+    expect(await flagsOf(pullIds)).toEqual(all(pullIds, NEITHER))
+  })
+
+  it('ends with the flags it began with after two merges undone in reverse', async () => {
+    const { push, pull } = await seedFlagged({ tracked: true, fixed: false }, NEITHER)
+    const legs = await seedSeries('Legs', { weekdays: [WEDNESDAY], tracked: false, fixed: true })
+    const pushIds = await idsOf(push)
+    const pullIds = await idsOf(pull)
+    const legsIds = await idsOf(legs)
+    const ids = [...pushIds, ...pullIds, ...legsIds]
+    const before = await allEvents()
+
+    const first = await merged([push, pull], 'Upper')
+    const afterFirst = await allEvents()
+    const second = await merged([first.id, legs])
+
+    expect(await flagsOf(ids)).toEqual(all(ids, BOTH))
+    expect(await turnedOn(first.mergeId)).toEqual(
+      new Map([
+        [push, { tracked: [], fixed: [] }],
+        [pull, { tracked: [...pullIds].sort(), fixed: [] }],
+      ]),
+    )
+    expect(await turnedOn(second.mergeId)).toEqual(
+      new Map([
+        [first.id, { tracked: [], fixed: [...pushIds, ...pullIds].sort() }],
+        [legs, { tracked: [...legsIds].sort(), fixed: [] }],
+      ]),
+    )
+
+    await undone(second.mergeId)
+    expect(await allEvents()).toEqual(afterFirst)
+    await undone(first.mergeId)
+    expect(await allEvents()).toEqual(before)
   })
 })
 
