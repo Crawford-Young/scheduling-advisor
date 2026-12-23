@@ -76,6 +76,18 @@ describe('outlookAccess', () => {
     expect(await access()).toBe('new')
   })
 
+  it('goes by the real time when it is given no clock', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    try {
+      const access = outlookAccess('user-1')
+      expect(await access()).toBe('live')
+      vi.setSystemTime(LATER)
+      expect(await access()).toBe('new')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     ['is about to expire', spent()],
     ['has no expiry', row({ expiresAt: null })],
