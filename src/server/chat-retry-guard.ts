@@ -1,5 +1,5 @@
 import type { ActionCardChanges } from '@/lib/chat/action-card-view'
-import { alreadyDone, maybeDone, type AlreadyDone } from '@/lib/chat/already-done'
+import { alreadyDone, type AlreadyDone } from '@/lib/chat/already-done'
 import {
   SERIES_LABEL_USE_24H,
   contextClock,
@@ -289,7 +289,7 @@ export const ALREADY_DELETED = alreadyDone('That event is already deleted. Nothi
  * on no context line, so it has none. The ref may also be a wrong one, so this
  * never says the event was deleted.
  */
-export const NOT_ON_CALENDAR = maybeDone(
+export const NOT_ON_CALENDAR = alreadyDone(
   'No event has that ref: it is not on the calendar and may already be deleted, so there is nothing to remove. If the event the person means is still listed, name it by its own ref.',
 )
 

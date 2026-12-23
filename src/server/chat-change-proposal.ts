@@ -6,7 +6,7 @@ import {
   updateCardView,
   type ActionCardClock,
 } from '@/lib/chat/action-card-view'
-import { alreadyDone, maybeDone, type AlreadyDone } from '@/lib/chat/already-done'
+import { alreadyDone, type AlreadyDone } from '@/lib/chat/already-done'
 import { titleMatches } from '@/lib/chat/event-target'
 import {
   hasConfirmedChange,
@@ -48,7 +48,15 @@ interface Named {
 }
 
 const NO_CHANGE_LEFT = 'No change left to propose.'
-const COUNTED_REASONS = ['done', 'gone', 'unknown', 'mismatch', 'conflict', 'invalid'] as const
+const COUNTED_REASONS = [
+  'done',
+  'moved',
+  'gone',
+  'unknown',
+  'mismatch',
+  'conflict',
+  'invalid',
+] as const
 
 /** Every event the call names, in its order: the deletes, then each move group. */
 function named(input: ChangeProposalInput): Named[] {
@@ -63,20 +71,24 @@ function fixedNote(row: ChatTargetRow, clock: ActionCardClock): string {
   return `${row.title} · ${date} ${time} is fixed; you can change it yourself.`
 }
 
-/** The card a move draws, or why it draws none. */
+/**
+ * The card a move draws, or why it draws none. An event a confirmed card moved
+ * is never moved again by "continue". On a Retry that answer must be true of the
+ * time named, so an event at another time is `moved`, never `done`.
+ */
 function moveCard(
   id: string,
   row: ChatTargetRow,
   to: string,
-  { timeZone, clock, confirmed }: ProposalOptions,
+  { timeZone, clock, confirmed, retry }: ProposalOptions,
 ): ProposedChangeCard | LeftOutReason {
-  if (hasConfirmedChange({ title: row.title, ...deleteCardView(row, clock) }, confirmed)) {
-    return 'done'
-  }
+  const moved = hasConfirmedChange({ title: row.title, ...deleteCardView(row, clock) }, confirmed)
+  if (moved && retry === undefined) return 'done'
   if (row.allDay || row.startAt === null) return 'invalid'
   const changes = movedTimes(to, row.startAt, row.endAt, timeZone)
   if (changes === null) return 'invalid'
   if (changes.startAt === row.startAt.toISOString()) return 'done'
+  if (moved) return 'moved'
   if (invalidChange(row, changes) !== null) return 'invalid'
   return {
     entityType: 'event',
@@ -150,6 +162,7 @@ export async function proposeChatChanges(
   const leftOut: Record<LeftOutReason, string[]> = {
     fixed: [],
     done: [],
+    moved: [],
     gone: [],
     unknown: [],
     mismatch: [],
@@ -182,9 +195,12 @@ export async function proposeChatChanges(
     const done = new Set([...leftOut.done, ...leftOut.gone])
     const allDone = items.every(({ ref }) => done.has(ref))
     if (options.retry === undefined || !allDone) return { error: text }
-    // A ref this turn never gave may be a wrong one, not a deleted event's.
-    return items.some(({ id }) => id === undefined) ? maybeDone(text) : alreadyDone(text)
+    return alreadyDone(text)
   }
-  const { gone, ...rest } = leftOut
-  return { cards, notes, leftOut: gone.length > 0 ? leftOut : rest }
+  const { gone, moved, ...rest } = leftOut
+  return {
+    cards,
+    notes,
+    leftOut: { ...rest, ...(gone.length > 0 && { gone }), ...(moved.length > 0 && { moved }) },
+  }
 }

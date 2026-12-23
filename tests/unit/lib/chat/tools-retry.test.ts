@@ -97,8 +97,10 @@ interface Runnable {
 
 let refs: TurnRefs
 
+let confirmed: readonly string[] = []
+
 function toolOf(name: keyof ChatToolSet, retry: boolean, legacyConfirm = false): Runnable {
-  const turn = { legacyConfirm, confirmed: [], ...(retry && { retry: { since: SINCE } }) }
+  const turn = { legacyConfirm, confirmed, ...(retry && { retry: { since: SINCE } }) }
   return buildChatTools(USER, ZONE, STARTED_MS, refs, turn)[name] as unknown as Runnable
 }
 
@@ -109,13 +111,8 @@ const onFreshTurn = (name: keyof ChatToolSet, input: unknown): Promise<unknown> 
   toolOf(name, false).execute(input, {})
 
 /** The answer drew no card, and the model reads it as done, not as an error. */
-function expectDone(
-  name: keyof ChatToolSet,
-  input: unknown,
-  output: unknown,
-  flags: { readonly unsure?: true } = {},
-): string {
-  expect(output).toEqual({ error: expect.any(String), alreadyDone: true, ...flags })
+function expectDone(name: keyof ChatToolSet, input: unknown, output: unknown): string {
+  expect(output).toEqual({ error: expect.any(String), alreadyDone: true })
   const text = (output as { error: string }).error
   expect(toolOf(name, true).toModelOutput({ input, output }).value).toEqual({ alreadyDone: text })
   return text
@@ -123,6 +120,7 @@ function expectDone(
 
 beforeEach(() => {
   vi.resetAllMocks()
+  confirmed = []
   refs = createTurnRefs()
   refs.events.refFor(RUN_ID)
   refs.events.refFor(LUNCH_ID)
@@ -514,8 +512,7 @@ describe('proposeAction on a Retry: a delete', () => {
 
   it('repeat: a ref this turn never gave may be of a deleted event, and is no error', async () => {
     const input = { ...REMOVE, entityId: 'e99' }
-    const output = await onRetry('proposeAction', input)
-    const text = expectDone('proposeAction', input, output, { unsure: true })
+    const text = expectDone('proposeAction', input, await onRetry('proposeAction', input))
 
     expect(text).toMatch(/not on the calendar.*may already be deleted.*nothing to remove/i)
     expect(readChatTarget).not.toHaveBeenCalled()
@@ -550,13 +547,57 @@ describe('proposeChanges on a Retry', () => {
   it('repeat: a delete of a ref this turn never gave is no error, and claims no delete', async () => {
     const input = { delete: [{ ref: 'e99', title: 'Lunch' }] }
 
-    const output = await onRetry('proposeChanges', input)
-    const text = expectDone('proposeChanges', input, output, { unsure: true })
+    const text = expectDone('proposeChanges', input, await onRetry('proposeChanges', input))
 
     expect(text).toContain('may already be deleted')
     expect(text).not.toContain('already made')
     expect(await onFreshTurn('proposeChanges', input)).toEqual({
       error: expect.stringContaining('1 event not found'),
+    })
+  })
+
+  describe('an event a confirmed card moved earlier in the chat', () => {
+    const moveTo = (to: string) => ({ move: [{ to, refs: [lunch] }] })
+
+    beforeEach(() => {
+      vi.mocked(readChatTargets).mockResolvedValue(new Map([[LUNCH_ID, LUNCH]]))
+      confirmed = ['Move Lunch · 2026-06-09 · 12:00 · Was 2026-06-09 11:00']
+    })
+
+    it('different: a move to another time is never called done', async () => {
+      const output = await onRetry('proposeChanges', moveTo('13:00'))
+
+      expect(output).toEqual({ error: expect.stringMatching(/1 event .*another time/) })
+      expect((output as { error: string }).error).not.toContain('already made')
+    })
+
+    it('partial: beside a change still to make, its card names it as left out', async () => {
+      vi.mocked(readChatTargets).mockResolvedValue(
+        new Map([
+          [RUN_ID, RUN],
+          [LUNCH_ID, LUNCH],
+        ]),
+      )
+
+      expect(await onRetry('proposeChanges', { ...moveTo('13:00'), delete: [run] })).toMatchObject({
+        cards: [{ entityId: RUN_ID, operation: 'delete' }],
+        notes: [expect.stringMatching(/1 event .*another time.*left out/)],
+        leftOut: { moved: [LUNCH_REF], done: [] },
+      })
+    })
+
+    it('repeat: a move to where it is now is done', async () => {
+      const input = moveTo('12:00')
+
+      expect(expectDone('proposeChanges', input, await onRetry('proposeChanges', input))).toContain(
+        '1 change already made',
+      )
+    })
+
+    it('a fresh turn answers as before', async () => {
+      expect(await onFreshTurn('proposeChanges', moveTo('13:00'))).toEqual({
+        error: expect.stringContaining('1 change already made'),
+      })
     })
   })
 

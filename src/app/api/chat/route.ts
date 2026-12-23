@@ -265,8 +265,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   let recordOnly = false
   // The turn runs a question again whose reply was cut off, so the first try
   // may have saved some of what it asked: a Retry that finds its message
-  // stored, or a card line (a reasoned denial too) whose reply also answers
-  // the question before it. A typed message is never one, whatever its words.
+  // stored, or a Retry or a card line (a reasoned denial too) whose reply also
+  // answers the question before it. A message as first typed is never one,
+  // whatever its words.
   let retrying = false
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
@@ -288,9 +289,9 @@ export async function POST(req: NextRequest): Promise<Response> {
     // miss a turn that ended in between and spent the last credit. It still
     // runs before anything is stored or run. A read that throws refuses the
     // turn, like a store that fails below.
-    const pastUnanswered =
-      isCardLine(lastMessage.content) &&
+    const endsOnQuestion = async (): Promise<boolean> =>
       endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
+    const pastUnanswered = isCardLine(lastMessage.content) && (await endsOnQuestion())
     recordOnly = isRecordOnlySignal(lastMessage.content) && !pastUnanswered
     if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
@@ -304,6 +305,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
     }
+    // A Retry of a message refused before it was stored, sent past a question
+    // whose reply was cut off. Read before this turn's own row is stored.
+    const resentPastQuestion =
+      trigger === 'regenerate-message' && resent === 'unstored' && (await endsOnQuestion())
     if (
       resent === 'unstored' &&
       !(await storeUserTurn(conversationId, lastMessage.content, lastMessage.id))
@@ -311,7 +316,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(MESSAGE_STORED_BODY, { status: HTTP_CONFLICT })
     }
-    retrying = resent === 'stored' || pastUnanswered
+    retrying = resent === 'stored' || pastUnanswered || resentPastQuestion
   } catch (err) {
     await lock.release()
     throw err
@@ -540,7 +545,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     responseMessages,
     usage,
     finishReason,
-    finalStep,
     steps,
   }: StreamTextEndEvent<ToolSet>): Promise<void> => {
     // A refusal (Anthropic stop_reason 'refusal') ends normally with this
@@ -582,14 +586,14 @@ export async function POST(req: NextRequest): Promise<Response> {
         return null
       }
     }
-    // cybond-specs#52: a turn that stopped at a card stores a server-built
+    // cybond-specs#52: a turn that drew a card stores a server-built
     // line naming each proposal after any text the turn had,
     // so the next request and a reload keep what the card showed. It is not
     // streamed: live, the card shows it already. A trace that cannot be built
     // costs only the trace, never the reply.
     const readTrace = (): string => {
       try {
-        return proposalTrace(finalStep)
+        return proposalTrace(steps)
       } catch (err) {
         safeLogError('Failed to name the proposal — reply stored without it', err)
         return ''

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { alreadyDone, maybeDone } from './already-done'
+import { alreadyDone } from './already-done'
 import { MAX_CARD_SUMMARY_LENGTH } from './card-signal'
 import { proposalTrace, stopAfterProposal } from './proposal-stop'
 
@@ -101,24 +101,12 @@ describe('stopAfterProposal', () => {
     ).toBe(false)
   })
 
-  // An already-done answer on a Retry is no failure: the card left to answer ends the turn.
-  it('stops when a proposal shares its step with an already-done answer', () => {
+  // Cy may have to say what was not proposed: another equal check-in, a different end.
+  it('keeps going when a sibling in the step answered already done, so the model can say so', () => {
     expect(
       stopAfterProposal(
         stepsEnding(
           { toolName: 'proposeEvent', output: SAVED },
-          { toolName: 'proposeEvent', output: EVENT },
-        ),
-      ),
-    ).toBe(true)
-  })
-
-  // The ref may be a wrong one, so the person must hear that nothing was removed.
-  it('keeps going when the sibling answer is only maybe done, so the model can say so', () => {
-    expect(
-      stopAfterProposal(
-        stepsEnding(
-          { toolName: 'proposeAction', output: maybeDone('No event has that ref.') },
           { toolName: 'proposeEvent', output: EVENT },
         ),
       ),
@@ -218,30 +206,32 @@ function step(text: string, ...results: readonly FakeResult[]) {
   }
 }
 
+const traceOf = (only: ReturnType<typeof step>): string => proposalTrace([only])
+
 describe('proposalTrace (cybond-specs#52)', () => {
   it('names the event a text-less step proposed, noting a series', () => {
-    expect(proposalTrace(step('', { toolName: 'proposeEvent', output: EVENT }))).toBe(
+    expect(traceOf(step('', { toolName: 'proposeEvent', output: EVENT }))).toBe(
       'Proposed: Standup — 2027-01-05 09:00–10:00',
     )
     const weekly = { ...EVENT, recurrence: 'weekly', recurrenceDays: ['Tue'], color: 'teal' }
-    expect(proposalTrace(step('', { toolName: 'proposeEvent', output: weekly }))).toBe(
+    expect(traceOf(step('', { toolName: 'proposeEvent', output: weekly }))).toBe(
       'Proposed: Standup — 2027-01-05 09:00–10:00 (recurring)',
     )
   })
 
   it('names an update or delete the step proposed, and a measure entry', () => {
     const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
-    expect(proposalTrace(step('', { toolName: 'proposeAction', output: action }))).toBe(
+    expect(traceOf(step('', { toolName: 'proposeAction', output: action }))).toBe(
       'Proposed: Delete the standup · 2027-01-05',
     )
-    expect(proposalTrace(step('', { toolName: 'proposeMeasureEntry', output: MEASURE }))).toBe(
+    expect(traceOf(step('', { toolName: 'proposeMeasureEntry', output: MEASURE }))).toBe(
       'Proposed: Log 5 km for Running on 2027-01-05',
     )
   })
 
   it('names every proposal of the step, one line each, and skips the read tools', () => {
     expect(
-      proposalTrace(
+      traceOf(
         step(
           '',
           { toolName: 'getWeekSchedule', output: { events: [] } },
@@ -264,7 +254,7 @@ describe('proposalTrace (cybond-specs#52)', () => {
       leftOut: { fixed: [], done: ['e9'], unknown: [], invalid: [] },
     }
     expect(
-      proposalTrace(
+      traceOf(
         step(
           '',
           { toolName: 'proposeChanges', output: changes },
@@ -282,25 +272,23 @@ describe('proposalTrace (cybond-specs#52)', () => {
 
   it('clips a long proposal at the cap', () => {
     const action = { action: 'Move the standup', detail: 'w'.repeat(MAX_CARD_SUMMARY_LENGTH) }
-    const trace = proposalTrace(step('', { toolName: 'proposeAction', output: action }))
+    const trace = traceOf(step('', { toolName: 'proposeAction', output: action }))
     expect(trace).toMatch(/^Proposed: Move the standup · w+…$/)
     expect(trace).toHaveLength('Proposed: '.length + MAX_CARD_SUMMARY_LENGTH)
   })
 
   it('still names the proposal when the step said something too', () => {
     const proposed = 'Proposed: Standup — 2027-01-05 09:00–10:00'
-    expect(proposalTrace(step('How about 9?', { toolName: 'proposeEvent', output: EVENT }))).toBe(
+    expect(traceOf(step('How about 9?', { toolName: 'proposeEvent', output: EVENT }))).toBe(
       proposed,
     )
-    expect(proposalTrace(step(' ', { toolName: 'proposeEvent', output: EVENT }))).toBe(proposed)
+    expect(traceOf(step(' ', { toolName: 'proposeEvent', output: EVENT }))).toBe(proposed)
   })
 
   it('is empty when the turn did not stop at a card', () => {
-    expect(proposalTrace(step('', { toolName: 'getWeekSchedule', output: { events: [] } }))).toBe(
-      '',
-    )
+    expect(traceOf(step('', { toolName: 'getWeekSchedule', output: { events: [] } }))).toBe('')
     expect(
-      proposalTrace(
+      traceOf(
         step(
           '',
           { toolName: 'proposeEvent', output: EVENT },
@@ -312,7 +300,7 @@ describe('proposalTrace (cybond-specs#52)', () => {
 
   it('names the drawn cards of a step that also answered already done, and only them', () => {
     expect(
-      proposalTrace(
+      traceOf(
         step(
           '',
           { toolName: 'proposeEvent', output: SAVED },
@@ -327,9 +315,33 @@ describe('proposalTrace (cybond-specs#52)', () => {
     )
   })
 
+  // On a Retry the turn goes on after a card beside an already-done answer.
+  it('names the cards of every step, one line each', () => {
+    const mixed = step(
+      '',
+      { toolName: 'proposeEvent', output: SAVED },
+      { toolName: 'proposeEvent', output: EVENT },
+    )
+    const next = step(
+      '',
+      { toolName: 'proposeEvent', output: EVENT },
+      { toolName: 'proposeMeasureEntry', output: MEASURE },
+    )
+    expect(proposalTrace([mixed, step('That one is saved.')])).toBe(
+      'Proposed: Standup — 2027-01-05 09:00–10:00',
+    )
+    expect(proposalTrace([mixed, next])).toBe(
+      [
+        'Proposed: Standup — 2027-01-05 09:00–10:00',
+        'Proposed: Standup — 2027-01-05 09:00–10:00',
+        'Proposed: Log 5 km for Running on 2027-01-05',
+      ].join('\n'),
+    )
+  })
+
   it('is empty for a step of only already-done answers', () => {
     expect(
-      proposalTrace(
+      traceOf(
         step(
           '',
           { toolName: 'proposeEvent', output: SAVED },
@@ -346,14 +358,14 @@ describe('proposalTrace (cybond-specs#52)', () => {
       { toolName: 'proposeEvent', output: EVENT },
     )
     const finished = { ...called, toolResults: called.toolResults.toReversed() }
-    expect(proposalTrace(finished)).toBe(
+    expect(traceOf(finished)).toBe(
       'Proposed: Log 5 km for Running on 2027-01-05\nProposed: Standup — 2027-01-05 09:00–10:00',
     )
   })
 
   it('skips a proposal output it cannot read', () => {
     expect(
-      proposalTrace(
+      traceOf(
         step(
           '',
           { toolName: 'proposeEvent', output: { title: 'Standup' } },
@@ -363,7 +375,7 @@ describe('proposalTrace (cybond-specs#52)', () => {
       ),
     ).toBe('Proposed: Log 5 km for Running on 2027-01-05')
     expect(
-      proposalTrace(
+      traceOf(
         step(
           '',
           { toolName: 'proposeMeasureEntry', output: { amount: '5 km' } },

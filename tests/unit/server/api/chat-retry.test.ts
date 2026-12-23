@@ -1307,7 +1307,7 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     expect(outputs(retried)).toEqual([DONE, LUNCH])
   })
 
-  it('a step with a card and a saved answer ends at the card and stores its line', async () => {
+  it('a step with a card and a saved answer goes on, and stores the card line after the words', async () => {
     const id = randomUUID()
     const both = [
       ['proposeEvent', SWIM],
@@ -1319,9 +1319,9 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
 
     await send(QUESTION, 'regenerate-message', id)
 
-    // The cut try and the Retry's one step: the card is the answer.
-    expect(model.calls).toBe(2)
-    const proposed = 'Proposed: Lunch — 2026-06-09 12:00–13:00'
+    // The cut try, the Retry's step with the card, and one to say what it left out.
+    expect(model.calls).toBe(3)
+    const proposed = 'Here is your plan.\nProposed: Lunch — 2026-06-09 12:00–13:00'
     expect(stored().at(-1)).toEqual({ role: 'assistant', content: proposed })
     // A typed answer to the open card reaches the model with the card's times.
     await send('make it 10', 'submit-message', randomUUID())
@@ -1330,6 +1330,18 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
       { role: 'assistant', content: proposed },
       { role: 'user', content: 'make it 10' },
     ])
+  })
+
+  it('a follow-up refused before it was stored: its Retry past the cut question is guarded', async () => {
+    const id = randomUUID()
+    model.plan = [cutAfter(['proposeEvent', SWIM]), step(['proposeEvent', SWIM]), ANSWERED]
+    await send(QUESTION, 'submit-message', randomUUID())
+    save(SWIM)
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect((await send('continue', 'submit-message', id)).status).toBe(429)
+
+    expect(outputs(await send('continue', 'regenerate-message', id))).toEqual([DONE])
+    expect(sentContext()).toContain(NOTE)
   })
 
   it('a Retry that asks for a different write draws its card', async () => {
@@ -1434,7 +1446,6 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     const gone = {
       error: expect.stringMatching(/not on the calendar.*may already be deleted/),
       alreadyDone: true,
-      unsure: true,
     }
     expect(outputs(retried)).toEqual([gone, gone])
     expect(retried.body).toContain('Here is your plan.')
@@ -1454,27 +1465,49 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     ])
   })
 
-  it('two equal entries asked for, one logged before the cut: its Retry draws the other', async () => {
-    const id = randomUUID()
+  describe('two equal entries asked for, one logged before the cut', () => {
+    const TWICE = 'Log 2 at lunch and 2 at dinner, and book lunch'
     const today = new Date().toISOString().slice(0, 'YYYY-MM-DD'.length)
     const measureId = randomUUID()
     const entry = { measureId, value: 2, date: today }
     const water = { id: measureId, name: 'Water', dimension: 'count', freeUnit: null } as const
-    const logged = {
-      measureId,
-      measureName: 'Water',
-      value: 2,
-      localDate: today,
-      amount: '2',
-    }
-    vi.mocked(getCyMeasure).mockResolvedValue(water as never)
-    vi.mocked(getCyEntriesSince).mockResolvedValue([logged])
-    model.plan = [ABORTED, step(['proposeMeasureEntry', entry], ['proposeMeasureEntry', entry])]
-    await send('Log 2 at lunch and 2 at dinner', 'submit-message', id)
+    const logged = { measureId, measureName: 'Water', value: 2, localDate: today, amount: '2' }
+    const CARD = expect.objectContaining({ measureName: 'Water' })
 
-    const retried = await send('Log 2 at lunch and 2 at dinner', 'regenerate-message', id)
+    beforeEach(() => {
+      vi.mocked(getCyMeasure).mockResolvedValue(water as never)
+      vi.mocked(getCyEntriesSince).mockResolvedValue([logged])
+    })
 
-    expect(outputs(retried)).toEqual([DONE, expect.objectContaining({ measureName: 'Water' })])
+    it('its Retry draws the other', async () => {
+      const id = randomUUID()
+      model.plan = [
+        ABORTED,
+        step(['proposeMeasureEntry', entry], ['proposeMeasureEntry', entry]),
+        ANSWERED,
+      ]
+      await send(TWICE, 'submit-message', id)
+
+      expect(outputs(await send(TWICE, 'regenerate-message', id))).toEqual([DONE, CARD])
+    })
+
+    it('proposed once beside a card, the turn goes on and the other is drawn next', async () => {
+      const id = randomUUID()
+      model.plan = [
+        ABORTED,
+        step(['proposeMeasureEntry', entry], ['proposeEvent', LUNCH]),
+        step(['proposeMeasureEntry', entry]),
+      ]
+      await send(TWICE, 'submit-message', id)
+
+      const retried = await send(TWICE, 'regenerate-message', id)
+
+      expect(outputs(retried)).toEqual([DONE, expect.objectContaining({ title: 'Lunch' }), CARD])
+      expect(model.calls).toBe(3)
+      expect(stored().at(-1)?.content).toMatch(
+        /^Proposed: Lunch — 2026-06-09 12:00–13:00\nProposed: Log 2 .*Water/,
+      )
+    })
   })
 
   it('a killed process left only the stored question: its Retry repeats nothing', async () => {
