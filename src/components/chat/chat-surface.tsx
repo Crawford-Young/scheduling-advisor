@@ -84,7 +84,8 @@ export interface ChatSurfaceProps {
   ) => void
   /**
    * An event card's Confirm (or Retry) is being sent, so the event may soon
-   * exist. What it returns runs only if the server refuses it.
+   * exist. What it returns runs only if no event was made: the server refused
+   * it, or the call never reached the action.
    */
   readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   readonly onEnsureConversation?: () => Promise<{ id: string }>

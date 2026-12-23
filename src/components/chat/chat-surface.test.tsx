@@ -880,8 +880,8 @@ describe('ChatSurface', () => {
       expect(useChatMessages.filter((m) => m.role === 'user')).toHaveLength(1)
     })
 
-    // The host forgets the cards of a reply only when a Retry brings new ones,
-    // by the same test that has the panel offer it.
+    // The host forgets the cards of a reply only when a Retry brings new ones. A
+    // lost connection is told apart by the same test the panel uses.
     it.each([
       ['the error the route streams', new Error(CHAT_STREAM_ERROR_MESSAGE), 1],
       [
