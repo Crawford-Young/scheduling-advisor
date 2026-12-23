@@ -30,7 +30,12 @@ describe('CompletedReflectionCard', () => {
 
   it('renders filled stars up to rating', () => {
     render(<CompletedReflectionCard {...baseProps} rating={3} />)
-    expect(screen.getByLabelText('Rating: 3 out of 5')).toBeInTheDocument()
+    const rating = screen.getByRole('img', { name: 'Rating: 3 out of 5' })
+    const stars = rating.querySelectorAll('svg')
+    expect(stars).toHaveLength(5)
+    expect(rating.querySelectorAll('svg.fill-current')).toHaveLength(3)
+    for (const star of stars) expect(star).toHaveAttribute('aria-hidden', 'true')
+    expect(rating).toHaveTextContent('')
   })
 
   it('renders reflection text when provided', () => {

@@ -31,6 +31,18 @@ function renderToggle(disabledHintId: string | null, onSharedChange = vi.fn()): 
   return screen.getByRole('button', { name: 'Share location' })
 }
 
+describe('SharedToggle tooltip', () => {
+  it('shows its name on keyboard focus, and stays described by the hint', async () => {
+    const toggle = renderToggle(HINT_ID)
+    await userEvent.tab()
+    expect(toggle).toHaveFocus()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Share location')
+    expect(toggle).toHaveAccessibleDescription(
+      'Details are only shared on Public or Friends events',
+    )
+  })
+})
+
 describe('SharedToggle disabled treatment', () => {
   it('is aria-disabled, described by the hint, and keeps its value on click', async () => {
     const onSharedChange = vi.fn()

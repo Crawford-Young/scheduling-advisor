@@ -53,6 +53,7 @@ function renderList(templates: readonly EventTemplate[] = TEMPLATES): void {
     <main>
       <form aria-label="outer" onSubmit={outerSubmit}>
         <TemplateList
+          heading={<h1>Templates</h1>}
           templates={templates}
           createTemplate={createMock}
           updateTemplate={updateMock}
@@ -86,6 +87,13 @@ afterEach(() => {
 })
 
 describe('TemplateList', () => {
+  it('puts the heading and New template on one row', () => {
+    renderList()
+    const row = screen.getByRole('heading', { level: 1, name: 'Templates' }).parentElement
+    expect(row).toHaveClass('flex', 'flex-wrap', 'justify-between')
+    expect(row).toContainElement(screen.getByRole('button', { name: 'New template' }))
+  })
+
   it('says how to make one when there are no templates', () => {
     renderList([])
     expect(within(list()).getByText(/No templates yet/)).toHaveTextContent(

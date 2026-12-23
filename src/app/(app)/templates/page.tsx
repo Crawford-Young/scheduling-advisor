@@ -38,8 +38,8 @@ export default async function TemplatesPage({
             <BackLink href={back.href} label={back.label} />
           </div>
         )}
-        <h1 className="text-foreground text-2xl font-bold tracking-tight">Templates</h1>
         <TemplateList
+          heading={<h1 className="text-foreground text-2xl font-bold tracking-tight">Templates</h1>}
           templates={templates}
           createTemplate={createTemplate}
           updateTemplate={updateTemplate}

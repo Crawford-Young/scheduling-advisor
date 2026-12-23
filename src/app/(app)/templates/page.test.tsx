@@ -30,14 +30,20 @@ vi.mock('@/server/actions/event-templates', () => ({
 }))
 // The list has its own suite; here it only shows what the page handed it.
 vi.mock('@/components/templates/template-list', () => ({
-  TemplateList: (props: { readonly templates: readonly EventTemplate[] }) => {
+  TemplateList: (props: {
+    readonly heading: React.ReactNode
+    readonly templates: readonly EventTemplate[]
+  }) => {
     listProps(props)
     return (
-      <ul>
-        {props.templates.map((t) => (
-          <li key={t.id}>{t.name}</li>
-        ))}
-      </ul>
+      <>
+        {props.heading}
+        <ul>
+          {props.templates.map((t) => (
+            <li key={t.id}>{t.name}</li>
+          ))}
+        </ul>
+      </>
     )
   },
 }))
@@ -109,6 +115,7 @@ describe('TemplatesPage (#828)', () => {
     expect(getMyTemplatesMock).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('listitem')).toHaveTextContent('Leg day')
     expect(listProps).toHaveBeenCalledWith({
+      heading: expect.anything(),
       templates: [LEG_DAY],
       createTemplate,
       updateTemplate,

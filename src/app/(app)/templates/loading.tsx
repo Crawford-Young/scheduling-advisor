@@ -8,8 +8,8 @@ export default function TemplatesLoading(): React.JSX.Element {
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl">
         <div data-testid="templates-skeleton" className="space-y-4">
-          <Skeleton className="h-8 w-40" />
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Skeleton className="h-8 w-40" />
             <Skeleton className="h-10 w-36" />
           </div>
           {Array.from({ length: ROW_SKELETONS }).map((_, i) => (

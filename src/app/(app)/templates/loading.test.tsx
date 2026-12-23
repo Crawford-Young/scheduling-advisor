@@ -34,7 +34,11 @@ describe('TemplatesLoading', () => {
   it('leads with the title skeleton, with none for a back link', () => {
     render(<TemplatesLoading />)
     const skeleton = screen.getByTestId('templates-skeleton')
-    expect(skeleton.firstElementChild).toHaveClass('h-8', 'w-40')
+    // Heading and New template share the first row, as on the page.
+    const header = skeleton.firstElementChild
+    expect(header).toHaveClass('justify-between')
+    expect(header?.firstElementChild).toHaveClass('h-8', 'w-40')
+    expect(header?.children).toHaveLength(2)
     expect(skeleton.querySelector('.w-16')).toBeNull()
   })
 })

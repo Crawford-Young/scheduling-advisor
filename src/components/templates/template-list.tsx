@@ -52,6 +52,8 @@ type RenameResult = Renamed | TemplateFailure
 type DeleteResult = Deleted | TemplateFailure
 
 interface TemplateListProps {
+  /** The page's heading, on one row with New template. */
+  readonly heading: React.ReactNode
   /** The session user's own templates (`getMyTemplates`), oldest first. */
   readonly templates: readonly EventTemplate[]
   readonly createTemplate: (input: TemplateFields) => Promise<SaveTemplateResult>
@@ -78,6 +80,7 @@ interface DialogState {
 }
 
 export function TemplateList({
+  heading,
   templates,
   createTemplate,
   updateTemplate,
@@ -172,7 +175,8 @@ export function TemplateList({
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {heading}
         <Button type="button" onClick={() => openDialog(null)}>
           <Plus aria-hidden="true" />
           New template

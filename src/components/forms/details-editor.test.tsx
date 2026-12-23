@@ -256,6 +256,16 @@ describe('DetailsEditor — editing blocks', () => {
 })
 
 describe('DetailsEditor — reorder and remove', () => {
+  it.each(['Move Link 1 up', 'Move Link 1 down', 'Remove Link 1'])(
+    'shows what its icon button does on hover (%s)',
+    async (name) => {
+      const user = userEvent.setup()
+      render(<Harness initial={[NOTE, LINK, CHECKLIST]} />)
+      await user.hover(screen.getByRole('button', { name }))
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(name)
+    },
+  )
+
   it('moves a block up and down, naming the block in each button', async () => {
     const onChange = vi.fn()
     const user = userEvent.setup()

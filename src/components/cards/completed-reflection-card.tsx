@@ -1,5 +1,7 @@
 import * as React from 'react'
+import { Star } from 'lucide-react'
 import { Card, CardHeader, CardContent } from '@/lib/ui'
+import { cn } from '@/lib/utils'
 
 const RATING_SCALE = 5
 
@@ -26,9 +28,17 @@ export function CompletedReflectionCard({
       </CardHeader>
       <CardContent>
         {rating !== null ? (
-          <div aria-label={`Rating: ${rating} out of ${RATING_SCALE}`} className="mb-4">
+          <div
+            role="img"
+            aria-label={`Rating: ${rating} out of ${RATING_SCALE}`}
+            className="mb-4 flex gap-0.5"
+          >
             {Array.from({ length: RATING_SCALE }).map((_, index) => (
-              <span key={index}>{index < rating ? '★' : '☆'}</span>
+              <Star
+                key={index}
+                aria-hidden="true"
+                className={cn('size-4', index < rating && 'fill-current')}
+              />
             ))}
           </div>
         ) : (
