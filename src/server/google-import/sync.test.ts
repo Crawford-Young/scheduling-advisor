@@ -201,6 +201,7 @@ function seriesColumns(overrides: Record<string, unknown> = {}): unknown[] {
     freq: 'daily',
     startMinutes: 540,
     durationMin: 30,
+    slots: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,
@@ -3290,7 +3291,17 @@ describe('the batch', () => {
     // A series update writes only over the rule as the run read it, and never a
     // fixed series (#401 m5): an edit since the read keeps its rule.
     expect(statements[2]).toMatch(new RegExp(` ${escape(SERIES_AS_READ)}$`))
-    expect(batchCalls()[2]!.params).toEqual(['Gym 2', SERIES, USER, false, 'daily', 540, 30, '[]'])
+    expect(batchCalls()[2]!.params).toEqual([
+      'Gym 2',
+      SERIES,
+      USER,
+      false,
+      'daily',
+      540,
+      30,
+      '[]',
+      '[]',
+    ])
     // Last, the commit point: a series the update missed rolls the batch back.
     expect(statements[12]).toBe(SERIES_HELD)
     expect(batchCalls()[12]!.params).toEqual([USER, SERIES])
@@ -3965,9 +3976,10 @@ describe('the batch', () => {
     expect(shape(update!.sql)).toContain(
       ' and "event_series"."until" = ? and "event_series"."day_variants" = ? and "event_series"."slots" = ?))',
     )
-    expect(update!.params.slice(-2)).toEqual([
+    expect(update!.params.slice(-3)).toEqual([
       MARK.toISOString(),
       JSON.stringify([{ weekday: 1, startMinutes: 600 }]),
+      '[]',
     ])
   })
 

@@ -60,6 +60,7 @@ vi.mock('@/db', () => ({
   },
 }))
 
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
@@ -86,6 +87,8 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
+  inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   count: vi.fn(() => ({ op: 'count' })),
@@ -148,6 +151,7 @@ const RULE_COLUMNS: readonly string[] = [
   'timeZone',
   'until',
   'dayVariants',
+  'slots',
 ]
 
 const VALID_WEEKLY_CREATE = {
@@ -167,6 +171,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     id: VALID_ID,
     userId: 'user-123',
     dayVariants: [],
+    slots: [],
     title: 'Standup',
     description: null,
     location: null,

@@ -23,13 +23,8 @@ const mockBatch = vi.hoisted(() =>
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate, batch: mockBatch } }))
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
-  googleEventLinks: {
-    userId: 'googleEventLinks.userId',
-    eventId: 'googleEventLinks.eventId',
-    seriesId: 'googleEventLinks.seriesId',
-    kind: 'googleEventLinks.kind',
-  },
   events: {
     id: 'events.id',
     userId: 'events.userId',
@@ -123,6 +118,7 @@ function reads(
         endAt: new Date(EDITED_END),
         allDay: false,
         fixed: false,
+        seriesSlot: 0,
         ...edited,
       },
     ])
@@ -139,6 +135,7 @@ function reads(
         timeZone: 'UTC',
         until: null,
         dayVariants,
+        slots: [],
         ...rule,
       },
     ])

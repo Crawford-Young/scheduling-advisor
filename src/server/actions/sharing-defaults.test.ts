@@ -43,6 +43,7 @@ vi.mock('@/db', () => ({
     batch: mockBatch,
   },
 }))
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', seriesId: 'events.seriesId' },
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId' },
@@ -262,6 +263,7 @@ describe('updateSeries — location/description visibility are fill-only', () =>
       until: null,
       generatedThrough: null,
       dayVariants: [],
+      slots: [],
     }
     mockSelectLimit.mockResolvedValue([current])
     mockUpdateReturning.mockResolvedValue([{ ...current, locationVisible: true }])

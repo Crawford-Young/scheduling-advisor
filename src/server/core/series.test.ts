@@ -94,13 +94,8 @@ vi.mock('@/db', () => ({
   },
 }))
 
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
-  googleEventLinks: {
-    userId: 'googleEventLinks.userId',
-    eventId: 'googleEventLinks.eventId',
-    seriesId: 'googleEventLinks.seriesId',
-    kind: 'googleEventLinks.kind',
-  },
   events: {
     id: 'events.id',
     userId: 'events.userId',
@@ -142,6 +137,9 @@ vi.mock('drizzle-orm', () => ({
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
+  inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
+  max: vi.fn((col: unknown) => ({ op: 'max', col })),
   count: vi.fn(() => ({ op: 'count' })),
   sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
     op: 'sql',
@@ -867,6 +865,7 @@ describe('updateSeriesFor', () => {
             isNull('eventSeries.timeZone'),
             { op: 'eq', col: 'eventSeries.until', val: new Date('2026-06-01') },
             { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+            { op: 'eq', col: 'eventSeries.slots', val: [] },
           ],
         },
       ],
@@ -1123,7 +1122,7 @@ describe('updateSeriesFor', () => {
 // stored yet; generation reads them first (the follow-up), so a create plans a
 // row with none and an edit never writes them.
 describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)', () => {
-  /** The `extract(dow …) = w` condition a weekday-scoped rebuild adds, in the series' zone. */
+  /** The `extract(dow …) = w` condition, in the series' zone. */
   function onWeekday(zone: string, weekday: number): unknown {
     return {
       op: 'sql',
@@ -1133,13 +1132,22 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
   }
   /** A stored mark: a weekday-scoped rebuild stops there. */
   const STORED = new Date('2026-02-01T00:00:00.000Z')
-  /** The `extract(dow …) <> w` condition that leaves a weekday out, in the series' zone (#888). */
-  function offWeekday(zone: string, weekday: number): unknown {
+  /** The edited time's rows (cybond-specs#58): slot 0 on a series with one a day. */
+  const OF_BASE_SLOT = { op: 'inArray', col: 'events.seriesSlot', val: [0] }
+  /** What a weekday-scoped rebuild adds to its DELETE: the edited times of that weekday. */
+  function scopedTo(zone: string, weekday: number): unknown {
+    return { op: 'and', args: [onWeekday(zone, weekday), OF_BASE_SLOT] }
+  }
+  /** What a weekday's fill adds: one time of that weekday. */
+  function atBaseSlot(zone: string, weekday: number): unknown {
     return {
-      op: 'sql',
-      text: expect.stringMatching(/extract\(dow from.*<>/),
-      values: ['events.startAt', zone, weekday],
+      op: 'and',
+      args: [onWeekday(zone, weekday), { op: 'eq', col: 'events.seriesSlot', val: 0 }],
     }
+  }
+  /** The condition that leaves one time of a weekday out, in the series' zone (#888). */
+  function offWeekday(zone: string, weekday: number): unknown {
+    return { op: 'not', condition: atBaseSlot(zone, weekday) }
   }
 
   it('a create plans and stores the variants it validates, with no merge target', async () => {
@@ -1257,7 +1265,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         NOT_FIXED_ITSELF,
         NOT_LINKED,
         NO_CHECK_IN,
-        onWeekday('Europe/Berlin', 1),
+        scopedTo('Europe/Berlin', 1),
       ],
     })
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
@@ -1325,7 +1333,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       expect.objectContaining({ generatedThrough: PLANNED_MARK }),
     )
     expect(mockDeleteWhere).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.arrayContaining([onWeekday('UTC', 5)]) }),
+      expect.objectContaining({ args: expect.arrayContaining([scopedTo('UTC', 5)]) }),
     )
   })
 
@@ -1435,8 +1443,13 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         NOT_LINKED,
         NO_CHECK_IN,
         {
-          op: 'or',
-          args: [onWeekday('UTC', 1), { op: 'gt', col: 'events.startAt', val: until }],
+          op: 'and',
+          args: [
+            {
+              op: 'or',
+              args: [scopedTo('UTC', 1), { op: 'gt', col: 'events.startAt', val: until }],
+            },
+          ],
         },
       ],
     })
@@ -1460,11 +1473,11 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     })
 
     expect(mockDeleteWhere).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.arrayContaining([onWeekday('America/Chicago', 1)]) }),
+      expect.objectContaining({ args: expect.arrayContaining([scopedTo('America/Chicago', 1)]) }),
     )
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('America/Chicago', 1)],
+      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('America/Chicago', 1)],
     })
   })
 
@@ -1491,7 +1504,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Legs', updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 1)],
+      args: [FUTURE_PENDING_OF_B, atBaseSlot('UTC', 1)],
     })
   })
 
@@ -1528,6 +1541,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       startAt: new Date(startAt),
       endAt: endAt === null ? null : new Date(endAt),
       allDay,
+      seriesSlot: 0,
     })
     /** Rows where the stored rule puts them, read in Berlin (UTC+1, UTC+2 from 29 March). */
     const ON_PATTERN = [
@@ -1565,10 +1579,11 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, EDIT)
 
       expect(result).toHaveProperty('data')
-      // The rows the DELETE would remove, on every weekday: kept rows are never read.
+      // The rows the DELETE would remove, on every weekday: kept rows are never read,
+      // nor rows of a time of the day the edit leaves alone (cybond-specs#58).
       expect(mockSelectWhere).toHaveBeenCalledWith({
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
+        args: [FUTURE_PENDING_OF_B, OF_BASE_SLOT, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
       })
       expect(mockDeleteWhere).toHaveBeenCalledWith({
         op: 'and',
@@ -1577,7 +1592,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
           NOT_FIXED_ITSELF,
           NOT_LINKED,
           NO_CHECK_IN,
-          onWeekday('Europe/Berlin', 1),
+          scopedTo('Europe/Berlin', 1),
         ],
       })
       expect(planned().options).toHaveProperty('onlyWeekday', 1)
@@ -1611,7 +1626,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     it.each([
       ['an all-day row', SLOT('2026-01-12T08:00:00.000Z', '2026-01-12T08:30:00.000Z', true)],
       ['a row with no end', SLOT('2026-01-12T08:00:00.000Z', null)],
-      ['a row with no start', { startAt: null, endAt: null, allDay: false }],
+      ['a row with no start', { startAt: null, endAt: null, allDay: false, seriesSlot: 0 }],
       [
         'a row moved to a day the rule skips',
         SLOT('2026-01-13T08:00:00.000Z', '2026-01-13T08:30:00.000Z'),
@@ -1642,7 +1657,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: NOW })
         expect(mockUpdateWhere).toHaveBeenLastCalledWith({
           op: 'and',
-          args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
+          args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('Europe/Berlin', 1)],
         })
       },
     )
@@ -1680,7 +1695,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('Europe/Berlin', 1)],
       })
       expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
       expect(mockDelete).not.toHaveBeenCalled()
@@ -1704,7 +1719,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 3)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 3)],
       })
     })
 
@@ -1740,7 +1755,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       expect(batched()).toHaveLength(4)
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 1)],
       })
       expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
         title: 'Arms',
@@ -1748,7 +1763,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 5)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 5)],
       })
     })
 
@@ -1771,7 +1786,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('Europe/Berlin', 1)],
       })
     })
 
@@ -1797,7 +1812,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 1)],
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
         op: 'and',
@@ -2021,7 +2036,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       // A checked-in row the DELETE kept keeps its title too (#903).
       expect(mockUpdateWhere).toHaveBeenLastCalledWith({
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 3)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 3)],
       })
     })
 
@@ -2908,6 +2923,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
           isNull('eventSeries.timeZone'),
           isNull('eventSeries.until'),
           { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+          { op: 'eq', col: 'eventSeries.slots', val: [] },
         ],
       },
     ],

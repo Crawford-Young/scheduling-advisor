@@ -125,10 +125,10 @@ function readsOfAFreeSeries({ sql }: Call): unknown[][] | undefined {
     return [[false, 'weekly', [2], null, null, null, null, []]]
   }
   if (sql.startsWith('select "series_id", "start_at"')) {
-    return [[SERIES, '2027-01-05 10:00:00+00', '2027-01-05 11:00:00+00', false, false]]
+    return [[SERIES, '2027-01-05 10:00:00+00', '2027-01-05 11:00:00+00', false, false, 0]]
   }
   if (sql.startsWith('select "freq"')) {
-    return [['weekly', [2], null, null, null, null, 600, 60, 'UTC', null, []]]
+    return [['weekly', [2], null, null, null, null, 600, 60, 'UTC', null, [], []]]
   }
   return undefined
 }
@@ -269,7 +269,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     ' and "event_series"."nth_weekday" is null and "event_series"."month" is null',
     ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?',
     ' and "event_series"."time_zone" = ? and "event_series"."until" is null',
-    ' and "event_series"."day_variants" = ?)',
+    ' and "event_series"."day_variants" = ? and "event_series"."slots" = ?)',
   ].join('')
   /** The series write as MCP sends it: unfixed, no fixed occurrence, the rule as read. */
   const GUARDED_SERIES_WRITE = `update "event_series" set "title" = ?, "updated_at" = ${SERIES_STAMP_SQL} where ((("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) and ${RULE_AS_READ}) returning "id"`

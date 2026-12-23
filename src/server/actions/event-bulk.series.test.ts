@@ -40,6 +40,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, batch: mockBatch, delete: vi.fn() },
 }))
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
   events: {
     _: 'events',
@@ -69,6 +70,7 @@ vi.mock('@/db/schema', () => ({
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
+    slots: 'eventSeries.slots',
     fixed: 'eventSeries.fixed',
     startsAt: 'eventSeries.startsAt',
     generatedThrough: 'eventSeries.generatedThrough',
@@ -146,6 +148,7 @@ function storedRule(
     timeZone,
     until: null,
     dayVariants: [],
+    slots: [],
     ...overrides,
   }
 }
@@ -188,6 +191,7 @@ function ruleAsRead(timeZone: string): unknown {
       { op: 'eq', col: 'eventSeries.timeZone', val: timeZone },
       isNull('eventSeries.until'),
       { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+      { op: 'eq', col: 'eventSeries.slots', val: [] },
     ],
   }
 }

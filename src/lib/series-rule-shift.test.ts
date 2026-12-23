@@ -350,6 +350,7 @@ describe('shiftVariantRule — day variants', () => {
     ).toEqual({
       startMinutes: 660,
       durationMin: 60,
+      slots: [],
       dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 600, durationMin: 45 }],
     })
   })
@@ -365,6 +366,7 @@ describe('shiftVariantRule — day variants', () => {
     ).toEqual({
       startMinutes: 540,
       durationMin: 60,
+      slots: [],
       dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 480, durationMin: 45 }],
     })
   })
@@ -384,6 +386,7 @@ describe('shiftVariantRule — day variants', () => {
     ).toEqual({
       startMinutes: 600,
       durationMin: 90,
+      slots: [],
       // A variant left naming only its weekday overrides nothing: it goes.
       dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 540 }],
     })
@@ -399,6 +402,7 @@ describe('shiftVariantRule — day variants', () => {
     ).toEqual({
       startMinutes: 630,
       durationMin: 60,
+      slots: [],
       dayVariants: [{ weekday: MONDAY, title: 'Legs' }],
     })
   })
@@ -441,6 +445,7 @@ describe('shiftVariantRule — day variants', () => {
     ).toEqual({
       startMinutes: 1439,
       durationMin: 60,
+      slots: [],
       dayVariants: [
         { weekday: MONDAY, startMinutes: 600 },
         { weekday: WEDNESDAY, startMinutes: 660 },
