@@ -35,6 +35,8 @@ import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/
 import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
 import { UNKNOWN_EVENT_REF, type TurnRefs } from '@/lib/chat/turn-refs'
+import { changeProposalForModel } from '@/lib/chat/change-proposal'
+import { proposeChatChanges } from '@/server/chat-change-proposal'
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
@@ -160,6 +162,13 @@ export interface ChatToolTurn {
    * every request.
    */
   readonly legacyConfirm: boolean
+  /**
+   * The summaries of the cards confirmed in this chat's replayed history
+   * (`confirmedSummaries`). proposeChanges leaves out a move of an event one
+   * of them already moved (a Move card, or a Change card that changed the
+   * time), so "continue" never moves one twice.
+   */
+  readonly confirmed: readonly string[]
 }
 
 /** Keys of a template proposal that only the card needs. */
@@ -414,6 +423,22 @@ export function buildChatTools(
       toModelOutput: ({ input, output }) => ({
         type: 'json',
         value: cardForModel(output, input.entityId),
+      }),
+    }),
+    // Many moves and deletes in one call (cybond-specs#60): a proposeAction
+    // card per change, and the model is told only the count and what was left out.
+    proposeChanges: tool({
+      ...CHAT_TOOL_DEFINITIONS.proposeChanges,
+      execute: (input) =>
+        proposeChatChanges(userId, input, {
+          refs,
+          timeZone,
+          clock,
+          confirmed: turn.confirmed,
+        }),
+      toModelOutput: ({ output }) => ({
+        type: 'json',
+        value: changeProposalForModel(output),
       }),
     }),
     proposeEvent: tool({
