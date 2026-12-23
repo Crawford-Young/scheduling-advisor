@@ -1,0 +1,19 @@
+{
+  "name": "better-auth-driver-check",
+  "private": true,
+  "type": "module",
+  "description": "Spike: Better Auth on drizzle neon-http. Install in a scratch copy, never in the repo (see run.sh).",
+  "dependencies": {
+    "@better-auth/drizzle-adapter": "1.7.31",
+    "@better-auth/passkey": "1.7.31",
+    "@neondatabase/serverless": "1.2.2",
+    "better-auth": "1.7.31",
+    "drizzle-orm": "0.45.4",
+    "nid-webauthn-emulator": "0.2.18",
+    "otplib": "13.6.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.31.11"
+  }
+}
