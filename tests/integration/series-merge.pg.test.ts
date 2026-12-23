@@ -560,11 +560,16 @@ describe('merging series that share a weekday on Postgres (cybond-specs#58)', ()
     const { push, pull } = await seedShared()
     const noon = { startMinutes: 12 * MINUTES_PER_HOUR, durationMin: DURATION_MIN }
     const evening = { startMinutes: 21 * MINUTES_PER_HOUR, durationMin: DURATION_MIN }
-    await updateSeriesFor(OWNER, { id: push, slots: [{ slot: 1, ...noon, title: 'Noon' }] })
+    const atNoon = [{ slot: 1, ...noon, title: 'Noon' }]
+    await updateSeriesFor(OWNER, { id: push, slots: atNoon, expectedSlots: [] })
     // A fixed event of a time since removed keeps its number, 1.
     const [kept] = (await eventsOf(push)).filter((row) => row.title === 'Noon')
     await db.update(events).set({ fixed: true }).where(eq(events.id, kept!.id))
-    await updateSeriesFor(OWNER, { id: push, slots: [{ slot: 2, ...evening, title: 'Evening' }] })
+    await updateSeriesFor(OWNER, {
+      id: push,
+      slots: [{ slot: 2, ...evening, title: 'Evening' }],
+      expectedSlots: atNoon,
+    })
     const before = { push: await slotsOf(push), pull: await slotsOf(pull) }
 
     const { id, mergeId } = await merged([push, pull])

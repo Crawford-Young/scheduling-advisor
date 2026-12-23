@@ -55,6 +55,10 @@ const TEN = 600
 const SIX_PM = 1080
 const LENGTH = 30
 
+/** A series save whose write failed, the text the Events page shows. */
+const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
+
 const evening = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH, title: 'Evening' }
 
 /** The stored series: Mondays and Wednesdays, 09:00 and an 18:00 "Evening". */
@@ -126,6 +130,15 @@ function stores({ series, edited, upcoming = [], highest = null }: World = {}): 
   }
 }
 
+/** Fails the batch at its commit point (`ruleWriteHeld`) with `code`. */
+function refusesHeld(code: string): void {
+  const answer = proxy.respond
+  proxy.respond = (call) => {
+    if (call.sql.includes('xmin')) throw Object.assign(new Error('refused'), { code })
+    return answer(call)
+  }
+}
+
 /** A statement with its numbered placeholders made one mark. */
 function shape(sql: string): string {
   return sql.replaceAll(/\$\d+/g, '?')
@@ -169,6 +182,7 @@ describe('updateSeriesFor on a series with several times a day', () => {
     const result = await updateSeriesFor(USER, {
       id: SERIES,
       slots: [evening, noon],
+      expectedSlots: [evening],
       dayVariants: [
         { weekday: MONDAY, title: 'Legs' },
         { weekday: MONDAY, slot: 2, title: 'Lunch' },
@@ -188,7 +202,11 @@ describe('updateSeriesFor on a series with several times a day', () => {
   it('numbers it above the times the series holds when its events carry none', async () => {
     const noon = { slot: 7, startMinutes: 720, durationMin: LENGTH }
 
-    await updateSeriesFor(USER, { id: SERIES, slots: [evening, noon] })
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [evening, noon],
+      expectedSlots: [evening],
+    })
 
     expect(writtenJson('slots')).toEqual([evening, { ...noon, slot: 2 }])
   })
@@ -203,7 +221,11 @@ describe('updateSeriesFor on a series with several times a day', () => {
       },
     })
 
-    const result = await updateSeriesFor(USER, { id: SERIES, slots: [] })
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [],
+      expectedSlots: [evening],
+    })
 
     expect(result).toHaveProperty('data')
     expect(writtenJson('slots')).toEqual([])
@@ -222,6 +244,7 @@ describe('updateSeriesFor on a series with several times a day', () => {
     const result = await updateSeriesFor(USER, {
       id: SERIES,
       slots: [{ ...evening, weekdays: [WEDNESDAY] }],
+      expectedSlots: [evening],
     })
 
     expect(result).toHaveProperty('data')
@@ -232,6 +255,7 @@ describe('updateSeriesFor on a series with several times a day', () => {
     const result = await updateSeriesFor(USER, {
       id: SERIES,
       slots: [{ ...evening, title: 'Late' }],
+      expectedSlots: [evening],
     })
 
     expect(result).toHaveProperty('data')
@@ -248,9 +272,13 @@ describe('updateSeriesFor on a series with several times a day', () => {
   it('refuses times on a series Google keeps in step, writing nothing', async () => {
     vi.mocked(isImportedSeries).mockResolvedValue(true)
 
-    expect(await updateSeriesFor(USER, { id: SERIES, slots: [evening] })).toEqual({
-      error: SERIES_SLOTS_IMPORTED,
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [evening],
+      expectedSlots: [],
     })
+
+    expect(result).toEqual({ error: SERIES_SLOTS_IMPORTED })
     expect(isImportedSeries).toHaveBeenCalledWith(USER, SERIES)
     expect(writes()).toEqual([])
   })
@@ -283,6 +311,50 @@ describe('updateSeriesFor on a series with several times a day', () => {
 
     expect(result).toHaveProperty('data')
     expect(writtenJson('slots')).toEqual([])
+  })
+
+  it('refuses times sent without the list they were edited from, reading and writing nothing', async () => {
+    const result = await updateSeriesFor(USER, { id: SERIES, slots: [] })
+
+    expect(result).toMatchObject({
+      error: { fieldErrors: { expectedSlots: [expect.any(String)] } },
+    })
+    expect(proxy.calls).toEqual([])
+  })
+
+  it.each([
+    [
+      'a time moved',
+      { slots: [{ ...evening, startMinutes: TEN }], expectedSlots: [evening] },
+      SERIES_TIMES_CHANGED,
+    ],
+    [
+      'a time renamed',
+      { slots: [{ ...evening, title: 'Late' }], expectedSlots: [evening] },
+      SERIES_TIMES_CHANGED,
+    ],
+    ['the own start moved, no times sent', { startMinutes: TEN }, OCCURRENCES_UPDATE_ERROR],
+    [
+      'a day variant renamed, no times sent',
+      { dayVariants: [{ weekday: MONDAY, title: 'Legs' }] },
+      OCCURRENCES_UPDATE_ERROR,
+    ],
+  ])('answers a rule changed between the read and the write: %s', async (_, fields, error) => {
+    refusesHeld('22012')
+
+    expect(await updateSeriesFor(USER, { id: SERIES, ...fields })).toEqual({ error })
+  })
+
+  it('answers any other failed write of times as a failure to retry', async () => {
+    refusesHeld('40001')
+
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [{ ...evening, startMinutes: TEN }],
+      expectedSlots: [evening],
+    })
+
+    expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
   })
 
   it('does not compare the times on a save that sends none', async () => {

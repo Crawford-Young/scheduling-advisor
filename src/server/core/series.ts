@@ -142,6 +142,8 @@ interface CarriedChange {
  * `trackedCarry`) and the variants' weekday fills read in `zone` (#887).
  */
 interface OccurrenceChange extends CarriedChange {
+  /** Whether the save sent the series' extra times: which refusal a changed rule answers. */
+  readonly timesSent: boolean
   readonly tracked?: boolean
   readonly fills: SaveFills
   readonly zone: string
@@ -293,6 +295,15 @@ interface SeriesWriteFailure {
 export function seriesWriteFailure(err: unknown): SeriesWriteFailure {
   const cause = unwrapQueryError(err)
   return { errorName: errorName(cause), ruleChanged: sqlStateOf(cause) === RULE_CHANGED_SQLSTATE }
+}
+
+/**
+ * What a series save that wrote nothing answers. One that sent the extra times
+ * and lost to a rule changed since its read says so, as the compare before the
+ * write does (cybond-specs#58): saved again, its list would be refused anyway.
+ */
+function refusedSave({ ruleChanged }: SeriesWriteFailure, timesSent: boolean): string {
+  return ruleChanged && timesSent ? SERIES_TIMES_CHANGED : OCCURRENCES_UPDATE_ERROR
 }
 
 /** This series' row when it is fixed itself: the subquery of an EXISTS or NOT EXISTS. */
@@ -1078,6 +1089,7 @@ async function editRule(
   now: Date,
   day: ScopedEdit | undefined,
   fills: SaveFills,
+  timesSent = false,
 ): Promise<SeriesResult> {
   const seriesId = current.id
   // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
@@ -1265,8 +1277,9 @@ async function editRule(
     // nothing. With rows, the series FK refuses the INSERT and the batch throws.
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
-    logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'Series rule edit failed')
-    return { error: OCCURRENCES_UPDATE_ERROR }
+    const failure = seriesWriteFailure(err)
+    logger.error({ userId, seriesId, ...failure }, 'Series rule edit failed')
+    return { error: refusedSave(failure, timesSent) }
   }
 }
 
@@ -1331,11 +1344,9 @@ async function carryToOccurrences(
     const [[updated]] = await db.batch([seriesWrite, ...held, ...carried, ...retracked, ...filled])
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
-    logger.error(
-      { userId, seriesId, ...seriesWriteFailure(err) },
-      'Series occurrences update failed',
-    )
-    return { error: OCCURRENCES_UPDATE_ERROR }
+    const failure = seriesWriteFailure(err)
+    logger.error({ userId, seriesId, ...failure }, 'Series occurrences update failed')
+    return { error: refusedSave(failure, change.timesSent) }
   }
 }
 
@@ -1357,8 +1368,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   }
   // The times were edited from a list that changed since (cybond-specs#58):
   // saved, they would undo that change, and a new time could take a number now
-  // held. A change after this read is refused by the write itself (`ruleAsRead`).
-  if (fields.slots && expectedSlots && !sameSlots(current.slots, expectedSlots)) {
+  // held. A change after this read is refused by the write itself (`ruleAsRead`),
+  // with the same answer. The schema takes no `slots` without `expectedSlots`.
+  const timesSent = fields.slots !== undefined
+  if (timesSent && !(expectedSlots && sameSlots(current.slots, expectedSlots))) {
     return { error: SERIES_TIMES_CHANGED }
   }
 
@@ -1566,7 +1579,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       slots: merged.slots,
     }
     const values = { ...fillValues, ...ruleValues }
-    const edited = await editRule(userId, current, values, editWindow, now, scope, fills)
+    const edited = await editRule(userId, current, values, editWindow, now, scope, fills, timesSent)
     if ('error' in edited) return edited
     updated = edited.data
   } else {
@@ -1594,6 +1607,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         tracked: trackedChanged ? merged.tracked : undefined,
         fills,
         zone: current.timeZone ?? DEFAULT_TIME_ZONE,
+        timesSent,
       })
       if ('error' in carriedSave) return carriedSave
       updated = carriedSave.data

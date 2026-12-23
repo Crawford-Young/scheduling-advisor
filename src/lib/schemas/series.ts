@@ -270,12 +270,20 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
 // starts without it, and it is written only when sent. `expectedSlots` is the
 // list an edit of `slots` was made from, only compared, never written: the
-// save is refused when the stored one differs (cybond-specs#58).
-export const updateSeriesSchema = seriesBaseShape.partial().extend({
-  id: z.uuid(),
-  usesGear: z.boolean().optional(),
-  expectedSlots: seriesSlotsSchema.optional(),
-})
+// save is refused when the stored one differs (cybond-specs#58). It is required
+// with `slots`: they are one whole list, so an edit that cannot say what it
+// was made from could undo a change made elsewhere.
+export const updateSeriesSchema = seriesBaseShape
+  .partial()
+  .extend({
+    id: z.uuid(),
+    usesGear: z.boolean().optional(),
+    expectedSlots: seriesSlotsSchema.optional(),
+  })
+  .refine(({ slots, expectedSlots }) => slots === undefined || expectedSlots !== undefined, {
+    message: 'Slots need the list they were edited from',
+    path: ['expectedSlots'],
+  })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's

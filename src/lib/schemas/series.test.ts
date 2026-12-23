@@ -775,10 +775,23 @@ describe('series schemas: slots', () => {
 
   it('takes slots as an optional update field, validated as a list', () => {
     const id = crypto.randomUUID()
-    expect(updateSeriesSchema.safeParse({ id, slots: [evening] }).success).toBe(true)
-    expect(updateSeriesSchema.safeParse({ id, slots: [{ ...evening, slot: 0 }] }).success).toBe(
-      false,
-    )
+    const parsed = (slots: object[]) =>
+      updateSeriesSchema.safeParse({ id, slots, expectedSlots: [] }).success
+    expect(parsed([evening])).toBe(true)
+    expect(parsed([{ ...evening, slot: 0 }])).toBe(false)
+  })
+
+  it.each([
+    ['a list', [evening]],
+    ['an empty list', []],
+  ])('refuses %s of slots sent without the list it was edited from', (_, slots) => {
+    const parsed = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), slots })
+    expect(parsed.error?.issues.map(({ path }) => path)).toEqual([['expectedSlots']])
+  })
+
+  it('takes an update that sends no slots without that list', () => {
+    const id = crypto.randomUUID()
+    expect(updateSeriesSchema.safeParse({ id, title: 'Renamed' }).success).toBe(true)
   })
 
   it.each([

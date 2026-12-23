@@ -32,6 +32,7 @@ import { saveDayCheckInFor } from '@/server/core/check-ins'
 import { generateEvents } from '@/server/generation'
 import { getDueReminders } from '@/server/queries/reminders'
 import { resetDatabase } from '../e2e/support/database'
+import { justBefore, restoreFetch } from './support/race'
 
 const OWNER = '58000000-0000-4000-8000-000000000058'
 const CAL = 'person58@example.com'
@@ -67,6 +68,7 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
+  restoreFetch()
   await db.delete(googleEventLinks).where(eq(googleEventLinks.userId, OWNER))
   await db.delete(checkIns).where(eq(checkIns.userId, OWNER))
   await db.delete(events).where(eq(events.userId, OWNER))
@@ -100,8 +102,13 @@ async function rowsOf(seriesId: string): Promise<Row[]> {
     .orderBy(asc(events.startAt)) as Promise<Row[]>
 }
 
+/** Saves `fields`; times sent alone go with the stored ones, as from a dialog just opened. */
 async function save(id: string, fields: object): Promise<{ readonly error?: unknown }> {
-  const result = await updateSeriesFor(OWNER, { id, ...fields })
+  const expected =
+    'slots' in fields && !('expectedSlots' in fields)
+      ? { expectedSlots: (await storedSeries(id)).slots }
+      : {}
+  const result = await updateSeriesFor(OWNER, { id, ...expected, ...fields })
   return 'error' in result ? { error: result.error } : {}
 }
 
@@ -497,6 +504,33 @@ describe('an edit opened before the times changed elsewhere', () => {
     expect(await storedSeries(id)).toMatchObject({ slots: [evening, noon] })
     expect(await rowsOf(id)).toEqual(rows)
   })
+
+  it.each([
+    ['moves a time', { startMinutes: SIX_PM - LENGTH }],
+    ['renames a time', { title: 'Night' }],
+  ])(
+    'is refused when it %s and another session’s times land between its read and its write',
+    async (_, change) => {
+      const id = await seedSeries()
+      await save(id, { slots: [evening] })
+      let landed: Row[] = []
+      const raced = justBefore('update "event_series"', async () => {
+        expect(await save(id, { slots: [evening, noon] })).toEqual({})
+        landed = await rowsOf(id)
+      })
+
+      const late = await save(id, {
+        title: 'Renamed',
+        slots: [{ ...evening, ...change }],
+        expectedSlots: [evening],
+      })
+
+      expect(raced()).toBe(true)
+      expect(late).toEqual({ error: SERIES_TIMES_CHANGED })
+      expect(await storedSeries(id)).toMatchObject({ slots: [evening, noon] })
+      expect(await rowsOf(id)).toEqual(landed)
+    },
+  )
 
   it('is saved when the times still are as it opened', async () => {
     const id = await seedSeries()
