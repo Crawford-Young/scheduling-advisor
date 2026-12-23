@@ -647,14 +647,17 @@ export function CalendarClient({
   // Four refusals say what happened instead of the generic failure: another
   // occurrence is fixed, a monthly or yearly series would change day, the
   // occurrences changed but the series did not, or the write failed whole
-  // (`SERIES_EDIT_FAILED`: nothing changed, save again).
+  // (`SERIES_EDIT_FAILED`: nothing changed, save again). `seriesId` is the
+  // series the question was asked about: when the Undo of a merge has put the
+  // event back in another since, that same refusal says to save again.
   function saveAllInSeries(
+    seriesId: string,
     input: Readonly<Record<string, unknown>>,
     failure: string,
     keepDraft?: () => void,
   ): void {
     persist(
-      () => updateSeriesOccurrences(input),
+      () => updateSeriesOccurrences(input, seriesId),
       (result) => {
         if ('error' in result) {
           const { error } = result
@@ -735,8 +738,10 @@ export function CalendarClient({
       setEditDraft(values)
       setEditTarget(target)
     }
-    const seriesEdit = persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seed)
-    if (persisted === undefined || seriesEdit === null) {
+    const seriesId = persisted?.seriesId ?? null
+    const seriesEdit =
+      persisted === undefined || seriesId === null ? null : seriesScopeEdit(values, persisted, seed)
+    if (persisted === undefined || seriesId === null || seriesEdit === null) {
       saveEdit(target, values, seed, persisted, keepDraft)
       return
     }
@@ -774,6 +779,7 @@ export function CalendarClient({
         } else {
           const { fields, ...time } = seriesEdit
           saveAllInSeries(
+            seriesId,
             {
               eventId: target.id,
               ...time,
@@ -913,6 +919,7 @@ export function CalendarClient({
       saveMoves()
       return
     }
+    const { seriesId } = persisted
     const weekday = variantWeekday(persisted.id, persisted.start, (zone) =>
       dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
     )
@@ -926,6 +933,7 @@ export function CalendarClient({
         )
       else
         saveAllInSeries(
+          seriesId,
           { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
           MOVE_FAILED,
         )

@@ -147,6 +147,13 @@ export const updateSeriesOccurrencesSchema = z
 export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSchema>
 
 /**
+ * The series the page showed the edited event in (cybond-specs#57), sent beside
+ * "All in series" and only compared with the stored one. A tab from before it
+ * existed sends none.
+ */
+export const shownSeriesIdSchema = z.uuid().optional()
+
+/**
  * "Every <Weekday>" (cybond-specs#46): one occurrence's title, description
  * and/or time, applied to its weekday alone. `wallClockSlot` (#616) is the
  * slot a time typed in a spring-forward gap stands for, as "All in series"

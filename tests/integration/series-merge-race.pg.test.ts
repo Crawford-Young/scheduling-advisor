@@ -15,8 +15,13 @@ import { db } from '@/db'
 import { events, eventSeries, seriesMergeEvents, seriesMerges, users } from '@/db/schema'
 import { updateEventFor } from '@/server/core/events'
 import { NOT_FOUND } from '@/lib/refusals'
-import { createSeriesFor, SERIES_MERGED, updateSeriesFor } from '@/server/core/series'
-import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import {
+  createSeriesFor,
+  deleteSeriesFor,
+  SERIES_MERGED,
+  updateSeriesFor,
+} from '@/server/core/series'
+import { SERIES_EDIT_FAILED, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
   SERIES_MERGE_STALE,
@@ -44,6 +49,10 @@ const UNDO_GUARD = 'with "claimed"'
 const SERIES_EDIT = 'update "event_series" set "visibility"'
 /** A series save's batch: its first statement writes the series row. */
 const SERIES_SAVE = 'update "event_series"'
+/** The "All in series" read of the series, after its read of the edited event. */
+const SERIES_READ = 'select "freq"'
+/** An "All in series" save that changes nothing of the series: its occurrences alone. */
+const OCCURRENCES_SAVE = 'update "events"'
 /** How long the in-flight generation write holds its rows uncommitted. */
 const IN_FLIGHT_SECONDS = 1
 const POLL_MS = 20
@@ -260,6 +269,179 @@ describe('an "All in series" edit against an Undo before its batch (cybond-specs
     expect(undone).toHaveProperty('data')
     expect(result).toEqual({ error: NOT_FOUND })
     expect(await snapshot()).toEqual(before)
+  })
+})
+
+// The calendar says which series its page showed the event in. Undo puts the
+// event back on one source: a save meant for both must not reach that one alone.
+describe('an "All in series" edit from a page that shows the merged series (cybond-specs#57)', () => {
+  interface Opened {
+    readonly push: string
+    readonly pull: string
+    readonly gym: string
+    readonly undo: () => Promise<unknown>
+    readonly event: { readonly id: string; readonly startAt: Date; readonly endAt: Date }
+  }
+
+  async function opened(): Promise<Opened> {
+    const { push, pull } = await seedSources()
+    const { id: gym, mergeId } = await merged([push, pull])
+    const [first] = await db
+      .select({ id: events.id, startAt: events.startAt, endAt: events.endAt })
+      .from(events)
+      .where(eq(events.seriesId, gym))
+      .orderBy(asc(events.startAt))
+      .limit(1)
+    return {
+      push,
+      pull,
+      gym,
+      undo: () => undoSeriesMergeFor(OWNER, { mergeId }),
+      event: { id: first!.id, startAt: first!.startAt!, endAt: first!.endAt! },
+    }
+  }
+
+  const later = (at: Date): string => new Date(at.getTime() + 60 * 60_000).toISOString()
+
+  it.each([
+    ['a stricter level', () => ({ fields: { visibility: 'private' } })],
+    ['a title', () => ({ fields: { title: 'Training' } })],
+    [
+      'a move',
+      (event: Opened['event']) => ({ startAt: later(event.startAt), endAt: later(event.endAt) }),
+    ],
+  ])('%s after the Undo asks to save again and writes nothing', async (_what, change) => {
+    const { gym, undo, event } = await opened()
+    expect(await undo()).toHaveProperty('data')
+    const before = await snapshot()
+
+    const result = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: event.id, ...change(event) },
+      { shownSeriesId: gym },
+    )
+
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it.each([
+    ['its read of the series', SERIES_READ, () => ({ fields: { visibility: 'private' } })],
+    ['its batch', SERIES_EDIT, () => ({ fields: { visibility: 'private' } })],
+    [
+      'its one write, the time sent as it stands',
+      OCCURRENCES_SAVE,
+      (event: Opened['event']) => ({
+        startAt: event.startAt.toISOString(),
+        endAt: event.endAt.toISOString(),
+      }),
+    ],
+  ])('an Undo just before %s asks to save again', async (_when, statement, change) => {
+    const { gym, undo, event } = await opened()
+    let undone: unknown
+    let before: unknown
+    const ran = justBefore(statement, async () => {
+      undone = await undo()
+      before = await snapshot()
+    })
+
+    const result = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: event.id, ...change(event) },
+      { shownSeriesId: gym },
+    )
+
+    expect(ran()).toBe(true)
+    expect(undone).toHaveProperty('data')
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it('saved again from the page as it is now, it reaches the series the event is back in', async () => {
+    const { push, pull, undo, event } = await opened()
+    expect(await undo()).toHaveProperty('data')
+    const [back] = await db
+      .select({ seriesId: events.seriesId })
+      .from(events)
+      .where(eq(events.id, event.id))
+    expect([push, pull]).toContain(back!.seriesId)
+
+    const result = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: event.id, fields: { title: 'Training' } },
+      { shownSeriesId: back!.seriesId! },
+    )
+
+    expect(result).toEqual({ data: { count: expect.any(Number) } })
+    const titles = await db
+      .select({ id: eventSeries.id, title: eventSeries.title })
+      .from(eventSeries)
+      .where(eq(eventSeries.userId, OWNER))
+    expect(titles.filter(({ title }) => title === 'Training').map(({ id }) => id)).toEqual([
+      back!.seriesId,
+    ])
+  })
+
+  it('an occurrence the Undo deleted is Not found, before the save and during it', async () => {
+    for (const statement of [null, SERIES_EDIT]) {
+      const { gym, undo } = await opened()
+      const [made] = await db
+        .select({ id: seriesMergeEvents.eventId })
+        .from(seriesMergeEvents)
+        .innerJoin(seriesMerges, eq(seriesMerges.id, seriesMergeEvents.mergeId))
+        .where(and(eq(seriesMerges.targetSeriesId, gym), eq(seriesMergeEvents.kind, 'inserted')))
+        .limit(1)
+      if (statement === null) await undo()
+      else justBefore(statement, undo)
+
+      expect(
+        await updateSeriesOccurrencesFor(
+          OWNER,
+          { eventId: made!.id, fields: { visibility: 'private' } },
+          { shownSeriesId: gym },
+        ),
+      ).toEqual({ error: NOT_FOUND })
+      expect(await db.select().from(eventSeries).where(eq(eventSeries.id, gym))).toEqual([])
+    }
+  })
+
+  it.each([
+    ['with its upcoming events', 'deleteFuture'],
+    ['and its events kept on their own', 'keep'],
+  ])('a series deleted %s just before its batch is Not found', async (_how, mode) => {
+    const { gym, event } = await opened()
+    const ran = justBefore(SERIES_EDIT, () => deleteSeriesFor(OWNER, { id: gym, mode }))
+
+    const result = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: event.id, fields: { visibility: 'private' } },
+      { shownSeriesId: gym },
+    )
+
+    expect(ran()).toBe(true)
+    expect(result).toEqual({ error: NOT_FOUND })
+  })
+
+  // A merge is no Undo: the series the page showed still stands, merged away.
+  it('a merge since the page loaded saves to the merged series, as before', async () => {
+    const { push, pull } = await seedSources()
+    const [event] = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(eq(events.seriesId, push))
+      .orderBy(asc(events.startAt))
+      .limit(1)
+    const { id: gym } = await merged([push, pull])
+
+    const result = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: event!.id, fields: { visibility: 'private' } },
+      { shownSeriesId: push },
+    )
+
+    expect(result).toEqual({ data: { count: expect.any(Number) } })
+    const [saved] = await db.select().from(eventSeries).where(eq(eventSeries.id, gym))
+    expect(saved!.visibility).toBe('private')
   })
 })
 

@@ -64,6 +64,7 @@ vi.mock('drizzle-orm', () => ({
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   sql: vi.fn(() => ({ op: 'sql' })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
@@ -228,6 +229,95 @@ describe('updateSeriesOccurrencesFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockSelect).not.toHaveBeenCalled()
+  })
+})
+
+// The races themselves run on Postgres, in tests/integration/series-merge-race.pg.test.ts.
+describe('updateSeriesOccurrencesFor and the series the page showed (cybond-specs#57)', () => {
+  const SHOWN = '770e8400-e29b-41d4-a716-446655440002'
+  const EDITED = {
+    seriesId: SERIES_ID,
+    startAt: new Date('2026-01-05T14:00:00.000Z'),
+    endAt: new Date('2026-01-05T15:00:00.000Z'),
+    allDay: false,
+    fixed: false,
+  }
+  const SERIES = { freq: 'weekly', timeZone: 'UTC', dayVariants: [] }
+  const RENAME = { eventId: EVENT_ID, fields: { title: 'Renamed' } }
+  /** The time as it stands: nothing of the series changes, so the occurrences go alone. */
+  const SAME_TIME = {
+    eventId: EVENT_ID,
+    startAt: EDITED.startAt.toISOString(),
+    endAt: EDITED.endAt.toISOString(),
+  }
+
+  it('asks to save again when that series is gone, looked up for the given user alone', async () => {
+    mockSelectLimit.mockResolvedValueOnce([EDITED]).mockResolvedValueOnce([])
+
+    expect(await updateSeriesOccurrencesFor(USER_B, RENAME, { shownSeriesId: SHOWN })).toEqual({
+      error: SERIES_EDIT_FAILED,
+    })
+    expect(mockSelectWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'eventSeries.id', val: SHOWN },
+        { op: 'eq', col: 'eventSeries.userId', val: USER_B },
+      ],
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the series the event is in', SERIES_ID, []],
+    ['another that still stands', SHOWN, [[{ id: SHOWN }]]],
+  ])('saves as before when it is %s', async (_which, shownSeriesId, lookedUp) => {
+    mockSelectLimit.mockResolvedValueOnce([EDITED])
+    for (const rows of lookedUp) mockSelectLimit.mockResolvedValueOnce(rows)
+    mockSelectLimit.mockResolvedValueOnce([SERIES])
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    expect(await updateSeriesOccurrencesFor(USER_B, RENAME, { shownSeriesId })).toEqual({
+      data: { count: 1 },
+    })
+  })
+
+  it.each([
+    ['is in another series now', [{ id: EVENT_ID }], SERIES_EDIT_FAILED],
+    ['is gone too', [], NOT_FOUND],
+  ])('a series gone between the reads, the event %s', async (_what, moved, error) => {
+    mockSelectLimit
+      .mockResolvedValueOnce([EDITED])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(moved)
+
+    expect(await updateSeriesOccurrencesFor(USER_B, RENAME, { shownSeriesId: SERIES_ID })).toEqual({
+      error,
+    })
+    expect(mockSelectWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.id', val: EVENT_ID },
+        { op: 'eq', col: 'events.userId', val: USER_B },
+        { op: 'ne', col: 'events.seriesId', val: SERIES_ID },
+      ],
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['naming the series', { shownSeriesId: SERIES_ID }, [{ id: EVENT_ID }], SERIES_EDIT_FAILED],
+    ['naming none', {}, undefined, NOT_FOUND],
+  ])('a save %s that wrote no row never answers a count', async (_how, options, moved, error) => {
+    mockSelectLimit.mockResolvedValueOnce([EDITED]).mockResolvedValueOnce([SERIES])
+    if (moved !== undefined) mockSelectLimit.mockResolvedValueOnce(moved)
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    expect(await updateSeriesOccurrencesFor(USER_B, SAME_TIME, options)).toEqual({ error })
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 

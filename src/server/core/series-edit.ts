@@ -609,6 +609,37 @@ function fixedAnsweredAlike(
     .where(and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId)))
 }
 
+/** What "All in series" takes beside its input: never a key of it, and never whose data it writes. */
+export interface SeriesEditOptions extends WriteOptions {
+  /**
+   * The series the page showed the edited event in, which is the one the person
+   * means. Only compared with the series the event is in now: every read and
+   * write stays scoped to the caller and to the stored series.
+   */
+  readonly shownSeriesId?: string
+}
+
+/**
+ * The answer of an "All in series" save whose series, as read, took no write.
+ * Undo moves an occurrence it keeps to one of the series that were merged, so
+ * one that stands in another series now is there to save again. Told only to a
+ * caller that says which series it showed (`shownSeriesId`).
+ */
+async function goneAnswer(
+  userId: string,
+  eventId: string,
+  seriesId: string,
+  { shownSeriesId }: SeriesEditOptions,
+): Promise<Failure> {
+  if (shownSeriesId === undefined) return { error: NOT_FOUND }
+  const [moved] = await db
+    .select({ id: events.id })
+    .from(events)
+    .where(and(eq(events.id, eventId), eq(events.userId, userId), ne(events.seriesId, seriesId)))
+    .limit(1)
+  return { error: moved ? SERIES_EDIT_FAILED : NOT_FOUND }
+}
+
 /**
  * "All in series" (cybond-specs#26 part 2): one occurrence's move, resize or
  * edit applied to it AND its series' future pending occurrences (`start_at >
@@ -678,11 +709,15 @@ function fixedAnsweredAlike(
  * nothing. Each statement of the batch reads afresh, so a row fixed or unfixed
  * between two of them can part their answers: `fixedAnsweredAlike` then fails
  * the batch, nothing is written, and a second try reads the row as it is now.
+ * With `shownSeriesId`, a save the Undo of a merge got ahead of writes nothing
+ * and answers `SERIES_EDIT_FAILED`: the event is back on one of the series that
+ * were merged, and the person meant all of them. An event or a series that is
+ * gone, or not the caller's, stays `NOT_FOUND`.
  */
 export async function updateSeriesOccurrencesFor(
   userId: string,
   input: unknown,
-  options: WriteOptions = {},
+  options: SeriesEditOptions = {},
 ): Promise<SeriesEditResult> {
   const parsed = updateSeriesOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -707,6 +742,16 @@ export async function updateSeriesOccurrencesFor(
   if (!edited) return { error: NOT_FOUND }
   if (edited.seriesId === null) return { error: NOT_IN_SERIES }
   const seriesId = edited.seriesId
+  const { shownSeriesId } = options
+  if (shownSeriesId !== undefined && shownSeriesId !== seriesId) {
+    // Undo deletes the merged series; a merge leaves the one it took from.
+    const [shown] = await db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(and(eq(eventSeries.id, shownSeriesId), eq(eventSeries.userId, userId)))
+      .limit(1)
+    if (!shown) return { error: SERIES_EDIT_FAILED }
+  }
 
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
   const [series] = await db
@@ -732,7 +777,7 @@ export async function updateSeriesOccurrencesFor(
     .from(eventSeries)
     .where(seriesWhere)
     .limit(1)
-  if (!series) return { error: NOT_FOUND }
+  if (!series) return goneAnswer(userId, eventId, seriesId, options)
   // cybond-specs#57: a merged-away series keeps its past; changes go to the
   // merged series. Its writes below hold the rule as read, whose end a merge sets.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
@@ -1069,6 +1114,8 @@ export async function updateSeriesOccurrencesFor(
       refused = guarded && written.length === 0
     } else {
       updated = await occurrences
+      // The edited row is always a target: with none written, it or its series went.
+      if (!guarded && updated.length === 0) return goneAnswer(userId, eventId, seriesId, options)
       if (guarded && updated.length === 0) {
         // A target still there means the condition refused. With none left, the
         // edited row went since the read, or the series did: each answers as
@@ -1091,7 +1138,7 @@ export async function updateSeriesOccurrencesFor(
   }
   // The series went after the read, and its events with it: deleted, or taken
   // back by the Undo of its merge (cybond-specs#57). Nothing was written.
-  if (seriesGone) return { error: NOT_FOUND }
+  if (seriesGone) return goneAnswer(userId, eventId, seriesId, options)
   if (refused) return { error: FIXED_EVENT_ERROR }
 
   revalidateCalendar()
