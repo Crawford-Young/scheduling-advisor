@@ -392,6 +392,32 @@ describe('importedSkipSlots', () => {
     )
   })
 
+  it('adds an ended copy’s fixed rows, an all-day one on every day it covers (#900)', async () => {
+    mockWhere.mockResolvedValueOnce([
+      row({ seriesId: 's1', originalStartAt: A, importOffsetMin: HOUR_MIN }),
+    ])
+    mockReleasedRows.mockResolvedValueOnce([
+      { seriesId: 's1', startAt: B, endAt: new Date('2027-01-13T13:00:00Z'), allDay: false },
+      {
+        seriesId: 's1',
+        startAt: new Date(2027, 0, 18),
+        endAt: new Date(2027, 0, 19, 23, 59),
+        allDay: true,
+      },
+    ])
+    const slots = await importedSkipSlots('user-1')
+    expect(mockReleasedRows).toHaveBeenCalledWith('user-1', 'fixed')
+    // The offset moves Google's slot, never a row; an all-day row holds each day's noon.
+    expect(slots.get('s1')).toEqual(
+      new Set([
+        A.getTime() + HOUR_MIN * 60_000,
+        B.getTime(),
+        new Date(2027, 0, 18, 12).getTime(),
+        new Date(2027, 0, 19, 12).getTime(),
+      ]),
+    )
+  })
+
   it("reads each series' zone, offset and rule time, for where the moved rule generates", async () => {
     mockWhere.mockResolvedValueOnce([])
     await importedSkipSlots('user-1')
