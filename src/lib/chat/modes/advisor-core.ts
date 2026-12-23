@@ -17,7 +17,10 @@ export const ADVISOR_MAX_STEPS = 5
 // Explicit literal allowlist — NOT an alias of CHAT_TOOL_NAMES. Advisor drops
 // the direct event-creation tools (createEvent/createEvents): calendar events
 // go through proposeEvent for user approval, whose card creates them. It keeps
-// updateEvent/deleteEvent (proposeAction-gated) and proposeEvent. There is no
+// updateEvent/deleteEvent for the [CONFIRM] line an older action card sends: they
+// write only when the request's latest user turn is that line, and refuse
+// otherwise (tools.ts, `ChatToolTurn`); a proposeAction card makes its own change
+// (cybond-specs#52). They stay listed so the cached tools never change. There is no
 // habit create tool: habits arrive through proposeEvent (habits slice 8).
 // getGoals is read-only and session-bound (cybond-specs#39 slice 4);
 // proposeMeasureEntry writes nothing: its card logs the entry on the person's confirm.
@@ -31,6 +34,7 @@ export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'showScheduleSuggestion',
   'showLifeBalance',
   'proposeAction',
+  'proposeChanges',
   'proposeEvent',
   'proposeMeasureEntry',
   'updateEvent',

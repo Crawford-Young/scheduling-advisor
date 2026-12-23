@@ -272,3 +272,54 @@ describe('ActionCardBatch: Confirm all', () => {
     expect(screen.getAllByText('Confirmed')).toHaveLength(2)
   })
 })
+
+// cybond-specs#60: one proposeChanges call draws a card per change; every card
+// joins the message's batch, so "Confirm all" takes them a batch at a time.
+describe('ActionCardBatch: the cards of one proposeChanges call', () => {
+  const COUNT = MAX_BULK_ACTIONS + 5
+  const CHANGES = {
+    cards: Array.from({ length: COUNT }, (_, i) => deleteCard(i + 1)),
+    notes: ['Choir warmup · 2031-05-11 18:00 is fixed; you can change it yourself.'],
+    leftOut: { fixed: ['e40'], done: [], unknown: [], invalid: [] },
+  }
+
+  function renderChanges(): Rendered {
+    const append = vi.fn()
+    const onItemConfirmed = vi.fn()
+    render(
+      <ActionCardBatch append={append} onItemConfirmed={onItemConfirmed}>
+        <ToolResultRenderer
+          toolInvocation={{ toolCallId: 'c1', toolName: 'proposeChanges', result: CHANGES }}
+          append={append}
+          onItemConfirmed={onItemConfirmed}
+        />
+      </ActionCardBatch>,
+    )
+    return { append, onItemConfirmed }
+  }
+
+  it('draws every card and the note on what was left out', () => {
+    renderChanges()
+    for (let n = 1; n <= COUNT; n++) expect(screen.getByText(`Delete book club ${n}`)).toBeVisible()
+    expect(screen.getByText(CHANGES.notes[0]!)).toBeVisible()
+    expect(confirmAllButton()).toHaveTextContent(`Confirm all (${MAX_BULK_ACTIONS})`)
+  })
+
+  it('confirms a batch per press until none is left, each press one line', async () => {
+    confirmAllMock.mockImplementation(async (sent) => ({
+      results: (sent as unknown[]).map(() => ({ done: true })),
+    }))
+    const { append } = renderChanges()
+    await userEvent.click(confirmAllButton())
+    expect(confirmAllMock.mock.calls[0]![0]).toHaveLength(MAX_BULK_ACTIONS)
+    await waitFor(() => expect(confirmAllButton()).toHaveTextContent('Confirm all (5)'))
+    await userEvent.click(confirmAllButton())
+    expect(confirmAllMock.mock.calls[1]![0]).toHaveLength(5)
+    expect(screen.getAllByText('Confirmed')).toHaveLength(COUNT)
+    expect(append).toHaveBeenCalledTimes(2)
+    const sentIds = confirmAllMock.mock.calls.flatMap(([sent]) =>
+      (sent as Array<{ entityId: string }>).map(({ entityId }) => entityId),
+    )
+    expect(new Set(sentIds).size).toBe(COUNT)
+  })
+})

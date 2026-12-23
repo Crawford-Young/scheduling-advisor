@@ -8,6 +8,7 @@ import { BellRing, X } from 'lucide-react'
 import { Button, Card } from '@/lib/ui'
 import { dismissReminder, isReminderDismissed } from '@/lib/reminder-dismissals'
 import type { DueReminder } from '@/lib/session-reminders'
+import { REMINDER_DOCK_TOP_VAR } from '@/lib/tab-bar'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { fetchDueReminders } from '@/server/actions/reminders'
 
@@ -32,6 +33,10 @@ const EVENT_REFETCH_DEDUPE_MS = 1_000
  * conversation), whose composer or token prompt fills that bottom strip; the
  * fetches go on, so the card is back on the next page. `NO_DOCK_SELECTOR` is
  * the same mark, read in script: change the two together.
+ * Toasts rise above the card (`usePublishDockTop`). The Cy fab, under the card
+ * in z-order, can pass beneath it mid-drag: accepted, as the drag is momentary,
+ * the fab's resting spots are clear of the card at normal viewport heights and
+ * the card holds the actions.
  */
 const NO_DOCK_SELECTOR = '[data-no-fab]'
 const DOCK_CLASS =
@@ -81,6 +86,46 @@ function focusMain(): void {
 }
 
 /**
+ * Publishes `REMINDER_DOCK_TOP_VAR` on `<html>` while the dock takes up room,
+ * so toasts can rise above it. An empty or `display: none` dock has no height.
+ */
+function usePublishDockTop(ref: React.RefObject<HTMLDivElement | null>): void {
+  const publish = useCallback((): void => {
+    const root = document.documentElement
+    const box = ref.current!.getBoundingClientRect()
+    const next = box.height > 0 ? `${root.clientHeight - box.top}px` : ''
+    // Only on change: the style observer below would otherwise see its own write, forever.
+    if (root.style.getPropertyValue(REMINDER_DOCK_TOP_VAR) === next) return
+    if (next === '') root.style.removeProperty(REMINDER_DOCK_TOP_VAR)
+    else root.style.setProperty(REMINDER_DOCK_TOP_VAR, next)
+  }, [ref])
+
+  // After every render: a new card or a route change can move the dock.
+  useLayoutEffect(publish)
+
+  // A layout effect, so it stops observing in the commit that empties the ref: a passive
+  // cleanup runs later, and a resize reported in between would find no dock to measure.
+  useLayoutEffect(() => {
+    let resizeObserver: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(publish)
+      resizeObserver.observe(ref.current!)
+    }
+    // A sticky action bar moves the card without resizing it; the bar announces
+    // itself through its height variable in <html>'s style.
+    const styleObserver = new MutationObserver(publish)
+    styleObserver.observe(document.documentElement, { attributeFilter: ['style'] })
+    window.addEventListener('resize', publish)
+    return () => {
+      resizeObserver?.disconnect()
+      styleObserver.disconnect()
+      window.removeEventListener('resize', publish)
+      document.documentElement.style.removeProperty(REMINDER_DOCK_TOP_VAR)
+    }
+  }, [publish, ref])
+}
+
+/**
  * In-app session reminders (cybond-specs#5, phase A): the session user's due
  * reminders, fetched on every navigation, on window focus and when the page
  * becomes visible again (no poll; a focus and a visibility change together
@@ -115,6 +160,7 @@ export function SessionReminders(): React.JSX.Element {
   const focusMainOnChange = useRef(false)
   // The key of the card whose start timer has fired.
   const [startedKey, setStartedKey] = useState<string | undefined>(undefined)
+  usePublishDockTop(wrapperRef)
 
   const refresh = useCallback(async (): Promise<void> => {
     const request = ++latestRequest.current
