@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatSurface } from './chat-surface'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { takeComposerDraft } from '@/lib/chat/composer-draft'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
@@ -135,14 +136,19 @@ const CARDS = [proposal('a', 'Gym'), proposal('b', 'Run'), proposal('c', 'Swim')
 const signal = (title: string): string => `[CONFIRMED] ${title} — 2027-01-05 09:00–10:00`
 
 interface Options {
+  readonly conversationId?: string
   readonly history?: readonly ConversationMessage[]
   readonly awaitingReply?: boolean
 }
 
-function surface({ history = [], awaitingReply = false }: Options = {}): React.JSX.Element {
+function surface({
+  conversationId = 'conv-1',
+  history = [],
+  awaitingReply = false,
+}: Options = {}): React.JSX.Element {
   return (
     <ChatSurface
-      conversation={{ id: 'conv-1', title: 'Plan' }}
+      conversation={{ id: conversationId, title: 'Plan' }}
       initialMessages={history}
       initialTokenBalance={50}
       carriedProposals={CARDS}
@@ -646,5 +652,123 @@ describe('ChatSurface card lines against the real useChat', () => {
     await endTurn(0, 'failed')
     await waitFor(() => expect(screen.getByText(WAITING_MANY)).toBeInTheDocument())
     expect(screen.queryByText(WAITING)).not.toBeInTheDocument()
+  })
+
+  // The session ended before the send: the route stored nothing, and "Sign in
+  // again" leaves the page.
+  describe('a message sent after the session ended', () => {
+    const reply: ConversationMessage = { id: 'm2', role: 'assistant', content: 'Here is a plan' }
+    const history = [question, reply]
+    const composer = (): HTMLElement => screen.getByRole('textbox')
+    const typed = (text: string): void => {
+      fireEvent.change(composer(), { target: { value: text } })
+    }
+
+    async function refusedSignedOut(text: string): Promise<void> {
+      nextStatus = 401
+      await type(text)
+      expect(screen.getByRole('alert')).toHaveTextContent('You are signed out.')
+    }
+
+    function leavePage(): void {
+      fireEvent(window, new Event('pagehide'))
+    }
+
+    /** happy-dom's PageTransitionEvent carries no `persisted` of its own. */
+    function showPage(persisted: boolean): void {
+      fireEvent(window, Object.assign(new Event('pageshow'), { persisted }))
+    }
+
+    afterEach(() => {
+      window.sessionStorage.clear()
+    })
+
+    it('goes back to the composer, and leaves the messages', async () => {
+      render(surface({ history }))
+      vi.mocked(getTokenBalanceAction).mockClear()
+      await refusedSignedOut('Move my run')
+      expect(composer()).toHaveValue('Move my run')
+      // The composer's own text aside, no bubble still holds it.
+      expect(screen.queryByText('Move my run', { selector: 'p' })).not.toBeInTheDocument()
+      expect(screen.getByText('Here is a plan')).toBeInTheDocument()
+      expect(getTokenBalanceAction).not.toHaveBeenCalled()
+    })
+
+    it('leaves what was typed meanwhile alone', async () => {
+      render(surface({ history }))
+      nextStatus = 401
+      typed('Move my run')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      typed('Something newer')
+      await settle()
+      expect(screen.getByRole('alert')).toHaveTextContent('You are signed out.')
+      expect(composer()).toHaveValue('Something newer')
+    })
+
+    it('keeps the question of a Retry, which is stored', async () => {
+      render(surface({ history: [question, marker('m2')] }))
+      nextStatus = 401
+      fireEvent.click(retryButton()!)
+      await settle()
+      expect(screen.getByRole('alert')).toHaveTextContent('You are signed out.')
+      expect(screen.getByText(question.content)).toBeInTheDocument()
+      expect(composer()).toHaveValue('')
+    })
+
+    it('is still there, once, after signing in and coming back', async () => {
+      const view = render(surface({ history }))
+      await refusedSignedOut('Move my run')
+      typed('Move my run to Friday')
+      leavePage()
+      view.unmount()
+      const back = render(surface({ history }))
+      expect(composer()).toHaveValue('Move my run to Friday')
+      back.unmount()
+      render(surface({ history }))
+      expect(composer()).toHaveValue('')
+    })
+
+    it('never shows in another conversation', async () => {
+      const view = render(surface({ history }))
+      await refusedSignedOut('Move my run')
+      leavePage()
+      view.unmount()
+      render(surface({ conversationId: 'conv-2' }))
+      expect(composer()).toHaveValue('')
+    })
+
+    it('is kept only while the newest send was refused signed out', async () => {
+      render(surface({ history }))
+      typed('Not sent yet')
+      leavePage()
+      expect(takeComposerDraft('conv-1')).toBeNull()
+      nextStatus = 409
+      await type('Move my run')
+      leavePage()
+      expect(takeComposerDraft('conv-1')).toBeNull()
+      await refusedSignedOut('Move my run')
+      await type('Move my run')
+      await endTurn(0)
+      typed('Next question')
+      leavePage()
+      expect(takeComposerDraft('conv-1')).toBeNull()
+    })
+
+    it('leaves no second copy when Back restores the page as it was', async () => {
+      render(surface({ history }))
+      await refusedSignedOut('Move my run')
+      leavePage()
+      showPage(true)
+      expect(composer()).toHaveValue('Move my run')
+      expect(takeComposerDraft('conv-1')).toBeNull()
+    })
+
+    it('keeps the copy on a page show that restores nothing', async () => {
+      render(surface({ history }))
+      await refusedSignedOut('Move my run')
+      leavePage()
+      showPage(false)
+      expect(takeComposerDraft('conv-1')).toBe('Move my run')
+    })
   })
 })

@@ -15,12 +15,13 @@ import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@
 import { withConfirmedRecords, type ConfirmedRecord } from '@/lib/chat/confirmed-record'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
-import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
+import { clearComposerDraft, saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import { isFinalError } from '@/lib/chat/final-error'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
+import { HTTP_UNAUTHORIZED } from '@/lib/login-callback'
 import { chatTurnIdSchema } from '@/lib/schemas/chat'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { reportError } from '@/lib/report-error'
@@ -61,6 +62,13 @@ const CONFLICT_RETRY_WINDOW_MS = REPLY_PENDING_WINDOW_MS
 
 const isConflict = (error: Error | undefined): boolean =>
   APICallError.isInstance(error) && error.statusCode === HTTP_CONFLICT
+
+// The session had ended: the route, or the proxy before it, refused the request.
+const isSignedOut = (error: Error | undefined): boolean =>
+  APICallError.isInstance(error) && error.statusCode === HTTP_UNAUTHORIZED
+
+/** Refused before anything was stored or charged. */
+const storedNothing = (error: Error | undefined): boolean => isConflict(error) || isSignedOut(error)
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -250,9 +258,10 @@ export function ChatSurface({
       messages: replayedMessages,
       // A uuid per message, so a sent turn's id is one the route can store (#885).
       generateId: () => crypto.randomUUID(),
-      // #48 review: a 409 stored nothing, so the send's user turn leaves the
-      // screen and its text goes back in the composer (unless something newer
-      // was typed), to send again once the turn in flight ends. A connection
+      // #48 review: a 409 or a 401 stored nothing, so the send's user turn
+      // leaves the screen and its text goes back in the composer (unless
+      // something newer was typed), to send again once the turn in flight ends,
+      // or once the person has signed in again. A connection
       // lost before any reply streamed may or may not have stored it: the turn
       // stays and the error row offers a reload, but the text comes back too.
       onError: (err) => {
@@ -260,9 +269,9 @@ export function ChatSurface({
         const sent = unsentRef.current
         unsentRef.current = null
         if (sent === null) return
-        const conflict = isConflict(err)
-        if (!conflict && !isConnectionLost(err)) return
-        if (conflict) {
+        const unstored = storedNothing(err)
+        if (!unstored && !isConnectionLost(err)) return
+        if (unstored) {
           setMessages((current) =>
             current.at(-1)?.role === 'user' ? current.slice(0, -1) : current,
           )
@@ -272,12 +281,12 @@ export function ChatSurface({
       },
       onFinish: async ({ messages: finished, finishReason, isError }) => {
         const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
-        // A 409 stored and charged nothing: no reply of its own to drop (onError
-        // has taken its turn off, so the last reply is an earlier one) and no new
-        // balance to read.
-        const conflict = isError && isConflict(lastErrorRef.current)
+        // A 409 or a 401 stored and charged nothing: no reply of its own to drop
+        // (onError has taken its turn off, so the last reply is an earlier one)
+        // and no new balance to read.
+        const unstored = isError && storedNothing(lastErrorRef.current)
         let kept = finished
-        if ((isError && !conflict) || refusedNow) {
+        if ((isError && !unstored) || refusedNow) {
           // The server stores neither a failed turn (#335) nor a refused one, so
           // drop any partial text that streamed before it; Retry then resends the
           // same user turn. A failure shows useChat's own error row.
@@ -302,7 +311,7 @@ export function ChatSurface({
           }
         }
         setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)
-        if (conflict) return
+        if (unstored) return
         try {
           const balance = await getTokenBalanceAction()
           setTokenBalance(balance)
@@ -521,6 +530,24 @@ export function ChatSurface({
     if (conversationId !== null) saveComposerDraft(conversationId, input)
     window.location.reload()
   }, [conversationId, input])
+
+  // "Sign in again" leaves the page, so the composer's text is kept for the way
+  // back. Back can also show this same page again, its composer as it was: the
+  // kept copy goes then, or it would come back later, after it was sent.
+  const signedOut = isSignedOut(error)
+  React.useEffect(() => {
+    if (!signedOut || conversationId === null) return
+    const keep = (): void => saveComposerDraft(conversationId, input)
+    const drop = (event: PageTransitionEvent): void => {
+      if (event.persisted) clearComposerDraft(conversationId)
+    }
+    window.addEventListener('pagehide', keep)
+    window.addEventListener('pageshow', drop)
+    return () => {
+      window.removeEventListener('pagehide', keep)
+      window.removeEventListener('pageshow', drop)
+    }
+  }, [signedOut, conversationId, input])
 
   async function submit(e?: React.FormEvent): Promise<void> {
     e?.preventDefault()
