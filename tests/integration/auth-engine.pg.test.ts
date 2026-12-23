@@ -350,7 +350,9 @@ describe('a session', () => {
     expect((await engine.readSession(new Headers())).session).toBeNull()
     const browser = await signedIn()
     const value = browser.cookies.get(SESSION_COOKIE) ?? ''
-    browser.cookies.set(SESSION_COOKIE, `x${value.slice(1)}`)
+    // Never the character that is there already, or nothing is altered.
+    const other = value.startsWith('x') ? 'y' : 'x'
+    browser.cookies.set(SESSION_COOKIE, `${other}${value.slice(1)}`)
     expect((await engine.readSession(browser.headers())).session).toBeNull()
   })
 
