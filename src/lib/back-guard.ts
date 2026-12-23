@@ -141,7 +141,7 @@ function onPointerUp(): void {
 /**
  * The router rewrites the current entry when a refresh or a `router.replace`
  * lands, and its state drops the marker. Only the Navigation API reports that;
- * a browser without it keeps dead entries when the URL changed too.
+ * a browser without it can keep a dead entry or two after that.
  */
 function onEntryChange({ navigationType }: EntryChangeEvent): void {
   // A new page opened over the guards: that navigation stands.

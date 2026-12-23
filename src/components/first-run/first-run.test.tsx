@@ -387,6 +387,23 @@ describe('FirstRun in a tab from an older build', () => {
   })
 })
 
+describe('FirstRun after a reload with the event editor open (#799)', () => {
+  it("steps off the history entries the editor's Back held", () => {
+    vi.useFakeTimers()
+    const go = vi.spyOn(window.history, 'go').mockImplementation(() => {})
+    window.history.replaceState({ backGuard: 2 }, '')
+    try {
+      renderFirstRun()
+      vi.runOnlyPendingTimers()
+      expect(go).toHaveBeenCalledExactlyOnceWith(-2)
+    } finally {
+      window.history.replaceState(null, '')
+      go.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('FirstRun accessibility', () => {
   it('has no axe violations on step 1', async () => {
     const { container } = renderFirstRun()
