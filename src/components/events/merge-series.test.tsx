@@ -552,8 +552,9 @@ describe('UndoMergeButton', () => {
     await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
     const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
     expect(confirm).toHaveAccessibleDescription(
-      'The series you merged come back as they were before the merge. Changes made to single ' +
-        'sessions since the merge are lost, and sessions deleted since the merge come back.',
+      'The series you merged come back. Sessions moved in the merge go back to their own ' +
+        'series, changes included. Upcoming sessions the merged series made are made again, so ' +
+        'changes to those are lost.',
     )
     expect(within(confirm).getByRole('button', { name: 'Undo merge' })).toBeInTheDocument()
     expect(within(confirm).getByRole('button', { name: 'Keep merged' })).toBeInTheDocument()

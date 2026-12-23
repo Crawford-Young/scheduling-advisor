@@ -129,8 +129,8 @@ export interface UndoMergeButtonProps {
 
 /**
  * A merged series' "Undo merge", on its row while the merge can still be
- * undone. It asks first: since the merge, single sessions may have been
- * changed or deleted, and the undo puts them back as the merge found them.
+ * undone. It asks first: sessions the merge moved go back with their changes,
+ * and the merged series' own upcoming ones are made again, losing theirs.
  */
 export function UndoMergeButton({ mergeId, title }: UndoMergeButtonProps): React.JSX.Element {
   const { pending, undo } = useUndoMerge()
@@ -163,8 +163,9 @@ export function UndoMergeButton({ mergeId, title }: UndoMergeButtonProps): React
         <AlertDialogHeader>
           <AlertDialogTitle>{`Undo merge of “${title}”?`}</AlertDialogTitle>
           <AlertDialogDescription>
-            The series you merged come back as they were before the merge. Changes made to single
-            sessions since the merge are lost, and sessions deleted since the merge come back.
+            The series you merged come back. Sessions moved in the merge go back to their own
+            series, changes included. Upcoming sessions the merged series made are made again, so
+            changes to those are lost.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
