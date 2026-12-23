@@ -151,7 +151,7 @@ export interface TargetEvent {
    * donor's target and its series' occurrences (#901).
    */
   readonly checkedIn?: boolean
-  /** The row's text, read only for a link's own target (`holdsFields`). */
+  /** The row's text, read only for an RDATE occurrence's link (`holdsFields`). */
   readonly title?: string
   readonly description?: string | null
   readonly location?: string | null

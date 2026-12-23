@@ -851,6 +851,20 @@ describe('the adoption UPDATE holds against a change after the state read (#756)
 })
 
 describe('an RDATE series whose calendar is deselected moves to another calendar (#756, #377)', () => {
+  /** What the second calendar's last run says it did. */
+  const lastSummary = async () => {
+    const [run] = await db
+      .select({ summary: googleImportCalendars.lastSummary })
+      .from(googleImportCalendars)
+      .where(
+        and(
+          eq(googleImportCalendars.userId, OWNER),
+          eq(googleImportCalendars.calendarId, OTHER_CALENDAR),
+        ),
+      )
+    return run!.summary
+  }
+
   it('takes its RDATE row with its master: the second calendar adds no row', async () => {
     await addCalendar(CALENDAR)
     await sync([master], 'token-756-a')
@@ -865,16 +879,7 @@ describe('an RDATE series whose calendar is deselected moves to another calendar
     // The same row, rewritten from this calendar's copy: no second one beside it.
     expect((await rowsAt(slots.rdate)).map((row) => row.id)).toEqual([rdateRow!.id])
     // Its row holds that copy already, so the run counts no change.
-    const [run] = await db
-      .select({ summary: googleImportCalendars.lastSummary })
-      .from(googleImportCalendars)
-      .where(
-        and(
-          eq(googleImportCalendars.userId, OWNER),
-          eq(googleImportCalendars.calendarId, OTHER_CALENDAR),
-        ),
-      )
-    expect(run!.summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+    expect(await lastSummary()).toMatchObject({ created: 0, updated: 0, removed: 0 })
     // The series moves whole (#909): the same starts, one row each.
     const startsOf = (rows: { startAt: Date | null }[]) =>
       rows.map((row) => row.startAt!.getTime()).sort((a, b) => a - b)
@@ -891,6 +896,10 @@ describe('an RDATE series whose calendar is deselected moves to another calendar
         ),
       )
     expect(moved).toEqual({ etag: RDATE_ETAG, state: 'active' })
+
+    // A master Google changed in nothing Cybond holds counts alone, not its RDATE row.
+    await sync([{ ...master, etag: '"again"' }], 'token-756-c', OTHER_CALENDAR)
+    expect(await lastSummary()).toMatchObject({ created: 0, updated: 1, removed: 0 })
   })
 })
 

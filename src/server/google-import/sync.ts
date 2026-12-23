@@ -58,6 +58,7 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  RDATE_ETAG,
   seriesMatchKey,
   uidKey,
   uidKeyOf,
@@ -1172,6 +1173,20 @@ async function needsRelist(
 }
 
 /**
+ * A linked row's text, null unless the plan compares it (`holdsFields`): an RDATE
+ * occurrence's row, also under the etag a deselect gives its link (a donor's).
+ */
+function rdateText(
+  column: typeof events.title | typeof events.description | typeof events.location,
+) {
+  const isRdate = and(
+    eq(googleEventLinks.kind, 'override'),
+    inArray(googleEventLinks.etag, [RDATE_ETAG, DESELECTED_ETAG]),
+  )
+  return sql<string | null>`case when ${isRdate} then ${column} end`
+}
+
+/**
  * The rows the links `where` picks point at, each marked `editedSinceSync`.
  * Every join is on id AND user_id: a link never surfaces another person's row.
  * Both stamps say whether the person changed the row after the sync last wrote
@@ -1193,9 +1208,9 @@ async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
       eventUpdatedAt: events.updatedAt,
       linkUpdatedAt: googleEventLinks.updatedAt,
       linkReleasedAt: googleEventLinks.releasedAt,
-      title: events.title,
-      description: events.description,
-      location: events.location,
+      title: rdateText(events.title),
+      description: rdateText(events.description),
+      location: rdateText(events.location),
     })
     .from(googleEventLinks)
     .innerJoin(
