@@ -6,8 +6,15 @@
 import type { eventSeries } from '@/db/schema'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
+import { MS_PER_DAY } from '@/lib/iso-date'
 import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
-import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
+import {
+  DEFAULT_TIME_ZONE,
+  generateSeriesSeeds,
+  localDayStart,
+  localWeekday,
+  zonedWallClock,
+} from '@/lib/series-generation'
 import { weekdayName } from '@/lib/series-pattern-words'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
@@ -15,6 +22,12 @@ type SeriesRow = (typeof eventSeries)['$inferSelect']
 /** A merge takes two series at least; with no weekday shared, seven at most. */
 export const MIN_MERGE_SOURCES = 2
 export const MAX_MERGE_SOURCES = 7
+
+/**
+ * How many days past now a merge looks for a session before a source's start.
+ * Each weekday comes round within that, also in a week an hour longer.
+ */
+const EARLY_SESSION_DAYS = 8
 
 /** What the plan reads of each source. */
 export type MergeSourceRow = Pick<
@@ -229,6 +242,25 @@ function zoneOf(row: MergeSourceRow): string {
   return row.timeZone ?? DEFAULT_TIME_ZONE
 }
 
+/**
+ * Whether the merged series, which starts now, would make a session on one of
+ * this weekly source's days before the local day the source starts on.
+ */
+function sessionBeforeStart(row: MergeSourceRow, now: Date): boolean {
+  if (row.startsAt === null) return false
+  const firstDay = localDayStart(row.timeZone, row.startsAt).getTime()
+  const to = new Date(Math.min(firstDay, now.getTime() + EARLY_SESSION_DAYS * MS_PER_DAY))
+  const series = {
+    ...row,
+    dayOfMonth: null,
+    nthOrdinal: null,
+    nthWeekday: null,
+    month: null,
+    generatedThrough: null,
+  }
+  return generateSeriesSeeds({ series, window: { from: now, to } }).length > 0
+}
+
 export interface MergeRefusalContext {
   readonly now: Date
   /** The sources a Google Calendar link points at, or at one of whose events. */
@@ -238,8 +270,10 @@ export interface MergeRefusalContext {
 /**
  * Why these series cannot merge, each in a sentence for the preview; empty
  * when they can. Each source must be a weekly series on set weekdays that has
- * started and not ended, was not merged already and does not come from Google Calendar
- * (the import owns its rule); no two may share a weekday, since a series holds
+ * not ended, was not merged already and does not come from Google Calendar
+ * (the import owns its rule). One that starts later is refused only when one of
+ * its weekdays comes round before its start: the merged series starts now, so it
+ * would make a session there. No two may share a weekday, since a series holds
  * one occurrence a day; and they must share a zone and an end, which a weekday
  * variant cannot carry.
  */
@@ -263,8 +297,7 @@ export function mergeRefusals(
     if (row.until !== null && row.until.getTime() <= now.getTime()) {
       refusals.push(`${name} has ended.`)
     }
-    // The merged series starts now: a source's days before its own start would generate.
-    if (row.startsAt !== null && row.startsAt.getTime() > now.getTime()) {
+    if (sessionBeforeStart(row, now)) {
       refusals.push(`${name} hasn’t started yet. Merge it once it starts.`)
     }
     for (const weekday of daysOf(row)) {

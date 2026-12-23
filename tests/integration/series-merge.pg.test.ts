@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Merging series against a real Postgres (cybond-specs#57, slice 2,
 // docs/agents/series-and-habits.md): the preview, the merge's one batch and
@@ -402,6 +402,85 @@ describe('mergeSeriesFor on Postgres (cybond-specs#57)', () => {
     expect(inserted).toHaveLength(behind.length)
     expect(inserted.every((record) => record.from === pull)).toBe(true)
     expect(await generateEvents(OWNER)).toBe(0)
+  })
+})
+
+describe('merging a series that starts later on Postgres (cybond-specs#57)', () => {
+  // Monday 2026-03-02, 13:00 in Berlin (CET, UTC+1): today's 09:00 slot is past.
+  const MERGED_AT = new Date('2026-03-02T12:00:00.000Z')
+  /** 09:00 in Berlin on the first Friday, and on the Monday a week on. */
+  const FIRST_FRIDAY = new Date('2026-03-06T08:00:00.000Z')
+  const NEXT_MONDAY = new Date('2026-03-09T08:00:00.000Z')
+
+  beforeEach(() => {
+    // The app's clock stands still; Postgres's does not, and the driver's timers run.
+    vi.useFakeTimers({ toFake: ['Date'], now: MERGED_AT })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** The starts of the series' sessions on `weekday`, first to last. */
+  async function startsOn(seriesId: string, weekday: number): Promise<Date[]> {
+    const starts = (await eventsOf(seriesId)).map((row) => row.startAt!)
+    return starts.filter((start) => zonedWeekday(start) === weekday)
+  }
+
+  it('merges one whose first session is the first on its weekday, and Undo gives its start back', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const pull = await seedSeries('Pull', { weekdays: [FRIDAY], anchorStartAt: FIRST_FRIDAY })
+    const pullBefore = await seriesRow(pull)
+    const pullEvents = await eventsOf(pull)
+    expect(pullBefore!.startsAt).toEqual(FIRST_FRIDAY)
+
+    expect(await previewSeriesMergeFor(OWNER, { seriesIds: [push, pull] })).toMatchObject({
+      data: { refusals: [] },
+    })
+    const { id, mergeId } = await merged([push, pull])
+
+    const fridays = await startsOn(id, FRIDAY)
+    expect(fridays).toEqual(pullEvents.map((row) => row.startAt))
+    expect(fridays[0]).toEqual(FIRST_FRIDAY)
+
+    await expect(undoSeriesMergeFor(OWNER, { mergeId })).resolves.toHaveProperty('data')
+    // Every field as it was, its start included, but the stamp.
+    expect(await seriesRow(pull)).toEqual({ ...pullBefore!, updatedAt: expect.any(Date) })
+    expect(await eventsOf(pull)).toEqual(pullEvents)
+  })
+
+  it('makes no session before that start when the merged series’ time is edited', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const pull = await seedSeries('Pull', { weekdays: [FRIDAY], anchorStartAt: FIRST_FRIDAY })
+    const { id } = await merged([push, pull])
+
+    expect(
+      await updateSeriesFor(OWNER, { id, startMinutes: LATER_HOUR * MINUTES_PER_HOUR }),
+    ).toHaveProperty('data')
+    await generateEvents(OWNER)
+
+    // 18:00 on the day it starts, not before.
+    expect((await startsOn(id, FRIDAY))[0]).toEqual(new Date('2026-03-06T17:00:00.000Z'))
+  })
+
+  it('does not fill today’s past slot for one that starts next week', async () => {
+    const pull = await seedSeries('Pull', { weekdays: [MONDAY], anchorStartAt: NEXT_MONDAY })
+    const push = await seedSeries('Push', { weekdays: [TUESDAY] })
+    const pullStarts = await startsOn(pull, MONDAY)
+    // Nothing generated yet, so the merge itself makes every one of its sessions.
+    await db.delete(events).where(eq(events.seriesId, pull))
+    await db.update(eventSeries).set({ generatedThrough: null }).where(eq(eventSeries.id, pull))
+
+    const { id } = await merged([push, pull])
+
+    expect(pullStarts[0]).toEqual(NEXT_MONDAY)
+    expect(await startsOn(id, MONDAY)).toEqual(pullStarts)
+    expect(await startsOn(pull, MONDAY)).toEqual([])
+
+    // Nor does a rebuild of the merged series at the same time of day.
+    expect(await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })).toHaveProperty('data')
+    await generateEvents(OWNER)
+    expect((await startsOn(id, MONDAY))[0]).toEqual(NEXT_MONDAY)
   })
 })
 

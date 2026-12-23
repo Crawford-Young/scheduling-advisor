@@ -116,18 +116,132 @@ describe('mergeRefusals', () => {
     expect(refuse(merged)).toEqual(['“Gone” is already merged into another series.'])
   })
 
-  it('refuses a series that has not started yet, and takes one that has started', () => {
-    const refuse = (startsAt: Date): string[] =>
-      mergeRefusals([push, source({ id: LEGS, title: 'Swim', weekdays: [FRIDAY], startsAt })], {
-        now: NOW,
-        googleLinked: none,
+  describe('a series that starts later', () => {
+    // NOW is Monday 2026-03-02, 13:00 in Berlin (CET, UTC+1).
+    const SATURDAY = 6
+    const SUNDAY = 0
+    const NEW_YORK = 'America/New_York'
+    const REFUSED = ['“Swim” hasn’t started yet. Merge it once it starts.']
+
+    /** What refuses merging `Swim`, first session at `startsAt`, with a started Saturday series. */
+    function refusalsFor(
+      startsAt: string,
+      overrides: Partial<MergeSourceRow>,
+      now: Date = NOW,
+    ): string[] {
+      const swim = source({
+        id: LEGS,
+        title: 'Swim',
+        startsAt: new Date(startsAt),
+        ...overrides,
       })
-    expect(refuse(LATER)).toEqual(['“Swim” hasn’t started yet. Merge it once it starts.'])
-    expect(refuse(new Date(NOW.getTime() + 1))).toEqual([
-      '“Swim” hasn’t started yet. Merge it once it starts.',
-    ])
-    expect(refuse(NOW)).toEqual([])
-    expect(refuse(EARLIER)).toEqual([])
+      const started = source({
+        title: 'Row',
+        weekdays: [SATURDAY],
+        timeZone: swim.timeZone,
+      })
+      return mergeRefusals([started, swim], { now, googleLinked: none })
+    }
+
+    it('is refused three weeks out: its weekday comes round before it starts', () => {
+      // Friday 27 March, 07:00: the 6th, 13th and 20th come first.
+      expect(refusalsFor('2026-03-27T06:00:00.000Z', { weekdays: [FRIDAY] })).toEqual(REFUSED)
+    })
+
+    it('is taken once it has started, at that very instant too', () => {
+      expect(refusalsFor(EARLIER.toISOString(), { weekdays: [FRIDAY] })).toEqual([])
+      expect(refusalsFor(NOW.toISOString(), { weekdays: [FRIDAY] })).toEqual([])
+    })
+
+    it('is taken when it starts later today', () => {
+      expect(
+        refusalsFor('2026-03-02T17:00:00.000Z', { weekdays: [MONDAY], startMinutes: 18 * 60 }),
+      ).toEqual([])
+    })
+
+    it('is taken when it starts on the first of its weekdays to come round', () => {
+      expect(refusalsFor('2026-03-06T06:00:00.000Z', { weekdays: [FRIDAY] })).toEqual([])
+      // From Thursday 5 March to the Tuesday of the week after.
+      expect(
+        refusalsFor(
+          '2026-03-10T06:00:00.000Z',
+          { weekdays: [TUESDAY] },
+          new Date('2026-03-05T12:00:00.000Z'),
+        ),
+      ).toEqual([])
+    })
+
+    it('is refused when it starts next week and today’s slot is still ahead', () => {
+      expect(
+        refusalsFor('2026-03-09T17:00:00.000Z', { weekdays: [MONDAY], startMinutes: 18 * 60 }),
+      ).toEqual(REFUSED)
+    })
+
+    it('is taken when it starts next week and today’s slot is already past', () => {
+      expect(refusalsFor('2026-03-09T06:00:00.000Z', { weekdays: [MONDAY] })).toEqual([])
+    })
+
+    it('is refused when today’s slot is past but next week’s still comes before its start', () => {
+      expect(refusalsFor('2026-03-16T06:00:00.000Z', { weekdays: [MONDAY] })).toEqual(REFUSED)
+    })
+
+    it('counts every one of its weekdays, not only the one it starts on', () => {
+      const weekdays = [TUESDAY, FRIDAY]
+      // Starting Friday the 6th, Tuesday the 3rd comes first; starting Tuesday, nothing does.
+      expect(refusalsFor('2026-03-06T06:00:00.000Z', { weekdays })).toEqual(REFUSED)
+      expect(refusalsFor('2026-03-03T06:00:00.000Z', { weekdays })).toEqual([])
+    })
+
+    it('reads today’s slot at the weekday’s own time, not the series’', () => {
+      const at = (startMinutes: number, own: number): Partial<MergeSourceRow> => ({
+        weekdays: [MONDAY],
+        startMinutes,
+        dayVariants: [{ weekday: MONDAY, startMinutes: own }],
+      })
+      expect(refusalsFor('2026-03-09T17:00:00.000Z', at(7 * 60, 18 * 60))).toEqual(REFUSED)
+      expect(refusalsFor('2026-03-09T06:00:00.000Z', at(18 * 60, 7 * 60))).toEqual([])
+    })
+
+    it('is taken when its first slot is in the hour the clocks skip', () => {
+      // New York, Sunday 8 March: 02:30 does not exist, so the slot is 03:00 EDT, 07:00 UTC.
+      const sundays = { weekdays: [SUNDAY], startMinutes: 2 * 60 + 30, timeZone: NEW_YORK }
+      expect(refusalsFor('2026-03-08T07:00:00.000Z', sundays)).toEqual([])
+      // A week on (02:30 EDT), the 8th comes first.
+      expect(refusalsFor('2026-03-15T06:30:00.000Z', sundays)).toEqual(REFUSED)
+    })
+
+    it('is taken when its first slot is in the hour the clocks repeat, whichever one it holds', () => {
+      // New York, Sunday 1 November: 01:30 is 05:30 UTC (EDT) and again 06:30 UTC (EST).
+      const now = new Date('2026-10-26T12:00:00.000Z')
+      const sundays = { weekdays: [SUNDAY], startMinutes: 60 + 30, timeZone: NEW_YORK }
+      expect(refusalsFor('2026-11-01T05:30:00.000Z', sundays, now)).toEqual([])
+      expect(refusalsFor('2026-11-01T06:30:00.000Z', sundays, now)).toEqual([])
+      // A week on (01:30 EST), the 1st comes first.
+      expect(refusalsFor('2026-11-08T06:30:00.000Z', sundays, now)).toEqual(REFUSED)
+    })
+
+    it('is refused two weeks out when the week ahead is an hour longer', () => {
+      // New York, Wednesday 28 October, a second past 09:00 EDT. The next slot, 4 November
+      // at 09:00 EST (14:00 UTC), is more than seven times 24 hours away; the start is the 11th.
+      expect(
+        refusalsFor(
+          '2026-11-11T14:00:00.000Z',
+          { weekdays: [WEDNESDAY], startMinutes: 9 * 60, timeZone: NEW_YORK },
+          new Date('2026-10-28T13:00:01.000Z'),
+        ),
+      ).toEqual(REFUSED)
+    })
+
+    it('reads a series with no zone in UTC', () => {
+      // 23:30 UTC on a Monday, already Tuesday in Berlin.
+      const mondays = { weekdays: [MONDAY], startMinutes: 23 * 60 + 30, timeZone: null }
+      expect(refusalsFor('2026-03-02T23:30:00.000Z', mondays)).toEqual([])
+      expect(refusalsFor('2026-03-09T23:30:00.000Z', mondays)).toEqual(REFUSED)
+    })
+
+    it('is refused fifty years out', () => {
+      expect(refusalsFor('2076-03-06T06:00:00.000Z', { weekdays: [FRIDAY] })).toEqual(REFUSED)
+    })
   })
 
   it('refuses series in different time zones or ending on different dates', () => {
