@@ -1,9 +1,9 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
-import { keepStoredShared } from '@/lib/changed-sharing'
 import { dropMarks, markEdited } from '@/lib/edited-marks'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
@@ -15,6 +15,7 @@ import {
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
+import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
 import { createSharingFor } from '@/server/duplicate-sharing'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
@@ -26,7 +27,6 @@ import { createSharingFor } from '@/server/duplicate-sharing'
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
 export type EventRow = (typeof events)['$inferSelect']
-type EventInsert = (typeof events)['$inferInsert']
 interface EventSaved {
   readonly data: EventRow
 }
@@ -248,7 +248,7 @@ export async function updateEventFor(
   // sibling lookup. Only explicitly-provided keys are written (undefined =
   // "leave unchanged"), so a partial payload from e.g. a fixed toggle never
   // clobbers unrelated fields.
-  const updateValues: Partial<EventInsert> = { updatedAt: new Date() }
+  const updateValues: PgUpdateSetSource<typeof events> = { updatedAt: new Date() }
   if (fields.title !== undefined) updateValues.title = fields.title
   if (fields.description !== undefined) updateValues.description = fields.description
   if (fields.location !== undefined) updateValues.location = fields.location
@@ -271,12 +271,16 @@ export async function updateEventFor(
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.
   // Only a session of a series has a plan to hold its items back from. A form's list
-  // keeps the stored Shared of the blocks it did not change.
+  // keeps the Shared of the blocks it did not change, read from the row as it is
+  // written, so one unshared since `current` was read stays so.
   if (fields.details !== undefined) {
-    const stored = parseStoredDetails(current.details, 'event')
     const marked =
-      current.seriesId === null ? dropMarks(fields.details) : markEdited(fields.details, stored)
-    updateValues.details = keepStoredShared(marked, stored, fields.detailsSharedChanged)
+      current.seriesId === null
+        ? dropMarks(fields.details)
+        : markEdited(fields.details, parseStoredDetails(current.details, 'event'))
+    const kept = keptBlockIds(marked, fields.detailsSharedChanged)
+    updateValues.details =
+      kept.length === 0 ? marked : withStoredShared(blocksSql(marked), events.details, kept)
   }
   if (fields.remindMinutesBefore !== undefined) {
     updateValues.remindMinutesBefore = fields.remindMinutesBefore

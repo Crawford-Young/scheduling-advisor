@@ -15,7 +15,7 @@ import { db } from '@/db'
 import { events, eventSeries, seriesMergeEvents, seriesMerges, users } from '@/db/schema'
 import { updateEventFor } from '@/server/core/events'
 import { NOT_FOUND } from '@/lib/refusals'
-import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { createSeriesFor, SERIES_MERGED, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
@@ -42,6 +42,8 @@ const MERGE_GUARD = 'with "ended"'
 const UNDO_GUARD = 'with "claimed"'
 /** The "All in series" batch: its first statement writes the series row. */
 const SERIES_EDIT = 'update "event_series" set "visibility"'
+/** A series save's batch: its first statement writes the series row. */
+const SERIES_SAVE = 'update "event_series"'
 /** How long the in-flight generation write holds its rows uncommitted. */
 const IN_FLIGHT_SECONDS = 1
 const POLL_MS = 20
@@ -171,6 +173,61 @@ describe('mergeSeriesFor against a write before its batch (cybond-specs#57)', ()
     })
     expect(ran()).toBe(true)
     expect(await snapshot()).toEqual(before)
+  })
+})
+
+describe('a series save against a merge before its batch (cybond-specs#57)', () => {
+  // The merge ends the series the save read: its row takes no save any more,
+  // and neither do the sessions the save would have carried the change to.
+  it.each([
+    ['a stricter level', { visibility: 'private' }],
+    ['a location switched off', { locationVisible: false }],
+    ['fixed', { fixed: true }],
+    ['the reminder', { remindMinutesBefore: 60 }],
+    ['tracked', { tracked: true }],
+    ['tracked with a stricter level', { tracked: true, visibility: 'private' }],
+  ])('saving %s writes nothing, and says so when sent again', async (_change, fields) => {
+    const { push, pull } = await seedSources()
+    await db
+      .update(eventSeries)
+      .set({ visibility: 'public', locationVisible: true, tracked: false })
+      .where(eq(eventSeries.userId, OWNER))
+    // A done session stays on the series it was made by.
+    await db
+      .update(events)
+      .set({ status: 'completed' })
+      .where(
+        inArray(
+          events.id,
+          db
+            .select({ id: events.id })
+            .from(events)
+            .where(eq(events.seriesId, push))
+            .orderBy(asc(events.startAt))
+            .limit(1),
+        ),
+      )
+    await db.insert(events).values({
+      userId: OWNER,
+      seriesId: push,
+      title: 'Push',
+      startAt: new Date(Date.now() - DAYS_PER_WEEK * MS_PER_DAY),
+      endAt: new Date(Date.now() - DAYS_PER_WEEK * MS_PER_DAY + DURATION_MIN * 60_000),
+      visibility: 'public',
+      locationVisible: true,
+    })
+    let before: unknown
+    const ran = justBefore(SERIES_SAVE, async () => {
+      await merged([push, pull])
+      before = await snapshot()
+    })
+
+    const result = await updateSeriesFor(OWNER, { id: push, ...fields })
+
+    expect(ran()).toBe(true)
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(await snapshot()).toEqual(before)
+    expect(await updateSeriesFor(OWNER, { id: push, ...fields })).toEqual({ error: SERIES_MERGED })
   })
 })
 

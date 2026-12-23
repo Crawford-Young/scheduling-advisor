@@ -4609,28 +4609,6 @@ describe('CalendarClient — This event / All in series', () => {
     expect(token()).toBe('1')
   })
 
-  it('says the series itself was not updated when only its write failed', async () => {
-    updateSeriesOccurrencesMock.mockResolvedValueOnce({
-      error:
-        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
-    })
-    const user = userEvent.setup()
-    renderSeries()
-
-    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
-    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
-    await screen.findByText(EDIT_QUESTION)
-    await user.click(screen.getByRole('button', { name: 'All in series' }))
-
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
-      ),
-    )
-    expect(toastErrorMock).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(token()).toBe('1'))
-  })
-
   it('toasts and still refreshes when an "All in series" edit fails', async () => {
     updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: 'Not found' })
     const user = userEvent.setup()

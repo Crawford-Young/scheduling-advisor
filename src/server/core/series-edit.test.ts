@@ -65,6 +65,7 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   sql: vi.fn(() => ({ op: 'sql' })),
+  exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
@@ -73,7 +74,6 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
-import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { revalidatePath } from 'next/cache'
 import {
   FIXED_EVENT_ERROR,
@@ -408,13 +408,17 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     const [occurrences, seriesRow] = mockReturningResults()
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const sent = mockBatch.mock.calls[0]![0]
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(4)
     expect(sent[0]).toBe(seriesRow)
     // The commit point (#851), before any occurrence write: it reads the
     // series row by id and owner, and fails the batch when another wrote it.
     expect(sent[1]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
     expect(mockSelect).toHaveBeenLastCalledWith({ held: { op: 'sql' } })
     expect(sent[2]).toBe(occurrences)
+    // The second commit point, after the last event write: it fails the batch
+    // when a row fixed or unfixed meanwhile parted the two UPDATEs' answers.
+    expect(sent[3]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
+    expect(mockSelect).toHaveBeenCalledWith({ alike: { op: 'sql' } })
   })
 
   it('answers a rule changed since the read as a failed edit, logged as such (#851)', async () => {
@@ -438,21 +442,6 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
       'All in series update failed',
     )
-  })
-
-  it('with unlessFixed, says so when only the occurrences were written', async () => {
-    readEditedAndSeries()
-    // The occurrences' UPDATE wrote one row; the series row's wrote none.
-    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }]).mockResolvedValueOnce([])
-
-    const result = await updateSeriesOccurrencesFor(
-      USER_B,
-      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
-      { unlessFixed: true },
-    )
-
-    expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
-    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
   it('logs only the class name when the batch throws: the error carries the title', async () => {
@@ -539,18 +528,28 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('with unlessFixed, refuses when only the series row was written', async () => {
-    // A row was fixed between the batch's two statements.
+  it.each([
+    ['is fixed when a target still stands', [[{ id: EVENT_ID }]], FIXED_EVENT_ERROR],
+    ['is a failed edit when none is left', [[], [{ id: SERIES_ID }]], SERIES_EDIT_FAILED],
+    ['is not found when the series is gone too', [[], []], NOT_FOUND],
+  ])('with unlessFixed, unchanged times that wrote no row: %s', async (_what, left, error) => {
     readEditedAndSeries()
-    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: SERIES_ID }])
+    for (const rows of left) mockSelectLimit.mockResolvedValueOnce(rows)
+    mockUpdateReturning.mockResolvedValueOnce([])
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
-      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      {
+        eventId: EVENT_ID,
+        startAt: EDITED.startAt.toISOString(),
+        endAt: EDITED.endAt.toISOString(),
+      },
       { unlessFixed: true },
     )
 
-    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(result).toEqual({ error })
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('without it, a fixed series’ title still changes: the app’s behaviour', async () => {

@@ -159,12 +159,12 @@ describe('a rule change and the sessions it replaces', () => {
     expect(read.sql.split(' from "events" where ')[1]).toBe(
       '("events"."series_id" = ? and "events"."user_id" = ? and "events"."start_at" >= ? and "events"."start_at" <= ?)',
     )
-    // 50 hours either side: as far apart as one date's starts get between two zones.
+    // 25 hours either side: as far apart as one date's starts get, where the clock falls back.
     expect(read.params).toEqual([
       SERIES,
       USER,
-      '2026-01-04T21:00:00.000Z',
-      '2026-01-10T01:00:00.000Z',
+      '2026-01-05T22:00:00.000Z',
+      '2026-01-09T00:00:00.000Z',
     ])
     expect(removal.sql).toBe(`delete from "events" where ${REMOVED}`)
 
@@ -354,31 +354,22 @@ describe('"All in series" and what the other sessions keep', () => {
       stored({ series: { details: [note(false)] }, edited: { details: [note(true)] } })
       await save({ details: [{ ...note(true), text: 'Towels' }], detailsSharedChanged: [] })
 
-      const list = blockList([{ ...note(false), text: 'Towels' }])
-      expect(seriesUpdate().params).toContain(list)
-      const [{ set, call }, ...others] = occurrenceUpdates() as [{ set: string; call: Call }]
+      // The list as sent, its flags worked out from the rows as they are written:
+      // the edited row's blocks, then the series', then each session's own.
+      const list = blockList([{ ...note(true), text: 'Towels' }])
       const flags =
         /\(select jsonb_agg\(case when .*? then block \|\| '\{"shared": false\}'::jsonb when .*? then block \|\| '\{"shared": true\}'::jsonb else block end order by place\)/g
-      expect(set.match(flags)).toHaveLength(2)
-      const ids = blockList(['n1'])
-      const own = [{ ...note(false), text: 'Towels' }]
-      const values = [
-        EVENT,
-        ...[ids, ids, ...asSentValues([note(true)], own)],
-        ...[ids, ids, ...aroundValues(own)],
-      ]
-      expect(call.params.slice(0, values.length)).toEqual(values)
+      const { sql, params } = seriesUpdate()
+      expect(params).toContain(list)
+      expect(sql.match(flags)).toHaveLength(2)
+      expect(sql).toContain('select "events"."details" from "events" where')
+      const [{ set }, ...others] = occurrenceUpdates() as [{ set: string; call: Call }]
+      expect(set.match(flags)).toHaveLength(6)
+      expect(set).toContain('select "event_series"."details" from "event_series" where')
       // It switched nothing off.
       expect(others).toEqual([])
       expect(set).not.toContain('shared_changed')
       expect(seriesUpdate().sql).not.toContain('shared_changed')
-    })
-
-    it('a block the series has not: the edited session’s flag; one neither has: as sent', async () => {
-      stored({ series: { details: [] }, edited: { details: [note(false)] } })
-      await save({ details: [note(true), note(true, 'new')], detailsSharedChanged: [] })
-
-      expect(seriesUpdate().params).toContain(blockList([note(false), note(true, 'new')]))
     })
 
     it('a block it named goes on or off as sent, and one switched off reaches the other rows', async () => {
@@ -387,9 +378,12 @@ describe('"All in series" and what the other sessions keep', () => {
       await save({ details: sent, detailsSharedChanged: ['n1', 'n2'] })
 
       expect(seriesUpdate().params).toContain(blockList(sent))
-      expect(occurrenceUpdates()).toHaveLength(2)
-      expect(occurrenceUpdates()[1]!.call.params).toContain(blockList(['n1']))
-      expect(occurrenceUpdates()[1]!.call.params).not.toContain(blockList(['n1', 'n2']))
+      const [, ...cuts] = occurrenceUpdates()
+      expect(cuts).toHaveLength(2)
+      for (const { call } of cuts) {
+        expect(call.params).toContain(blockList(['n1']))
+        expect(call.params).not.toContain(blockList(['n1', 'n2']))
+      }
     })
 
     it('a block it named that stays on in the series: a session that has it off keeps it off', async () => {
@@ -460,14 +454,20 @@ describe('"All in series" and what the other sessions keep', () => {
       'select 1 /',
       'update "events" set',
       'update "events" set',
+      'update "events" set',
       'update "series_merges" set',
     ])
-    const { call } = occurrenceUpdates()[1]!
+    const [, { call }, onMerged] = occurrenceUpdates() as [unknown, { call: Call }, { call: Call }]
     const where = call.sql.split('"updated_at" = ? where ')[1]!
     expect(where).toMatch(/^\("events"."series_id" = \? and "events"."user_id" = \? and \(/)
     // Whatever the row's time or status, and on every weekday.
     expect(where).not.toMatch(/start_at|status|extract/)
     expect(call.params).toEqual(expect.arrayContaining(['busy', JSON.stringify(['n1'])]))
+    // The same onto the rows left on the series merged into this one.
+    const mergedWhere = onMerged.call.sql.split('"updated_at" = ? where ')[1]!
+    expect(mergedWhere).toMatch(/^\(\("events"."series_id" in \(with recursive "family"/)
+    expect(mergedWhere).toContain('"events"."series_id" <> ?) and "events"."user_id" = ? and (')
+    expect(mergedWhere).not.toMatch(/start_at|status|extract/)
   })
 
   it('a share alone switched off names no block', async () => {
@@ -517,10 +517,11 @@ describe('"All in series" and what the other sessions keep', () => {
     proxy.calls = []
     await save({ visibility: 'private' }, { unlessFixed: true })
 
-    const [targets, cut] = occurrenceUpdates().map(({ call }) => call.sql)
+    const [targets, cut, onMerged] = occurrenceUpdates().map(({ call }) => call.sql)
     const condition = targets!.slice(targets!.indexOf('"events"."fixed" = ? and not exists'))
     const held = condition.slice(0, condition.indexOf(' returning')).replace(/\)$/, '')
     expect(held.match(/not exists/g)).toHaveLength(2)
     expect(cut).toContain(held)
+    expect(onMerged).toContain(held)
   })
 })

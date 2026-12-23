@@ -255,16 +255,22 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
 // starts without it, and it is written only when sent. The two `…SharedChanged`
 // name the blocks whose Shared the form changed, a weekday's own list by itself.
-export const updateSeriesSchema = seriesBaseShape.partial().extend({
-  id: z.uuid(),
-  usesGear: z.boolean().optional(),
-  dayVariants: sentDayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
-  detailsSharedChanged: sharedChangedSchema.optional(),
-  dayVariantsSharedChanged: z
-    .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
-    .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
-    .optional(),
-})
+// `timeZone` is no edit field, and a sent one is dropped: a save reads the
+// weekdays of past sessions in the series' zone (`sharingCarries` in
+// src/server/core/series.ts), so a new zone would move them to other weekdays.
+export const updateSeriesSchema = seriesBaseShape
+  .omit({ timeZone: true })
+  .partial()
+  .extend({
+    id: z.uuid(),
+    usesGear: z.boolean().optional(),
+    dayVariants: sentDayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
+    detailsSharedChanged: sharedChangedSchema.optional(),
+    dayVariantsSharedChanged: z
+      .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
+      .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
+      .optional(),
+  })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's

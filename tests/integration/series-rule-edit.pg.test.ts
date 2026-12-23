@@ -202,10 +202,11 @@ describe('a fixed or reminder save is all or nothing (#387)', () => {
     const result = await updateSeriesFor(OWNER, { id, remindMinutesBefore: REMINDER_LEAD_MIN })
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    // One request: the series row, then the carry that was refused.
+    // One request: the series row, its commit point, then the carry that was refused.
     expect(batches).toHaveLength(1)
     expect(batches[0]!.map((statement) => statement.split(' ').slice(0, 2).join(' '))).toEqual([
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(await remindersOf(id)).toEqual(before)

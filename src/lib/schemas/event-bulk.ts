@@ -136,9 +136,13 @@ export const updateSeriesOccurrencesSchema = z
       new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
     { message: 'endAt must be after startAt', path: ['endAt'] },
   )
-  .refine((u) => u.startAt !== undefined || Object.keys(u.fields ?? {}).length > 0, {
-    message: 'Nothing to change',
-  })
+  // `detailsSharedChanged` names blocks in `details`; it changes nothing alone.
+  .refine(
+    (u) =>
+      u.startAt !== undefined ||
+      Object.keys(u.fields ?? {}).some((key) => key !== 'detailsSharedChanged'),
+    { message: 'Nothing to change' },
+  )
 
 export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSchema>
 
@@ -223,7 +227,3 @@ export const SERIES_DELETE_FAILED = "Couldn't delete this series. Try again."
  */
 export const SERIES_PARTLY_DELETED =
   "This series' upcoming events were deleted, but the series was kept because one of its events is fixed."
-
-/** "All in series" changed the occurrences, but the series row's write failed. */
-export const SERIES_UPDATE_ERROR =
-  "Upcoming events changed, but the series couldn't be updated — events added later may not match"

@@ -371,7 +371,7 @@ describe('the rule change is one batch (#295)', () => {
     expect(sent.slice(2, 5)).toEqual([
       BATCH,
       expect.stringMatching(
-        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \?\)\) returning /,
+        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \?\) and \("event_series"\."visibility" = \? and "event_series"\."location_visible" = \? and "event_series"\."description_visible" = \? and "event_series"\."details" = \?\)\) returning /,
       ),
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])
@@ -481,6 +481,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(shape(proxy.calls[2]!.sql)).toMatch(
@@ -503,6 +504,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(occurrenceUpdates()).toEqual([
@@ -525,6 +527,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(occurrenceUpdates()).toEqual([
@@ -551,6 +554,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
   })
@@ -580,7 +584,8 @@ describe('a fixed or reminder save is one batch (#387)', () => {
 
 // A save that makes the sharing stricter carries it to every row of the series,
 // in the batch of its own write: one UPDATE that names the user and the series,
-// with no time or status bound, and only the rows still looser.
+// with no time or status bound, and only the rows still looser. A second one,
+// right after it, does the same to the rows left on the series merged into it.
 describe('the stricter sharing’s occurrence UPDATE', () => {
   const note = (shared: boolean) => ({ id: 'n1', kind: 'note', text: 'Towel', shared })
   const SHARED = {
@@ -590,6 +595,9 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     details: [note(true)],
   }
   const SERIES_ROWS = '"events"."series_id" = ? and "events"."user_id" = ?'
+  const MERGED_ROWS =
+    '("events"."series_id" in (with recursive "family"("id") as (select "r"."id" from "event_series" as "r" where "r"."user_id" = ? and "r"."id" in (?) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = ?) select "family"."id" from "family") and "events"."series_id" <> ?) and "events"."user_id" = ?'
+  const MERGED_PARAMS = [USER, SERIES, USER, SERIES, USER]
   const HAS_SHARED = '"events"."details" @> ?::jsonb'
   const UNSHARED_BLOCKS =
     '(select jsonb_agg(case when ?::jsonb @> jsonb_build_array(block -> \'id\') then block || \'{"shared": false}\'::jsonb else block end order by place) from jsonb_array_elements("events"."details") with ordinality as listed(block, place))'
@@ -612,16 +620,24 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     await updateSeriesFor(USER, { id: SERIES, visibility: 'busy' })
 
     const looser = '("events"."visibility" = ? or "events"."visibility" = ?)'
+    const set = `update "events" set "visibility" = case when ${looser} then ? else "events"."visibility" end, "updated_at" = ?`
+    const setParams = ['public', 'friends', 'busy', NOW.toISOString()]
     expect(occurrenceUpdates()).toEqual([
       {
-        sql: `update "events" set "visibility" = case when ${looser} then ? else "events"."visibility" end, "updated_at" = ? where (${SERIES_ROWS} and ${looser})`,
-        params: ['public', 'friends', 'busy', NOW.toISOString(), SERIES, USER, 'public', 'friends'],
+        sql: `${set} where (${SERIES_ROWS} and ${looser})`,
+        params: [...setParams, SERIES, USER, 'public', 'friends'],
+      },
+      {
+        sql: `${set} where (${MERGED_ROWS} and ${looser})`,
+        params: [...setParams, ...MERGED_PARAMS, 'public', 'friends'],
       },
     ])
     expect(statements()).toEqual([
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
+      'update "events"',
       'update "events"',
       'update "series_merges"',
     ])
@@ -637,23 +653,10 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       details: [note(false)],
     })
 
-    expect(occurrenceUpdates()).toEqual([
-      {
-        sql: `update "events" set "location_visible" = ?, "description_visible" = ?, "details" = case when ${HAS_SHARED} then ${UNSHARED_BLOCKS} else "events"."details" end, "updated_at" = ? where (${SERIES_ROWS} and ("events"."location_visible" = ? or "events"."description_visible" = ? or ${HAS_SHARED}))`,
-        params: [
-          false,
-          false,
-          SHARED_N1,
-          N1,
-          NOW.toISOString(),
-          SERIES,
-          USER,
-          true,
-          true,
-          SHARED_N1,
-        ],
-      },
-    ])
+    expect(occurrenceUpdates()[0]).toEqual({
+      sql: `update "events" set "location_visible" = ?, "description_visible" = ?, "details" = case when ${HAS_SHARED} then ${UNSHARED_BLOCKS} else "events"."details" end, "updated_at" = ? where (${SERIES_ROWS} and ("events"."location_visible" = ? or "events"."description_visible" = ? or ${HAS_SHARED}))`,
+      params: [false, false, SHARED_N1, N1, NOW.toISOString(), SERIES, USER, true, true, SHARED_N1],
+    })
   })
 
   it('a block switched off on one weekday: that weekday’s rows, in the series’ zone', async () => {
@@ -664,10 +667,13 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       dayVariants: [{ weekday: 1, details: [note(false)] }],
     })
 
-    const [update] = occurrenceUpdates()
+    const [update, onMerged] = occurrenceUpdates()
     const mondays = `(${HAS_SHARED} and extract(dow from ("events"."start_at" at time zone ?)) = ?)`
     expect(update!.sql).toContain(`where (${SERIES_ROWS} and ${mondays})`)
     expect(update!.params.slice(-5)).toEqual([SERIES, USER, SHARED_N1, 'Europe/Berlin', 1])
+    // The other weekdays still share it, so it goes off on that one there too.
+    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and ${mondays})`)
+    expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 1])
   })
 
   it('on a rule change it goes after the DELETE and before the detach and the rebuilt rows', async () => {
@@ -693,11 +699,13 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'delete from',
       'update "events"',
       'update "events"',
+      'update "events"',
       'insert into',
       'update "series_merges"',
     ])
-    const [cut, detach] = occurrenceUpdates()
+    const [cut, onMerged, detach] = occurrenceUpdates()
     expect(cut!.sql).toContain('set "visibility" = ')
+    expect(onMerged!.sql).toContain('set "visibility" = ')
     expect(detach!.sql).toContain('set "series_id" = ')
   })
 

@@ -948,7 +948,7 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, fixed: true })
 
       expect(mockBatch).toHaveBeenCalledTimes(1)
-      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
       expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
         expect.objectContaining({ fixed: true, updatedAt: SERIES_STAMP }),
       )
@@ -968,7 +968,7 @@ describe('updateSeries', () => {
         'Series occurrences update failed',
       )
       expect(reportError).not.toHaveBeenCalled()
-      // The batch's two statements only: no reverting series write after it.
+      // The batch's two UPDATEs only: no reverting series write after it.
       expect(mockUpdate).toHaveBeenCalledTimes(2)
       expect(revalidatePath).not.toHaveBeenCalled()
     })
@@ -1094,7 +1094,7 @@ describe('updateSeries', () => {
       const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 60 })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
-      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
       expect(logger.error).toHaveBeenCalledWith(
         { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error', ruleChanged: false },
         'Series occurrences update failed',
@@ -1128,7 +1128,6 @@ describe('updateSeries', () => {
       ['freq', { freq: 'daily' }],
       ['duration', { durationMin: 45 }],
       ['until', { until: new Date('2026-12-31T23:59:59.999Z') }],
-      ['time zone', { timeZone: 'America/Chicago' }],
     ])('refuses a %s change on a fixed series', async (_name, change) => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
 
@@ -1262,7 +1261,8 @@ describe('updateSeries', () => {
     })
 
     const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    expect(written.details).toEqual([note('n1', false), note('n2', true)])
+    // Worked out in SQL: `tests/integration/series-sharing-open-form.pg.test.ts`.
+    expect(written.details).toMatchObject({ op: 'sql' })
     expect(written.dayVariants).toEqual([
       { weekday: 1, details: [note('n1', true), note('n2', false)] },
       { weekday: 2, details: [note('n1', true), note('n2', false)] },
@@ -1423,7 +1423,6 @@ describe('updateSeries', () => {
       dayOfMonth: 15,
       startMinutes: 600,
       durationMin: 15,
-      timeZone: 'America/New_York',
       until: '2027-01-01T00:00:00.000Z',
     }
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(fullEdit)])
@@ -1443,7 +1442,6 @@ describe('updateSeries', () => {
         dayOfMonth: 15,
         startMinutes: 600,
         durationMin: 15,
-        timeZone: 'America/New_York',
         until: new Date('2027-01-01T00:00:00.000Z'),
       }),
     )
