@@ -117,6 +117,38 @@ describe('listTrackedSeries', () => {
     })
   })
 
+  it('rolls a merged-away series up into the one it merged into, and lists only that one', () => {
+    const habits = listTrackedSeries(
+      [
+        series({ id: 'ser-gym', title: 'Gym', mergedIntoId: null }),
+        series({ id: 'ser-legs', title: 'Gym legs', mergedIntoId: 'ser-gym' }),
+      ],
+      [
+        event({
+          id: 'p1',
+          seriesId: 'ser-legs',
+          status: 'completed',
+          startAt: new Date(2026, 0, 5),
+        }),
+        event({
+          id: 'p2',
+          seriesId: 'ser-gym',
+          status: 'completed',
+          startAt: new Date(2026, 0, 6),
+        }),
+        event({ id: 'f1', seriesId: 'ser-legs', startAt: new Date(2026, 0, 8, 7) }),
+      ],
+      NOW,
+      ZONE,
+    )
+
+    expect(habits.map((habit) => habit.id)).toEqual(['ser-gym'])
+    expect(habits[0]).toMatchObject({
+      fit: { completed: 2 },
+      nextStartAt: new Date(2026, 0, 8, 7),
+    })
+  })
+
   it('counts the week in the viewer zone it is given, not the host zone', () => {
     // Saturday Jan 10 22:00 in New York is already Sunday Jan 11 in Tokyo,
     // which opens the next Tokyo week.

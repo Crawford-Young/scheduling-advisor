@@ -1543,26 +1543,67 @@ describe('listSeriesFor', () => {
     await listSeriesFor(USER_A, {})
     expect(fake.queries.map((q) => [q.table, q.groupBy.map((col) => col.name)])).toEqual([
       ['eventSeries', []],
-      ['events', ['seriesId']],
       ['eventSeries', []],
+      ['events', ['seriesId']],
     ])
-    const [page, counts, sources] = fake.queries
+    const [page, sources, counts] = fake.queries
     expect(page!.where?.args).toContainEqual({
       op: 'isNull',
       col: { table: 'eventSeries', name: 'mergedIntoId' },
     })
     expect(page!.orderBy).toEqual([{ op: 'asc', col: { table: 'eventSeries', name: 'id' } }])
     expect(page!.limit).toBe(DEFAULT_PAGE_LIMIT + 1)
+    // Every series of the caller's merged into another, so the page's families are known...
+    expect(sources!.where?.args).toContainEqual({
+      op: 'isNotNull',
+      col: { table: 'eventSeries', name: 'mergedIntoId' },
+    })
+    // ...and the events of the page's series and of the series merged into them.
     expect(counts!.where?.args).toContainEqual({
       op: 'inArray',
       col: { table: 'events', name: 'seriesId' },
-      val: [A_SERIES, A_SWIM],
+      val: [A_SERIES, A_SWIM, A_JOG],
     })
-    expect(sources!.where?.args).toContainEqual({
-      op: 'inArray',
-      col: { table: 'eventSeries', name: 'mergedIntoId' },
-      val: [A_SERIES, A_SWIM],
+  })
+
+  // cybond-specs#57: a merged-away series keeps its past events (and any done
+  // or checked-in upcoming one); they count under the series it went into.
+  it('rolls the count and next start of every series merged in, at any depth, into its target', async () => {
+    const A_DEEP = '11111111-1111-4111-8111-dddddddddddd'
+    fake.tables.eventSeries!.push(seriesRow({ id: A_DEEP, title: 'Walk', mergedIntoId: A_JOG }))
+    fake.tables.events!.push(
+      eventRow({
+        id: 'jog-past',
+        seriesId: A_JOG,
+        status: 'completed',
+        startAt: new Date('2026-12-01T07:00:00Z'),
+      }),
+      eventRow({
+        id: 'jog-done-early',
+        seriesId: A_JOG,
+        status: 'completed',
+        startAt: new Date('2026-12-08T15:00:00Z'),
+      }),
+      eventRow({ id: 'walk-next', seriesId: A_DEEP, startAt: new Date('2026-12-08T14:30:00Z') }),
+      // B's row naming A's merged-away series never counts for A.
+      eventRow({
+        id: 'b-jog',
+        userId: USER_B,
+        seriesId: A_JOG,
+        startAt: new Date('2026-12-08T14:10:00Z'),
+      }),
+    )
+
+    const [run, swim] = data(await listSeriesFor(USER_A, {})).series
+
+    expect(run).toMatchObject({
+      id: A_SERIES,
+      occurrenceCount: 5,
+      nextOccurrence: '2026-12-08T14:30:00.000Z',
+      mergedFrom: [{ id: A_JOG, name: 'Jog now' }],
     })
+    expect(swim).toMatchObject({ id: A_SWIM, occurrenceCount: 0, nextOccurrence: null })
+    expectEveryQueryBound(USER_A)
   })
 
   it('never counts another user’s event, even one naming the caller’s series', async () => {

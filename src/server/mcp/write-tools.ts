@@ -49,7 +49,7 @@ import {
   toMcpEvent,
   type McpEvent,
 } from '@/server/core/reads'
-import { SERIES_FIXED, deleteSeriesFor } from '@/server/core/series'
+import { SERIES_FIXED, SERIES_MERGED, deleteSeriesFor } from '@/server/core/series'
 import {
   NOT_IN_SERIES,
   NO_TIME,
@@ -167,6 +167,7 @@ const WRITE_REFUSALS: readonly string[] = Object.freeze([
   FIXED_DIDNT_ERROR,
   FUTURE_DATE_ERROR,
   STALE_DATE_ERROR,
+  SERIES_MERGED,
 ])
 
 /** The core sentences for a write that changed some rows and not others. Each goes out as it is. */

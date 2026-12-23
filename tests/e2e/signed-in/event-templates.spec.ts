@@ -54,7 +54,8 @@ const UNSAVED_TITLE = 'Not saved yet'
 const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
 const ALL_DAY_TEMPLATE_NAME = 'Leg day, all day'
-const EMPTY_TEXT = 'No templates yet. Choose New template, or Save as template on an event.'
+const EMPTY_TITLE = 'No templates yet'
+const EMPTY_HINT = 'Choose New template, or Save as template on an event.'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 // The template the Templates page test makes, then edits.
 const MADE_NAME = 'Evening stretch'
@@ -358,7 +359,9 @@ test.describe('at 1280px', () => {
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(confirm).toBeHidden()
     await expect(section.getByRole('status')).toHaveText(`Deleted ${RENAMED}`)
-    const empty = section.getByText(EMPTY_TEXT)
+    // Focus lands on the panel's wrapper, which outlives the deleted row.
+    const empty = section.locator('[data-focus-key]', { hasText: EMPTY_TITLE })
+    await expect(empty).toContainText(EMPTY_HINT)
     await expect(empty).toBeFocused()
     await expect.poll(() => templatesOf(me())).toEqual([])
     // The events made from it stay as they are.
@@ -447,7 +450,8 @@ test.describe('at 1280px', () => {
     const main = page.getByRole('main')
     await expect(main.getByRole('heading', { level: 1, name: 'Templates' })).toBeVisible()
     await expect(sidebarLink).toHaveAttribute('aria-current', 'page')
-    await expect(main.getByText(EMPTY_TEXT)).toBeVisible()
+    await expect(main.getByText(EMPTY_TITLE)).toBeVisible()
+    await expect(main.getByText(EMPTY_HINT)).toBeVisible()
     await settle(page)
 
     // Create: name, title, length, colour and a checklist.

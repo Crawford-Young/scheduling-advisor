@@ -1,6 +1,11 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  DEVICE_ENDPOINT,
+  installPushBrowser,
+  removePushBrowser,
+} from '../../../../tests/mocks/push-browser'
 import MePage from './page'
 
 const authMock = vi.fn()
@@ -35,6 +40,12 @@ vi.mock('next/navigation', () => ({
   redirect: vi.fn(() => {
     throw new Error('REDIRECT')
   }),
+}))
+// Sign out's push removal; the real module would load the server env.
+const unsubscribeFromPush = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/push-subscriptions', () => ({
+  subscribeToPush: vi.fn(),
+  unsubscribeFromPush: (endpoint: string) => unsubscribeFromPush(endpoint),
 }))
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: (...args: unknown[]) => getTokenBalanceMock(...args),
@@ -269,6 +280,15 @@ describe('MePage', () => {
     expect(signOut).toHaveAttribute('type', 'submit')
     expect(signOut.closest('form')).not.toBeNull()
     expect(signOut.className.split(/\s+/)).toContain('min-h-12')
+  })
+
+  it('takes this device off push when Sign out is pressed', async () => {
+    installPushBrowser()
+    unsubscribeFromPush.mockResolvedValue({ data: { success: true } })
+    await renderMe()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(unsubscribeFromPush).toHaveBeenCalledWith(DEVICE_ENDPOINT))
+    removePushBrowser()
   })
 
   it('is a form-width page (max-w-2xl) in a reveal ViewTransition', async () => {

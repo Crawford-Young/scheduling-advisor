@@ -32,10 +32,13 @@ const MAX_STANDALONE_SERIES_LINES = 20
 // must never blow up the context block.
 const MAX_HABIT_LINES = 20
 
-/** `[ref] Title — <series label>` lines for untracked series, capped for token budget. */
+/**
+ * `[ref] Title — <series label>` lines for untracked series, capped for token
+ * budget. A series merged into another is listed only as that one.
+ */
 function repeatingSeriesLines(seriesList: readonly SeriesRowDb[], refs: TurnRefs): string {
   return seriesList
-    .filter((series) => !series.tracked)
+    .filter((series) => !series.tracked && series.mergedIntoId == null)
     .slice(0, MAX_STANDALONE_SERIES_LINES)
     .map((series) =>
       formatContextSeriesLine({

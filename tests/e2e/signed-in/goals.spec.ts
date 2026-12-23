@@ -8,8 +8,10 @@ import {
   deleteSession,
   deleteUser,
   goalRowCounts,
+  measureEntryCount,
   seedGoalsUser,
   seedRunningGoal,
+  seedUnusedMeasure,
 } from '../support/database'
 import {
   E2E_TIMEZONE,
@@ -21,7 +23,8 @@ import { coveredBy } from '../support/fab-overlap'
 import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 1 against the real database: build a goal in the UI,
-// log, delete and edit entries, archive, restore and delete it, and axe /goals,
+// log, delete and edit entries, archive, restore and delete it, delete a
+// measure nothing uses, and axe /goals,
 // /goals/new and a goal page in both themes at both widths. Each test signs in
 // as its OWN fresh user (seedGoalsUser), so no shared row changes.
 const test = base.extend<{ readonly owner: { readonly id: string } }>({
@@ -72,6 +75,7 @@ const MEASURE = 'Run distance'
 const SEEDED_TITLE = 'Morning runs'
 const SEEDED_MEASURE = 'Morning distance'
 const ARCHIVED_TITLE = 'Winter base'
+const UNUSED_MEASURE = 'Old swim distance'
 
 type Theme = (typeof THEMES)[number]
 
@@ -384,6 +388,37 @@ test.describe('goals at 1280px', () => {
     await expect(page.getByRole('region', { name: 'Archived' })).toHaveCount(0)
     // The goal and its targets go; the measure and its entries stay.
     expect(await goalRowCounts(owner.id)).toEqual({ goals: 0, measures: 1, targets: 0 })
+    // With entries it is not unused, so nothing offers to delete it.
+    await expect(page.getByRole('region', { name: 'Unused measures' })).toHaveCount(0)
+  })
+
+  test('deletes a measure nothing uses from the goals page, and only that one', async ({
+    page,
+    owner,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await seedRunningGoal(owner.id, {
+      title: SEEDED_TITLE,
+      measureName: SEEDED_MEASURE,
+      archived: false,
+    })
+    await seedUnusedMeasure(owner.id, UNUSED_MEASURE)
+    const entriesBefore = await measureEntryCount(owner.id)
+    await open(page, '/goals', 'Goals', 'dark')
+
+    const unused = page.getByRole('region', { name: 'Unused measures' })
+    await expect(unused.getByRole('listitem')).toHaveText([UNUSED_MEASURE])
+    const dialog = await openDialog(page, `Delete ${UNUSED_MEASURE}`, 'Delete this measure?')
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    // The emptied section holds focus and says so; a reload has nothing to list.
+    await expect(unused.getByRole('listitem')).toHaveCount(0)
+    await expect(unused.getByText('No unused measures left.')).toBeFocused()
+    await open(page, '/goals', 'Goals', 'dark')
+    await expect(unused).toHaveCount(0)
+
+    const counts = await goalRowCounts(owner.id)
+    expect([counts.goals, counts.measures]).toEqual([1, 1])
+    expect(await measureEntryCount(owner.id)).toBe(entriesBefore)
   })
 })
 
@@ -409,6 +444,7 @@ for (const [width, viewport] of WIDTHS) {
           measureName: 'Base distance',
           archived: true,
         })
+        await seedUnusedMeasure(owner.id, UNUSED_MEASURE)
         const views = [
           ['goals', '/goals', 'Goals'],
           ['goals-new', '/goals/new', 'New goal'],

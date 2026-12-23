@@ -230,7 +230,9 @@ describe('each series write carries the rule itself (a row fixed after the read)
   function fixedAfterTheRead(call: Call): unknown[][] {
     const read = readsOfAFreeSeries(call)
     if (read !== undefined) return read
-    // The series row is still there, so a delete that removed nothing was refused.
+    // The series row is still there (its lock takes it) and was not merged
+    // away, so a delete that removed nothing was refused.
+    if (call.sql.startsWith('select "merged_into_id" from "event_series"')) return [[null]]
     return call.sql.startsWith('select "id" from "event_series"') ? [[SERIES]] : []
   }
 
@@ -242,7 +244,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     expect(statements('delete')).toEqual([
       `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE}) returning "id"`,
-      `delete from "event_series" where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
+      `delete from "event_series" where ((("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."merged_into_id" is null) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
     ])
   })
 
