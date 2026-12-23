@@ -451,6 +451,26 @@ describe('planSeriesMerge sharing: the strictest source wins', () => {
     },
   )
 
+  const UNKNOWN = 'secret' as MergeSourceRow['visibility']
+
+  it.each([
+    ['first', UNKNOWN, 'public'],
+    ['last', 'public', UNKNOWN],
+    ['beside a private one', UNKNOWN, 'private'],
+    ['on every source', UNKNOWN, UNKNOWN],
+  ] as const)('merges a level it does not know (%s) as private', (_where, base, other) => {
+    const plan = mergeOf({ visibility: base }, { visibility: other })
+    expect(plan.target.visibility).toBe('private')
+    expect(plan.sharing.visibility).toBe('private')
+    expect(plan.sharing.mixed).toBe(true)
+  })
+
+  it('merges the only source’s unknown level as private', () => {
+    const plan = planSeriesMerge([source({ visibility: UNKNOWN })], 'Gym')
+    expect(plan.sharing.visibility).toBe('private')
+    expect(plan.sharing.mixed).toBe(true)
+  })
+
   it('keeps the sharing the sources all have, and says it is not mixed', () => {
     const plan = mergeOf(
       { visibility: 'friends', locationVisible: true, descriptionVisible: true },

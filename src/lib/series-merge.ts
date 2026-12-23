@@ -118,10 +118,15 @@ export const VISIBILITY_STRICTNESS: readonly Visibility[] = ['public', 'friends'
 /**
  * The merged series' sharing: the strictest source's visibility, and a place
  * or description shown only when every source shows it, so a merge never
- * shows a friend more of a day than its own series did.
+ * shows a friend more of a day than its own series did. A visibility that is
+ * not in the list counts as the strictest (as `stricter` does in SQL).
  */
 function mergedSharing(sources: readonly MergeSourceRow[]): MergedSharing {
-  const strictness = (row: MergeSourceRow): number => VISIBILITY_STRICTNESS.indexOf(row.visibility)
+  const strictest = VISIBILITY_STRICTNESS.length - 1
+  const strictness = (row: MergeSourceRow): number => {
+    const rank = VISIBILITY_STRICTNESS.indexOf(row.visibility)
+    return rank < 0 ? strictest : rank
+  }
   const visibility = VISIBILITY_STRICTNESS[Math.max(...sources.map(strictness))]!
   const locationVisible = sources.every((row) => row.locationVisible)
   const descriptionVisible = sources.every((row) => row.descriptionVisible)

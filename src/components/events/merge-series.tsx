@@ -86,8 +86,8 @@ function sharingLine(sharing: MergedSharing): string {
     sharing.visibility === 'public' || sharing.visibility === 'friends'
       ? ` (place ${shown(sharing.locationVisible)}, description ${shown(sharing.descriptionVisible)})`
       : ''
-  const why = sharing.mixed ? 'the strictest of the series merged' : 'as in each series'
-  return `Sharing: ${label}${details}, ${why}.`
+  const why = sharing.mixed ? 'the strictest of each setting' : 'as in each series'
+  return `Sharing for upcoming sessions: ${label}${details}, ${why}. A session with stricter sharing keeps it.`
 }
 
 /** Whether nothing on the page has focus, as when the focused control left it. */

@@ -149,6 +149,8 @@ async function preview(user: ReturnType<typeof userEvent.setup>): Promise<HTMLEl
   return screen.findByRole('textbox', { name: 'Name' })
 }
 
+const KEEPS = 'A session with stricter sharing keeps it.'
+
 describe('MergeSeriesButton', () => {
   it('is not offered with fewer than two series to merge', () => {
     renderButton([CANDIDATES[0]!])
@@ -215,7 +217,9 @@ describe('MergeSeriesButton', () => {
           'its number of days. Events already planned keep their own tracking and fixed settings.',
       ),
     ).toBeInTheDocument()
-    expect(screen.getByText('Sharing: Private, as in each series.')).toBeInTheDocument()
+    expect(
+      screen.getByText(`Sharing for upcoming sessions: Private, as in each series. ${KEEPS}`),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -234,7 +238,9 @@ describe('MergeSeriesButton', () => {
     const user = renderButton()
     await preview(user)
     expect(
-      screen.getByText('Sharing: Private, the strictest of the series merged.'),
+      screen.getByText(
+        `Sharing for upcoming sessions: Private, the strictest of each setting. ${KEEPS}`,
+      ),
     ).toBeInTheDocument()
 
     vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
@@ -252,7 +258,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
       await screen.findByText(
-        'Sharing: Friends (place hidden, description shown), the strictest of the series merged.',
+        `Sharing for upcoming sessions: Friends (place hidden, description shown), the strictest of each setting. ${KEEPS}`,
       ),
     ).toBeInTheDocument()
 
@@ -271,7 +277,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
       await screen.findByText(
-        'Sharing: Public (place shown, description hidden), as in each series.',
+        `Sharing for upcoming sessions: Public (place shown, description hidden), as in each series. ${KEEPS}`,
       ),
     ).toBeInTheDocument()
 
@@ -281,7 +287,9 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Back' }))
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
-      await screen.findByText('Sharing: Busy (time only), the strictest of the series merged.'),
+      await screen.findByText(
+        `Sharing for upcoming sessions: Busy (time only), the strictest of each setting. ${KEEPS}`,
+      ),
     ).toBeInTheDocument()
   })
 
