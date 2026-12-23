@@ -60,6 +60,9 @@ const WIDTHS = [
   ['1280', DESKTOP],
 ] as const
 const THEMES = ['light', 'dark'] as const
+const NARROW = { width: 320, height: 720 } as const
+const OPEN_ATTEMPT_MS = 1_000
+const MONDAY = 1
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const HOUR_MS = 60 * 60 * 1000
@@ -83,6 +86,18 @@ interface Slot {
   readonly date: string
   readonly start: string
   readonly end: string
+}
+
+/** The first Monday after today, as YYYY-MM-DD, so every session is still to come. */
+function nextMonday(): string {
+  const next = new Date(Date.now() + DAY_MS)
+  while (next.getUTCDay() !== MONDAY) next.setTime(next.getTime() + DAY_MS)
+  return next.toISOString().slice(0, 10)
+}
+
+/** The UTC day `offset` days after `date`, as YYYY-MM-DD. */
+function plusDays(date: string, offset: number): string {
+  return new Date(at(date, '00:00').getTime() + offset * DAY_MS).toISOString().slice(0, 10)
 }
 
 /** Around a 12:00-13:00 slot: a fixed event touching each edge, and a flexible one under it. */
@@ -212,5 +227,145 @@ test.describe('Cy proposes an event over a fixed one', () => {
         })
       })
     }
+  }
+})
+
+const weekStrip = (scope: Page | Locator): Locator => scope.getByTestId('week-proposal-preview')
+const block = (strip: Locator, variant: 'solid' | 'ghost' | 'confirmed'): Locator =>
+  strip.locator(`[data-testid="week-block"][data-variant="${variant}"]`)
+
+/** Twice a week for two weeks: Monday and Thursday at noon. */
+function repeatingSwim(monday: string): Record<string, unknown> {
+  return {
+    title: PROPOSED_TITLE,
+    date: monday,
+    start: '12:00',
+    end: '13:00',
+    recurrence: 'weekly',
+    recurrenceDays: ['Mon', 'Thu'],
+    recurrenceCount: 2,
+  }
+}
+
+/** A fixed shift on the Thursday only, so the first day alone is clear. */
+async function seedThursdayShift(userId: string, monday: string): Promise<void> {
+  const thursday = plusDays(monday, 3)
+  await seedTimedEvent(userId, FIXED_TITLE, at(thursday, '09:00'), at(thursday, '17:00'), true)
+}
+
+/** How far the strip and its blocks run past the chat column or the page; all 0 when they fit. */
+async function stripOverflow(strip: Locator): Promise<Record<string, number>> {
+  return strip.evaluate((grid) => {
+    const log = grid.closest('[data-testid="chat-scroll"]')!
+    const page = document.documentElement
+    const box = grid.getBoundingClientRect()
+    const column = log.getBoundingClientRect()
+    return {
+      page: page.scrollWidth - page.clientWidth,
+      log: log.scrollWidth - log.clientWidth,
+      grid: box.left < column.left - 1 || box.right > column.right + 1 ? 1 : 0,
+      blocks: [...grid.querySelectorAll('[data-testid="week-block"]')].filter((drawn) => {
+        const { left, right } = drawn.getBoundingClientRect()
+        return left < box.left - 1 || right > box.right + 1
+      }).length,
+    }
+  })
+}
+
+test.describe('Cy proposes a repeating event', () => {
+  test.beforeEach(() => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+  })
+
+  test('the popup strip shows a clash on a later day, and Confirm makes the series', async ({
+    page,
+    owner,
+  }) => {
+    const monday = nextMonday()
+    const thursday = plusDays(monday, 3)
+    await seedThursdayShift(owner.id, monday)
+    await page.setViewportSize(DESKTOP)
+    await fakeToolReply(page, 'proposeEvent', repeatingSwim(monday))
+    await page.goto('/events')
+    const panel = page.getByRole('dialog', { name: 'Cy assistant' })
+    // A click before hydration has no handler yet; once open, the fab is gone.
+    await expect(async () => {
+      if (!(await panel.isVisible())) await page.getByRole('button', { name: 'Open Cy' }).click()
+      await expect(panel).toBeVisible({ timeout: OPEN_ATTEMPT_MS })
+    }).toPass({ timeout: SETTLE_TIMEOUT_MS })
+    const composer = panel.getByRole('textbox', { name: 'Message Cy' })
+    await composer.fill('Find me two slots a week for a swim')
+    await composer.press('Enter')
+
+    await expect(status(page)).toHaveText(WARNING)
+    await expect(panel.getByText('Repeats weekly · Mon · Thu · 2 weeks')).toBeVisible()
+    await expect(panel.getByTestId('day-proposal-preview')).toHaveCount(0)
+    const strip = weekStrip(panel)
+    await expect(block(strip, 'solid')).toHaveCount(1)
+    await expect(block(strip, 'ghost')).toHaveCount(2)
+    const met = strip.locator('[data-testid="week-block"][data-overlap="true"]')
+    await expect(met).toHaveCount(1)
+    await expect(met).toHaveAttribute('data-day', thursday)
+    expect(await stripOverflow(strip)).toEqual({ page: 0, log: 0, grid: 0, blocks: 0 })
+    expect(await eventsOfUser(owner.id)).toHaveLength(1)
+
+    await addAnyway(page).click()
+    await confirmButton(page).click()
+    await expect(panel.getByText('Added', { exact: true })).toBeVisible()
+    await expect(block(strip, 'confirmed')).toHaveCount(2)
+    await expect(block(strip, 'ghost')).toHaveCount(0)
+    // Its four sessions over two weeks beside the shift.
+    const events = await eventsOfUser(owner.id)
+    expect(
+      events.filter(({ title }) => title === PROPOSED_TITLE).map(({ startAt }) => startAt),
+    ).toEqual([0, 3, 7, 10].map((offset) => at(plusDays(monday, offset), '12:00')))
+    expect(events).toHaveLength(5)
+  })
+
+  test('full-width /chat draws no preview on the card', async ({ page, owner }) => {
+    const monday = nextMonday()
+    await seedThursdayShift(owner.id, monday)
+    await page.setViewportSize(DESKTOP)
+    await fakeToolReply(page, 'proposeEvent', repeatingSwim(monday))
+    await page.goto(`/chat/${owner.conversationId}`)
+    const composer = page.getByRole('textbox', { name: 'Message Cy' })
+    await composer.fill('Find me two slots a week for a swim')
+    await composer.press('Enter')
+
+    await expect(status(page)).toHaveText(WARNING)
+    await expect(weekStrip(page)).toHaveCount(0)
+    await expect(page.getByTestId('chat-scroll').getByTestId('day-proposal-preview')).toHaveCount(0)
+  })
+
+  for (const theme of THEMES) {
+    test(`the strip fits at 320px with no axe violations in the ${theme} theme`, async ({
+      page,
+      owner,
+    }) => {
+      await page.setViewportSize(NARROW)
+      const monday = nextMonday()
+      await seedThursdayShift(owner.id, monday)
+      await fakeToolReply(page, 'proposeEvent', repeatingSwim(monday))
+      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+      await page.goto(`/chat/${owner.conversationId}`)
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      const composer = page.getByRole('textbox', { name: 'Message Cy' })
+      await composer.fill('Find me two slots a week for a swim')
+      await composer.press('Enter')
+
+      await expect(status(page)).toHaveText(WARNING)
+      await expect(weekStrip(page)).toBeVisible()
+      await expect(async () =>
+        expect(await stripOverflow(weekStrip(page))).toEqual({
+          page: 0,
+          log: 0,
+          grid: 0,
+          blocks: 0,
+        }),
+      ).toPass({ timeout: SETTLE_TIMEOUT_MS })
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+        timeout: SETTLE_TIMEOUT_MS,
+      })
+    })
   }
 })

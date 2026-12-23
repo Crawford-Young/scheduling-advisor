@@ -1,5 +1,8 @@
 import { wallClockSlotStart } from '@/components/forms/event-form-submit'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
+import type { DayLookup } from '@/components/chat/use-day-events'
+import { localDayRange } from '@/lib/chat/day-range'
+import { overlapsFixed, type ProposalSlot } from '@/lib/chat/overlaps-fixed'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { localEndOfDay } from '@/lib/local-end-of-day'
@@ -12,6 +15,9 @@ import { MINUTES_PER_HOUR } from '@/lib/series-generation'
 // Smallest run of consecutive weekdays rendered as a "First–Last" range rather
 // than a middot-joined list.
 const MIN_RANGE_LENGTH = 3
+
+/** Shown while the week's lookup is pending. */
+export const CHECKING_WEEK_TEXT = 'Checking your week…'
 
 /** Human weekday summary: contiguous runs collapse to `Mon–Fri`, else `Mon · Fri`. */
 export function formatWeekdays(days: readonly DayOfWeek[]): string {
@@ -83,4 +89,13 @@ export function fixedWarning(overlaps: readonly DayEvent[]): string | null {
   return overlaps.length === 1
     ? `This overlaps a fixed event: ${names}.`
     : `This overlaps fixed events: ${names}.`
+}
+
+/** The fixed events any session of the first week meets, each title once. */
+export function weekWarning(sessions: readonly ProposalSlot[], lookup: DayLookup): string | null {
+  if (lookup.status !== 'ready') return null
+  const met = sessions.flatMap((session) =>
+    overlapsFixed(session, lookup.events, localDayRange(session.date)),
+  )
+  return fixedWarning([...new Map(met.map((event) => [event.title, event])).values()])
 }

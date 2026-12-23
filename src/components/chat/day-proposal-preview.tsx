@@ -23,7 +23,7 @@ export interface DayEvent {
 export type PreviewState = 'ghost' | 'confirmed' | 'removed'
 
 export interface DayProposalPreviewProps {
-  /** The proposal day's local range, as looked up by the parent (`useDayEvents`). */
+  /** The local range of the proposal's one day, as looked up by the parent (`useDayEvents`). */
   readonly range: DayRange
   /** That day's events, fetched ONCE by the parent and shared with the card. */
   readonly events: readonly DayEvent[]
@@ -33,9 +33,9 @@ export interface DayProposalPreviewProps {
     readonly end: string
   }
   readonly state: PreviewState
-  // Set when the proposal is a recurring series — surfaces a "repeats …" badge on
-  // the anchor-day column. The column still shows only the anchor occurrence; the
-  // full set of occurrences lands on the calendar after the createEvents fan-out.
+  // Set when the proposal repeats: puts a "repeats …" badge on the column. Only a
+  // proposal with one day in its first week is shown here; one with more gets the
+  // week strip (`WeekProposalPreview`).
   readonly recurrence?: RecurrenceFrequency
 }
 

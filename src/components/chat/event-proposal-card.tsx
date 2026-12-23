@@ -2,21 +2,22 @@
 import * as React from 'react'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
-import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import type { DayLookup } from '@/components/chat/use-day-events'
 import type { DayRange } from '@/lib/chat/day-range'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { weeklyRepeatDays } from '@/lib/chat/first-week'
+import { MIN_WEEK_SESSIONS, firstWeekSlots, weeklyRepeatDays } from '@/lib/chat/first-week'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
 import {
+  CHECKING_WEEK_TEXT,
   fixedWarning,
   formatWeekdays,
   localDateTime,
   minutesSinceMidnight,
   seriesSlotFields,
   seriesUntil,
+  weekWarning,
   type SeriesSlotFields,
 } from '@/components/chat/proposal-series'
 import { eventCardSummary } from '@/lib/chat/card-signal'
@@ -183,14 +184,17 @@ export interface EventProposalCardProps {
   /** Called as Confirm or Retry is sent; what it returns runs only if no event was made for sure. */
   readonly onSending?: () => (() => void) | undefined
   readonly append?: (message: ChatAppendMessage) => void
-  readonly preview?: React.ReactNode // Task 8 slots DayProposalPreview here (popup only)
-  /** The proposal day's local range — the one `dayLookup` was fetched with. */
+  /** The day column or the week strip (popup and phone only). */
+  readonly preview?: React.ReactNode
+  /**
+   * The local range `dayLookup` was fetched with: the day of the proposal's one
+   * session, or its first week when that holds two or more.
+   */
   readonly dayRange: DayRange
-  /** That day's events, looked up ONCE by the parent (`useDayEvents`, cybond-specs#9). */
+  /** The events in that range, looked up ONCE by the parent (`useDayEvents`, cybond-specs#9). */
   readonly dayLookup: DayLookup
 }
 
-const NO_OVERLAPS: readonly DayEvent[] = []
 const CHECKING_DAY_TEXT = 'Checking your day…'
 
 export function EventProposalCard({
@@ -217,17 +221,18 @@ export function EventProposalCard({
   const summary = eventCardSummary({ title, date, start, end, recurring: Boolean(recurrence) })
 
   // cybond-specs#9: warn before approval when the proposal overlaps a fixed
-  // event. v1 checks the ANCHOR day only, also for a recurring proposal (its
-  // later occurrences are not checked). While the lookup is pending there is
-  // no ✓ (so nothing can be added unchecked); a failed lookup shows ✓ and no
-  // warning, so approval is never blocked.
-  const fixedOverlaps = React.useMemo(
-    () =>
-      dayLookup.status === 'ready'
-        ? overlapsFixed({ date, start, end }, dayLookup.events, dayRange)
-        : NO_OVERLAPS,
-    [dayLookup, dayRange, date, start, end],
-  )
+  // event. Every session of a repeating proposal's first week is checked; later
+  // weeks are not. While the lookup is pending there is no ✓ (so nothing can be
+  // added unchecked); a failed lookup shows ✓ and no warning, so approval is
+  // never blocked.
+  const slots = firstWeekSlots({ date, start, end, recurrence, recurrenceDays, recurrenceCount })
+  const showsWeek = slots.length >= MIN_WEEK_SESSIONS
+
+  function overlapWarning(): string | null {
+    if (showsWeek) return weekWarning(slots, dayLookup)
+    if (dayLookup.status !== 'ready') return null
+    return fixedWarning(overlapsFixed(slots[0]!, dayLookup.events, dayRange))
+  }
 
   async function send(): Promise<
     Awaited<ReturnType<typeof createSeries>> | Awaited<ReturnType<typeof createEvent>>
@@ -313,8 +318,8 @@ export function EventProposalCard({
         </>
       }
       checking={dayLookup.status === 'loading'}
-      checkingText={CHECKING_DAY_TEXT}
-      overlapWarning={fixedWarning(fixedOverlaps)}
+      checkingText={showsWeek ? CHECKING_WEEK_TEXT : CHECKING_DAY_TEXT}
+      overlapWarning={overlapWarning()}
       failureText="Couldn't create the event. Try again."
       write={write}
       onConfirmed={handleConfirmed}

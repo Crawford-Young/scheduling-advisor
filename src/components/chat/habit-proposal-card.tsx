@@ -5,30 +5,26 @@ import { Button } from '@/lib/ui'
 import { createSeries } from '@/server/actions/series'
 import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
 import {
-  fixedWarning,
+  CHECKING_WEEK_TEXT,
   formatWeekdays,
   minutesSinceMidnight,
   seriesSlotFields,
   seriesUntil,
+  weekWarning,
   type SeriesSlotFields,
 } from '@/components/chat/proposal-series'
-import { useWeekEvents, type DayLookup } from '@/components/chat/use-day-events'
+import { useWeekEvents } from '@/components/chat/use-day-events'
 import type { PreviewState } from '@/components/chat/day-proposal-preview'
 import { WeekProposalPreview } from '@/components/chat/week-proposal-preview'
 import { ReadOnlyPlan } from '@/components/sessions/read-only-plan'
 import { habitCardSummary } from '@/lib/chat/card-signal'
-import { localDayRange } from '@/lib/chat/day-range'
 import { summarizeDetailBlock } from '@/lib/chat/detail-summary'
+import { MIN_WEEK_SESSIONS } from '@/lib/chat/first-week'
 import type { HabitProposal, HabitProposalSession } from '@/lib/chat/habit-proposal'
-import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek } from '@/lib/chat/weekdays'
 import { findExerciseBlock, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { cn } from '@/lib/utils'
-
-const CHECKING_WEEK_TEXT = 'Checking your week…'
-/** One session reads well enough from its own line. */
-const MIN_STRIP_SESSIONS = 2
 
 interface HabitDayVariant {
   readonly weekday: number
@@ -97,15 +93,6 @@ function habitSeriesInput(proposal: HabitProposal, id: string): HabitSeriesInput
     ...seriesSlotFields(base.date, base.start, base.minutes),
     until: seriesUntil(base.date, 'weekly', weeks),
   }
-}
-
-/** The fixed events any session of the first week meets, each title once. */
-function weekWarning(sessions: HabitProposal['sessions'], lookup: DayLookup): string | null {
-  if (lookup.status !== 'ready') return null
-  const met = sessions.flatMap((session) =>
-    overlapsFixed(session, lookup.events, localDayRange(session.date)),
-  )
-  return fixedWarning([...new Map(met.map((event) => [event.title, event])).values()])
 }
 
 interface PlanGroup {
@@ -232,7 +219,7 @@ export function HabitProposalCard({
       onDenied={handleDenied}
       append={append}
     >
-      {sessions.length >= MIN_STRIP_SESSIONS && (
+      {sessions.length >= MIN_WEEK_SESSIONS && (
         <div className="mb-3">
           <WeekProposalPreview
             date={sessions[0]!.date}

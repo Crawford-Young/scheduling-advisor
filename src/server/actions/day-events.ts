@@ -22,7 +22,7 @@ export async function getEventsForDay(range: DayRange): Promise<readonly DayEven
 }
 
 /**
- * The same read over the first week of a habit proposal: one call for the whole
+ * The same read over the first week of a proposal: one call for the whole
  * week, where a day at a time would spend the rate limit on one card.
  */
 export async function getEventsForWeek(range: DayRange): Promise<readonly DayEvent[]> {

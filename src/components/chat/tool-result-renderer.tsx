@@ -11,6 +11,7 @@ import {
 } from '@/components/chat/event-proposal-card'
 import { HabitProposalCard } from '@/components/chat/habit-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
+import { WeekProposalPreview } from '@/components/chat/week-proposal-preview'
 import { useDayEvents } from '@/components/chat/use-day-events'
 import { MeasureProposalCard } from '@/components/chat/measure-proposal-card'
 import {
@@ -19,6 +20,7 @@ import {
   rendersToolResult,
   type DrawnCardToolName,
 } from '@/components/chat/drawn-tool-results'
+import { MIN_WEEK_SESSIONS, firstWeekSlots } from '@/lib/chat/first-week'
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
 import type { PendingHabit } from '@/lib/chat/pending-proposals'
@@ -163,7 +165,7 @@ export interface EventProposal {
   readonly description?: string
   // Present when Cy proposed a recurring series (a single call). The right-panel
   // ghost still renders the anchor day only (v1); the confirmed occurrences land
-  // from real rows after the createEvents fan-out.
+  // from real rows after the series is made.
   readonly recurrence?: RecurrenceFrequency
   readonly recurrenceDays?: readonly DayOfWeek[]
   readonly recurrenceCount?: number
@@ -205,9 +207,9 @@ interface ProposeEventResultProps {
     created?: CreatedEvent,
   ) => void
   readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
-  // Popup-only: slot a DayProposalPreview under the card so the proposal is seen
-  // in the context of the day. The full-page surface renders its own right-panel
-  // preview instead, so it leaves this unset.
+  // Popup and phone only: slot a preview under the card so the proposal is seen
+  // among the person's own events. The wide full-page surface renders its own
+  // right-panel preview instead, so it leaves this unset.
   readonly inlineDayPreview?: boolean
 }
 
@@ -217,10 +219,12 @@ interface ProposeEventResultProps {
  * fires once on mount (never during render — unlike the legacy `onScheduleUpdate`
  * render-time call below, which is not the pattern to copy). Local `previewState`
  * mirrors the card's internal resolution (ghost → confirmed on confirm, ghost →
- * removed on deny) to drive the slotted `DayProposalPreview`. The proposal's
- * local day is looked up ONCE here (`useDayEvents`) and shared by the card's
- * fixed-event check and the preview (cybond-specs#9); the preview shows only
- * once that lookup succeeded.
+ * removed on deny) to drive the slotted preview. The person's events are looked
+ * up ONCE here (`useDayEvents`) and shared by the card's fixed-event check and
+ * the preview (cybond-specs#9). A proposal with two or more sessions in its first
+ * week reads those seven days and gets the `WeekProposalPreview`, drawn at once;
+ * any other reads the day of its one session, which for a weekly proposal need
+ * not be `date`, and gets the `DayProposalPreview` once that lookup succeeded.
  */
 export function ProposeEventResult({
   toolCallId,
@@ -245,7 +249,12 @@ export function ProposeEventResult({
     templateName,
   } = result
   const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>('ghost')
-  const { range: dayRange, lookup: dayLookup } = useDayEvents(date)
+  const slots = firstWeekSlots(result)
+  const showsWeek = slots.length >= MIN_WEEK_SESSIONS
+  const { range: dayRange, lookup: dayLookup } = useDayEvents(
+    showsWeek ? date : slots[0]!.date,
+    showsWeek ? 'week' : 'day',
+  )
   React.useEffect(() => {
     onEventProposed?.({
       toolCallId,
@@ -264,6 +273,26 @@ export function ProposeEventResult({
     // Fire once on mount with the proposal identity; deps intentionally omitted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  function preview(): React.JSX.Element | undefined {
+    if (!inlineDayPreview) return undefined
+    if (showsWeek) {
+      return (
+        <WeekProposalPreview date={date} sessions={slots} lookup={dayLookup} state={previewState} />
+      )
+    }
+    if (dayLookup.status !== 'ready') return undefined
+    return (
+      <DayProposalPreview
+        range={dayRange}
+        events={dayLookup.events}
+        proposal={{ title, start, end }}
+        state={previewState}
+        recurrence={recurrence}
+      />
+    )
+  }
+
   return (
     <EventProposalCard
       title={title}
@@ -289,17 +318,7 @@ export function ProposeEventResult({
         onEventResolved?.(toolCallId, 'denied')
       }}
       onSending={() => onEventSending?.(toolCallId)}
-      preview={
-        inlineDayPreview && dayLookup.status === 'ready' ? (
-          <DayProposalPreview
-            range={dayRange}
-            events={dayLookup.events}
-            proposal={{ title, start, end }}
-            state={previewState}
-            recurrence={recurrence}
-          />
-        ) : undefined
-      }
+      preview={preview()}
     />
   )
 }

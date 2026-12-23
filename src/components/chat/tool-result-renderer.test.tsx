@@ -11,7 +11,11 @@ import { ToolResultRenderer } from './tool-result-renderer'
 
 // ProposeEventResult looks the proposal's local day up ONCE and passes the
 // result to both the card and the slotted preview (cybond-specs#9).
-vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
+vi.mock('@/server/actions/day-events', () => ({
+  getEventsForDay: vi.fn(),
+  // A proposal on two or more days of its first week reads the week.
+  getEventsForWeek: vi.fn(async () => []),
+}))
 const getEventsForDayMock = vi.mocked(getEventsForDay)
 
 vi.mock('@/lib/ui', () => ({
@@ -142,7 +146,9 @@ vi.mock('@/components/chat/event-proposal-card', () => ({
     </div>
   ),
 }))
-vi.mock('@/components/chat/day-proposal-preview', () => ({
+vi.mock('@/components/chat/day-proposal-preview', async (importOriginal) => ({
+  // The week strip draws with this module's shared constants.
+  ...(await importOriginal<typeof import('./day-proposal-preview')>()),
   DayProposalPreview: ({
     range,
     events,
@@ -993,7 +999,11 @@ describe('ToolResultRenderer', () => {
     it('threads the recurrence frequency into the slotted day preview', async () => {
       render(
         <ToolResultRenderer
-          toolInvocation={makeInvocation('proposeEvent', recurringProposal)}
+          // One day a week: with two or more, the week strip replaces the day preview.
+          toolInvocation={makeInvocation('proposeEvent', {
+            ...recurringProposal,
+            recurrenceDays: ['Tue'],
+          })}
           inlineDayPreview
         />,
       )

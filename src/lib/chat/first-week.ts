@@ -6,6 +6,8 @@ import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/c
 // client-safe: no server, db or auth import.
 
 const DAYS_PER_WEEK = 7
+/** From this many sessions on, a card reads and shows the whole week; one is seen on its own day. */
+export const MIN_WEEK_SESSIONS = 2
 
 /** The seven local days (`YYYY-MM-DD`) from `date` on, in order. */
 export function firstWeekDates(date: string): readonly string[] {
