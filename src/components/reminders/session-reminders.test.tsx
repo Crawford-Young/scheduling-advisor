@@ -5,14 +5,12 @@ import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DueReminder } from '@/lib/session-reminders'
 import { REMINDER_DISMISSALS_KEY } from '@/lib/reminder-dismissals'
-import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import {
   STICKY_ACTION_BAR_HEIGHT_VAR,
   StickyActionBar,
 } from '@/components/ui-shims/sticky-action-bar'
 
-const fetchDueReminders = vi.hoisted(() => vi.fn<() => Promise<readonly DueReminder[]>>())
-vi.mock('@/server/actions/reminders', () => ({ fetchDueReminders }))
 const noticeSignedOut = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
 vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut }))
 
@@ -28,6 +26,21 @@ const SOON = new Date(Date.now() + 5 * 60_000)
 // Past the window in which a focus or visibility refetch is skipped.
 const PAST_DEDUPE_MS = 1_001
 const LATER = new Date(Date.now() + 65 * 60_000)
+
+/** The parts of a `Response` the card may read. */
+interface FakeResponse {
+  readonly ok: boolean
+  readonly status: number
+  readonly json: () => Promise<unknown>
+}
+
+function answer(body: unknown, status = 200): FakeResponse {
+  return { ok: status >= 200 && status < 300, status, json: async () => body }
+}
+
+/** What the server holds as due: each read of the route asks it once. */
+const dueRead = vi.fn<() => Promise<readonly DueReminder[]>>()
+const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<FakeResponse>>()
 
 function reminder(overrides: Partial<DueReminder> = {}): DueReminder {
   return {
@@ -63,18 +76,21 @@ beforeEach(() => {
   vi.clearAllMocks()
   window.localStorage.clear()
   pathname = '/calendar'
-  fetchDueReminders.mockResolvedValue([reminder()])
+  dueRead.mockReset().mockResolvedValue([reminder()])
+  fetchMock.mockReset().mockImplementation(async () => answer(await dueRead()))
+  vi.stubGlobal('fetch', fetchMock)
 })
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('SessionReminders', () => {
   it('keeps a polite live region mounted, with no empty landmark, when nothing is due', async () => {
-    fetchDueReminders.mockResolvedValue([])
+    dueRead.mockResolvedValue([])
     const { container } = render(<SessionReminders />)
-    await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(1))
     expect(container.firstElementChild).toHaveAttribute('aria-live', 'polite')
     expect(screen.queryByRole('region')).toBeNull()
     expect(screen.queryByRole('link')).toBeNull()
@@ -87,7 +103,7 @@ describe('SessionReminders', () => {
   })
 
   it('shows one card at a time, the earliest, with how many more wait', async () => {
-    fetchDueReminders.mockResolvedValue([
+    dueRead.mockResolvedValue([
       reminder(),
       reminder({ id: 'event-2', title: 'Mobility' }),
       reminder({ id: 'event-3', title: 'Run' }),
@@ -100,10 +116,7 @@ describe('SessionReminders', () => {
   })
 
   it('moves on to the next card on dismiss, focusing its dismiss button', async () => {
-    fetchDueReminders.mockResolvedValue([
-      reminder(),
-      reminder({ id: 'event-2', title: 'Mobility' }),
-    ])
+    dueRead.mockResolvedValue([reminder(), reminder({ id: 'event-2', title: 'Mobility' })])
     render(<SessionReminders />)
     await userEvent.click(await screen.findByRole('button', { name: 'Dismiss reminder: Strength' }))
     const next = screen.getByRole('button', { name: 'Dismiss reminder: Mobility' })
@@ -135,7 +148,7 @@ describe('SessionReminders', () => {
     main.tabIndex = 0
     document.body.appendChild(main)
     try {
-      fetchDueReminders.mockResolvedValue([reminder({ id: 'event-9', title: 'Swim' })])
+      dueRead.mockResolvedValue([reminder({ id: 'event-9', title: 'Swim' })])
       render(<SessionReminders />)
       await userEvent.click(await screen.findByRole('button', { name: 'Dismiss reminder: Swim' }))
       expect(main).toHaveFocus()
@@ -155,12 +168,12 @@ describe('SessionReminders', () => {
       act(() => {
         document.dispatchEvent(new Event('visibilitychange'))
       })
-      expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+      expect(dueRead).toHaveBeenCalledTimes(1)
       state.mockReturnValue('visible')
       act(() => {
         document.dispatchEvent(new Event('visibilitychange'))
       })
-      await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(2))
     } finally {
       state.mockRestore()
       clock.mockRestore()
@@ -175,9 +188,7 @@ describe('SessionReminders', () => {
   })
 
   it('says Started once the event has begun', async () => {
-    fetchDueReminders.mockResolvedValue([
-      reminder({ startAt: new Date(Date.now() - 60_000).toISOString() }),
-    ])
+    dueRead.mockResolvedValue([reminder({ startAt: new Date(Date.now() - 60_000).toISOString() })])
     render(<SessionReminders />)
     expect(await screen.findByText(/^Started at /)).toBeInTheDocument()
   })
@@ -215,10 +226,7 @@ describe('SessionReminders', () => {
   })
 
   it('never rests focus on the next card after a keyboard Open session (two cards)', async () => {
-    fetchDueReminders.mockResolvedValue([
-      reminder(),
-      reminder({ id: 'event-2', title: 'Mobility' }),
-    ])
+    dueRead.mockResolvedValue([reminder(), reminder({ id: 'event-2', title: 'Mobility' })])
     const main = addMain()
     try {
       const { rerender } = render(<SessionReminders />)
@@ -238,10 +246,7 @@ describe('SessionReminders', () => {
   })
 
   it("does not reuse the opened card's link for the next card", async () => {
-    fetchDueReminders.mockResolvedValue([
-      reminder(),
-      reminder({ id: 'event-2', title: 'Mobility' }),
-    ])
+    dueRead.mockResolvedValue([reminder(), reminder({ id: 'event-2', title: 'Mobility' })])
     render(<SessionReminders />)
     await screen.findByText('Strength')
     const opened = openLink()
@@ -263,7 +268,7 @@ describe('SessionReminders', () => {
       rerender(<SessionReminders />)
       expect(own).toHaveFocus()
 
-      fetchDueReminders.mockResolvedValue([reminder({ id: 'event-2', title: 'Mobility' })])
+      dueRead.mockResolvedValue([reminder({ id: 'event-2', title: 'Mobility' })])
       pathname = '/calendar'
       rerender(<SessionReminders />)
       await screen.findByText('Mobility')
@@ -332,9 +337,7 @@ describe('SessionReminders', () => {
   it('flips Starts at to Started at when the start time arrives, with no re-fetch', async () => {
     vi.useFakeTimers()
     const lead = 2 * 60_000
-    fetchDueReminders.mockResolvedValue([
-      reminder({ startAt: new Date(Date.now() + lead).toISOString() }),
-    ])
+    dueRead.mockResolvedValue([reminder({ startAt: new Date(Date.now() + lead).toISOString() })])
     render(<SessionReminders />)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
@@ -348,14 +351,14 @@ describe('SessionReminders', () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(screen.getByText(/^Started at /)).toBeInTheDocument()
-    expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+    expect(dueRead).toHaveBeenCalledTimes(1)
   })
 
   it('keeps Started at once the timer has fired, even if the clock reads a moment early', async () => {
     vi.useFakeTimers()
     const lead = 2 * 60_000
     const start = Date.now() + lead
-    fetchDueReminders.mockResolvedValue([reminder({ startAt: new Date(start).toISOString() })])
+    dueRead.mockResolvedValue([reminder({ startAt: new Date(start).toISOString() })])
     const { rerender } = render(<SessionReminders />)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
@@ -369,7 +372,7 @@ describe('SessionReminders', () => {
     try {
       rerender(<SessionReminders />)
       expect(screen.getByText(/^Started at /)).toBeInTheDocument()
-      expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+      expect(dueRead).toHaveBeenCalledTimes(1)
     } finally {
       early.mockRestore()
     }
@@ -379,7 +382,7 @@ describe('SessionReminders', () => {
     vi.useFakeTimers()
     const first = 2 * 60_000
     const second = 10 * 60_000
-    fetchDueReminders.mockResolvedValue([
+    dueRead.mockResolvedValue([
       reminder({ startAt: new Date(Date.now() + first).toISOString() }),
       reminder({
         id: 'event-2',
@@ -415,9 +418,7 @@ describe('SessionReminders', () => {
     expect(vi.getTimerCount()).toBe(1)
     unmount()
     expect(vi.getTimerCount()).toBe(0)
-    fetchDueReminders.mockResolvedValue([
-      reminder({ startAt: new Date(Date.now() - 60_000).toISOString() }),
-    ])
+    dueRead.mockResolvedValue([reminder({ startAt: new Date(Date.now() - 60_000).toISOString() })])
     render(<SessionReminders />)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
@@ -433,7 +434,7 @@ describe('SessionReminders', () => {
     expect(window.localStorage.getItem(REMINDER_DISMISSALS_KEY)).toContain('event-1@')
     unmount()
     render(<SessionReminders />)
-    await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(2))
     expect(screen.queryByText('Strength')).toBeNull()
   })
 
@@ -477,7 +478,7 @@ describe('SessionReminders', () => {
   it('shows a dismissed reminder again once its event moves', async () => {
     const { rerender } = render(<SessionReminders />)
     await userEvent.click(await screen.findByRole('button', { name: 'Dismiss reminder: Strength' }))
-    fetchDueReminders.mockResolvedValue([
+    dueRead.mockResolvedValue([
       reminder({ startAt: new Date(SOON.getTime() + 60_000).toISOString() }),
     ])
     pathname = '/events'
@@ -488,25 +489,25 @@ describe('SessionReminders', () => {
   it('fetches again on navigation', async () => {
     const { rerender } = render(<SessionReminders />)
     await screen.findByText('Strength')
-    fetchDueReminders.mockResolvedValue([reminder({ id: 'event-2', title: 'Mobility' })])
+    dueRead.mockResolvedValue([reminder({ id: 'event-2', title: 'Mobility' })])
     pathname = '/events'
     rerender(<SessionReminders />)
     expect(await screen.findByText('Mobility')).toBeInTheDocument()
     expect(screen.queryByText('Strength')).toBeNull()
-    expect(fetchDueReminders).toHaveBeenCalledTimes(2)
+    expect(dueRead).toHaveBeenCalledTimes(2)
   })
 
   it('fetches again on window focus and drops a reminder no longer due', async () => {
     render(<SessionReminders />)
     await screen.findByText('Strength')
-    fetchDueReminders.mockResolvedValue([])
+    dueRead.mockResolvedValue([])
     const clock = pastDedupeWindow()
     try {
       act(() => {
         fireEvent.focus(window)
       })
       await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
-      expect(fetchDueReminders).toHaveBeenCalledTimes(2)
+      expect(dueRead).toHaveBeenCalledTimes(2)
     } finally {
       clock.mockRestore()
     }
@@ -521,11 +522,11 @@ describe('SessionReminders', () => {
         fireEvent.focus(window)
         document.dispatchEvent(new Event('visibilitychange'))
       })
-      await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(2))
       await act(async () => {
         await Promise.resolve()
       })
-      expect(fetchDueReminders).toHaveBeenCalledTimes(2)
+      expect(dueRead).toHaveBeenCalledTimes(2)
     } finally {
       clock.mockRestore()
     }
@@ -537,10 +538,10 @@ describe('SessionReminders', () => {
     act(() => {
       fireEvent.focus(window)
     })
-    expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+    expect(dueRead).toHaveBeenCalledTimes(1)
     pathname = '/events'
     rerender(<SessionReminders />)
-    await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(2))
   })
 
   it.each([
@@ -552,7 +553,7 @@ describe('SessionReminders', () => {
       const { rerender } = render(<SessionReminders />)
       const dismiss = await screen.findByRole('button', { name: 'Dismiss reminder: Strength' })
       dismiss.focus()
-      fetchDueReminders.mockResolvedValue(next)
+      dueRead.mockResolvedValue(next)
       pathname = '/events'
       rerender(<SessionReminders />)
       await waitFor(() => expect(main).toHaveFocus())
@@ -571,13 +572,13 @@ describe('SessionReminders', () => {
       dismiss.focus()
       pathname = '/events'
       rerender(<SessionReminders />)
-      await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(2))
       await act(async () => {
         await Promise.resolve()
       })
       expect(dismiss).toHaveFocus()
       outside.focus()
-      fetchDueReminders.mockResolvedValue([])
+      dueRead.mockResolvedValue([])
       pathname = '/goals'
       rerender(<SessionReminders />)
       await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
@@ -590,48 +591,120 @@ describe('SessionReminders', () => {
 
   it('stops listening for focus once unmounted', async () => {
     const { unmount } = render(<SessionReminders />)
-    await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(1))
     unmount()
     fireEvent.focus(window)
-    expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+    expect(dueRead).toHaveBeenCalledTimes(1)
   })
 
   it('fails soft: a failed fetch shows nothing', async () => {
     const { rerender } = render(<SessionReminders />)
     await screen.findByText('Strength')
-    fetchDueReminders.mockRejectedValue(new Error('offline'))
+    dueRead.mockRejectedValue(new Error('offline'))
     pathname = '/events'
     rerender(<SessionReminders />)
     await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
   })
 
-  // #485: the proxy answers a signed-out server action 401, thrown as this error.
-  it('shows nothing and hands a signed-out fetch to the signed-out notice', async () => {
+  // #485: the proxy answers a signed-out API request 401.
+  // A read still out when the person signs out is refused, but they asked for that.
+  it('says nothing about a 401 that lands after the card is gone', async () => {
+    let land: (response: FakeResponse) => void = () => {}
+    fetchMock.mockReturnValue(new Promise((resolve) => (land = resolve)))
+    const { unmount } = render(<SessionReminders />)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    unmount()
+    await act(async () => land(answer({ error: 'Unauthorized' }, 401)))
+    expect(noticeSignedOut).not.toHaveBeenCalled()
+  })
+
+  it('shows nothing and hands a 401 to the signed-out notice', async () => {
     const { rerender } = render(<SessionReminders />)
     await screen.findByText('Strength')
-    const signedOut = new Error(SIGNED_OUT_ACTION_MESSAGE)
-    fetchDueReminders.mockRejectedValue(signedOut)
+    fetchMock.mockResolvedValue(answer({ error: 'Unauthorized' }, 401))
     pathname = '/events'
     rerender(<SessionReminders />)
     await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
-    expect(noticeSignedOut).toHaveBeenCalledExactlyOnceWith(signedOut)
+    expect(noticeSignedOut).toHaveBeenCalledTimes(1)
+    const [error] = noticeSignedOut.mock.calls[0] ?? []
+    expect(isSignedOutActionError(error)).toBe(true)
+    expect((error as Error).message).toBe(SIGNED_OUT_ACTION_MESSAGE)
+  })
+
+  it('reads the due route, never from a cache', async () => {
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      '/api/reminders/due',
+      expect.objectContaining({ cache: 'no-store' }),
+    )
+  })
+
+  // Each bad answer follows a good one, so "shows nothing" is seen as the card going.
+  it.each<[string, FakeResponse]>([
+    ['a 403', answer([reminder()], 403)],
+    ['a 429', answer([reminder()], 429)],
+    ['a 500', answer([reminder()], 500)],
+    [
+      'a body that is not JSON',
+      { ok: true, status: 200, json: () => Promise.reject(new SyntaxError('Unexpected token <')) },
+    ],
+    ['a null body', answer(null)],
+    ['a body that is not a list', answer({ reminders: [reminder()] })],
+    ['a list holding a non-object', answer([reminder(), 'event-2'])],
+    ['an item with a field missing', answer([{ id: 'event-1', title: 'Strength' }])],
+    ['an item with a field of the wrong type', answer([{ ...reminder(), title: 7 }])],
+  ])('shows nothing, with no sign-in notice, for %s', async (_name, response) => {
+    const { rerender } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    fetchMock.mockResolvedValue(response)
+    pathname = '/events'
+    rerender(<SessionReminders />)
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
+    expect(noticeSignedOut.mock.calls.filter(([error]) => isSignedOutActionError(error))).toEqual(
+      [],
+    )
+  })
+
+  it('ignores an older answer whose body arrives after a newer one', async () => {
+    let finishBody: (value: unknown) => void = () => undefined
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () =>
+        new Promise((resolve) => {
+          finishBody = resolve
+        }),
+    })
+    dueRead.mockResolvedValue([reminder({ id: 'event-2', title: 'Mobility' })])
+    const { rerender } = render(<SessionReminders />)
+    pathname = '/events'
+    rerender(<SessionReminders />)
+    expect(await screen.findByText('Mobility')).toBeInTheDocument()
+    await act(async () => {
+      finishBody([reminder()])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.queryByText('Strength')).toBeNull()
+    expect(screen.getByText('Mobility')).toBeInTheDocument()
   })
 
   it('ignores a fetch that answers after a newer one', async () => {
     let answerFirst: (value: readonly DueReminder[]) => void = () => undefined
-    fetchDueReminders.mockReturnValueOnce(
+    dueRead.mockReturnValueOnce(
       new Promise((resolve) => {
         answerFirst = resolve
       }),
     )
-    fetchDueReminders.mockResolvedValueOnce([reminder({ id: 'event-2', title: 'Mobility' })])
+    dueRead.mockResolvedValueOnce([reminder({ id: 'event-2', title: 'Mobility' })])
     const { rerender } = render(<SessionReminders />)
     pathname = '/events'
     rerender(<SessionReminders />)
     expect(await screen.findByText('Mobility')).toBeInTheDocument()
     await act(async () => {
       answerFirst([reminder()])
-      await Promise.resolve()
+      // A macrotask, so the late answer's body has been read too.
+      await new Promise((resolve) => setTimeout(resolve, 0))
     })
     expect(screen.queryByText('Strength')).toBeNull()
   })
@@ -662,7 +735,7 @@ describe('SessionReminders', () => {
     expect(dock).toContain('[:root:has([data-no-fab])_&]:hidden')
     pathname = '/chat/conversation-1'
     rerender(<SessionReminders />)
-    await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(dueRead).toHaveBeenCalledTimes(2))
   })
 
   it('gives the dismiss control a 44px target', async () => {
@@ -840,10 +913,7 @@ describe('SessionReminders — publishes its top edge for the toasts', () => {
   })
 
   it('follows the next card on dismiss, and unsets once the last one is dismissed', async () => {
-    fetchDueReminders.mockResolvedValue([
-      reminder(),
-      reminder({ id: 'event-2', title: 'Mobility' }),
-    ])
+    dueRead.mockResolvedValue([reminder(), reminder({ id: 'event-2', title: 'Mobility' })])
     render(<SessionReminders />)
     await screen.findByText('Strength')
     await waitFor(() => expect(published()).toBe(px()))
@@ -860,7 +930,7 @@ describe('SessionReminders — publishes its top edge for the toasts', () => {
     const { rerender } = render(<SessionReminders />)
     await screen.findByText('Strength')
     await waitFor(() => expect(published()).toBe(px()))
-    fetchDueReminders.mockResolvedValue([])
+    dueRead.mockResolvedValue([])
     pathname = '/events'
     rerender(<SessionReminders />)
     await waitFor(() => expect(screen.queryByRole('region')).toBeNull())

@@ -10,6 +10,7 @@ import { BRAND_WORDMARK, BrandCrest, BrandMark } from '@/components/layout/brand
 import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
 import { SplashProvider } from '@/components/splash/splash-provider'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
+import { SignOutForm } from '@/components/layout/sign-out-form'
 import { QuoteLine } from '@/components/layout/quote-line'
 import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
@@ -99,20 +100,16 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   // which its overflow-hidden does not clip.
   // The focus ring is inset, so that box never cuts it off either.
   const signOutForm = (
-    <form
+    <SignOutForm
       action={async () => {
         'use server'
         await signOut({ redirectTo: '/login' })
       }}
+      label="Sign out"
+      className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
     >
-      <button
-        type="submit"
-        aria-label="Sign out"
-        className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
-      >
-        <LogOut className="h-4 w-4" aria-hidden="true" />
-      </button>
-    </form>
+      <LogOut className="h-4 w-4" aria-hidden="true" />
+    </SignOutForm>
   )
 
   const sidebarFooter = (

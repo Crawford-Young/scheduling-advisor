@@ -1,6 +1,13 @@
-import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { McpScope } from '@/server/mcp/actor'
+import {
+  constantTimeEqual,
+  openTicket,
+  sealTicket,
+  ticketKey,
+  type TicketKind,
+} from '@/server/signed-ticket'
 import { OAUTH_SCOPES } from './config'
 
 // The consent cookie (cybond-specs#37, design note §2.3, §11 "Consent CSRF").
@@ -22,9 +29,7 @@ export const CONSENT_COOKIE_OPTIONS = Object.freeze({
   sameSite: 'lax',
 } as const)
 
-const KEY_BYTES = 32
 const NONCE_BYTES = 16
-const HKDF_SALT = 'cybond'
 const HKDF_LABEL = 'cybond oauth consent cookie v1'
 /** Domain separation: the MAC covers this prefix, so no other HMAC use can collide. */
 const MAC_CONTEXT = 'cy_authz.v1.'
@@ -63,8 +68,10 @@ const ticketSchema = z.strictObject({
   expiresAt: z.number().int(),
 })
 
+const CONSENT_KIND: TicketKind<ConsentTicket> = { macContext: MAC_CONTEXT, schema: ticketSchema }
+
 export function consentKey(authSecret: string): Buffer {
-  return Buffer.from(hkdfSync('sha256', authSecret, HKDF_SALT, HKDF_LABEL, KEY_BYTES))
+  return ticketKey(authSecret, HKDF_LABEL)
 }
 
 export function newConsentTicket(
@@ -80,25 +87,8 @@ export function newConsentTicket(
   }
 }
 
-function macOf(body: string, key: Buffer): Buffer {
-  return createHmac('sha256', key).update(`${MAC_CONTEXT}${body}`).digest()
-}
-
-function constantTimeEqual(a: Buffer, b: Buffer): boolean {
-  return a.length === b.length && timingSafeEqual(a, b)
-}
-
 export function sealConsent(ticket: ConsentTicket, key: Buffer): string {
-  const body = Buffer.from(JSON.stringify(ticket)).toString('base64url')
-  return `${body}.${macOf(body, key).toString('base64url')}`
-}
-
-function parsedJson(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return null
-  }
+  return sealTicket(ticket, key, CONSENT_KIND)
 }
 
 /** The ticket, or null when absent, malformed, forged or expired. */
@@ -107,13 +97,7 @@ export function openConsent(
   key: Buffer,
   nowSeconds: number,
 ): ConsentTicket | null {
-  const parts = (value ?? '').split('.')
-  if (parts.length !== 2) return null
-  const [body, mac] = parts as [string, string]
-  if (!constantTimeEqual(Buffer.from(mac, 'base64url'), macOf(body, key))) return null
-  const parsed = ticketSchema.safeParse(parsedJson(Buffer.from(body, 'base64url').toString()))
-  if (!parsed.success || parsed.data.expiresAt <= nowSeconds) return null
-  return parsed.data
+  return openTicket(value, key, nowSeconds, CONSENT_KIND)
 }
 
 export function nonceMatches(ticket: ConsentTicket, nonce: string): boolean {

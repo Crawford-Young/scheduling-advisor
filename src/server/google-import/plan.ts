@@ -1476,6 +1476,7 @@ export function planSync(input: SyncState): SyncPlan {
       generatedThrough: null,
       dayVariants: [],
       mergedIntoId: null,
+      slots: [],
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)

@@ -134,7 +134,14 @@ const seriesBaseShape = z.object({
   nthWeekday: z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY).optional(),
   month: z.number().int().min(MIN_MONTH).max(MAX_MONTH).optional(),
   // Per-weekday overrides (cybond-specs#46): weekly and daily rules only.
-  dayVariants: dayVariantsSchema.optional(),
+  // A variant that names a slot is refused: generation and every edit still
+  // read variants by weekday alone, and no input takes `slots` yet.
+  dayVariants: dayVariantsSchema
+    .refine(
+      (variants) => variants.every((variant) => variant.slot === undefined),
+      'This series has one time a day',
+    )
+    .optional(),
   startMinutes: z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES),
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
