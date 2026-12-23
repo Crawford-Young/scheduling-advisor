@@ -28,6 +28,8 @@ const AUDITED_OUTSIDE_MAIN: Readonly<Record<string, string>> = {
   'src/components/splash/intro-splash.tsx': 'inside the fixed inset-0 splash cover',
   'src/components/chat/chat-messages-panel.tsx':
     'inside the fixed chat popup, a sibling of the shell',
+  'src/components/chat/chat-popup-skeleton.tsx':
+    'the loading label, in the fixed chat popup where the messages panel goes',
   'src/components/feedback/feedback-report-button.tsx':
     'a label span inside a button in the topbar',
   'src/components/cards/life-balance-view.tsx':
