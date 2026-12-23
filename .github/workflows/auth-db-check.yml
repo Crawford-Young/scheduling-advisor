@@ -1,8 +1,9 @@
 name: Auth DB check
 # Manual only: Actions → Auth DB check → Run workflow.
-# Dispatch from the default branch ("Use workflow from: main"): the migration script and the
-# actions always come from it. The ref is checked out in full: its migrations are applied to the
-# test database and its scripts/db/auth-db-check.mjs runs against it.
+# Dispatch from the default branch ("Use workflow from: main"): the actions and the migration
+# script come from it, and the migrations are applied before any of the ref's code (its install
+# scripts included) runs. The ref is checked out in full: its migrations are applied to the test
+# database, then it is installed and its scripts/db/auth-db-check.mjs runs against it.
 #
 # Running the ref's code with AUTH_TEST_DATABASE_URL is intended: that secret points at a separate,
 # empty Neon project that holds no user data and can be wiped at any time. It must NEVER point at
@@ -107,12 +108,12 @@ jobs:
           fi
       # pnpm version comes from package.json's packageManager field
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      # No dependency cache: this job runs the ref's code in main's cache scope, so anything it saved
+      # there could be restored by other main jobs (Run migrations among them).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with: { node-version: 24, cache: pnpm }
-      # main's install serves main's scripts/db/migrate.mjs; the ref's serves its check script.
+        with: { node-version: 24 }
+      # main's install serves main's scripts/db/migrate.mjs; the ref is installed only afterwards.
       - run: pnpm install --frozen-lockfile
-      - run: pnpm install --frozen-lockfile
-        working-directory: target
       - name: Apply the ref's migrations to the test database
         env:
           DATABASE_URL: ${{ secrets.AUTH_TEST_DATABASE_URL }}
@@ -122,6 +123,8 @@ jobs:
         run: |
           echo "Migrations from ref: $TARGET_REF" | tee -a "$GITHUB_STEP_SUMMARY"
           node scripts/db/migrate.mjs
+      - run: pnpm install --frozen-lockfile
+        working-directory: target
       - name: Run the ref's auth database check
         working-directory: target
         env:

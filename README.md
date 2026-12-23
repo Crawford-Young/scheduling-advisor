@@ -80,8 +80,12 @@ The **Auth DB check** workflow (`.github/workflows/auth-db-check.yml`, manual on
 One-time setup:
 
 1. In Neon, create a separate, empty project for this (not a branch of the production project) and copy its **pooled** connection string.
-2. Settings → Environments → **New environment** named `auth-test-db` → Deployment branches and tags: **Selected branches and tags** → add `main`.
-3. In that environment, **Add environment secret** `AUTH_TEST_DATABASE_URL` holding the pooled connection string. Without it the run fails at its first step ("AUTH_TEST_DATABASE_URL is not set in the auth-test-db environment").
+2. Settings → Environments → **New environment** named `auth-test-db` (if it is already listed, GitHub created it empty and unprotected on an earlier run: open it instead) → Deployment branches and tags: **Selected branches and tags** → add `main`.
+3. In that environment, **Add environment secret** `AUTH_TEST_DATABASE_URL` holding the pooled connection string. Put it there, NOT under repository secrets, and delete any repository secret with that name: only the environment's branch rule keeps workflow files on other branches from reading it. Without it the run fails at its first step ("AUTH_TEST_DATABASE_URL is not set in the auth-test-db environment").
+
+The test database keeps whatever every tested branch applied. If a run refuses with "Not recorded as applied" or the schema has drifted from the branch, delete and recreate the Neon project's database (or the project) and update the secret if its connection string changed.
+
+Neither this workflow nor **Run migrations** uses a dependency cache: this one runs branch code in `main`'s cache scope, so a cache it wrote must never reach the job that holds the production secret.
 
 ## Scheduling a deal
 
