@@ -38,7 +38,13 @@ import {
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
-import { isStricter, sharingCut, type Sharing, type SharingCut } from '@/lib/sharing-strictness'
+import {
+  isStricter,
+  keepHandCuts,
+  sharingCut,
+  type Sharing,
+  type SharingCut,
+} from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
@@ -91,7 +97,7 @@ const RULE_FLOOR_OFFSET_MS = 1
 // at a mark ends 1 ms past it, so a slot on the mark is still planned.
 const MARK_INCLUSIVE_OFFSET_MS = 1
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
-const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
+export const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
 /** Lives in the pure `src/lib/fixed-refusals.ts`, so the client can toast it (#888). */
 export { SERIES_FIXED }
@@ -180,8 +186,17 @@ function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: D
  * sharing. It writes the sharing columns alone, and only the rows still looser
  * than `cut`, so a stricter row keeps its level and its stamp. A block is
  * matched by id, on the weekdays its share was switched off, read in `zone`.
+ * `onlyWhen` is the MCP mode's own condition (`unlessFixed`), for "All in
+ * series" (src/server/core/series-edit.ts).
  */
-function sharingCarry(seriesId: string, userId: string, cut: SeriesCut, zone: string, now: Date) {
+export function sharingCarry(
+  seriesId: string,
+  userId: string,
+  cut: SeriesCut,
+  zone: string,
+  now: Date,
+  onlyWhen?: SQL,
+) {
   const { visibility, locationOff, descriptionOff, blocks } = cut
   const looser =
     visibility === null
@@ -220,7 +235,7 @@ function sharingCarry(seriesId: string, userId: string, cut: SeriesCut, zone: st
           // No two of `blocks` name one weekday, so at most one branch is a row's.
           details: stillShared.reduce(
             (rest, { blockIds, rows }) =>
-              sql`case when ${rows} then ${withBlocksUnshared(blockIds)} else ${rest} end`,
+              sql`case when ${rows} then ${withBlocksUnshared(events.details, isOneOf(blockIds))} else ${rest} end`,
             sql`${events.details}`,
           ),
         }),
@@ -235,12 +250,24 @@ function sharingCarry(seriesId: string, userId: string, cut: SeriesCut, zone: st
   return db
     .update(events)
     .set(set)
-    .where(allOf(eq(events.seriesId, seriesId), eq(events.userId, userId), stillLooser))
+    .where(
+      allOf(
+        eq(events.seriesId, seriesId),
+        eq(events.userId, userId),
+        stillLooser,
+        ...(onlyWhen === undefined ? [] : [onlyWhen]),
+      ),
+    )
 }
 
-/** The row's own blocks in their order, `shared` off on those `blockIds` names. */
-function withBlocksUnshared(blockIds: readonly string[]): SQL {
-  return sql`(select jsonb_agg(case when ${JSON.stringify(blockIds)}::jsonb @> jsonb_build_array(block -> 'id') then block || '{"shared": false}'::jsonb else block end order by place) from jsonb_array_elements(${events.details}) with ordinality as listed(block, place))`
+/** Whether `block` (`withBlocksUnshared`) is one of those `blockIds` names. */
+export function isOneOf(blockIds: readonly string[]): SQL {
+  return sql`${JSON.stringify(blockIds)}::jsonb @> jsonb_build_array(block -> 'id')`
+}
+
+/** The blocks of `list` (jsonb) in their order, `shared` off on each `block` that `unshared` holds for. */
+export function withBlocksUnshared(list: Column | SQL, unshared: SQL): SQL {
+  return sql`(select jsonb_agg(case when ${unshared} then block || '{"shared": false}'::jsonb else block end order by place) from jsonb_array_elements(${list}) with ordinality as listed(block, place))`
 }
 
 /** This series' fixed occurrences, whatever their status or time. */
@@ -331,7 +358,8 @@ interface SeriesWriteFailure {
 /**
  * A failed series write's log fields: the error's name only (a driver error
  * holds the statement and its bound values), and whether `ruleWriteHeld`
- * refused it because the rule changed since the read (#851).
+ * refused it because the rule changed since the read (#851), or
+ * `sharingAsRead` because a removed row's sharing did.
  */
 export function seriesWriteFailure(err: unknown): SeriesWriteFailure {
   const cause = unwrapQueryError(err)
@@ -458,7 +486,7 @@ interface BlockCut {
 }
 
 /** What a save makes stricter on a series, its blocks by weekday (`seriesCut`). */
-interface SeriesCut extends Omit<SharingCut, 'blockIds'> {
+export interface SeriesCut extends Omit<SharingCut, 'blockIds'> {
   readonly blocks: readonly BlockCut[]
 }
 
@@ -684,6 +712,101 @@ function seriesCut(before: SharingSource, after: SharingSource): SeriesCut | nul
   // The level and the two flags are the series' own: the same on every weekday.
   const { visibility, locationOff, descriptionOff } = first
   return { visibility, locationOff, descriptionOff, blocks: [...blocks.values()] }
+}
+
+/** A row a rule edit is about to remove, as read before its batch. */
+interface StandingRow extends Omit<Sharing, 'details'> {
+  readonly id: string
+  readonly startAt: Date | null
+  readonly details: unknown
+}
+
+/** The rows a rule edit inserts, and the ones they replace whose sharing was read for them. */
+interface ReplacedRows {
+  readonly rows: readonly EventInsert[]
+  readonly read: readonly StandingRow[]
+}
+
+/** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday; null for no time. */
+function localDayOf(zone: string | null, startAt: Date | null | undefined) {
+  if (!startAt) return null
+  const { year, month, day } = zonedWallClock(zone ?? DEFAULT_TIME_ZONE, startAt)
+  return { key: `${year}-${month}-${day}`, weekday: localWeekday(year, month, day) }
+}
+
+/**
+ * `planned`, each row holding what a person made stricter by hand
+ * (`keepHandCuts`) on the rows of its day that the rebuild removes (`removed`,
+ * the DELETE's own condition). "By hand" is measured against the series as it
+ * was before the save, on that weekday. Each day is read in the zone its row
+ * was generated in, so a new zone keeps a session's day.
+ */
+async function withHandCuts(
+  planned: readonly EventInsert[],
+  removed: SQL,
+  current: SeriesRow,
+  next: SeriesRow,
+): Promise<ReplacedRows> {
+  if (planned.length === 0) return { rows: planned, read: [] }
+  const standing: StandingRow[] = await db
+    .select({
+      id: events.id,
+      startAt: events.startAt,
+      visibility: events.visibility,
+      locationVisible: events.locationVisible,
+      descriptionVisible: events.descriptionVisible,
+      details: events.details,
+    })
+    .from(events)
+    .where(removed)
+  const read: StandingRow[] = []
+  const rows = planned.map((row) => {
+    const day = localDayOf(next.timeZone, row.startAt)
+    if (day === null) return row
+    const replaced = standing.filter(
+      ({ startAt }) => localDayOf(current.timeZone, startAt)?.key === day.key,
+    )
+    if (replaced.length === 0) return row
+    read.push(...replaced)
+    const before = sharingOn(current, day.weekday)
+    const { visibility, locationVisible, descriptionVisible, details } = replaced.reduce(
+      (kept, old) =>
+        keepHandCuts({ ...old, details: parseStoredDetails(old.details, 'event') }, before, kept),
+      sharingOn(next, day.weekday),
+    )
+    return { ...row, visibility, locationVisible, descriptionVisible, details }
+  })
+  return { rows, read }
+}
+
+/**
+ * Fails a rebuild's batch, as `ruleWriteHeld` does, when the sharing of a row
+ * in `read` has changed since, so the rows planned from it are never written
+ * without the change. It goes right before the DELETE and locks the rows that
+ * takes (`removed`): an edit made meanwhile either is seen here or finds its
+ * row gone. A row removed or kept since is none of the DELETE's, and passes.
+ */
+function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'pg'> {
+  const asRead = Object.fromEntries(
+    read.map(({ id, visibility, locationVisible, descriptionVisible, details }) => [
+      id,
+      { visibility, locationVisible, descriptionVisible, details },
+    ]),
+  )
+  const stored = sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible}, 'details', ${events.details})`
+  const standing = db
+    .select({
+      changed: sql<boolean>`${JSON.stringify(asRead)}::jsonb -> ${events.id}::text <> ${stored}`.as(
+        'changed',
+      ),
+    })
+    .from(events)
+    .where(removed)
+    .for('update')
+    .as('standing')
+  return db
+    .select({ held: sql<number>`1 / (count(*) filter (where ${standing.changed}) = 0)::int` })
+    .from(standing)
 }
 
 /**
@@ -1051,6 +1174,10 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * (`sharingCarry`), before the detach, so a row that leaves the series takes it
  * too, and before the INSERT: the rebuilt rows take the new sharing from the
  * plan. Its weekdays are read in the zone those rows were generated in.
+ *
+ * A removed row a person made stricter by hand hands that part to the row
+ * planned on its day (`withHandCuts`), read before the batch;
+ * `sharingAsRead` fails the batch when that sharing changed in between.
  */
 async function editRule(
   userId: string,
@@ -1133,7 +1260,7 @@ async function editRule(
     })
     const mark = stored === null || plan.generatedThrough < stored ? plan.generatedThrough : stored
     // The edited row stands on its day at its new time: no planned row beside it.
-    const rows =
+    const planned =
       edited === undefined
         ? plan.rows
         : plan.rows.filter(
@@ -1142,6 +1269,7 @@ async function editRule(
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
+    const { rows, read } = await withHandCuts(planned, removed, current, next)
     const fill = day?.fill ?? {}
     // Past the series' end, a row kept only for its check-in leaves the series
     // (#873). The edited row is detached only after its own move, by its new start.
@@ -1166,6 +1294,7 @@ async function editRule(
       // The commit point (#851): a rule edited since `current` was read fails
       // the batch here, before any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
+      ...(read.length > 0 ? [sharingAsRead(removed, read)] : []),
       db.delete(events).where(removed),
       ...(fills.cut
         ? [sharingCarry(seriesId, userId, fills.cut, current.timeZone ?? DEFAULT_TIME_ZONE, now)]
@@ -1193,7 +1322,7 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
+      ...(rows.length > 0 ? [db.insert(events).values([...rows])] : []),
       // The edited row moves whatever kept it from the DELETE: fixed (the
       // caller's allowFixed), linked, checked in or past (cybond-specs#46).
       ...(edited === undefined

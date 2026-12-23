@@ -1057,9 +1057,15 @@ describe('updateSeriesOccurrences — fields', () => {
     const result = await updateSeriesOccurrences({ eventId: EVENT, fields })
     expect(result).toEqual({ data: { count: 2 } })
 
-    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    // The third is the stricter level's, onto the series' other rows.
+    expect(mockUpdate).toHaveBeenCalledTimes(3)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ _: 'events' }))
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(1, { ...fields, updatedAt: NOW })
+    // The level is worked out row by row: one set stricter by hand keeps its own.
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(1, {
+      ...fields,
+      visibility: expect.objectContaining({ op: 'sql' }),
+      updatedAt: NOW,
+    })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     // The series' fill fields follow, so occurrences generated later match.
     expect(mockUpdate).toHaveBeenNthCalledWith(2, expect.objectContaining({ _: 'eventSeries' }))

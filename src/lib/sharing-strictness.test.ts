@@ -1,14 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { isStricter, sharingCut, stricterOf, type Sharing } from './sharing-strictness'
+import {
+  isStricter,
+  keepHandCuts,
+  loosensSharing,
+  sharingCut,
+  stricterOf,
+  type Sharing,
+} from './sharing-strictness'
 
 // Sharing changes reach a series' sessions: this module says which of two
-// levels is the stricter and what a save made stricter.
+// levels is the stricter, what a save made stricter, and what a session set
+// stricter by hand keeps.
 
 /** Loosest first, so a level's index is its strictness. */
 const LEVELS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
 const PAIRS = LEVELS.flatMap((a, i) => LEVELS.map((b, j) => ({ a, b, i, j })))
+const ON_OFF = [true, false]
 
 function note(id: string, shared: boolean): DetailBlock {
   return { id, kind: 'note', text: `Text ${id}`, shared }
@@ -89,5 +98,157 @@ describe('sharingCut', () => {
       descriptionOff: true,
       blockIds: [],
     })
+  })
+})
+
+describe('keepHandCuts', () => {
+  /** Each row's level against the series' old one, for every level the series gets. */
+  const LEVEL_CASES = LEVELS.flatMap((old, o) =>
+    LEVELS.flatMap((own, i) =>
+      LEVELS.map((next, j) => ({ old, own, next, kept: LEVELS[i > o ? Math.max(i, j) : j]! })),
+    ),
+  )
+
+  it.each(LEVEL_CASES)(
+    'a $own session of a series going from $old to $next is $kept',
+    ({ old, own, next, kept }) => {
+      const result = keepHandCuts(
+        sharing({ visibility: own }),
+        sharing({ visibility: old }),
+        sharing({ visibility: next }),
+      )
+
+      expect(result).toEqual(sharing({ visibility: kept }))
+    },
+  )
+
+  const FLAG_CASES = ON_OFF.flatMap((own) =>
+    ON_OFF.flatMap((old) =>
+      // Off by hand (the series had it on) stays off; else the row takes the plan's.
+      ON_OFF.map((next) => ({ own, old, next, kept: old && !own ? false : next })),
+    ),
+  )
+
+  it.each(FLAG_CASES)(
+    'a share $own on the session, $old on the series before and $next now, is $kept',
+    ({ own, old, next, kept }) => {
+      // The other share is on throughout, so each is read on its own.
+      expect(
+        keepHandCuts(
+          sharing({ locationVisible: own }),
+          sharing({ locationVisible: old }),
+          sharing({ locationVisible: next }),
+        ),
+      ).toEqual(sharing({ locationVisible: kept }))
+      expect(
+        keepHandCuts(
+          sharing({ descriptionVisible: own }),
+          sharing({ descriptionVisible: old }),
+          sharing({ descriptionVisible: next }),
+        ),
+      ).toEqual(sharing({ descriptionVisible: kept }))
+    },
+  )
+
+  it.each(FLAG_CASES)(
+    'a block shared: $own on the session, $old on the series before and $next now, is $kept',
+    ({ own, old, next, kept }) => {
+      const result = keepHandCuts(
+        sharing({ details: [note('n2', true), note('n1', own)] }),
+        sharing({ details: [note('n1', old), note('n2', true)] }),
+        sharing({ details: [note('n1', next), note('n2', true)] }),
+      )
+
+      expect(result.details).toEqual([note('n1', kept), note('n2', true)])
+    },
+  )
+
+  it('leaves out a block only the session has, and takes one only the plan has as planned', () => {
+    const result = keepHandCuts(
+      sharing({ details: [note('own', false), note('n1', false)] }),
+      sharing({ details: [note('n1', true)] }),
+      sharing({ details: [note('new', true), note('n1', true)] }),
+    )
+
+    expect(result.details).toEqual([note('new', true), note('n1', false)])
+  })
+
+  it('takes a block as planned when the series did not have it before', () => {
+    const result = keepHandCuts(
+      sharing({ details: [note('n1', false)] }),
+      sharing({ details: [] }),
+      sharing({ details: [note('n1', true)] }),
+    )
+
+    expect(result.details).toEqual([note('n1', true)])
+  })
+
+  it('takes a block as planned when the session no longer has it', () => {
+    const result = keepHandCuts(sharing({ details: [] }), sharing(), sharing())
+
+    expect(result.details).toEqual([note('n1', true), note('n2', true)])
+  })
+
+  it('keeps the planned text and everything else the planned row holds', () => {
+    const planned = {
+      ...sharing({ details: [{ ...note('n1', true), text: 'New text' } as DetailBlock] }),
+      title: 'Evening walk',
+      remindMinutesBefore: 10,
+    }
+    const row = sharing({ visibility: 'private', details: [note('n1', false)] })
+
+    expect(keepHandCuts(row, sharing(), planned)).toEqual({
+      ...planned,
+      visibility: 'private',
+      details: [{ ...note('n1', false), text: 'New text' }],
+    })
+  })
+})
+
+describe('loosensSharing', () => {
+  it.each(PAIRS)('from $a to $b', ({ a, b, i, j }) => {
+    expect(loosensSharing(sharing({ visibility: a }), { visibility: b })).toBe(j < i)
+  })
+
+  it.each(ON_OFF.flatMap((old) => ON_OFF.map((next) => ({ old, next }))))(
+    'a share $old before and $next now',
+    ({ old, next }) => {
+      const loosens = !old && next
+
+      expect(
+        loosensSharing(sharing({ locationVisible: old }), { locationVisible: next }),
+        'location',
+      ).toBe(loosens)
+      expect(
+        loosensSharing(sharing({ descriptionVisible: old }), { descriptionVisible: next }),
+        'description',
+      ).toBe(loosens)
+      expect(
+        loosensSharing(sharing({ details: [note('n1', old)] }), { details: [note('n1', next)] }),
+        'block',
+      ).toBe(loosens)
+    },
+  )
+
+  it('is false when the change names no sharing', () => {
+    expect(loosensSharing(sharing({ visibility: 'private', locationVisible: false }), {})).toBe(
+      false,
+    )
+  })
+
+  it('is false for a new block or a removed one: no session has it unshared', () => {
+    const before = sharing({ details: [note('n1', false)] })
+
+    expect(loosensSharing(before, { details: [note('n1', false), note('new', true)] })).toBe(false)
+    expect(loosensSharing(before, { details: [] })).toBe(false)
+  })
+
+  it('is true when one part shares more though another shares less', () => {
+    expect(
+      loosensSharing(sharing({ locationVisible: false }), {
+        visibility: 'private',
+        locationVisible: true,
+      }),
+    ).toBe(true)
   })
 })

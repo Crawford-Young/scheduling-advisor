@@ -339,7 +339,7 @@ describe('the reminder-changing rule change’s occurrence UPDATE (#480)', () =>
 })
 
 describe('the rule change is one batch (#295)', () => {
-  it('sends the series row, the DELETE and the rebuilt rows together, after the one read', async () => {
+  it('sends the series row, the DELETE and the rebuilt rows together, after the two reads', async () => {
     proxy.respond = ruleChangeOf({})
     vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
       rows: [
@@ -359,24 +359,26 @@ describe('the rule change is one batch (#295)', () => {
 
     expect(result).toHaveProperty('data')
     const sent = proxy.calls.map((call) => shape(call.sql))
-    expect(sent).toHaveLength(6)
+    expect(sent).toHaveLength(7)
     expect(sent[0]).toMatch(/^select .* from "event_series" where /)
+    // The rows the DELETE is about to remove, for the sharing set on them by hand.
+    expect(sent[1]).toMatch(/^select .* from "events" where /)
     // The series row is written only while it holds the rule it was read
     // with (#851), and the batch's next statement, before any occurrence
     // write, fails it when another transaction wrote the row instead.
-    expect(sent.slice(1, 4)).toEqual([
+    expect(sent.slice(2, 5)).toEqual([
       BATCH,
       expect.stringMatching(
         /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \?\)\) returning /,
       ),
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])
-    expect(proxy.calls[3]!.params).toEqual([SERIES, USER])
-    expect(sent[4]).toMatch(/^delete from "events" where /)
-    expect(sent[5]).toMatch(/^insert into "events" /)
+    expect(proxy.calls[4]!.params).toEqual([SERIES, USER])
+    expect(sent[5]).toMatch(/^delete from "events" where /)
+    expect(sent[6]).toMatch(/^insert into "events" /)
     // The stored mark is the plan's: where the rows inserted in the same batch end.
-    expect(proxy.calls[2]!.params).toContain(PLANNED_MARK.toISOString())
-    expect(proxy.calls[5]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
+    expect(proxy.calls[3]!.params).toContain(PLANNED_MARK.toISOString())
+    expect(proxy.calls[6]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
   })
 
   it('with nothing to rebuild, the batch is the series row, its commit point and the DELETE', async () => {
@@ -680,6 +682,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     })
 
     expect(statements()).toEqual([
+      'select "id",',
       'select "id",',
       BATCH,
       'update "event_series"',

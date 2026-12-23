@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { asc, eq } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, users } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -19,6 +19,7 @@ import { updateSeriesFor } from '@/server/core/series'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '5a000000-0000-4000-8000-000000001100'
+const OTHER = '5a000000-0000-4000-8000-000000001199'
 const ZONE = 'America/New_York'
 const MINUTES_PER_HOUR = 60
 const HOUR_MS = 3_600_000
@@ -250,6 +251,112 @@ describe('a block switched off reaches the rows that weekday’s sessions are ma
 
     const kept = ['n1 shared', 'n2 shared', 'not written']
     expect(await blocksOf(id)).toEqual(Object.fromEntries(ROWS.map(({ name }) => [name, kept])))
+  })
+})
+
+type RowChange = Partial<(typeof events)['$inferInsert']>
+
+/** The series with `rows` set by hand on the named ones, each still stamped long ago. */
+async function seedByHand(rows: Partial<Record<RowName, RowChange>>, stored: Stored = {}) {
+  const id = await seed(stored)
+  for (const [name, change] of Object.entries(rows)) {
+    await db
+      .update(events)
+      .set({ ...change, updatedAt: OLD_STAMP })
+      .where(and(eq(events.seriesId, id), eq(events.description, name)))
+  }
+  return id
+}
+
+/** Each row's level and the parts it shares, and whether the save wrote the row. */
+async function sharingOf(seriesId: string): Promise<Record<string, string>> {
+  const rows = await rowsOf(seriesId)
+  return Object.fromEntries(
+    rows.map((row) => [
+      row.description,
+      [
+        row.visibility,
+        ...(row.locationVisible ? ['location'] : []),
+        ...(row.descriptionVisible ? ['description'] : []),
+        ...row.details.filter((block) => block.shared).map((block) => block.id),
+        row.updatedAt.getTime() === OLD_STAMP.getTime() ? '(not written)' : '(written)',
+      ].join(' '),
+    ]),
+  )
+}
+
+const onEveryRow = (sharing: string) => Object.fromEntries(ROWS.map(({ name }) => [name, sharing]))
+
+describe('each part a save makes stricter', () => {
+  it.each([
+    ['the location', { locationVisible: false }, 'friends description (written)'],
+    ['the description', { descriptionVisible: false }, 'friends location (written)'],
+  ])('%s switched off goes off on every row', async (_, change, expected) => {
+    const id = await seed({})
+
+    await save(id, change)
+
+    expect(await sharingOf(id)).toEqual(onEveryRow(expected))
+  })
+
+  it('a row that one part of the save reaches keeps what it has stricter in the others', async () => {
+    const id = await seedByHand({
+      // Reached by the location alone, by the description alone and by the level alone.
+      'past Sunday': { visibility: 'private', descriptionVisible: false },
+      'past Monday, done': { visibility: 'private', locationVisible: false },
+      'next Sunday': { locationVisible: false, descriptionVisible: false },
+      'next Monday': {
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+      },
+    })
+
+    await save(id, { visibility: 'busy', locationVisible: false, descriptionVisible: false })
+
+    expect(await sharingOf(id)).toEqual({
+      'past Sunday': 'private (written)',
+      'past Monday, done': 'private (written)',
+      'next Sunday': 'busy (written)',
+      'next Monday': 'private (not written)',
+    })
+  })
+
+  it('the location and a block switched off together, on rows that share only one of them', async () => {
+    const id = await seedByHand(
+      {
+        'past Sunday': { details: [note('n1', false)] },
+        'next Monday': { locationVisible: false },
+      },
+      { details: [note('n1', true)] },
+    )
+
+    await save(id, { locationVisible: false, details: [note('n1', false)] })
+
+    expect(await sharingOf(id)).toEqual(onEveryRow('friends description (written)'))
+  })
+
+  it('leaves another person’s event that names the same series', async () => {
+    const id = await seed({})
+    await db
+      .insert(users)
+      .values({ id: OTHER, email: 'pg-other@example.test', name: 'Other', username: 'pg_other' })
+    const [theirs] = await db
+      .insert(events)
+      .values({
+        userId: OTHER,
+        seriesId: id,
+        title: 'Reading',
+        visibility: 'friends',
+        locationVisible: true,
+        startAt: sessionStart(THIS_YEAR + YEARS_AHEAD, MONDAY),
+        updatedAt: OLD_STAMP,
+      })
+      .returning()
+
+    await save(id, { visibility: 'private', locationVisible: false })
+
+    expect(await db.select().from(events).where(eq(events.id, theirs!.id))).toEqual([theirs])
   })
 })
 

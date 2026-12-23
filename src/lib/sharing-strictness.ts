@@ -50,3 +50,43 @@ export function sharingCut(before: Sharing, after: Sharing): SharingCut | null {
     cut.visibility !== null || cut.locationOff || cut.descriptionOff || cut.blockIds.length > 0
   return stricter ? cut : null
 }
+
+/**
+ * `planned`, holding what a person made stricter on `row` by hand: a level
+ * stricter than the series' own `before` the save, a share off or a block
+ * unshared where the series had it on. A row at the series' old sharing, or
+ * looser, takes the plan's. Blocks are matched by id, and their text, order
+ * and number are the plan's.
+ */
+export function keepHandCuts<T extends Sharing>(row: Sharing, before: Sharing, planned: T): T {
+  const wasShared = new Set(before.details.filter((block) => block.shared).map(({ id }) => id))
+  const offByHand = new Set(
+    row.details.filter((block) => !block.shared && wasShared.has(block.id)).map(({ id }) => id),
+  )
+  return {
+    ...planned,
+    visibility: isStricter(row.visibility, before.visibility)
+      ? stricterOf(row.visibility, planned.visibility)
+      : planned.visibility,
+    locationVisible: planned.locationVisible && (row.locationVisible || !before.locationVisible),
+    descriptionVisible:
+      planned.descriptionVisible && (row.descriptionVisible || !before.descriptionVisible),
+    details: planned.details.map((block) =>
+      offByHand.has(block.id) ? { ...block, shared: false } : block,
+    ),
+  }
+}
+
+/**
+ * Whether `change` shares any part more than `before` did. A block only one of
+ * the two has is neither: no session has it unshared by hand.
+ */
+export function loosensSharing(before: Sharing, change: Partial<Sharing>): boolean {
+  const unshared = new Set(before.details.filter((block) => !block.shared).map(({ id }) => id))
+  return (
+    (change.visibility !== undefined && isStricter(before.visibility, change.visibility)) ||
+    (change.locationVisible === true && !before.locationVisible) ||
+    (change.descriptionVisible === true && !before.descriptionVisible) ||
+    (change.details ?? []).some((block) => block.shared && unshared.has(block.id))
+  )
+}

@@ -403,6 +403,9 @@ function gapSubmit(): MockEventFormValues {
 // A minimal edit (all optional fields omitted) → exercises the ?? fallbacks.
 const STUB_EDIT_VALUES_MIN: MockEventFormValues = { title: 'Minimal edit' }
 
+/** What `event-form-save-changed` sends over an untouched save; each test sets its own. */
+let changedValues: Partial<MockEventFormValues> = {}
+
 // evt-1 renamed and nothing else changed: the edit a weekday's own write can hold.
 const STUB_RENAMED_VALUES: MockEventFormValues = {
   title: 'Long run',
@@ -1052,6 +1055,14 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         </button>
         <button type="button" onClick={() => props.onSubmit(untouchedSubmit(props.initialValues))}>
           event-form-save-untouched
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.onSubmit({ ...untouchedSubmit(props.initialValues), ...changedValues })
+          }
+        >
+          event-form-save-changed
         </button>
         <button type="button" onClick={() => props.onSubmit(gapSubmit())}>
           event-form-save-gap
@@ -4047,6 +4058,100 @@ describe('CalendarClient — This event / All in series', () => {
     await user.click(screen.getByRole('button', { name: 'All in series' }))
 
     await expectStaleNotice()
+  })
+
+  // Sharing changes reach the series' sessions, but for the ones set more
+  // private by hand: the question says so when the save shares more.
+  describe('the line about sessions made more private', () => {
+    const LINE = 'Sessions you made more private stay that way.'
+    const N1 = { id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }
+    const N2 = { id: 'n2', kind: 'note' as const, text: 'Water', shared: true }
+    /** evt-1 with something to share more and something to share less in every part. */
+    const STORED = {
+      visibility: 'friends' as const,
+      locationVisible: true,
+      descriptionVisible: false,
+      details: [N1, N2],
+    }
+
+    function renderStored(stored: Partial<typeof STORED> = {}): void {
+      render(
+        <CalendarClient
+          date={WEEK_START}
+          events={SERIES_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, ...STORED, ...stored } : e))}
+          wakeHour={9}
+          sleepHour={17}
+          dayWindows={DAY_WINDOWS}
+          use24h={false}
+          defaultVisibility="busy"
+          shareDetailsByDefault
+        />,
+      )
+    }
+
+    async function questionFor(
+      change: Partial<MockEventFormValues>,
+      stored?: Partial<typeof STORED>,
+    ): Promise<HTMLElement> {
+      changedValues = change
+      const user = userEvent.setup()
+      renderStored(stored)
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(screen.getByRole('button', { name: 'event-form-save-changed' }))
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(EDIT_QUESTION)
+      return question
+    }
+
+    it.each<{ readonly name: string; readonly change: Partial<MockEventFormValues> }>([
+      { name: 'a looser level', change: { visibility: 'public' } },
+      { name: 'a share switched on', change: { descriptionVisible: true } },
+      { name: 'a block now shared', change: { details: [{ ...N1, shared: true }, N2] } },
+      {
+        name: 'one part looser beside a stricter one',
+        change: { visibility: 'private', descriptionVisible: true },
+      },
+    ])('is there for $name', async ({ change }) => {
+      expect(await questionFor(change)).toHaveTextContent(LINE)
+    })
+
+    it('is there for a location switched on', async () => {
+      const question = await questionFor({ locationVisible: true }, { locationVisible: false })
+
+      expect(question).toHaveTextContent(LINE)
+    })
+
+    it.each<{ readonly name: string; readonly change: Partial<MockEventFormValues> }>([
+      {
+        name: 'sharing less',
+        change: {
+          visibility: 'busy',
+          locationVisible: false,
+          details: [N1, { ...N2, shared: false }],
+        },
+      },
+      { name: 'a new title', change: { title: 'Long run' } },
+      {
+        name: 'a new shared block and a removed one',
+        change: { details: [N2, { ...N2, id: 'n3' }] },
+      },
+      {
+        name: 'a block with new text and the same sharing',
+        change: { details: [{ ...N1, text: 'Bring tape' }, N2] },
+      },
+    ])('is not there for $name', async ({ change }) => {
+      expect(await questionFor(change)).not.toHaveTextContent(LINE)
+    })
+
+    it('is not there for a move', async () => {
+      const user = userEvent.setup()
+      renderStored()
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(MOVE_QUESTION)
+      expect(question).not.toHaveTextContent(LINE)
+    })
   })
 })
 

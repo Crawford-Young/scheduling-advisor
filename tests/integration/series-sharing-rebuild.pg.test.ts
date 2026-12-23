@@ -1,0 +1,284 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+
+// What a session set more private by hand keeps when a rule change replaces it,
+// against a real Postgres (docs/agents/testing-and-qa.md, "Postgres integration
+// tests"). Every edit here moves the session from 22:00 to 18:00 in New York:
+// the same day there, two days in UTC, so sessions match only on the series'
+// own calendar. Only `next/cache` and `server-only` are mocked.
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+
+import { eq } from 'drizzle-orm'
+import { db } from '@/db'
+import { events } from '@/db/schema'
+import type { Sharing } from '@/lib/sharing-strictness'
+import { updateSeriesFor } from '@/server/core/series'
+import { updateSeriesDayFor } from '@/server/core/series-edit'
+import {
+  at,
+  dayOf,
+  FRIENDS,
+  NEW_HOUR,
+  NEW_START_MINUTES,
+  note,
+  OWNER,
+  resetOwner,
+  seedSeries,
+  sessionOn,
+  sessionsOf,
+  sharesOn,
+  START_HOUR,
+  weekdayOf,
+} from './series-sharing-fixture'
+
+const HOUR_MS = 3_600_000
+/** The session an "Every <Weekday>" edit is made on; every other day named here is its weekday too. */
+const EDITED = 3
+const HAND = 10
+const PLAIN = 17
+const HAND_TOO = 24
+/** Next to `HAND`, on another weekday: a day read in UTC would hand it `HAND`'s sharing. */
+const DAY_AFTER = 11
+
+const ALL = 'friends location description n1 n2'
+
+beforeAll(resetOwner)
+
+async function changeRule(seriesId: string, change: Record<string, unknown> = {}): Promise<void> {
+  expect(
+    await updateSeriesFor(OWNER, { id: seriesId, startMinutes: NEW_START_MINUTES, ...change }),
+  ).toHaveProperty('data')
+}
+
+/** The two edits that remove sessions and plan new ones in their place. */
+const REBUILDS = [
+  { name: 'a rule change', rebuild: (seriesId: string) => changeRule(seriesId) },
+  {
+    name: 'an "Every <Weekday>" time change',
+    rebuild: async (seriesId: string) => {
+      const edited = await sessionOn(seriesId, EDITED)
+      expect(
+        await updateSeriesDayFor(OWNER, {
+          eventId: edited.id,
+          startAt: at(EDITED, NEW_HOUR).toISOString(),
+          endAt: new Date(at(EDITED, NEW_HOUR).getTime() + HOUR_MS).toISOString(),
+        }),
+      ).toHaveProperty('data')
+    },
+  },
+] as const
+
+interface HandCase {
+  readonly name: string
+  readonly series?: Partial<Sharing>
+  readonly byHand: Partial<Sharing>
+  readonly kept: string
+}
+
+/** What a person set on one session, and what the session planned in its place shares. */
+const HAND_CASES: readonly HandCase[] = [
+  {
+    name: 'a stricter level',
+    byHand: { visibility: 'private' },
+    kept: 'private location description n1 n2',
+  },
+  {
+    name: 'the location off',
+    byHand: { locationVisible: false },
+    kept: 'friends description n1 n2',
+  },
+  {
+    name: 'the description off',
+    byHand: { descriptionVisible: false },
+    kept: 'friends location n1 n2',
+  },
+  {
+    name: 'one block unshared, the blocks in another order',
+    byHand: { details: [note('n2', false), note('n1', true)] },
+    kept: 'friends location description n1',
+  },
+  {
+    name: 'every part at once',
+    byHand: {
+      visibility: 'busy',
+      locationVisible: false,
+      descriptionVisible: false,
+      details: [note('n1', false), note('n2', false)],
+    },
+    kept: 'busy',
+  },
+  {
+    name: 'a stricter level and a looser share: only the stricter part is kept',
+    series: { locationVisible: false },
+    byHand: { visibility: 'private', locationVisible: true },
+    kept: 'private description n1 n2',
+  },
+]
+
+describe.each(REBUILDS)('$name', ({ rebuild }) => {
+  it.each(HAND_CASES)(
+    'keeps what a session has more private by hand: $name',
+    async ({ series, byHand, kept }) => {
+      const seriesId = await seedSeries({
+        series,
+        byHand: { [HAND]: { ...byHand, details: [...(byHand.details ?? FRIENDS.details)] } },
+      })
+      const before = await sessionOn(seriesId, HAND)
+
+      await rebuild(seriesId)
+
+      const after = await sessionOn(seriesId, HAND)
+      // A new row at the new time, not the old one left in place.
+      expect(after.id).not.toBe(before.id)
+      expect(after.startAt).toEqual(at(HAND, NEW_HOUR))
+      const rest = series?.locationVisible === false ? 'friends description n1 n2' : ALL
+      expect(await sharesOn(seriesId, [HAND, DAY_AFTER, PLAIN, HAND_TOO])).toEqual({
+        [HAND]: kept,
+        [DAY_AFTER]: rest,
+        [PLAIN]: rest,
+        [HAND_TOO]: rest,
+      })
+    },
+  )
+
+  it('gives a session opened up by hand the series’ sharing', async () => {
+    const seriesId = await seedSeries({
+      series: { locationVisible: false, details: [note('n1', false), note('n2', true)] },
+      byHand: { [HAND]: { ...FRIENDS, visibility: 'public', details: [...FRIENDS.details] } },
+    })
+
+    await rebuild(seriesId)
+
+    expect(await sharesOn(seriesId, [HAND, PLAIN])).toEqual({
+      [HAND]: 'friends description n2',
+      [PLAIN]: 'friends description n2',
+    })
+  })
+
+  it('two sessions on one day: the new one takes the stricter of both, part by part', async () => {
+    const seriesId = await seedSeries({
+      byHand: { [HAND]: { visibility: 'private', details: [note('n1', false), note('n2', true)] } },
+    })
+    const first = await sessionOn(seriesId, HAND)
+    await db.insert(events).values({
+      ...first,
+      id: undefined,
+      // Generated at the series' own time as well: an earlier edit can leave such a pair.
+      visibility: 'busy',
+      locationVisible: false,
+      details: [note('n1', true), note('n2', false)],
+    })
+
+    await rebuild(seriesId)
+
+    expect(await sharesOn(seriesId, [HAND, PLAIN])).toEqual({
+      [HAND]: 'private description',
+      [PLAIN]: ALL,
+    })
+  })
+})
+
+describe('a rule change that also changes what the series shares', () => {
+  it('looser: sessions at the old level or looser follow, the ones set stricter stay', async () => {
+    const seriesId = await seedSeries({
+      series: { visibility: 'busy', locationVisible: false, details: [note('n1', true)] },
+      byHand: {
+        [EDITED]: { visibility: 'friends' },
+        [HAND]: { visibility: 'private', descriptionVisible: false },
+        [HAND_TOO]: { details: [note('n1', false)] },
+      },
+    })
+
+    await changeRule(seriesId, { visibility: 'public', locationVisible: true })
+
+    expect(await sharesOn(seriesId, [EDITED, HAND, PLAIN, HAND_TOO])).toEqual({
+      [EDITED]: 'public location description n1',
+      [HAND]: 'private location n1',
+      [PLAIN]: 'public location description n1',
+      [HAND_TOO]: 'public location description',
+    })
+  })
+
+  it('stricter: every session is at least as strict, and one stricter still stays', async () => {
+    const seriesId = await seedSeries({
+      byHand: {
+        [EDITED]: { visibility: 'public' },
+        [HAND]: { visibility: 'private', locationVisible: false },
+      },
+    })
+
+    await changeRule(seriesId, {
+      visibility: 'busy',
+      details: [note('n1', false), note('n2', true)],
+    })
+
+    expect(await sharesOn(seriesId, [EDITED, HAND, PLAIN])).toEqual({
+      [EDITED]: 'busy location description n2',
+      [HAND]: 'private description n2',
+      [PLAIN]: 'busy location description n2',
+    })
+  })
+
+  it('blocks replaced: one unshared by hand takes the new text and stays unshared', async () => {
+    const seriesId = await seedSeries({
+      byHand: { [HAND]: { details: [note('n1', false), note('n2', true)] } },
+    })
+    const rewritten = { ...note('n1', true), text: 'Two laps' }
+
+    await changeRule(seriesId, { details: [note('n3', true), rewritten] })
+
+    expect((await sessionOn(seriesId, HAND)).details).toEqual([
+      note('n3', true),
+      { ...rewritten, shared: false },
+    ])
+    expect((await sessionOn(seriesId, PLAIN)).details).toEqual([note('n3', true), rewritten])
+  })
+
+  it('a weekday with its own blocks is compared with those', async () => {
+    const own = [note('w1', true), note('w2', false)]
+    const seriesId = await seedSeries()
+    expect(
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        dayVariants: [{ weekday: weekdayOf(HAND), details: own }],
+        startMinutes: NEW_START_MINUTES - 1,
+      }),
+    ).toHaveProperty('data')
+    await db
+      .update(events)
+      .set({ details: [note('w1', false), note('w2', false)] })
+      .where(eq(events.id, (await sessionOn(seriesId, HAND)).id))
+
+    await changeRule(seriesId)
+
+    expect(await sharesOn(seriesId, [HAND, PLAIN, DAY_AFTER])).toEqual({
+      [HAND]: 'friends location description',
+      [PLAIN]: 'friends location description w1',
+      [DAY_AFTER]: ALL,
+    })
+  })
+})
+
+describe('days that are not rebuilt one for one', () => {
+  it('a day the new rule no longer has goes, and its sharing reaches no other day', async () => {
+    const seriesId = await seedSeries({ byHand: { [HAND]: { visibility: 'private' } } })
+
+    await changeRule(seriesId, { freq: 'weekly', weekdays: [weekdayOf(DAY_AFTER)] })
+
+    const upcoming = (await sessionsOf(seriesId)).filter((row) => dayOf(row.startAt!) > 0)
+    expect(upcoming.map((row) => dayOf(row.startAt!))).not.toContain(HAND)
+    expect(upcoming.length).toBeGreaterThan(1)
+    expect(new Set(upcoming.map((row) => row.visibility))).toEqual(new Set(['friends']))
+  })
+
+  it('"Every <Weekday>" leaves the other weekdays’ sessions as they were', async () => {
+    const seriesId = await seedSeries({ byHand: { [DAY_AFTER]: { visibility: 'private' } } })
+    const before = await sessionOn(seriesId, DAY_AFTER)
+
+    await REBUILDS[1].rebuild(seriesId)
+
+    expect(await sessionOn(seriesId, DAY_AFTER)).toEqual(before)
+    expect(before.startAt).toEqual(at(DAY_AFTER, START_HOUR))
+  })
+})

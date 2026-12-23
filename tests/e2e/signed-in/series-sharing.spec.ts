@@ -16,13 +16,15 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { openAfterFirstLoad } from '../support/first-load'
 
 // Sharing changes reach a series' sessions: a series saved on /events with a
 // stricter level, or a share switched off, passes that on to every session it
-// has. The unit suites mock the database, so the stored rows are proven here.
-// Each test signs in as its own fresh user, whose sessions stand whole days
-// from the seeding day (none within a day of now), so no test depends on the
-// hour or the weekday it runs at.
+// has. A session made more private by hand stays that way through a new time
+// and through "All in series" from the calendar. The unit suites mock the
+// database, so the stored rows are proven here. Each test signs in as its own
+// fresh user, whose sessions stand whole days from the seeding day (none within
+// a day of now), so no test depends on the hour or the weekday it runs at.
 const db = drizzle(neon(E2E_DATABASE_URL), { schema })
 
 const DAY_MS = 86_400_000
@@ -184,13 +186,13 @@ const test = base.extend<{ readonly owner: SharingUser }>({
   ],
 })
 
-/** Every event of the user by id, whole rows, earliest first. */
+/** Every event of the user by id, whole rows, earliest first; two at one time go by id. */
 async function rowsOf(owner: SharingUser): Promise<Map<string, EventRow>> {
   const rows = await db
     .select()
     .from(schema.events)
     .where(eq(schema.events.userId, owner.id))
-    .orderBy(asc(schema.events.startAt))
+    .orderBy(asc(schema.events.startAt), asc(schema.events.id))
   return new Map(rows.map((row) => [row.id, row]))
 }
 
@@ -224,6 +226,14 @@ function unshared(row: EventRow): Record<string, unknown> {
 
 function sharedFlags(row: EventRow): readonly (readonly [string, boolean])[] {
   return row.details.map((block) => [block.id, block.shared] as const)
+}
+
+/** Makes the session already private by hand hide a block too. */
+async function hideOneBlockByHand(owner: SharingUser): Promise<void> {
+  await db
+    .update(schema.events)
+    .set({ details: [note('n1', false), note('n2', true)] })
+    .where(eq(schema.events.id, owner.sessions.hiddenByHand))
 }
 
 /** Opens the series' edit dialog, runs `edit`, and saves it. */
@@ -401,6 +411,9 @@ test('a stricter level and a share off reach the sessions a new start time keeps
   const rebuilt = ofSeries.filter((row) => !kept.includes(row.id))
   expect(rebuilt.length).toBeGreaterThan(0)
   for (const row of rebuilt) expect(row.startAt?.getUTCHours()).toBe(EDITED_START_HOUR)
+  expect(bySession(owner, after, KEPT_ON_REBUILD, (row) => row.visibility)).toEqual(
+    Object.fromEntries(KEPT_ON_REBUILD.map((name) => [name, 'busy'])),
+  )
   // Kept or rebuilt, no session is looser than the series now is.
   for (const row of ofSeries) {
     const label = `${row.startAt?.toISOString()} ${row.status}`
@@ -421,4 +434,93 @@ test('a looser level at /events touches no existing session', async ({ page, own
   await expectSeries(owner, { visibility: 'public' })
 
   expect(await rowsOf(owner)).toEqual(before)
+})
+
+test('a new start time keeps the session made more private by hand that way', async ({
+  page,
+  owner,
+}) => {
+  await hideOneBlockByHand(owner)
+
+  await editSeries(page, owner, async (dialog) => {
+    const startHour = dialog.getByRole('spinbutton', { name: 'Start time hour' })
+    await startHour.fill(String(EDITED_START_HOUR))
+    await startHour.press('Tab')
+  })
+  await expectSeries(owner, { startMinutes: EDITED_START_HOUR * MINUTES_PER_HOUR })
+
+  const after = await rowsOf(owner)
+  const kept = KEPT_ON_REBUILD.map((name) => owner.sessions[name])
+  const rebuilt = [...after.values()].filter(
+    (row) => row.seriesId === owner.seriesId && !kept.includes(row.id),
+  )
+  const today = new Date()
+  const hiddenDay = new Date(
+    Date.UTC(
+      today.getUTCFullYear(),
+      today.getUTCMonth(),
+      today.getUTCDate() + SESSION_DAYS.hiddenByHand,
+      EDITED_START_HOUR,
+    ),
+  ).toISOString()
+  const strict = rebuilt.filter((row) => row.startAt?.toISOString() === hiddenDay)
+  expect(strict.map((row) => ({ level: row.visibility, blocks: sharedFlags(row) }))).toEqual([
+    {
+      level: 'private',
+      blocks: [
+        ['n1', false],
+        ['n2', true],
+      ],
+    },
+  ])
+  // Every other new session, the opened-up one's day included, has the series' own.
+  const others = rebuilt.filter((row) => !strict.includes(row))
+  expect(others.length).toBeGreaterThan(1)
+  expect(new Set(others.map((row) => row.visibility))).toEqual(new Set(['friends']))
+})
+
+test('"All in series" sharing more says so, and leaves the session made more private', async ({
+  page,
+  owner,
+}) => {
+  const before = await rowsOf(owner)
+  // A day with no other event, so its one chip is the session to edit.
+  const day = rowOf(before, owner.sessions.checkedIn).startAt!.toISOString().slice(0, 10)
+  await openAfterFirstLoad(page, `/calendar?view=day&date=${day}`)
+  const region = page.getByRole('region', { name: 'Day calendar' })
+
+  // The day view's chip names the location between the title and the time.
+  await region
+    .getByRole('button', { name: new RegExp(`^${TITLE}`) })
+    .getByText(TITLE, { exact: true })
+    .click()
+  // The popover's Edit is the library's short form; its Save opens the full dialog.
+  const popover = page.getByRole('dialog', { name: TITLE, exact: true })
+  await popover.getByRole('button', { name: 'Edit', exact: true }).click()
+  await popover.getByRole('button', { name: 'Save', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  await expect(dialog).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
+  await pickLevel(page, dialog, 'Public')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+
+  const question = page.getByRole('alertdialog', { name: 'This event repeats' })
+  await expect(question).toHaveAccessibleDescription(
+    /Sessions you made more private stay that way\.$/,
+  )
+  await question.getByRole('button', { name: 'All in series' }).click()
+  await expectSeries(owner, { visibility: 'public' })
+
+  const after = await rowsOf(owner)
+  expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual({
+    pastPending: 'friends',
+    pastCompleted: 'friends',
+    plain: 'public',
+    fixed: 'public',
+    checkedIn: 'public',
+    completedAhead: 'friends',
+    openedByHand: 'public',
+    hiddenByHand: 'private',
+  })
+  expect([...after.values()].map(unshared)).toEqual([...before.values()].map(unshared))
+  expect(rowOf(after, owner.oneOffId)).toEqual(rowOf(before, owner.oneOffId))
 })

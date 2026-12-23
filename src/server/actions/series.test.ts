@@ -1325,6 +1325,8 @@ describe('updateSeries', () => {
   it('rule edit (weekdays change) sends the rule, the future-pending DELETE and the rebuilt rows in ONE batch (#295)', async () => {
     const current = seriesRow({ weekdays: [1, 3, 5] })
     mockSelectLimit.mockResolvedValueOnce([current])
+    // The second read, of the rows the DELETE is about to remove, finds none.
+    mockSelectWhere.mockReturnValueOnce({ limit: mockSelectLimit }).mockReturnValueOnce([])
     const updatedRow = seriesRow({ weekdays: [2, 4] })
     mockUpdateReturning.mockResolvedValueOnce([updatedRow])
     const rebuilt = [{ seriesId: VALID_ID, startAt: new Date('2026-03-03T09:00:00.000Z') }]

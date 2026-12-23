@@ -65,6 +65,7 @@ import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
 import { importNoteApplies } from '@/lib/google-import'
+import { loosensSharing } from '@/lib/sharing-strictness'
 import {
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
@@ -689,34 +690,45 @@ export function CalendarClient({
     )
     // The library asked "Edit anyway?" before opening a locked event.
     const allowFixed = target.locked === true ? { allowFixed: true } : {}
-    void seriesScope.ask({ title: target.title, action: 'edit', weekday }).then((scope) => {
-      if (scope === null) resyncNow()
-      else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
-        toast.error(TIME_GAP_ERROR)
-        resyncNow()
-      } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted, keepDraft)
-      else if (scope === 'day') {
-        // No allDay: the weekday's write keeps the timed row timed.
-        const { startAt, endAt, wallClockSlot, fields } = seriesEdit
-        saveSeriesDay(
-          { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
-          EDIT_FAILED,
-          keepDraft,
-        )
-      } else {
-        const { fields, ...time } = seriesEdit
-        saveAllInSeries(
-          {
-            eventId: target.id,
-            ...time,
-            ...(Object.keys(fields).length > 0 ? { fields } : {}),
-            ...allowFixed,
-          },
-          EDIT_FAILED,
-          keepDraft,
-        )
-      }
-    })
+    const loosens = loosensSharing(
+      {
+        visibility: persisted!.visibility,
+        locationVisible: persisted!.locationVisible ?? false,
+        descriptionVisible: persisted!.descriptionVisible ?? false,
+        details: persisted!.details ?? [],
+      },
+      seriesEdit.fields,
+    )
+    void seriesScope
+      .ask({ title: target.title, action: 'edit', weekday, loosens })
+      .then((scope) => {
+        if (scope === null) resyncNow()
+        else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
+          toast.error(TIME_GAP_ERROR)
+          resyncNow()
+        } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted, keepDraft)
+        else if (scope === 'day') {
+          // No allDay: the weekday's write keeps the timed row timed.
+          const { startAt, endAt, wallClockSlot, fields } = seriesEdit
+          saveSeriesDay(
+            { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
+            EDIT_FAILED,
+            keepDraft,
+          )
+        } else {
+          const { fields, ...time } = seriesEdit
+          saveAllInSeries(
+            {
+              eventId: target.id,
+              ...time,
+              ...(Object.keys(fields).length > 0 ? { fields } : {}),
+              ...allowFixed,
+            },
+            EDIT_FAILED,
+            keepDraft,
+          )
+        }
+      })
   }
 
   // The single-event save: one updateEvent call. `seededFixed` is the stored
