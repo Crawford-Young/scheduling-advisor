@@ -2297,6 +2297,180 @@ describe('a Google update never loosens a session', () => {
       expect(generation!.keptDays).toEqual(new Set([utcDay(checked)]))
     },
   )
+
+  describe('after a Google zone change (stored in UTC, now New York)', () => {
+    const zoneChanged = (events: [string, TargetEvent][]) =>
+      planSync(
+        state({
+          firstSync: false,
+          items: [{ ...GYM, etag: '"new"' }],
+          links: map<LinkRow>([['gym0001', master]]),
+          series: map([['s1', seriesRow('s1', { timeZone: 'UTC' })]]),
+          events: new Map(events),
+        }),
+      )
+    const generated = (iso: string) => ({
+      userId: 'u1',
+      seriesId: 's1',
+      title: 'Gym',
+      startAt: at(iso),
+      endAt: at(iso),
+      ...shared,
+      details: [],
+    })
+    const mark = { generatedThrough: at('2027-03-02T00:00:00Z') }
+
+    it('holds each generated row to the stricter of its old-zone and new-zone days', () => {
+      // 02:00 UTC is the day before in New York.
+      const plan = zoneChanged([
+        s1('late', '2027-01-12T02:00:00Z', { ...shared, visibility: 'private' }),
+        s1('open', '2027-01-13T02:00:00Z', shared),
+      ])
+      const rows = [
+        // The hand-hidden instant itself.
+        generated('2027-01-12T02:00:00Z'),
+        // The open instant: its old-zone day is open, and so is its new-zone day.
+        generated('2027-01-13T02:00:00Z'),
+        // Open in New York, hidden in UTC: a neighbouring day comes out stricter.
+        generated('2027-01-12T12:00:00Z'),
+        // A floor on its old-zone day only, then on its new-zone day only.
+        generated('2027-01-13T12:00:00Z'),
+        generated('2027-01-11T12:00:00Z'),
+        // A day no removed row stood on in either zone: the strictest floor.
+        generated('2027-01-20T12:00:00Z'),
+      ]
+      const out = withGenerations(plan, new Map([['s1', { rows, ...mark }]]))
+      expect(out.eventInserts.slice(plan.eventInserts.length).map((row) => row.visibility)).toEqual(
+        ['private', 'public', 'private', 'public', 'private', 'private'],
+      )
+    })
+
+    it('puts no row on a kept row’s day in either zone', () => {
+      // Checked in at 02:00 UTC on the 14th: the 13th in New York.
+      const checked = '2027-01-14T02:00:00Z'
+      const plan = zoneChanged([s1('checked', checked, { ...shared, checkedIn: true })])
+      const [generation] = plan.generations
+      // Generation skips the kept row's day in the new zone, the zone it walks.
+      expect(generationOptions(generation!, NOW)).toMatchObject({
+        skipLocalDays: localDayKeys(TZ, [at(checked).getTime()]),
+      })
+      // And the plan drops a row on its day in the stored zone.
+      const sameUtcDay = generated('2027-01-14T12:00:00Z')
+      const nextDay = generated('2027-01-15T12:00:00Z')
+      const out = withGenerations(plan, new Map([['s1', { rows: [sameUtcDay, nextDay], ...mark }]]))
+      expect(out.eventInserts.slice(plan.eventInserts.length)).toEqual([nextDay])
+    })
+  })
+})
+
+describe("Google's private flag holds a master's hand-loosened rows", () => {
+  const at = (iso: string): Date => new Date(iso)
+  const SLOT = '2027-02-01T12:00:00Z'
+  const open = { visibility: 'public', editedSinceSync: true } as const
+  const privately = { id: 'i1', fields: { visibility: 'private' }, adoption: true }
+
+  describe('an adopted fallback instance', () => {
+    const adopt = (fields: Partial<TargetEvent>, visibility?: string) =>
+      planSync(
+        state({
+          firstSync: false,
+          items: [{ ...GYM, etag: '"new"', ...(visibility ? { visibility } : {}) }],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'fallback' })],
+            [
+              'gym0001_x',
+              link('gym0001_x', {
+                kind: 'instance',
+                eventId: 'i1',
+                recurringEventId: 'gym0001',
+                originalStartAt: at(SLOT),
+              }),
+            ],
+          ]),
+          events: map([['i1', event('i1', fields)]]),
+        }),
+      )
+
+    it('the person made public becomes private when Google marks the master private', () => {
+      const p = adopt(open, 'private')
+      expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId: p.seriesInserts[0]!.id }])
+      expect(p.eventUpdates).toEqual([privately])
+    })
+
+    it('a row read without its level is held too', () => {
+      expect(adopt({ editedSinceSync: true }, 'confidential').eventUpdates).toEqual([privately])
+    })
+
+    it('a row already private, one the sync may not change, or no Google flag: no update', () => {
+      expect(adopt({ visibility: 'private' }, 'private').eventUpdates).toEqual([])
+      expect(adopt({ ...open, fixed: true }, 'private').eventUpdates).toEqual([])
+      expect(adopt(open).eventUpdates).toEqual([])
+    })
+  })
+
+  describe("a series' override rows in a later sync", () => {
+    const CHILD_SLOT = '2027-01-11T12:00:00Z'
+    const child: GoogleEvent = {
+      id: 'gym0001_child',
+      etag: '"child-new"',
+      status: 'confirmed',
+      summary: 'Gym, moved',
+      recurringEventId: 'gym0001',
+      originalStartTime: { dateTime: CHILD_SLOT },
+      start: { dateTime: '2027-01-11T14:00:00Z' },
+      end: { dateTime: '2027-01-11T15:00:00Z' },
+    }
+    const override = (id: string, eventId: string | null, fields: Partial<LinkRow> = {}) =>
+      link(id, {
+        kind: 'override',
+        eventId,
+        recurringEventId: 'gym0001',
+        originalStartAt: at(SLOT),
+        ...fields,
+      })
+    const later = (items: GoogleEvent[], seriesFields: Partial<SeriesRow> = {}) =>
+      planSync(
+        state({
+          firstSync: false,
+          items,
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })],
+            ['ov1', override('ov1', 'i1')],
+            ['ov2', override('ov2', 'i2', { originalStartAt: at(CHILD_SLOT) })],
+            // Not held: a link with no row, a detached one, another master's, a cancel.
+            ['ov3', override('ov3', null)],
+            ['ov4', override('ov4', 'i4', { state: 'detached' })],
+            ['ov5', override('ov5', 'i5', { recurringEventId: 'other0001' })],
+            ['cx', link('cx', { kind: 'cancelled', seriesId: 's1', recurringEventId: 'gym0001' })],
+          ]),
+          series: map([['s1', seriesRow('s1', seriesFields)]]),
+          events: map(
+            ['i1', 'i2', 'i4', 'i5'].map((id) => [id, event(id, { ...open, seriesId: 's1' })]),
+          ),
+        }),
+      )
+
+    it('each row an override link names becomes private, a listed one in its own update', () => {
+      const p = later([
+        { ...GYM, etag: '"new"', visibility: 'private' },
+        { ...child, id: 'ov2' },
+      ])
+      expect(p.eventUpdates).toEqual([
+        expect.objectContaining({
+          id: 'i2',
+          fields: expect.objectContaining({ title: 'Gym, moved', visibility: 'private' }),
+        }),
+        privately,
+      ])
+      expect(p.eventUpdates[0]).not.toHaveProperty('adoption')
+    })
+
+    it('a series this run does not rewrite keeps its rows as they are', () => {
+      // A fixed series: its link is detached and nothing is rewritten.
+      const p = later([{ ...GYM, etag: '"new"', visibility: 'private' }], { fixed: true })
+      expect(p.eventUpdates).toEqual([])
+    })
+  })
 })
 
 describe('planSync: kind changes', () => {
@@ -3927,6 +4101,22 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
         ).toEqual(['s1'])
         expect(p.summary, label).toMatchObject({ updated: 1 })
       }
+    })
+
+    it("leaves its override rows' levels to the next etag change, as its own: the documented limit", () => {
+      const p = planSync(
+        later({
+          items: [{ ...GYM, visibility: 'private' }, OVERRIDE],
+          donors: [gymDonor({ exdates: importedExdates }), overrideDonor()],
+          series: map([['s1', stored()]]),
+          events: map([
+            ['e-ov', event('e-ov', { seriesId: 's1', startAt: soon, visibility: 'public' })],
+          ]),
+        }),
+      )
+      expect(p.seriesUpdates).toEqual([])
+      expect(linkOf(p, OVERRIDE.id!)).toMatchObject({ kind: 'override', eventId: 'e-ov' })
+      expect(p.eventUpdates.map((u) => [u.id, u.fields.visibility])).toEqual([['e-ov', undefined]])
     })
 
     it('rebuilds this calendar’s own series from a changed master whatever its schedule (#909 is donors only)', () => {

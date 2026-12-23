@@ -476,3 +476,256 @@ describe('a zone or weekday change keeps the sessions the person made stricter',
     expect(rows.filter((row) => row.visibility !== 'private' || row.locationVisible)).toEqual([])
   })
 })
+
+const MS_PER_MINUTE = 60_000
+/** The sessions' length in the zone-change cases. */
+const SESSION_MS = 30 * MS_PER_MINUTE
+const AUCKLAND = 'Pacific/Auckland'
+
+/** A weekly master at `start` (a local wall clock with its offset) in `timeZone`. */
+function weekly(id: string, start: string, timeZone: string, byDay: string): GoogleEvent {
+  const startAt = new Date(start)
+  return {
+    id,
+    etag: '"1"',
+    status: 'confirmed',
+    summary: 'Stretch',
+    description: 'Ten minutes',
+    location: 'Home',
+    iCalUID: `${id}@google.com`,
+    start: { dateTime: start, timeZone },
+    end: { dateTime: new Date(startAt.getTime() + SESSION_MS).toISOString(), timeZone },
+    recurrence: [`RRULE:FREQ=WEEKLY;BYDAY=${byDay}`],
+  }
+}
+
+/** The first sync of `item`, then the person shares the series and every session of it. */
+async function importSharedMaster(item: GoogleEvent, calendarZone: string): Promise<string> {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId: CAL,
+    summary: CAL,
+    timeZone: calendarZone,
+    accessRole: 'owner',
+    selected: true,
+  })
+  read.listGoogleEvents.mockResolvedValueOnce(listed([item], 'token-1'))
+  expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+  const seriesId = await seriesIdOf(item.id!)
+  await db
+    .update(eventSeries)
+    .set({ ...SERIES_SHARING, details: [...SHARED_NOTE] })
+    .where(eq(eventSeries.id, seriesId))
+  await db
+    .update(events)
+    .set({ ...SERIES_SHARING, details: [...SHARED_NOTE] })
+    .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+  return seriesId
+}
+
+/** The calendar date of an instant in `timeZone`. */
+function dateIn(timeZone: string, at: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone }).format(at)
+}
+
+/** The same instants: Monday to Friday 21:00 UTC is Tuesday to Saturday 10:00 in Auckland. */
+const EVENING_ID = 'share0004'
+const EVENING_UTC = weekly(EVENING_ID, '2027-01-04T21:00:00Z', 'UTC', 'MO,TU,WE,TH,FR')
+const EVENING_AUCKLAND = weekly(EVENING_ID, '2027-01-05T10:00:00+13:00', AUCKLAND, 'TU,WE,TH,FR,SA')
+/** Three sessions the person made stricter by hand, each its own way. */
+const HAND_SET: readonly (readonly [Date, Partial<Sharing>])[] = [
+  [new Date('2027-01-11T21:00:00Z'), { visibility: 'private' }],
+  [new Date('2027-01-12T21:00:00Z'), { visibility: 'busy' }],
+  [new Date('2027-01-13T21:00:00Z'), { locationVisible: false, descriptionVisible: false }],
+]
+
+describe('a Google zone change keeps each hand-set session on its own instant', () => {
+  it.each([
+    ['east, UTC to Auckland', EVENING_UTC, EVENING_AUCKLAND, 'UTC'],
+    ['west, Auckland to UTC', EVENING_AUCKLAND, EVENING_UTC, AUCKLAND],
+  ])('%s', async (_, first, changed, calendarZone) => {
+    const seriesId = await importSharedMaster(first, calendarZone)
+    for (const [at, sharing] of HAND_SET) {
+      const row = await rowAt(seriesId, at)
+      await db.update(events).set(sharing).where(eq(events.id, row.id))
+    }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([{ ...changed, etag: '"2"' }], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(HAND_SET.length)
+    expect(rows.every((row) => row.startAt!.getUTCHours() === 21)).toBe(true)
+    const handSet = new Map(HAND_SET.map(([at, sharing]) => [at.getTime(), sharing]))
+    expect(rows.map((row) => [row.startAt!.toISOString(), sharingOf(row)])).toEqual(
+      rows.map((row) => [
+        row.startAt!.toISOString(),
+        { ...SERIES_SHARING, ...handSet.get(row.startAt!.getTime()) },
+      ]),
+    )
+  })
+})
+
+const KEPT_ID = 'share0005'
+/** Monday, Wednesday, Friday 03:23 in Auckland: 14:23 UTC the day before. */
+const KEPT_AUCKLAND = weekly(KEPT_ID, '2027-01-04T03:23:00+13:00', AUCKLAND, 'MO,WE,FR')
+/** Google moves it to 23:23 UTC, Sunday, Tuesday, Thursday. */
+const KEPT_UTC_LATE = weekly(KEPT_ID, '2027-01-03T23:23:00Z', 'UTC', 'SU,TU,TH')
+/** Monday, Wednesday, Friday 14:23 UTC. */
+const KEPT_UTC = weekly(KEPT_ID, '2027-01-04T14:23:00Z', 'UTC', 'MO,WE,FR')
+/** Google moves it to Auckland 10:00 Tuesday, Thursday, Saturday: 21:00 UTC the day before. */
+const KEPT_AUCKLAND_LATE = weekly(KEPT_ID, '2027-01-05T10:00:00+13:00', AUCKLAND, 'TU,TH,SA')
+
+describe('a Google zone change adds no second session beside a checked-in one', () => {
+  it.each([
+    [
+      'west, Auckland to UTC',
+      KEPT_AUCKLAND,
+      KEPT_UTC_LATE,
+      AUCKLAND,
+      new Date('2027-01-10T14:23:00Z'),
+    ],
+    [
+      'east, UTC to Auckland',
+      KEPT_UTC,
+      KEPT_AUCKLAND_LATE,
+      'UTC',
+      new Date('2027-01-11T14:23:00Z'),
+    ],
+  ])('%s', async (_, first, changed, calendarZone, keptAt) => {
+    const seriesId = await importSharedMaster(first, calendarZone)
+    const kept = await rowAt(seriesId, keptAt)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, kept.id))
+    await db.insert(checkIns).values({
+      userId: OWNER,
+      eventId: kept.id,
+      seriesId,
+      occurredAt: keptAt,
+      results: [],
+    })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([{ ...changed, etag: '"2"' }], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(1)
+    // Alone on its day in either zone.
+    for (const zone of ['UTC', AUCKLAND]) {
+      expect(rows.filter((row) => dateIn(zone, row.startAt!) === dateIn(zone, keptAt))).toEqual([
+        expect.objectContaining({ id: kept.id, visibility: 'private' }),
+      ])
+    }
+  })
+})
+
+const CLIMB_ID = 'share0006'
+/** Every other week, Monday, Wednesday and Friday 07:00 UTC: a rule Cybond can't repeat. */
+const CLIMB: GoogleEvent = {
+  id: CLIMB_ID,
+  etag: '"1"',
+  status: 'confirmed',
+  summary: 'Climb',
+  location: 'The wall',
+  iCalUID: `${CLIMB_ID}@google.com`,
+  start: { dateTime: '2027-01-04T07:00:00Z', timeZone: 'UTC' },
+  end: { dateTime: '2027-01-04T08:00:00Z', timeZone: 'UTC' },
+  recurrence: ['RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR'],
+}
+/** Google's instances of it, upcoming at the first sync. */
+const CLIMB_SLOTS = [
+  '2027-01-06T07:00:00Z',
+  '2027-01-08T07:00:00Z',
+  '2027-01-18T07:00:00Z',
+  '2027-01-20T07:00:00Z',
+]
+const CLIMB_INSTANCES: GoogleEvent[] = CLIMB_SLOTS.map((iso) => {
+  const at = new Date(iso)
+  const end = new Date(at.getTime() + MS_PER_HOUR).toISOString()
+  return {
+    id: `${CLIMB_ID}_${iso.replace(/[-:]/g, '')}`,
+    etag: '"i1"',
+    status: 'confirmed',
+    summary: 'Climb',
+    location: 'The wall',
+    iCalUID: CLIMB.iCalUID,
+    recurringEventId: CLIMB_ID,
+    originalStartTime: { dateTime: iso, timeZone: 'UTC' },
+    start: { dateTime: iso, timeZone: 'UTC' },
+    end: { dateTime: end, timeZone: 'UTC' },
+  }
+})
+/** The rule made plain weekly: Cybond repeats it now. */
+const CLIMB_WEEKLY: GoogleEvent = {
+  ...CLIMB,
+  etag: '"2"',
+  recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR'],
+}
+/** The second instance, which the person shares by hand. */
+const SHARED_SLOT = new Date(CLIMB_SLOTS[1]!)
+/** The third sync's clock. */
+const AFTER = new Date('2027-01-05T14:00:00Z')
+
+/** The first sync imports the instances; the person then makes one public, place shown. */
+async function importClimbShared(): Promise<string> {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId: CAL,
+    summary: CAL,
+    timeZone: 'UTC',
+    accessRole: 'owner',
+    selected: true,
+  })
+  read.listGoogleEvents.mockResolvedValueOnce(listed([CLIMB], 'token-1'))
+  read.listGoogleInstances.mockResolvedValueOnce(CLIMB_INSTANCES)
+  expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+  const [row] = await db
+    .select({ id: events.id })
+    .from(events)
+    .where(and(eq(events.userId, OWNER), eq(events.startAt, SHARED_SLOT)))
+  await db
+    .update(events)
+    .set({
+      visibility: 'public',
+      locationVisible: true,
+      updatedAt: new Date(NOW.getTime() + MS_PER_HOUR / 2),
+    })
+    .where(eq(events.id, row!.id))
+  return row!.id
+}
+
+/** The upcoming rows of the series `CLIMB_ID` now names. */
+async function climbRows() {
+  return upcomingOf(await seriesIdOf(CLIMB_ID))
+}
+
+describe("Google's private flag wins over a hand-loosened session of a converted rule", () => {
+  it('when Google makes the rule plain weekly and private at once', async () => {
+    const sharedId = await importClimbShared()
+    const changed = { ...CLIMB_WEEKLY, visibility: 'private' }
+    // The delta, then the full list a converting master asks for.
+    read.listGoogleEvents.mockResolvedValue(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await climbRows()
+    expect(rows.map((row) => row.id)).toContain(sharedId)
+    expect(rows.filter((row) => row.visibility !== 'private')).toEqual([])
+  })
+
+  it('when Google marks the converted rule private in a later sync', async () => {
+    const sharedId = await importClimbShared()
+    read.listGoogleEvents.mockResolvedValue(listed([CLIMB_WEEKLY], 'token-2'))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+    // Google's default level keeps the person's own.
+    const [shared] = await db.select().from(events).where(eq(events.id, sharedId))
+    expect(shared).toMatchObject({ visibility: 'public', seriesId: await seriesIdOf(CLIMB_ID) })
+
+    const changed = { ...CLIMB_WEEKLY, etag: '"3"', visibility: 'private' }
+    read.listGoogleEvents.mockResolvedValue(listed([changed], 'token-3'))
+    expect(await syncGoogleCalendar(OWNER, CAL, AFTER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await climbRows()
+    expect(rows.map((row) => row.id)).toContain(sharedId)
+    expect(rows.filter((row) => row.visibility !== 'private')).toEqual([])
+  })
+})
