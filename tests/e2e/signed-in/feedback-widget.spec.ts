@@ -1,4 +1,5 @@
-import { test as plain, expect as plainExpect, type Locator } from '@playwright/test'
+import type { Locator } from '@playwright/test'
+import { test as plain, expect as plainExpect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
 import { axeViolations } from '../support/axe'
