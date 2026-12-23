@@ -1302,6 +1302,25 @@ describe.each([402, 403, 429, 503])('Text the route refused with a %s', (status)
   })
 })
 
+// A chat can be closed while it is still being created: its send goes out after.
+it.each([401, 402, 403, 409, 429, 503])(
+  'keeps the text as the draft when a chat closed during its creation is refused with a %s',
+  async (status) => {
+    let created: () => void = () => {}
+    const ensure = new Promise<{ id: string }>((resolve) => {
+      created = () => resolve({ id: 'conv-new' })
+    })
+    const view = render(surface({ conversation: null, onEnsureConversation: () => ensure }))
+    await ask('Do not lose me')
+    view.unmount()
+    nextStatus = status
+    await act(async () => created())
+    await settle()
+    expect(nextStatus).toBeUndefined()
+    expect(takeComposerDraft('conv-new')).toBe('Do not lose me')
+  },
+)
+
 describe('Text the route refused, sent again', () => {
   const refusedOnce = async (): Promise<ReturnType<typeof render>> => {
     const view = render(surface())
@@ -1321,6 +1340,34 @@ describe('Text the route refused, sent again', () => {
     await end(1)
     typed.unmount()
     expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it('is no draft once the same text went through with a space after it', async () => {
+    const view = await refusedOnce()
+    await ask('Do not lose me ')
+    await end(0)
+    view.unmount()
+    expect(takeComposerDraft('conv-1')).toBeNull()
+  })
+
+  it.each([409, 401])('is in the composer, once, after a Retry that meets a %s', async (status) => {
+    const view = await refusedOnce()
+    nextStatus = status
+    await press('Retry')
+    expect(screen.getByRole('textbox')).toHaveValue('Do not lose me')
+    expect(screen.queryByText('Do not lose me', { selector: ':not(textarea)' })).toBeNull()
+    // As after any first send: Send sends it again, not the error row.
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    view.unmount()
+    expect(takeComposerDraft('conv-1')).toBe('Do not lose me')
+  })
+
+  it('is kept with the next one when signing in again leaves the page', async () => {
+    await refusedOnce()
+    nextStatus = 401
+    await ask('Second text')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(takeComposerDraft('conv-1')).toBe('Do not lose me\nSecond text')
   })
 
   it('is the draft once, when the chat is closed during a Retry that is refused too', async () => {

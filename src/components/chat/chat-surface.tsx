@@ -225,7 +225,9 @@ export function ChatSurface({
   /** `text` goes out: from here on its own send tells whether it comes back. */
   const holdUnsent = React.useCallback((text: string): void => {
     unsentRef.current = text
-    refusedRef.current = new Map([...refusedRef.current].filter(([, refused]) => refused !== text))
+    refusedRef.current = new Map(
+      [...refusedRef.current].filter(([, refused]) => refused.trim() !== text.trim()),
+    )
   }, [])
   // For what goes on after unmount, whose callbacks must not change with it.
   const conversationIdRef = React.useRef(conversationId)
@@ -434,8 +436,9 @@ export function ChatSurface({
         unsentRef.current = null
         if (sent === null) return
         if (!handsTextBack(err)) return
-        // Its turn stays, with the error row's Retry or link: not in the composer too.
-        if (isRefusedUnstored(err) && !storedNothing(err)) {
+        // Its turn stays, with the error row's Retry or link: not in the composer
+        // too. A chat closed while it was being created has neither row nor turn.
+        if (isRefusedUnstored(err) && !storedNothing(err) && !leftRef.current) {
           if (sent !== '') {
             refusedRef.current = new Map([...refusedRef.current, [postedIdRef.current, sent]])
           }
@@ -851,7 +854,8 @@ export function ChatSurface({
   const signedOut = isSignedOut(error)
   React.useEffect(() => {
     if (!signedOut || conversationId === null) return
-    const keep = (): void => saveComposerDraft(conversationId, input)
+    const keep = (): void =>
+      saveComposerDraft(conversationId, joinTexts([...refusedRef.current.values(), input]))
     const drop = (event: PageTransitionEvent): void => {
       if (event.persisted) clearComposerDraft(conversationId)
     }
