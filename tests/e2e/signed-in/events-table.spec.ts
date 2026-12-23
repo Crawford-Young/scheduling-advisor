@@ -167,6 +167,12 @@ async function openEvents(page: Page, path = '/events'): Promise<void> {
   await expect(page.locator('html[data-tz-sync="settled"]')).toBeAttached({
     timeout: PAGE_READY_TIMEOUT_MS,
   })
+  // The refresh can start a view transition, and a press during one hits <html> (#822).
+  await page.waitForFunction(
+    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
+    undefined,
+    { timeout: SETTLE_TIMEOUT_MS },
+  )
 }
 
 /** Picks a toolbar Select option, retried until hydration makes the trigger live. */

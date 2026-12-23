@@ -21,12 +21,14 @@ interface Fake {
   batches: number[]
   series: Row[]
   sessions: Row[]
+  /** The series is gone once its root was found, for this many tries. */
+  goneAfterRoot: number
   /** Whether each write of the series finds the row as it was read, in order. */
   seriesHits: boolean[]
 }
 
 const fake = vi.hoisted((): Fake => {
-  return { sent: [], batches: [], series: [], sessions: [], seriesHits: [] }
+  return { sent: [], batches: [], series: [], sessions: [], goneAfterRoot: 0, seriesHits: [] }
 })
 
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }))
@@ -46,6 +48,10 @@ vi.mock('@/db', async () => {
     }
     if (sql.startsWith('update')) return { rows: [] }
     const columns = /^select (?:distinct )?([^]*?) from "/.exec(sql)?.[1] ?? ''
+    if (columns.includes('"day_variants"') && fake.goneAfterRoot > 0) {
+      fake.goneAfterRoot -= 1
+      return { rows: [] }
+    }
     const rows = sql.includes('from "events" left join') ? fake.sessions : fake.series
     return { rows: rows.map((row) => answer(row, columns)) }
   })
@@ -135,7 +141,14 @@ function boundTo(statement: Statement | undefined, table: string, column: string
 }
 
 beforeEach(() => {
-  Object.assign(fake, { sent: [], batches: [], series: [], sessions: [], seriesHits: [] })
+  Object.assign(fake, {
+    sent: [],
+    batches: [],
+    series: [],
+    sessions: [],
+    goneAfterRoot: 0,
+    seriesHits: [],
+  })
 })
 
 describe('progressUpcomingSessions', () => {
@@ -145,18 +158,31 @@ describe('progressUpcomingSessions', () => {
     expect(fake.sent).toEqual([])
   })
 
-  it('binds the user in every read, and writes nothing when the series is gone', async () => {
+  it('writes nothing when the series is gone', async () => {
     await progressUpcomingSessions(input(SERIES_ID))
 
-    const [series, sessions, ...more] = reads()
-    expect(more).toEqual([])
-    expect(boundTo(series, 'event_series', 'user_id')).toBe(USER_ID)
-    expect(boundTo(sessions, 'events', 'user_id')).toBe(USER_ID)
-    expect(boundTo(sessions, 'check_ins', 'user_id')).toBe(USER_ID)
+    expect(reads()).toHaveLength(1)
     expect(startingWith('update')).toEqual([])
   })
 
-  it('writes the series, then its sessions, in one batch that binds the user', async () => {
+  it('binds the user in every read, and reads the series and its sessions by one root', async () => {
+    stored(30)
+
+    await progressUpcomingSessions(input(SERIES_ID))
+
+    const [root, series, sessions, lock, ...more] = reads()
+    expect(more).toEqual([])
+    expect(boundTo(root, 'event_series', 'user_id')).toBe(USER_ID)
+    expect(boundTo(series, 'event_series', 'user_id')).toBe(USER_ID)
+    expect(boundTo(series, 'event_series', 'id')).toBe(SERIES_ID)
+    expect(sessions?.params).toContain(SERIES_ID)
+    expect(boundTo(sessions, 'events', 'user_id')).toBe(USER_ID)
+    expect(boundTo(sessions, 'check_ins', 'user_id')).toBe(USER_ID)
+    expect(boundTo(lock, 'event_series', 'user_id')).toBe(USER_ID)
+    expect(boundTo(lock, 'event_series', 'id')).toBe(SERIES_ID)
+  })
+
+  it('locks the series, writes it, then its sessions, in one batch that binds the user', async () => {
     stored(30)
 
     await progressUpcomingSessions(input(SERIES_ID))
@@ -165,7 +191,8 @@ describe('progressUpcomingSessions', () => {
     expect(more).toEqual([])
     expect(series?.sql).toMatch(/^update "event_series"/)
     expect(session?.sql).toMatch(/^update "events"/)
-    expect(fake.batches).toEqual([2])
+    expect(fake.batches).toEqual([3])
+    expect(fake.sent.at(-3)?.sql).toMatch(/ for no key update$/)
     for (const write of [series, session]) {
       expect(boundTo(write, 'event_series', 'user_id')).toBe(USER_ID)
       expect(setBy(write)).toEqual(plan(33))
@@ -210,6 +237,16 @@ describe('progressUpcomingSessions', () => {
     expect(more).toEqual([])
     const between = fake.sent.slice(fake.sent.indexOf(first!), fake.sent.indexOf(second!))
     expect(between.some(({ sql }) => sql.startsWith('select'))).toBe(true)
+  })
+
+  it('reads again when the series went between the read of the root and its own', async () => {
+    stored(30)
+    fake.goneAfterRoot = 1
+
+    await progressUpcomingSessions(input(SERIES_ID))
+
+    expect(seriesWrites()).toHaveLength(1)
+    expect(fake.batches).toEqual([3])
   })
 
   it('gives up after the second miss, for the caller to log', async () => {
