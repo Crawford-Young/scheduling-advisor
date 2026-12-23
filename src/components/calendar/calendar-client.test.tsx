@@ -124,6 +124,8 @@ const chipPressShift = vi.hoisted(() => [] as boolean[])
 
 const nav = vi.hoisted(() => ({
   view: 'week' as 'day' | '3day' | 'week' | 'month',
+  // Day of January 2026 the navigator is anchored on.
+  anchorDay: 6,
   picked: null as Date | null,
   expandedDate: undefined as string | undefined,
   goTo: vi.fn<(date: Date) => void>(),
@@ -141,6 +143,13 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
     readonly children: (n: unknown) => React.ReactNode
   }) => {
     nav.props = props
+    // As in the real navigator, moving its view or date re-renders only the
+    // navigator, never the page around it.
+    const [, setMoves] = React.useState(0)
+    const move = (to: { view?: typeof nav.view; anchorDay?: number }): void => {
+      Object.assign(nav, to)
+      setMoves((n) => n + 1)
+    }
     // The header's one row (#803): the sleeping-hours switch and the page's
     // Add menu, both handed in as props.
     return (
@@ -155,10 +164,25 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
         >
           nav-sleep-switch
         </button>
+        <button type="button" onClick={() => move({ view: 'day' })}>
+          nav-to-day
+        </button>
+        <button type="button" onClick={() => move({ view: 'week' })}>
+          nav-to-week
+        </button>
+        <button type="button" onClick={() => move({ view: 'month' })}>
+          nav-to-month
+        </button>
+        <button type="button" onClick={() => move({ anchorDay: 13 })}>
+          nav-next-week
+        </button>
+        <button type="button" onClick={() => move({})}>
+          nav-same-place
+        </button>
         {props.addMenu}
         {props.children({
           view: nav.view,
-          anchor: new Date(2026, 0, 6),
+          anchor: new Date(2026, 0, nav.anchorDay),
           picked: nav.picked,
           expandedDate: nav.expandedDate,
           goTo: nav.goTo,
@@ -848,6 +872,16 @@ vi.mock('@/lib/ui', () => {
         >
           trigger-duplicate-min
         </button>
+        {/* Duplicate of a stored event, as the library delivers it (mapped from props). */}
+        {['evt-src', 'evt-1'].map((id) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => props.onEventDuplicate?.(props.events!.find((e) => e.id === id)!)}
+          >
+            {`trigger-duplicate-stored-${id}`}
+          </button>
+        ))}
         <button type="button" onClick={() => props.onDateChange?.(new Date(2026, 5, 7), 'next')}>
           trigger-date-change
         </button>
@@ -2873,6 +2907,272 @@ describe('CalendarClient — duplicate event', () => {
     await waitFor(() => expect(view.dataset.crDraftTitle).toBe('Bare'))
     expect(view.dataset.crStart).toBe('2026-01-08T14:00:00.000Z')
     expect(view.dataset.hasCreateRequest).toBe('true')
+  })
+})
+
+// ── duplicate keeps the source's sharing ──────────────────────────────────────
+
+describe('CalendarClient — duplicate keeps the source sharing', () => {
+  // Differs from the account default ('busy') in the level and in both switches'
+  // being sent at all.
+  const SOURCE = {
+    id: 'evt-src',
+    title: 'Source event',
+    start: '2026-01-07T14:00:00.000Z',
+    end: '2026-01-07T15:00:00.000Z',
+    status: 'pending' as const,
+    location: 'Studio',
+    description: 'practice',
+    visibility: 'private' as const,
+    locationVisible: false,
+    descriptionVisible: true,
+    imported: false,
+  }
+  const SOURCE_SHARING = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
+  }
+  /** A copy also names its source, so the server caps it at the source's sharing now. */
+  const FROM_SOURCE = { ...SOURCE_SHARING, duplicateOf: 'evt-src' }
+
+  beforeEach(() => {
+    resetMocks()
+    nav.view = 'week'
+    nav.anchorDay = 6
+    nav.picked = null
+    nav.expandedDate = undefined
+  })
+
+  afterEach(() => {
+    nav.view = 'week'
+    nav.anchorDay = 6
+  })
+
+  function setup(source: Record<string, unknown> = SOURCE): ReturnType<typeof userEvent.setup> {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={[...EVENTS, source as typeof SOURCE]}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+    return user
+  }
+
+  async function press(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
+    await user.click(screen.getByRole('button', { name }))
+  }
+
+  /** The input of the `nth` createEvent call (1-based), once it has been made. */
+  async function createdOne(nth: number): Promise<Record<string, unknown>> {
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(nth))
+    return createEventMock.mock.calls[nth - 1]![0] as Record<string, unknown>
+  }
+
+  /** Today's defaults: the account level, both switches left to the server. */
+  function expectDefaults(input: Record<string, unknown>): void {
+    expect(input.visibility).toBe('busy')
+    expect(input.locationVisible).toBeUndefined()
+    expect(input.descriptionVisible).toBeUndefined()
+    expect(input).not.toHaveProperty('duplicateOf')
+  }
+
+  /** The control for a dropped copy: a fresh duplicate still carries the source's sharing. */
+  async function expectNextDuplicateCarries(
+    user: ReturnType<typeof userEvent.setup>,
+    nth: number,
+  ): Promise<void> {
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+    expect(await createdOne(nth)).toMatchObject(FROM_SOURCE)
+  }
+
+  it('creates a one-off copy with the source level and both switches', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject(FROM_SOURCE)
+  })
+
+  it('takes each switch from the source it duplicates', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-1')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: false,
+      duplicateOf: 'evt-1',
+    })
+  })
+
+  it('sends both switches off for a source that leaves them unset', async () => {
+    const user = setup({
+      ...SOURCE,
+      visibility: 'friends',
+      locationVisible: undefined,
+      descriptionVisible: undefined,
+    })
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'friends',
+      locationVisible: false,
+      descriptionVisible: false,
+      duplicateOf: 'evt-src',
+    })
+  })
+
+  it('creates a repeating copy with the source level and both switches', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span')
+
+    await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+    expect(createDaySeriesMock).toHaveBeenCalledWith(expect.objectContaining(FROM_SOURCE))
+  })
+
+  it('creates every event of a several-day copy with the source sharing', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span-mismatched')
+
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
+    const { events } = createEventsMock.mock.calls[0]![0] as {
+      events: readonly Record<string, unknown>[]
+    }
+    expect(events).toHaveLength(3)
+    for (const input of events) expect(input).toMatchObject(FROM_SOURCE)
+  })
+
+  it('sends no detail blocks on any create path, even for a source that has them', async () => {
+    const user = setup({ ...SOURCE, details: [{ type: 'text', text: 'Warm up first' }] })
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+    expect(await createdOne(1)).not.toHaveProperty('details')
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span')
+    await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+    expect(createDaySeriesMock.mock.calls[0]![0]).not.toHaveProperty('details')
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span-mismatched')
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
+    const { events } = createEventsMock.mock.calls[0]![0] as {
+      events: readonly Record<string, unknown>[]
+    }
+    expect(events).toHaveLength(3)
+    for (const input of events) expect(input).not.toHaveProperty('details')
+  })
+
+  it('keeps the sharing across a re-render of the same view and date', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'nav-same-place')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject(SOURCE_SHARING)
+  })
+
+  it('gives the create after a submitted duplicate the defaults', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+    expect(await createdOne(1)).toMatchObject(SOURCE_SHARING)
+
+    await press(user, 'trigger-create-min')
+    expectDefaults(await createdOne(2))
+  })
+
+  it('gives the create after a dismissed duplicate the defaults', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-request-dismiss')
+    await press(user, 'trigger-create-min')
+
+    expectDefaults(await createdOne(1))
+    await expectNextDuplicateCarries(user, 2)
+  })
+
+  it('replaces the sharing when another event is duplicated', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-duplicate-stored-evt-1')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: false,
+    })
+  })
+
+  it('shares nothing for a source that is not in state, over an earlier duplicate', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    // 'evt-dup' is no stored event.
+    await press(user, 'trigger-duplicate')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      duplicateOf: 'evt-dup',
+    })
+    await expectNextDuplicateCarries(user, 2)
+  })
+
+  it.each([
+    ['the view changes', ['nav-to-day']],
+    ['the date changes', ['nav-next-week']],
+    ['Month replaces the grid and Week returns', ['nav-to-month', 'nav-to-week']],
+  ])('drops the sharing when %s', async (_when, moves) => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    for (const name of moves) await press(user, name)
+    await press(user, 'trigger-create-min')
+
+    expectDefaults(await createdOne(1))
+    await expectNextDuplicateCarries(user, 2)
+  })
+
+  it('leaves the Add menu dialog on the defaults while a duplicate is open', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'Add')
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    await press(user, 'event-form-save-min')
+
+    const input = await createdOne(1)
+    expect(input.visibility).toBeUndefined()
+    expect(input.locationVisible).toBeUndefined()
+    expect(input.descriptionVisible).toBeUndefined()
+    expect(input).not.toHaveProperty('duplicateOf')
   })
 })
 

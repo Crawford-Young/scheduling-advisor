@@ -118,6 +118,34 @@ describe('createEventSchema — visibility', () => {
   })
 })
 
+describe('createEventSchema — duplicateOf', () => {
+  const SOURCE_ID = '11111111-2222-4333-8444-555555555555'
+
+  it('keeps a source id', () => {
+    const r = createEventSchema.parse({ title: 'x', duplicateOf: SOURCE_ID })
+    expect(r.duplicateOf).toBe(SOURCE_ID)
+  })
+
+  it('leaves it out of a create that is no duplicate', () => {
+    expect(createEventSchema.parse({ title: 'x' })).not.toHaveProperty('duplicateOf')
+  })
+
+  it.each([['not-an-id'], [42], [null]])(
+    'reads %j as an unknown source instead of failing the create',
+    (duplicateOf) => {
+      const r = createEventSchema.safeParse({ title: 'x', duplicateOf })
+      expect(r.success).toBe(true)
+      expect(r.data?.duplicateOf).toBeNull()
+    },
+  )
+
+  it('is not part of an update', () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000'
+    const r = updateEventSchema.parse({ id, duplicateOf: id })
+    expect(r).not.toHaveProperty('duplicateOf')
+  })
+})
+
 describe('createEventSchema — endAt > startAt refinement (A9 hardening)', () => {
   it('rejects endAt before startAt', () => {
     const r = createEventSchema.safeParse({

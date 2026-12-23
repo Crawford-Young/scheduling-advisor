@@ -14,7 +14,7 @@ import {
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
-import { resolveSharingFor } from '@/server/sharing-defaults'
+import { createSharingFor } from '@/server/duplicate-sharing'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: every function takes
@@ -161,8 +161,9 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
   const data = parsed.data
 
   // Omitted visibility / location / description flags follow the caller's
-  // calendarPrefs (cybond-specs#8), shared with createSeries and createEvents.
-  const sharing = await resolveSharingFor(userId, data)
+  // calendarPrefs (cybond-specs#8), shared with createSeries and createEvents;
+  // a Duplicate's are then capped at its source's current sharing.
+  const sharing = await createSharingFor(userId, data)
 
   // No server-side seeding here — a created event is a standalone/one-off
   // original; only planSeriesGeneration (src/server/generation.ts) plans
