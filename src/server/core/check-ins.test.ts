@@ -48,15 +48,11 @@ vi.mock('@/server/check-in-writes', () => ({
     userId,
     eventIds,
   }),
-  lockEvents: (userId: string, eventIds: readonly string[]) => ({
+  lockEvents: (userId: string, eventIds: readonly string[], strength: string) => ({
     op: 'lockEvents',
     userId,
     eventIds,
-  }),
-  lockedInOrder: (userId: string, eventIds: readonly string[]) => ({
-    op: 'lockedInOrder',
-    userId,
-    eventIds,
+    strength,
   }),
   currentSeriesId: (userId: string, eventId: string) => ({
     op: 'currentSeriesId',
@@ -241,7 +237,12 @@ describe('saveDayCheckInFor', () => {
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const [series, own, insert, ...rest] = mockBatch.mock.calls[0]![0] as unknown[]
     expect(series).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds: [EVENT_ID] })
-    expect(own).toEqual({ op: 'lockEvents', userId: USER_B, eventIds: [EVENT_ID] })
+    expect(own).toEqual({
+      op: 'lockEvents',
+      userId: USER_B,
+      eventIds: [EVENT_ID],
+      strength: 'key share',
+    })
     expect(insert).toBe(written)
     expect(rest).toEqual([])
   })
@@ -259,14 +260,21 @@ describe('saveDayCheckInFor', () => {
     })
 
     const eventIds = [low, middle, high]
-    const [[series, own]] = mockBatch.mock.calls[0] as [unknown[]]
+    const [[series, own], [status, write]] = mockBatch.mock.calls.map(
+      ([statements]) => statements as unknown[],
+    ) as [unknown[], unknown[]]
     expect(series).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds })
-    expect(own).toEqual({ op: 'lockEvents', userId: USER_B, eventIds })
-    expect(inArray).toHaveBeenLastCalledWith('events.id', {
-      op: 'lockedInOrder',
+    expect(own).toEqual({ op: 'lockEvents', userId: USER_B, eventIds, strength: 'key share' })
+    // The status UPDATE's own lock is a statement before it, never in its WHERE.
+    expect(mockBatch).toHaveBeenCalledTimes(2)
+    expect(status).toEqual({
+      op: 'lockEvents',
       userId: USER_B,
       eventIds,
+      strength: 'no key update',
     })
+    expect(write).toBe(mockUpdateWhere.mock.results[0]!.value)
+    expect(inArray).toHaveBeenLastCalledWith('events.id', eventIds)
     const [values] = mockValues.mock.calls[0] as [{ readonly eventId: string }[]]
     expect(values.map(({ eventId }) => eventId)).toEqual(eventIds)
     // The caller's own list keeps its order.
@@ -591,6 +599,32 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
       expect(mockInsert).not.toHaveBeenCalled()
       // Part of a save of several may have been written, so the pages are refreshed.
       expect(revalidatePath).toHaveBeenCalled()
+    })
+
+    it('unattended: each event has its own UPDATE, in id order, and one refused stops the rest', async () => {
+      const [low, middle, high] = [1, 2, 3].map((n) => `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${n}`)
+      const ids = [high, low, middle]
+      mockEventWhere.mockResolvedValue(
+        ids.map((id) => ({ id, seriesId: null, startAt: START, endAt: END, ...PLAIN })),
+      )
+      mockUpdateReturning.mockResolvedValueOnce([{ id: low }]).mockResolvedValueOnce([])
+
+      expect(
+        await saveDayCheckInFor(
+          USER_B,
+          { entries: ids.map((eventId) => ({ eventId, answer: 'did' })) },
+          WINDOW,
+        ),
+      ).toEqual({ error: CHECK_IN_WINDOW_ERROR })
+
+      const named = mockUpdateWhere.mock.calls.map(
+        ([where]) => (where as { readonly args: readonly unknown[] }).args[1],
+      )
+      expect(named).toEqual(
+        [low, middle].map((id) => ({ op: 'inArray', col: 'events.id', val: [id] })),
+      )
+      expect(mockBatch).not.toHaveBeenCalled()
+      expect(mockInsert).not.toHaveBeenCalled()
     })
 
     it('unattended: an answer that was not saved after its status was is a failure', async () => {

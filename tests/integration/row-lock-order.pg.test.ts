@@ -18,7 +18,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, seriesMerges, users } from '@/db/schema'
 import { deleteEvents, editEvents } from '@/server/actions/event-bulk'
-import { saveDayCheckInFor } from '@/server/core/check-ins'
+import { type CheckInOptions, saveDayCheckInFor } from '@/server/core/check-ins'
 import { createSeriesFor } from '@/server/core/series'
 import {
   mergeSeriesFor,
@@ -35,6 +35,8 @@ const TUESDAY = 2
 const POLL_MS = 20
 const POLL_ATTEMPTS = 100
 const BOTH = 2
+/** Longer than any case: it ends when the case lets it go. */
+const KEY_SHARE_SECONDS = 20
 const SAVED = { data: { savedAt: expect.any(String) } }
 /** What the bulk edit sets. */
 const EDITED = 'blue'
@@ -120,9 +122,36 @@ async function race(
   return { answers: [answer, other], refused }
 }
 
+/**
+ * Holds the key share on the first event that any write of its check-in takes,
+ * until `release`. A status write goes on beside it, but leaves the old version
+ * of the row in place next to its new one.
+ */
+async function holdKeyShare(): Promise<{ readonly release: () => Promise<void> }> {
+  const holding = db
+    .batch([
+      db.select({ id: events.id }).from(events).where(eq(events.id, FIRST)).for('key share'),
+      db.execute(sql`select pg_sleep(${KEY_SHARE_SECONDS})`),
+    ])
+    .then(
+      () => 'slept to its end',
+      () => 'cancelled',
+    )
+  const sleeping = sql`from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep' and starts_with(query, 'select pg_sleep')`
+  const asleep = async (): Promise<boolean> =>
+    (await db.execute(sql`select 1 ${sleeping}`)).rows.length > 0
+  await vi.waitUntil(asleep, { timeout: POLL_ATTEMPTS * POLL_MS, interval: POLL_MS })
+  return {
+    release: async () => {
+      await db.execute(sql`select pg_cancel_backend(pid) ${sleeping}`)
+      expect(await holding).toBe('cancelled')
+    },
+  }
+}
+
 /** The day's save, "did it" for each event, in the order given. */
-const saveDay = (ids: readonly string[]): Promise<unknown> =>
-  saveDayCheckInFor(OWNER, { entries: ids.map((id) => ({ eventId: id, answer: 'did' })) })
+const saveDay = (ids: readonly string[], rules: CheckInOptions = {}): Promise<unknown> =>
+  saveDayCheckInFor(OWNER, { entries: ids.map((id) => ({ eventId: id, answer: 'did' })) }, rules)
 
 const editInBulk = (ids: readonly string[]): Promise<unknown> =>
   editEvents({ ids, patch: { color: EDITED } })
@@ -171,6 +200,34 @@ describe('two day saves of the same events in opposite order', () => {
 
     expect(refused).toEqual([])
     expect(answers).toEqual([SAVED, SAVED])
+    expect(await savedDay()).toEqual(dayRows(null))
+  })
+})
+
+describe('two day saves behind a third one of the same events', () => {
+  // The third's status write leaves two versions of the first event's row,
+  // because a check-in's key share is on the old one. The two saves began before
+  // it committed, so their status writes both start from the old version.
+  it.each([
+    { name: 'the app', rules: {} },
+    { name: 'an unattended caller', rules: { unattended: true } },
+  ])('all land, saved by $name', async ({ rules }) => {
+    await seedDay()
+    expect(await saveDay(ASCENDING)).toEqual(SAVED)
+    const keyShare = await holdKeyShare()
+    const { refused } = holdAfter('update "events"', () => true, BOTH)
+    const third = db
+      .update(events)
+      .set({ status: 'completed' })
+      .where(eq(events.id, FIRST))
+      .then((rows) => rows)
+    await untilWaiting(0)
+
+    const answers = await Promise.all([saveDay(ASCENDING, rules), saveDay(ASCENDING, rules), third])
+    await keyShare.release()
+
+    expect(refused).toEqual([])
+    expect(answers.slice(0, BOTH)).toEqual([SAVED, SAVED])
     expect(await savedDay()).toEqual(dayRows(null))
   })
 })

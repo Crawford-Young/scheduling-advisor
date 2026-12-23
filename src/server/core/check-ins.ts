@@ -27,12 +27,7 @@ import {
 } from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
 import { NO_TIME } from '@/lib/refusals'
-import {
-  currentSeriesId,
-  lockedInOrder,
-  lockEvents,
-  lockSeriesOfEvents,
-} from '@/server/check-in-writes'
+import { currentSeriesId, lockEvents, lockSeriesOfEvents } from '@/server/check-in-writes'
 
 // The day check-in core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: the function takes
@@ -326,8 +321,12 @@ function reopenConditions(rules: UnattendedRules): (SQL | undefined)[] {
  * window, on the event holding no session check-in and (unless lifted) on no
  * goal naming it as its done event, and on the fixed and completed rules
  * when it sets `pending`, and answers whether every row was
- * written; without them it always answers true. Several rows are
- * locked in id order.
+ * written; without them it always answers true.
+ *
+ * Without rules several events are locked in id order by a statement of their
+ * own, in the UPDATE's batch. With rules each event has an UPDATE of its own,
+ * in id order: a transaction with one event has no order to keep. The first
+ * one refused stops the rest.
  */
 async function updateStatus(
   userId: string,
@@ -337,30 +336,36 @@ async function updateStatus(
   rules: UnattendedRules | null,
 ): Promise<boolean> {
   if (ids.length === 0) return true
-  const write = db.update(events).set({ status, updatedAt: now })
   const owner = eq(events.userId, userId)
-  // One event has no order to keep.
-  const named =
-    ids.length === 1 ? inArray(events.id, [...ids]) : inArray(events.id, lockedInOrder(userId, ids))
   if (rules === null) {
-    await write.where(and(owner, named))
+    const write = db
+      .update(events)
+      .set({ status, updatedAt: now })
+      .where(and(owner, inArray(events.id, [...ids])))
+    if (ids.length === 1) await write
+    else await db.batch([lockEvents(userId, ids, 'no key update'), write])
     return true
   }
   const reopens = status === 'pending' ? reopenConditions(rules) : []
   const goalRule = rules.keepGoalState ? [notGoalDoneEvent(userId)] : []
-  const written = await write
-    .where(
-      and(
-        owner,
-        named,
-        insideWindow(rules.window),
-        noSessionCheckIn(userId),
-        ...reopens,
-        ...goalRule,
-      ),
-    )
-    .returning({ id: events.id })
-  return written.length === ids.length
+  for (const id of ids) {
+    const written = await db
+      .update(events)
+      .set({ status, updatedAt: now })
+      .where(
+        and(
+          owner,
+          inArray(events.id, [id]),
+          insideWindow(rules.window),
+          noSessionCheckIn(userId),
+          ...reopens,
+          ...goalRule,
+        ),
+      )
+      .returning({ id: events.id })
+    if (written.length === 0) return false
+  }
+  return true
 }
 
 interface CheckedInEvent {
@@ -381,10 +386,10 @@ async function saveAnswers(
 ): Promise<boolean> {
   const eventIds = entries.map((entry) => entry.eventId)
   // The series, then the events, then the upsert's check-ins: the order Undo
-  // and a bulk delete lock them in.
+  // locks them in. A bulk delete locks no series: the events, then the check-ins.
   const [, , written] = await db.batch([
     lockSeriesOfEvents(userId, eventIds),
-    lockEvents(userId, eventIds),
+    lockEvents(userId, eventIds, 'key share'),
     db
       .insert(checkIns)
       .values(
@@ -445,8 +450,9 @@ export async function saveDayCheckInFor(
   const parsed = saveDayCheckInSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   // In event id order: the upsert locks check-ins in the order of its rows, so
-  // two saves of the same events wait for each other in turn. The events have
-  // their own locks, in the same order (src/server/check-in-writes.ts).
+  // two saves of the same events wait for each other in turn. The events are
+  // locked in the same order, by statements of their own before the writes
+  // (`lockEvents`, src/server/check-in-writes.ts).
   const entries = [...parsed.data.entries].sort((a, b) => (a.eventId < b.eventId ? -1 : 1))
   const ids = entries.map((e) => e.eventId)
   const now = new Date()

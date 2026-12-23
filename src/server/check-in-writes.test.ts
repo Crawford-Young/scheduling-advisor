@@ -19,7 +19,7 @@ vi.mock('@/db', async () => {
 })
 
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { currentSeriesId, lockedInOrder, lockEvents, lockSeriesOfEvents } from './check-in-writes'
+import { currentSeriesId, lockEvents, lockSeriesOfEvents } from './check-in-writes'
 
 const USER = 'user-a'
 const EVENT = '11111111-1111-4111-8111-aaaaaaaaaaaa'
@@ -47,33 +47,25 @@ describe('lockSeriesOfEvents', () => {
 })
 
 describe('lockEvents', () => {
-  it("locks the caller's own events in id order, as strongly as a foreign key does", async () => {
-    await lockEvents(USER, [EVENT, OTHER])
+  it.each([
+    { strength: 'key share', as: 'a foreign key' },
+    { strength: 'no key update', as: 'a status update' },
+  ] as const)(
+    "locks the caller's own events in id order, as strongly as $as does",
+    async ({ strength }) => {
+      await lockEvents(USER, [EVENT, OTHER], strength)
 
-    expect(calls).toEqual([
-      {
-        sql: [
-          'select "id" from "events" where ("events"."user_id" = $1',
-          ' and "events"."id" in ($2, $3)) order by "events"."id" for key share',
-        ].join(''),
-        params: [USER, EVENT, OTHER],
-      },
-    ])
-  })
-})
-
-describe('lockedInOrder', () => {
-  it("names the caller's own events, locked in id order as a status update locks them", () => {
-    const { sql, params } = new PgDialect().sqlToQuery(lockedInOrder(USER, [EVENT, OTHER]).getSQL())
-
-    expect(sql).toBe(
-      [
-        'select "id" from "events" where ("events"."user_id" = $1',
-        ' and "events"."id" in ($2, $3)) order by "events"."id" for no key update',
-      ].join(''),
-    )
-    expect(params).toEqual([USER, EVENT, OTHER])
-  })
+      expect(calls).toEqual([
+        {
+          sql: [
+            'select "id" from "events" where ("events"."user_id" = $1',
+            ` and "events"."id" in ($2, $3)) order by "events"."id" for ${strength}`,
+          ].join(''),
+          params: [USER, EVENT, OTHER],
+        },
+      ])
+    },
+  )
 })
 
 describe('currentSeriesId', () => {
