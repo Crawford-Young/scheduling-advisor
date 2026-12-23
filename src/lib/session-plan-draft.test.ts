@@ -641,6 +641,11 @@ describe('bounds', () => {
     expect(long).toMatchObject({ partId: 'part-b', field: 'holdSec' })
   })
 
+  it("reports a circuit's own cues before its parts, as on screen", () => {
+    const draft = editPart(exerciseDraftOf(item({ dose: CIRCUIT })), 0, { name: '' })
+    expect(problemOf([edit(draft, { cues: 'x'.repeat(2000) })]).field).toBe('cues')
+  })
+
   it('reports the first problem in list order', () => {
     const first = edit(renamed(SETS), { name: '' })
     const second = edit(exerciseDraftOf(item({ id: 'item-b' })), { name: '' })

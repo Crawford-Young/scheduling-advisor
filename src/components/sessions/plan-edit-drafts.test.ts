@@ -69,6 +69,15 @@ describe('afterPlanEdit', () => {
     })
   })
 
+  it('takes perSide off and no perSide as the same dose', () => {
+    const spelledOut = { ...SQUAT, dose: { ...SQUAT.dose, perSide: false } } as SessionItem
+    const edits = { squat: DRAFT, walk: DRAFT }
+    expect(afterPlanEdit(routeOf(spelledOut, WALK), before, edits, shown)).toEqual({
+      edits,
+      keepsCheckIn: true,
+    })
+  })
+
   it('starts a changed dose from the plan with the note kept, and leaves it so in later edits', () => {
     const eased = routeOf({ ...SQUAT, dose: WALK.dose }, WALK)
     const fresh: ItemDraft = { status: null, values: ['5'], weight: '', note: 'Left knee sore' }

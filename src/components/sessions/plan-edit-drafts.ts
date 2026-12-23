@@ -11,11 +11,18 @@ interface AfterPlanEdit {
   readonly keepsCheckIn: boolean
 }
 
-/** A dose is plain JSON data, so its text with every object's keys in one order is its value. */
+/**
+ * A dose is plain JSON data, so its text with every object's keys in one order
+ * is its value. A flag that is off says the same as one that is left out.
+ */
 function doseKey(item: SessionItem): string {
   return JSON.stringify(item.dose, (_key, value: unknown) =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      ? Object.fromEntries(
+          Object.entries(value)
+            .filter(([, entry]) => entry !== false)
+            .sort(([a], [b]) => (a < b ? -1 : 1)),
+        )
       : value,
   )
 }

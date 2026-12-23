@@ -2658,5 +2658,69 @@ describe('SessionPlanView — editing the plan', () => {
 
       expect(result('Push-up', 'Skipped')).toBeChecked()
     })
+
+    it('leaves the other route, its result and its Saved, alone', async () => {
+      const stored: SavedCheckIn = {
+        routeId: 'bw',
+        results: [{ itemId: 'squat', status: 'done', actual: { kind: 'duration', minutes: 2 } }],
+      }
+      const { rerender } = render(view(TWO_ROUTES, stored))
+      const route = (name: string): boolean => fireEvent.click(screen.getByRole('radio', { name }))
+      expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+      route('Weights')
+      answer('Goblet squat', 'Set 1', '6')
+      fireEvent.click(result('Romanian deadlift', 'Partly'))
+      press('Edit plan')
+      expand('Goblet squat')
+      type('Rest (seconds)', '45')
+      await saveAndRefresh(rerender, stored)
+
+      expect(result('Goblet squat', 'Partly')).not.toBeChecked()
+      expect(result('Romanian deadlift', 'Partly')).toBeChecked()
+      expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+      route('Bodyweight')
+      expect(result('Air squat', 'Done')).toBeChecked()
+      expect(screen.getByText('Saved.')).toBeInTheDocument()
+    })
+
+    it("keeps the other route's typed results", async () => {
+      const { rerender } = render(view(TWO_ROUTES))
+      const route = (name: string): boolean => fireEvent.click(screen.getByRole('radio', { name }))
+      answer('Air squat', 'Minutes', '1')
+
+      route('Weights')
+      press('Edit plan')
+      expand('Goblet squat')
+      type('Rest (seconds)', '45')
+      await saveAndRefresh(rerender)
+
+      route('Bodyweight')
+      expect(result('Air squat', 'Partly')).toBeChecked()
+      expect(within(openDetails('Air squat')).getByLabelText('Minutes')).toHaveValue(1)
+    })
+
+    it('stays unsaved when a check-in sent before the plan edit lands after it', async () => {
+      let land: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}
+      vi.mocked(saveCheckIn).mockReturnValueOnce(
+        new Promise((resolve) => {
+          land = resolve
+        }),
+      )
+      const { rerender } = render(view(ONE_ROUTE, COVERING))
+      fireEvent.click(result('Push-up', 'Partly'))
+      press('Save check-in')
+
+      press('Edit plan')
+      expand('Push-up')
+      type('Rest (seconds)', '45')
+      // The plan's answer comes first; the editor closes once both have answered.
+      await act(async () => press('Save plan'))
+      await act(async () => land({ data: { savedAt: SAVED_AT } }))
+      rerender(view(sent().plan, COVERING))
+
+      expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+      expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    })
   })
 })
