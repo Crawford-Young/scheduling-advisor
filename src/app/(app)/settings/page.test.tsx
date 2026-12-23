@@ -95,7 +95,7 @@ afterEach(() => {
 
 async function renderPage(
   user: Record<string, unknown> = {},
-  searchParams: { readonly from?: string } = {},
+  searchParams: { readonly from?: string; readonly connect?: string } = {},
 ): Promise<void> {
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
   findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada', ...user })
@@ -167,8 +167,18 @@ describe('SettingsPage', () => {
     })
   })
 
+  it('says why a connect that led back here did not work, and nothing for a made-up reason', async () => {
+    await renderPage({}, { connect: 'cancelled' })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You cancelled at Google, so nothing changed.',
+    )
+    cleanup()
+    await renderPage({}, { connect: 'made-up' })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   // #407: calendars still selected while Google is not connected (a disconnect
-  // whose import step failed, or a grant Google revoked). Reconnect, and stopping
+  // whose import step failed, or an old refused grant). Reconnect, and stopping
   // the import (keep or remove the imported events), stay reachable.
   describe('Not connected with calendars still selected', () => {
     const STOP = 'Stop the import'

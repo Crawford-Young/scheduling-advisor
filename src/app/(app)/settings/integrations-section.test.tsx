@@ -11,6 +11,7 @@ vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendar: mockConnect,
   disconnectGoogleCalendar: mockDisconnect,
 }))
+const mockReplace = vi.hoisted(() => vi.fn())
 const mockRefresh = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/calendar-prefs', () => ({ setRemindersEnabled: vi.fn() }))
 vi.mock('@/server/actions/push-subscriptions', () => ({
@@ -19,7 +20,7 @@ vi.mock('@/server/actions/push-subscriptions', () => ({
 }))
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
-  useRouter: () => ({ refresh: mockRefresh }),
+  useRouter: () => ({ refresh: mockRefresh, replace: mockReplace }),
 }))
 const mockToastError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/ui', async (importOriginal) => ({
@@ -116,6 +117,25 @@ describe('IntegrationsSection', () => {
     expect(mockRefresh).toHaveBeenCalled()
   })
 
+  it('drops a refused connect’s words from the address once they disconnect', async () => {
+    mockDisconnect.mockResolvedValue(undefined)
+    const { unmount } = render(<IntegrationsSection {...PROPS} status="connected" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(mockReplace).not.toHaveBeenCalled()
+    unmount()
+    render(<IntegrationsSection {...PROPS} status="connected" notice="Disconnect first." />)
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(mockReplace).toHaveBeenCalledWith('/settings#integrations', { scroll: false })
+  })
+
+  it('keeps a refused connect’s words when the disconnect fails', async () => {
+    mockDisconnect.mockRejectedValue(new Error('db down'))
+    render(<IntegrationsSection {...PROPS} status="connected" notice="Disconnect first." />)
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
+    expect(mockReplace).not.toHaveBeenCalled()
+  })
+
   it('is a flat section titled Integrations, anchored at #integrations', () => {
     render(<IntegrationsSection {...PROPS} status="not_connected" />)
     const section = document.getElementById('integrations')
@@ -196,9 +216,52 @@ describe('IntegrationsSection', () => {
     })
   })
 
+  // cybond-specs#63: the grant is gone, and the person is told until they act.
+  describe('A connection that stopped working', () => {
+    it('says so, and offers Reconnect before Disconnect', async () => {
+      mockConnect.mockResolvedValue(undefined)
+      mockDisconnect.mockResolvedValue(undefined)
+      render(<IntegrationsSection {...PROPS} status="reconnect_needed" />)
+      expect(
+        screen.getByText(
+          'Google Calendar stopped working. Reconnect it so Cy can add the events you accept.',
+        ),
+      ).toBeInTheDocument()
+      const [reconnect, disconnect] = screen.getAllByRole('button')
+      expect(reconnect).toHaveTextContent('Reconnect')
+      expect(disconnect).toHaveTextContent('Disconnect')
+      await userEvent.click(reconnect!)
+      expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings')
+      await userEvent.click(disconnect!)
+      await waitFor(() => expect(mockDisconnect).toHaveBeenCalledExactlyOnceWith())
+    })
+
+    it('asks what to do with imported events when calendars are still selected', async () => {
+      render(<IntegrationsSection {...PROPS} status="reconnect_needed" importWithoutConnection />)
+      expect(
+        screen.getByText(
+          'Google Calendar stopped working. Reconnect it to keep importing, or disconnect.',
+        ),
+      ).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+      expect(
+        screen.getByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
+      ).toBeInTheDocument()
+    })
+
+    it('has no axe violations, with a connect’s notice above it', async () => {
+      const { container } = render(
+        <IntegrationsSection {...PROPS} status="reconnect_needed" notice="It was not connected." />,
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent('It was not connected.')
+      const { axe } = await import('jest-axe')
+      expect(await axe(container)).toHaveNoViolations()
+    })
+  })
+
   // #407: Google Calendar reads as not connected while calendars are still
-  // selected. That is a disconnect whose import step failed, or a grant Google
-  // revoked (invalid_grant clears the tokens), so the wording names neither:
+  // selected: a disconnect whose import step failed, or an old refused grant.
   // Reconnect comes first, then stopping the import with its keep-or-remove question.
   describe('Not connected with calendars still selected', () => {
     const STOP = 'Stop the import'

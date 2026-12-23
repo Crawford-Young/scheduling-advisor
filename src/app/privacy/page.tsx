@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 19, 2026'
+const EFFECTIVE_DATE = 'December 23, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -190,9 +190,10 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
               address, and profile image are kept for as long as your account exists. The calendar
               tokens are kept only until you disconnect Google Calendar or your account is deleted,
-              whichever comes first. Disconnecting from the app&apos;s settings revokes the grant at
-              Google, deletes the stored tokens immediately, and stops the import. If you have
-              imported events, Cybond asks whether to keep them or remove the upcoming ones:
+              whichever comes first. Disconnecting from the app&apos;s settings deletes the stored
+              tokens immediately, revokes the grant at Google unless another Cybond account still
+              has the same Google account&apos;s calendar connected, and stops the import. If you
+              have imported events, Cybond asks whether to keep them or remove the upcoming ones:
               removing deletes the upcoming imported events, and events you marked fixed or
               completed, and any that already happened, stay; an imported repeating series keeps its
               own record (title, description, location, and repeat pattern), ended at that moment.
@@ -323,7 +324,7 @@ export default function PrivacyPage(): React.JSX.Element {
           <p className="mt-3">
             To request deletion, email <ContactLink /> from the address you signed in with. You can
             also disconnect Google Calendar at any time from the app&apos;s settings without
-            deleting your account; that revokes the stored tokens and leaves the rest of your data
+            deleting your account; that deletes the stored tokens and leaves the rest of your data
             in place, unless you choose to remove upcoming imported events.
           </p>
         </section>

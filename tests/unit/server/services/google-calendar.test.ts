@@ -1,6 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { SQL } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
 
 vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
@@ -37,22 +35,19 @@ vi.mock('googleapis', () => {
   }
 })
 
-const mockFindFirst = vi.hoisted(() => vi.fn())
-const mockUpdate = vi.hoisted(() => vi.fn())
-const mockSet = vi.hoisted(() => vi.fn())
-const mockWhere = vi.hoisted(() => vi.fn())
-vi.mock('@/db', () => ({
-  db: {
-    query: { accounts: { findFirst: mockFindFirst } },
-    update: mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) }),
-  },
+// The store has its own tests, on a mocked and a real database: src/server/connections/store.test.ts.
+const store = vi.hoisted(() => ({
+  getConnection: vi.fn(),
+  markReconnectNeeded: vi.fn(),
+  saveAccessToken: vi.fn(),
 }))
+vi.mock('@/server/connections/store', () => store)
 
 import { googleCalendarService } from '@/server/services/impl/google-calendar'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 import { createCipheriv } from 'crypto'
 import { env } from '@/env'
-import { encryptToken, decryptToken } from '@/lib/token-crypto'
+import { encryptToken } from '@/lib/token-crypto'
 
 /** A valid ciphertext made under a different key: what a rotated TOKEN_ENC_KEY leaves behind. */
 function encryptUnderOtherKey(plain: string): string {
@@ -64,15 +59,20 @@ function encryptUnderOtherKey(plain: string): string {
 import { logger } from '@/lib/logger'
 import { isCybondInserted } from '@/lib/google-import'
 
-const dialect = new PgDialect()
-/** The clear's WHERE as SQL text and params, from the last `where` call. */
-function lastClearWhere(): { sql: string; params: unknown[] } {
-  return dialect.sqlToQuery(mockWhere.mock.lastCall![0] as SQL)
-}
-
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
 const FULL_SCOPE = `openid email profile ${OWNED}`
+
+const REFRESH_TOKEN = encryptToken('plain-rt')
+const CONNECTION = {
+  id: 'connection-1',
+  status: 'active',
+  accessToken: encryptToken('plain-at'),
+  refreshToken: REFRESH_TOKEN,
+  expiresAt: new Date('2025-07-26T03:20:00Z'),
+  scopes: FULL_SCOPE,
+}
+const READ = { id: 'connection-1', refreshToken: REFRESH_TOKEN }
 
 describe('googleCalendarService', () => {
   const userId = 'user-123'
@@ -86,13 +86,9 @@ describe('googleCalendarService', () => {
     vi.clearAllMocks()
     capturedCredentials = undefined
     capturedTokensListener = undefined
-    mockFindFirst.mockResolvedValue({
-      access_token: 'test-access-token',
-      refresh_token: 'test-refresh-token',
-      expires_at: 1753500000,
-      scope: FULL_SCOPE,
-    })
-    mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
+    store.getConnection.mockResolvedValue(CONNECTION)
+    store.markReconnectNeeded.mockResolvedValue(undefined)
+    store.saveAccessToken.mockResolvedValue(undefined)
   })
 
   describe('getClient', () => {
@@ -111,103 +107,44 @@ describe('googleCalendarService', () => {
       vi.unstubAllEnvs()
     })
 
-    it('throws CalendarNotConnectedError when no account row', async () => {
-      mockFindFirst.mockResolvedValueOnce(null)
+    it.each([
+      ['there is no connection', null],
+      ['it needs a reconnect', { ...CONNECTION, status: 'reconnect_needed', refreshToken: null }],
+      ['the calendar scope is missing', { ...CONNECTION, scopes: 'openid email profile' }],
+      ['it holds only the old events scope', { ...CONNECTION, scopes: `openid ${EVENTS}` }],
+    ])('throws CalendarNotConnectedError when %s', async (_case, connection) => {
+      store.getConnection.mockResolvedValue(connection)
       await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
-    })
-
-    it('throws CalendarNotConnectedError when calendar scopes missing', async () => {
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: 'at',
-        refresh_token: 'rt',
-        scope: 'openid email profile',
-      })
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-    })
-
-    it('throws CalendarNotConnectedError for a grant holding only the old events scope', async () => {
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: 'at',
-        refresh_token: 'rt',
-        scope: `openid email profile ${EVENTS}`,
-      })
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
+      expect(store.getConnection).toHaveBeenCalledWith(userId, 'google')
       expect(mockEventsInsert).not.toHaveBeenCalled()
+      expect(store.markReconnectNeeded).not.toHaveBeenCalled()
     })
 
     it.each([
-      ['access_token', { access_token: encryptUnderOtherKey('at'), refresh_token: null }],
-      [
-        'refresh_token',
-        { access_token: encryptToken('at'), refresh_token: encryptUnderOtherKey('rt') },
-      ],
-      ['malformed ciphertext', { access_token: 'v1:AAAA:AAAA:AAAA', refresh_token: null }],
-    ])(
-      'clears the connection and throws not-connected when %s is undecryptable',
-      async (_f, tokens) => {
-        mockFindFirst.mockResolvedValue({ ...tokens, expires_at: 1, scope: FULL_SCOPE })
-        await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-          CalendarNotConnectedError,
-        )
-        expect(mockSet).toHaveBeenCalledWith({
-          access_token: null,
-          refresh_token: null,
-          expires_at: null,
-          scope: 'openid email profile',
-        })
-        expect(mockEventsInsert).not.toHaveBeenCalled()
-        const warnArgs = JSON.stringify(vi.mocked(logger.warn).mock.calls)
-        expect(warnArgs).toContain(userId)
-        expect(warnArgs).not.toContain('AAAA')
-      },
-    )
-
-    it('clears only while the row still holds the undecryptable refresh token it read', async () => {
-      const stale = encryptUnderOtherKey('rt')
-      mockFindFirst.mockResolvedValue({
-        access_token: encryptToken('at'),
-        refresh_token: stale,
-        expires_at: 1,
-        scope: FULL_SCOPE,
-      })
+      ['access token', { accessToken: encryptUnderOtherKey('at') }],
+      ['refresh token', { refreshToken: encryptUnderOtherKey('rt') }],
+      ['ciphertext', { accessToken: 'v1:AAAA:AAAA:AAAA' }],
+    ])('asks for a reconnect when the %s cannot be decrypted', async (_case, tokens) => {
+      const connection = { ...CONNECTION, ...tokens }
+      store.getConnection.mockResolvedValue(connection)
       await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
-      const where = lastClearWhere()
-      expect(where.sql).toContain('"accounts"."refresh_token" = $3')
-      expect(where.params).toEqual([userId, 'google', stale])
-    })
-
-    it('clears a row with no refresh token only while it still has none', async () => {
-      mockFindFirst.mockResolvedValue({
-        access_token: encryptUnderOtherKey('at'),
-        refresh_token: null,
-        expires_at: 1,
-        scope: FULL_SCOPE,
+      expect(store.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith({
+        id: 'connection-1',
+        refreshToken: connection.refreshToken,
       })
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      const where = lastClearWhere()
-      expect(where.sql).toContain('"accounts"."refresh_token" is null')
-      expect(where.params).toEqual([userId, 'google'])
+      expect(mockEventsInsert).not.toHaveBeenCalled()
+      const warnArgs = JSON.stringify(vi.mocked(logger.warn).mock.calls)
+      expect(warnArgs).toContain(userId)
+      expect(warnArgs).not.toContain('AAAA')
     })
 
-    it('does not clear tokens when TOKEN_ENC_KEY is misconfigured', async () => {
+    it('keeps the connection when TOKEN_ENC_KEY is misconfigured', async () => {
       const mutableEnv = env as { TOKEN_ENC_KEY: string }
       const good = mutableEnv.TOKEN_ENC_KEY
-      mockFindFirst.mockResolvedValue({
-        access_token: encryptToken('at'),
-        refresh_token: null,
-        expires_at: 1,
-        scope: FULL_SCOPE,
-      })
       mutableEnv.TOKEN_ENC_KEY = Buffer.alloc(16, 7).toString('base64')
       try {
         await expect(googleCalendarService.createEvent(userId, input)).rejects.toThrow(
@@ -216,62 +153,53 @@ describe('googleCalendarService', () => {
       } finally {
         mutableEnv.TOKEN_ENC_KEY = good
       }
-      expect(mockSet).not.toHaveBeenCalled()
+      expect(store.markReconnectNeeded).not.toHaveBeenCalled()
     })
 
-    it('uses undefined for null refresh_token and absent expires_at', async () => {
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: 'tok',
-        refresh_token: null,
-        scope: FULL_SCOPE,
-      })
-      mockEventsInsert.mockResolvedValue({ data: {} })
-      await googleCalendarService.createEvent(userId, input)
-      expect(capturedCredentials).toEqual({
-        access_token: 'tok',
-        refresh_token: undefined,
-        expiry_date: undefined,
-      })
-    })
-
-    it('decrypts stored tokens and sets expiry_date in ms', async () => {
-      mockFindFirst.mockResolvedValueOnce({
-        access_token: encryptToken('plain-at'),
-        refresh_token: encryptToken('plain-rt'),
-        expires_at: 1753500000,
-        scope: FULL_SCOPE,
-      })
+    it('decrypts the stored tokens and sets expiry_date in ms', async () => {
       mockEventsInsert.mockResolvedValueOnce({ data: {} })
       await googleCalendarService.createEvent(userId, input)
       expect(capturedCredentials).toEqual({
         access_token: 'plain-at',
         refresh_token: 'plain-rt',
-        expiry_date: 1753500000 * 1000,
+        expiry_date: CONNECTION.expiresAt.getTime(),
+      })
+    })
+
+    it('needs only the refresh token: a copied connection has no access token yet', async () => {
+      store.getConnection.mockResolvedValue({ ...CONNECTION, accessToken: null, expiresAt: null })
+      mockEventsInsert.mockResolvedValueOnce({ data: {} })
+      await googleCalendarService.createEvent(userId, input)
+      expect(capturedCredentials).toEqual({
+        access_token: undefined,
+        refresh_token: 'plain-rt',
+        expiry_date: undefined,
       })
     })
   })
 
   describe('token refresh persistence', () => {
-    it('persists refreshed tokens from the tokens event, encrypted', async () => {
+    it.each([
+      ['with an expiry', 1753600000000, new Date(1753600000000)],
+      ['without one', undefined, null],
+    ])('saves a refreshed token %s, against the grant it read', async (_case, expiry, stored) => {
       mockEventsInsert.mockResolvedValueOnce({ data: {} })
       await googleCalendarService.createEvent(userId, input)
-      await capturedTokensListener!({ access_token: 'refreshed-at', expiry_date: 1753600000000 })
-      const setArg = mockSet.mock.calls[0]![0]
-      expect(decryptToken(setArg.access_token)).toBe('refreshed-at')
-      expect(setArg.expires_at).toBe(1753600000)
+      capturedTokensListener!({ access_token: 'refreshed-at', expiry_date: expiry })
+      expect(store.saveAccessToken).toHaveBeenCalledExactlyOnceWith(READ, 'refreshed-at', stored)
     })
 
     it('ignores a tokens event carrying nothing to persist', async () => {
       mockEventsInsert.mockResolvedValueOnce({ data: {} })
       await googleCalendarService.createEvent(userId, input)
-      await capturedTokensListener!({})
-      expect(mockSet).not.toHaveBeenCalled()
+      capturedTokensListener!({})
+      expect(store.saveAccessToken).not.toHaveBeenCalled()
     })
 
     it('logs instead of throwing when the refresh persist fails', async () => {
       mockEventsInsert.mockResolvedValueOnce({ data: {} })
       await googleCalendarService.createEvent(userId, input)
-      mockWhere.mockRejectedValueOnce(new Error('db down'))
+      store.saveAccessToken.mockRejectedValueOnce(new Error('db down'))
       capturedTokensListener!({ access_token: 'refreshed-at' })
       await vi.waitFor(() =>
         expect(vi.mocked(logger.error)).toHaveBeenCalledWith(
@@ -283,79 +211,24 @@ describe('googleCalendarService', () => {
   })
 
   describe('revocation handling', () => {
-    it('invalid_grant clears tokens, strips calendar scopes, throws CalendarNotConnectedError', async () => {
-      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
+    it.each([
+      ['an invalid_grant answer', { response: { data: { error: 'invalid_grant' } } }],
+      ['an invalid_grant message', new Error('invalid_grant: token has been revoked')],
+    ])('%s asks for a reconnect of the grant it read', async (_case, rejection) => {
+      mockEventsInsert.mockRejectedValueOnce(rejection)
       await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
-      const setArg = mockSet.mock.calls[0]![0]
-      expect(setArg.access_token).toBeNull()
-      expect(setArg.refresh_token).toBeNull()
-      expect(setArg.expires_at).toBeNull()
-      expect(setArg.scope).toBe('openid email profile')
+      expect(store.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith(READ)
     })
 
-    it('invalid_grant clears only while the row still holds the refresh token it read', async () => {
-      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      const where = lastClearWhere()
-      expect(where.sql).toContain('"accounts"."refresh_token" = $3')
-      expect(where.params).toEqual([userId, 'google', 'test-refresh-token'])
-    })
-
-    it('invalid_grant on a reconnected grant strips both the old and new events scopes', async () => {
-      const merged = `openid email profile ${EVENTS} ${OWNED}`
-      mockFindFirst.mockResolvedValue({
-        access_token: 'at',
-        refresh_token: 'rt',
-        expires_at: 1753500000,
-        scope: merged,
-      })
-      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      expect(mockSet.mock.calls[0]![0].scope).toBe('openid email profile')
-    })
-
-    it('treats an invalid_grant error message as revocation', async () => {
-      mockEventsInsert.mockRejectedValueOnce(new Error('invalid_grant: token has been revoked'))
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      expect(mockSet).toHaveBeenCalled()
-    })
-
-    it('clears to an empty scope when the account row is gone', async () => {
-      mockFindFirst
-        .mockResolvedValueOnce({
-          access_token: 'at',
-          refresh_token: 'rt',
-          expires_at: 1753500000,
-          scope: FULL_SCOPE,
-        })
-        .mockResolvedValueOnce(undefined)
-      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      const setArg = mockSet.mock.calls[0]![0]
-      expect(setArg.scope).toBe('')
-    })
-
-    it('rethrows non-revocation errors untouched', async () => {
-      mockEventsInsert.mockRejectedValueOnce(new Error('boom'))
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toThrow('boom')
-      expect(mockSet).not.toHaveBeenCalled()
-    })
-
-    it('rethrows a messageless non-Error rejection untouched', async () => {
-      const rejection = { status: 503 }
+    it.each([
+      ['an error', new Error('boom')],
+      ['a messageless non-Error', { status: 503 }],
+    ])('rethrows %s untouched when it is no revocation', async (_case, rejection) => {
       mockEventsInsert.mockRejectedValueOnce(rejection)
       await expect(googleCalendarService.createEvent(userId, input)).rejects.toBe(rejection)
-      expect(mockSet).not.toHaveBeenCalled()
+      expect(store.markReconnectNeeded).not.toHaveBeenCalled()
     })
   })
 

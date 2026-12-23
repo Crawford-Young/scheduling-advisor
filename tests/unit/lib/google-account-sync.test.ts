@@ -13,6 +13,9 @@ vi.mock('@/db', () => ({
   },
 }))
 
+const mockSaveConnection = vi.hoisted(() => vi.fn())
+vi.mock('@/server/connections/store', () => ({ saveConnection: mockSaveConnection }))
+
 import { syncGoogleAccount, encryptAccountTokenFields } from '@/lib/google-account-sync'
 import { decryptToken, isEncrypted } from '@/lib/token-crypto'
 import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
@@ -118,5 +121,44 @@ describe('syncGoogleAccount', () => {
     mockFindFirst.mockResolvedValue(undefined)
     await syncGoogleAccount(makeAccount({ access_token: 'x' }))
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+  describe('the calendar connection', () => {
+    const connect = {
+      access_token: 'at',
+      refresh_token: 'rt',
+      expires_at: 1753500001,
+      scope: `openid email profile ${OWNED}`,
+    }
+
+    it.each([
+      ['with an expiry', connect, new Date(1753500001000)],
+      ['without one', { ...connect, expires_at: undefined }, null],
+    ])('is saved by a sign-in that granted the calendar, %s', async (_case, fields, expiresAt) => {
+      mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: 'openid', refresh_token: null })
+      await syncGoogleAccount(makeAccount(fields))
+      expect(mockSaveConnection).toHaveBeenCalledExactlyOnceWith(
+        {
+          userId: 'user-1',
+          provider: 'google',
+          providerAccountId: 'gid-1',
+          accessToken: 'at',
+          refreshToken: 'rt',
+          expiresAt,
+          scopes: connect.scope,
+        },
+        { replaceAccount: true },
+      )
+    })
+
+    it.each([
+      ['no access token', { ...connect, access_token: undefined }],
+      ['no refresh token', { ...connect, refresh_token: undefined }],
+      ['no calendar scope, though the stored row has it', { ...connect, scope: 'openid' }],
+      ['no scope at all', { ...connect, scope: undefined }],
+    ])('is left alone by a sign-in with %s', async (_case, fields) => {
+      mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: connect.scope })
+      await syncGoogleAccount(makeAccount(fields))
+      expect(mockSaveConnection).not.toHaveBeenCalled()
+    })
   })
 })
