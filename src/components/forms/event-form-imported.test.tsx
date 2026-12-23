@@ -28,7 +28,7 @@ const NOTE =
 const SERIES_NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
 const OCCURRENCE_NOTE =
-  'Imported from Google Calendar. A change to its series there regenerates this event, so every edit made to it here is lost.'
+  'Imported from Google Calendar. A change to its series there regenerates this event, so edits made to it here can be lost.'
 const FIXED_LABEL = FIXED_SWITCH_LABEL
 const TIMED = {
   title: 'Standup',

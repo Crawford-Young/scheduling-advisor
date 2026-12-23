@@ -450,7 +450,7 @@ const GOOGLE_IMPORT_SERIES_NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
 /** An imported occurrence: a change to its series regenerates it, dropping the edits Google does not hold. */
 const GOOGLE_IMPORT_OCCURRENCE_NOTE =
-  'Imported from Google Calendar. A change to its series there regenerates this event, so every edit made to it here is lost.'
+  'Imported from Google Calendar. A change to its series there regenerates this event, so edits made to it here can be lost.'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
 // Owner ruling: a series' Fixed change also reaches its upcoming events.
 const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
