@@ -109,8 +109,13 @@ const onFreshTurn = (name: keyof ChatToolSet, input: unknown): Promise<unknown> 
   toolOf(name, false).execute(input, {})
 
 /** The answer drew no card, and the model reads it as done, not as an error. */
-function expectDone(name: keyof ChatToolSet, input: unknown, output: unknown): string {
-  expect(output).toEqual({ error: expect.any(String), alreadyDone: true })
+function expectDone(
+  name: keyof ChatToolSet,
+  input: unknown,
+  output: unknown,
+  flags: { readonly unsure?: true } = {},
+): string {
+  expect(output).toEqual({ error: expect.any(String), alreadyDone: true, ...flags })
   const text = (output as { error: string }).error
   expect(toolOf(name, true).toModelOutput({ input, output }).value).toEqual({ alreadyDone: text })
   return text
@@ -509,7 +514,8 @@ describe('proposeAction on a Retry: a delete', () => {
 
   it('repeat: a ref this turn never gave may be of a deleted event, and is no error', async () => {
     const input = { ...REMOVE, entityId: 'e99' }
-    const text = expectDone('proposeAction', input, await onRetry('proposeAction', input))
+    const output = await onRetry('proposeAction', input)
+    const text = expectDone('proposeAction', input, output, { unsure: true })
 
     expect(text).toMatch(/not on the calendar.*may already be deleted.*nothing to remove/i)
     expect(readChatTarget).not.toHaveBeenCalled()
@@ -544,7 +550,8 @@ describe('proposeChanges on a Retry', () => {
   it('repeat: a delete of a ref this turn never gave is no error, and claims no delete', async () => {
     const input = { delete: [{ ref: 'e99', title: 'Lunch' }] }
 
-    const text = expectDone('proposeChanges', input, await onRetry('proposeChanges', input))
+    const output = await onRetry('proposeChanges', input)
+    const text = expectDone('proposeChanges', input, output, { unsure: true })
 
     expect(text).toContain('may already be deleted')
     expect(text).not.toContain('already made')

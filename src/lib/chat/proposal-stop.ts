@@ -1,7 +1,7 @@
 import type { StopCondition, ToolSet } from 'ai'
 import { z } from 'zod'
 import { isToolError, rendersToolResult } from '@/components/chat/drawn-tool-results'
-import { isAlreadyDone } from '@/lib/chat/already-done'
+import { isSettled } from '@/lib/chat/already-done'
 import {
   actionCardSummary,
   eventCardSummary,
@@ -18,7 +18,7 @@ import { changeProposalSummaries } from '@/lib/chat/change-proposal'
 // updateEvent/deleteEvent refusal, a tool that threw): then the model gets its
 // next step to explain. An already-done answer on a Retry is no error: beside a
 // card the turn still stops, and alone it leaves the model its next step to
-// reply. Every tool call in the stopping step still runs and streams, so two
+// reply. One that is only maybe done (`unsure`) counts as an error here. Every tool call in the stopping step still runs and streams, so two
 // proposals in one step both show.
 
 const PROPOSAL_TOOL_PREFIX = 'propose'
@@ -44,7 +44,7 @@ export interface ProposalStep extends StoppingStep {
 /** Whether this step drew a proposal card and nothing in it failed: the turn ends there. */
 function stopsAtProposal(step: StoppingStep): boolean {
   const failed =
-    step.toolResults.some(({ output }) => isToolError(output) && !isAlreadyDone(output)) ||
+    step.toolResults.some(({ output }) => isToolError(output) && !isSettled(output)) ||
     step.content.some((part) => part.type === TOOL_ERROR_PART)
   const drew = step.toolResults.some(
     (result) =>

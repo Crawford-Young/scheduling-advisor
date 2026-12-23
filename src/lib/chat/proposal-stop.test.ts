@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { alreadyDone } from './already-done'
+import { alreadyDone, maybeDone } from './already-done'
 import { MAX_CARD_SUMMARY_LENGTH } from './card-signal'
 import { proposalTrace, stopAfterProposal } from './proposal-stop'
 
@@ -111,6 +111,18 @@ describe('stopAfterProposal', () => {
         ),
       ),
     ).toBe(true)
+  })
+
+  // The ref may be a wrong one, so the person must hear that nothing was removed.
+  it('keeps going when the sibling answer is only maybe done, so the model can say so', () => {
+    expect(
+      stopAfterProposal(
+        stepsEnding(
+          { toolName: 'proposeAction', output: maybeDone('No event has that ref.') },
+          { toolName: 'proposeEvent', output: EVENT },
+        ),
+      ),
+    ).toBe(false)
   })
 
   it('keeps going after a step of only already-done answers, so the model can reply', () => {

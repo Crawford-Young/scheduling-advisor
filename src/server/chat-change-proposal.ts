@@ -6,7 +6,7 @@ import {
   updateCardView,
   type ActionCardClock,
 } from '@/lib/chat/action-card-view'
-import { alreadyDone, type AlreadyDone } from '@/lib/chat/already-done'
+import { alreadyDone, maybeDone, type AlreadyDone } from '@/lib/chat/already-done'
 import { titleMatches } from '@/lib/chat/event-target'
 import {
   hasConfirmedChange,
@@ -181,7 +181,9 @@ export async function proposeChatChanges(
     const text = [NO_CHANGE_LEFT, ...notes].join(' ')
     const done = new Set([...leftOut.done, ...leftOut.gone])
     const allDone = items.every(({ ref }) => done.has(ref))
-    return options.retry !== undefined && allDone ? alreadyDone(text) : { error: text }
+    if (options.retry === undefined || !allDone) return { error: text }
+    // A ref this turn never gave may be a wrong one, not a deleted event's.
+    return items.some(({ id }) => id === undefined) ? maybeDone(text) : alreadyDone(text)
   }
   const { gone, ...rest } = leftOut
   return { cards, notes, leftOut: gone.length > 0 ? leftOut : rest }

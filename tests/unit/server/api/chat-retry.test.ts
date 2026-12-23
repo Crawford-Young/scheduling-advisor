@@ -1434,6 +1434,7 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     const gone = {
       error: expect.stringMatching(/not on the calendar.*may already be deleted/),
       alreadyDone: true,
+      unsure: true,
     }
     expect(outputs(retried)).toEqual([gone, gone])
     expect(retried.body).toContain('Here is your plan.')
