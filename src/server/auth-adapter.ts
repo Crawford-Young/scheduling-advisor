@@ -4,8 +4,7 @@ import type { Adapter, AdapterAccount } from 'next-auth/adapters'
 import { db } from '@/db'
 import { accounts, sessions, users, verificationTokens } from '@/db/schema'
 import { encryptAccountTokenFields } from '@/lib/google-account-sync'
-import { hasCalendarScopes } from '@/lib/google-calendar-scopes'
-import { noteGoogleRefusal, OneGoogleAccountError } from '@/server/google-link-refusal'
+import { refuseGoogleLink } from '@/server/google-link-refusal'
 
 const GOOGLE = 'google'
 
@@ -26,7 +25,9 @@ function text(value: string | null | undefined, column: string) {
  * One batch, so one transaction: the person's users row is locked first, so a
  * second link for the same person waits until the first commits; the insert's
  * own snapshot is then taken and writes only while the person has no Google
- * account with another id. It returns the row it wrote, or none. The lock is
+ * account with another id. That fresh snapshot is READ COMMITTED's, which the
+ * client pins for every batch (src/db/index.ts). It answers whether it wrote
+ * the row, and throws when there is no such person. The lock is
  * `for no key update`: it orders links, and leaves rows that reference the
  * person (a new session) free to be written meanwhile.
  */
@@ -42,7 +43,7 @@ async function linkGoogleAccount(account: AdapterAccount): Promise<boolean> {
         ne(accounts.providerAccountId, providerAccountId),
       ),
     )
-  const [, written] = await db.batch([
+  const [person, written] = await db.batch([
     db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update'),
     db
       .insert(accounts)
@@ -71,6 +72,7 @@ async function linkGoogleAccount(account: AdapterAccount): Promise<boolean> {
       )
       .returning({ providerAccountId: accounts.providerAccountId }),
   ])
+  if (person.length === 0) throw new Error('No person to link the Google account to')
   return written.length > 0
 }
 
@@ -78,7 +80,8 @@ async function linkGoogleAccount(account: AdapterAccount): Promise<boolean> {
  * The Auth.js adapter (src/auth.ts): Drizzle's, with tokens encrypted before a
  * link is stored, and a Google link refused when the person already has
  * another Google account. A refusal writes nothing and is noted for the route
- * (src/server/google-link-refusal.ts).
+ * (src/server/google-link-refusal.ts), named for the way in the request began
+ * with, never for the scopes Google sent back.
  */
 export const authAdapter: Adapter = {
   ...baseAdapter,
@@ -89,8 +92,6 @@ export const authAdapter: Adapter = {
       return
     }
     if (await linkGoogleAccount(stored)) return
-    const refusal = hasCalendarScopes(stored.scope) ? 'connect' : 'sign-in'
-    noteGoogleRefusal(refusal)
-    throw new OneGoogleAccountError(refusal)
+    throw refuseGoogleLink()
   },
 }

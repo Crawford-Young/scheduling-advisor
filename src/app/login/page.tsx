@@ -40,14 +40,6 @@ interface LoginPageProps {
 }
 
 /**
- * `callbackUrl` is where the person was when they were sent here: by the
- * proxy, by a signed-out API call or by the OAuth authorize endpoint. It is
- * attacker-controlled, so it is honoured only as a same-origin relative path
- * to a page (`loginCallbackTarget`, cybond-specs#37, #461); anything else
- * signs in to the home page. It rides in a hidden field, and the action
- * checks it again: a forged POST can put anything there.
- */
-/**
  * What to call someone already signed in: their display name, else their
  * username, never their email. None when the session has no person behind it.
  */
@@ -63,26 +55,31 @@ interface SignedInProps {
   readonly connectRefused: boolean
 }
 
+/** Where the calendar connect lives, so Continue after a refused connect goes back there. */
+const CONNECT_HOME = '/settings'
+
 /**
  * One Google account per person at sign-in (docs/agents/auth-and-google.md):
  * someone already signed in gets Continue and Sign out, never the Google
- * button. A refused link lands here too (`src/server/google-link-refusal.ts`),
- * from a calendar connect with `?google=connect`.
+ * button. A refused link lands here too (`src/server/google-link-refusal.ts`):
+ * from a calendar connect, with `?google=connect`, it says only to connect the
+ * sign-in account, and Continue goes back to Settings.
  */
 function SignedIn({ name, callbackUrl, connectRefused }: SignedInProps): React.JSX.Element {
   return (
     <div className="flex w-full flex-col items-center gap-3 text-center">
-      {connectRefused && (
+      {connectRefused ? (
         <p role="status" className="text-foreground text-sm font-medium">
           Connect the Google account you sign in with.
         </p>
+      ) : (
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          {`You're signed in as ${name}. Sign out first to use another Google account.`}
+        </p>
       )}
-      <p className="text-muted-foreground text-sm leading-relaxed">
-        {`You're signed in as ${name}. Sign out first to use another Google account.`}
-      </p>
       {/* Never buttonVariants() here: the ui barrel is a client module. */}
       <Button asChild size="lg" className="w-full">
-        <Link href={callbackUrl}>Continue</Link>
+        <Link href={connectRefused ? CONNECT_HOME : callbackUrl}>Continue</Link>
       </Button>
       <form
         className="w-full"
@@ -99,6 +96,14 @@ function SignedIn({ name, callbackUrl, connectRefused }: SignedInProps): React.J
   )
 }
 
+/**
+ * `callbackUrl` is where the person was when they were sent here: by the
+ * proxy, by a signed-out API call or by the OAuth authorize endpoint. It is
+ * attacker-controlled, so it is honoured only as a same-origin relative path
+ * to a page (`loginCallbackTarget`, cybond-specs#37, #461); anything else
+ * signs in to the home page. It rides in a hidden field, and the action
+ * checks it again: a forged POST can put anything there.
+ */
 export default async function LoginPage({
   searchParams,
 }: LoginPageProps): Promise<React.JSX.Element> {

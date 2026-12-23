@@ -1,12 +1,15 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // One Google account per person at sign-in (docs/agents/auth-and-google.md):
 // Auth.js's own login step (`handleLoginOrRegister`, run on every Google
 // callback) drives the app's adapter (`authAdapter`) on a real Postgres. A
 // person signed in with one Google account who comes back from Google with
 // another, from /login or from the calendar connect, gets no second account
-// row, and two links landing at once leave one. The first link after sign-up,
-// signing in again with the same account and the token sync keep working.
+// row, and two links landing at once leave one, also with the database's own
+// default isolation set to REPEATABLE READ. A refusal is named by the way in
+// (the connect action's cookie), never by the scopes Google sends back. The
+// first link after sign-up, signing in again with the same account and the
+// token sync keep working.
 
 vi.mock('server-only', () => ({}))
 
@@ -21,6 +24,7 @@ import { BASE_SIGNIN_SCOPE, CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar
 import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import { authAdapter } from '@/server/auth-adapter'
+import { GOOGLE_CONNECT_COOKIE, withGoogleRefusal } from '@/server/google-link-refusal'
 import { resetDatabase } from '../e2e/support/database'
 import { restoreFetch } from './support/race'
 
@@ -56,6 +60,10 @@ const OWNER_GOOGLE = 'google-owner-1'
 const NO_GOOGLE = '11000000-0000-4000-8000-000000000002'
 const RACER = '11000000-0000-4000-8000-000000000003'
 const IN_FLIGHT = '11000000-0000-4000-8000-000000000004'
+const RACER_RR = '11000000-0000-4000-8000-000000000005'
+const IN_FLIGHT_RR = '11000000-0000-4000-8000-000000000006'
+const NO_SUCH_PERSON = '11000000-0000-4000-8000-0000000000ff'
+const UNTICKED_GOOGLE = 'google-unticked-4'
 const OTHER_GOOGLE = 'google-other-2'
 const THIRD_GOOGLE = 'google-third-3'
 const SESSION_SECONDS = 3600
@@ -66,6 +74,16 @@ const POLL_MS = 20
 const POLL_ATTEMPTS = 100
 /** The link's own lock on the person's users row, as the shim receives it. */
 const USER_ROW_LOCK = 'select "id" from "users"%for no key update'
+/**
+ * The shim's pool (tests/e2e/support/neon-shim.mjs, pg's default) closes a
+ * connection idle this long; a database default applies to new connections.
+ */
+const SHIM_IDLE_CLOSE_MS = 10_000
+const IDLE_MARGIN_MS = 1500
+/** Each wait for the shim's connections to renew, and the race cases between them. */
+const ISOLATION_HOOK_MS = 30_000
+const ISOLATION_TEST_MS = 30_000
+const CALLBACK_URL = 'http://localhost/api/auth/callback/google'
 
 const handleLoginOrRegister = await loadLoginStep()
 
@@ -133,6 +151,54 @@ async function accountRow(googleId: string) {
 }
 
 /**
+ * Runs a login step on Google's callback inside the Auth.js route's wrapper,
+ * which reads the way in from the connect action's cookie; answers or throws
+ * as the step did.
+ */
+async function onCallback<T>(connect: boolean, step: () => Promise<T>): Promise<T> {
+  let outcome: { readonly value: T } | { readonly error: unknown } | undefined
+  const cookie = connect ? `${GOOGLE_CONNECT_COOKIE.name}=1` : ''
+  await withGoogleRefusal(async () => {
+    outcome = await step().then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    )
+    return new Response(null)
+  })(new Request(CALLBACK_URL, { headers: { cookie } }))
+  if (!outcome || 'error' in outcome) throw outcome?.error
+  return outcome.value
+}
+
+/** The isolation a new transaction gets when it names none: the database default. */
+async function defaultIsolation(): Promise<string> {
+  const { rows } = await db.execute<{ transaction_isolation: string }>(
+    sql`show transaction_isolation`,
+  )
+  return rows[0]!.transaction_isolation
+}
+
+/**
+ * Sets (or, with null, resets) the database's default isolation and waits
+ * until the shim's pooled connections are new ones that carry it.
+ */
+async function setDefaultIsolation(level: string | null): Promise<void> {
+  const database = sql.identifier(
+    (await db.execute<{ name: string }>(sql`select current_database() as name`)).rows[0]!.name,
+  )
+  await db.execute(
+    level === null
+      ? sql`alter database ${database} reset default_transaction_isolation`
+      : sql`alter database ${database} set default_transaction_isolation = ${sql.raw(`'${level}'`)}`,
+  )
+  await new Promise((resolve) => setTimeout(resolve, SHIM_IDLE_CLOSE_MS + IDLE_MARGIN_MS))
+  const expected = level ?? 'read committed'
+  const actual = await defaultIsolation()
+  if (actual !== expected) {
+    throw new Error(`the shim's connections kept ${actual}, not ${expected}`)
+  }
+}
+
+/**
  * Answers once another connection's activity matches `condition`; throws
  * `never` when none does in time, so a race that was not played fails.
  */
@@ -173,11 +239,13 @@ describe('a signed-in person keeps one Google account', () => {
     const sessionToken = await signIn(OWNER)
 
     await expect(
-      handleLoginOrRegister(
-        sessionToken,
-        profileOf(OTHER_GOOGLE),
-        googleAccount(OTHER_GOOGLE, BASE_SIGNIN_SCOPE),
-        loginOptions(),
+      onCallback(false, () =>
+        handleLoginOrRegister(
+          sessionToken,
+          profileOf(OTHER_GOOGLE),
+          googleAccount(OTHER_GOOGLE, BASE_SIGNIN_SCOPE),
+          loginOptions(),
+        ),
       ),
     ).rejects.toMatchObject({ name: 'OneGoogleAccountError', refusal: 'sign-in' })
 
@@ -190,17 +258,53 @@ describe('a signed-in person keeps one Google account', () => {
     const sessionToken = await signIn(OWNER)
 
     await expect(
-      handleLoginOrRegister(
-        sessionToken,
-        profileOf(THIRD_GOOGLE),
-        googleAccount(THIRD_GOOGLE, CALENDAR_CONNECT_SCOPE),
-        loginOptions(),
+      onCallback(true, () =>
+        handleLoginOrRegister(
+          sessionToken,
+          profileOf(THIRD_GOOGLE),
+          googleAccount(THIRD_GOOGLE, CALENDAR_CONNECT_SCOPE),
+          loginOptions(),
+        ),
       ),
     ).rejects.toMatchObject({ name: 'OneGoogleAccountError', refusal: 'connect' })
 
     // The person's own row keeps its tokens and scope; no row for the other account.
     expect(await googleRows(OWNER)).toEqual(before)
     expect(await accountRow(THIRD_GOOGLE)).toEqual([])
+  })
+
+  it('a calendar connect with the calendar scope unticked is still refused as a connect', async () => {
+    const before = await googleRows(OWNER)
+    const sessionToken = await signIn(OWNER)
+
+    await expect(
+      onCallback(true, () =>
+        handleLoginOrRegister(
+          sessionToken,
+          profileOf(UNTICKED_GOOGLE),
+          googleAccount(UNTICKED_GOOGLE, BASE_SIGNIN_SCOPE),
+          loginOptions(),
+        ),
+      ),
+    ).rejects.toMatchObject({ name: 'OneGoogleAccountError', refusal: 'connect' })
+
+    expect(await googleRows(OWNER)).toEqual(before)
+    expect(await accountRow(UNTICKED_GOOGLE)).toEqual([])
+  })
+
+  it('a link for a person with no users row fails plainly and writes nothing', async () => {
+    const failed = Promise.resolve(
+      authAdapter.linkAccount!({
+        userId: NO_SUCH_PERSON,
+        type: 'oidc',
+        provider: 'google',
+        providerAccountId: 'google-nobody',
+      }),
+    )
+
+    await expect(failed).rejects.toThrow('No person to link the Google account to')
+    await expect(failed).rejects.not.toMatchObject({ name: 'OneGoogleAccountError' })
+    expect(await accountRow('google-nobody')).toEqual([])
   })
 
   it('signing in again with the same Google account keeps the one row', async () => {
@@ -280,71 +384,116 @@ describe('the first Google account is linked', () => {
   })
 })
 
-describe('two links at once', () => {
-  it('two Google accounts linked to one person at the same moment leave one', async () => {
-    await seedUser(RACER)
-    const [first, second] = await Promise.all([signIn(RACER), signIn(RACER)])
+/**
+ * Two links sent together for one person: one is stored, one refused. Whether
+ * they overlap in Postgres is up to timing, so this alone proves no ordering;
+ * the in-flight case below is the race proof.
+ */
+async function twoLinksSentTogether(userId: string, prefix: string): Promise<void> {
+  await seedUser(userId)
+  const [first, second] = await Promise.all([signIn(userId), signIn(userId)])
 
-    const results = await Promise.allSettled([
-      handleLoginOrRegister(
-        first,
-        profileOf('google-racer-a'),
-        googleAccount('google-racer-a', BASE_SIGNIN_SCOPE),
-        loginOptions(),
-      ),
-      handleLoginOrRegister(
-        second,
-        profileOf('google-racer-b'),
-        googleAccount('google-racer-b', BASE_SIGNIN_SCOPE),
-        loginOptions(),
-      ),
-    ])
-
-    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
-    expect(await googleRows(RACER)).toHaveLength(1)
-  })
-
-  // A link still in flight when another starts: its users row lock and its
-  // account row are held open, uncommitted, in a batch that sleeps. The second
-  // link must wait on the person's row, then see the first account and refuse.
-  // A link that takes no lock (a bare NOT EXISTS insert) never waits, and its
-  // insert cannot see the uncommitted row, so it fails here.
-  it('a link started while another is in flight waits for it, then refuses', async () => {
-    await seedUser(IN_FLIGHT)
-    const sessionToken = await signIn(IN_FLIGHT)
-    const inFlight = db.batch([
-      db.select({ id: users.id }).from(users).where(eq(users.id, IN_FLIGHT)).for('no key update'),
-      db.insert(accounts).values({
-        userId: IN_FLIGHT,
-        type: 'oidc',
-        provider: 'google',
-        providerAccountId: 'google-in-flight-a',
-      }),
-      db.execute(sql`select pg_sleep(${IN_FLIGHT_SECONDS})`),
-    ])
-    await untilActivity(
-      sql`query like 'select pg_sleep(%'`,
-      'the in-flight link never reached its sleep',
-    )
-
-    const linking = handleLoginOrRegister(
-      sessionToken,
-      profileOf('google-in-flight-b'),
-      googleAccount('google-in-flight-b', BASE_SIGNIN_SCOPE),
+  const results = await Promise.allSettled([
+    handleLoginOrRegister(
+      first,
+      profileOf(`${prefix}-a`),
+      googleAccount(`${prefix}-a`, BASE_SIGNIN_SCOPE),
       loginOptions(),
-    )
-    const settled = linking.then(
-      () => 'linked',
-      () => 'refused',
-    )
-    await untilActivity(
-      sql`wait_event_type = 'Lock' and ltrim(query) like ${USER_ROW_LOCK}`,
-      'the second link never waited on the in-flight one',
-    )
-    await inFlight
+    ),
+    handleLoginOrRegister(
+      second,
+      profileOf(`${prefix}-b`),
+      googleAccount(`${prefix}-b`, BASE_SIGNIN_SCOPE),
+      loginOptions(),
+    ),
+  ])
 
-    expect(await settled).toBe('refused')
-    const rows = await googleRows(IN_FLIGHT)
-    expect(rows.map((row) => row.providerAccountId)).toEqual(['google-in-flight-a'])
+  expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+  expect(await googleRows(userId)).toHaveLength(1)
+}
+
+/**
+ * A link still in flight when another starts: its users row lock and its
+ * account row are held open, uncommitted, in a batch that sleeps. The second
+ * link must wait on the person's row, then see the first account and refuse.
+ * A link that takes no lock (a bare NOT EXISTS insert) never waits, and its
+ * insert cannot see the uncommitted row, so it fails here; so does one whose
+ * insert reads the snapshot from before the wait (REPEATABLE READ).
+ */
+async function linkWhileAnotherIsInFlight(userId: string, prefix: string): Promise<void> {
+  await seedUser(userId)
+  const sessionToken = await signIn(userId)
+  const inFlight = db.batch([
+    db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update'),
+    db.insert(accounts).values({
+      userId,
+      type: 'oidc',
+      provider: 'google',
+      providerAccountId: `${prefix}-a`,
+    }),
+    db.execute(sql`select pg_sleep(${IN_FLIGHT_SECONDS})`),
+  ])
+  await untilActivity(
+    sql`query like 'select pg_sleep(%'`,
+    'the in-flight link never reached its sleep',
+  )
+
+  const linking = handleLoginOrRegister(
+    sessionToken,
+    profileOf(`${prefix}-b`),
+    googleAccount(`${prefix}-b`, BASE_SIGNIN_SCOPE),
+    loginOptions(),
+  )
+  const settled = linking.then(
+    () => 'linked',
+    () => 'refused',
+  )
+  await untilActivity(
+    sql`wait_event_type = 'Lock' and ltrim(query) like ${USER_ROW_LOCK}`,
+    'the second link never waited on the in-flight one',
+  )
+  await inFlight
+
+  expect(await settled).toBe('refused')
+  const rows = await googleRows(userId)
+  expect(rows.map((row) => row.providerAccountId)).toEqual([`${prefix}-a`])
+}
+
+describe('two links at once', () => {
+  it('two Google accounts sent together for one person leave one', async () => {
+    await twoLinksSentTogether(RACER, 'google-racer')
   })
+
+  it('a link started while another is in flight waits for it, then refuses', async () => {
+    await linkWhileAnotherIsInFlight(IN_FLIGHT, 'google-in-flight')
+  })
+})
+
+// The link's insert must read after its lock wait: READ COMMITTED, which the
+// app's client pins for every batch (src/db/index.ts), whatever the database's
+// own default. Here the default is REPEATABLE READ, then reset.
+describe('two links at once, with the database defaulting to REPEATABLE READ', () => {
+  beforeAll(async () => {
+    await setDefaultIsolation('repeatable read')
+  }, ISOLATION_HOOK_MS)
+
+  afterAll(async () => {
+    await setDefaultIsolation(null)
+  }, ISOLATION_HOOK_MS)
+
+  it(
+    'two Google accounts sent together for one person leave one',
+    async () => {
+      await twoLinksSentTogether(RACER_RR, 'google-racer-rr')
+    },
+    ISOLATION_TEST_MS,
+  )
+
+  it(
+    'a link started while another is in flight waits for it, then refuses',
+    async () => {
+      await linkWhileAnotherIsInFlight(IN_FLIGHT_RR, 'google-in-flight-rr')
+    },
+    ISOLATION_TEST_MS,
+  )
 })

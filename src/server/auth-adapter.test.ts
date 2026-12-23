@@ -22,10 +22,10 @@ const proxy = vi.hoisted(() => ({
 }))
 
 vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
-vi.mock('@/server/google-link-refusal', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/server/google-link-refusal')>()),
-  noteGoogleRefusal: vi.fn(),
-}))
+vi.mock('@/server/google-link-refusal', async (importOriginal) => {
+  const refusal = await importOriginal<typeof import('@/server/google-link-refusal')>()
+  return { ...refusal, refuseGoogleLink: vi.fn(refusal.refuseGoogleLink) }
+})
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
   const schema = await import('@/db/schema')
@@ -52,7 +52,12 @@ import type { AdapterAccount } from 'next-auth/adapters'
 import { BASE_SIGNIN_SCOPE, CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { decryptToken } from '@/lib/token-crypto'
 import { authAdapter } from '@/server/auth-adapter'
-import { noteGoogleRefusal, OneGoogleAccountError } from '@/server/google-link-refusal'
+import {
+  GOOGLE_CONNECT_COOKIE,
+  OneGoogleAccountError,
+  refuseGoogleLink,
+  withGoogleRefusal,
+} from '@/server/google-link-refusal'
 
 const USER = 'user-a'
 const GOOGLE_ID = 'google-a'
@@ -87,9 +92,32 @@ function googleAccount(scope: string): AdapterAccount {
   }
 }
 
-/** The database's answer to the insert: the row it wrote, or none. */
-function insertWrites(written: boolean): void {
-  proxy.respond = (call) => (call.sql.startsWith('insert') && written ? [[GOOGLE_ID]] : [])
+/**
+ * The database's answers: the person's locked row (none when there is no such
+ * person), and the row the insert wrote, or none.
+ */
+function insertWrites(written: boolean, person = true): void {
+  proxy.respond = (call) => {
+    if (call.sql.startsWith('select')) return person ? [[USER]] : []
+    return call.sql.startsWith('insert') && written ? [[GOOGLE_ID]] : []
+  }
+}
+
+/**
+ * A link inside the Auth.js route's wrapper, as on Google's callback, which
+ * carries the connect action's cookie when the person came from a connect.
+ */
+async function linkOnCallback(account: AdapterAccount, connect: boolean): Promise<unknown> {
+  let thrown: unknown
+  const cookie = connect ? `${GOOGLE_CONNECT_COOKIE.name}=1` : ''
+  await withGoogleRefusal(async () => {
+    thrown = await link(account).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    return new Response(null)
+  })(new Request('https://cybond.example.test/api/auth/callback/google', { headers: { cookie } }))
+  return thrown
 }
 
 function link(account: AdapterAccount): Promise<unknown> {
@@ -99,7 +127,7 @@ function link(account: AdapterAccount): Promise<unknown> {
 beforeEach(() => {
   proxy.calls = []
   proxy.respond = () => []
-  vi.mocked(noteGoogleRefusal).mockClear()
+  vi.mocked(refuseGoogleLink).mockClear()
 })
 
 describe('authAdapter.linkAccount for Google', () => {
@@ -119,7 +147,7 @@ describe('authAdapter.linkAccount for Google', () => {
     )
     expect(insert!.sql).toMatch(/ returning "provider_account_id"$/)
     expect(insert!.params).toEqual(expect.arrayContaining([USER, 'google', GOOGLE_ID]))
-    expect(noteGoogleRefusal).not.toHaveBeenCalled()
+    expect(refuseGoogleLink).not.toHaveBeenCalled()
   })
 
   it('stores the tokens encrypted, never as sent', async () => {
@@ -172,16 +200,41 @@ describe('authAdapter.linkAccount for Google', () => {
 
     await expect(refused).rejects.toEqual(new OneGoogleAccountError('sign-in'))
     await expect(refused).rejects.toMatchObject({ refusal: 'sign-in' })
-    expect(noteGoogleRefusal).toHaveBeenCalledWith('sign-in')
+    expect(refuseGoogleLink).toHaveBeenCalledTimes(1)
   })
 
-  it('refuses a calendar connect when the person has another Google account', async () => {
+  it('refuses a calendar connect as a connect, the calendar scope granted', async () => {
     insertWrites(false)
 
-    const refused = link(googleAccount(CALENDAR_CONNECT_SCOPE))
+    const thrown = await linkOnCallback(googleAccount(CALENDAR_CONNECT_SCOPE), true)
 
-    await expect(refused).rejects.toMatchObject({ refusal: 'connect' })
-    expect(noteGoogleRefusal).toHaveBeenCalledWith('connect')
+    expect(thrown).toMatchObject({ name: 'OneGoogleAccountError', refusal: 'connect' })
+  })
+
+  it('refuses a calendar connect as a connect when the person unticked the calendar scope', async () => {
+    insertWrites(false)
+
+    const thrown = await linkOnCallback(googleAccount(BASE_SIGNIN_SCOPE), true)
+
+    expect(thrown).toMatchObject({ name: 'OneGoogleAccountError', refusal: 'connect' })
+  })
+
+  it('refuses a sign-in as a sign-in, whatever scopes Google sends back', async () => {
+    insertWrites(false)
+
+    const thrown = await linkOnCallback(googleAccount(CALENDAR_CONNECT_SCOPE), false)
+
+    expect(thrown).toMatchObject({ name: 'OneGoogleAccountError', refusal: 'sign-in' })
+  })
+
+  it('fails plainly, not as a refusal, when the person has no users row', async () => {
+    insertWrites(false, false)
+
+    const failed = link(googleAccount(BASE_SIGNIN_SCOPE))
+
+    await expect(failed).rejects.toThrow('No person to link the Google account to')
+    await expect(failed).rejects.not.toBeInstanceOf(OneGoogleAccountError)
+    expect(refuseGoogleLink).not.toHaveBeenCalled()
   })
 })
 
@@ -199,6 +252,6 @@ describe('authAdapter.linkAccount for another provider', () => {
     const [insert] = proxy.calls
     expect(insert!.sql).toMatch(/^insert into "accounts" /)
     expect(insert!.params).not.toContain('access-plain')
-    expect(noteGoogleRefusal).not.toHaveBeenCalled()
+    expect(refuseGoogleLink).not.toHaveBeenCalled()
   })
 })

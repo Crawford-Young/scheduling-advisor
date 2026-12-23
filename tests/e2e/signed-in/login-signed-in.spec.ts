@@ -4,10 +4,13 @@ import { expect, test } from '../support/signed-in'
 
 // One Google account per person at sign-in (docs/agents/auth-and-google.md):
 // /login for someone already signed in offers Continue and Sign out, never the
-// Google button, at phone width and with no axe violations in either theme.
+// Google button, at phone width and with no axe violations in either theme;
+// after a refused calendar connect it says only to connect the sign-in account.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const THEMES = ['light', 'dark'] as const
 const SETTLE_TIMEOUT_MS = 10_000
+/** Both signed-in states: the plain one and the one after a refused calendar connect. */
+const LOGIN_URLS = ['/login', '/login?google=connect'] as const
 const SIGNED_IN_AS = `You're signed in as ${SEEDED_USER.name}. Sign out first to use another Google account.`
 
 test('/login signed in offers Continue to the page it was sent from, and no Google button', async ({
@@ -26,11 +29,22 @@ test('/login signed in offers Continue to the page it was sent from, and no Goog
   await expect(page).toHaveURL(/\/events$/)
 })
 
-test('/login signed in shows the connect message after a calendar connect', async ({ page }) => {
-  await page.goto('/login?google=connect')
+test('/login after a refused calendar connect says only to connect the sign-in account', async ({
+  page,
+}) => {
+  await page.goto('/login?google=connect&callbackUrl=%2Fevents')
 
-  await expect(page.getByRole('status')).toHaveText('Connect the Google account you sign in with.')
-  await expect(page.getByText(SIGNED_IN_AS)).toBeVisible()
+  // By its text, not the status role: the dev server's own indicator is a status too.
+  await expect(
+    page.getByText('Connect the Google account you sign in with.', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText(/Sign out first/)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  const continueLink = page.getByRole('link', { name: 'Continue' })
+  await expect(continueLink).toHaveAttribute('href', '/settings')
+
+  await continueLink.click()
+  await expect(page).toHaveURL(/\/settings$/)
 })
 
 test('Sign out on /login signs out and offers Google again', async ({ page }) => {
@@ -49,11 +63,13 @@ for (const theme of THEMES) {
   }) => {
     await page.setViewportSize(PHONE_VIEWPORT)
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-    await page.goto('/login?google=connect')
-    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
-    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
-      timeout: SETTLE_TIMEOUT_MS,
-    })
+    for (const url of LOGIN_URLS) {
+      await page.goto(url)
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+        timeout: SETTLE_TIMEOUT_MS,
+      })
+    }
   })
 }

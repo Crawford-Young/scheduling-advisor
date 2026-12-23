@@ -15,7 +15,7 @@ import { GET as health } from '@/app/api/health/route'
 import { POST as feedback } from '@/app/api/feedback/route'
 import * as nextAuthRoute from '@/app/api/auth/[...nextauth]/route'
 import { webAppManifest } from '@/lib/web-app-manifest'
-import { noteGoogleRefusal } from '@/server/google-link-refusal'
+import { refuseGoogleLink } from '@/server/google-link-refusal'
 import { SITE_URL, STATIC_ROUTES } from '@/lib/site-routes'
 
 describe('small app routes', () => {
@@ -62,7 +62,7 @@ describe('small app routes', () => {
 
   it('the Auth.js callback lands a refused Google link on /login', async () => {
     mockHandlers.GET.mockImplementationOnce(async () => {
-      noteGoogleRefusal('sign-in')
+      refuseGoogleLink()
       return Response.redirect('http://localhost/api/auth/error?error=Configuration')
     })
     const callback = new NextRequest('http://localhost/api/auth/callback/google')

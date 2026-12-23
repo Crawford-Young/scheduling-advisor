@@ -241,11 +241,22 @@ describe('LoginPage for someone signed in', () => {
     expect(signIn).not.toHaveBeenCalled()
   })
 
-  it('says to connect the sign-in account when a calendar connect used another', async () => {
+  it('after a calendar connect used another account, says only to connect the sign-in one', async () => {
     signedIn({ name: 'Maya Lin' })
     render(await loginPage({ google: 'connect' }))
-    expect(screen.getByText('Connect the Google account you sign in with.')).toBeInTheDocument()
-    expect(screen.getByText(SIGNED_IN_AS('Maya Lin'))).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /^Connect the Google account you sign in with\.$/,
+    )
+    expect(screen.queryByText(SIGNED_IN_AS('Maya Lin'))).toBeNull()
+    expect(screen.queryByText(/Sign out first/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull()
+  })
+
+  it('after a calendar connect, continues back to Settings, where the connect is', async () => {
+    signedIn({ name: 'Maya Lin' })
+    render(await loginPage({ google: 'connect', callbackUrl: '/calendar' }))
+    expect(screen.getByRole('link', { name: 'Continue' })).toHaveAttribute('href', '/settings')
   })
 
   it('says nothing about connecting otherwise', async () => {
