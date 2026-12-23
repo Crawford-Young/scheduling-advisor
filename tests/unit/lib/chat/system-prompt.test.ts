@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { z } from 'zod'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
+import { MAX_HABIT_WEEKS, MIN_HABIT_WEEKS } from '@/lib/chat/habit-proposal'
 import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 
 describe('buildSystemPrompt', () => {
@@ -295,12 +296,6 @@ describe('buildSystemPrompt', () => {
       expect(sys).not.toMatch(/cannot create a habit/i)
     })
 
-    it('lists proposeHabit among the propose tools and keeps proposeEvent for other events', () => {
-      const contracts = sys.split('**Propose tools**')[1]?.split('\n**')[0] ?? ''
-      expect(contracts).toContain('`proposeHabit')
-      expect(contracts).toContain('`proposeEvent')
-    })
-
     it('chooses by what is asked: a habit to keep up, or a one-off or set commitment', () => {
       const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
       const habitRule = /\bhabit\b[^.]*\bregular[^.]*`proposeHabit`/i.exec(rule)?.[0] ?? ''
@@ -366,12 +361,6 @@ describe('buildSystemPrompt', () => {
       expect(description).not.toMatch(/always use this for calendar events/i)
     })
 
-    it('proposes once per habit, around fixed events, with an easy first week', () => {
-      expect(plans).toMatch(/`proposeHabit`[^.]*(once|one call)[^.]*habit/i)
-      expect(plans).toMatch(/fixed/i)
-      expect(plans).toMatch(/first week/i)
-    })
-
     it('works around an injury, never diagnoses, and sends lasting pain to a professional', () => {
       expect(plans).toMatch(/swap|leave out/i)
       expect(plans).toMatch(/(never|not) diagnos/i)
@@ -379,16 +368,30 @@ describe('buildSystemPrompt', () => {
       expect(plans).toMatch(/professional/i)
     })
 
-    it('offers switch-ups without guilt, and proposes the picked one as an event', () => {
-      expect(plans).toMatch(/switch/i)
-      expect(plans).toMatch(/guilt/i)
-      expect(plans).toContain('`proposeEvent`')
-      expect(plans).toContain('`proposeAction`')
+    it('keeps clear of fixed events and starts with an easy first week', () => {
+      expect(plans).toMatch(/never overlap a fixed event/i)
+      expect(plans).toMatch(/first week[^.]*easy/i)
     })
 
-    it('treats the plan as it stands now as the plan, hand changes included', () => {
-      expect(plans).toMatch(/now/i)
-      expect(plans).toMatch(/never[^.]*(put|restor|bring|go)[^.]*(back|old)/i)
+    it('puts no guilt on a missed session', () => {
+      expect(plans).toMatch(/no guilt[^.]*missed/i)
+    })
+
+    it('builds on the plan as it stands now, hand changes included, and never brings the old one back', () => {
+      const bullet = plans.split('\n').find((line) => /plan lines/i.test(line)) ?? ''
+      const [stands = '', then = ''] = bullet.split(/(?<=\.)\s/)
+      expect(stands).toMatch(/\bnow\b/i)
+      expect(stands).toMatch(/\bchanges\b[^.]*\bby hand\b/i)
+      expect(then).toMatch(/\bbuild on\b/i)
+      expect(then).toMatch(/\bnever\b[^.]*\bold plan back\b/i)
+    })
+
+    it('sends a habit proposeHabit cannot hold to proposeEvent, with the limits the tool has', () => {
+      const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
+      const sentence = rule.split(/(?<=\.)\s/).find((line) => /\bmonthly\b/i.test(line)) ?? ''
+      expect(sentence).toMatch(/\bweekly\b/i)
+      expect(sentence).toContain(`${MIN_HABIT_WEEKS} to ${MAX_HABIT_WEEKS} weeks`)
+      expect(sentence).toMatch(/\bshorter\b[^.]*`proposeEvent`/i)
     })
 
     it('never proposes a habit the person already has', () => {

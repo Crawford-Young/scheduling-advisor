@@ -2,10 +2,11 @@
 import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
+import { loadCases, type ArgAssertion, type EvalCase } from '../../../../evals/cy/case-schema'
 import { runDeterministicChecks } from '../../../../evals/cy/grading'
 import { oracleReply } from '../../../../evals/cy/oracle'
 import { caseTurnRefs } from '../../../../evals/cy/request'
+import type { RecordedToolCall } from '../../../../evals/cy/runner'
 import { buildHabitProposal } from '@/lib/chat/habit-proposal'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
@@ -112,8 +113,18 @@ function namedTools(evalCase: EvalCase): readonly string[] {
   return Array.isArray(tools) ? tools : [...tools.required, ...tools.allowed]
 }
 
+type ToolExpectation = NonNullable<EvalCase['expect']['args']['proposeHabit']>
+
+/** Every assertion on a tool: those on each call, and those on a call picked by its title. */
+function allAssertions({ assert, byTitle = [] }: ToolExpectation): readonly ArgAssertion[] {
+  return [...assert, ...byTitle.flatMap((entry) => entry.assert)]
+}
+
 function assertionCount(evalCase: EvalCase): number {
-  return Object.values(evalCase.expect.args).reduce((sum, tool) => sum + tool.assert.length, 0)
+  return Object.values(evalCase.expect.args).reduce(
+    (sum, tool) => sum + allAssertions(tool).length,
+    0,
+  )
 }
 
 function countBy(cases: readonly EvalCase[], key: (c: EvalCase) => string): Record<string, number> {
@@ -295,7 +306,7 @@ describe('the hand-written case set', () => {
         shown.add(refs.events.idFor(`e${n}`)!)
       }
       for (const [tool, expected] of Object.entries(c.expect.args)) {
-        for (const assertion of expected.assert) {
+        for (const assertion of allAssertions(expected)) {
           expect(assertion.path, `${c.id} ${tool}`).not.toBe('entityType')
           if ('eventId' in assertion) {
             expect(shown, `${c.id} ${tool}.${assertion.path}`).toContain(assertion.eventId)
@@ -391,17 +402,147 @@ describe('the cases that expect a habit', () => {
     expect(await passesWith('propose-habit-03', sessions)).toBe(pass)
   })
 
-  it.each([
-    ['a day nobody asked for', ['Wed', '21:30'], ['Fri', '21:30'], false],
-    ['a time nobody asked for', ['Tue', '08:00'], ['Thu', '08:00'], false],
-    ['the first habit', ['Tue', '21:30'], ['Thu', '21:30'], true],
-    ['the second habit', ['Mon', '17:00'], ['Sat', '17:00'], true],
-  ])('hold two habits to the days and times asked for: %s', async (_, first, second, pass) => {
-    const sessions = [first, second].map(([day, start]) => ({
-      day: day!,
-      start: start!,
-      minutes: 15,
+  /** A proposeHabit call for 15 minute sessions, each written "Tue 21:30". */
+  function habitCall(
+    title: string,
+    date: string,
+    slots: readonly string[],
+    extra: Readonly<Record<string, unknown>> = {},
+  ): RecordedToolCall {
+    const sessions = slots.map((slot) => {
+      const [day, start] = slot.split(' ')
+      return { day, start, minutes: 15 }
+    })
+    return { name: 'proposeHabit', args: { title, date, sessions, ...extra } }
+  }
+
+  async function passesCalls(id: string, toolCalls: readonly RecordedToolCall[]): Promise<boolean> {
+    const evalCase = (await habitCases()).find((entry) => entry.id === id)!
+    return (await runDeterministicChecks(evalCase, { ...oracleReply(evalCase)!, toolCalls })).pass
+  }
+
+  const [THU, SAT] = ['2031-11-06', '2031-11-08']
+  const JOURNAL = habitCall('Journaling', THU, ['Tue 21:30', 'Thu 21:30'])
+  const PIANO = habitCall('Piano practice', THU, ['Mon 17:00', 'Sat 17:00'])
+
+  it.each<readonly [string, readonly RecordedToolCall[], boolean]>([
+    ['each at its own days and time', [JOURNAL, PIANO], true],
+    ['the piano card first', [PIANO, JOURNAL], true],
+    [
+      'the sessions the other way round, the piano dated from its first day',
+      [
+        habitCall('Journal', THU, ['Thu 21:30', 'Tue 21:30']),
+        habitCall('Piano', SAT, ['Sat 17:00', 'Mon 17:00'], { weeklyTarget: 2 }),
+      ],
+      true,
+    ],
+    [
+      'the two times swapped',
+      [
+        habitCall('Journal', THU, ['Tue 17:00', 'Thu 17:00']),
+        habitCall('Piano', THU, ['Mon 21:30', 'Sat 21:30']),
+      ],
+      false,
+    ],
+    [
+      'the two pairs of days swapped',
+      [
+        habitCall('Journal', THU, ['Mon 21:30', 'Sat 21:30']),
+        habitCall('Piano', THU, ['Tue 17:00', 'Thu 17:00']),
+      ],
+      false,
+    ],
+    ['two cards for the same habit', [JOURNAL, JOURNAL], false],
+    [
+      'both sessions on one weekday',
+      [habitCall('Journal', THU, ['Thu 21:30', 'Thu 21:30']), PIANO],
+      false,
+    ],
+    [
+      'a day nobody asked for',
+      [habitCall('Journal', THU, ['Wed 21:30', 'Thu 21:30']), PIANO],
+      false,
+    ],
+    ['one card short', [JOURNAL], false],
+    [
+      'a third session',
+      [habitCall('Journal', THU, ['Tue 21:30', 'Thu 21:30', 'Fri 21:30']), PIANO],
+      false,
+    ],
+    [
+      'a target of one a week',
+      [habitCall('Journal', THU, ['Tue 21:30', 'Thu 21:30'], { weeklyTarget: 1 }), PIANO],
+      false,
+    ],
+    [
+      'a length nobody asked for',
+      [JOURNAL, habitCall('Piano', THU, ['Mon 17:00', 'Sat 17:00'], { weeks: 6 })],
+      false,
+    ],
+  ])('hold two habits to the days and times of each: %s', async (_, calls, pass) => {
+    expect(await passesCalls('propose-habit-04', calls)).toBe(pass)
+  })
+
+  /** Every single-habit case, its oracle call changed by `change`. */
+  async function verdicts(
+    change: (args: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>,
+  ): Promise<Readonly<Record<string, boolean>>> {
+    const single = (await habitCases()).filter((c) => c.expect.args.proposeHabit?.calls === 1)
+    const entries = await Promise.all(
+      single.map(async (evalCase) => {
+        const [call] = oracleReply(evalCase)!.toolCalls
+        const args = change(call!.args as Readonly<Record<string, unknown>>)
+        return [evalCase.id, await passesCalls(evalCase.id, [{ ...call!, args }])] as const
+      }),
+    )
+    return Object.fromEntries(entries)
+  }
+
+  function everyCase(pass: boolean): Readonly<Record<string, boolean>> {
+    const ids = ['01', '02', '03', '05', '06']
+    return Object.fromEntries(ids.map((id) => [`propose-habit-${id}`, pass]))
+  }
+
+  function sessionsOf(args: Readonly<Record<string, unknown>>): readonly HabitSession[] {
+    return args.sessions as readonly HabitSession[]
+  }
+
+  it('take the sessions in any order', async () => {
+    const reversed = await verdicts((args) => ({
+      ...args,
+      sessions: [...sessionsOf(args)].reverse(),
     }))
-    expect(await passesWith('propose-habit-04', sessions)).toBe(pass)
+    expect(reversed).toEqual(everyCase(true))
+  })
+
+  it('take the asked weekly target or none, and no lower one', async () => {
+    const sent = await verdicts((args) => ({ ...args, weeklyTarget: sessionsOf(args).length }))
+    expect(sent).toEqual(everyCase(true))
+    const absent = await verdicts((args) =>
+      Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'weeklyTarget')),
+    )
+    expect(absent).toEqual(everyCase(true))
+    const lower = await verdicts((args) => ({ ...args, weeklyTarget: 1 }))
+    expect(lower).toEqual(everyCase(false))
+  })
+
+  it('fail a length nobody asked for, and the wrong one where a length was asked', async () => {
+    expect(await verdicts((args) => ({ ...args, weeks: 6 }))).toEqual(everyCase(false))
+  })
+
+  it('fail a session on a day nobody asked for', async () => {
+    const extra = await verdicts((args) => {
+      const sessions = sessionsOf(args)
+      return { ...args, sessions: [...sessions, { ...sessions[0]!, day: 'Sun' }] }
+    })
+    expect(extra).toEqual(everyCase(false))
+  })
+
+  it('fail a habit the app would refuse to draw', async () => {
+    const twice = await verdicts((args) => {
+      const [first] = sessionsOf(args)
+      return { ...args, sessions: [first, first] }
+    })
+    expect(twice).toEqual(everyCase(false))
   })
 })

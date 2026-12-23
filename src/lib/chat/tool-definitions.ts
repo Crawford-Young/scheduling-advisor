@@ -42,6 +42,12 @@ export type ChatToolName = (typeof CHAT_TOOL_NAMES)[number]
 // Loose on purpose: the tool layer hands the list to cleanModelDetails, which
 // drops bad diagrams before the strict parse. A strict schema here would fail
 // the whole call on one bad diagram before that pass could run.
+// The shape of each block, stated once per lane: on `details` for the create
+// tools, on proposeAction's `changes.addDetails` for the advisor's.
+const DETAIL_SHAPES =
+  'note {id, kind, text}; checklist {id, kind, label, items: [{id, text, done}]}; link {id, kind, label, url} (https only); exercise {id, kind, plan} (at most one)'
+const DETAIL_SHAPES_POINTER = 'shaped as `changes.addDetails` on proposeAction'
+
 const detailsInputSchema = z
   .array(
     z.looseObject({
@@ -50,7 +56,7 @@ const detailsInputSchema = z
     }),
   )
   .describe(
-    "Ordered detail blocks, each with an id unique in the event: note {id, kind, text}; checklist {id, kind, label, items: [{id, text, done}]}; link {id, kind, label, url} (https only); exercise {id, kind, plan} (at most one). Every block may also carry `shared` (boolean: whether people who can see the event see this block); leave it out to follow the user's setting. No other keys.",
+    `Ordered detail blocks, each with an id unique in the event: ${DETAIL_SHAPES}. Every block may also carry \`shared\` (boolean: whether people who can see the event see this block); leave it out to follow the user's setting. No other keys.`,
   )
 
 const DETAILS_RULE =
@@ -92,7 +98,7 @@ const TARGET_RULE =
 
 const STATUS_INPUT = z.enum(['pending', 'completed'])
 const ADD_DETAILS_INPUT = detailsInputSchema.describe(
-  "Blocks to append after the event's current detail blocks; same block shapes as `details` on createEvent.",
+  `Blocks to append after the event's current detail blocks, ${DETAIL_SHAPES_POINTER}.`,
 )
 
 // proposeAction's target is updateEvent's (cybond-specs#52). Every request carries
@@ -117,7 +123,7 @@ const proposedChangesSchema = eventInputSchema
   .extend({
     status: STATUS_INPUT.optional(),
     addDetails: detailsInputSchema
-      .describe('Blocks to append, shaped as `details` on createEvent')
+      .describe(`Blocks to append, ids unique in the event: ${DETAIL_SHAPES}. No other keys.`)
       .optional(),
   })
 
@@ -307,7 +313,7 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   proposeEvent: {
     description:
-      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction/createEvent. For a new habit (something to build or keep up regularly) use proposeHabit instead. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
+      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction/createEvent. For a new habit (something to build or keep up every week) use proposeHabit instead. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
     inputSchema: z
       .object({
         title: z.string().min(1),
@@ -351,7 +357,7 @@ export const CHAT_TOOL_DEFINITIONS = {
       details: detailsInputSchema
         .optional()
         .describe(
-          'Blocks added to every session, shaped as `details` on createEvent; no exercise block here.',
+          `Blocks added to every session, ${DETAIL_SHAPES_POINTER}; no exercise block here.`,
         ),
     }),
   },

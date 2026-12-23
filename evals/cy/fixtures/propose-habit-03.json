@@ -37,7 +37,10 @@
           { "path": "sessions.0.minutes", "equals": 25 },
           { "path": "sessions.1.day", "equals": "Thu" },
           { "path": "sessions.1.start", "oneOf": ["20:00", "20:30", "21:00"] },
-          { "path": "sessions.1.minutes", "equals": 25 }
+          { "path": "sessions.1.minutes", "equals": 25 },
+          { "path": "sessions.2", "exists": false },
+          { "path": "weeklyTarget", "equals": 2 },
+          { "path": "weeks", "exists": false }
         ]
       }
     },
