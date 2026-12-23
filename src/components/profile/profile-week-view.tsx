@@ -2,8 +2,7 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { CalendarX2 } from 'lucide-react'
-import { EmptyPanel } from '@/components/common/empty-panel'
-import { type CalendarEvent } from '@/lib/ui'
+import { EmptyPanel, type CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import type { ProfileWeekEvent, SharedDetailBlock } from '@/server/queries/profile'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -114,11 +113,11 @@ export function ProfileWeekView({
       {events.length === 0 && (
         <div className="pointer-events-none absolute inset-x-0 top-1/6 z-10 flex justify-center px-4">
           <EmptyPanel
-            testId="profile-week-empty"
-            icon={CalendarX2}
-            title="Nothing shared this week"
+            data-testid="profile-week-empty"
+            icon={<CalendarX2 />}
+            message="Nothing shared this week"
             description="Use the arrows above to see another week."
-            className="bg-card border-border rounded-xl border py-6 shadow"
+            className="py-6 shadow"
           />
         </div>
       )}

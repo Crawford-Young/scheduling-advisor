@@ -173,7 +173,7 @@ function DayRow({
                   )}
                 </div>
               </div>
-              <div className="flex w-24 flex-col gap-1.5">
+              <div className="flex w-24 flex-col gap-1.5 pointer-coarse:w-34">
                 <Label htmlFor={lengthId}>Length (min)</Label>
                 <NumberInput
                   id={lengthId}

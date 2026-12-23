@@ -12,13 +12,13 @@ export const RATING_FILL_CLASSES: Readonly<Record<DayRating, string>> = {
   5: 'bg-rating-5 text-rating-5-foreground',
 }
 
-/** The same pair on a chosen toggle item, hovered or not. */
+/** The same pair on a chosen toggle item, hovered or not, with the border to match the fill. */
 export const RATING_CHOSEN_CLASSES: Readonly<Record<DayRating, string>> = {
-  1: 'data-[state=on]:bg-rating-1 data-[state=on]:text-rating-1-foreground data-[state=on]:hover:bg-rating-1 data-[state=on]:hover:text-rating-1-foreground',
-  2: 'data-[state=on]:bg-rating-2 data-[state=on]:text-rating-2-foreground data-[state=on]:hover:bg-rating-2 data-[state=on]:hover:text-rating-2-foreground',
-  3: 'data-[state=on]:bg-rating-3 data-[state=on]:text-rating-3-foreground data-[state=on]:hover:bg-rating-3 data-[state=on]:hover:text-rating-3-foreground',
-  4: 'data-[state=on]:bg-rating-4 data-[state=on]:text-rating-4-foreground data-[state=on]:hover:bg-rating-4 data-[state=on]:hover:text-rating-4-foreground',
-  5: 'data-[state=on]:bg-rating-5 data-[state=on]:text-rating-5-foreground data-[state=on]:hover:bg-rating-5 data-[state=on]:hover:text-rating-5-foreground',
+  1: 'data-[state=on]:border-rating-1 data-[state=on]:bg-rating-1 data-[state=on]:text-rating-1-foreground data-[state=on]:hover:bg-rating-1 data-[state=on]:hover:text-rating-1-foreground',
+  2: 'data-[state=on]:border-rating-2 data-[state=on]:bg-rating-2 data-[state=on]:text-rating-2-foreground data-[state=on]:hover:bg-rating-2 data-[state=on]:hover:text-rating-2-foreground',
+  3: 'data-[state=on]:border-rating-3 data-[state=on]:bg-rating-3 data-[state=on]:text-rating-3-foreground data-[state=on]:hover:bg-rating-3 data-[state=on]:hover:text-rating-3-foreground',
+  4: 'data-[state=on]:border-rating-4 data-[state=on]:bg-rating-4 data-[state=on]:text-rating-4-foreground data-[state=on]:hover:bg-rating-4 data-[state=on]:hover:text-rating-4-foreground',
+  5: 'data-[state=on]:border-rating-5 data-[state=on]:bg-rating-5 data-[state=on]:text-rating-5-foreground data-[state=on]:hover:bg-rating-5 data-[state=on]:hover:text-rating-5-foreground',
 }
 
 /** A missed day or a lived week with no rating: one neutral grey token, 3:1 in both themes. */

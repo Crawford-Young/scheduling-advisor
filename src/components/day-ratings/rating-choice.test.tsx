@@ -65,11 +65,11 @@ describe('RatingChoice', () => {
     renderChoice(4)
     const chosen = screen.getByRole('radio', { name: 'Rate today 4 of 5' })
     expect(chosen).toHaveAttribute('aria-checked', 'true')
+    expect(chosen.className).toContain('data-[state=on]:border-rating-4')
     expect(chosen.className).toContain('data-[state=on]:bg-rating-4')
     expect(chosen.className).toContain('data-[state=on]:text-rating-4-foreground')
-    expect(chosen.className).not.toContain('data-[state=on]:bg-accent')
-    // tailwind-merge must drop the library's base pair, not keep both.
-    expect(chosen.className).not.toContain('data-[state=on]:text-accent-foreground')
+    // tailwind-merge must drop the library's border, fill and text, not keep both.
+    expect(chosen.className).not.toMatch(/data-\[state=on\]:(border|bg|text)-accent/)
   })
 
   it('reports a tap as the rating number', () => {

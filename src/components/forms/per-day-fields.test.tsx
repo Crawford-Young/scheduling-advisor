@@ -55,6 +55,13 @@ function day(name: string): HTMLElement {
 }
 
 describe('PerDayFields', () => {
+  // The library's NumberInput is 136px (min-w-34) wide on a touch screen: 44px steppers.
+  it('makes the length column as wide as its number field on touch', () => {
+    renderFields()
+    const field = screen.getByRole('spinbutton', { name: 'Monday length' })
+    expect(field.closest('.w-24')).toHaveClass('pointer-coarse:w-34')
+  })
+
   it('lists each variant under a "Per day" heading, one group per weekday in order', () => {
     renderFields()
     const section = screen.getByRole('region', { name: 'Per day' })

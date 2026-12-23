@@ -14,8 +14,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { CalendarRange, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { Button } from '@/lib/ui'
-import { EmptyPanel } from '@/components/common/empty-panel'
+import { Button, EmptyPanel } from '@/lib/ui'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
 import {
   DEFAULT_EVENTS_VIEW,
@@ -339,8 +338,8 @@ function NoResults({ view }: NoResultsProps): React.JSX.Element {
   }
   return (
     <EmptyPanel
-      icon={CalendarRange}
-      title="No events match this search and filters."
+      icon={<CalendarRange />}
+      message="No events match this search and filters."
       action={
         <Button asChild variant="outline" className="min-h-11">
           <Link
@@ -408,8 +407,8 @@ export function EventsList({
       <NoResults view={view} />
     ) : (
       <EmptyPanel
-        icon={CalendarRange}
-        title="No events yet"
+        icon={<CalendarRange />}
+        message="No events yet"
         description="Add a habit or ask Cy to plan your week."
         action={<OpenChatButton label="Plan with Cy" />}
       />

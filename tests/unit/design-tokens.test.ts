@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { cyUIPreset } from '@crawfordyoung/ui/tailwind'
 import { describe, expect, it } from 'vitest'
 import tailwindConfig from '../../tailwind.config'
 
@@ -104,6 +105,15 @@ describe('design tokens', () => {
     for (const file of BASE_DESTRUCTIVE_TEXT_ALLOWED) {
       expect(BASE_DESTRUCTIVE_TEXT.test(readFileSync(path.join(ROOT, file), 'utf8'))).toBe(true)
     }
+  })
+
+  // A class the config does not know generates no CSS and no error: the
+  // calendar chips' `bg-event-*` fills (0.57) would silently disappear.
+  it("generates every colour of the library's preset, and the app's own ratings", () => {
+    const colors = tailwindConfig.theme?.extend?.colors
+    expect(cyUIPreset.theme?.extend?.colors).toHaveProperty('event.blue')
+    expect(colors).toMatchObject(cyUIPreset.theme?.extend?.colors ?? {})
+    expect(colors).toHaveProperty('rating.none')
   })
 
   // The library's components (TokenChip's low/zero states among them) and this

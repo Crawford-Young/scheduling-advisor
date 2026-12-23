@@ -19,7 +19,8 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: replaceMock }),
 }))
 
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
   WeekCalendarView: function WeekCalendarViewMock(props: Record<string, unknown>) {
     const [instance] = useState(() => ++mountCount.value)
     return (

@@ -5,8 +5,8 @@ import { redirectToLoginAt } from '@/server/login-redirect'
 import { Plus, Target } from 'lucide-react'
 import { getArchivedGoals, getGoals } from '@/server/queries/goals'
 import { buildGoalView } from '@/lib/goals/view'
-import { Button, StaggerReveal } from '@/lib/ui'
-import { EmptyPanel } from '@/components/common/empty-panel'
+import { Button, EmptyPanel, StaggerReveal } from '@/lib/ui'
+import { PanelHeading } from '@/components/common/panel-heading'
 import { GoalList } from '@/components/goals/goal-list'
 
 /**
@@ -35,11 +35,9 @@ export default async function GoalsPage(): Promise<React.JSX.Element> {
           </div>
           {goals.length === 0 ? (
             <EmptyPanel
-              icon={Target}
-              headingLevel={2}
-              title="No goals yet"
+              icon={<Target />}
+              message={<PanelHeading level={2}>No goals yet</PanelHeading>}
               description="Set a goal with a target, then log values to see how you are doing."
-              className="rounded-lg border"
             />
           ) : (
             <GoalList goals={goals} />

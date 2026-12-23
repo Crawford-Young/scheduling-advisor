@@ -110,11 +110,11 @@ describe('TemplateList', () => {
     const items = within(list()).getAllByRole('listitem')
     const swatch = (i: number): Element => items[i]!.querySelector('[data-template-swatch]')!
     expect(swatch(0)).toHaveAttribute('aria-hidden', 'true')
-    expect(swatch(0)).toHaveClass('bg-blue-600')
+    expect(swatch(0)).toHaveClass('bg-event-blue')
     expect(items[0]).toHaveTextContent('Legs · 1 h 30 min · Blue')
-    expect(swatch(1)).toHaveClass('bg-emerald-700')
+    expect(swatch(1)).toHaveClass('bg-event-default')
     expect(items[1]).toHaveTextContent('Read · 30 min · Default')
-    expect(swatch(2)).toHaveClass('bg-emerald-700')
+    expect(swatch(2)).toHaveClass('bg-event-default')
     expect(items[2]).toHaveTextContent('· Default')
   })
 

@@ -12,9 +12,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import { EmptyPanel } from '@/components/common/empty-panel'
+import { PanelHeading } from '@/components/common/panel-heading'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
-import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
+import { Badge, Button, EmptyPanel, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { formatDay, formatDose, formatItemCount } from '@/lib/session-plan-format'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -499,14 +499,13 @@ export function SessionPlanView({
 
         {route === null ? (
           <EmptyPanel
-            testId="session-no-plan"
-            icon={ClipboardList}
-            headingLevel={2}
-            title="No session plan yet"
+            data-testid="session-no-plan"
+            icon={<ClipboardList />}
+            message={<PanelHeading level={2}>No session plan yet</PanelHeading>}
             description="Cy or you can add one later, with the exercises and how much of each."
-            className="border-border rounded-xl border border-dashed"
+            className="border-dashed"
             action={
-              <>
+              <div className="flex flex-wrap items-center justify-center gap-4">
                 <OpenChatButton
                   label="Ask Cy for a plan"
                   prefill={planRequest(title, startAt, isClient)}
@@ -517,7 +516,7 @@ export function SessionPlanView({
                 >
                   Back to calendar
                 </Link>
-              </>
+              </div>
             }
           />
         ) : (

@@ -75,11 +75,16 @@ describe('BottomTabBar', () => {
     )
   })
 
-  it('gives every tab a full-cell target that fills the bar', () => {
+  it('has one height: the clearance replaces the library default', () => {
     render(<BottomTabBar tabs={TABS} />)
-    expect(tokens(screen.getByRole('list'))).toEqual(expect.arrayContaining(['grid', 'h-full']))
+    const heights = tokens(screen.getByRole('navigation')).filter((name) => /^h-/.test(name))
+    expect(heights).toEqual(['h-(--tab-bar-clearance)'])
+  })
+
+  it('gives every tab an equal share of the bar, at least 44px wide', () => {
+    render(<BottomTabBar tabs={TABS} />)
     for (const link of screen.getAllByRole('link')) {
-      expect(tokens(link)).toEqual(expect.arrayContaining(['h-full', 'w-full']))
+      expect(tokens(link)).toEqual(expect.arrayContaining(['flex-1', 'min-w-11']))
     }
   })
 

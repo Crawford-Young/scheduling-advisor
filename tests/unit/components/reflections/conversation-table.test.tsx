@@ -32,7 +32,9 @@ vi.mock('@/server/actions/conversations', () => ({
 vi.mock('@/lib/ui', async () => {
   const React = await import('react')
   const CloseContext = React.createContext<(open: boolean) => void>(() => undefined)
+  const { EmptyPanel } = await vi.importActual<typeof import('@/lib/ui')>('@/lib/ui')
   return {
+    EmptyPanel,
     toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
     Badge: ({
       children,

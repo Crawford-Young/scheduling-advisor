@@ -28,7 +28,7 @@ import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
 import React from 'react'
 import { navItemsFor, sidebarNavFor } from '@/lib/app-nav'
-import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
+import { BottomTabBar } from '@/components/layout/bottom-tab-bar'
 import { SHELL_BOTTOM_PADDING_CLASS } from '@/lib/shell-padding'
 import { FeedbackSlot } from '@/components/feedback/feedback-slot'
 
@@ -195,7 +195,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
           tabs={navItems.map((item) => ({
             label: item.label,
             href: item.href,
-            icon: <item.icon className="h-5 w-5" />,
+            icon: <item.icon />,
             activePrefixes: item.activePrefixes,
           }))}
         />

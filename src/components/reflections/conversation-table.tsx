@@ -5,7 +5,6 @@ import { useTransition, useState } from 'react'
 import { deleteConversation } from '@/server/actions/conversations'
 import type { ConversationRow } from '@/server/queries/conversations'
 import { MessageSquare, SearchX, Trash2 } from 'lucide-react'
-import { EmptyPanel } from '@/components/common/empty-panel'
 import { clearComposerDraft } from '@/lib/chat/composer-draft'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
@@ -20,6 +19,7 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
+  EmptyPanel,
   Table,
   TableBody,
   TableCell,
@@ -132,16 +132,16 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
     // No action button: the filter bar and New conversation sit right above.
     return filtered ? (
       <EmptyPanel
-        testId="reflections-empty"
-        icon={SearchX}
-        title="No matching conversations"
+        data-testid="reflections-empty"
+        icon={<SearchX />}
+        message="No matching conversations"
         description="Try a different search or type."
       />
     ) : (
       <EmptyPanel
-        testId="reflections-empty"
-        icon={MessageSquare}
-        title="No conversations yet"
+        data-testid="reflections-empty"
+        icon={<MessageSquare />}
+        message="No conversations yet"
         description="Start one with New conversation."
       />
     )
