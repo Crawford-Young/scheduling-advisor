@@ -35,6 +35,7 @@ vi.mock('./reminder-claims', async (original) => ({
 import { maxDuration } from '@/app/api/cron/send-reminders/route'
 import { ACTIVITY_NOTE_TIMEOUT_MS } from '@/lib/reminder-activity'
 import {
+  RELEASE_RETRY_WAIT_MS,
   SEND_BUDGET_MS,
   SEND_CONCURRENCY,
   SEND_TIMEOUT_MS,
@@ -55,6 +56,8 @@ const NOTHING = {
   skipped: 0,
   released: 0,
 }
+
+const RELEASE_FAILURE = [{ errorName: 'RangeError' }, 'Could not release the reminder claims']
 
 function reminder(over: Partial<ClaimedReminder> = {}): ClaimedReminder {
   return { id: EVENT, userId: 'u1', title: 'Secret plan', startAt: at(5), endAt: at(50), ...over }
@@ -264,14 +267,39 @@ describe('sendReminders after a failed send', () => {
     },
   )
 
-  it('throws the first error when the release fails too, and logs that one by name only', async () => {
+  it('throws the first error when the release fails twice too, and logs those by name only', async () => {
     m.reminderDevices.mockRejectedValue(new Error('first'))
     m.releaseReminders.mockRejectedValue(new RangeError(`second ${EVENT}`))
-    await expect(sendReminders()).rejects.toThrow('first')
-    expect(m.error).toHaveBeenCalledExactlyOnceWith(
-      { errorName: 'RangeError' },
-      'Could not release the reminder claims',
-    )
+    const run = expect(sendReminders()).rejects.toThrow('first')
+    await vi.runAllTimersAsync()
+    await run
+    expect(m.releaseReminders).toHaveBeenCalledTimes(2)
+    expect(m.error.mock.calls).toEqual([RELEASE_FAILURE, RELEASE_FAILURE])
+  })
+
+  it('tries a failed release once more, after a short wait', async () => {
+    m.sendPush.mockRejectedValue(status(503))
+    m.releaseReminders.mockRejectedValueOnce(new RangeError(`params: ${EVENT}`))
+    const run = sendReminders()
+    await vi.advanceTimersByTimeAsync(RELEASE_RETRY_WAIT_MS - 1)
+    expect(m.releaseReminders).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(run).resolves.toMatchObject({ failed: 1, released: 1 })
+    expect(m.releaseReminders.mock.calls).toEqual([
+      [[EVENT], NOW],
+      [[EVENT], NOW],
+    ])
+    expect(m.error.mock.calls).toEqual([RELEASE_FAILURE])
+  })
+
+  it('fails the run when the second release fails too, and tries no third', async () => {
+    m.sendPush.mockRejectedValue(status(503))
+    m.releaseReminders.mockRejectedValue(new RangeError('still down'))
+    const run = expect(sendReminders()).rejects.toThrow('still down')
+    await vi.runAllTimersAsync()
+    await run
+    expect(m.releaseReminders).toHaveBeenCalledTimes(2)
+    expect(m.error.mock.calls).toEqual([RELEASE_FAILURE, RELEASE_FAILURE])
   })
 
   it('claims nothing when there is no notification service', async () => {
@@ -299,10 +327,14 @@ describe("the run's time", () => {
     expect(SEND_BUDGET_MS).toBe(50_000)
   })
 
-  it('leaves the route room for the last send, the note and the release', () => {
-    const RELEASE_MS = 5000
+  it('leaves the route room for the last send, the note and two tries at the release', () => {
+    const RELEASE_MS = 1500
     expect(maxDuration * 1000).toBeGreaterThanOrEqual(
-      SEND_BUDGET_MS + SEND_TIMEOUT_MS + ACTIVITY_NOTE_TIMEOUT_MS + RELEASE_MS,
+      SEND_BUDGET_MS +
+        SEND_TIMEOUT_MS +
+        ACTIVITY_NOTE_TIMEOUT_MS +
+        RELEASE_RETRY_WAIT_MS +
+        2 * RELEASE_MS,
     )
   })
 })
@@ -336,12 +368,25 @@ describe('sendReminders on a slow run', () => {
     ])
   })
 
-  it('keeps the claim when every send was skipped', async () => {
+  it('releases the claim when every send was skipped', async () => {
     readsTake(SNAPSHOT_MAX_AGE_MS + 1)
     m.standingSends.mockResolvedValue([])
-    await expect(sendReminders()).resolves.toMatchObject({ skipped: 2, released: 0 })
-    expect(m.releaseReminders).not.toHaveBeenCalled()
+    await expect(sendReminders()).resolves.toMatchObject({ skipped: 2, released: 1 })
+    expect(m.releaseReminders).toHaveBeenCalledExactlyOnceWith([EVENT], NOW)
   })
+
+  it.each([
+    ['releases', 'gone', 1],
+    ['keeps', 'sent', 0],
+  ] as const)(
+    '%s the claim when one was skipped and the other %s',
+    async (_v, outcome, released) => {
+      readsTake(SNAPSHOT_MAX_AGE_MS + 1)
+      m.standingSends.mockResolvedValue([{ id: EVENT, endpoint: 'https://push.test/b' }])
+      m.sendPush.mockResolvedValue(outcome)
+      await expect(sendReminders()).resolves.toMatchObject({ skipped: 1, [outcome]: 1, released })
+    },
+  )
 
   it('checks again each time the last check is too old', async () => {
     m.reminderDevices.mockResolvedValue(

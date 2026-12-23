@@ -35,6 +35,8 @@ export const SEND_CONCURRENCY = 20
 export const SEND_BUDGET_MS = 50_000
 /** A send starts on what was read at most this long ago; past it, the run checks again. */
 export const SNAPSHOT_MAX_AGE_MS = 5000
+/** Between the two tries at a release; the route's `maxDuration` has room for it. */
+export const RELEASE_RETRY_WAIT_MS = 2000
 
 const HTTP_TOO_MANY_REQUESTS = 429
 const HTTP_SERVER_ERROR = 500
@@ -162,19 +164,36 @@ async function sendAll(
   return results
 }
 
-/** No device got it, and at least one may take it a minute later. */
+/**
+ * No device got it, and a later run may still reach one: a send failed for a
+ * while, or was skipped, as when its owner has changed devices since. It ends
+ * by itself: only a claim leads here, and a claim asks again whether the event
+ * is due, wanted and before the cutoff.
+ */
 function worthRetrying(results: readonly SendResult[]): boolean {
-  return !results.includes('sent') && results.includes('failed')
+  return !results.includes('sent') && (results.includes('failed') || results.includes('skipped'))
 }
 
 /**
  * The activity note goes first: a marker written while the claim stood knows
  * nothing of the reminder given back, and the note makes the next run read.
+ * A claim left standing is a reminder lost, so a failed release is tried once
+ * more; each failure is logged, and the second rejects.
  */
 async function release(ids: readonly string[], stamp: Date): Promise<number> {
   if (ids.length === 0) return 0
   await noteReminderActivity()
-  return releaseReminders(ids, stamp)
+  const giveBack = (): Promise<number> =>
+    releaseReminders(ids, stamp).catch((error: unknown) => {
+      logFailure(error, 'Could not release the reminder claims')
+      throw error
+    })
+  try {
+    return await giveBack()
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, RELEASE_RETRY_WAIT_MS))
+    return giveBack()
+  }
 }
 
 function counted(results: readonly SendResult[], result: SendResult): number {
@@ -209,8 +228,8 @@ export async function sendReminders(): Promise<ReminderCounts> {
   } catch (error) {
     try {
       await release(claimedIds, now)
-    } catch (releaseError) {
-      logFailure(releaseError, 'Could not release the reminder claims')
+    } catch {
+      // Logged already; the first error is the one to report.
     }
     throw error
   }

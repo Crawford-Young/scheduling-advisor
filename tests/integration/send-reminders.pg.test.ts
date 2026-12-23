@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // The reminder push sender (cybond-specs#5) against a real Postgres
 // (docs/agents/testing-and-qa.md, "Postgres integration tests"). The push
@@ -36,7 +36,7 @@ import {
 import { NEXT_DUE_KEY } from '@/server/cron/reminder-gate'
 import { SEND_CONCURRENCY, SNAPSHOT_MAX_AGE_MS, sendReminders } from '@/server/cron/send-reminders'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, restoreFetch } from './support/race'
+import { justBefore, restoreFetch, statementsOf } from './support/race'
 
 const OWNER = '5c000000-0000-4000-8000-00000000005c'
 const OTHER = '5d000000-0000-4000-8000-00000000005d'
@@ -280,7 +280,7 @@ describe('overlapping runs', () => {
 describe('a slow run', () => {
   const PHONE = 'https://push.test/owner-phone'
 
-  it("skips what was still to go once the device is another person's", async () => {
+  it("skips what was still to go once the device is another person's, and tries a new one", async () => {
     vi.useFakeTimers({ now: new Date(), toFake: ['Date'] })
     await Promise.all(Array.from({ length: SEND_CONCURRENCY + 1 }, () => seedEvent()))
     let taken: Promise<unknown> | undefined
@@ -297,9 +297,71 @@ describe('a slow run', () => {
       claimed: SEND_CONCURRENCY + 1,
       sent: SEND_CONCURRENCY,
       skipped: 1,
-      released: 0,
+      released: 1,
     })
     expect(sendPush).toHaveBeenCalledTimes(SEND_CONCURRENCY)
+
+    // No device left: nothing to claim, however often a run comes by.
+    store.clear()
+    await expect(sendReminders()).resolves.toMatchObject({ queried: 1, claimed: 0 })
+    await addDevice(OWNER, 'owner-new-phone')
+    store.clear()
+    await expect(sendReminders()).resolves.toMatchObject({ claimed: 1, sent: 1, released: 0 })
+  })
+
+  it('stops at the cutoff, even when every run skips and releases the event', async () => {
+    const LAST_RUN = 20
+    const base = Date.now()
+    vi.useFakeTimers({ now: base, toFake: ['Date'] })
+    const id = await seedEvent({ startAt: minutesFromNow(5) })
+    // Between a run's reads and its first send: time passes, the device goes.
+    const marker = vi.spyOn(store, 'set').mockImplementation(() => {
+      vi.setSystemTime(Date.now() + SNAPSHOT_MAX_AGE_MS + 1)
+      return store
+    })
+    onTestFinished(() => marker.mockRestore())
+    const claimedAt: number[] = []
+    for (let minute = 0; minute <= LAST_RUN; minute += 1) {
+      vi.setSystemTime(base + minute * MS_PER_MINUTE)
+      const gone = justBefore('select "events"."id", "push_subscriptions"."endpoint"', () =>
+        db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, OWNER)),
+      )
+      const { claimed, skipped, released } = await sendReminders()
+      expect({ skipped, released }).toEqual({ skipped: claimed, released: claimed })
+      if (gone()) {
+        claimedAt.push(minute)
+        await addDevice(OWNER, 'owner-phone')
+      }
+    }
+    // Due from the first run; the cutoff is ten minutes past the start.
+    expect(claimedAt).toEqual(Array.from({ length: 5 + REMINDER_CUTOFF_MINUTES }, (_, i) => i))
+    expect(sendPush).not.toHaveBeenCalled()
+    await expect(sentAt(id)).resolves.toBeNull()
+  })
+
+  it('gives the claim back when Postgres fails the check and the first release', async () => {
+    vi.useFakeTimers({ now: new Date(), toFake: ['Date'] })
+    const id = await seedEvent()
+    const marker = vi.spyOn(store, 'set').mockImplementation(() => {
+      vi.setSystemTime(Date.now() + SNAPSHOT_MAX_AGE_MS + 1)
+      return store
+    })
+    onTestFinished(() => marker.mockRestore())
+    const failed: string[] = []
+    const plainFetch = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      const [statement = ''] = statementsOf(init)
+      const check = statement.startsWith('select "events"."id", "push_subscriptions"."endpoint"')
+      if (check || (failed.length === 1 && statement.startsWith(CLAIM))) {
+        failed.push(statement)
+        throw new TypeError('fetch failed')
+      }
+      return plainFetch(input, init)
+    }
+    await expect(sendReminders()).resolves.toMatchObject({ claimed: 1, failed: 1, released: 1 })
+    expect(failed).toHaveLength(2)
+    expect(sendPush).not.toHaveBeenCalled()
+    await expect(sentAt(id)).resolves.toBeNull()
   })
 
   it.each<[string, (id: string) => Promise<unknown>]>([
