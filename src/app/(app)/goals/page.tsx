@@ -3,19 +3,25 @@ import { ViewTransition } from 'react'
 import Link from 'next/link'
 import { redirectToLoginAt } from '@/server/login-redirect'
 import { Plus, Target } from 'lucide-react'
-import { getArchivedGoals, getGoals } from '@/server/queries/goals'
+import { getArchivedGoals, getGoals, getUnusedMeasures } from '@/server/queries/goals'
 import { buildGoalView } from '@/lib/goals/view'
 import { Button, EmptyPanel, StaggerReveal } from '@/lib/ui'
 import { PanelHeading } from '@/components/common/panel-heading'
 import { GoalList } from '@/components/goals/goal-list'
+import { UnusedMeasures } from '@/components/goals/unused-measures'
 
 /**
  * Goals (cybond-specs#39): the owner's active goals, each with the status the
  * engine derives on this read (nothing is cached) and a reading per target,
- * then links to any archived goals, whose own pages offer Restore.
+ * then links to any archived goals, whose own pages offer Restore, and the
+ * measures nothing uses any more, which can be deleted.
  */
 export default async function GoalsPage(): Promise<React.JSX.Element> {
-  const [data, archived] = await Promise.all([getGoals(), getArchivedGoals()])
+  const [data, archived, unused] = await Promise.all([
+    getGoals(),
+    getArchivedGoals(),
+    getUnusedMeasures(),
+  ])
   if (data === null || archived === null) redirectToLoginAt('/goals')
   const goals = data.goals.map((goal) => buildGoalView(goal, data.measures, data.today, data.prefs))
 
@@ -62,6 +68,8 @@ export default async function GoalsPage(): Promise<React.JSX.Element> {
             </ul>
           </section>
         )}
+        {/* Always mounted: emptied by a delete, it still has focus to hold. */}
+        <UnusedMeasures measures={unused} />
       </StaggerReveal>
     </ViewTransition>
   )
