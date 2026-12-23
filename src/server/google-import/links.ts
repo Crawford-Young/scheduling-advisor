@@ -1,10 +1,12 @@
 // Google Calendar import (cybond-specs#44): which of the person's own rows the
 // import still writes, for the edit dialog's "a Google change replaces this"
 // note (scheduling-advisor#444), the Google calendar colour of each of them
-// (#674 part C), and which rows Cy's context block leaves out (#429). A plain
-// server-only module, never 'use server' and never client-reachable: it takes
-// the caller's `userId`, and only a boolean and a colour per row leave the
-// server, for the owner's own pages; `importedRowIds`' ids stay on it. Model: docs/agents/google-import.md.
+// (#674 part C), which rows Cy's context block leaves out (#429), and which
+// series a merge refuses (cybond-specs#57). A plain server-only module, never
+// 'use server' and never client-reachable: it takes the caller's `userId`. Only
+// a boolean and a colour per row, and the merge's refusal sentence, leave the
+// server, for the owner's own pages; `importedRowIds`' ids stay on it. Model:
+// docs/agents/google-import.md.
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'

@@ -47,7 +47,7 @@ const TABLE_READERS = [
   // Which of the person's own rows the import still writes (#444): ids only,
   // owner-scoped by its userId argument, for the edit dialog's overwrite note.
   // Also their calendar colours (#674), and every linked row id, for the rows
-  // Cy's context block leaves out (#429).
+  // Cy's context block leaves out (#429), and the linked series a merge refuses.
   'src/server/google-import/links.ts',
   // The collapse of stored duplicates (#377): one person's links that share a
   // uid key across calendars, owner-scoped by its userId argument; it logs ids
