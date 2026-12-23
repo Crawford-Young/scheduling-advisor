@@ -1120,24 +1120,19 @@ function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'p
       { visibility, locationVisible, descriptionVisible, details },
     ]),
   )
+  // `withoutPlans` of what was read: `plan` is a key of the exercise block alone.
+  const sent = JSON.stringify(asRead, (key, value: unknown) => (key === 'plan' ? undefined : value))
+  const stored = sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible}, 'details', ${withoutPlans(events.details)})`
   const standing = db
     .select({
-      // Null for a row not in `read`: one the sweep added since passes.
-      before: sql`${JSON.stringify(asRead)}::jsonb -> ${events.id}::text`.as('before'),
-      sharing:
-        sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible})`.as(
-          'sharing',
-        ),
-      blocks: sql`${withoutPlans(events.details)}`.as('blocks'),
+      changed: sql<boolean>`${sent}::jsonb -> ${events.id}::text <> ${stored}`.as('changed'),
     })
     .from(events)
     .where(removed)
     .for('update')
     .as('standing')
-  const { before, sharing, blocks } = standing
-  const changed = sql`${before} is not null and (${before} - 'details' <> ${sharing} or ${withoutPlans(sql`${before} -> 'details'`)} <> ${blocks})`
   return db
-    .select({ held: sql<number>`1 / (count(*) filter (where ${changed}) = 0)::int` })
+    .select({ held: sql<number>`1 / (count(*) filter (where ${standing.changed}) = 0)::int` })
     .from(standing)
 }
 
