@@ -66,6 +66,9 @@ const PHONE = { width: 375, height: PHONE_HEIGHT } as const
 // Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
 const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
+const TABLET = { width: 834, height: 1112 } as const
+const SMALL_LAPTOP = { width: 1024, height: 768 } as const
+const MIN_TITLE_PX = 120
 // The laptop width the uneven two-line rows were reported at (cybond-specs#53).
 const LAPTOP = { width: 1512, height: 749 } as const
 const MIN_TAP_PX = 44
@@ -752,6 +755,38 @@ test.describe('at a 1512px laptop width', () => {
   })
 })
 
+// Between sm and lg the expanded sidebar leaves too little width for one row, so entries stack;
+// from lg they sit on one row. The title keeps a usable width either side of that step.
+for (const viewport of [TABLET, SMALL_LAPTOP]) {
+  test.describe(`at ${viewport.width}px with the sidebar expanded`, () => {
+    test.use({ viewport })
+
+    test('the entry title has a usable width', async ({ page }) => {
+      await openEvents(page)
+      await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+      // The title block, not the h3: a short title's h3 is only as wide as its text.
+      const title = await entry(page, eventsTableOneOffTitle(1))
+        .locator('[data-part="title"]')
+        .boundingBox()
+      expect(title).not.toBeNull()
+      expect(title!.width).toBeGreaterThan(MIN_TITLE_PX)
+      expect(await fitsWidth(page)).toEqual([true, true])
+    })
+
+    test('a completed badge does not squeeze the title', async ({ page }) => {
+      await openEvents(page, '/events?past=1')
+      const completed = entry(page, EVENTS_TABLE_PAST_TITLES.swap)
+      await expect(completed.getByText('completed', { exact: true })).toBeVisible()
+      const gaps = await titleGaps(page, EVENTS_TABLE_PAST_TITLES.swap)
+      const title = await completed.getByRole('heading', { level: 3 }).boundingBox()
+      expect(title).not.toBeNull()
+      // Either on one line, or wrapped with most of the column to itself.
+      expect(gaps.lines === 1 || title!.width > MIN_TITLE_PX).toBe(true)
+      expect(await fitsWidth(page)).toEqual([true, true])
+    })
+  })
+}
+
 for (const viewport of [PHONE, DESKTOP]) {
   test.describe(`at ${viewport.width}px`, () => {
     test.use({ viewport })
@@ -764,7 +799,7 @@ for (const viewport of [PHONE, DESKTOP]) {
         const toggleBox = await first.getByRole('switch').boundingBox()
         expect(title).not.toBeNull()
         expect(toggleBox).not.toBeNull()
-        // From sm the title and the switch share the row's line.
+        // From lg the title and the switch share the row's line.
         expect(
           Math.abs(title!.y + title!.height / 2 - (toggleBox!.y + toggleBox!.height / 2)),
         ).toBeLessThan(MIN_TAP_PX / 2)
