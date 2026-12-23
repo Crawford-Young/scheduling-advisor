@@ -127,7 +127,7 @@ export function ActionConfirmCard({
           </div>
 
           {state === 'pending' || state === 'denying' ? (
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-3">
               <Button
                 variant="ghost"
                 size="icon"

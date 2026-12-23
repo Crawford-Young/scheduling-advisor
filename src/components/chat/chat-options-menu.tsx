@@ -12,8 +12,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { MODEL_TIER_OPTIONS } from '@/components/chat/model-tier-select'
 import type { ModelTier } from '@/lib/chat/model-tier-core'
+
+const OPTIONS_LABEL = 'Chat options'
 
 export interface ChatOptionsMenuProps {
   readonly model: ModelTier
@@ -37,17 +40,19 @@ export function ChatOptionsMenu({
 }: ChatOptionsMenuProps): React.JSX.Element {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Chat options"
-          className="size-11"
-        >
-          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
+      <IconTooltip label={OPTIONS_LABEL}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={OPTIONS_LABEL}
+            className="size-11"
+          >
+            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+      </IconTooltip>
       <DropdownMenuContent align="end">
         {onNewChat && (
           <>

@@ -185,10 +185,10 @@ for (const theme of THEMES) {
   })
 }
 
-// The weekday pills stay 32px circles; a centred 40px ::after takes the
-// pointer 4px past each edge, and the 8px gap means neighbours never overlap:
-// 3px left of Monday is Monday, 5px left is Sunday's overhang.
-test('the Repeat day pills take a tap up to 4px outside their circle', async ({ page }) => {
+// The weekday pills stay 32px circles; a centred 44px ::after takes the
+// pointer 6px past each edge, and the 12px gap means neighbours never overlap:
+// 5px left of Monday is Monday, 7px left is Sunday's overhang.
+test('the Repeat day pills take a tap up to 6px outside their circle', async ({ page }) => {
   await page.setViewportSize(TALL_VIEWPORT)
   await page.goto('/events')
   await page.getByRole('button', { name: 'New habit' }).click()
@@ -204,7 +204,7 @@ test('the Repeat day pills take a tap up to 4px outside their circle', async ({ 
       ({ x, y }) => document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label'),
       { x: box.x + dx, y: box.y + box.height / 2 },
     )
-  expect(await labelAt(-3)).toBe('Monday')
-  expect(await labelAt(PILL_PX + 3)).toBe('Monday')
-  expect(await labelAt(-5)).toBe('Sunday')
+  expect(await labelAt(-5)).toBe('Monday')
+  expect(await labelAt(PILL_PX + 5)).toBe('Monday')
+  expect(await labelAt(-7)).toBe('Sunday')
 })

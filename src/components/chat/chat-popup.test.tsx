@@ -34,6 +34,7 @@ interface MockChatSurfaceProps {
   readonly onTitleGenerated?: (title: string) => void
   readonly signupDeal?: { readonly label: string; readonly tokens: number } | null
   readonly awaitingReply?: boolean
+  readonly showStarters?: boolean
 }
 
 const PROPOSAL_A: MockProposal = {
@@ -66,6 +67,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onTitleGenerated,
     signupDeal,
     awaitingReply,
+    showStarters,
   }: MockChatSurfaceProps) => {
     // Like the real surface, the balance is seeded from the first render only.
     const [seededBalance] = React.useState(initialTokenBalance)
@@ -81,6 +83,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <span data-testid="cs-prefill">{prefill ?? 'none'}</span>
         <span data-testid="cs-inline-preview">{String(inlineDayPreview)}</span>
         <span data-testid="cs-signup-deal">{signupDeal ? signupDeal.label : 'none'}</span>
+        <span data-testid="cs-starters">{String(showStarters)}</span>
         <span data-testid="cs-awaiting-reply">{String(awaitingReply)}</span>
         <button onClick={() => void onEnsureConversation?.()}>ensure</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
@@ -107,7 +110,6 @@ vi.mock('@/lib/ui', async (importOriginal) => {
         {children}
       </button>
     ),
-    Spinner: () => <div data-testid="popup-spinner">loading</div>,
   }
 })
 
@@ -337,6 +339,57 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
     })
 
+    // The panel stands on the raised fills; the library gives its header row and
+    // its Close button no class of their own, so the panel's class reaches them.
+    it('raises the panel to the surface fill and its header bar one step above', async () => {
+      render(<ChatPopup />)
+      openFab()
+      const panel = await screen.findByTestId('chat-popup-panel')
+      expect(panel).toHaveClass(
+        'bg-surface',
+        '[&>div:first-child]:bg-surface-raised',
+        // The panel does not clip, so the bar follows its rounded corners.
+        '[&>div:first-child]:rounded-t-[inherit]',
+      )
+      expect(panel).not.toHaveClass('bg-background')
+      const header = panel.firstElementChild as HTMLElement
+      expect(header).toContainElement(screen.getByTestId('chat-popup-title'))
+      expect(header.lastElementChild).toContainElement(
+        screen.getByRole('button', { name: 'Close panel' }),
+      )
+      expect(header.lastElementChild?.lastElementChild).toBe(
+        screen.getByRole('button', { name: 'Close panel' }),
+      )
+      await screen.findByTestId('chat-surface')
+    })
+
+    it('hides the header avatar below sm, where the title needs the room', async () => {
+      render(<ChatPopup />)
+      openFab()
+      const panel = await screen.findByTestId('chat-popup-panel')
+      expect(panel.querySelector('[aria-hidden="true"]:has(img)')).toHaveClass('max-sm:hidden')
+      await screen.findByTestId('chat-surface')
+    })
+
+    it.each(['New chat', 'Expand to full chat'])(
+      'names the icon-only %s button in a tooltip on hover',
+      async (name) => {
+        const user = userEvent.setup()
+        render(<ChatPopup />)
+        openFab()
+        await screen.findByTestId('chat-surface')
+        await user.hover(screen.getByRole('button', { name }))
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(name)
+      },
+    )
+
+    it('asks for the starter prompts, which only the popup shows', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('cs-starters')).toHaveTextContent('true')
+    })
+
     it('shows the full title in a tooltip on hover, since a long one is clamped', async () => {
       const longTitle = 'Planning the week around the marathon and the move across town'
       getLatestConversationMock.mockResolvedValue({ id: 'c1', title: longTitle, model: 'sonnet' })
@@ -368,15 +421,15 @@ describe('ChatPopup', () => {
       const newChat = screen.getByRole('button', { name: 'New chat' })
       expect(screen.getByTestId('popup-options-menu')).not.toContainElement(newChat)
       expect(screen.getAllByRole('button', { name: 'New chat' })).toHaveLength(1)
-      // Named for a pointer hover too; the icon itself is decorative.
-      expect(newChat).toHaveAttribute('title', 'New chat')
+      // Named by the tooltip, never doubled by a native title; the icon is decorative.
+      expect(newChat).not.toHaveAttribute('title')
       expect(newChat.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
       // It comes before the options menu, so the header reads New chat, options, Expand, Close.
       const order = newChat.compareDocumentPosition(screen.getByTestId('popup-options-menu'))
       expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
-    it('draws New chat as a 32px button with a 40px tap, and a 44px box on a touch screen', async () => {
+    it('draws New chat as a 32px button with a 44px tap, and a 44px box on a touch screen', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
@@ -399,7 +452,7 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
     })
 
-    it('draws Expand as a 32px button with a 40px tap from md up, and 44px below md', async () => {
+    it('draws Expand as a 32px button with a 44px tap from md up, and 44px below md', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
@@ -1017,7 +1070,7 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('new-conv')
     })
 
-    it('keeps the spinner up when a load from before a reopen lands before the newer one', async () => {
+    it('keeps the loading state up when a load from before a reopen lands before the newer one', async () => {
       const deliverOld = deferLatest()
       render(<ChatPopup />)
       openFab()
@@ -1027,7 +1080,7 @@ describe('ChatPopup', () => {
       await act(async () => {
         deliverOld(null)
       })
-      expect(screen.getByTestId('popup-spinner')).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Loading chat' })).toBeInTheDocument()
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
       await act(async () => {
         deliverNew(null)
@@ -1522,7 +1575,7 @@ describe('ChatPopup', () => {
   })
 
   describe('loading state', () => {
-    it('shows a spinner while fetching and hides it once loaded', async () => {
+    it('shows a chat-shaped skeleton while fetching and hides it once loaded', async () => {
       let resolveLatest: (value: null) => void = () => {}
       getLatestConversationMock.mockReturnValue(
         new Promise<null>((resolve) => {
@@ -1533,7 +1586,7 @@ describe('ChatPopup', () => {
       render(<ChatPopup />)
       openFab()
 
-      expect(screen.getByTestId('popup-spinner')).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Loading chat' })).toBeInTheDocument()
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
 
       await act(async () => {
@@ -1541,7 +1594,7 @@ describe('ChatPopup', () => {
       })
 
       await waitFor(() => {
-        expect(screen.queryByTestId('popup-spinner')).not.toBeInTheDocument()
+        expect(screen.queryByRole('status', { name: 'Loading chat' })).not.toBeInTheDocument()
       })
       expect(screen.getByTestId('chat-surface')).toBeInTheDocument()
     })

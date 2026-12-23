@@ -6,7 +6,6 @@ import {
   Button,
   ChatFab,
   ChatPanel,
-  Spinner,
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -17,6 +16,8 @@ import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
+import { ChatPopupSkeleton } from '@/components/chat/chat-popup-skeleton'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
@@ -43,10 +44,37 @@ const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const PANEL_ID = 'cy-chat-panel'
-// A 32px header icon button with a 40px tap area from md up, so the title
+// A 32px header icon button with a 44px tap area from md up, so the title
 // keeps the room; a full 44px box below md and on a touch screen (a tablet).
 const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11 pointer-coarse:size-11', HIT_AREA_CLASS)
 const NEW_CHAT_LABEL = 'New chat'
+const EXPAND_LABEL = 'Expand to full chat'
+// ChatPanel gives its header row (the panel's first child) no class of its own,
+// nor the row's last child, which holds the actions and then Close: the panel's
+// class reaches them. The bar sits a step above the panel and follows its
+// rounded corners, which the panel does not clip. From md, where the boxes are
+// 32px (Close 36px), the gap keeps their 44px tap areas apart; the full 44px
+// boxes of a phone or a touch screen keep the library's 4px, just enough for
+// Close's own overhang.
+const PANEL_HEADER_CLASS = cn(
+  '[&>div:first-child]:bg-surface-raised',
+  '[&>div:first-child]:rounded-t-[inherit]',
+  'md:not-pointer-coarse:[&>div:first-child>div:last-child]:gap-2.5',
+)
+// Close's library hover is the bar's own fill, so it takes the hover of the
+// buttons beside it, and the same tap area (HIT_AREA_CLASS, spelled per child).
+const PANEL_CLOSE_CLASS = cn(
+  '[&>div:first-child>div:last-child>button:last-child]:hover:bg-accent',
+  '[&>div:first-child>div:last-child>button:last-child]:hover:text-accent-foreground',
+  '[&>div:first-child>div:last-child>button:last-child]:relative',
+  '[&>div:first-child>div:last-child>button:last-child]:after:absolute',
+  '[&>div:first-child>div:last-child>button:last-child]:after:top-1/2',
+  '[&>div:first-child>div:last-child>button:last-child]:after:left-1/2',
+  '[&>div:first-child>div:last-child>button:last-child]:after:size-11',
+  '[&>div:first-child>div:last-child>button:last-child]:after:-translate-x-1/2',
+  '[&>div:first-child>div:last-child>button:last-child]:after:-translate-y-1/2',
+  "[&>div:first-child>div:last-child>button:last-child]:after:content-['']",
+)
 
 interface PopupConversation {
   readonly id: string
@@ -353,11 +381,15 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       id={PANEL_ID}
       data-testid="chat-popup-panel"
       style={isPhone ? undefined : panelStyle}
-      className="vt-cy-chat-panel border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)] max-md:h-[min(560px,calc(100dvh-var(--tab-bar-clearance)-5rem))] max-md:w-[calc(100vw-2rem)]"
+      className={cn(
+        PANEL_HEADER_CLASS,
+        PANEL_CLOSE_CLASS,
+        'vt-cy-chat-panel border-border bg-surface inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)] max-md:h-[min(560px,calc(100dvh-var(--tab-bar-clearance)-5rem))] max-md:w-[calc(100vw-2rem)]',
+      )}
       header={
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {/* On a phone the header has no room for both: the title outranks the avatar. */}
-          <CyAvatar size="sm" className="max-[420px]:hidden" />
+          {/* Below sm the header has no room for both: the title outranks the avatar. */}
+          <CyAvatar size="sm" className="max-sm:hidden" />
           {/* Wraps between words, at most two lines; the tooltip holds the rest. */}
           <TooltipProvider>
             <Tooltip>
@@ -380,40 +412,41 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
               one menu and the title keeps the header. From md New chat is its
               own button; a phone's header has no room, so it joins the menu. */}
           {!isPhone && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={NEW_CHAT_LABEL}
-              title={NEW_CHAT_LABEL}
-              onClick={handleNewChat}
-              className={HEADER_ICON_BUTTON_CLASS}
-            >
-              <SquarePen className="h-4 w-4" aria-hidden="true" />
-            </Button>
+            <IconTooltip label={NEW_CHAT_LABEL}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={NEW_CHAT_LABEL}
+                onClick={handleNewChat}
+                className={HEADER_ICON_BUTTON_CLASS}
+              >
+                <SquarePen className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </IconTooltip>
           )}
           <ChatOptionsMenu
             model={model}
             onModelChange={handleModelChange}
             onNewChat={isPhone ? handleNewChat : undefined}
           />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Expand to full chat"
-            onClick={() => void handleExpand()}
-            className={HEADER_ICON_BUTTON_CLASS}
-          >
-            <Maximize2 className="h-4 w-4" aria-hidden="true" />
-          </Button>
+          <IconTooltip label={EXPAND_LABEL}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={EXPAND_LABEL}
+              onClick={() => void handleExpand()}
+              className={HEADER_ICON_BUTTON_CLASS}
+            >
+              <Maximize2 className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </IconTooltip>
         </>
       }
     >
       {isLoading ? (
-        <div className="flex h-full items-center justify-center">
-          <Spinner />
-        </div>
+        <ChatPopupSkeleton />
       ) : (
         <ChatSurface
           key={surfaceKey}
@@ -426,6 +459,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
           onEventResolved={handleEventResolved}
           onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
+          showStarters
           signupDeal={signupDeal}
           awaitingReply={awaitingReply}
         />

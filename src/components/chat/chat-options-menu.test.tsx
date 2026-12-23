@@ -19,6 +19,17 @@ describe('ChatOptionsMenu', () => {
     expect(trigger).toHaveClass('size-11')
   })
 
+  it('names the trigger in a tooltip on hover, which an open menu replaces', async () => {
+    const user = userEvent.setup()
+    render(<ChatOptionsMenu model="sonnet" onModelChange={() => {}} />)
+    const trigger = screen.getByRole('button', { name: TRIGGER_NAME })
+    await user.hover(trigger)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(TRIGGER_NAME)
+    await openMenu(user)
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+  })
+
   it('lists both model tiers as radio items with the current one checked', async () => {
     const user = userEvent.setup()
     render(<ChatOptionsMenu model="opus" onModelChange={() => {}} />)

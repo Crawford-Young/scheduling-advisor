@@ -4,7 +4,7 @@ import { HIT_AREA_CLASS } from '@/lib/hit-area'
 // tones only: the -text shades clear 3:1 (icons) and 4.5:1 (badge text) on
 // their /10 tints in both themes, where the raw green/red palette did not.
 
-/** 32px circles with a 40px hit area; the pair sits `gap-2` apart. */
+/** 32px circles with a 44px hit area; the pair sits `gap-3` apart. */
 const DECISION_CIRCLE = `h-8 w-8 rounded-full ${HIT_AREA_CLASS}`
 
 export const CONFIRM_BUTTON_CLASS = `${DECISION_CIRCLE} bg-success/10 text-success-text hover:bg-success/20 hover:text-success-text`
