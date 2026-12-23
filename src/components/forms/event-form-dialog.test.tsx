@@ -2036,7 +2036,7 @@ describe('labels + validation feedback', () => {
     expect(screen.queryByRole('group', { name: 'Color swatches' })).toBeNull()
   })
 
-  it('ties the time-order error to the end time it explains', () => {
+  it('ties the time-order error to the end time it explains, and not to the start', () => {
     render(
       <EventFormDialog
         {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
@@ -2046,6 +2046,9 @@ describe('labels + validation feedback', () => {
       const field = screen.getByRole('spinbutton', { name: `End time ${part}` })
       expect(field).toHaveAttribute('aria-invalid', 'true')
       expect(field).toHaveAccessibleDescription("End time can't be the same as the start time.")
+      const start = screen.getByRole('spinbutton', { name: `Start time ${part}` })
+      expect(start).not.toHaveAttribute('aria-invalid')
+      expect(start).not.toHaveAttribute('aria-describedby')
     }
   })
 
