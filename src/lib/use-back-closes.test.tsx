@@ -25,6 +25,10 @@ async function back(): Promise<void> {
   await settle()
 }
 
+function tap(): void {
+  window.dispatchEvent(new Event('pointerup'))
+}
+
 function here(): string {
   return window.location.pathname + window.location.search
 }
@@ -90,6 +94,80 @@ describe('useBackCloses', () => {
     expect(here()).toBe(PAGE)
   })
 
+  // Chrome's own Back skips the entries of a page that added one with no tap since
+  // the last step, so two are added while the tap that opened the panel counts.
+  // Chrome with its toolbar's Back is the only place the skip itself shows.
+  it('adds two entries on opening, none on the first Back, and the used one on the next tap', async () => {
+    const onBack = vi.fn()
+    const adds = vi.spyOn(window.history, 'pushState')
+    render(<Panel onBack={onBack} />)
+    await settle()
+    expect(adds).toHaveBeenCalledTimes(2)
+    await back()
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(adds).toHaveBeenCalledTimes(2)
+    tap()
+    expect(adds).toHaveBeenCalledTimes(3)
+    tap()
+    expect(adds).toHaveBeenCalledTimes(3)
+    adds.mockRestore()
+  })
+
+  it.each([
+    ['closed after one Back', ['back']],
+    ['closed after one Back and a tap', ['back', 'tap']],
+    ['closed after two Backs', ['back', 'back']],
+    ['closed after three Backs and a tap', ['back', 'back', 'back', 'tap']],
+  ])('a panel %s leaves no entry behind', async (_what, steps) => {
+    const view = render(<Panel onBack={vi.fn()} />)
+    await settle()
+    for (const step of steps) {
+      if (step === 'back') await back()
+      else tap()
+    }
+    view.unmount()
+    await settle()
+    expect(window.history.state).toEqual(PAGE_STATE)
+    expect(router).not.toHaveBeenCalled()
+    await back()
+    expect(here()).toBe('/before')
+  })
+
+  it('a tap with nothing open adds nothing', async () => {
+    const view = render(<Panel onBack={vi.fn()} />)
+    await settle()
+    view.unmount()
+    tap()
+    await settle()
+    tap()
+    expect(window.history.state).toEqual(PAGE_STATE)
+  })
+
+  it('Forward between the entries asks no one, and Back still does', async () => {
+    const onBack = vi.fn()
+    render(<Panel onBack={onBack} />)
+    await settle()
+    await back()
+    window.history.forward()
+    await settle()
+    expect(onBack).toHaveBeenCalledTimes(1)
+    await back()
+    expect(onBack).toHaveBeenCalledTimes(2)
+    expect(here()).toBe(PAGE)
+    expect(router).not.toHaveBeenCalled()
+  })
+
+  // happy-dom has no Navigation API, as some browsers: the lost marker is not reported.
+  it('closing after a refresh rewrote the entry leaves none behind', async () => {
+    const view = render(<Panel onBack={vi.fn()} />)
+    await settle()
+    window.history.replaceState(PAGE_STATE, '')
+    view.unmount()
+    await settle()
+    await back()
+    expect(here()).toBe('/before')
+  })
+
   it('calls the handler of the latest render', async () => {
     const first = vi.fn()
     const latest = vi.fn()
@@ -132,7 +210,7 @@ describe('useBackCloses', () => {
     expect(here()).toBe('/before')
   })
 
-  it('adds one entry under StrictMode', async () => {
+  it('leaves no entry behind under StrictMode', async () => {
     const view = render(<Panel onBack={vi.fn()} />, { wrapper: React.StrictMode })
     await settle()
     view.unmount()
@@ -141,7 +219,7 @@ describe('useBackCloses', () => {
     expect(here()).toBe('/before')
   })
 
-  it('Back goes to the panel opened last, over one entry', async () => {
+  it('Back goes to the panel opened last', async () => {
     const editor = vi.fn()
     const question = vi.fn()
     const view = render(
@@ -162,7 +240,7 @@ describe('useBackCloses', () => {
 
   it('one panel closing as another opens keeps the entry', async () => {
     const question = vi.fn()
-    const steps = vi.spyOn(window.history, 'back')
+    const steps = vi.spyOn(window.history, 'go')
     const view = render(<Panel key="editor" onBack={vi.fn()} />)
     await settle()
     view.rerender(<Panel key="question" onBack={question} />)
@@ -176,9 +254,9 @@ describe('useBackCloses', () => {
   it('a panel opened while the entry is being taken away gets its own', async () => {
     const onBack = vi.fn()
     // A browser steps back later than the call; happy-dom steps at once.
-    const step = window.history.back.bind(window.history)
-    const steps = vi.spyOn(window.history, 'back').mockImplementationOnce(() => {
-      setTimeout(step, SETTLE_MS)
+    const step = window.history.go.bind(window.history)
+    const steps = vi.spyOn(window.history, 'go').mockImplementationOnce((delta) => {
+      setTimeout(() => step(delta), SETTLE_MS)
     })
     const view = render(<Panel onBack={vi.fn()} />)
     await settle()
@@ -198,7 +276,7 @@ describe('useBackCloses', () => {
     const onBack = vi.fn()
     render(<Panel onBack={onBack} />)
     await settle()
-    window.history.go(-2)
+    window.history.go(-3)
     await settle()
     expect(router).toHaveBeenCalledExactlyOnceWith('/before')
     expect(onBack).not.toHaveBeenCalled()
@@ -263,14 +341,16 @@ describe('useBackCloses', () => {
 })
 
 describe('after a reload with a panel open', () => {
-  /** The state the entry had, put back as a reload keeps it. */
+  /** The entries it had, put back as a reload keeps them. */
   async function reloadedOnGuard(): Promise<void> {
+    const adds = vi.spyOn(window.history, 'pushState')
     const view = render(<Panel onBack={vi.fn()} />)
     await settle()
-    const state: unknown = window.history.state
+    const states = adds.mock.calls.map(([state]) => state as unknown)
+    adds.mockRestore()
     view.unmount()
     await settle()
-    window.history.pushState(state, '')
+    for (const state of states) window.history.pushState(state, '')
   }
 
   it('the sweep takes the left entry away', async () => {

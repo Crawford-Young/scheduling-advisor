@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 
 /**
- * The event editor's own history entry (`src/lib/back-guard.ts`) goes a moment
+ * The event editor's own history entries (`src/lib/back-guard.ts`) go a moment
  * after it closes, sooner than a person's next step. A script that navigates
  * right away has its navigation cancelled by that step back, so wait here first.
  */

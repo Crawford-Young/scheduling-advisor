@@ -198,6 +198,12 @@ export interface EventFormDialogProps {
    * `initialValues` is both.
    */
   readonly baselineValues?: Partial<EventFormValues>
+  /**
+   * `initialValues` holds something typed that is stored nowhere: a draft kept
+   * after a refused save (#49), or an edit begun in the calendar's popover. The
+   * browser's Back then asks before it closes, with no field touched here (#799).
+   */
+  readonly openedUnsaved?: boolean
   readonly isPending?: boolean
   /** Display event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
@@ -752,6 +758,7 @@ export function EventFormDialog({
   onSubmit,
   initialValues,
   baselineValues,
+  openedUnsaved = false,
   isPending = false,
   use24h = false,
   mode,
@@ -896,7 +903,7 @@ export function EventFormDialog({
     fixed,
     freq,
     weekdays: freq === 'weekly' ? sortedKey(weekdays) : null,
-    monthly: freq === 'monthly' ? [monthlyMode, nthOrdinal, nthWeekday] : null,
+    monthly: freq === 'monthly' && monthlyMode === 'nth' ? [nthOrdinal, nthWeekday] : null,
     untilDate: repeats ? untilDate : null,
     dayVariants,
     repeatOn,
@@ -909,10 +916,7 @@ export function EventFormDialog({
   const [openedDraftKey] = React.useState(draftKey)
   const discardQuestion = useDiscardOnBack({
     open,
-    // A draft kept from a refused save (#49) opens on typed text that is stored nowhere.
-    changed:
-      draftKey !== openedDraftKey ||
-      (baselineValues !== undefined && baselineValues !== initialValues),
+    changed: openedUnsaved || draftKey !== openedDraftKey,
     onClose: () => onOpenChange(false),
   })
 

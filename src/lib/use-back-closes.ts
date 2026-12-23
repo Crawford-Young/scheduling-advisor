@@ -4,7 +4,7 @@ import * as React from 'react'
 import { openBackLayer, sweepBackGuard } from '@/lib/back-guard'
 
 /**
- * Takes away a guard that a reload left behind. For a page whose panels mount
+ * Takes away guards that a reload left behind. For a page whose panels mount
  * only as they open; `useBackCloses` does it too.
  */
 export function useBackGuardSweep(): void {

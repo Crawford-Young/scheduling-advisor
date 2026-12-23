@@ -89,10 +89,10 @@ describe('useSeriesScope', () => {
     window.history.pushState({}, '', '/before')
     window.history.pushState({}, '', '/calendar')
     const { results } = setup({ title: 'Run', action: 'edit' })
-    const page = window.history.length
+    const before = window.history.length
     await user.click(screen.getByRole('button', { name: 'ask' }))
     await screen.findByRole('alertdialog')
-    await waitFor(() => expect(window.history.length).toBe(page + 1))
+    await waitFor(() => expect(window.history.length).toBeGreaterThan(before))
 
     act(() => window.history.back())
 

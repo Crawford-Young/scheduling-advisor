@@ -30,7 +30,7 @@ export interface DiscardOnBackOptions {
  * The browser's Back on an open form (#799): an unchanged one closes, a changed
  * one asks "Discard your changes?" first. Escape or a second Back on the
  * question keeps editing, with focus back in the field it was in. Returns the
- * question; render it beside the form.
+ * question; render it anywhere in the form's tree, it opens in a portal.
  */
 export function useDiscardOnBack({
   open,

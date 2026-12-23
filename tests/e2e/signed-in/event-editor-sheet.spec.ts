@@ -21,6 +21,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { SETTLED_SELECTOR } from '../support/first-load'
 
 // #799: one event editor. The calendar and the Events page open the same sheet
 // for an event, with the same fields and buttons, and each saves through it.
@@ -120,6 +121,10 @@ async function deleteStoredEvents(): Promise<void> {
 }
 
 async function settle(page: Page): Promise<void> {
+  // A browser's first load re-reads the page once for its time zone, which
+  // `networkidle` can miss. Landing after a test deleted the event, it takes the
+  // row away, and the open editor with it.
+  await page.waitForSelector(SETTLED_SELECTOR, { state: 'attached' })
   // The route's reveal is a view transition; while it runs every press hits <html>.
   await page.waitForFunction(
     () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
@@ -133,6 +138,7 @@ async function openEditor(
   from: EntryPoint,
   title: string = EVENT_TITLE,
   day: number = eventDay(),
+  typedInPopover?: string,
 ): Promise<Locator> {
   const sheet = page.getByRole('dialog', { name: 'Edit event' })
   if (from === 'events') {
@@ -158,6 +164,9 @@ async function openEditor(
   await page.mouse.click(box.x + CHIP_GRIP_INSET_PX, box.y + box.height / 2)
   const popover = page.getByRole('dialog', { name: title, exact: true })
   await popover.getByRole('button', { name: 'Edit', exact: true }).click()
+  if (typedInPopover !== undefined) {
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Title' }).fill(typedInPopover)
+  }
   await popover.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(sheet).toBeVisible()
   return sheet
@@ -324,6 +333,19 @@ for (const viewport of VIEWPORTS) {
         await expectBackLeaves(page)
       })
     }
+
+    test('asks before a title typed in the popover is lost', async ({ page }) => {
+      const typed = `${EVENT_TITLE} at noon`
+      await page.goto(PAGE_BEFORE)
+      const sheet = await openEditor(page, 'calendar', EVENT_TITLE, eventDay(), typed)
+      await restingBox(sheet)
+      await page.goBack()
+      const question = discardQuestion(page)
+      await expect(question).toBeVisible()
+      await question.getByRole('button', { name: 'Keep editing' }).click()
+      await expect(sheet.getByRole('textbox', { name: 'Title' })).toHaveValue(typed)
+      expect(await storedTitles()).toEqual([EVENT_TITLE])
+    })
 
     test('answers "This event repeats" as Cancel does', async ({ page }) => {
       if (userId === null) throw new Error('No signed-in user; beforeEach did not run')

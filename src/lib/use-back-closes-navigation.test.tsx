@@ -4,7 +4,7 @@ import { startBackGuard } from './back-guard'
 import { useBackCloses } from './use-back-closes'
 
 // #799: the router rewrites the current history entry whenever a refresh or a
-// `router.replace` lands, without the guard's marker. Where the browser has the
+// `router.replace` lands, without the guards' marker. Where the browser has the
 // Navigation API the guard hears of it, keeps its marker and carries what was
 // written down to the page's own entry. happy-dom has no Navigation API, so the
 // test reports each change itself, the guard's own included, as a browser does.
@@ -17,15 +17,12 @@ const REPLACED_STATE = { __NA: true, tree: 'list' }
 
 const navigation = new EventTarget()
 const router = vi.fn()
-let earlyListener: (() => void) | null = null
-// Added before the guard's own listener.
-window.addEventListener('popstate', () => earlyListener?.(), { capture: true })
 
 async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
 }
 
-function report(navigationType: 'push' | 'replace' | 'traverse'): void {
+function report(navigationType: 'push' | 'replace'): void {
   navigation.dispatchEvent(
     Object.assign(new Event('currententrychange'), { navigationType, from: null }),
   )
@@ -124,24 +121,23 @@ describe('useBackCloses with the router writing under an open panel', () => {
     expect(router).not.toHaveBeenCalled()
   })
 
-  // Seen in Chromium: `popstate` listeners on window run in the order they were
-  // added, so one from before the guard's writes before the guard hears of Back.
-  it('a write between the step back and its popstate is not taken for the guard', async () => {
-    const onBack = vi.fn()
-    const steps = vi.spyOn(window.history, 'back')
-    render(<Panel onBack={onBack} />)
+  it('a page the router replaced stays replaced on both steps back, and after the close', async () => {
+    const seen: string[] = []
+    const view = render(<Panel onBack={() => seen.push(here())} />)
     await settle()
-    const early = (): void => {
-      report('traverse')
-      routerReplaces(ARRIVED_STATE, ARRIVED)
-    }
-    earlyListener = early
+    routerReplaces(REPLACED_STATE, REPLACED)
     window.history.back()
     await settle()
-    earlyListener = null
-    expect(onBack).toHaveBeenCalledTimes(1)
-    expect(steps).toHaveBeenCalledTimes(1)
-    expect(here()).toBe(ARRIVED)
+    window.history.back()
+    await settle()
+    expect(seen).toEqual([REPLACED, REPLACED])
+    view.unmount()
+    await settle()
+    expect(here()).toBe(REPLACED)
+    expect(window.history.state).toEqual(REPLACED_STATE)
+    window.history.back()
+    await settle()
+    expect(here()).toBe('/before')
   })
 
   it('leaves what the router writes with nothing open alone', async () => {

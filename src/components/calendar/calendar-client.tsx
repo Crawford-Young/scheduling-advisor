@@ -250,6 +250,17 @@ function toEventFormValues(
   }
 }
 
+/**
+ * The library's popover hands its Edit over with what was typed there, which is
+ * stored nowhere yet. True when that differs from the stored event.
+ */
+function popoverEdited(e: LibraryCalendarEvent, stored: AppCalendarEvent): boolean {
+  const words = (event: LibraryCalendarEvent): string =>
+    JSON.stringify([event.title, event.color, event.location || null, event.description || null])
+  const retimed = editTimeFields(toEventFormValues(e, stored, false), false, stored)
+  return words(e) !== words(toLibraryEvent(stored)) || Object.keys(retimed).length > 0
+}
+
 // ─── CalendarClient ───────────────────────────────────────────────────────────
 
 interface CalendarClientProps {
@@ -470,10 +481,15 @@ export function CalendarClient({
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
+  // The edit dialog opened on something typed that is stored nowhere: that
+  // draft, or what the popover changed before it (`popoverEdited`).
+  const [editOpenedUnsaved, setEditOpenedUnsaved] = useState(false)
   // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
   const [newEventDefaults, setNewEventDefaults] = useState<Partial<EventFormValues> | null>(null)
+  // Those seeds are a draft kept from an older build's save (#49).
+  const [newEventKept, setNewEventKept] = useState(false)
   // Controlled create-popover reopen (0.25.0): a non-null `request` re-opens the
   // library's create popover at `slot`, seeded from `draft` — the "duplicate
   // from event" flow. The library opens on the non-null transition; a
@@ -616,7 +632,9 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
-    setEditSeed(openingSeed(events.find((e) => e.id === libEvent.id)))
+      const stored = events.find((e) => e.id === libEvent.id)
+      setEditSeed(openingSeed(stored))
+      setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored))
     setEditDraft(null)
     setEditTarget(libEvent)
   }
@@ -736,6 +754,7 @@ export function CalendarClient({
       // changed is still a change on the next try.
       setEditSeed(seed)
       setEditDraft(values)
+      setEditOpenedUnsaved(true)
       setEditTarget(target)
     }
     const seriesId = persisted?.seriesId ?? null
@@ -1034,8 +1053,10 @@ export function CalendarClient({
     const returnFocus = dialogReturnFocus.current
     const keepDraft = (): void => {
       dialogReturnFocus.current = returnFocus
+      setNewEventKept(true)
       setNewEventDefaults(values)
     }
+    setNewEventKept(false)
     setNewEventDefaults(null)
     if (values.recurrence) {
       persist(
@@ -1078,7 +1099,9 @@ export function CalendarClient({
   }, [newEventDefaults])
 
   function handleNewEventOpenChange(open: boolean): void {
-    if (!open) setNewEventDefaults(null)
+    if (open) return
+    setNewEventKept(false)
+    setNewEventDefaults(null)
   }
 
   // A createRequest-opened (Duplicate) popover dismissed WITHOUT submit: clear
@@ -1387,6 +1410,7 @@ export function CalendarClient({
           onOpenChange={handleEditOpenChange}
           initialValues={{ ...editBaseline, ...editDraft }}
           baselineValues={editBaseline}
+          openedUnsaved={editOpenedUnsaved}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}
@@ -1412,6 +1436,7 @@ export function CalendarClient({
           mode="create"
           onOpenChange={handleNewEventOpenChange}
           initialValues={newEventDefaults}
+          openedUnsaved={newEventKept}
           onSubmit={handleNewEventSubmit}
           isPending={isPending}
           use24h={use24h}

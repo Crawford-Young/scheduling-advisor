@@ -123,6 +123,22 @@ describe('Back on an unchanged editor', () => {
     expect(window.location.pathname).toBe(PAGE)
   })
 
+  it('counts an Nth weekday that is no longer in force as no change', async () => {
+    const { user } = await openEditor({
+      initialValues: { ...STORED_SERIES, dayVariants: [], recurrence: { freq: 'monthly' } },
+    })
+    const pick = async (select: string, option: RegExp): Promise<void> => {
+      await user.click(screen.getByRole('combobox', { name: select }))
+      await user.click(await screen.findByRole('option', { name: option }))
+    }
+    await pick('Monthly mode', /Nth weekday/)
+    await pick('Ordinal', /last/i)
+    await pick('Monthly mode', /On day/)
+    await back()
+    expect(question()).toBeNull()
+    expect(editor()).toBeNull()
+  })
+
   it('counts a change taken back as no change', async () => {
     const { user } = await openEditor()
     const title = screen.getByRole('textbox', { name: 'Title' })
@@ -227,11 +243,8 @@ describe('Back on a changed editor', () => {
     expect(question()).toBeInTheDocument()
   })
 
-  it('asks over a draft kept from a refused save, untouched since', async () => {
-    await openEditor({
-      initialValues: { ...STORED, title: 'Typed before' },
-      baselineValues: STORED,
-    })
+  it('asks when it opened on something unsaved, untouched since', async () => {
+    await openEditor({ openedUnsaved: true })
     await back()
     expect(question()).toBeInTheDocument()
   })
