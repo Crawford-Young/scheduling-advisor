@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { FormSheet, type FormSheetProps } from './form-sheet'
 
-function renderSheet(props: Partial<FormSheetProps> = {}): {
+function renderSheet({ children, ...props }: Partial<FormSheetProps> = {}): {
   readonly onOpenChange: ReturnType<typeof vi.fn>
   readonly onSubmit: ReturnType<typeof vi.fn>
 } {
@@ -29,10 +29,12 @@ function renderSheet(props: Partial<FormSheetProps> = {}): {
       )}
       {...props}
     >
-      <label>
-        Title
-        <input name="title" />
-      </label>
+      {children ?? (
+        <label>
+          Title
+          <input name="title" />
+        </label>
+      )}
     </FormSheet>,
   )
   return { onOpenChange, onSubmit }

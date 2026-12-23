@@ -206,11 +206,12 @@ for (const viewport of VIEWPORTS) {
       await save.click()
       const notice = page.locator('[data-sonner-toast]', { hasText: 'Could not save event' })
       await expect(notice).toBeVisible()
-      await expect(async () => {
-        const top = (await save.boundingBox())?.y ?? 0
-        const box = await notice.boundingBox()
-        expect((box?.y ?? Infinity) + (box?.height ?? 0)).toBeLessThanOrEqual(top)
-      }).toPass({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+      await expectClearOf(notice, save)
+      // The note that blocks Save stacks above the buttons on a phone.
+      await sheet.getByRole('textbox', { name: 'Title' }).fill('')
+      const reason = sheet.getByText('Add a title to save.')
+      await expect(reason).toBeVisible()
+      await expectClearOf(notice, reason)
     })
 
     for (const from of ENTRY_POINTS) {
@@ -248,6 +249,15 @@ for (const theme of THEMES) {
       })
     }
   }
+}
+
+/** `notice` ends above `target`; retried, because a toast slides in. */
+async function expectClearOf(notice: Locator, target: Locator): Promise<void> {
+  await expect(async () => {
+    const top = (await target.boundingBox())?.y ?? 0
+    const box = await notice.boundingBox()
+    expect((box?.y ?? Infinity) + (box?.height ?? 0)).toBeLessThanOrEqual(top)
+  }).toPass({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
 }
 
 async function setTheme(page: Page, theme: Theme): Promise<void> {
