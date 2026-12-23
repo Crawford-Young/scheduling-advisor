@@ -204,6 +204,7 @@ interface ProposeEventResultProps {
     outcome: 'confirmed' | 'denied',
     created?: CreatedEvent,
   ) => void
+  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   // Popup-only: slot a DayProposalPreview under the card so the proposal is seen
   // in the context of the day. The full-page surface renders its own right-panel
   // preview instead, so it leaves this unset.
@@ -227,6 +228,7 @@ export function ProposeEventResult({
   append,
   onEventProposed,
   onEventResolved,
+  onEventSending,
   inlineDayPreview,
 }: ProposeEventResultProps): React.JSX.Element {
   const {
@@ -286,6 +288,7 @@ export function ProposeEventResult({
         setPreviewState('removed')
         onEventResolved?.(toolCallId, 'denied')
       }}
+      onSending={() => onEventSending?.(toolCallId)}
       preview={
         inlineDayPreview && dayLookup.status === 'ready' ? (
           <DayProposalPreview
@@ -460,6 +463,7 @@ export interface ToolResultRendererProps {
     outcome: 'confirmed' | 'denied',
     created?: CreatedEvent,
   ) => void
+  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   readonly inlineDayPreview?: boolean
 }
 
@@ -471,6 +475,7 @@ export function ToolResultRenderer({
   onHabitProposed,
   onEventProposed,
   onEventResolved,
+  onEventSending,
   inlineDayPreview,
 }: ToolResultRendererProps): React.JSX.Element | null {
   if (toolInvocation.toolName === MEASURE_PROPOSAL_TOOL_NAME) {
@@ -539,6 +544,7 @@ export function ToolResultRenderer({
         append={append}
         onEventProposed={onEventProposed}
         onEventResolved={onEventResolved}
+        onEventSending={onEventSending}
         inlineDayPreview={inlineDayPreview}
       />
     )

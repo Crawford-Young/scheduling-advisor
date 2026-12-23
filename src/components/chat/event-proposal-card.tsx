@@ -171,6 +171,8 @@ export interface EventProposalCardProps {
     end: string
   }) => void
   readonly onDenied: (reason: string) => void
+  /** Called as Confirm or Retry is sent; what it returns runs only if the server refuses. */
+  readonly onSending?: () => (() => void) | undefined
   readonly append?: (message: ChatAppendMessage) => void
   readonly preview?: React.ReactNode // Task 8 slots DayProposalPreview here (popup only)
   /** The proposal day's local range — the one `dayLookup` was fetched with. */
@@ -196,6 +198,7 @@ export function EventProposalCard({
   templateName,
   onConfirmed,
   onDenied,
+  onSending,
   append,
   preview,
   dayRange,
@@ -217,7 +220,7 @@ export function EventProposalCard({
     [dayLookup, dayRange, date, start, end],
   )
 
-  async function write(): Promise<
+  async function send(): Promise<
     Awaited<ReturnType<typeof createSeries>> | Awaited<ReturnType<typeof createEvent>>
   > {
     // No recurrence → the plain single-event path (createEvent), byte-unchanged.
@@ -251,6 +254,14 @@ export function EventProposalCard({
       ...(description !== undefined && { description }),
       ...templateFields(details, color),
     })
+  }
+
+  async function write(): ReturnType<typeof send> {
+    const putBack = onSending?.()
+    // A throw is a lost answer: the event may exist, so nothing is put back.
+    const result = await send()
+    if ('error' in result) putBack?.()
+    return result
   }
 
   function handleConfirmed({ id }: { readonly id: string }): void {

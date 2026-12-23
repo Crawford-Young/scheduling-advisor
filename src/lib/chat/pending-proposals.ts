@@ -11,7 +11,8 @@ import type { EventProposal } from '@/components/chat/tool-result-renderer'
 // without it an unresolved card is lost when the popup closes or expands to
 // /chat. The popup keeps a card here as it opens, /chat draws what is kept for
 // its conversation on every visit, and a card leaves only when it is decided or
-// its reply is dropped.
+// its reply is dropped for a retry. An event card leaves as its Confirm is sent
+// (`takePendingProposal`).
 const STORAGE_KEY_PREFIX = 'chat-pending-proposals:'
 const HABITS_KEY_PREFIX = 'chat-pending-habits:'
 
@@ -28,13 +29,11 @@ const pendingProposalSchema = z.object({
   recurrenceDays: z.array(dayOfWeekSchema).readonly().optional(),
   recurrenceCount: z.number().optional(),
   // A proposal built from a template (cybond-specs#45): the same strict list the
-  // actions take, so a tampered block fails the read whole.
+  // actions take, so a tampered block fails the whole card.
   details: detailBlocksSchema.optional(),
   color: z.string().nullable().optional(),
   templateName: z.string().optional(),
 })
-
-const pendingProposalsSchema = z.array(pendingProposalSchema).readonly()
 
 /**
  * Session storage can be blocked or full, and then even naming it can throw.
@@ -46,6 +45,16 @@ function readStored(key: string): unknown {
   } catch {
     return null
   }
+}
+
+/** The stored entries `schema` can read; one that it cannot costs only itself. */
+function readCards<T>(key: string, schema: z.ZodType<T>): readonly T[] {
+  const stored = readStored(key)
+  if (!Array.isArray(stored)) return []
+  return stored.flatMap((entry: unknown) => {
+    const parsed = schema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
 }
 
 interface PendingCard {
@@ -80,10 +89,23 @@ export function keepPendingProposal(conversationId: string, proposal: EventPropo
   writeStored(eventsKey(conversationId), [...others, proposal])
 }
 
-/** The undecided event cards of `conversationId`; [] under SSR, with none kept, or for invalid data. */
+/** The undecided event cards of `conversationId`; [] under SSR, with none kept, or with none readable. */
 export function readPendingProposals(conversationId: string): readonly EventProposal[] {
-  const parsed = pendingProposalsSchema.safeParse(readStored(eventsKey(conversationId)))
-  return parsed.success ? parsed.data : []
+  return readCards(eventsKey(conversationId), pendingProposalSchema)
+}
+
+/**
+ * Drop an event card as its Confirm is sent, and return the way to put it back
+ * when the server refuses it. A second createEvent makes a second event, so
+ * until the answer is known, or for good when it is lost, no later visit may
+ * offer Confirm again: a missing card is better than a doubled event.
+ */
+export function takePendingProposal(conversationId: string, toolCallId: string): () => void {
+  const taken = readPendingProposals(conversationId).find((card) => card.toolCallId === toolCallId)
+  forgetPending(conversationId, toolCallId)
+  return () => {
+    if (taken) keepPendingProposal(conversationId, taken)
+  }
 }
 
 /** An undecided habit card, with the id its series is made under. */
@@ -97,18 +119,16 @@ export interface PendingHabit {
   readonly proposal: HabitProposal
 }
 
-const pendingHabitsSchema = z.array(
-  z.object({
-    toolCallId: z.string(),
-    seriesId: z.uuid(),
-    proposal: z.unknown().transform((value, ctx): HabitProposal => {
-      const proposal = parseHabitProposal(value)
-      if (proposal !== null) return proposal
-      ctx.addIssue('Not a habit proposal')
-      return z.NEVER
-    }),
+const pendingHabitSchema = z.object({
+  toolCallId: z.string(),
+  seriesId: z.uuid(),
+  proposal: z.unknown().transform((value, ctx): HabitProposal => {
+    const proposal = parseHabitProposal(value)
+    if (proposal !== null) return proposal
+    ctx.addIssue('Not a habit proposal')
+    return z.NEVER
   }),
-)
+})
 
 /** Keep an undecided habit card for its conversation, in place of an older copy of it. */
 export function keepPendingHabit(conversationId: string, habit: PendingHabit): void {
@@ -118,8 +138,7 @@ export function keepPendingHabit(conversationId: string, habit: PendingHabit): v
 
 /** The undecided habit cards, by the same rules as the events. */
 export function readPendingHabits(conversationId: string): readonly PendingHabit[] {
-  const parsed = pendingHabitsSchema.safeParse(readStored(habitsKey(conversationId)))
-  return parsed.success ? parsed.data : []
+  return readCards(habitsKey(conversationId), pendingHabitSchema)
 }
 
 /** Drop a card, event or habit, that was decided or whose reply was dropped. */

@@ -24,6 +24,7 @@ import {
   forgetPending,
   keepPendingHabit,
   keepPendingProposal,
+  takePendingProposal,
   type PendingHabit,
 } from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
@@ -306,6 +307,11 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     if (conversation) forgetPending(conversation.id, toolCallId)
   }
 
+  // Tied to the conversation the card was confirmed in, whichever is open later.
+  function handleEventSending(toolCallId: string): (() => void) | undefined {
+    return conversation ? takePendingProposal(conversation.id, toolCallId) : undefined
+  }
+
   function handleModelChange(tier: ModelTier): void {
     setModel(tier)
     if (conversation) void setConversationModel(conversation.id, tier)
@@ -429,6 +435,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
           onHabitProposed={handleHabitProposed}
           onEventProposed={handleEventProposed}
           onEventResolved={handleEventResolved}
+          onEventSending={handleEventSending}
           onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
           signupDeal={signupDeal}

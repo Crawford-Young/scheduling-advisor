@@ -5,6 +5,7 @@ import {
   keepPendingProposal,
   readPendingHabits,
   readPendingProposals,
+  takePendingProposal,
   type PendingHabit,
 } from './pending-proposals'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
@@ -135,6 +136,17 @@ describe('pending-proposals', () => {
       expect(readPendingProposals(CONVERSATION_A)).toEqual([])
     })
 
+    it('drops an unreadable entry alone, and keeps the rest', () => {
+      const stored = [singleProposal, { toolCallId: 42 }, null, recurringProposal]
+      window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify(stored))
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal, recurringProposal])
+    })
+
+    it('returns [] for a stored value that is no list', () => {
+      window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify(singleProposal))
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+    })
+
     it('returns [] when the carried blocks are not a valid detail list', () => {
       const bad = { ...templatedProposal, details: [{ kind: 'html', html: '<b>x</b>' }] }
       window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([bad]))
@@ -154,6 +166,22 @@ describe('pending-proposals', () => {
       forgetPending(CONVERSATION_A, 'call-1')
       expect(readPendingProposals(CONVERSATION_A)).toEqual([recurringProposal])
       forgetPending(CONVERSATION_A, 'call-2')
+      expect(window.sessionStorage).toHaveLength(0)
+    })
+  })
+
+  describe('takePendingProposal', () => {
+    it('removes the card at once, and puts it back only when asked', () => {
+      keepPendingProposal(CONVERSATION_A, singleProposal)
+      keepPendingProposal(CONVERSATION_A, recurringProposal)
+      const putBack = takePendingProposal(CONVERSATION_A, 'call-1')
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([recurringProposal])
+      putBack()
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([recurringProposal, singleProposal])
+    })
+
+    it('puts nothing back for a card that was not kept', () => {
+      takePendingProposal(CONVERSATION_A, 'call-1')()
       expect(window.sessionStorage).toHaveLength(0)
     })
   })
@@ -188,6 +216,12 @@ describe('pending habits', () => {
   ])('reads %s as nothing', (_, stored) => {
     window.sessionStorage.setItem(KEY, stored)
     expect(readPendingHabits(CONVERSATION_A)).toEqual([])
+  })
+
+  it('drops an unreadable entry alone, and keeps the rest', () => {
+    const stored = [{ ...HABIT, toolCallId: 'call-x', proposal: { title: 'x' } }, HABIT]
+    window.sessionStorage.setItem(KEY, JSON.stringify(stored))
+    expect(readPendingHabits(CONVERSATION_A)).toEqual([HABIT])
   })
 
   it('is forgotten by its card id, apart from the events', () => {

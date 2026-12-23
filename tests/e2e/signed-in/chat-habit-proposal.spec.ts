@@ -488,9 +488,9 @@ test.describe('Cy proposes a habit', () => {
       const page = document.documentElement
       // What is drawn, by its own boxes: the card's scrollWidth also counts the
       // invisible hit area that reaches a few pixels past the Deny circle.
-      // Text keeps to the content column. A "Show plan" button reaches into the
-      // card's padding on purpose (its arrow lines up with the text), so boxes
-      // are held to the card's own edge.
+      // Everything keeps to the text column but the "Show plan" buttons: they
+      // reach into the card's padding on purpose (the arrow lines up with the
+      // text), up to the card's border.
       const outside = (node: Element | Range, box: DOMRect): boolean =>
         [...node.getClientRects()].some(
           ({ left, right, width }) => width > 0 && (left < box.left - 1 || right > box.right + 1),
@@ -498,7 +498,7 @@ test.describe('Cy proposes a habit', () => {
       const column = content.getBoundingClientRect()
       const edge = card.getBoundingClientRect()
       const texts: string[] = []
-      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT)
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT)
       while (walker.nextNode()) {
         const range = document.createRange()
         range.selectNodeContents(walker.currentNode)
@@ -508,8 +508,11 @@ test.describe('Cy proposes a habit', () => {
         page: page.scrollWidth - page.clientWidth,
         log: log.scrollWidth - log.clientWidth,
         texts,
-        boxes: [...card.querySelectorAll('*')]
-          .filter((el) => outside(el, edge))
+        boxes: [...content.querySelectorAll('*')]
+          .filter((el) => {
+            const isPlanButton = el.closest('button')?.textContent?.startsWith('Show plan')
+            return outside(el, isPlanButton ? edge : column)
+          })
           .map((el) => el.outerHTML),
       }
     }, MEDICAL_LINE)

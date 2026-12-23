@@ -72,6 +72,7 @@ vi.mock('@/components/chat/chat-surface', async () => {
       carriedProposals = [],
       onEventProposed,
       onEventResolved,
+      onEventSending,
       onHabitProposed,
     }: React.ComponentProps<typeof RealChatSurface>) => (
       <div>
@@ -87,6 +88,7 @@ vi.mock('@/components/chat/chat-surface', async () => {
               onHabitProposed={onHabitProposed}
               onEventProposed={onEventProposed}
               onEventResolved={onEventResolved}
+              onEventSending={onEventSending}
             />
           ))}
         {carriedHabits.map((carried) => (
@@ -102,6 +104,7 @@ vi.mock('@/components/chat/chat-surface', async () => {
             toolCallId={carried.toolCallId}
             result={carried}
             onEventResolved={onEventResolved}
+            onEventSending={onEventSending}
           />
         ))}
       </div>
@@ -270,7 +273,111 @@ describe.each(CARDS)('a carried $kind card left undecided on /chat', ({ title })
   })
 })
 
+// A second createEvent makes a second event, so a card whose Confirm may have
+// reached the server is never drawn open again.
+describe.each(['the popup', '/chat'] as const)('an event card confirmed in %s', (place) => {
+  interface Answer {
+    readonly answer: (value: object) => void
+    readonly lose: () => void
+  }
+
+  function slowCreate(): Answer {
+    let answer!: (value: object) => void
+    let lose!: () => void
+    createEventMock.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        answer = resolve
+        lose = () => reject(new Error('answer lost'))
+      }),
+    )
+    return { answer, lose }
+  }
+
+  async function confirmThere(): Promise<View> {
+    if (place === '/chat') {
+      const carried = await carryBoth()
+      await press('Confirm: Dentist')
+      return carried
+    }
+    const view = render(<App />)
+    await openPopup(view)
+    await press('Confirm: Dentist')
+    return view
+  }
+
+  /** Leaves the view it was pressed in, then opens the conversation on /chat. */
+  async function comeBack(view: View): Promise<void> {
+    if (!nav.path.startsWith(CHAT_PREFIX)) await expand(view)
+    await visit(view, '/dashboard')
+    await visit(view, '/chat/conv-1')
+  }
+
+  it('is not drawn open again while the answer is on its way, nor once it lands', async () => {
+    const { answer } = slowCreate()
+    const view = await confirmThere()
+    await comeBack(view)
+    expect(openCards()).toEqual(['Reading'])
+    await act(async () => answer({ data: { id: 'event-1' } }))
+    await comeBack(view)
+    expect(openCards()).toEqual(['Reading'])
+  })
+
+  it('stays out when the answer is lost, though the card itself offers Retry', async () => {
+    const { lose } = slowCreate()
+    const view = await confirmThere()
+    await act(async () => lose())
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    await comeBack(view)
+    expect(openCards()).toEqual(['Reading'])
+  })
+
+  it('stays out when a Retry after a lost answer is refused', async () => {
+    const { lose } = slowCreate()
+    const view = await confirmThere()
+    await act(async () => lose())
+    createEventMock.mockResolvedValueOnce({ error: 'Not allowed' })
+    await press('Retry')
+    await comeBack(view)
+    expect(openCards()).toEqual(['Reading'])
+  })
+
+  it('is kept again when the server refuses it, for the next Confirm', async () => {
+    const { answer } = slowCreate()
+    const view = await confirmThere()
+    await act(async () => answer({ error: 'Not allowed' }))
+    await comeBack(view)
+    expect(openCards()).toEqual(['Dentist', 'Reading'])
+    await decide('Dentist', 'confirmed')
+    await comeBack(view)
+    expect(openCards()).toEqual(['Reading'])
+  })
+
+  it('goes back to its own conversation when it is refused after another one opened', async () => {
+    const { answer } = slowCreate()
+    const view = await confirmThere()
+    if (place === 'the popup') await press('Close panel')
+    nav.live = null
+    nav.latest = 'conv-2'
+    await openPopup(view)
+    await act(async () => answer({ error: 'Not allowed' }))
+    await expand(view)
+    expect(nav.path).toBe('/chat/conv-2')
+    expect(openCards()).toEqual([])
+    await visit(view, '/chat/conv-1')
+    expect(openCards()).toEqual(['Dentist', 'Reading'])
+  })
+})
+
 describe('a habit card carried to /chat', () => {
+  it('is still there while its Confirm is on its way: its series id makes a second one safe', async () => {
+    createSeriesMock.mockReturnValue(new Promise(() => {}))
+    const view = await carryBoth()
+    await press('Confirm: Reading')
+    await visit(view, '/dashboard')
+    await visit(view, '/chat/conv-1')
+    expect(openCards()).toEqual(['Dentist', 'Reading'])
+  })
+
   it('sends the same series id after another visit', async () => {
     createSeriesMock.mockRejectedValueOnce(new Error('answer lost'))
     const view = await carryBoth()

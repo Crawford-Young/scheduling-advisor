@@ -76,12 +76,17 @@ export interface ChatSurfaceProps {
   /** A habit card opened; `onEventResolved` tells when it is decided or dropped. */
   readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
-  /** A card is no longer open: answered, or gone with a failed or refused reply ('denied'). */
+  /** A card is no longer open: answered, or gone with a reply that Retry replaces ('denied'). */
   readonly onEventResolved?: (
     toolCallId: string,
     outcome: 'confirmed' | 'denied',
     created?: CreatedEvent,
   ) => void
+  /**
+   * An event card's Confirm (or Retry) is being sent, so the event may soon
+   * exist. What it returns runs only if the server refuses it.
+   */
+  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   readonly onEnsureConversation?: () => Promise<{ id: string }>
   // Proposals carried across the popup → /chat expand handoff, rendered as
   // actionable cards below the (text-only) message history.
@@ -109,6 +114,7 @@ export function ChatSurface({
   onHabitProposed,
   onEventProposed,
   onEventResolved,
+  onEventSending,
   onEnsureConversation,
   carriedProposals,
   carriedHabits,
@@ -252,8 +258,11 @@ export function ChatSurface({
         if (dropped?.role === 'assistant') {
           kept = finished.slice(0, -1)
           setMessages(kept)
-          // Its cards go with it, so the host must not carry them on.
-          for (const part of dropped.parts) {
+          // A Retry brings new cards, so the host must not carry these on. A
+          // dropped connection offers no Retry: nothing would replace them.
+          const retryOffered =
+            refusedNow || lastErrorRef.current?.message === CHAT_STREAM_ERROR_MESSAGE
+          for (const part of retryOffered ? dropped.parts : []) {
             if (isToolUIPart(part)) onEventResolved?.(part.toolCallId, 'denied')
           }
         }
@@ -536,6 +545,7 @@ export function ChatSurface({
       onHabitProposed={onHabitProposed}
       onEventProposed={onEventProposed}
       onEventResolved={onEventResolved}
+      onEventSending={onEventSending}
       carriedProposals={carriedProposals}
       carriedHabits={carriedHabits}
       inlineDayPreview={inlineDayPreview}

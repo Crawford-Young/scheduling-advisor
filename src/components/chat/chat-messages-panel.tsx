@@ -258,6 +258,7 @@ export interface ChatMessagesPanelProps {
     outcome: 'confirmed' | 'denied',
     created?: CreatedEvent,
   ) => void
+  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   // Proposals carried across the popup → /chat expand handoff. Re-rendered here as
   // fully-actionable ✓/✗ cards outside the message loop (history is text-only).
   readonly carriedProposals?: readonly EventProposal[]
@@ -288,6 +289,7 @@ export function ChatMessagesPanel({
   onHabitProposed,
   onEventProposed,
   onEventResolved,
+  onEventSending,
   carriedProposals,
   carriedHabits,
   inlineDayPreview,
@@ -475,6 +477,7 @@ export function ChatMessagesPanel({
                           onHabitProposed={onHabitProposed}
                           onEventProposed={onEventProposed}
                           onEventResolved={onEventResolved}
+                          onEventSending={onEventSending}
                           inlineDayPreview={inlineDayPreview}
                         />
                       )
@@ -506,6 +509,7 @@ export function ChatMessagesPanel({
                   append={append}
                   onEventProposed={onEventProposed}
                   onEventResolved={onEventResolved}
+                  onEventSending={onEventSending}
                   inlineDayPreview={inlineDayPreview}
                 />
               </div>

@@ -14,6 +14,7 @@ import {
   forgetPending,
   readPendingHabits,
   readPendingProposals,
+  takePendingProposal,
   type PendingHabit,
 } from '@/lib/chat/pending-proposals'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
@@ -309,6 +310,7 @@ export function FullPageChatLayout({
                 onItemConfirmed={handleItemConfirmed}
                 onEventProposed={handleEventProposed}
                 onEventResolved={handleEventResolved}
+                onEventSending={(toolCallId) => takePendingProposal(conversationId, toolCallId)}
                 carriedProposals={carriedProposals}
                 carriedHabits={carriedHabits}
                 inlineDayPreview={isPhone}

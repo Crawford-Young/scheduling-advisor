@@ -38,7 +38,8 @@ vi.mock('@/server/actions/conversations', () => ({ setConversationTitle: vi.fn(a
 const reportErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
-type Ending = 'ok' | 'refused' | 'failed'
+// 'lost': the connection drops part way, with no word from the route.
+type Ending = 'ok' | 'refused' | 'failed' | 'lost'
 
 interface Turn {
   readonly content: string
@@ -93,6 +94,10 @@ function stubRoute(): void {
       end: (ending = 'ok') => {
         locked = false
         if (cancelled) return
+        if (ending === 'lost') {
+          controller.error(new TypeError('network error'))
+          return
+        }
         if (ending === 'failed') send({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
         else {
           send({ type: 'finish', finishReason: ending === 'ok' ? 'stop' : 'content-filter' })
@@ -600,6 +605,16 @@ describe('ChatSurface against the real useChat', () => {
       expect([...held]).toEqual([])
     })
 
+    it('stays with the host when the connection drops, as no Retry replaces it', async () => {
+      const held = renderHost()
+      await type('Help me read more')
+      await act(async () => turns[0]!.send(cardParts))
+      await endTurn(0, 'lost')
+      expect(screen.getByText('The connection to Cy dropped.')).toBeInTheDocument()
+      expect(retryButton()).toBeNull()
+      expect([...held]).toEqual(['card-1'])
+    })
+
     it('stays with the host when the reply ends well', async () => {
       const held = renderHost()
       await type('Help me read more')
@@ -608,5 +623,33 @@ describe('ChatSurface against the real useChat', () => {
       expect(screen.getByRole('button', CARD)).toBeInTheDocument()
       expect([...held]).toEqual(['card-1'])
     })
+  })
+
+  it('tells the host as an event Confirm is sent, from a carried card and from a new one', async () => {
+    const sending = vi.fn(() => undefined)
+    render(
+      <ChatSurface
+        conversation={{ id: 'conv-1', title: 'Plan' }}
+        initialMessages={[]}
+        initialTokenBalance={50}
+        carriedProposals={[proposal('a', 'Gym')]}
+        onEventSending={sending}
+      />,
+    )
+    await press('Gym')
+    expect(sending.mock.calls).toEqual([['a']])
+
+    const { toolCallId, ...output } = proposal('card-1', 'Reading')
+    await type('Help me read more')
+    await act(async () =>
+      turns[0]!.send([
+        { type: 'start-step' },
+        { type: 'tool-input-available', toolCallId, toolName: 'proposeEvent', input: {} },
+        { type: 'tool-output-available', toolCallId, output },
+        { type: 'finish-step' },
+      ]),
+    )
+    await press('Reading')
+    expect(sending.mock.calls).toEqual([['a'], ['card-1']])
   })
 })
