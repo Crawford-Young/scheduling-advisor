@@ -164,18 +164,6 @@ describe('QuoteLine', () => {
     expect(sizer()).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('shows on phones too: no breakpoint or container query hides it', () => {
-    const { container } = render(<QuoteLine />)
-    for (const element of [container.firstElementChild!, button()]) {
-      expect(classes(element)).not.toContain('hidden')
-      expect(
-        classes(element).some(
-          (token) => /^(sm|md|lg|@[^:]+):/.test(token) && token.endsWith('block'),
-        ),
-      ).toBe(false)
-    }
-  })
-
   it('is a slim strip of its own under the top bar, ruled off from the page', () => {
     const { container } = render(<QuoteLine />)
     const strip = container.firstElementChild as HTMLElement

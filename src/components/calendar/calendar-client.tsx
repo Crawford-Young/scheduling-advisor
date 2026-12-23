@@ -985,9 +985,9 @@ export function CalendarClient({
     setNewEventDefaults(newEventValues())
   }
 
-  // The Add trigger that opened the menu (two mount on a phone, one hidden),
-  // and the one a dialog opened from that menu hands focus back to on close:
-  // its menu item is gone by then and the dialog has no trigger of its own.
+  // The Add trigger that opened the menu, and the one a dialog opened from that
+  // menu hands focus back to on close: its menu item is gone by then and the
+  // dialog has no trigger of its own.
   const addTrigger = React.useRef<HTMLElement | null>(null)
   const dialogReturnFocus = React.useRef<HTMLElement | null>(null)
   function rememberAddTrigger(event: React.SyntheticEvent<HTMLElement>): void {
