@@ -53,6 +53,8 @@ const SYNC_TOKEN = 'e2e-sync-token'
 export const FAKE_GOOGLE_ACCOUNT_COOKIE = 'fake-google-account'
 /** Google refuses this refresh token: the person took Cybond's access away. */
 export const FAKE_GOOGLE_REVOKED_TOKEN = 'e2e-revoked-refresh-token'
+/** An account with this in its name has an address Google has not verified. */
+export const FAKE_GOOGLE_UNVERIFIED_MARK = 'unverified'
 const DEFAULT_ACCOUNT = 'e2e-google-account'
 const TOKEN_SECONDS = 3600
 
@@ -112,6 +114,9 @@ function authorize(req, res, params) {
   res.end()
 }
 
+/** The address of a fake Google account. */
+export const fakeGoogleEmailOf = (account) => `${account}@example.test`
+
 const segment = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
 function token(res, form) {
@@ -136,9 +141,13 @@ function token(res, form) {
   const claims = {
     aud: held.clientId,
     iss: 'https://accounts.google.com',
+    iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + TOKEN_SECONDS,
     nonce: held.nonce,
     sub: held.account,
+    email: fakeGoogleEmailOf(held.account),
+    email_verified: !held.account.includes(FAKE_GOOGLE_UNVERIFIED_MARK),
+    name: 'Robin Example',
   }
   return json(res, 200, {
     ...answer,

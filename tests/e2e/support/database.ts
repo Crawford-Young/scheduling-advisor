@@ -272,6 +272,20 @@ export async function deleteUser(userId: string): Promise<void> {
   await db.delete(schema.users).where(eq(schema.users.id, userId))
 }
 
+/** The id of the user with this address, or null. */
+export async function userIdByEmail(email: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .where(eq(schema.users.email, email))
+  return row?.id ?? null
+}
+
+/** How many sessions a user has open. */
+export async function openSessionsOf(userId: string): Promise<number> {
+  return db.$count(schema.authSessions, eq(schema.authSessions.userId, userId))
+}
+
 /** The session cookie's value: the token, a dot and its HMAC under AUTH_SECRET, URL-encoded. */
 function signedToken(token: string): string {
   const signature = createHmac('sha256', DEV_AUTH_SECRET).update(token).digest('base64')
