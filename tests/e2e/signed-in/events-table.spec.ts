@@ -751,8 +751,9 @@ for (const viewport of [TABLET, SMALL_LAPTOP]) {
     test('the entry title has a usable width', async ({ page }) => {
       await openEvents(page)
       await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+      // The title block, not the h3: a short title's h3 is only as wide as its text.
       const title = await entry(page, eventsTableOneOffTitle(1))
-        .getByRole('heading', { level: 3 })
+        .locator('[data-part="title"]')
         .boundingBox()
       expect(title).not.toBeNull()
       expect(title!.width).toBeGreaterThan(MIN_TITLE_PX)
