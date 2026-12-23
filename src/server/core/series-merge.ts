@@ -622,9 +622,9 @@ export async function undoableMergesFor(
  * series' row locked (`for update`), first, as a generation claim and a
  * series edit take it before its events, so an in-flight claim commits
  * before the guard reads and neither deadlocks with Undo; its events locked,
- * in id order, so none changes before the end; the guard (the merge record marked undone,
- * only while it was not and the merged series still has the stamp and the
- * events' fingerprint read here); the events moved back; their
+ * in id order, so none changes before the end; the guard (the merge record
+ * marked undone, only while it was not and the merged series still has the
+ * stamp and the events' fingerprint read here); the events moved back; their
  * check-ins after them; the merged series' untouched upcoming rows deleted;
  * the sources restored; their goal links brought in line with the merged
  * series' (`goalLinksBack`); the merged series deleted, which takes the merge

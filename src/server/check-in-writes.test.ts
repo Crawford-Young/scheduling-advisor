@@ -19,7 +19,7 @@ vi.mock('@/db', async () => {
 })
 
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { currentSeriesId, lockedInOrder, lockSeriesOfEvents } from './check-in-writes'
+import { currentSeriesId, lockedInOrder, lockEvents, lockSeriesOfEvents } from './check-in-writes'
 
 const USER = 'user-a'
 const EVENT = '11111111-1111-4111-8111-aaaaaaaaaaaa'
@@ -41,6 +41,22 @@ describe('lockSeriesOfEvents', () => {
           ' where ("events"."user_id" = $2 and "events"."id" in ($3, $4)))) for key share',
         ].join(''),
         params: [USER, USER, EVENT, OTHER],
+      },
+    ])
+  })
+})
+
+describe('lockEvents', () => {
+  it("locks the caller's own events in id order, as strongly as a foreign key does", async () => {
+    await lockEvents(USER, [EVENT, OTHER])
+
+    expect(calls).toEqual([
+      {
+        sql: [
+          'select "id" from "events" where ("events"."user_id" = $1',
+          ' and "events"."id" in ($2, $3)) order by "events"."id" for key share',
+        ].join(''),
+        params: [USER, EVENT, OTHER],
       },
     ])
   })

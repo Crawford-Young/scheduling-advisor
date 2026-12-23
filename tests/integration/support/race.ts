@@ -122,7 +122,10 @@ const holdSql = (waiters: number): string => `${HOLD_STATEMENT}
 interface HeldTransaction {
   /** Whether the transaction was sent. */
   readonly sent: () => boolean
-  /** The SQLSTATE of every request Postgres refused since, a deadlock the app answered for included. */
+  /**
+   * The SQLSTATE of every request Postgres refused since, a deadlock the app
+   * answered for included.
+   */
   readonly refused: readonly string[]
 }
 
@@ -131,8 +134,8 @@ interface HeldTransaction {
  * with a statement that begins with `request` keeps every statement it has,
  * and right after the first one `after` picks it waits, its locks held, until
  * `waiters` other connections wait on a lock (`holdSql`). A single query is
- * sent as a batch of one. The results of what was added are taken out of the answer, so
- * the app reads its own.
+ * sent as a batch of one. The results of what was added are taken out of the
+ * answer, so the app reads its own.
  */
 export function holdAfter(
   request: string,

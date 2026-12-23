@@ -48,6 +48,11 @@ vi.mock('@/server/check-in-writes', () => ({
     userId,
     eventIds,
   }),
+  lockEvents: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockEvents',
+    userId,
+    eventIds,
+  }),
   lockedInOrder: (userId: string, eventIds: readonly string[]) => ({
     op: 'lockedInOrder',
     userId,
@@ -227,15 +232,16 @@ describe('saveDayCheckInFor', () => {
     })
   })
 
-  it('sends the check-ins in one batch, after the lock on the series of its events', async () => {
+  it('sends the check-ins in one batch, after the locks on their series, then on the events', async () => {
     const written = Promise.resolve([{ id: 'c1' }])
     mockReturning.mockReturnValueOnce(written)
 
     await saveDayCheckInFor(USER_B, INPUT)
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    const [lock, insert, ...rest] = mockBatch.mock.calls[0]![0] as unknown[]
-    expect(lock).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds: [EVENT_ID] })
+    const [series, own, insert, ...rest] = mockBatch.mock.calls[0]![0] as unknown[]
+    expect(series).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds: [EVENT_ID] })
+    expect(own).toEqual({ op: 'lockEvents', userId: USER_B, eventIds: [EVENT_ID] })
     expect(insert).toBe(written)
     expect(rest).toEqual([])
   })
@@ -253,8 +259,9 @@ describe('saveDayCheckInFor', () => {
     })
 
     const eventIds = [low, middle, high]
-    const [[lock]] = mockBatch.mock.calls[0] as [unknown[]]
-    expect(lock).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds })
+    const [[series, own]] = mockBatch.mock.calls[0] as [unknown[]]
+    expect(series).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds })
+    expect(own).toEqual({ op: 'lockEvents', userId: USER_B, eventIds })
     expect(inArray).toHaveBeenLastCalledWith('events.id', {
       op: 'lockedInOrder',
       userId: USER_B,

@@ -39,6 +39,11 @@ vi.mock('@/server/check-in-writes', () => ({
     userId,
     eventIds,
   }),
+  lockEvents: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockEvents',
+    userId,
+    eventIds,
+  }),
   lockedInOrder: (userId: string, eventIds: readonly string[]) => ({
     op: 'lockedInOrder',
     userId,

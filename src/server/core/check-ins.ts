@@ -27,7 +27,12 @@ import {
 } from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
 import { NO_TIME } from '@/lib/refusals'
-import { currentSeriesId, lockedInOrder, lockSeriesOfEvents } from '@/server/check-in-writes'
+import {
+  currentSeriesId,
+  lockedInOrder,
+  lockEvents,
+  lockSeriesOfEvents,
+} from '@/server/check-in-writes'
 
 // The day check-in core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: the function takes
@@ -374,12 +379,12 @@ async function saveAnswers(
   now: Date,
   keepDid: boolean,
 ): Promise<boolean> {
-  // The series are locked before the insert locks the events: Undo's order.
-  const [, written] = await db.batch([
-    lockSeriesOfEvents(
-      userId,
-      entries.map((entry) => entry.eventId),
-    ),
+  const eventIds = entries.map((entry) => entry.eventId)
+  // The series, then the events, then the upsert's check-ins: the order Undo
+  // and a bulk delete lock them in.
+  const [, , written] = await db.batch([
+    lockSeriesOfEvents(userId, eventIds),
+    lockEvents(userId, eventIds),
     db
       .insert(checkIns)
       .values(
@@ -439,8 +444,9 @@ export async function saveDayCheckInFor(
 ): Promise<SaveDayCheckInResult> {
   const parsed = saveDayCheckInSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  // In event id order, the order every write of several events locks them in:
-  // two saves, or a save and a bulk write, then wait for each other in turn.
+  // In event id order: the upsert locks check-ins in the order of its rows, so
+  // two saves of the same events wait for each other in turn. The events have
+  // their own locks, in the same order (src/server/check-in-writes.ts).
   const entries = [...parsed.data.entries].sort((a, b) => (a.eventId < b.eventId ? -1 : 1))
   const ids = entries.map((e) => e.eventId)
   const now = new Date()

@@ -17,10 +17,14 @@ import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, seriesMerges, users } from '@/db/schema'
-import { editEvents } from '@/server/actions/event-bulk'
+import { deleteEvents, editEvents } from '@/server/actions/event-bulk'
 import { saveDayCheckInFor } from '@/server/core/check-ins'
 import { createSeriesFor } from '@/server/core/series'
-import { mergeSeriesFor, undoSeriesMergeFor } from '@/server/core/series-merge'
+import {
+  mergeSeriesFor,
+  SERIES_MERGE_UNDO_MOVED,
+  undoSeriesMergeFor,
+} from '@/server/core/series-merge'
 import { resetDatabase } from '../e2e/support/database'
 import { HOLD_STATEMENT, holdAfter, restoreFetch } from './support/race'
 
@@ -123,6 +127,20 @@ const saveDay = (ids: readonly string[]): Promise<unknown> =>
 const editInBulk = (ids: readonly string[]): Promise<unknown> =>
   editEvents({ ids, patch: { color: EDITED } })
 
+/** Answers a deadlock instead of throwing it, so a case reads what both sides did. */
+const deleteInBulk = (ids: readonly string[]): Promise<unknown> =>
+  deleteEvents({ ids }).catch((error: unknown) => ({ threw: error }))
+
+/** The event each check-in still names, null once its event is gone. */
+async function checkedInEvents(): Promise<readonly (string | null)[]> {
+  const rows = await db
+    .select({ eventId: checkIns.eventId })
+    .from(checkIns)
+    .where(eq(checkIns.userId, OWNER))
+    .orderBy(asc(checkIns.eventId))
+  return rows.map((row) => row.eventId)
+}
+
 async function savedDay(): Promise<unknown> {
   return db
     .select({
@@ -178,6 +196,59 @@ describe('a day save against a bulk edit of the same events', () => {
   })
 })
 
+describe('a day save against a bulk delete of its events', () => {
+  // The save's upsert locks a check-in that is already there. The delete
+  // reaches the same row after its events, to clear the event it names.
+  it.each([
+    {
+      name: 'one event checked in before',
+      saved: [FIRST],
+      held: { id: MIDDLE, hold: 'update' },
+    },
+    {
+      name: 'every event checked in before, and a check-in held',
+      saved: ASCENDING,
+      held: { id: MIDDLE, hold: 'update', checkIn: true },
+    },
+  ] as const)('the delete first, $name: the save is refused whole', async ({ saved, held }) => {
+    await seedDay()
+    expect(await saveDay(saved)).toEqual(SAVED)
+
+    const { answers, refused } = await race(
+      held,
+      () => deleteInBulk(ASCENDING),
+      () => saveDay(ASCENDING),
+    )
+
+    // The one refusal is the foreign key's: the save's events are gone.
+    expect(refused).toEqual(['23503'])
+    expect(answers).toEqual([
+      { data: { count: ASCENDING.length } },
+      { error: 'Failed to save check-in' },
+    ])
+    expect(await savedDay()).toEqual([])
+    expect(await checkedInEvents()).toEqual(saved.map(() => null))
+  })
+
+  it.each([
+    { name: 'all of them', deleted: ASCENDING, left: [] },
+    { name: 'the first and the last', deleted: [FIRST, LAST], left: [MIDDLE] },
+  ])('the save first, a delete of $name: both land', async ({ deleted, left }) => {
+    await seedDay()
+    expect(await saveDay([FIRST])).toEqual(SAVED)
+
+    const { answers, refused } = await race(
+      { id: MIDDLE, hold: 'update' },
+      () => saveDay(ASCENDING),
+      () => deleteInBulk(deleted),
+    )
+
+    expect(refused).toEqual([])
+    expect(answers).toEqual([SAVED, { data: { count: deleted.length } }])
+    expect(await checkedInEvents()).toEqual([...left, ...deleted.map(() => null)])
+  })
+})
+
 async function seedSeries(title: string, weekday: number): Promise<string> {
   const created = await createSeriesFor(OWNER, {
     title,
@@ -191,24 +262,35 @@ async function seedSeries(title: string, weekday: number): Promise<string> {
   return created.data.id
 }
 
+interface Merged {
+  readonly push: string
+  readonly pull: string
+  readonly mergeId: string
+}
+
+/** Push and Pull merged, Push's upcoming sessions numbered from the last to the first. */
+async function seedMerged(): Promise<Merged> {
+  const push = await seedSeries('Push', MONDAY)
+  const pull = await seedSeries('Pull', TUESDAY)
+  // The later the session, the lower its id: a scan by place or by start
+  // meets the ids from the last to the first.
+  const upcoming = await db
+    .select({ id: events.id })
+    .from(events)
+    .where(and(eq(events.seriesId, push), gt(events.startAt, new Date())))
+    .orderBy(asc(events.startAt))
+  const ids = upcoming.map((_, index) => eventId(upcoming.length - index))
+  for (const [index, { id }] of upcoming.entries()) {
+    await db.update(events).set({ id: ids[index]! }).where(eq(events.id, id))
+  }
+  const merge = await mergeSeriesFor(OWNER, { seriesIds: [push, pull], title: 'Gym' })
+  if (!('data' in merge)) throw new Error(`the merge was refused: ${JSON.stringify(merge)}`)
+  return { push, pull, mergeId: merge.data.mergeId }
+}
+
 describe('an Undo of a merge against a bulk edit of its events', () => {
   it('both land', async () => {
-    const push = await seedSeries('Push', MONDAY)
-    const pull = await seedSeries('Pull', TUESDAY)
-    // The later the session, the lower its id: a scan by place or by start
-    // meets the ids from the last to the first.
-    const upcoming = await db
-      .select({ id: events.id })
-      .from(events)
-      .where(and(eq(events.seriesId, push), gt(events.startAt, new Date())))
-      .orderBy(asc(events.startAt))
-    const ids = upcoming.map((_, index) => eventId(upcoming.length - index))
-    for (const [index, { id }] of upcoming.entries()) {
-      await db.update(events).set({ id: ids[index]! }).where(eq(events.id, id))
-    }
-    const merge = await mergeSeriesFor(OWNER, { seriesIds: [push, pull], title: 'Gym' })
-    if (!('data' in merge)) throw new Error(`the merge was refused: ${JSON.stringify(merge)}`)
-    const { mergeId } = merge.data
+    const { push, pull, mergeId } = await seedMerged()
 
     const { answers, refused } = await race(
       { id: MIDDLE, hold: 'update' },
@@ -225,5 +307,44 @@ describe('an Undo of a merge against a bulk edit of its events', () => {
         .where(inArray(events.id, ASCENDING))
         .orderBy(asc(events.id)),
     ).toEqual(ASCENDING.map((id) => ({ id, seriesId: push, color: EDITED })))
+  })
+})
+
+describe('an Undo of a merge against a bulk delete of its events', () => {
+  it('the Undo first: both land', async () => {
+    const { push, pull, mergeId } = await seedMerged()
+    expect(await saveDay([FIRST, LAST])).toEqual(SAVED)
+
+    const { answers, refused } = await race(
+      { id: MIDDLE, hold: 'update' },
+      () => undoSeriesMergeFor(OWNER, { mergeId }),
+      () => deleteInBulk(ASCENDING),
+    )
+
+    expect(refused).toEqual([])
+    expect(answers).toEqual([
+      { data: { seriesIds: [push, pull] } },
+      { data: { count: ASCENDING.length } },
+    ])
+    expect(await checkedInEvents()).toEqual([null, null])
+  })
+
+  it('the delete first: it lands, and the Undo is refused by its guard', async () => {
+    const { mergeId } = await seedMerged()
+    expect(await saveDay([FIRST, LAST])).toEqual(SAVED)
+
+    const { answers, refused } = await race(
+      { id: MIDDLE, hold: 'update' },
+      () => deleteInBulk(ASCENDING),
+      () => undoSeriesMergeFor(OWNER, { mergeId }),
+    )
+
+    // Undo answers the same words when it loses a deadlock: this is its guard.
+    expect(refused).toEqual(['22P02'])
+    expect(answers).toEqual([
+      { data: { count: ASCENDING.length } },
+      { error: SERIES_MERGE_UNDO_MOVED },
+    ])
+    expect(await checkedInEvents()).toEqual([null, null])
   })
 })
