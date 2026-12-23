@@ -1,11 +1,16 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { isValidElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GoalBuilder } from '@/components/goals/goal-builder'
 import NewGoalPage from './page'
 
 const authMock = vi.hoisted(() => vi.fn())
 const getMeasureListMock = vi.hoisted(() => vi.fn())
 const getUnitPrefsMock = vi.hoisted(() => vi.fn())
+const getMyGearMock = vi.hoisted(() => vi.fn())
+const loggerErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -25,6 +30,8 @@ vi.mock('@/server/queries/goals', () => ({
   getMeasureList: () => getMeasureListMock(),
   getUnitPrefs: () => getUnitPrefsMock(),
 }))
+vi.mock('@/server/queries/gear', () => ({ getMyGear: () => getMyGearMock() }))
+vi.mock('@/lib/logger', () => ({ logger: { error: loggerErrorMock } }))
 vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn() }))
 // The builder's follow-up writes after a template goal is saved.
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
@@ -46,10 +53,59 @@ beforeEach(() => {
     },
   ])
   getUnitPrefsMock.mockResolvedValue({ massUnit: 'lb', distanceUnit: 'mi' })
+  getMyGearMock.mockReset().mockResolvedValue({ sections: [], other: [] })
+  loggerErrorMock.mockReset()
 })
 
 afterEach(() => {
   vi.useRealTimers()
+})
+
+/** The props the page hands the client builder. */
+function builderProps(node: React.ReactNode): Record<string, unknown> | undefined {
+  if (Array.isArray(node)) return node.map(builderProps).find((found) => found !== undefined)
+  if (!isValidElement<{ children?: React.ReactNode }>(node)) return undefined
+  if (node.type === GoalBuilder) return node.props as Record<string, unknown>
+  return builderProps(node.props.children)
+}
+
+async function offersTreadmill(): Promise<HTMLElement | null> {
+  render(await NewGoalPage())
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Run every week' }))
+  return screen.queryByRole('checkbox', { name: 'Add the habit “Treadmill run”' })
+}
+
+describe('NewGoalPage: gear', () => {
+  const GEAR = {
+    sections: [
+      { seriesId: 'series-1', title: 'Workout', items: [{ id: 'gear-1', name: 'TreadMill' }] },
+    ],
+    other: [{ id: 'gear-2', name: 'Yoga mat' }],
+  }
+
+  it('hands the builder the gear keys and nothing else about the gear', async () => {
+    getMyGearMock.mockResolvedValue(GEAR)
+    const props = builderProps(await NewGoalPage())
+    expect(props?.gear).toEqual(['treadmill', 'yoga mat'])
+    expect(JSON.stringify(props)).not.toMatch(/gear-1|series-1|Workout|TreadMill/)
+  })
+
+  it('offers the treadmill run to someone with a treadmill', async () => {
+    getMyGearMock.mockResolvedValue(GEAR)
+    expect(await offersTreadmill()).not.toBeChecked()
+  })
+
+  it('offers it to nobody else', async () => {
+    expect(await offersTreadmill()).not.toBeInTheDocument()
+  })
+
+  it('still works, as with no gear, when the gear read fails', async () => {
+    const error = new Error('db down')
+    getMyGearMock.mockRejectedValue(error)
+    expect(await offersTreadmill()).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Add the habit “Run”' })).toBeChecked()
+    expect(loggerErrorMock).toHaveBeenCalledExactlyOnceWith({ error }, 'new goal gear read failed')
+  })
 })
 
 describe('NewGoalPage', () => {

@@ -38,7 +38,7 @@ import {
   type StoredGoal,
 } from '@/lib/goals/builder-form'
 import { composeGoal, type ComposedGoal } from '@/lib/goals/compose'
-import { TEMPLATES_BY_KEY, type MeasureSpec } from '@/lib/goals/templates'
+import { TEMPLATES_BY_KEY, type HabitSuggestion, type MeasureSpec } from '@/lib/goals/templates'
 import {
   GOAL_AGGREGATIONS,
   GOAL_MEASURE_DIMENSIONS,
@@ -116,6 +116,8 @@ interface GoalBuilderProps {
    * "Also add" follow-ups are for a new goal only.
    */
   readonly edit?: StoredGoal
+  /** The owner's gear keys, for the habits that need gear; left out means none. */
+  readonly gear?: readonly string[]
 }
 
 /** The measures the picked templates read, once each, in template order. */
@@ -130,7 +132,13 @@ function templateMeasures(keys: readonly TemplateKey[]): MeasureSpec[] {
  * templates. A template goal can also add its event and its suggested habits
  * once it is saved (`runFollowUps`). With `edit` it changes a stored goal.
  */
-export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps): React.JSX.Element {
+export function GoalBuilder({
+  measures,
+  prefs,
+  today,
+  edit,
+  gear = [],
+}: GoalBuilderProps): React.JSX.Element {
   const router = useRouter()
   const nextKey = React.useRef(1)
   const [templateKeys, setTemplateKeys] = React.useState<readonly TemplateKey[]>([])
@@ -143,13 +151,14 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
   const [moveCheckpoints, setMoveCheckpoints] = React.useState(false)
   const [removed, setRemoved] = React.useState<ReadonlySet<string>>(new Set())
   const [addEvent, setAddEvent] = React.useState(true)
-  const [skippedHabits, setSkippedHabits] = React.useState<ReadonlySet<string>>(new Set())
+  // The boxes the person has set, by habit title; the rest keep their default.
+  const [habitChoices, setHabitChoices] = React.useState<ReadonlyMap<string, boolean>>(new Map())
   const [errors, setErrors] = React.useState<DraftErrors>({})
   const [formError, setFormError] = React.useState<string | null>(null)
   const [pending, startTransition] = React.useTransition()
 
   const compose = (keys: readonly TemplateKey[], date: string): ComposedGoal =>
-    composeGoal(keys, { today, prefs, ...(date === '' ? {} : { targetDate: date }) })
+    composeGoal(keys, { today, prefs, gear, ...(date === '' ? {} : { targetDate: date }) })
   const composed = compose(templateKeys, targetDate)
   const fromTemplate = composed.kind === 'milestone'
   // "After today" is a creation rule: an edit only judges a date that changed.
@@ -227,7 +236,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
   function startBlank(): void {
     setTemplateKeys([])
     setRemoved(new Set())
-    setSkippedHabits(new Set())
+    setHabitChoices(new Map())
     setAddEvent(true)
     setTitle('')
     setKind('ongoing')
@@ -248,13 +257,12 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
   }
 
   function toggleHabit(habit: string, add: boolean): void {
-    setSkippedHabits((prev) => {
-      const next = new Set(prev)
-      if (add) next.delete(habit)
-      else next.add(habit)
-      return next
-    })
+    setHabitChoices((prev) => new Map(prev).set(habit, add))
   }
+
+  // A habit that needs gear is an offer: it starts unticked.
+  const addsHabit = (habit: HabitSuggestion): boolean =>
+    habitChoices.get(habit.title) ?? habit.needs === undefined
 
   /** Shows what stops a save, or clears the last save's errors; true when something does. */
   function refused(found: DraftErrors | null): boolean {
@@ -307,7 +315,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
       composed.doneEventTitle !== null && addEvent
         ? { title: composed.doneEventTitle, date: targetDate }
         : null
-    const picked = composed.habits.filter((habit) => !skippedHabits.has(habit.title))
+    const picked = composed.habits.filter(addsHabit)
     startTransition(async () => {
       const result = await createGoal(built.input).catch(noticeOrThrow)
       if (result === NOTICED) return
@@ -410,7 +418,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
         addEvent={addEvent}
         onAddEvent={setAddEvent}
         habits={composed.habits}
-        skipped={skippedHabits}
+        isTicked={addsHabit}
         onHabit={toggleHabit}
       />
       <div className="flex flex-wrap items-center gap-3">

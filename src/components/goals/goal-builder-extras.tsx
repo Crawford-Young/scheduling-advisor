@@ -8,7 +8,7 @@ import { Button, Checkbox, Label } from '@/lib/ui'
 
 // The goal builder's template parts (cybond-specs#39 slice 3): the "Start
 // from" menu, the notes about what a composition still needs or left out, and
-// the opt-out list of what a saved template goal adds. The edit form adds the
+// the tick list of what a saved template goal adds. The edit form adds the
 // "move checkpoints" choice.
 
 const LEGEND_CLASS = 'px-1 text-base font-semibold'
@@ -109,18 +109,17 @@ interface AlsoAddProps {
   readonly addEvent: boolean
   readonly onAddEvent: (add: boolean) => void
   readonly habits: readonly HabitSuggestion[]
-  /** Titles of the habits the person unticked. */
-  readonly skipped: ReadonlySet<string>
+  readonly isTicked: (habit: HabitSuggestion) => boolean
   readonly onHabit: (title: string, add: boolean) => void
 }
 
-/** What saving also adds, each ticked by default and each the person's to untick. */
+/** What saving can also add, ticked by default unless it needs gear; each the person's to change. */
 export function AlsoAdd({
   eventTitle,
   addEvent,
   onAddEvent,
   habits,
-  skipped,
+  isTicked,
   onHabit,
 }: AlsoAddProps): React.JSX.Element | null {
   if (eventTitle === null && habits.length === 0) return null
@@ -140,7 +139,7 @@ export function AlsoAdd({
           key={habit.title}
           id={`goal-add-habit-${index}`}
           label={`Add the habit “${habit.title}”`}
-          checked={!skipped.has(habit.title)}
+          checked={isTicked(habit)}
           onChange={(add) => onHabit(habit.title, add)}
         />
       ))}

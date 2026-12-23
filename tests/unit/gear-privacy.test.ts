@@ -50,6 +50,13 @@ const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
     imports: ['src/lib/gear.ts', 'src/server/actions/gear.ts'],
     namesTable: false,
   },
+  // The goal builder's page: reads the owner's gear and passes on its keys alone.
+  'src/app/(app)/goals/new/page.tsx': {
+    imports: ['src/lib/gear.ts', 'src/server/queries/gear.ts'],
+    namesTable: false,
+  },
+  // Matches a habit's needs against gear keys it is handed: the pure lib only.
+  'src/lib/goals/compose.ts': { imports: ['src/lib/gear.ts'], namesTable: false },
   // Defines the table; its CHECKs are built from the lib's constants.
   'src/db/schema.ts': { imports: ['src/lib/gear.ts'], namesTable: true },
   // No data access: a comment names the table its length cap is a CHECK on.

@@ -280,3 +280,37 @@ describe('habitSeriesInput', () => {
     })
   })
 })
+
+describe('composeGoal: habits that need gear', () => {
+  const RUNNING: readonly TemplateKey[] = ['weekly_running', 'ten_k', 'half_marathon', 'marathon']
+  const TREADMILL = { ...FILLED, gear: ['treadmill'] }
+  const titles = (keys: readonly TemplateKey[], options: ComposeOptions): string[] =>
+    composeGoal(keys, options).habits.map((habit) => habit.title)
+
+  it.each(RUNNING)('offers the treadmill run on %s to someone with a treadmill', (key) => {
+    expect(titles([key], TREADMILL).at(-1)).toBe('Treadmill run')
+  })
+
+  it.each(RUNNING)('leaves it out of %s without one', (key) => {
+    for (const options of [FILLED, { ...FILLED, gear: [] }, { ...FILLED, gear: ['bike'] }]) {
+      expect(titles([key], options)).not.toContain('Treadmill run')
+    }
+  })
+
+  it('changes nothing else about the goal', () => {
+    const without = composeGoal(['marathon'], FILLED)
+    const withGear = composeGoal(['marathon'], TREADMILL)
+    expect(withGear.habits.slice(0, -1)).toEqual(without.habits)
+    expect({ ...withGear, habits: [] }).toEqual({ ...without, habits: [] })
+  })
+
+  it('offers it on no other template', () => {
+    const others = TEMPLATE_KEYS.filter((key) => !RUNNING.includes(key))
+    for (const key of others) expect(titles([key], TREADMILL)).not.toContain('Treadmill run')
+  })
+
+  it('gives it once across two running templates', () => {
+    const habits = titles(['weekly_running', 'marathon'], TREADMILL)
+    expect(habits.filter((title) => title === 'Treadmill run')).toHaveLength(1)
+  })
+})
