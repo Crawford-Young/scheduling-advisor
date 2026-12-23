@@ -1,4 +1,4 @@
-import { getTableName } from 'drizzle-orm'
+import { getTableName, type SQL } from 'drizzle-orm'
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core'
 import * as schema from '@/db/schema'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
@@ -9,6 +9,7 @@ import {
   eventSeries,
   calendarPrefs,
   friendships,
+  pushSubscriptions,
   seriesMergeEvents,
   seriesMerges,
   userGear,
@@ -105,7 +106,7 @@ it('events carries a visibility column with the enum values and a private defaul
   expect(events.visibility.enumValues).toEqual(['public', 'friends', 'busy', 'private'])
 })
 
-it('events is indexed for the per-user start read, the per-series slot reads, the series FK and the due reminder read (#373, #599, #659, #657)', () => {
+it('events is indexed for the per-user start read, the per-series slot reads, the series FK, the due reminder read and the push reminder read (#373, #599, #659, #657)', () => {
   const indexes = getTableConfig(events).indexes.map((index) => [
     index.config.name,
     index.config.columns.map((column) => ('name' in column ? column.name : null)),
@@ -117,7 +118,26 @@ it('events is indexed for the per-user start read, the per-series slot reads, th
     ['events_user_series_start_idx', ['user_id', 'series_id', 'start_at'], false, true],
     ['events_series_id_idx', ['series_id'], false, true],
     ['events_user_end_idx', ['user_id', 'end_at'], false, true],
+    ['events_push_due_idx', ['start_at'], false, false],
   ])
+})
+
+it('the push reminder index holds only timed events with a lead, whatever their status', () => {
+  const index = getTableConfig(events).indexes.find((i) => i.config.name === 'events_push_due_idx')
+  expect(new PgDialect().sqlToQuery(index?.config.where as SQL)).toMatchObject({
+    sql: 'not "events"."all_day" and "events"."remind_minutes_before" is not null',
+    params: [],
+  })
+})
+
+it('push_subscriptions is indexed for the per-person device reads and the user FK', () => {
+  const indexes = getTableConfig(pushSubscriptions).indexes.map((index) => [
+    index.config.name,
+    index.config.columns.map((column) => ('name' in column ? column.name : null)),
+    index.config.unique,
+    index.config.where === undefined,
+  ])
+  expect(indexes).toEqual([['push_subscriptions_user_id_idx', ['user_id'], false, true]])
 })
 
 it('check_ins is indexed for the per-person week read and the series FK (#686)', () => {
@@ -251,6 +271,26 @@ describe('series day variants and merges', () => {
     expect(eventSeries.dayVariants.default).toEqual([])
     const checks = getTableConfig(eventSeries).checks.map((c) => c.name)
     expect(checks).toContain('event_series_day_variants_array')
+  })
+
+  it('eventSeries carries a non-null slots list defaulting to empty, checked as an array', () => {
+    expect(eventSeries.slots.name).toBe('slots')
+    expect(eventSeries.slots.notNull).toBe(true)
+    expect(eventSeries.slots.default).toEqual([])
+    const check = getTableConfig(eventSeries).checks.find(
+      (c) => c.name === 'event_series_slots_array',
+    )
+    expect(new PgDialect().sqlToQuery(check!.value)).toEqual({
+      sql: `jsonb_typeof("event_series"."slots") = 'array'`,
+      params: [],
+    })
+  })
+
+  it('events carry the slot they came from, 0 unless another is named', () => {
+    expect(events.seriesSlot.name).toBe('series_slot')
+    expect(events.seriesSlot.getSQLType()).toBe('smallint')
+    expect(events.seriesSlot.notNull).toBe(true)
+    expect(events.seriesSlot.default).toBe(0)
   })
 
   it('eventSeries points mergedIntoId at another series, unlinked when that one goes', () => {

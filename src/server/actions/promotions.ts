@@ -12,7 +12,11 @@ import { redeemPromotionCode } from '@/server/promotions'
 // never a user. The dedicated redeem limiter (a few tries per user per quarter
 // hour) runs before any parsing or DB read and fails CLOSED. An unknown code,
 // a malformed one and one outside its window or over its cap all get the same
-// message, so the endpoint cannot be used to learn which codes exist.
+// message, and all but the malformed one run the same database statements (two
+// rare cases at the cap run more: docs/agents/promotions.md, Redeem timing), so
+// neither the answer nor its timing is meant to tell
+// which codes exist. A malformed code reads no database; the format is
+// public, so that tells nothing.
 
 const NOT_VALID_MESSAGE = 'That code is not valid'
 const ALREADY_REDEEMED_MESSAGE = 'You already redeemed this code'

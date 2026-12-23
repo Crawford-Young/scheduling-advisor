@@ -24,9 +24,18 @@ import { dbPromotionStore, type PromotionStore } from '@/server/promotion-store'
 // race (docs/agents/promotions.md, known gaps). A grant with no ledger row is
 // a failed step 2 or 3: the next sign-in (or redeeming the code again) re-runs
 // 2 and 3.
+// Redeeming a code that is not valid runs the same statements whatever the
+// reason (unknown, outside its window, at its cap), so the time it takes does
+// not tell which codes exist: see UNKNOWN_CODE_PROMOTION_ID. Two rare cases at
+// the cap run more (docs/agents/promotions.md, Redeem timing).
 
 // Fixed forever: a new namespace would let a re-claim carry a second id.
 const PROMOTION_LEDGER_NAMESPACE = '3f6c1d2e-8b47-4a9e-9c51-7d2a0e6b4f13'
+
+// Stands in for the promotion an unknown code does not have, so `claim` and
+// `grantState` still run and match nothing. The nil UUID: promotions take their
+// id from gen_random_uuid(), which sets version bits the nil UUID lacks.
+const UNKNOWN_CODE_PROMOTION_ID = '00000000-0000-0000-0000-000000000000'
 
 /**
  * The ledger id of a user's credit for a promotion, fixed by the pair: every
@@ -106,7 +115,7 @@ export function createPromotionService(
       reportError(error)
       return 'failed'
     }
-    return promotionId === null ? 'not_available' : grant(userId, promotionId)
+    return grant(userId, promotionId ?? UNKNOWN_CODE_PROMOTION_ID)
   }
 
   async function getActiveSignupDeal(): Promise<SignupDeal | null> {
