@@ -124,7 +124,7 @@ function Page({ series, mergedRow }: PageProps): React.JSX.Element {
   return (
     <main>
       <MergeSeriesButton series={series} use24h={false} />
-      {mergedRow && <UndoMergeButton mergeId={MERGE_ID} title="Upper body" />}
+      {mergedRow && <UndoMergeButton mergeId={MERGE_ID} title="Upper body" usesGear={false} />}
     </main>
   )
 }
@@ -208,6 +208,13 @@ describe('MergeSeriesButton', () => {
       ),
     ).toBeInTheDocument()
     expect(screen.getByText('Colour, place and reminder come from “Gym push”.')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Tracking, fixed and gear are each on for the whole merged series if any of these series ' +
+          'has it. If any has a weekly target, the targets add up, and a series without one adds ' +
+          'its number of days. Events already planned keep their own tracking and fixed settings.',
+      ),
+    ).toBeInTheDocument()
     expect(screen.getByText('Sharing: Private, as in each series.')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -527,11 +534,11 @@ describe('MergeSeriesButton', () => {
 })
 
 describe('UndoMergeButton', () => {
-  function renderUndo(): ReturnType<typeof userEvent.setup> {
+  function renderUndo(usesGear = false): ReturnType<typeof userEvent.setup> {
     const user = userEvent.setup()
     render(
       <main>
-        <UndoMergeButton mergeId={MERGE_ID} title="Gym" />
+        <UndoMergeButton mergeId={MERGE_ID} title="Gym" usesGear={usesGear} />
       </main>,
     )
     return user
@@ -559,6 +566,17 @@ describe('UndoMergeButton', () => {
     expect(within(confirm).getByRole('button', { name: 'Undo merge' })).toBeInTheDocument()
     expect(within(confirm).getByRole('button', { name: 'Keep merged' })).toBeInTheDocument()
     expect(undoSeriesMerge).not.toHaveBeenCalled()
+  })
+
+  it('says gear added to the merged series moves to Other, when that series uses gear', async () => {
+    const user = renderUndo(true)
+    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
+    expect(confirm).toHaveAccessibleDescription(
+      'The series you merged come back. Sessions moved in the merge go back to their own ' +
+        'series, changes included. Upcoming sessions the merged series made are made again, so ' +
+        'changes to those are lost. Gear you added to it moves to Other.',
+    )
   })
 
   it('keeps the merge, and hands focus back to the row, on Keep merged', async () => {

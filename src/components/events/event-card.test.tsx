@@ -150,6 +150,22 @@ describe('EventCard — a series', () => {
     expect(card()).not.toHaveTextContent('for:')
   })
 
+  it.each([
+    { usesGear: true, name: 'says where added gear goes on an undo of a series that uses gear' },
+    { usesGear: false, name: 'leaves gear out of the undo of a series that does not use it' },
+  ])('$name', async ({ usesGear }) => {
+    renderCard(
+      seriesTableRow({
+        series: seriesActionsRow({ title: 'Gym', usesGear }),
+        undoMergeId: 'merge-1',
+      }),
+    )
+    await userEvent.click(within(card()).getByRole('button', { name: 'Undo merge, Gym' }))
+    const confirm = await screen.findByRole('alertdialog')
+    const line = within(confirm).queryByText(/Gear you added to it moves to Other\./)
+    expect(line !== null).toBe(usesGear)
+  })
+
   it('offers "Undo merge" on a series whose merge can still be undone, and on no other', () => {
     renderCard(
       seriesTableRow({ series: seriesActionsRow({ title: 'Gym' }), undoMergeId: 'merge-1' }),

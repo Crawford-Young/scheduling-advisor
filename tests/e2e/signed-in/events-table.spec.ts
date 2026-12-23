@@ -988,6 +988,9 @@ test('merges two series after a preview, rolls their past up, and undoes from th
   await expect(week.nth(1)).toContainText(`Thursday: ${MERGE_PAIR_TITLES.drills}`)
   await expect(dialog).toContainText('2 upcoming events move to the merged series.')
   await expect(dialog).toContainText('1 fixed event moves with them. Merging confirms its move.')
+  await expect(dialog).toContainText(
+    'Tracking, fixed and gear are each on for the whole merged series',
+  )
   await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByText(`Merged into “${MERGED_NAME}”`)).toBeVisible()

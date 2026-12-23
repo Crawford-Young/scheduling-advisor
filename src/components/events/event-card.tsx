@@ -186,7 +186,11 @@ function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.J
           <ForGoals goals={row.goals} className="pl-5" />
           {row.undoMergeId !== null && (
             <div className="pt-1 pl-5">
-              <UndoMergeButton mergeId={row.undoMergeId} title={series.title} />
+              <UndoMergeButton
+                mergeId={row.undoMergeId}
+                title={series.title}
+                usesGear={series.usesGear}
+              />
             </div>
           )}
         </>
