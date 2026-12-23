@@ -54,6 +54,27 @@ const templatedProposal: EventProposal = {
   templateName: 'Leg day',
 }
 
+const HABIT: PendingHabit = {
+  toolCallId: 'call-h',
+  seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+  proposal: {
+    title: 'Evening reading',
+    date: '2026-01-05',
+    weeks: 8,
+    weeklyTarget: 1,
+    sessions: [
+      {
+        day: 'Mon',
+        date: '2026-01-05',
+        start: '21:00',
+        end: '21:20',
+        minutes: 20,
+        details: [{ id: 'block-1', kind: 'note', text: 'Bring tea', shared: false }],
+      },
+    ],
+  },
+}
+
 describe('pending-proposals', () => {
   beforeEach(() => {
     window.sessionStorage.clear()
@@ -144,26 +165,6 @@ describe('pending-proposals', () => {
 // An undecided habit card crosses to /chat the same way, with the id its series
 // will be made under: a second Confirm of the same habit then creates nothing new.
 describe('pending habits', () => {
-  const HABIT: PendingHabit = {
-    toolCallId: 'call-h',
-    seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
-    proposal: {
-      title: 'Evening reading',
-      date: '2026-01-05',
-      weeks: 8,
-      weeklyTarget: 1,
-      sessions: [
-        {
-          day: 'Mon',
-          date: '2026-01-05',
-          start: '21:00',
-          end: '21:20',
-          minutes: 20,
-          details: [{ id: 'block-1', kind: 'note', text: 'Bring tea', shared: false }],
-        },
-      ],
-    },
-  }
   const KEY = 'chat-pending-habits:conv-a'
 
   beforeEach(() => window.sessionStorage.clear())
@@ -200,5 +201,50 @@ describe('pending habits', () => {
     vi.stubGlobal('window', undefined)
     expect(() => writePendingHabits(CONVERSATION_A, [HABIT])).not.toThrow()
     expect(readPendingHabits(CONVERSATION_A)).toEqual([])
+  })
+})
+
+describe('session storage that cannot be used', () => {
+  function expectNothingThrows(): void {
+    expect(() => writePendingProposals(CONVERSATION_A, [singleProposal])).not.toThrow()
+    expect(() => writePendingHabits(CONVERSATION_A, [HABIT])).not.toThrow()
+    expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+    expect(readPendingHabits(CONVERSATION_A)).toEqual([])
+    expect(() => clearPendingProposals(CONVERSATION_A)).not.toThrow()
+  }
+
+  beforeEach(() => {
+    window.sessionStorage.clear()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  // Site data blocked in the browser: even reading the property throws.
+  it('carries nothing when it is blocked, and never throws', () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    expectNothingThrows()
+  })
+
+  function useStorage(methods: Partial<Storage>): void {
+    const empty = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    vi.spyOn(window, 'sessionStorage', 'get').mockReturnValue({ ...empty, ...methods } as Storage)
+  }
+  function refuse(reason: string): () => never {
+    return () => {
+      throw new DOMException('refused', reason)
+    }
+  }
+
+  it('carries nothing when it is full, and never throws', () => {
+    useStorage({ setItem: refuse('QuotaExceededError') })
+    expectNothingThrows()
+  })
+
+  it.each(['getItem', 'setItem', 'removeItem'])('never throws when %s is refused', (method) => {
+    useStorage({ [method]: refuse('SecurityError') })
+    expectNothingThrows()
   })
 })

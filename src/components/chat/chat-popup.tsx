@@ -297,6 +297,10 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     // reloaded conversation is text-only, so /chat re-renders these as cards.
     writePendingProposals(id, [...pendingProposalsRef.current.values()])
     writePendingHabits(id, [...pendingHabitsRef.current.values()])
+    // /chat owns these cards now and its answers never reach this popup, which
+    // stays mounted: a card kept here would come back open on the next Expand.
+    pendingProposalsRef.current = new Map()
+    pendingHabitsRef.current = new Map()
     setIsOpen(false)
     router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
   }

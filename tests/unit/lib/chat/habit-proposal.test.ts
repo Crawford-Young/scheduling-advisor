@@ -240,6 +240,12 @@ const REFUSALS: readonly (readonly [string, Record<string, unknown>, RegExp])[] 
     /\bpl\b|Side plank/,
   ],
   ['a date that does not exist', { ...STRENGTH, date: '2026-02-30' }, /2026-02-30|date/i],
+  ['a weekly target above its sessions', { ...STRENGTH, weeklyTarget: 3 }, /weeklyTarget.*3.*2/],
+  [
+    'a first session past the last date there is',
+    { ...STRENGTH, exercises: [], date: '9999-12-31', sessions: [{ ...READING, day: 'Sat' }] },
+    /Sat.*9999-12-31/,
+  ],
   [
     'a time that does not exist',
     { ...STRENGTH, exercises: [], sessions: [{ ...READING, start: '25:00' }] },
@@ -305,6 +311,33 @@ describe('buildHabitProposal: refusals', () => {
     expect(error).not.toMatch(/[{}]|"code"/)
   })
 
+  // The card reads the output with `parseHabitProposal`, so nothing it would refuse may pass.
+  it.each([
+    ['no title', { ...STRENGTH, title: '' }],
+    ['a title too long to store', { ...STRENGTH, title: 'x'.repeat(5000) }],
+    [
+      'a session title too long to store',
+      { ...STRENGTH, exercises: [], sessions: [{ ...READING, title: 'x'.repeat(5000) }] },
+    ],
+    ['too few weeks', { ...STRENGTH, weeks: 1 }],
+    ['a target of none', { ...STRENGTH, weeklyTarget: 0 }],
+  ])('refuses %s, which no card could draw', (_, input) => {
+    const error = errorOf(input)
+    expect(error).not.toBe('')
+    expect(error).not.toMatch(/"code"/)
+  })
+
+  it.each(['9999-12-31', '9999-12-28', '0001-01-01', '0099-01-01'])(
+    'answers a drawable habit or a plain error from %s',
+    (date) => {
+      for (const day of ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']) {
+        const built = build({ title: 'Walk', date, sessions: [{ ...READING, day }] })
+        if (built.ok) expect(parseHabitProposal(built.proposal)).toEqual(built.proposal)
+        else expect(built.error).not.toMatch(/[+{}]|"code"/)
+      }
+    },
+  )
+
   it('names the exercise and the field when a dose is wrong', () => {
     const error = errorOf({
       ...STRENGTH,
@@ -353,6 +386,42 @@ describe('buildHabitProposal: diagrams', () => {
   })
 })
 
+describe('buildHabitProposal: circuit part diagrams', () => {
+  const part = (id: string, diagram?: unknown) => ({
+    id,
+    name: `Part ${id}`,
+    dose: SETS,
+    ...(diagram !== undefined && { diagram }),
+  })
+  const withCircuit = (...parts: readonly unknown[]): Record<string, unknown> => ({
+    ...STRENGTH,
+    exercises: [
+      { id: 'sq', name: 'Finisher', dose: { kind: 'circuit', rounds: 3, parts } },
+      PUSH_UP,
+      PLANK,
+    ],
+  })
+  const partsOf = (input: Record<string, unknown>) => {
+    const item = itemsOf(proposalOf(input), 0)[0]!
+    if (item.dose?.kind !== 'circuit') throw new Error('no circuit')
+    return item.dose.parts
+  }
+
+  it('drops a bad one alone, reports it, and keeps the part and its good neighbour', () => {
+    const parts = partsOf(withCircuit(part('a', BAD_DIAGRAM), part('b', SQUAT_DIAGRAM)))
+    expect(parts[0]).toMatchObject({ name: 'Part a', dose: SETS })
+    expect(parts[0]).not.toHaveProperty('diagram')
+    expect(parts[1]).toMatchObject({ name: 'Part b', diagram: SQUAT_DIAGRAM })
+    expect(vi.mocked(reportMessage).mock.calls[0]![0]).toMatch(/diagram/i)
+  })
+
+  it('still refuses a circuit part that is wrong in anything else', () => {
+    const error = errorOf(withCircuit({ ...part('a', BAD_DIAGRAM), name: '' }, part('b')))
+    expect(error).toContain('sq')
+    expect(error).toContain('name')
+  })
+})
+
 describe('buildHabitProposal: faults', () => {
   it('lets a real fault through instead of telling the model it was its mistake', () => {
     vi.mocked(reportMessage).mockImplementationOnce(() => {
@@ -395,6 +464,20 @@ describe('parseHabitProposal', () => {
     expect(parseHabitProposal(withSession({ start: '25:00' }))).toBeNull()
     expect(parseHabitProposal(withSession({ day: 'Monday' }))).toBeNull()
     expect(parseHabitProposal(withSession({ details: [{ id: 'x', kind: 'poem' }] }))).toBeNull()
+  })
+
+  it('answers null for two sessions on one weekday', () => {
+    const [monday] = proposal().sessions
+    const twice = [monday, { ...monday, start: '07:00', end: '07:30' }]
+    expect(parseHabitProposal({ ...proposal(), sessions: twice })).toBeNull()
+    const nextWeek = [monday, { ...monday, date: '2026-01-12' }]
+    expect(parseHabitProposal({ ...proposal(), sessions: nextWeek })).toBeNull()
+  })
+
+  it('answers null for a day that is not the day of its date', () => {
+    expect(parseHabitProposal(withSession({}))).not.toBeNull()
+    expect(parseHabitProposal(withSession({ day: 'Tue' }))).toBeNull()
+    expect(parseHabitProposal(withSession({ date: '2026-01-06' }))).toBeNull()
   })
 })
 

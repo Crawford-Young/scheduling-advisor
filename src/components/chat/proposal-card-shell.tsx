@@ -82,9 +82,21 @@ export function ProposalCardShell<T>({
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
+  const cardRef = React.useRef<HTMLDivElement>(null)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
+  const denyRef = React.useRef<HTMLButtonElement>(null)
+  // The answer's text ("Added", "Declined" or the failure): only one is ever drawn.
+  const outcomeRef = React.useRef<HTMLDivElement>(null)
+  // Set by a press made with focus in the card: where focus goes if there is no outcome.
+  const focusOwedRef = React.useRef<React.RefObject<HTMLButtonElement | null> | null>(null)
+
+  /** Call before the state changes: disabling or unmounting the button drops focus to the body. */
+  function oweFocus(fallback: React.RefObject<HTMLButtonElement | null>): void {
+    if (cardRef.current?.contains(document.activeElement)) focusOwedRef.current = fallback
+  }
 
   async function handleConfirm(): Promise<void> {
+    oweFocus(confirmRef)
     setSubmitting(true)
     let result: ProposalWriteResult<T>
     try {
@@ -111,11 +123,13 @@ export function ProposalCardShell<T>({
   }
 
   function handleCancel(): void {
+    oweFocus(denyRef)
     setState('pending')
     setReason('')
   }
 
   function handleSend(): void {
+    oweFocus(denyRef)
     setState('denied')
     append?.({ role: 'user', content: denyLine(summary, reason) })
     onDenied(reason)
@@ -141,114 +155,140 @@ export function ProposalCardShell<T>({
     if (overlapDismissed) confirmRef.current?.focus()
   }, [overlapDismissed])
 
+  // Once the answer is in, hand back the focus the press lost, unless the
+  // person has moved it somewhere else since.
+  React.useEffect(() => {
+    if (submitting || focusOwedRef.current === null) return
+    const target = outcomeRef.current ?? focusOwedRef.current.current
+    focusOwedRef.current = null
+    if (document.activeElement === document.body) target?.focus()
+  }, [state, submitting])
+
   return (
     <Card className="shadow-sm">
       <CardContent className="pt-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">{heading}</div>
+        <div ref={cardRef}>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">{heading}</div>
 
-          {showActions ? (
-            <div className="flex shrink-0 items-center gap-2">
-              {!checking && warning === null && (
+            {showActions ? (
+              <div className="flex shrink-0 items-center gap-2">
+                {!checking && warning === null && (
+                  <Button
+                    ref={confirmRef}
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Confirm: ${title}`}
+                    onClick={handleConfirm}
+                    disabled={submitting}
+                    className={CONFIRM_BUTTON_CLASS}
+                  >
+                    <Check className="h-4 w-4" />
+                  </Button>
+                )}
                 <Button
-                  ref={confirmRef}
+                  ref={denyRef}
                   variant="ghost"
                   size="icon"
-                  aria-label={`Confirm: ${title}`}
-                  onClick={handleConfirm}
+                  aria-label={`Deny: ${title}`}
+                  onClick={handleDenyClick}
                   disabled={submitting}
-                  className={CONFIRM_BUTTON_CLASS}
+                  className={DENY_BUTTON_CLASS}
                 >
-                  <Check className="h-4 w-4" />
+                  <X className="h-4 w-4" />
                 </Button>
-              )}
+              </div>
+            ) : state === 'confirmed' || state === 'denied' ? (
+              // The wrapper takes the focus: a focused Badge draws a ring.
+              <div ref={outcomeRef} tabIndex={-1} className="shrink-0 outline-none">
+                <Badge
+                  variant="outline"
+                  className={state === 'confirmed' ? ACCEPTED_BADGE_CLASS : DECLINED_BADGE_CLASS}
+                >
+                  {state === 'confirmed' ? 'Added' : 'Declined'}
+                </Badge>
+              </div>
+            ) : (
               <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Deny: ${title}`}
-                onClick={handleDenyClick}
+                variant="outline"
+                size="sm"
+                aria-label="Retry"
+                onClick={handleConfirm}
                 disabled={submitting}
-                className={DENY_BUTTON_CLASS}
+                className="shrink-0"
               >
-                <X className="h-4 w-4" />
+                Retry
               </Button>
-            </div>
-          ) : state === 'confirmed' ? (
-            <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
-              Added
-            </Badge>
-          ) : state === 'denied' ? (
-            <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
-              Declined
-            </Badge>
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="Retry"
-              onClick={handleConfirm}
-              disabled={submitting}
-              className="shrink-0"
-            >
-              Retry
-            </Button>
-          )}
-        </div>
+            )}
+          </div>
 
-        {/* The card's ONE status region ("Checking your day…", then the warning).
+          {/* The card's ONE status region ("Checking your day…", then the warning).
             Always mounted (and never display:none) so it is a live region before
             any text arrives; the text sits in a span keyed by it, so each new
             message is a new node and is announced. Empty, it has no height. */}
-        <div className={cn('flex flex-wrap items-center gap-2', statusText !== null && 'mt-3')}>
-          {warning !== null && (
-            <TriangleAlert className="text-foreground h-4 w-4 shrink-0" aria-hidden="true" />
-          )}
-          <p
-            role="status"
-            data-testid="fixed-warning"
-            className="text-foreground min-w-0 flex-1 text-xs"
-          >
-            {statusText !== null && (
-              <span
-                key={statusText}
-                className={warning === null ? 'text-muted-foreground' : undefined}
-              >
-                {statusText}
-              </span>
+          <div className={cn('flex flex-wrap items-center gap-2', statusText !== null && 'mt-3')}>
+            {warning !== null && (
+              <TriangleAlert className="text-foreground h-4 w-4 shrink-0" aria-hidden="true" />
             )}
-          </p>
-          {warning !== null && (
-            <Button variant="outline" size="sm" onClick={() => setOverlapDismissed(true)}>
-              Add anyway
-            </Button>
+            <p
+              role="status"
+              data-testid="fixed-warning"
+              className="text-foreground min-w-0 flex-1 text-xs"
+            >
+              {statusText !== null && (
+                <span
+                  key={statusText}
+                  className={warning === null ? 'text-muted-foreground' : undefined}
+                >
+                  {statusText}
+                </span>
+              )}
+            </p>
+            {warning !== null && (
+              <Button variant="outline" size="sm" onClick={() => setOverlapDismissed(true)}>
+                Add anyway
+              </Button>
+            )}
+          </div>
+
+          {children && <div className="mt-3">{children}</div>}
+
+          {state === 'error' && (
+            <div
+              ref={outcomeRef}
+              role="alert"
+              tabIndex={-1}
+              className="text-destructive-text mt-2 text-xs outline-none"
+            >
+              {failureText}
+            </div>
+          )}
+
+          {state === 'denying' && (
+            <div className="mt-3 space-y-2">
+              <Input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Why not? (optional)"
+                aria-label="Why not? (optional)"
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Cancel"
+                  onClick={handleCancel}
+                  disabled={submitting}
+                >
+                  Cancel
+                </Button>
+                <Button size="sm" aria-label="Send" onClick={handleSend} disabled={submitting}>
+                  Send
+                </Button>
+              </div>
+            </div>
           )}
         </div>
-
-        {children && <div className="mt-3">{children}</div>}
-
-        {state === 'error' && (
-          <p role="alert" className="text-destructive-text mt-2 text-xs">
-            {failureText}
-          </p>
-        )}
-
-        {state === 'denying' && (
-          <div className="mt-3 space-y-2">
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Why not? (optional)"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" aria-label="Cancel" onClick={handleCancel}>
-                Cancel
-              </Button>
-              <Button size="sm" aria-label="Send" onClick={handleSend}>
-                Send
-              </Button>
-            </div>
-          </div>
-        )}
       </CardContent>
     </Card>
   )

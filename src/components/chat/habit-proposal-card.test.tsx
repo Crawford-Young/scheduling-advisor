@@ -1,5 +1,5 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DayEvent } from './day-proposal-preview'
@@ -519,5 +519,61 @@ describe('habit proposal card: accessibility', () => {
     draw()
     await screen.findByRole('button', { name: 'Add anyway' })
     expect(await axe(document.body)).toHaveNoViolations()
+  })
+})
+
+describe('habit proposal card: one answer at a time', () => {
+  it('takes no Send, Cancel or Enter while the habit is being created', async () => {
+    let answer: (result: unknown) => void = () => {}
+    createSeriesMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const user = userEvent.setup()
+    const { append } = draw()
+    await user.click(await screen.findByRole('button', DENY))
+    await confirm(user)
+
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await user.type(screen.getByRole('textbox'), 'Too late{Enter}')
+    expect(append).not.toHaveBeenCalled()
+
+    await act(async () => answer({ data: { id: 's1' } }))
+    expect(append).toHaveBeenCalledExactlyOnceWith({
+      role: 'user',
+      content: `[CONFIRMED] ${SUMMARY}`,
+    })
+    expect(screen.getByText('Added')).toBeInTheDocument()
+  })
+})
+
+describe('habit proposal card: keyboard and screen reader', () => {
+  it('names the reason field', async () => {
+    const user = userEvent.setup()
+    draw()
+    await user.click(await screen.findByRole('button', DENY))
+    // An aria-label, since a placeholder alone is a name of last resort.
+    expect(screen.getByRole('textbox', { name: 'Why not? (optional)' })).toHaveAttribute(
+      'aria-label',
+    )
+  })
+
+  it.each([
+    ['Added', async (user: UserEvent) => void (await confirm(user))],
+    [
+      'Declined',
+      async (user: UserEvent) => {
+        await user.click(await screen.findByRole('button', DENY))
+        await user.click(screen.getByRole('button', { name: 'Send' }))
+      },
+    ],
+  ])('moves focus to "%s" when the pressed button goes away', async (outcome, answer) => {
+    const user = userEvent.setup()
+    draw()
+    await answer(user)
+    await screen.findByText(outcome)
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(outcome))
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toHaveTextContent(new RegExp(`^${outcome}$`))
+    expect(document.activeElement).toHaveAttribute('tabindex', '-1')
   })
 })

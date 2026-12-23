@@ -1003,6 +1003,9 @@ describe('ChatPopup', () => {
         target: { value: 'hi' },
       })
       expect(screen.getByTestId('cs-token-balance')).toHaveTextContent('30')
+      // This surface is drawn when the load answers, outside act, so on a busy machine
+      // its composer can be found before the passive effect that counts its mount.
+      await waitFor(() => expect(chatSurfaceMountCount).toBe(1))
       const mounts = chatSurfaceMountCount
       await act(async () => {
         deliverOld(null)
@@ -1190,6 +1193,22 @@ describe('ChatPopup', () => {
       expect(readPendingHabits('conv-1')).toEqual([])
     })
 
+    // /chat owns a carried card: it was read and cleared there, and decided there.
+    it('hands each card over once: a second Expand carries nothing', async () => {
+      await openWithConversation()
+      fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
+      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
+      await waitFor(() => expect(pushMock).toHaveBeenCalledTimes(1))
+      expect(readPendingHabits('conv-1')).toEqual([HABIT])
+      window.sessionStorage.clear()
+
+      openFab()
+      fireEvent.click(await screen.findByRole('button', { name: 'Expand to full chat' }))
+      await waitFor(() => expect(pushMock).toHaveBeenCalledTimes(2))
+      expect(window.sessionStorage).toHaveLength(0)
+    })
+
     it('forgets an undecided habit on New chat', async () => {
       await openWithConversation()
       fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
@@ -1241,6 +1260,18 @@ describe('ChatPopup', () => {
       openFab()
       await screen.findByTestId('chat-surface')
       await waitFor(() => expect(composer()).toHaveFocus())
+    })
+
+    it('opens and closes when no HTML element had focus', async () => {
+      const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(null)
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      active.mockRestore()
+      await screen.findByTestId('chat-surface')
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      await waitFor(() => expect(fab()).toHaveFocus())
     })
 
     it('moves focus into the composer when opened by an open-chat event', async () => {

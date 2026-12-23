@@ -34,6 +34,34 @@ const pendingProposalSchema = z.object({
 
 const pendingProposalsSchema = z.array(pendingProposalSchema).readonly()
 
+/**
+ * Session storage can be blocked or full, and then even naming it can throw.
+ * The cards are lost in that case; Expand and /chat go on without them.
+ */
+function readStored(key: string): unknown {
+  try {
+    return JSON.parse(window.sessionStorage.getItem(key) ?? 'null')
+  } catch {
+    return null
+  }
+}
+
+function writeStored(key: string, value: unknown): void {
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    // Blocked or full: nothing is carried.
+  }
+}
+
+function removeStored(key: string): void {
+  try {
+    window.sessionStorage.removeItem(key)
+  } catch {
+    // Blocked: nothing was stored either.
+  }
+}
+
 function storageKey(conversationId: string): string {
   return `${STORAGE_KEY_PREFIX}${conversationId}`
 }
@@ -45,19 +73,14 @@ export function writePendingProposals(
 ): void {
   if (typeof window === 'undefined') return
   if (proposals.length === 0) return
-  window.sessionStorage.setItem(storageKey(conversationId), JSON.stringify(proposals))
+  writeStored(storageKey(conversationId), proposals)
 }
 
 /** Read the carried proposals for `conversationId`. Returns [] under SSR, absent key, or invalid data. Does NOT delete. */
 export function readPendingProposals(conversationId: string): readonly EventProposal[] {
   if (typeof window === 'undefined') return []
-  const raw = window.sessionStorage.getItem(storageKey(conversationId))
-  if (raw === null) return []
-  try {
-    return pendingProposalsSchema.parse(JSON.parse(raw))
-  } catch {
-    return []
-  }
+  const parsed = pendingProposalsSchema.safeParse(readStored(storageKey(conversationId)))
+  return parsed.success ? parsed.data : []
 }
 
 /** An undecided habit card, with the id its series is made under. */
@@ -87,24 +110,19 @@ const pendingHabitsSchema = z.array(
 /** Serialize undecided habits for `conversationId`. No-op under SSR or when empty. */
 export function writePendingHabits(conversationId: string, habits: readonly PendingHabit[]): void {
   if (typeof window === 'undefined' || habits.length === 0) return
-  window.sessionStorage.setItem(`${HABITS_KEY_PREFIX}${conversationId}`, JSON.stringify(habits))
+  writeStored(`${HABITS_KEY_PREFIX}${conversationId}`, habits)
 }
 
 /** Read the carried habits, by the same rules as the events. */
 export function readPendingHabits(conversationId: string): readonly PendingHabit[] {
   if (typeof window === 'undefined') return []
-  const raw = window.sessionStorage.getItem(`${HABITS_KEY_PREFIX}${conversationId}`)
-  if (raw === null) return []
-  try {
-    return pendingHabitsSchema.parse(JSON.parse(raw))
-  } catch {
-    return []
-  }
+  const parsed = pendingHabitsSchema.safeParse(readStored(`${HABITS_KEY_PREFIX}${conversationId}`))
+  return parsed.success ? parsed.data : []
 }
 
 /** Remove the carried proposals, events and habits, for `conversationId`. No-op under SSR. */
 export function clearPendingProposals(conversationId: string): void {
   if (typeof window === 'undefined') return
-  window.sessionStorage.removeItem(storageKey(conversationId))
-  window.sessionStorage.removeItem(`${HABITS_KEY_PREFIX}${conversationId}`)
+  removeStored(storageKey(conversationId))
+  removeStored(`${HABITS_KEY_PREFIX}${conversationId}`)
 }

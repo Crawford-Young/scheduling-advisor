@@ -4,6 +4,7 @@ import { cleanModelDetails } from '@/lib/chat/model-details'
 import { dayOfWeekSchema, WEEKDAY_ORDER, type DayOfWeek } from '@/lib/chat/weekdays'
 import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import { MAX_DESCRIPTION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { dropInvalidDiagrams } from '@/lib/schemas/exercise-diagram'
 import { sessionItemSchema } from '@/lib/schemas/session-plan'
 import { weeklyTargetSchema } from '@/lib/schemas/tracking'
 import { MINUTES_PER_HOUR } from '@/lib/series-generation'
@@ -98,9 +99,6 @@ export interface HabitProposalSummary {
 }
 
 const EXERCISE_KEYS: readonly string[] = ['id', 'name', 'dose', 'cues', 'variant', 'diagram']
-// The diagram is left to `cleanModelDetails`, which drops a bad one alone.
-const exerciseSchema = sessionItemSchema.omit({ diagram: true })
-
 const dateSchema = z.iso.date()
 const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 
@@ -112,6 +110,18 @@ function refuseRepeats(values: readonly string[], message: (repeated: string) =>
   if (repeated !== undefined) throw new HabitRefusal(message(repeated))
 }
 
+/** The exercise, or a circuit's parts, with no diagram that would fail the strict parse. */
+function withoutBadDiagrams(item: unknown): unknown {
+  const plan = dropInvalidDiagrams({ routes: [{ items: [item] }] }) as {
+    readonly routes: readonly [{ readonly items: readonly [unknown] }]
+  }
+  return plan.routes[0].items[0]
+}
+
+/**
+ * The exercise as written, once it is known to store. Its bad diagrams stay in:
+ * `cleanModelDetails` drops and reports them with the block they end up in.
+ */
 function checkedExercise(exercise: HabitExerciseInput): Readonly<Record<string, unknown>> {
   const unknownKey = Object.keys(exercise).find((key) => !EXERCISE_KEYS.includes(key))
   if (unknownKey !== undefined) {
@@ -119,15 +129,14 @@ function checkedExercise(exercise: HabitExerciseInput): Readonly<Record<string, 
       `Exercise "${exercise.id}" has a key it cannot take: ${unknownKey}. Use only ${EXERCISE_KEYS.join(', ')}.`,
     )
   }
-  const { diagram, ...rest } = exercise
-  const item = { ...rest, cues: rest.cues ?? [] }
-  const parsed = exerciseSchema.safeParse(item)
+  const item = { ...exercise, cues: exercise.cues ?? [] }
+  const parsed = sessionItemSchema.safeParse(withoutBadDiagrams(item))
   if (!parsed.success) {
     throw new HabitRefusal(
       `Exercise "${exercise.id}" is not valid: ${z.prettifyError(parsed.error)}`,
     )
   }
-  return diagram === undefined ? item : { ...item, diagram }
+  return item
 }
 
 /** Every exercise by its id, checked; refuses an id defined twice or one no session names. */
@@ -149,17 +158,23 @@ function exercisesById(
   return new Map(exercises.map((exercise) => [exercise.id, checkedExercise(exercise)]))
 }
 
-/** The calendar day `days` after `date`. Counted in UTC, so no zone or clock change moves it. */
-function addDays(date: string, days: number): string {
-  const day = new Date(`${date}T00:00:00Z`)
-  day.setUTCDate(day.getUTCDate() + days)
-  return day.toISOString().slice(0, ISO_DATE_LENGTH)
+/** A calendar day's place in `WEEKDAY_ORDER`. Read in UTC, so no zone moves it. */
+function weekdayIndex(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay()
 }
 
-/** Days from `date` to the first `day` on or after it. */
-function daysUntil(date: string, day: DayOfWeek): number {
-  const from = new Date(`${date}T00:00:00Z`).getUTCDay()
-  return (WEEKDAY_ORDER.indexOf(day) - from + WEEKDAY_ORDER.length) % WEEKDAY_ORDER.length
+/** The first `day` on or after `date`. Counted in UTC, so no zone or clock change moves it. */
+function firstOn(date: string, day: DayOfWeek): string {
+  const wait =
+    (WEEKDAY_ORDER.indexOf(day) - weekdayIndex(date) + WEEKDAY_ORDER.length) % WEEKDAY_ORDER.length
+  const first = new Date(`${date}T00:00:00Z`)
+  first.setUTCDate(first.getUTCDate() + wait)
+  const written = first.toISOString().slice(0, ISO_DATE_LENGTH)
+  // Past the year 9999 a date takes more digits than YYYY-MM-DD has.
+  if (!dateSchema.safeParse(written).success) {
+    throw new HabitRefusal(`There is no ${day} left on the calendar from ${date}. Start earlier.`)
+  }
+  return written
 }
 
 function endOf(session: HabitSessionInput): string {
@@ -226,6 +241,12 @@ function assemble(input: HabitProposalInput, sharedDefault: boolean): HabitPropo
     (day) =>
       `Two sessions are on ${day}. A habit has one session a day: propose the second as its own habit.`,
   )
+  const weeklyTarget = input.weeklyTarget ?? sessions.length
+  if (weeklyTarget > sessions.length) {
+    throw new HabitRefusal(
+      `weeklyTarget is ${weeklyTarget}, but the week has only ${sessions.length} to do. Lower it or add sessions.`,
+    )
+  }
   if (details.some(({ kind }) => kind === 'exercise')) {
     throw new HabitRefusal(
       'details cannot hold an exercise block. Put exercises in the exercises list and name them in each session.',
@@ -236,7 +257,7 @@ function assemble(input: HabitProposalInput, sharedDefault: boolean): HabitPropo
     const blocks = detailsOf(session, byId, details, sharedDefault)
     return {
       day: session.day,
-      date: addDays(date, daysUntil(date, session.day)),
+      date: firstOn(date, session.day),
       start: session.start,
       end: endOf(session),
       minutes: session.minutes,
@@ -249,36 +270,45 @@ function assemble(input: HabitProposalInput, sharedDefault: boolean): HabitPropo
     ...(description !== undefined && { description }),
     date,
     ...(weeks !== undefined && { weeks }),
-    weeklyTarget: input.weeklyTarget ?? sessions.length,
+    weeklyTarget,
     sessions: built.sort((a, b) => a.date.localeCompare(b.date)),
   }
 }
 
 /**
  * The habit the model asked for, ready for the card, or why it cannot be one.
- * A bad diagram costs only itself (reported); anything else refuses the call.
+ * A bad diagram costs only itself (reported); anything else refuses the call,
+ * also what only the card's own check (`parseHabitProposal`) would turn down.
  */
 export function buildHabitProposal(
   input: HabitProposalInput,
   sharedDefault: boolean,
 ): HabitProposalResult {
   try {
-    return { ok: true, proposal: assemble(input, sharedDefault) }
+    const proposal = assemble(input, sharedDefault)
+    const parsed = habitProposalSchema.safeParse(proposal)
+    if (parsed.success) return { ok: true, proposal }
+    return { ok: false, error: `The habit is not valid: ${z.prettifyError(parsed.error)}` }
   } catch (error) {
     if (error instanceof HabitRefusal) return { ok: false, error: error.message }
     throw error
   }
 }
 
-const habitSessionSchema = z.strictObject({
-  day: dayOfWeekSchema,
-  date: dateSchema,
-  start: timeSchema,
-  end: timeSchema,
-  minutes: z.number().int().positive(),
-  title: z.string().min(1).max(MAX_TITLE_LENGTH).optional(),
-  details: detailBlocksSchema.optional(),
-})
+const habitSessionSchema = z
+  .strictObject({
+    day: dayOfWeekSchema,
+    date: dateSchema,
+    start: timeSchema,
+    end: timeSchema,
+    minutes: z.number().int().positive(),
+    title: z.string().min(1).max(MAX_TITLE_LENGTH).optional(),
+    details: detailBlocksSchema.optional(),
+  })
+  .refine(({ day, date }) => WEEKDAY_ORDER[weekdayIndex(date)] === day, {
+    message: 'The day is not the day of the date',
+    path: ['day'],
+  })
 
 const habitProposalSchema = z.strictObject({
   title: z.string().min(1).max(MAX_TITLE_LENGTH),
@@ -286,7 +316,13 @@ const habitProposalSchema = z.strictObject({
   date: dateSchema,
   weeks: z.number().int().min(MIN_HABIT_WEEKS).max(MAX_HABIT_WEEKS).optional(),
   weeklyTarget: weeklyTargetSchema,
-  sessions: z.array(habitSessionSchema).min(1).max(MAX_HABIT_SESSIONS),
+  sessions: z
+    .array(habitSessionSchema)
+    .min(1)
+    .max(MAX_HABIT_SESSIONS)
+    .refine((sessions) => new Set(sessions.map(({ day }) => day)).size === sessions.length, {
+      message: 'Two sessions are on one weekday',
+    }),
 })
 
 /** A stored or streamed tool output as a proposal; null for a tool error or anything else. */

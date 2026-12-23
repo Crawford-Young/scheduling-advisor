@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { axe } from 'jest-axe'
 import { EventProposalCard } from './event-proposal-card'
@@ -968,5 +968,148 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
       const arg = await capturedSeries('2026-03-28', '23:15', '23:45', 'monthly')
       expect(arg.dayOfMonth).toBe(28)
     })
+  })
+})
+
+describe('EventProposalCard: one answer at a time, and where focus goes', () => {
+  const button = (name: string) => screen.getByRole('button', { name })
+  let settle: (result: CreateEventResult) => void
+
+  /** Focuses, then presses, as a keyboard does. */
+  function press(name: string): void {
+    button(name).focus()
+    fireEvent.click(button(name))
+  }
+
+  /** A browser takes focus from a button that is disabled under it; happy-dom leaves it there. */
+  function loseFocusAsBrowsersDo(): void {
+    expect(document.activeElement).toBeDisabled()
+    // happy-dom ignores blur() on a disabled button, so focus leaves by way of another one.
+    const other = document.body.appendChild(document.createElement('button'))
+    other.focus()
+    other.remove()
+    expect(document.activeElement).toBe(document.body)
+  }
+
+  beforeEach(() => {
+    createEventMock.mockReset()
+    createEventMock.mockImplementation(() => new Promise((resolve) => (settle = resolve)))
+    noticeSignedOutMock.mockReset()
+    noticeSignedOutMock.mockReturnValue(false)
+  })
+
+  const ADDED = { data: { id: 'event-1', title: 'Standup' } } as CreateEventResult
+  const FAILED = { error: 'Nope' } as unknown as CreateEventResult
+
+  it('takes no Send, Cancel or Enter while the event is being created', async () => {
+    const append = vi.fn()
+    const props = baseProps()
+    render(<EventProposalCard {...props} append={append} />)
+    press('Deny: Standup')
+    press('Confirm: Standup')
+
+    expect(button('Send')).toBeDisabled()
+    expect(button('Cancel')).toBeDisabled()
+    fireEvent.click(button('Send'))
+    fireEvent.click(button('Cancel'))
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    expect(append).not.toHaveBeenCalled()
+
+    await act(async () => settle(ADDED))
+    expect(append).toHaveBeenCalledExactlyOnceWith({
+      role: 'user',
+      content: '[CONFIRMED] Standup — 2026-06-02 09:00–10:00',
+    })
+    expect(props.onDenied).not.toHaveBeenCalled()
+  })
+
+  it('names the reason field', () => {
+    render(<EventProposalCard {...baseProps()} />)
+    press('Deny: Standup')
+    expect(screen.getByRole('textbox')).toHaveAttribute('aria-label', 'Why not? (optional)')
+  })
+
+  it('moves focus to "Added", with no outline to see', async () => {
+    render(<EventProposalCard {...baseProps()} />)
+    press('Confirm: Standup')
+    loseFocusAsBrowsersDo()
+    await act(async () => settle(ADDED))
+    expect(document.activeElement).toHaveTextContent(/^Added$/)
+    expect(document.activeElement).toHaveAttribute('tabindex', '-1')
+    expect(document.activeElement).toHaveClass('outline-none')
+  })
+
+  it('keeps focus on Deny, then moves it to "Declined" after Send', () => {
+    render(<EventProposalCard {...baseProps()} />)
+    press('Deny: Standup')
+    expect(button('Deny: Standup')).toHaveFocus()
+    press('Send')
+    expect(document.activeElement).toHaveTextContent(/^Declined$/)
+    expect(document.activeElement).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('gives focus back to Deny after Cancel', () => {
+    render(<EventProposalCard {...baseProps()} />)
+    press('Deny: Standup')
+    press('Cancel')
+    expect(button('Deny: Standup')).toHaveFocus()
+  })
+
+  it('moves focus to the failure, and again when a Retry fails too', async () => {
+    render(<EventProposalCard {...baseProps()} />)
+    press('Confirm: Standup')
+    loseFocusAsBrowsersDo()
+    await act(async () => settle(FAILED))
+    expect(screen.getByRole('alert')).toHaveFocus()
+    expect(screen.getByRole('alert')).toHaveClass('outline-none')
+    press('Retry')
+    loseFocusAsBrowsersDo()
+    await act(async () => settle(FAILED))
+    expect(screen.getByRole('alert')).toHaveFocus()
+  })
+
+  it('gives focus back to Confirm when a notice leaves the card open', async () => {
+    let fail: (error: Error) => void = () => {}
+    createEventMock.mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+    noticeSignedOutMock.mockReturnValue(true)
+    render(<EventProposalCard {...baseProps()} />)
+    press('Confirm: Standup')
+    loseFocusAsBrowsersDo()
+    await act(async () => fail(SIGNED_OUT))
+    expect(button('Confirm: Standup')).toHaveFocus()
+  })
+
+  it('leaves focus alone when it was outside the card', async () => {
+    render(
+      <>
+        <button>Elsewhere</button>
+        <EventProposalCard {...baseProps()} />
+      </>,
+    )
+    button('Elsewhere').focus()
+    fireEvent.click(button('Confirm: Standup'))
+    await act(async () => settle(ADDED))
+    expect(button('Elsewhere')).toHaveFocus()
+  })
+
+  it('takes no focus when nothing had it', async () => {
+    render(<EventProposalCard {...baseProps()} />)
+    fireEvent.click(button('Confirm: Standup'))
+    await act(async () => settle(ADDED))
+    expect(screen.getByText('Added')).toBeInTheDocument()
+    expect(document.body).toHaveFocus()
+  })
+
+  it('does not take focus back from where the person went during the write', async () => {
+    render(
+      <>
+        <button>Elsewhere</button>
+        <EventProposalCard {...baseProps()} />
+      </>,
+    )
+    press('Confirm: Standup')
+    button('Elsewhere').focus()
+    await act(async () => settle(ADDED))
+    expect(button('Elsewhere')).toHaveFocus()
   })
 })
