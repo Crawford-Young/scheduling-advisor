@@ -23,7 +23,7 @@ export interface PushSubscriptionControls {
   readonly isSupported: boolean
   /** Call straight from the user's tap (see the function's own note). */
   readonly subscribe: (vapidPublicKey: string) => Promise<PushSubscribeOutcome>
-  /** Removes this device's subscription, if it has one; rejects when the server removal fails. */
+  /** Removes this device's subscription, if it has one; rejects when either half fails. */
   readonly unsubscribe: () => Promise<void>
   /**
    * Never prompts, so it is safe to call on mount. A subscription made under
@@ -106,6 +106,12 @@ async function subscribeAndSave(
  */
 let deviceStateInFlight: Promise<PushDeviceState> | null = null
 
+/** Deletes this device's server row; a refusal is thrown, the caller's to report. */
+async function removeRow(endpoint: string): Promise<void> {
+  const removed = await unsubscribeFromPush(endpoint)
+  if ('error' in removed) throw new Error('Could not remove this device from reminders')
+}
+
 export function usePushSubscription(): PushSubscriptionControls {
   const isSupported =
     typeof window !== 'undefined' &&
@@ -173,10 +179,12 @@ export function usePushSubscription(): PushSubscriptionControls {
     const subscription = await registration?.pushManager.getSubscription()
     if (!subscription) return
 
-    await subscription.unsubscribe()
-    const removed = await unsubscribeFromPush(subscription.endpoint)
-    // The browser is already unsubscribed; a refused server removal is the caller's to report.
-    if ('error' in removed) throw new Error('Could not remove this device from reminders')
+    try {
+      await subscription.unsubscribe()
+    } finally {
+      // Also when the browser refuses its half: with no row, nothing is sent here.
+      await removeRow(subscription.endpoint)
+    }
   }
 
   return { isSupported, subscribe, unsubscribe, deviceState }

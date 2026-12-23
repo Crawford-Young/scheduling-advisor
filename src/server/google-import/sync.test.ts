@@ -3560,6 +3560,45 @@ describe('the batch', () => {
     expect(callsMatching(/^update "google_event_links" set "state" = .* not exists /)).toEqual([])
   })
 
+  /** The re-arm as the event UPDATE's SET: cleared when the start changes, else kept. */
+  const REARM =
+    '"reminder_sent_at" = case when "events"."start_at" is distinct from ?' +
+    ' then null else "events"."reminder_sent_at" end'
+
+  it('re-arms the reminder of a row whose start Google changes, compared with the stored start', async () => {
+    const plan = everyWrite()
+    vi.mocked(planSync).mockReturnValueOnce(plan)
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const update = batchCalls()[10]!
+    expect(shape(update.sql)).toMatch(/^update "events" set /)
+    expect(shape(update.sql)).toContain(REARM)
+    // The start it compares is the start it writes, each bound as the same instant.
+    const startAt = plan.eventUpdates[0]!.fields.startAt!.getTime()
+    const bound = update.params.filter((p) => new Date(String(p)).getTime() === startAt)
+    expect(bound).toHaveLength(2)
+  })
+
+  it('leaves the reminder stamp out of an update that carries no start', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...everyWrite(),
+      eventUpdates: [
+        {
+          id: EVENT,
+          fields: { title: 'Gym 2', description: null, location: null, allDay: false },
+          adoption: true,
+        },
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const [update] = callsMatching(/^update "events" set "title" = /)
+    expect(shape(update!.sql)).not.toContain('"start_at" =')
+    expect(shape(update!.sql)).not.toContain('reminder_sent_at')
+  })
+
   // #419: the exclusion is keyed by where an update came from, never by the row:
   // an adopted row a listed child of the converting master edits in Google is
   // that child's own edit, and its link is judged as any other.
