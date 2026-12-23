@@ -13,6 +13,14 @@ import { and, desc, eq, inArray, ne } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 
+// Module-private: a 'use server' file may export ONLY async functions.
+interface Refused {
+  readonly error: string | z.core.$ZodFlattenedError<string>
+}
+interface DeviceStatus {
+  readonly data: { readonly saved: boolean; readonly remindersEnabled: boolean }
+}
+
 export async function subscribeToPush(input: unknown) {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
@@ -97,7 +105,7 @@ export async function unsubscribeFromPush(endpoint: string) {
  * Whether `endpoint` is saved for the session user, and whether their reminders
  * are on. Any endpoint that is not theirs answers `saved: false`, whoever holds it.
  */
-export async function pushDeviceStatus(endpoint: unknown) {
+export async function pushDeviceStatus(endpoint: unknown): Promise<Refused | DeviceStatus> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
   const userId = session.user.id

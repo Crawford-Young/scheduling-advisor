@@ -4,7 +4,8 @@ import {
   subscribeToPush,
   unsubscribeFromPush,
 } from '@/server/actions/push-subscriptions'
-import { noticeActionError, noticeElse, noticeThen, NOTICED } from '@/lib/action-error-notice'
+import { noticeActionError, noticeStaleBuild } from '@/lib/action-error-notice'
+import { inTime } from '@/lib/in-time'
 import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
 
 /**
@@ -32,13 +33,18 @@ export interface PushSubscriptionControls {
   readonly isSupported: boolean
   /** Call straight from the user's tap (see the function's own note). */
   readonly subscribe: (vapidPublicKey: string) => Promise<PushSubscribeOutcome>
-  /** Removes this device's subscription, if it has one; rejects when either half fails. */
+  /**
+   * Takes this device off push until the next `subscribe`: removes its
+   * subscription, if it has one, and stops a renewal under way in any tab.
+   * Rejects when either half of the removal fails.
+   */
   readonly unsubscribe: () => Promise<void>
   /**
    * Never prompts, so it is safe to call on mount. A subscription made under
    * another VAPID key (a rotated key pair) is renewed under `vapidPublicKey`. One
    * the server has not saved for the signed-in person is dropped, and renewed
    * when their reminders are on; with no answer from the server it is left alone.
+   * One still held after `unsubscribe` is removed, never renewed.
    */
   readonly deviceState: (vapidPublicKey: string) => Promise<PushDeviceState>
 }
@@ -56,6 +62,11 @@ export const DEVICE_CHECK_TIMEOUT_MS = 5_000
 export const PUSH_LOCK = 'push-subscription'
 /** The longest `unsubscribe` waits for PUSH_LOCK: half of what a sign-out gives it. */
 export const UNSUBSCRIBE_LOCK_WAIT_MS = 1_000
+/** The longest a tap waits for PUSH_LOCK: twice what a check waits for its answer. */
+export const SUBSCRIBE_LOCK_WAIT_MS = 10_000
+
+/** The localStorage entry behind `isRemoved`. */
+export const PUSH_REMOVED_KEY = 'cybond:push-removed'
 
 const BASE64_BLOCK = 4
 
@@ -77,16 +88,27 @@ function sameKey(subscriptionKey: ArrayBuffer | null, vapidPublicKey: string): b
   return held.length === current.length && held.every((byte, index) => byte === current[index])
 }
 
-/** `work`'s answer, or null once `ms` runs out; `work` itself runs on. */
-async function inTime<T>(work: Promise<T>, ms: number): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ms)
-  })
+/**
+ * Whether this device was taken off push, in any tab, since the last tap that
+ * turned it on. `unsubscribe` cannot count on the lock alone: it stops waiting
+ * for a slow holder, and between its drop and its new subscription a renewal
+ * holds nothing to remove. So whoever subscribes reads this after every wait.
+ * Kept across loads: a removal the browser refused is finished on the next one.
+ */
+function isRemoved(): boolean {
   try {
-    return await Promise.race([work, timeout])
-  } finally {
-    clearTimeout(timer)
+    return window.localStorage.getItem(PUSH_REMOVED_KEY) !== null
+  } catch {
+    return false
+  }
+}
+
+function setRemoved(on: boolean): void {
+  try {
+    if (on) window.localStorage.setItem(PUSH_REMOVED_KEY, '1')
+    else window.localStorage.removeItem(PUSH_REMOVED_KEY)
+  } catch {
+    // Storage blocked or full: tabs still take turns through the lock.
   }
 }
 
@@ -94,9 +116,14 @@ async function inTime<T>(work: Promise<T>, ms: number): Promise<T | null> {
  * Runs `work` while no other tab, nor this one, changes the browser's push
  * subscription. Otherwise a tap that has subscribed but not saved yet looks, to
  * a `deviceState` elsewhere, like a subscription the server has no row for.
- * After `maxWaitMs` it runs anyway, as it does in a browser without Web Locks.
+ * After `maxWaitMs` it runs `late` instead. A browser without Web Locks runs
+ * `work` at once.
  */
-async function exclusively<T>(work: () => Promise<T>, maxWaitMs?: number): Promise<T> {
+async function exclusively<T>(
+  work: () => Promise<T>,
+  maxWaitMs?: number,
+  late: () => Promise<T> = work,
+): Promise<T> {
   if (!navigator.locks) return work()
   const wait = new AbortController()
   const timer = maxWaitMs === undefined ? undefined : setTimeout(() => wait.abort(), maxWaitMs)
@@ -108,7 +135,7 @@ async function exclusively<T>(work: () => Promise<T>, maxWaitMs?: number): Promi
   } catch (error) {
     // Aborted only while still waiting, so `work` has not run.
     if (!wait.signal.aborted) throw error
-    return work()
+    return late()
   }
 }
 
@@ -117,50 +144,75 @@ function readyRegistration(): Promise<ServiceWorkerRegistration | null> {
   return inTime(navigator.serviceWorker.ready, SERVICE_WORKER_READY_TIMEOUT_MS)
 }
 
-type PushDeviceStatus = NonNullable<Awaited<ReturnType<typeof pushDeviceStatus>>['data']>
+type PushDeviceStatus = Extract<
+  Awaited<ReturnType<typeof pushDeviceStatus>>,
+  { readonly data: unknown }
+>['data']
 
 /** The server's word on `endpoint`, or null when it gave none: refused, failed or too slow. */
 async function deviceStatus(endpoint: string): Promise<PushDeviceStatus | null> {
   const answer = await inTime(
-    pushDeviceStatus(endpoint).catch(noticeThen(null)),
+    pushDeviceStatus(endpoint).catch((error: unknown) => {
+      noticeStaleBuild(error)
+      return null
+    }),
     DEVICE_CHECK_TIMEOUT_MS,
   )
-  return answer?.data ?? null
+  return answer && 'data' in answer ? answer.data : null
 }
 
-/** How saving a new browser subscription ended; `NOTICED` when it failed with the notice shown. */
-type SaveOutcome = 'subscribed' | 'unsupported' | 'failed' | typeof NOTICED
+/** How saving a new browser subscription ended. */
+type SaveOutcome = 'subscribed' | 'unsupported' | 'failed'
 
-function saveOutcome(result: Awaited<ReturnType<typeof subscribeToPush>>): SaveOutcome {
+async function save(subscription: PushSubscription): Promise<SaveOutcome> {
+  const json = subscription.toJSON()
+  const result = await subscribeToPush({
+    endpoint: subscription.endpoint,
+    p256dh: json.keys?.p256dh ?? '',
+    auth: json.keys?.auth ?? '',
+  })
   if ('data' in result) return 'subscribed'
   return result.error === UNSUPPORTED_PUSH_SERVICE ? 'unsupported' : 'failed'
 }
 
 /**
- * Subscribes this device under `vapidPublicKey` and saves it. An unsaved browser
- * subscription (the save refused or rejected) is dropped: kept, it
- * would look subscribed until a load that reaches the server finds it has no row.
+ * Drops a subscription that is not to be kept. A failed drop changes nothing the
+ * caller can act on; it is retried once, so the next load has nothing to put right.
+ */
+async function drop(subscription: PushSubscription): Promise<void> {
+  await subscription.unsubscribe().catch(() => subscription.unsubscribe().catch(() => false))
+}
+
+/**
+ * Subscribes this device under `vapidPublicKey` and saves it; a save that
+ * rejects is thrown, the caller's to report. An unsaved browser subscription is
+ * dropped: kept, it would look subscribed until a load that reaches the server
+ * finds it has no row. Taken off push meanwhile, the device ends unsubscribed.
  */
 async function subscribeAndSave(
   registration: ServiceWorkerRegistration,
   vapidPublicKey: string,
 ): Promise<SaveOutcome> {
+  if (isRemoved()) return 'failed'
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: base64UrlToBytes(vapidPublicKey),
   })
 
-  const json = subscription.toJSON()
-  const saved = await subscribeToPush({
-    endpoint: subscription.endpoint,
-    p256dh: json.keys?.p256dh ?? '',
-    auth: json.keys?.auth ?? '',
-  }).then(saveOutcome, noticeElse('failed' as const))
-  // A failed drop changes nothing the caller can act on: the save still failed.
-  // It is retried once, so the next load has nothing to put right.
-  if (saved !== 'subscribed')
-    await subscription.unsubscribe().catch(() => subscription.unsubscribe().catch(() => false))
-  return saved
+  let saved: SaveOutcome = 'failed'
+  try {
+    if (!isRemoved()) saved = await save(subscription)
+  } catch (error) {
+    await drop(subscription)
+    throw error
+  }
+  if (saved === 'subscribed' && !isRemoved()) return saved
+  await drop(subscription)
+  if (saved !== 'subscribed') return saved
+  // Saved after the removal deleted the row, or tried to. Quiet once the session
+  // has ended: the row is then pruned at the push service's 410.
+  await unsubscribeFromPush(subscription.endpoint).catch(noticeStaleBuild)
+  return 'failed'
 }
 
 /**
@@ -189,7 +241,10 @@ async function removeSubscription(registration: ServiceWorkerRegistration): Prom
   }
 }
 
-/** What the browser holds, checked against the key and the server's row, renewed if need be. */
+/**
+ * What the browser holds, checked against the key and the server's row, renewed
+ * if need be. Nobody asked for it, so an ended session shows no notice.
+ */
 async function checkedState(
   registration: ServiceWorkerRegistration,
   vapidPublicKey: string,
@@ -198,8 +253,13 @@ async function checkedState(
   if (!subscription) return 'inactive'
 
   try {
-    if (sameKey(subscription.options.applicationServerKey, vapidPublicKey)) {
-      const status = await deviceStatus(subscription.endpoint)
+    const current = sameKey(subscription.options.applicationServerKey, vapidPublicKey)
+    const status = current && !isRemoved() ? await deviceStatus(subscription.endpoint) : null
+    if (isRemoved()) {
+      await removeSubscription(registration)
+      return 'inactive'
+    }
+    if (current) {
       // Dropped only on a plain "not saved": with no answer, nothing changes.
       if (!status || status.saved) return 'active'
       // No row to send to, so its endpoint may be dead, or saved for someone
@@ -212,13 +272,13 @@ async function checkedState(
       // Removed before the save, so a reused endpoint keeps its new row. A
       // refused or rejected removal is left as an orphan row (the server prunes
       // 404/410 rows when it sends) and must not strand the device without push.
-      await unsubscribeFromPush(subscription.endpoint).catch(noticeThen(undefined))
+      await unsubscribeFromPush(subscription.endpoint).catch(noticeStaleBuild)
     }
     const saved = await subscribeAndSave(registration, vapidPublicKey)
     if (saved === 'unsupported') return 'unsupported'
     return saved === 'subscribed' ? 'active' : 'inactive'
   } catch (error) {
-    noticeActionError(error)
+    noticeStaleBuild(error)
     return 'inactive'
   }
 }
@@ -237,14 +297,19 @@ export function usePushSubscription(): PushSubscriptionControls {
   async function subscribe(vapidPublicKey: string): Promise<PushSubscribeOutcome> {
     if (!isSupported) return 'unsupported'
 
+    // Before any wait, so a removal that comes later still counts.
+    setRemoved(false)
     const permission = await Notification.requestPermission()
     if (permission !== 'granted') return 'denied'
 
     try {
       const registration = await readyRegistration()
       if (!registration) return 'unavailable'
-      const saved = await exclusively(() => subscribeAndSave(registration, vapidPublicKey))
-      return saved === NOTICED ? 'noticed' : saved
+      return await exclusively(
+        () => subscribeAndSave(registration, vapidPublicKey),
+        SUBSCRIBE_LOCK_WAIT_MS,
+        async (): Promise<SaveOutcome> => 'failed',
+      )
     } catch (error) {
       return noticeActionError(error) ? 'noticed' : 'failed'
     }
@@ -270,8 +335,11 @@ export function usePushSubscription(): PushSubscriptionControls {
   async function unsubscribe(): Promise<void> {
     if (!isSupported) return
 
-    const registration = await readyRegistration()
-    if (!registration) return
+    // Before any wait: it also stops a renewal that holds no subscription yet.
+    setRemoved(true)
+    // Not `ready`, which can take seconds: with no worker there is nothing to remove.
+    const registration = await navigator.serviceWorker.getRegistration()
+    if (!registration || !(await registration.pushManager.getSubscription())) return
     // Capped: a sign-out waits on this.
     await exclusively(() => removeSubscription(registration), UNSUBSCRIBE_LOCK_WAIT_MS)
   }

@@ -5,6 +5,7 @@ import { signOut } from 'next-auth/react'
 import { unstable_rethrow } from 'next/navigation'
 import { usePushSubscription } from '@/hooks/use-push-subscription'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { inTime } from '@/lib/in-time'
 import { toast } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 
@@ -26,30 +27,37 @@ interface SignOutFormProps {
   readonly children: React.ReactNode
 }
 
-/** `work`'s answer, or false once `ms` runs out; `work` itself runs on. */
-async function inTime(work: Promise<boolean>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), ms)
-  })
-  try {
-    return await Promise.race([work, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
+/**
+ * The failure notice on screen, whichever form showed it: /me has two at desktop
+ * width. Its id is new each time: Sonner loses a toast shown again under an id
+ * that is still fading out, as after a retry that fails at once.
+ */
+let failureNotice: string | number | null = null
+/** Whether a form's sign-out landed since the last attempt began. */
+let signedOut = false
+
+function dismissFailure(): void {
+  if (failureNotice !== null) toast.dismiss(failureNotice)
+  failureNotice = null
+}
+
+/** `route`'s answer; a sign-out, even one landing after its cap, takes the failure notice away. */
+async function landed(route: () => Promise<boolean>): Promise<boolean> {
+  if (!(await route())) return false
+  signedOut = true
+  dismissFailure()
+  return true
 }
 
 /**
- * Removes this device's subscription through `unsubscribe`, only when there is
- * one: `getRegistration` answers at once, where the hook's wait on `ready` can
- * take seconds. True once settled, failed or not: a failure never stops the
- * sign-out. A server row left behind is pruned at the push service's 410 only if
- * the browser's half worked; with both refused, this device can still be reminded.
+ * Takes this device off push through `unsubscribe`. True once settled, failed or
+ * not: a failure never stops the sign-out. A server row left behind is pruned at
+ * the push service's 410 only if the browser's half worked; with both refused,
+ * this device can still be reminded until the app is next opened signed in here.
  */
 async function removalSettled(unsubscribe: () => Promise<void>): Promise<boolean> {
   try {
-    const registration = await navigator.serviceWorker.getRegistration()
-    if (await registration?.pushManager.getSubscription()) await unsubscribe()
+    await unsubscribe()
   } catch (error) {
     noticeActionError(error)
   }
@@ -107,25 +115,10 @@ export function SignOutForm({
   const [signingOut, setSigningOut] = React.useState(false)
   // The state is a render behind: a second press in the same moment reads this.
   const busy = React.useRef(false)
-  const signedOut = React.useRef(false)
-  // The failure notice's own id, new each time: Sonner loses a toast shown again
-  // under an id that is still fading out, as after a retry that fails at once.
-  const failureNotice = React.useRef<string | number | null>(null)
-
-  function dismissFailure(): void {
-    if (failureNotice.current !== null) toast.dismiss(failureNotice.current)
-  }
-
-  /** `route`'s answer; a sign-out, even one landing after its cap, takes the failure notice away. */
-  async function landed(route: () => Promise<boolean>): Promise<boolean> {
-    if (!(await route())) return false
-    signedOut.current = true
-    dismissFailure()
-    return true
-  }
 
   async function removeThenSignOut(): Promise<void> {
     dismissFailure()
+    signedOut = false
     let noticed = false
     async function signedOutByAction(): Promise<boolean> {
       try {
@@ -151,10 +144,8 @@ export function SignOutForm({
     }
     busy.current = false
     setSigningOut(false)
-    if (noticed || signedOut.current) return
-    failureNotice.current = toast.error(
-      'Could not sign you out. Check your connection and try again.',
-    )
+    if (noticed || signedOut) return
+    failureNotice = toast.error('Could not sign you out. Check your connection and try again.')
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
