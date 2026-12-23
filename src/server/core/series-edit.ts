@@ -21,7 +21,8 @@ import {
   updateSeriesOccurrencesSchema,
   type SeriesOccurrenceFields,
 } from '@/lib/schemas/event-bulk'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
+import { BASE_SLOT, type DayVariant } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
   MINUTES_PER_HOUR,
@@ -31,17 +32,20 @@ import {
   wallClockToUtc,
   zonedWallClock,
 } from '@/lib/series-generation'
-import { WEEKDAY_ONLY_KEYS, shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
+import { shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
+import { daySlots, slotClash, variantAt, type StartAndLength } from '@/lib/series-slots'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
-  onWeekday,
+  atWeekdaySlot,
+  mergeSentVariants,
   rebuildSeriesWeekday,
   ruleAsRead,
   ruleWriteHeld,
   seriesWriteFailure,
   type DayFill,
   type SeriesRow,
+  type WeekdaySlot,
 } from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -145,6 +149,40 @@ function ruleSecondsOf(
   )
 }
 
+/** What a series' rows are timed by: its own time, its others and its variants. */
+type SeriesTimes = Pick<SeriesRow, 'startMinutes' | 'durationMin' | 'dayVariants' | 'slots'>
+
+/** The variants of one time of the day (cybond-specs#58): slot 0 is the series' own. */
+function variantsOf(series: SeriesTimes, slot: number): DayVariant[] {
+  return series.dayVariants.filter((variant) => (variant.slot ?? BASE_SLOT) === slot)
+}
+
+/** `of` read for a row's own time (`series_slot`); the series' alone when it has no other. */
+function perSlot(
+  series: SeriesTimes,
+  of: (time: StartAndLength, variants: readonly DayVariant[]) => number | SQL,
+): number | SQL {
+  const own = of(series, variantsOf(series, BASE_SLOT))
+  if (series.slots.length === 0) return own
+  const whens = series.slots
+    .map(
+      (time) => sql` WHEN ${time.slot}::int THEN ${of(time, variantsOf(series, time.slot))}::int`,
+    )
+    .reduce((all, when) => sql`${all}${when}`)
+  return sql`(CASE ${events.seriesSlot}${whens} ELSE ${own}::int END)`
+}
+
+/** One row's time as the rule has it: its slot's on `weekday`, else the series' own. */
+function ruleTimeOf(series: SeriesTimes, weekday: number, seriesSlot: number): StartAndLength {
+  const extra = series.slots.find(({ slot }) => slot === seriesSlot)
+  const own = extra ?? series
+  const variant = variantAt(series.dayVariants, weekday, extra?.slot ?? BASE_SLOT)
+  return {
+    startMinutes: variant?.startMinutes ?? own.startMinutes,
+    durationMin: variant?.durationMin ?? own.durationMin,
+  }
+}
+
 // A row's own length in seconds, as a plain move keeps it (#853). A row whose
 // end is where generation ends its weekday's rule length from its start (#584,
 // `slotEnd`) keeps that length: a spring-forward gap that swallows an end
@@ -169,18 +207,29 @@ const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
 function occurrenceFill(
   fields: SeriesOccurrenceFields,
   zone: string,
-  variants: readonly DayVariant[],
+  series: SeriesTimes,
 ): PgUpdateSetSource<typeof events> {
   const fill: PgUpdateSetSource<typeof events> = { ...fields }
   for (const key of VARIANT_FILL_KEYS) {
     const value = fields[key]
-    const kept = variants.flatMap((variant) =>
-      variant[key] === undefined ? [] : [sql` WHEN ${variant.weekday}::int THEN ${events[key]}`],
-    )
-    if (value === undefined || kept.length === 0) continue
+    const owners = series.dayVariants.filter((variant) => variant[key] !== undefined)
+    const named = key === 'title' ? series.slots.filter(({ title }) => title !== undefined) : []
+    if (value === undefined || owners.length + named.length === 0) continue
     const given = key === 'details' ? sql`${JSON.stringify(value)}::jsonb` : sql`${value}`
-    const whens = kept.reduce((all, when) => sql`${all}${when}`)
-    fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${whens} ELSE ${given} END`
+    const joined = (whens: readonly SQL[]): SQL => whens.reduce((all, when) => sql`${all}${when}`)
+    if (series.slots.length === 0) {
+      const whens = owners.map(({ weekday }) => sql` WHEN ${weekday}::int THEN ${events[key]}`)
+      fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${joined(whens)} ELSE ${given} END`
+      continue
+    }
+    // Several times a day (cybond-specs#58): the variant of the row's own
+    // time, or that time's own title, is what keeps it.
+    const kept = [
+      ...owners.map(({ weekday, slot = BASE_SLOT }) => atWeekdaySlot(zone, { weekday, slot })),
+      ...named.map(({ slot }) => eq(events.seriesSlot, slot)),
+    ]
+    const whens = kept.map((own) => sql` WHEN ${own} THEN ${events[key]}`)
+    fill[key] = sql`CASE${joined(whens)} ELSE ${given} END`
   }
   return fill
 }
@@ -203,21 +252,19 @@ function wallLength(zone: string, start: Date, end: Date): number {
 // minutes is a plain move. Any other row: its wall-clock span (`wallLength`).
 function editedLength(
   zone: string,
-  series: Pick<SeriesRow, 'startMinutes' | 'durationMin' | 'dayVariants'>,
+  series: SeriesTimes,
+  seriesSlot: number,
   start: Date,
   end: Date,
 ): number {
   const own = zonedWallClock(zone, start)
   const weekday = localWeekday(own.year, own.month, own.day)
-  const ruleMinutes = slotMinutesOn(series, weekday)
+  const { startMinutes: ruleMinutes, durationMin } = ruleTimeOf(series, weekday, seriesSlot)
   const hour = Math.floor(ruleMinutes / MINUTES_PER_HOUR)
   const minute = ruleMinutes % MINUTES_PER_HOUR
   const onRule =
     wallClockToUtc(zone, own.year, own.month, own.day, hour, minute, 0, 0).getTime() ===
     start.getTime()
-  const durationMin =
-    series.dayVariants.find((variant) => variant.weekday === weekday)?.durationMin ??
-    series.durationMin
   const generated = onRule
     ? slotEnd(zone, own, hour, minute, durationMin, start)
     : slotEnd(zone, own, own.hour, own.minute, durationMin, start)
@@ -416,6 +463,7 @@ export async function updateSeriesOccurrencesFor(
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      seriesSlot: events.seriesSlot,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -438,6 +486,7 @@ export async function updateSeriesOccurrencesFor(
       timeZone: eventSeries.timeZone,
       until: eventSeries.until,
       dayVariants: eventSeries.dayVariants,
+      slots: eventSeries.slots,
       fixed: eventSeries.fixed,
       mergedIntoId: eventSeries.mergedIntoId,
     })
@@ -449,7 +498,7 @@ export async function updateSeriesOccurrencesFor(
   // merged series. Its writes below hold the rule as read, whose end a merge sets.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const variants = series.dayVariants
+  const ownsTimes = series.dayVariants.length > 0 || series.slots.length > 0
 
   const now = new Date()
   const targets = and(
@@ -472,7 +521,8 @@ export async function updateSeriesOccurrencesFor(
         ? null
         : typedSlotMove(
             zone,
-            slotMinutesOn(series, wallClockDay(zone, edited.startAt).weekday),
+            ruleTimeOf(series, wallClockDay(zone, edited.startAt).weekday, edited.seriesSlot)
+              .startMinutes,
             edited.startAt,
             start,
             wallClockSlot,
@@ -498,18 +548,18 @@ export async function updateSeriesOccurrencesFor(
       const plainMove =
         edited.endAt !== null &&
         Math.round(
-          editedLength(zone, series, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE,
+          editedLength(zone, series, edited.seriesSlot, edited.startAt, edited.endAt) /
+            SECONDS_PER_MINUTE,
         ) === Math.round(length / SECONDS_PER_MINUTE)
-      const rulePatch =
-        variants.length > 0
-          ? shiftVariantRule(series, move, plainMove)
-          : shiftSeriesRule(series, move, plainMove)
+      const rulePatch = ownsTimes
+        ? shiftVariantRule(series, move, plainMove)
+        : shiftSeriesRule(series, move, plainMove)
       // A monthly or yearly rule cannot follow a move to another day, nor can
       // a weekday's variant: the edited event moved to another day, or it
       // stays on its own and the shift takes another weekday's time (or the
       // series') past midnight.
       if (rulePatch === null) {
-        if (variants.length === 0) return { error: SERIES_DAYS_ERROR }
+        if (!ownsTimes) return { error: SERIES_DAYS_ERROR }
         const crossed = localDayKeys(zone, [start.getTime(), edited.startAt.getTime()]).size > 1
         return { error: crossed ? SERIES_VARIANT_DAYS_ERROR : SERIES_VARIANT_SLOT_ERROR }
       }
@@ -527,11 +577,19 @@ export async function updateSeriesOccurrencesFor(
       // it; the edited row is read at its own, so it lands where it was dropped.
       // A typed slot's shift runs from the edited row's rule time (#616), so
       // that row is read the same way as the rest and lands on the typed slot.
-      // Each row's own weekday's slot: a variant's start where it names one.
-      const ruleMinutes = ruleMinutesOf(events.startAt, zone, series.startMinutes, variants)
+      // Each row's own time of its weekday (cybond-specs#58): a variant's
+      // start where it names one.
+      const ruleMinutes = perSlot(series, (own, variants) =>
+        ruleMinutesOf(events.startAt, zone, own.startMinutes, variants),
+      )
+      const ownVariants = variantsOf(series, BASE_SLOT)
       const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
       const rowLength = plainMove
-        ? ownLength(zone, ruleMinutes, ruleSecondsOf(zone, series.durationMin, variants))
+        ? ownLength(
+            zone,
+            ruleMinutes,
+            perSlot(series, (own, variants) => ruleSecondsOf(zone, own.durationMin, variants)),
+          )
         : length
       const from =
         typed !== null
@@ -600,7 +658,7 @@ export async function updateSeriesOccurrencesFor(
                 ruleWallClock(
                   eventSeries.startsAt,
                   zone,
-                  ruleMinutesOf(eventSeries.startsAt, zone, series.startMinutes, variants),
+                  ruleMinutesOf(eventSeries.startsAt, zone, series.startMinutes, ownVariants),
                 ),
                 zone,
                 shift,
@@ -609,7 +667,12 @@ export async function updateSeriesOccurrencesFor(
                 ruleWallClock(
                   eventSeries.generatedThrough,
                   zone,
-                  ruleMinutesOf(eventSeries.generatedThrough, zone, series.startMinutes, variants),
+                  ruleMinutesOf(
+                    eventSeries.generatedThrough,
+                    zone,
+                    series.startMinutes,
+                    ownVariants,
+                  ),
                 ),
                 zone,
                 shift,
@@ -659,7 +722,7 @@ export async function updateSeriesOccurrencesFor(
   }
   const occurrences = db
     .update(events)
-    .set({ ...occurrenceFill(fields, zone, variants), ...time, ...rearm, updatedAt: now })
+    .set({ ...occurrenceFill(fields, zone, series), ...time, ...rearm, updatedAt: now })
     .where(writable)
     .returning({ id: events.id })
   const seriesValues = { ...fields, ...rule }

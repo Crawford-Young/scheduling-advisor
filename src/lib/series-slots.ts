@@ -126,3 +126,16 @@ export function slotDays(rule: SlotRule, slot: number): readonly number[] {
 export function nextSlotNumber(taken: Iterable<number>): number {
   return Math.max(BASE_SLOT, ...taken) + 1
 }
+
+/** Whether a variant names a field of its own, not only the weekday and slot it stands for. */
+export function ownsAField(variant: object): boolean {
+  return Object.entries(variant).some(
+    ([key, value]) => key !== 'weekday' && key !== 'slot' && value !== undefined,
+  )
+}
+
+/** When one time of the day starts and how long it is. */
+export interface StartAndLength {
+  readonly startMinutes: number
+  readonly durationMin: number
+}

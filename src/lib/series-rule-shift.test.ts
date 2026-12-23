@@ -339,6 +339,7 @@ describe('shiftVariantRule — day variants', () => {
     return {
       ...rule({ weekdays: [MONDAY, WEDNESDAY] }),
       dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 540, durationMin: 45 }],
+      slots: [],
       ...overrides,
     }
   }

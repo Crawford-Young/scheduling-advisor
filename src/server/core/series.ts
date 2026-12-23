@@ -39,6 +39,7 @@ import {
 import {
   daySlots,
   nextSlotNumber,
+  ownsAField,
   ruleWeekdays,
   slotRunsOn,
   slotsOnRuleDays,
@@ -342,10 +343,6 @@ export function mergeSentVariants(
   stored: readonly DayVariant[],
   sent: readonly DayVariant[] = [],
 ): DayVariant[] {
-  const ownsAField = (variant: DayVariant): boolean =>
-    Object.entries(variant).some(
-      ([key, value]) => key !== 'weekday' && key !== 'slot' && value !== undefined,
-    )
   return [
     ...stored.filter((variant) => !sent.some((other) => sameDaySlot(variant, other))),
     ...sent.filter(ownsAField),
