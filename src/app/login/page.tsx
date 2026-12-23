@@ -18,7 +18,7 @@ export const metadata: Metadata = publicPageMetadata({
   path: '/login',
   title: 'Sign in | Cybond',
   description:
-    'Sign in to Cybond with your Google account or a passkey. Signing in with Google shares only your name, email address and profile image, never your calendar.',
+    'Sign in to Cybond. Signing in with Google shares only your name, email address and profile image, never your calendar.',
 })
 
 // Each line must stay true to the code (cybond-specs#16): Cy plans around
@@ -121,12 +121,12 @@ export default async function LoginPage({
             </svg>
             Continue with Google
           </MagneticButton>
-          {/* True to the code: sign-in asks only for `openid email profile`;
+          {/* True to the code: Google sign-in asks only for `openid email profile`;
               calendar access is the separate connect flow
               (docs/agents/auth-and-google.md). Change this when that changes. */}
           <p className="text-muted-foreground text-center text-xs leading-relaxed">
-            Signing in shares your name, email address and profile photo. Google asks about your
-            calendar only if you connect it later.
+            Signing in with Google shares your name, email address and profile photo. Google asks
+            about your calendar only if you connect it later.
           </p>
         </form>
         <PasskeySignIn target={callbackUrl} />

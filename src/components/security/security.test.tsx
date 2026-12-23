@@ -104,6 +104,10 @@ describe('PasskeyList', () => {
         .getAllByRole('listitem')
         .map((item) => item.textContent),
     ).toEqual(CODES)
+    // Someone who signs in another way than Google reads this too.
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
+      /^If you lose your device, sign in and use one of these instead of your passkey or app\./,
+    )
     // A second Enter must not close them unread.
     expect(button('Copy codes')).toHaveFocus()
     await user.keyboard('{Escape}')

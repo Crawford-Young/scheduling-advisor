@@ -113,7 +113,7 @@ describe('LoginPage', () => {
     render(await loginPage())
     expect(
       screen.getByText(
-        'Signing in shares your name, email address and profile photo. Google asks about your calendar only if you connect it later.',
+        'Signing in with Google shares your name, email address and profile photo. Google asks about your calendar only if you connect it later.',
       ),
     ).toBeInTheDocument()
   })
@@ -201,7 +201,7 @@ describe('LoginPage', () => {
       await loginPage({ error: 'account_not_linked', callbackUrl: '/calendar' }),
     )
     const alert = screen.getByRole('alert')
-    expect(alert).toHaveTextContent('with a different Google account')
+    expect(alert).toHaveTextContent('does not use this Google account')
     const button = screen.getByRole('button', { name: 'Continue with Google' })
     expect(alert.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(container.querySelector('input[name="callbackUrl"]')).toHaveValue('/calendar')
@@ -230,7 +230,7 @@ describe('login metadata', () => {
   it('has its own title and a full-sentence description', () => {
     expect(metadata.title).toBe('Sign in | Cybond')
     expect(metadata.description).toBe(
-      'Sign in to Cybond with your Google account or a passkey. Signing in with Google shares only your name, email address and profile image, never your calendar.',
+      'Sign in to Cybond. Signing in with Google shares only your name, email address and profile image, never your calendar.',
     )
   })
 

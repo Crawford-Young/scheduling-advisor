@@ -3,7 +3,10 @@ import { loginErrorMessage } from './login-error'
 
 describe('loginErrorMessage', () => {
   it('names the two refusals a person can do something about', () => {
-    expect(loginErrorMessage('account_not_linked')).toContain('a different Google account')
+    // The account that holds the address may have no Google sign-in at all.
+    expect(loginErrorMessage('account_not_linked')).toBe(
+      'An account with this email address already exists, and it does not use this Google account. Sign in the way you did before.',
+    )
     expect(loginErrorMessage('email_not_verified')).toContain('Verify it with Google')
   })
 

@@ -18,6 +18,13 @@ describe('TermsPage', () => {
     expect(screen.getByRole('heading', { name: /governing law/i })).toBeInTheDocument()
   })
 
+  it('describes an account without naming one way to sign in', () => {
+    render(<TermsPage />)
+    const account = screen.getByRole('heading', { name: 'Your account' }).parentElement!
+    expect(account.textContent).toContain('An account is created the first time you sign in.')
+    expect(account.textContent).toContain('the Google account or email inbox you sign in with')
+  })
+
   it('links back to the privacy policy', () => {
     render(<TermsPage />)
     expect(screen.getByRole('link', { name: /privacy policy/i })).toHaveAttribute(

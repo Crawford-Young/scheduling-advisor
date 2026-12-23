@@ -20,10 +20,10 @@ export const metadata: Metadata = { title: 'Security | Cybond' }
 
 const STILL_SIGNED_IN =
   'Devices signed in now stay signed in. If you lost one, sign it out under Signed-in devices.'
-const ONE_STEP_LEFT = `It is your only second step. Signing in will need just your Google account, and your recovery codes stop working. ${STILL_SIGNED_IN}`
+const ONE_STEP_LEFT = `It is your only second step. Signing in will no longer ask for one, and your recovery codes stop working. ${STILL_SIGNED_IN}`
 const MORE_LEFT = `You can no longer sign in with it. ${STILL_SIGNED_IN}`
 const TURNS_ON =
-  'Once you add a passkey or an app, signing in with Google asks for it too. Your other devices ask for it the next time you use them.'
+  'Once you add a passkey or an app, signing in asks for it too. Your other devices ask for it the next time you use them.'
 const ONLY_A_PASSKEY = 'Your passkey is your only second step. Add an app too, in case you lose it.'
 
 /**
@@ -73,7 +73,7 @@ export default async function SecurityPage(): Promise<React.JSX.Element> {
         <SettingsSection
           id="authenticator"
           title="Authenticator app"
-          description="An app on your phone shows a code, asked for after you sign in with Google."
+          description="An app on your phone shows a code, asked for when you sign in without a passkey."
         >
           {passkeys.length === 1 && authenticator === null && (
             <p className="text-foreground mb-2 text-sm">{ONLY_A_PASSKEY}</p>

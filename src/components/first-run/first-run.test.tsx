@@ -91,6 +91,11 @@ describe('FirstRun step 1: name, username, photo', () => {
     expect(screen.getByText('Photo from your Google account')).toBeInTheDocument()
   })
 
+  it('says nothing of a Google photo to someone who has none', () => {
+    renderFirstRun({ profile: { ...PROPS.profile, image: null } })
+    expect(screen.queryByText(/Google/)).not.toBeInTheDocument()
+  })
+
   it('Next with nothing changed saves nothing and moves to step 2, focusing its heading', async () => {
     const { user } = renderFirstRun()
     await user.click(screen.getByRole('button', { name: 'Next' }))

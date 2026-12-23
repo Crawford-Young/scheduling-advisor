@@ -66,6 +66,33 @@ describe('PrivacyPage', () => {
     expect(screen.getAllByText(/Google account/i).length).toBeGreaterThan(0)
   })
 
+  it('ties what Google shares to signing in with Google', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByText('Account information.').parentElement!.textContent).toMatch(
+      /Signing in with your Google account gives Cybond only your name, email address, and profile image/,
+    )
+    expect(googleSection().textContent).toMatch(/three cases: when you sign in with Google,/)
+    expect(bullet('Data accessed.')).toMatch(/Signing in with Google gives Cybond your name/)
+  })
+
+  it('says what a sign-in email uses, who sends it and what is kept', () => {
+    render(<PrivacyPage />)
+    const email = screen.getByText('Account email.').parentElement!.textContent
+    expect(email).toMatch(/If you ask for a code to sign in with, or to reset a lost second step/)
+    expect(email).toMatch(/through Resend, which receives your email address and the text/)
+    expect(email).toMatch(/keeps a sign-in code only as a hash, without your address/)
+    expect(email).toMatch(/counts them for a few hours under a hash of the address/)
+  })
+
+  it('lists the cookie of a browser that asked for a sign-in code', () => {
+    render(<PrivacyPage />)
+    const cookies = screen.getByRole('heading', { name: 'Cookies' }).parentElement!
+    const entry = within(cookies).getByText('Sign-in code cookie.').parentElement!.textContent
+    expect(entry).toContain('__Host-cy_sign_in')
+    expect(entry).toMatch(/holds the address you typed/)
+    expect(entry).toMatch(/ten minutes at most/)
+  })
+
   it('lists the time zone cookie among the cookies it sets', () => {
     render(<PrivacyPage />)
     const cookies = screen.getByRole('heading', { name: 'Cookies' }).parentElement!

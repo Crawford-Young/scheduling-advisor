@@ -85,7 +85,9 @@ describe('SecurityPage', () => {
       'href',
       '/settings#security',
     )
-    expect(screen.getByText(/signing in with Google asks for it too/)).toBeInTheDocument()
+    expect(screen.getByText(/signing in asks for it too/)).toBeInTheDocument()
+    expect(screen.getByText(/asked for when you sign in without a passkey\./)).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/Google/)
     expect(propsOf('passkeys')).toMatchObject({ passkeys: [] })
     expect(propsOf('app')).toMatchObject({ detail: null })
     expect(screen.queryByRole('region', { name: 'Recovery codes' })).not.toBeInTheDocument()
@@ -143,6 +145,7 @@ describe('SecurityPage', () => {
     vi.mocked(listPasskeys).mockResolvedValue([PASSKEY])
     const { unmount } = render(await SecurityPage())
     expect(propsOf('passkeys')['removal']).toMatch(/only second step.*recovery codes stop working/)
+    expect(propsOf('passkeys')['removal']).not.toMatch(/Google/)
     unmount()
     vi.mocked(authenticatorSince).mockResolvedValue(WHEN)
     render(await SecurityPage())

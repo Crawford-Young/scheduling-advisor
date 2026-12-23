@@ -4,7 +4,7 @@ const DECLINED = 'access_denied'
 const MESSAGES: ReadonlyMap<string, string> = new Map([
   [
     'account_not_linked',
-    'An account with this email address already exists, with a different Google account. Sign in with that one.',
+    'An account with this email address already exists, and it does not use this Google account. Sign in the way you did before.',
   ],
   [
     'email_not_verified',
