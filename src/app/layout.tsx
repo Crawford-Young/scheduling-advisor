@@ -1,25 +1,16 @@
 import type { Metadata } from 'next'
-import { Geist, Geist_Mono } from 'next/font/google'
 import './globals.css'
+import { FONT_VARIABLES_CLASS } from './fonts'
 import { ThemeProvider } from '@/components/providers/theme-provider'
 import { BrowserErrorReporter } from '@/components/providers/browser-error-reporter'
 import { Analytics } from '@vercel/analytics/next'
 import { SpeedInsights } from '@vercel/speed-insights/next'
 import { INTRO_GATE_SCRIPT } from '@/lib/intro-preference'
 import { SITE_URL } from '@/lib/site-routes'
+import { DEFAULT_THEME, THEME_STORAGE_KEY } from '@/lib/theme'
 import { ADSENSE_ACCOUNT_META } from '@/lib/adsense'
 import { Toaster } from '@/lib/ui'
 import { TOAST_DESKTOP_BOTTOM, TOAST_MOBILE_BOTTOM } from '@/lib/tab-bar'
-
-const geistSans = Geist({
-  variable: '--font-geist-sans',
-  subsets: ['latin'],
-})
-
-const geistMono = Geist_Mono({
-  variable: '--font-geist-mono',
-  subsets: ['latin'],
-})
 
 // Analytics and Speed Insights load debug scripts from va.vercel-scripts.com under `next dev`,
 // which the CSP script-src blocks; production loads them same-origin from /_vercel/*, which
@@ -49,7 +40,7 @@ export default async function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${FONT_VARIABLES_CLASS} h-full antialiased`}
     >
       <head>
         {/* Decides the intro splash before first paint (#128); the splash
@@ -58,7 +49,13 @@ export default async function RootLayout({
       </head>
       <body className="bg-background text-foreground flex min-h-full flex-col">
         <BrowserErrorReporter />
-        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
+        <ThemeProvider
+          attribute="class"
+          defaultTheme={DEFAULT_THEME}
+          storageKey={THEME_STORAGE_KEY}
+          enableSystem
+          disableTransitionOnChange
+        >
           {children}
           {/* The one Toaster, so a notice also shows on public pages such as /login and
               /oauth/consent; phone toasts float above the (app) tab bar, wider ones

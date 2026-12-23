@@ -5,6 +5,13 @@ import { describe, expect, it } from 'vitest'
 import TermsPage, { metadata } from './page'
 
 describe('TermsPage', () => {
+  it('links back home with a full 44px tap target', () => {
+    render(<TermsPage />)
+    const back = screen.getByRole('link', { name: 'Back to Cybond' })
+    expect(back).toHaveAttribute('href', '/')
+    expect(back).toHaveClass('inline-flex', 'min-h-11', 'items-center')
+  })
+
   it('renders the terms heading', () => {
     render(<TermsPage />)
     expect(screen.getByRole('heading', { name: /terms of service/i, level: 1 })).toBeInTheDocument()

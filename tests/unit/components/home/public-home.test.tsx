@@ -4,6 +4,37 @@ import { describe, expect, it } from 'vitest'
 
 import { PublicHome } from '@/components/home/public-home'
 
+const CREST_LOBES = 4
+
+const CARD_DISCLOSURES: readonly (readonly [string, readonly string[]])[] = [
+  [
+    'Sign-in only',
+    [
+      'Signing in with Google asks only for your name, email address and profile image. It never asks for access to your calendar.',
+    ],
+  ],
+  [
+    'Optional connect',
+    [
+      'Connecting Google Calendar is optional and separate from sign-in. You start it yourself, from Settings or when Cy needs it to add an event, and Google asks for your consent again, for this permission:',
+      'See, create, change, and delete events on Google calendars you own — used to add an event to your primary Google Calendar when you accept a time Cy suggests.',
+      'Importing events from Google Calendar is a further option you turn on in Settings. It asks for two more permissions, both read-only:',
+      'View events on all your calendars — used to read the events of the calendars you pick.',
+      "See the list of Google calendars you're subscribed to — used to show the calendars you can pick from.",
+      'Cybond then copies the events of the calendars you pick, with their title, time, location and description, into your Cybond calendar as your own private events.',
+    ],
+  ],
+  [
+    'Encrypted tokens',
+    [
+      'The tokens Google issues for this connection are encrypted at rest. Your Google Calendar data is not sold and not used for advertising.',
+      expect.stringMatching(
+        /^You can disconnect any time from Settings\. .*stops the import, and you choose whether to keep the imported events or remove the upcoming ones\. The Privacy page linked below has the details\.$/,
+      ),
+    ],
+  ],
+]
+
 function renderHome() {
   return render(<PublicHome />)
 }
@@ -20,13 +51,59 @@ describe('PublicHome', () => {
     expect(within(main).getByRole('heading', { level: 1, name: 'Cybond' })).toBeInTheDocument()
   })
 
+  it('offers the theme toggle in the top bar', () => {
+    renderHome()
+    const bar = screen.getByRole('banner')
+    expect(within(bar).getByRole('button', { name: 'Toggle theme' })).toBeInTheDocument()
+  })
+
   // dvh, not vh: on phones 100vh is the viewport with the browser toolbar
   // hidden, so a min-h-screen page always scrolls a little.
   it('fills the dynamic viewport height, not the toolbar-hidden 100vh', () => {
-    renderHome()
-    const tokens = screen.getByRole('main').className.split(/\s+/)
+    const { container } = renderHome()
+    const tokens = container.firstElementChild!.className.split(/\s+/)
     expect(tokens).toContain('min-h-dvh')
     expect(tokens).not.toContain('min-h-screen')
+  })
+
+  it('opens with a bar holding the Twin Link crest and the one sign-in link', () => {
+    renderHome()
+    const bar = screen.getByRole('banner')
+    expect(bar.querySelectorAll('[data-crest-lobe]')).toHaveLength(CREST_LOBES)
+    expect(within(bar).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login')
+    expect(screen.getByRole('main')).not.toContainElement(bar)
+  })
+
+  it('pairs the headline with a Continue with Google button that goes to /login', () => {
+    renderHome()
+    const hero = screen.getByRole('heading', { level: 1 }).closest('section') as HTMLElement
+    expect(within(hero).getByText('Bond to what matters.')).toBeInTheDocument()
+    const cta = within(hero).getByRole('link', { name: 'Continue with Google' })
+    expect(cta).toHaveAttribute('href', '/login')
+    // The solid emerald button, not the outline one.
+    expect(cta).toHaveClass('bg-primary')
+    expect(within(hero).getByRole('img', { name: /example week/i })).toBeInTheDocument()
+  })
+
+  // Served markup must be visible without JavaScript (see the component's note).
+  it('starts nothing hidden', () => {
+    const { container } = renderHome()
+    expect(container.querySelector('[style*="opacity"]')).toBeNull()
+  })
+
+  it('sorts the Google disclosures into three cards, in reading order', () => {
+    renderHome()
+    const cards = within(googleSection()).getAllByRole('heading', { level: 3 })
+    expect(cards.map((card) => card.textContent)).toEqual(CARD_DISCLOSURES.map(([title]) => title))
+  })
+
+  // Google's brand review reads these: every sentence stays word for word. The disconnect
+  // paragraph is held by its parts, so how a disconnect works can be reworded.
+  it.each(CARD_DISCLOSURES)('keeps every "%s" disclosure word for word', (title, sentences) => {
+    renderHome()
+    const heading = screen.getByRole('heading', { level: 3, name: title })
+    const items = [...heading.parentElement!.querySelectorAll('p, li')]
+    expect(items.map((item) => item.textContent)).toEqual(sentences)
   })
 
   it('has a Google Calendar h2', () => {

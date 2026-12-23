@@ -3,6 +3,7 @@ import { Bell, CalendarClock, Users } from 'lucide-react'
 import Link from 'next/link'
 
 import { signIn } from '@/auth'
+import { AppThemeToggle } from '@/components/layout/app-theme-toggle'
 import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
 import { loginCallbackTarget } from '@/lib/login-callback'
@@ -53,6 +54,8 @@ export default async function LoginPage({
   return (
     <main className="bg-background relative flex min-h-dvh flex-col items-center justify-center px-4">
       <LoginAmbient />
+      {/* z-10: on a short phone the column below reaches up here and would take the taps. */}
+      <AppThemeToggle className="absolute top-4 right-4 z-10" />
       <div className="relative flex w-full max-w-sm flex-col items-center gap-8 py-12">
         <div className="flex flex-col items-center gap-3 text-center">
           <BrandCrest className="text-accent-text size-12" />

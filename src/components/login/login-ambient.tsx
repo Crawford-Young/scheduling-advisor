@@ -1,6 +1,6 @@
 import * as React from 'react'
 
-/** Decorative background glow for the login scene — cinematic surface only. */
+/** Decorative background glow for the public home and login scenes — cinematic surfaces only. */
 export function LoginAmbient(): React.JSX.Element {
   return (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">

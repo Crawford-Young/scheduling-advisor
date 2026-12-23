@@ -1,10 +1,16 @@
 import { act, render, screen } from '@testing-library/react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useReportBoundaryError } from '@/hooks/use-report-boundary-error'
 import { noticeActionError, STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import GlobalError from './global-error'
+
+vi.mock('next/font/google', () => ({
+  Geist: () => ({ variable: 'font-geist-sans' }),
+  Geist_Mono: () => ({ variable: 'font-geist-mono' }),
+}))
 
 vi.mock('@/hooks/use-report-boundary-error', () => ({ useReportBoundaryError: vi.fn() }))
 
@@ -14,6 +20,7 @@ function makeError(): Error & { digest?: string } {
 
 afterEach(() => {
   vi.mocked(useReportBoundaryError).mockClear()
+  window.localStorage.clear()
 })
 
 describe('GlobalError', () => {
@@ -35,6 +42,20 @@ describe('GlobalError', () => {
       noticeActionError(new UnrecognizedActionError('Server Action not found'))
     })
     expect(await screen.findByText(STALE_BUILD_NOTICE)).toBeInTheDocument()
+  })
+
+  // It replaces the root layout, and with it the ThemeProvider and the font classes.
+  it.each(['light', 'dark'])('takes the stored %s theme and the fonts', (theme) => {
+    window.localStorage.setItem('theme', theme)
+    render(<GlobalError error={makeError()} reset={() => {}} />, { container: document })
+    expect(document.documentElement).toHaveClass(theme, 'font-geist-sans', 'font-geist-mono')
+    expect(document.documentElement).not.toHaveClass(theme === 'dark' ? 'light' : 'dark')
+    expect(document.documentElement.style.colorScheme).toBe(theme)
+  })
+
+  it('is dark on the server, the theme of someone who never chose one', () => {
+    const html = renderToStaticMarkup(<GlobalError error={makeError()} reset={() => {}} />)
+    expect(html).toMatch(/^<html[^>]*class="[^"]*\bdark\b/)
   })
 
   it('invokes reset on retry click', async () => {

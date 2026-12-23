@@ -15,6 +15,13 @@ function bullet(label: string): string {
 }
 
 describe('PrivacyPage', () => {
+  it('links back home with a full 44px tap target', () => {
+    render(<PrivacyPage />)
+    const back = screen.getByRole('link', { name: 'Back to Cybond' })
+    expect(back).toHaveAttribute('href', '/')
+    expect(back).toHaveClass('inline-flex', 'min-h-11', 'items-center')
+  })
+
   it('renders the policy heading', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('heading', { name: /privacy policy/i, level: 1 })).toBeInTheDocument()

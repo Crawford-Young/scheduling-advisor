@@ -25,7 +25,10 @@ function ContactLink(): React.JSX.Element {
 export default function TermsPage(): React.JSX.Element {
   return (
     <main className="mx-auto max-w-3xl px-6 py-16">
-      <Link href="/" className="text-muted-foreground text-sm underline underline-offset-4">
+      <Link
+        href="/"
+        className="text-muted-foreground inline-flex min-h-11 items-center text-sm underline underline-offset-4"
+      >
         Back to Cybond
       </Link>
 

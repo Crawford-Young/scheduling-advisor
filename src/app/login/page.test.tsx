@@ -29,6 +29,15 @@ describe('LoginPage', () => {
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
   })
 
+  it('offers the theme toggle in the top right corner', async () => {
+    render(await loginPage())
+    expect(screen.getByRole('button', { name: 'Toggle theme' })).toHaveClass(
+      'absolute',
+      'top-4',
+      'right-4',
+    )
+  })
+
   // dvh, not vh: on phones 100vh is the viewport with the browser toolbar
   // hidden, so a min-h-screen page always scrolls a little.
   it('fills the dynamic viewport height, not the toolbar-hidden 100vh', async () => {
