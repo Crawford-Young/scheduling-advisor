@@ -3533,6 +3533,26 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     expect(linkOf(free, 'gym0001')).toMatchObject({ state: 'active', seriesId: 's1' })
   })
 
+  it('counts a one-off Google names as changed, though its row holds the same fields', () => {
+    // DENTIST's own fields: Google changed something Cybond does not keep.
+    const row = event('e1', {
+      title: 'Dentist',
+      description: 'Bring the insurance card',
+      location: '12 Main St',
+      startAt: DENTIST_START,
+      endAt: new Date('2027-01-07T21:15:00Z'),
+    })
+    const p = planSync(
+      later({
+        items: [{ ...DENTIST, etag: '"changed"' }],
+        links: map([[DENTIST.id!, link(DENTIST.id!, { eventId: 'e1' })]]),
+        events: map([['e1', row]]),
+      }),
+    )
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
+    expect(p.summary).toMatchObject({ created: 0, updated: 1 })
+  })
+
   describe('an all-day override whose donor calendar sits in another zone (#751)', () => {
     // Google gives an all-day `originalStartTime` as a bare date: each calendar
     // stores that day's midnight in its own zone, so the instants differ.
