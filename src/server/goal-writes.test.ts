@@ -9,9 +9,11 @@ vi.mock('drizzle-orm', async (importOriginal) => ({
   notInArray: (col: { name: string }, vals: unknown) => ({ notIn: [col.name, vals] }),
   isNull: (col: { name: string }) => ({ isNull: col.name }),
 }))
+import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { goalTargets, goals, measures } from '@/db/schema'
 import {
+  deleteUnusedMeasure,
   KeyedMeasureNameTaken,
   replaceGoal,
   resolveKeyedMeasures,
@@ -402,5 +404,37 @@ describe('resolveKeyedMeasures', () => {
     })
     expect(result.measures).toEqual([sleep, plain])
     expect(result.targets.map((t) => t.measureId)).toEqual(['keyed', 'm-2', 'm-3'])
+  })
+})
+
+// The statements themselves, and the races, run on Postgres in
+// tests/integration/measure-delete.pg.test.ts.
+describe('deleteUnusedMeasure', () => {
+  const ROW = { id: 'm-1' }
+
+  function deleteDb(answer: unknown[][]): {
+    db: GoalWriteDb
+    batch: ReturnType<typeof vi.fn>
+    lock: ReturnType<typeof vi.fn>
+  } {
+    const batch = vi.fn().mockResolvedValue(answer)
+    const lock = vi.fn(() => 'locked select')
+    const db = {
+      select: () => ({ from: () => ({ where: () => ({ for: lock, getSQL: () => sql`x` }) }) }),
+      delete: () => ({ where: () => ({ returning: () => 'delete' }) }),
+      batch,
+    }
+    return { db: db as unknown as GoalWriteDb, batch, lock }
+  }
+
+  it.each([
+    ['deleted', [[ROW], [ROW]]],
+    ['in-use', [[ROW], []]],
+    ['not-found', [[], []]],
+  ])('answers %s from the rows the lock and the delete matched', async (outcome, answer) => {
+    const { db, batch, lock } = deleteDb(answer)
+    expect(await deleteUnusedMeasure(db, { userId: 'user-1', measureId: 'm-1' })).toBe(outcome)
+    expect(lock).toHaveBeenCalledWith('update')
+    expect(batch).toHaveBeenCalledWith(['locked select', 'delete'])
   })
 })

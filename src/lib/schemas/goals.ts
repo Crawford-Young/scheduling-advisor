@@ -284,6 +284,7 @@ export const setGoalShareLevelSchema = z.strictObject({
   shareLevel: z.enum(GOAL_SHARE_CHOICES),
 })
 export const deleteMeasureEntrySchema = z.strictObject({ id: z.guid() })
+export const deleteMeasureSchema = z.strictObject({ id: z.guid() })
 
 /** Links a series (a habit) to a goal; `promptMeasureId` is what its check-in asks for. */
 export const linkSeriesSchema = z.strictObject({

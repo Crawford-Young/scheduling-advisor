@@ -27,6 +27,7 @@ vi.mock('@/db/schema', () => ({
     title: 'eventSeries.title',
     description: 'eventSeries.description',
     tracked: 'eventSeries.tracked',
+    mergedIntoId: 'eventSeries.mergedIntoId',
   },
   conversations: {
     id: 'conversations.id',
@@ -118,6 +119,11 @@ describe('globalSearch', () => {
     expect(vi.mocked(eq)).toHaveBeenCalledWith('eventSeries.tracked', true)
     expect(vi.mocked(ilike)).toHaveBeenCalledWith('eventSeries.title', '%dinner%')
     expect(vi.mocked(ilike)).toHaveBeenCalledWith('eventSeries.description', '%dinner%')
+  })
+
+  it('never finds a series merged into another (cybond-specs#57)', async () => {
+    await globalSearch({ query: 'dinner' })
+    expect(vi.mocked(isNull)).toHaveBeenCalledWith('eventSeries.mergedIntoId')
   })
 
   it('escapes LIKE metacharacters in the pattern', async () => {

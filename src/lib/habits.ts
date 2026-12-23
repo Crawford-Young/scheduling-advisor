@@ -2,6 +2,7 @@
 // occurrences count toward it. Shared by the chat context block and the getHabits chat tool,
 // so both report the same numbers (the Events page derives the same fit from computeWeeklyFit).
 import { formatSeriesLabel, type SeriesLabelInput } from '@/lib/pattern-label'
+import { mergeRoots } from '@/lib/series-merge'
 import { computeWeeklyFit, type WeeklyFit, type WeeklyFitEvent } from '@/lib/weekly-fit'
 
 export interface HabitSeriesInput extends SeriesLabelInput {
@@ -9,6 +10,8 @@ export interface HabitSeriesInput extends SeriesLabelInput {
   readonly title: string
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  /** The series it was merged into (cybond-specs#57); null or absent when it stands alone. */
+  readonly mergedIntoId?: string | null
 }
 
 /** One habit: a tracked series, with its this-week fit and next session. */
@@ -42,6 +45,8 @@ export function nextSeriesStart(
  * event with no series, such as an occurrence kept after its series was
  * deleted, is never a habit of its own. `timeZone` is the viewer's IANA zone
  * (`getViewerTimeZone`): "this week" is their Sunday–Saturday, not the host's.
+ * A series merged into another is no habit of its own: its occurrences count
+ * toward the series it was merged up into (cybond-specs#57).
  */
 export function listTrackedSeries<S extends HabitSeriesInput>(
   series: readonly S[],
@@ -49,14 +54,19 @@ export function listTrackedSeries<S extends HabitSeriesInput>(
   now: Date,
   timeZone: string,
 ): Habit<S>[] {
+  const roots = mergeRoots(series)
+  const rolledUp = events.map((event) => {
+    const root = event.seriesId === null ? undefined : roots.get(event.seriesId)
+    return root === undefined ? event : { ...event, seriesId: root }
+  })
   return series
-    .filter((row) => row.tracked)
+    .filter((row) => row.tracked && roots.get(row.id) === row.id)
     .map((row) => ({
       id: row.id,
       title: row.title,
       series: row,
-      fit: computeWeeklyFit(row, events, now, timeZone),
-      nextStartAt: nextSeriesStart(row.id, events, now),
+      fit: computeWeeklyFit(row, rolledUp, now, timeZone),
+      nextStartAt: nextSeriesStart(row.id, rolledUp, now),
     }))
     .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }))
 }

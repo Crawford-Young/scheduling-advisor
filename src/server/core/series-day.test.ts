@@ -62,6 +62,7 @@ import {
   SERIES_DAY_FREQ_ERROR,
   SERIES_EDIT_FAILED,
 } from '@/lib/schemas/event-bulk'
+import { SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_FIXED } from '@/server/core/series'
 import {
   FIXED_EVENT_ERROR,
@@ -452,6 +453,16 @@ describe('updateSeriesDayFor: refusals', () => {
       error: NOT_FOUND,
     })
     expect(proxy.calls[1]!.params).toEqual([SERIES, USER, 1])
+  })
+
+  // cybond-specs#57: every change goes to the series it was merged into.
+  it('a series merged into another, and writes nothing', async () => {
+    proxy.respond = storedAs({ series: { mergedIntoId: 'merged-series' } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: SERIES_MERGED,
+    })
+    expect(writes()).toEqual([])
   })
 
   it.each(['monthly', 'yearly'])('a %s series, which has no weekdays', async (freq) => {

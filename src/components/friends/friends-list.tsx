@@ -1,14 +1,14 @@
 'use client'
 import * as React from 'react'
-import { MoreHorizontal } from 'lucide-react'
+import { MoreHorizontal, SearchX, Users } from 'lucide-react'
 import {
   Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  EmptyState,
 } from '@/lib/ui'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { removeFriend } from '@/server/actions/friends'
 import { FriendRow, friendDisplayName } from './friend-row'
@@ -19,7 +19,8 @@ import {
 import type { FriendUser } from '@/server/queries/friends'
 
 const NO_MATCHES = 'No matches.'
-const NO_FRIENDS = 'No friends yet. Find people via search.'
+const NO_FRIENDS = 'No friends yet'
+const NO_FRIENDS_HINT = 'Find people via search.'
 
 interface FriendRowItemProps {
   readonly friend: FriendUser
@@ -76,7 +77,11 @@ interface FriendsListProps {
 /** Renders the accepted-friends list for the /friends page's Friends tab. */
 export function FriendsList({ friends, isFiltered }: FriendsListProps): React.JSX.Element {
   if (friends.length === 0) {
-    return <EmptyState message={isFiltered ? NO_MATCHES : NO_FRIENDS} />
+    return isFiltered ? (
+      <EmptyPanel icon={SearchX} title={NO_MATCHES} />
+    ) : (
+      <EmptyPanel icon={Users} title={NO_FRIENDS} description={NO_FRIENDS_HINT} />
+    )
   }
   return (
     <div className="divide-border divide-y">

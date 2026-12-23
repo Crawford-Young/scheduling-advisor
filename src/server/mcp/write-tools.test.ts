@@ -67,7 +67,7 @@ import {
   updateEventFor,
 } from '@/server/core/events'
 import { NOT_FOUND, READ_FAILED } from '@/server/core/reads'
-import { SERIES_FIXED, deleteSeriesFor } from '@/server/core/series'
+import { SERIES_FIXED, SERIES_MERGED, deleteSeriesFor } from '@/server/core/series'
 import { NOT_IN_SERIES, NO_TIME, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { getWriteTargetFor } from '@/server/core/write-guard'
 import { checkedActor, type McpActor } from '@/server/mcp/actor'
@@ -489,6 +489,7 @@ describe('update_event', () => {
     SERIES_DAYS_ERROR,
     SERIES_VARIANT_DAYS_ERROR,
     SERIES_VARIANT_SLOT_ERROR,
+    SERIES_MERGED,
   ])('passes on the core refusal it knows: %s', async (sentence) => {
     target(A_SERIES)
     cores.updateSeriesOccurrencesFor.mockResolvedValue({ error: sentence })
@@ -604,6 +605,15 @@ describe('delete_event', () => {
       expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     },
   )
+
+  it('passes on the merged refusal when the series was merged into another', async () => {
+    target(A_SERIES)
+    cores.deleteSeriesFor.mockResolvedValue({ error: SERIES_MERGED })
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'series' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: SERIES_MERGED })
+  })
 
   it('answers the fixed write failure when the series delete’s write failed (#494)', async () => {
     target(A_SERIES)

@@ -5,6 +5,10 @@ on:
   pull_request:
     branches: [main]
 
+# Read-only token: these jobs restore shared caches and need no write access.
+permissions:
+  contents: read
+
 jobs:
   # Lint, types and the audit: everything `check` gated before the unit suite was sharded.
   static:

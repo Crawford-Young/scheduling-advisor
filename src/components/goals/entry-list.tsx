@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { Pencil, Trash2 } from 'lucide-react'
+import { NotebookPen, Pencil, Trash2 } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { deleteMeasureEntry } from '@/server/actions/measures'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { EntryView } from '@/lib/goals/view'
@@ -97,14 +98,14 @@ export function EntryList({
   }
 
   if (entries.length === 0) {
-    return <p className="text-muted-foreground text-sm">No entries yet.</p>
+    return <EmptyPanel icon={NotebookPen} title="No entries yet." className="py-6" />
   }
 
   return (
     <div className="space-y-2">
       <ul aria-label={`${measure.name} entries`} className="divide-y rounded-lg border">
         {entries.map((entry) => (
-          <li key={entry.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+          <li key={entry.id} className="flex items-center gap-3 px-3 py-2 text-sm tabular-nums">
             <div className="min-w-0 flex-1">
               <p>
                 <span className="font-medium">{entry.amount}</span>
