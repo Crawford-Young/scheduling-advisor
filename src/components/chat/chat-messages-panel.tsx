@@ -57,12 +57,18 @@ function scrollBehavior(): ScrollBehavior {
 
 // cybond-specs#50: new content is followed only from this close to the end.
 const FOLLOW_THRESHOLD_PX = 80
+// A zoomed screen reports fractions of a pixel short of the end at the end.
+const END_SLACK_PX = 1
 const JUMP_TO_LATEST_LABEL = 'Jump to latest message'
 // The log takes focus after a jump, so it is a named region.
 const LOG_LABEL = 'Chat messages'
 
-function isNearEnd({ scrollTop, scrollHeight, clientHeight }: HTMLElement): boolean {
-  return scrollHeight - scrollTop - clientHeight <= FOLLOW_THRESHOLD_PX
+function distanceToEnd({ scrollTop, scrollHeight, clientHeight }: HTMLElement): number {
+  return scrollHeight - scrollTop - clientHeight
+}
+
+function isNearEnd(log: HTMLElement): boolean {
+  return distanceToEnd(log) <= FOLLOW_THRESHOLD_PX
 }
 
 /** A user turn the person sees as their own send. */
@@ -313,6 +319,7 @@ export function ChatMessagesPanel({
   }, [input])
 
   const logRef = React.useRef<HTMLDivElement>(null)
+  const contentRef = React.useRef<HTMLDivElement>(null)
   const followingRef = React.useRef(true)
   const lastScrollTopRef = React.useRef(0)
   const seenOwnLinesRef = React.useRef(new Set<string>())
@@ -336,7 +343,9 @@ export function ChatMessagesPanel({
 
   // Content that shrinks, or a log that grows (a taller window, the popup
   // expanding), can bring the end into view with no scroll event, so the button
-  // is checked again when the log's content or size changes.
+  // is checked again when the log's content or size changes. The other way
+  // round, a card can grow after the scroll (its day preview loads), so a
+  // resize of the log or its content keeps the end in view while following.
   React.useEffect(() => {
     const log = logRef.current!
     const recheck = (): void => {
@@ -351,13 +360,23 @@ export function ChatMessagesPanel({
       childList: true,
       subtree: true,
     })
-    const resizes = new ResizeObserver(recheck)
+    const onResize = (): void => {
+      if (!followingRef.current) {
+        recheck()
+        return
+      }
+      // Moved up, with the scroll event that says so still to come.
+      if (log.scrollTop < lastScrollTopRef.current) return
+      if (distanceToEnd(log) > END_SLACK_PX) scrollToLatest()
+    }
+    const resizes = new ResizeObserver(onResize)
     resizes.observe(log)
+    resizes.observe(contentRef.current!)
     return () => {
       mutations.disconnect()
       resizes.disconnect()
     }
-  }, [])
+  }, [scrollToLatest])
 
   // Only an upward move stops following: a smooth scroll of our own reports
   // positions short of the end on its way down.
@@ -396,170 +415,172 @@ export function ChatMessagesPanel({
           role="region"
           aria-label={LOG_LABEL}
           onScroll={onScroll}
-          className="h-full space-y-4 overflow-y-auto p-4"
+          className="h-full overflow-y-auto p-4"
           data-testid="chat-scroll"
         >
-          {messages.length === 0 && (
-            <div className="flex flex-col items-center gap-3 pt-8">
-              <CyAvatar size="md" />
-              <p className="text-muted-foreground text-center text-sm">
-                Ask me anything about your schedule.
-              </p>
-            </div>
-          )}
-          {messages.map((message, index) => {
-            if (isCutOffMessage(message)) {
-              // #894: a turn its deadline cut short, live or after a reload. Only
-              // the newest one, with nothing running and no error row, offers Retry.
-              const retryable = index === messages.length - 1 && !isLoading && !recovery
-              return (
+          <div ref={contentRef} className="space-y-4">
+            {messages.length === 0 && (
+              <div className="flex flex-col items-center gap-3 pt-8">
+                <CyAvatar size="md" />
+                <p className="text-muted-foreground text-center text-sm">
+                  Ask me anything about your schedule.
+                </p>
+              </div>
+            )}
+            {messages.map((message, index) => {
+              if (isCutOffMessage(message)) {
+                // #894: a turn its deadline cut short, live or after a reload. Only
+                // the newest one, with nothing running and no error row, offers Retry.
+                const retryable = index === messages.length - 1 && !isLoading && !recovery
+                return (
+                  <div key={message.id} className="flex justify-start gap-2">
+                    <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                    <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                      <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
+                      {retryable && (
+                        // A bare call: the click event must never reach regenerate (#486).
+                        <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
+                          {RETRY_LABEL}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )
+              }
+              const text = extractText(message.parts)
+              if (message.role === 'user' && isHiddenSignal(text)) return null
+              // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
+              const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
+              if (
+                message.role !== 'user' &&
+                !text &&
+                !stoppedEarly &&
+                !message.parts.some(drawsSomething)
+              )
+                return null
+              return message.role === 'user' ? (
+                <div key={message.id} className="flex justify-end">
+                  <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
+                    <p className="text-accent-foreground text-sm whitespace-pre-wrap">
+                      {userBubbleText(text)}
+                    </p>
+                  </div>
+                </div>
+              ) : (
                 <div key={message.id} className="flex justify-start gap-2">
                   <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                  <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-                    <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
-                    {retryable && (
-                      // A bare call: the click event must never reach regenerate (#486).
-                      <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
-                        {RETRY_LABEL}
-                      </Button>
+                  <div className="max-w-[85%] min-w-0 space-y-2">
+                    {text && (
+                      <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
+                        <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
+                      </div>
                     )}
+                    {stoppedEarly && (
+                      <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
+                    )}
+                    {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
+                    <ActionCardBatch append={append} onItemConfirmed={onItemConfirmed}>
+                      {message.parts.map((part) => {
+                        const toolResult = toToolResultPart(part)
+                        if (!toolResult) return null
+                        return (
+                          <ToolResultRenderer
+                            key={toolResult.toolCallId}
+                            toolInvocation={toolResult}
+                            append={append}
+                            onScheduleUpdate={onScheduleUpdate}
+                            onItemConfirmed={onItemConfirmed}
+                            onEventProposed={onEventProposed}
+                            onEventResolved={onEventResolved}
+                            inlineDayPreview={inlineDayPreview}
+                          />
+                        )
+                      })}
+                    </ActionCardBatch>
                   </div>
                 </div>
               )
-            }
-            const text = extractText(message.parts)
-            if (message.role === 'user' && isHiddenSignal(text)) return null
-            // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
-            const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
-            if (
-              message.role !== 'user' &&
-              !text &&
-              !stoppedEarly &&
-              !message.parts.some(drawsSomething)
-            )
-              return null
-            return message.role === 'user' ? (
-              <div key={message.id} className="flex justify-end">
-                <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
-                  <p className="text-accent-foreground text-sm whitespace-pre-wrap">
-                    {userBubbleText(text)}
+            })}
+            {carriedProposals?.map((p) => (
+              <div key={p.toolCallId} className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div className="max-w-[85%] min-w-0">
+                  <ProposeEventResult
+                    toolCallId={p.toolCallId}
+                    result={{
+                      title: p.title,
+                      date: p.date,
+                      start: p.start,
+                      end: p.end,
+                      description: p.description,
+                      recurrence: p.recurrence,
+                      recurrenceDays: p.recurrenceDays,
+                      recurrenceCount: p.recurrenceCount,
+                      details: p.details,
+                      color: p.color,
+                      templateName: p.templateName,
+                    }}
+                    append={append}
+                    onEventProposed={onEventProposed}
+                    onEventResolved={onEventResolved}
+                    inlineDayPreview={inlineDayPreview}
+                  />
+                </div>
+              </div>
+            ))}
+            {recovery ? (
+              <div className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                  <p role="alert" className="text-destructive-text text-sm">
+                    {recovery.message}
                   </p>
+                  {recovery.action === null && !retryRefused ? null : recovery.action?.href ? (
+                    // A replaced composer (zero balance) already offers this link; one is enough.
+                    inputReplacement === undefined && (
+                      <Button asChild variant="ghost" size="sm">
+                        <Link href={recovery.action.href}>{recovery.action.label}</Link>
+                      </Button>
+                    )
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      // Bare calls: the click event must never reach regenerate (#486).
+                      onClick={() =>
+                        (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
+                      }
+                    >
+                      {recovery.action?.label ?? RETRY_LABEL}
+                    </Button>
+                  )}
                 </div>
               </div>
             ) : (
-              <div key={message.id} className="flex justify-start gap-2">
-                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                <div className="max-w-[85%] min-w-0 space-y-2">
-                  {text && (
-                    <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
-                      <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
-                    </div>
-                  )}
-                  {stoppedEarly && (
-                    <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
-                  )}
-                  {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
-                  <ActionCardBatch append={append} onItemConfirmed={onItemConfirmed}>
-                    {message.parts.map((part) => {
-                      const toolResult = toToolResultPart(part)
-                      if (!toolResult) return null
-                      return (
-                        <ToolResultRenderer
-                          key={toolResult.toolCallId}
-                          toolInvocation={toolResult}
-                          append={append}
-                          onScheduleUpdate={onScheduleUpdate}
-                          onItemConfirmed={onItemConfirmed}
-                          onEventProposed={onEventProposed}
-                          onEventResolved={onEventResolved}
-                          inlineDayPreview={inlineDayPreview}
-                        />
-                      )
-                    })}
-                  </ActionCardBatch>
-                </div>
-              </div>
-            )
-          })}
-          {carriedProposals?.map((p) => (
-            <div key={p.toolCallId} className="flex justify-start gap-2">
-              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div className="max-w-[85%] min-w-0">
-                <ProposeEventResult
-                  toolCallId={p.toolCallId}
-                  result={{
-                    title: p.title,
-                    date: p.date,
-                    start: p.start,
-                    end: p.end,
-                    description: p.description,
-                    recurrence: p.recurrence,
-                    recurrenceDays: p.recurrenceDays,
-                    recurrenceCount: p.recurrenceCount,
-                    details: p.details,
-                    color: p.color,
-                    templateName: p.templateName,
-                  }}
-                  append={append}
-                  onEventProposed={onEventProposed}
-                  onEventResolved={onEventResolved}
-                  inlineDayPreview={inlineDayPreview}
-                />
-              </div>
-            </div>
-          ))}
-          {recovery ? (
-            <div className="flex justify-start gap-2">
-              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-                <p role="alert" className="text-destructive-text text-sm">
-                  {recovery.message}
-                </p>
-                {recovery.action === null && !retryRefused ? null : recovery.action?.href ? (
-                  // A replaced composer (zero balance) already offers this link; one is enough.
-                  inputReplacement === undefined && (
-                    <Button asChild variant="ghost" size="sm">
-                      <Link href={recovery.action.href}>{recovery.action.label}</Link>
-                    </Button>
-                  )
-                ) : (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    // Bare calls: the click event must never reach regenerate (#486).
-                    onClick={() =>
-                      (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
-                    }
+              isLoading && (
+                <div className="flex justify-start gap-2">
+                  <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                  <div
+                    className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
+                    data-testid="loading-dots"
                   >
-                    {recovery.action?.label ?? RETRY_LABEL}
-                  </Button>
-                )}
-              </div>
-            </div>
-          ) : (
-            isLoading && (
-              <div className="flex justify-start gap-2">
-                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                <div
-                  className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
-                  data-testid="loading-dots"
-                >
-                  <div className="flex gap-1">
-                    <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
-                    <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
-                      •
-                    </span>
-                    <span className="text-muted-foreground [animation-delay:0.2s] motion-safe:animate-bounce">
-                      •
-                    </span>
+                    <div className="flex gap-1">
+                      <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
+                      <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
+                        •
+                      </span>
+                      <span className="text-muted-foreground [animation-delay:0.2s] motion-safe:animate-bounce">
+                        •
+                      </span>
+                    </div>
+                    {loadingNote && <LiveNote text={loadingNote} />}
                   </div>
-                  {loadingNote && <LiveNote text={loadingNote} />}
                 </div>
-              </div>
-            )
-          )}
-          <div ref={bottomRef} />
+              )
+            )}
+            <div ref={bottomRef} />
+          </div>
         </div>
         {scrolledUp && (
           <Button
