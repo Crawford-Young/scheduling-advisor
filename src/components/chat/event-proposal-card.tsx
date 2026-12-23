@@ -19,6 +19,8 @@ import {
   type SeriesSlotFields,
 } from '@/components/chat/proposal-series'
 import { eventCardSummary } from '@/lib/chat/card-signal'
+import { isStaleBuildError } from '@/lib/action-error-notice'
+import { isSignedOutActionError } from '@/lib/login-callback'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence and append types from the card.
@@ -145,6 +147,16 @@ function buildSeriesInput(input: RecurringProposalInput, durationMin: number): S
   }
 }
 
+/**
+ * Whether a throw proves that the create never ran, so no event can exist: the
+ * proxy refused the call because the session has ended (both actions return
+ * their own `Unauthorized`, they never throw it), or the server did not find
+ * the action, which Next says only from its lookup before running one.
+ */
+function neverRan(error: unknown): boolean {
+  return isSignedOutActionError(error) || isStaleBuildError(error)
+}
+
 export interface EventProposalCardProps {
   readonly title: string
   readonly date: string
@@ -171,7 +183,7 @@ export interface EventProposalCardProps {
     end: string
   }) => void
   readonly onDenied: (reason: string) => void
-  /** Called as Confirm or Retry is sent; what it returns runs only if the server refuses. */
+  /** Called as Confirm or Retry is sent; what it returns runs only if no event was made for sure. */
   readonly onSending?: () => (() => void) | undefined
   readonly append?: (message: ChatAppendMessage) => void
   readonly preview?: React.ReactNode // Task 8 slots DayProposalPreview here (popup only)
@@ -258,10 +270,15 @@ export function EventProposalCard({
 
   async function write(): ReturnType<typeof send> {
     const putBack = onSending?.()
-    // A throw is a lost answer: the event may exist, so nothing is put back.
-    const result = await send()
-    if ('error' in result) putBack?.()
-    return result
+    try {
+      const result = await send()
+      if ('error' in result) putBack?.()
+      return result
+    } catch (error) {
+      // Any other throw is a lost answer: the event may exist, so it stays out.
+      if (neverRan(error)) putBack?.()
+      throw error
+    }
   }
 
   function handleConfirmed({ id }: { readonly id: string }): void {

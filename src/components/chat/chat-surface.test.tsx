@@ -880,6 +880,48 @@ describe('ChatSurface', () => {
       expect(useChatMessages.filter((m) => m.role === 'user')).toHaveLength(1)
     })
 
+    // The host forgets the cards of a reply only when a Retry brings new ones,
+    // by the same test that has the panel offer it.
+    it.each([
+      ['the error the route streams', new Error(CHAT_STREAM_ERROR_MESSAGE), 1],
+      [
+        'an HTTP failure',
+        new APICallError({
+          message: 'boom',
+          url: '/api/chat',
+          requestBodyValues: undefined,
+          statusCode: 500,
+        }),
+        1,
+      ],
+      ['a lost connection, which offers no Retry', new TypeError('network error'), 0],
+    ])('tells the host about a dropped card after %s', async (_, error, times) => {
+      const onEventResolved = vi.fn()
+      const reply: UIMessage = {
+        id: 'a1',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-proposeEvent',
+            toolCallId: 'call-1',
+            state: 'output-available',
+            input: {},
+            output: {},
+          },
+        ],
+      }
+      renderSurface({ onEventResolved })
+      act(() => capturedOnError?.(error))
+      await act(async () => {
+        await capturedOnFinish?.({
+          messages: [asked, reply],
+          finishReason: undefined,
+          isError: true,
+        })
+      })
+      expect(onEventResolved.mock.calls).toEqual(Array(times).fill(['call-1', 'denied']))
+    })
+
     it('leaves the messages alone when the error came before any reply', async () => {
       useChatMessages = [asked]
       renderSurface()

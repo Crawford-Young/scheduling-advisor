@@ -94,18 +94,37 @@ export function readPendingProposals(conversationId: string): readonly EventProp
   return readCards(eventsKey(conversationId), pendingProposalSchema)
 }
 
+// The event cards whose Confirm is on its way, by `takenKey`. Forgetting a card
+// takes it out of here too, so a refusal that lands later cannot bring it back.
+// In memory only: a reload ends the calls that could put a card back.
+const takenCards = new Map<string, EventProposal>()
+
+function takenKey(conversationId: string, toolCallId: string): string {
+  return `${conversationId}/${toolCallId}`
+}
+
 /**
  * Drop an event card as its Confirm is sent, and return the way to put it back
- * when the server refuses it. A second createEvent makes a second event, so
- * until the answer is known, or for good when it is lost, no later visit may
- * offer Confirm again: a missing card is better than a doubled event.
+ * when it is sure that no event was made. A second createEvent makes a second
+ * event, so until the answer is known, or for good when it is lost, no later
+ * visit may offer Confirm again: a missing card is better than a doubled event.
+ * A card forgotten in the meantime stays forgotten.
  */
 export function takePendingProposal(conversationId: string, toolCallId: string): () => void {
   const taken = readPendingProposals(conversationId).find((card) => card.toolCallId === toolCallId)
   forgetPending(conversationId, toolCallId)
+  const key = takenKey(conversationId, toolCallId)
+  if (taken) takenCards.set(key, taken)
   return () => {
-    if (taken) keepPendingProposal(conversationId, taken)
+    const card = takenCards.get(key)
+    takenCards.delete(key)
+    if (card) keepPendingProposal(conversationId, card)
   }
+}
+
+/** Lets no card back whose Confirm is on its way: for sign-out, which clears them all. */
+export function forgetTakenProposals(): void {
+  takenCards.clear()
 }
 
 /** An undecided habit card, with the id its series is made under. */
@@ -143,6 +162,7 @@ export function readPendingHabits(conversationId: string): readonly PendingHabit
 
 /** Drop a card, event or habit, that was decided or whose reply was dropped. */
 export function forgetPending(conversationId: string, toolCallId: string): void {
+  takenCards.delete(takenKey(conversationId, toolCallId))
   writeStored(eventsKey(conversationId), without(readPendingProposals(conversationId), toolCallId))
   writeStored(habitsKey(conversationId), without(readPendingHabits(conversationId), toolCallId))
 }

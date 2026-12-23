@@ -3,6 +3,7 @@ import path from 'node:path'
 import { render, screen, within } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { KEPT_CHAT_PREFIXES } from '@/lib/chat/kept-chat'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
 import AppLayout from './layout'
 
@@ -191,6 +192,18 @@ describe('AppLayout sidebar footer', () => {
     const signOut = screen.getByRole('button', { name: 'Sign out' })
     expect(hasMinTarget(signOut.className)).toBe(true)
   })
+
+  it.each(['true', 'false'])(
+    "clears this tab's kept chat data on Sign out (sidebar collapsed: %s)",
+    async (collapsed) => {
+      localStorage.setItem('sidebar-collapsed', collapsed)
+      const keptKey = `${KEPT_CHAT_PREFIXES[0]}conv-1`
+      sessionStorage.setItem(keptKey, '[]')
+      await renderLayout()
+      await act(async () => screen.getByRole('button', { name: 'Sign out' }).click())
+      expect(sessionStorage.getItem(keptKey)).toBeNull()
+    },
+  )
 
   it('keeps avatar, name and Sign out in the expanded sidebar', async () => {
     await renderLayout()

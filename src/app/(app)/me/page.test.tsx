@@ -1,6 +1,8 @@
+import { act } from 'react'
 import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { KEPT_CHAT_PREFIXES } from '@/lib/chat/kept-chat'
 import MePage from './page'
 
 const authMock = vi.fn()
@@ -269,6 +271,14 @@ describe('MePage', () => {
     expect(signOut).toHaveAttribute('type', 'submit')
     expect(signOut.closest('form')).not.toBeNull()
     expect(signOut.className.split(/\s+/)).toContain('min-h-12')
+  })
+
+  it("clears this tab's kept chat data on Sign out", async () => {
+    const keptKey = `${KEPT_CHAT_PREFIXES[0]}conv-1`
+    sessionStorage.setItem(keptKey, '[]')
+    await renderMe()
+    await act(async () => screen.getByRole('button', { name: 'Sign out' }).click())
+    expect(sessionStorage.getItem(keptKey)).toBeNull()
   })
 
   it('is a form-width page (max-w-2xl) in a reveal ViewTransition', async () => {

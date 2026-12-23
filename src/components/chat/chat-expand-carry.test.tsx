@@ -1,7 +1,9 @@
 import * as React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import type { ChatSurface as RealChatSurface } from '@/components/chat/chat-surface'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 // A card carried from the popup to /chat is decided there. The REAL popup, /chat
 // layout and cards run together; only the surface is a stand-in, drawing the
@@ -12,7 +14,13 @@ const { createSeriesMock, createEventMock, nav } = vi.hoisted(() => ({
   createEventMock: vi.fn(),
   // `live`: which reply's tool parts are on screen, if any. They are never stored,
   // so once the popup or /chat closes only a carried card can draw.
-  nav: { path: '/dashboard', live: 'first' as 'first' | 'second' | null, latest: 'conv-1' },
+  nav: {
+    path: '/dashboard',
+    live: 'first' as 'first' | 'second' | null,
+    latest: 'conv-1',
+    /** Whether the events Cy proposes repeat: their Confirm then goes to createSeries. */
+    repeats: false,
+  },
 }))
 
 vi.mock('@/components/cards/schedule-suggestion', () => ({ ScheduleSuggestion: () => null }))
@@ -24,7 +32,6 @@ vi.mock('@/server/actions/series', () => ({ createSeries: createSeriesMock }))
 vi.mock('@/server/actions/events', () => ({ createEvent: createEventMock }))
 vi.mock('@/server/actions/chat-action', () => ({ confirmProposedAction: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
-vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: () => false }))
 vi.mock('@/server/actions/tokens', () => ({ getTokenBalanceAction: async () => 50 }))
 vi.mock('@/server/actions/conversations', () => ({
   getLatestConversation: async () => ({ id: nav.latest, title: 'Plans', model: 'sonnet' }),
@@ -61,11 +68,12 @@ vi.mock('@/components/chat/chat-surface', async () => {
     date: '2027-01-05',
     start: '14:00',
     end: '15:00',
+    ...(nav.repeats && { recurrence: 'weekly', recurrenceDays: ['Tue'], recurrenceCount: 2 }),
   })
-  const replies = {
-    first: { h1: habit('Reading'), e1: event('Dentist') },
-    second: { h2: habit('Stretching'), e2: event('Haircut') },
-  }
+  const reply = (which: 'first' | 'second'): Record<string, object> =>
+    which === 'first'
+      ? { h1: habit('Reading'), e1: event('Dentist') }
+      : { h2: habit('Stretching'), e2: event('Haircut') }
   return {
     ChatSurface: ({
       carriedHabits = [],
@@ -77,7 +85,7 @@ vi.mock('@/components/chat/chat-surface', async () => {
     }: React.ComponentProps<typeof RealChatSurface>) => (
       <div>
         {nav.live !== null &&
-          Object.entries(replies[nav.live]).map(([toolCallId, result]) => (
+          Object.entries(reply(nav.live)).map(([toolCallId, result]) => (
             <ToolResultRenderer
               key={toolCallId}
               toolInvocation={{
@@ -91,6 +99,16 @@ vi.mock('@/components/chat/chat-surface', async () => {
               onEventSending={onEventSending}
             />
           ))}
+        <button
+          onClick={() => {
+            // As the real surface does for a failed or refused reply: its cards go.
+            const dropped = nav.live === null ? [] : Object.keys(reply(nav.live))
+            for (const toolCallId of dropped) onEventResolved?.(toolCallId, 'denied')
+            nav.live = null
+          }}
+        >
+          Reply fails
+        </button>
         {carriedHabits.map((carried) => (
           <ProposeHabitResult
             key={carried.toolCallId}
@@ -210,6 +228,7 @@ beforeEach(() => {
   nav.path = '/dashboard'
   nav.live = 'first'
   nav.latest = 'conv-1'
+  nav.repeats = false
   window.sessionStorage.clear()
   createSeriesMock.mockReset().mockResolvedValue({ data: { id: 'series-1' } })
   createEventMock.mockReset().mockResolvedValue({ data: { id: 'event-1' } })
@@ -341,6 +360,43 @@ describe.each(['the popup', '/chat'] as const)('an event card confirmed in %s', 
     expect(openCards()).toEqual(['Reading'])
   })
 
+  // Both are thrown before the action runs, so no event can exist yet.
+  describe.each([
+    { kind: 'single', repeats: false, createMock: createEventMock },
+    { kind: 'repeating', repeats: true, createMock: createSeriesMock },
+  ])('a $kind one, refused before its action ran', ({ repeats, createMock }) => {
+    const refusals = [
+      { why: 'the session has ended', refusal: new Error(SIGNED_OUT_ACTION_MESSAGE) },
+      { why: 'the tab runs an older build', refusal: new UnrecognizedActionError('not found') },
+    ]
+
+    beforeEach(() => {
+      nav.repeats = repeats
+    })
+
+    it.each(refusals)('is kept again when $why', async ({ refusal }) => {
+      createMock.mockRejectedValueOnce(refusal)
+      const view = await confirmThere()
+      expect(createMock).toHaveBeenCalledOnce()
+      await comeBack(view)
+      expect(openCards()).toEqual(['Dentist', 'Reading'])
+      await decide('Dentist', 'confirmed')
+      expect(createMock).toHaveBeenCalledTimes(2)
+      await comeBack(view)
+      expect(openCards()).toEqual(['Reading'])
+    })
+
+    it.each(refusals)('stays out when an answer was lost before $why', async ({ refusal }) => {
+      createMock.mockRejectedValueOnce(new Error('answer lost'))
+      const view = await confirmThere()
+      createMock.mockRejectedValueOnce(refusal)
+      await press('Retry')
+      expect(createMock).toHaveBeenCalledTimes(2)
+      await comeBack(view)
+      expect(openCards()).toEqual(['Reading'])
+    })
+  })
+
   it('is kept again when the server refuses it, for the next Confirm', async () => {
     const { answer } = slowCreate()
     const view = await confirmThere()
@@ -365,6 +421,21 @@ describe.each(['the popup', '/chat'] as const)('an event card confirmed in %s', 
     expect(openCards()).toEqual([])
     await visit(view, '/chat/conv-1')
     expect(openCards()).toEqual(['Dentist', 'Reading'])
+  })
+})
+
+describe('an event card confirmed while its reply still streams', () => {
+  it('stays forgotten when the reply fails and the server then refuses it', async () => {
+    let answer!: (value: object) => void
+    createEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const view = render(<App />)
+    await openPopup(view)
+    await press('Confirm: Dentist')
+    await press('Reply fails')
+    await act(async () => answer({ error: 'Not allowed' }))
+    await expand(view)
+    expect(nav.path).toBe('/chat/conv-1')
+    expect(openCards()).toEqual([])
   })
 })
 

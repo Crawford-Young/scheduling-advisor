@@ -6,6 +6,7 @@ import {
   keepPendingProposal,
   readPendingHabits,
   readPendingProposals,
+  takePendingProposal,
 } from './pending-proposals'
 
 const CONVERSATIONS = ['conv-a', 'conv-b'] as const
@@ -55,6 +56,20 @@ describe('clearKeptChat', () => {
       'old-chat-composer-draft:conv-a',
     ])
     expect(window.localStorage).toHaveLength(1)
+  })
+
+  it('lets no card back whose Confirm is refused after the clearing', () => {
+    keepPendingProposal('conv-a', {
+      toolCallId: 'call-e',
+      title: 'Dentist',
+      date: '2027-01-05',
+      start: '14:00',
+      end: '15:00',
+    })
+    const putBack = takePendingProposal('conv-a', 'call-e')
+    clearKeptChat()
+    putBack()
+    expect(window.sessionStorage).toHaveLength(0)
   })
 
   it('does not throw when storage is blocked', () => {

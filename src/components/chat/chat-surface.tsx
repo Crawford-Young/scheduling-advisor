@@ -260,8 +260,8 @@ export function ChatSurface({
           setMessages(kept)
           // A Retry brings new cards, so the host must not carry these on. A
           // dropped connection offers no Retry: nothing would replace them.
-          const retryOffered =
-            refusedNow || lastErrorRef.current?.message === CHAT_STREAM_ERROR_MESSAGE
+          const failure = lastErrorRef.current
+          const retryOffered = refusedNow || (failure !== undefined && !isConnectionLost(failure))
           for (const part of retryOffered ? dropped.parts : []) {
             if (isToolUIPart(part)) onEventResolved?.(part.toolCallId, 'denied')
           }

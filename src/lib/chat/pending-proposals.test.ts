@@ -180,6 +180,18 @@ describe('pending-proposals', () => {
       expect(readPendingProposals(CONVERSATION_A)).toEqual([recurringProposal, singleProposal])
     })
 
+    it('puts nothing back once the card was forgotten', () => {
+      keepPendingProposal(CONVERSATION_A, singleProposal)
+      keepPendingProposal(CONVERSATION_B, singleProposal)
+      const putBackA = takePendingProposal(CONVERSATION_A, 'call-1')
+      const putBackB = takePendingProposal(CONVERSATION_B, 'call-1')
+      forgetPending(CONVERSATION_A, 'call-1')
+      putBackA()
+      putBackB()
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+      expect(readPendingProposals(CONVERSATION_B)).toEqual([singleProposal])
+    })
+
     it('puts nothing back for a card that was not kept', () => {
       takePendingProposal(CONVERSATION_A, 'call-1')()
       expect(window.sessionStorage).toHaveLength(0)
