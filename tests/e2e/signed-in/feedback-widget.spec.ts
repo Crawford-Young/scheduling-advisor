@@ -2,6 +2,7 @@ import { test as plain, expect as plainExpect } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
 import { axeViolations } from '../support/axe'
+import { openAfterFirstLoad } from '../support/first-load'
 import {
   createSession,
   deleteSession,
@@ -83,7 +84,7 @@ for (const theme of THEMES) {
             .click({ timeout: CLICK_TIMEOUT_MS })
           await plainExpect(capturing.or(dialog)).toBeVisible({ timeout: CLICK_TIMEOUT_MS })
         }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
-        // The dialog opens once the capture of the dense week ends (#935).
+        // The dialog opens at once and shows the screenshot when the capture ends.
         await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS })
         await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
         await plainExpect(async () => plainExpect(await axeViolations(page)).toEqual([])).toPass({
@@ -121,8 +122,8 @@ const PNG_1PX = Buffer.from(
 )
 const DAYS_PER_WEEK = 7
 const CLICK_TIMEOUT_MS = 5_000
-// Seeding 140 events, a cold compile and a capture of that week all precede the
-// dialog; the default 30 s test budget is shorter than the 60 s wait inside it.
+// Seeding 140 events and a cold compile precede the dialog; the default 30 s
+// test budget is shorter than the 60 s waits inside it.
 const DENSE_WEEK_TEST_TIMEOUT_MS = 2 * SUBMIT_TIMEOUT_MS
 
 plain(
@@ -156,7 +157,11 @@ plain(
     })
 
     try {
-      await page.goto(`/calendar?view=week&date=${DENSE_WEEK.start}`)
+      // After the first load's refresh has committed: the avatar is a client-side image, and a
+      // refresh landing mid-capture re-renders the week the capture is cloning.
+      await openAfterFirstLoad(page, `/calendar?view=week&date=${DENSE_WEEK.start}`, {
+        origin: baseURL,
+      })
       await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
       await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible()
       // By its src: the open dialog later hides the page from the accessibility tree.

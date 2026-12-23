@@ -63,11 +63,52 @@ describe('captureViewportScreenshot', () => {
     expect(seen).toEqual([null, null, null, 'own'])
   })
 
+  it('leaves out elements that are not displayed, in view or in the flow', async () => {
+    const hiddenInView = chip('absolute', { top: 100, bottom: 140 })
+    hiddenInView.style.display = 'none'
+    const hiddenInFlow = chip('static', { top: 100, bottom: 140 })
+    hiddenInFlow.style.display = 'none'
+    const shown = chip('static', { top: 100, bottom: 140 })
+    const seen: boolean[] = []
+    vi.mocked(captureFeedbackScreenshot).mockImplementation(async () => {
+      seen.push(
+        ...[hiddenInView, hiddenInFlow, shown].map((e) => e.hasAttribute(FEEDBACK_WIDGET_ATTR)),
+      )
+      return 'data:image/png;base64,AAAA'
+    })
+
+    await captureViewportScreenshot()
+    expect(seen).toEqual([true, true, false])
+  })
+
+  it('keeps a hidden SVG sprite, which a <use> elsewhere may draw from', async () => {
+    const sprite = chip('static', {})
+    sprite.style.display = 'none'
+    sprite.innerHTML = '<svg><symbol id="icon"></symbol></svg>'
+    const defs = chip('static', {})
+    defs.style.display = 'none'
+    defs.innerHTML = '<svg><defs><linearGradient id="fade"></linearGradient></defs></svg>'
+    const gradient = defs.querySelector('linearGradient')
+    if (gradient === null) throw new Error('no gradient')
+    gradient.setAttribute('style', 'display: none')
+    const seen: boolean[] = []
+    vi.mocked(captureFeedbackScreenshot).mockImplementation(async () => {
+      seen.push(...[sprite, defs, gradient].map((e) => e.hasAttribute(FEEDBACK_WIDGET_ATTR)))
+      return 'data:image/png;base64,AAAA'
+    })
+
+    await captureViewportScreenshot()
+    expect(seen).toEqual([false, false, false])
+  })
+
   it('removes only the marks it added, after a capture and after a failed one', async () => {
     const below = chip('absolute', { top: 900, bottom: 940 })
+    const hidden = chip('static', {})
+    hidden.style.display = 'none'
     const own = chip('absolute', { top: 900, bottom: 940 }, { [FEEDBACK_WIDGET_ATTR]: '' })
     await captureViewportScreenshot()
     expect(below.hasAttribute(FEEDBACK_WIDGET_ATTR)).toBe(false)
+    expect(hidden.hasAttribute(FEEDBACK_WIDGET_ATTR)).toBe(false)
     expect(own.hasAttribute(FEEDBACK_WIDGET_ATTR)).toBe(true)
 
     vi.mocked(captureFeedbackScreenshot).mockRejectedValue(new Error('boom'))
