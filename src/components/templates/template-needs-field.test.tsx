@@ -96,6 +96,15 @@ describe('TemplateNeedsField', () => {
     expect(status).toBeEmptyDOMElement()
   })
 
+  it('stops saying an item was added once it is taken off again', async () => {
+    const user = userEvent.setup()
+    render(<Harness ownedGear={['Bench']} />)
+    await user.type(input(), 'Rower{Enter}')
+    await user.click(within(group()).getByRole('button', { name: 'Rower' }))
+    expect(choices()).toEqual(['Rower:false', 'Bench:false'])
+    expect(within(group()).getByRole('status')).toBeEmptyDOMElement()
+  })
+
   it('offers no choices while there is nothing to choose', () => {
     render(<Harness />)
     expect(within(group()).queryAllByRole('button')).toHaveLength(1)

@@ -62,6 +62,7 @@ export function TemplateNeedsField({
       return
     }
     onError(undefined)
+    setSaid(null)
     onNeedsChange(needs.filter((need) => need !== name))
   }
 

@@ -514,17 +514,15 @@ export function DetailsEditor({
                           onApplyTemplate?.(template)
                         }}
                       >
-                        {template.missingGear === undefined ? (
-                          template.name
-                        ) : (
-                          <span className="flex max-w-64 flex-col">
-                            {/* The space parts the two lines in the item's name. */}
-                            <span className="break-words">{template.name} </span>
+                        <span className="flex max-w-64 flex-col">
+                          <span className="break-words">{template.name}</span>
+                          {template.missingGear !== undefined && (
                             <span className="text-xs break-words">
+                              {/* The space parts the two lines in the item's name. */}{' '}
                               {needsMarker(template.missingGear)}
                             </span>
-                          </span>
-                        )}
+                          )}
+                        </span>
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuGroup>

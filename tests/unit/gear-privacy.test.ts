@@ -566,7 +566,8 @@ describe('gear privacy: the schema names the table only where it declares it', (
 describe('gear privacy: a page that needs names reads names', () => {
   it.each(['goals/new', 'templates', 'calendar'])('/%s imports the names read alone', (route) => {
     const source = read(`src/app/(app)/${route}/page.tsx`)
-    const imports = source.split('\n').filter((line) => line.includes('@/server/queries/gear'))
+    // Without the `@/`, so a relative path to the same module is read too.
+    const imports = source.split('\n').filter((line) => line.includes('server/queries/gear'))
     expect(imports).toEqual(["import { getMyGearNames } from '@/server/queries/gear'"])
   })
 })

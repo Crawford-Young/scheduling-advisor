@@ -75,6 +75,7 @@ const MISSING_GEAR = 'Bench'
 const GEAR_MARKER = `Needs: ${MISSING_GEAR}`
 const MIN_TARGET_PX = 44
 const UNBROKEN_NAME = 'W'.repeat(60)
+const UNBROKEN_PLAIN_NAME = 'M'.repeat(60)
 const NOTE_TEXT = 'Warm up for ten minutes'
 const CHECKLIST_LABEL = 'Kit'
 const CHECKLIST_ITEMS = ['Water', 'Towel'] as const
@@ -614,6 +615,14 @@ test.describe('gear a template needs, at 375px', () => {
         details: [],
         needs: [MISSING_GEAR],
       },
+      {
+        name: UNBROKEN_PLAIN_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+      },
     ])
     const main = await openTemplatesPage(page)
     await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(1)
@@ -652,17 +661,19 @@ test.describe('gear a template needs, at 375px', () => {
     const item = menu.getByRole('menuitem', { name: `${TEMPLATE_NAME} ${GEAR_MARKER}` })
     await expect(item).toBeVisible()
     await expect(item).toBeEnabled()
-    // A long name with no break in it wraps inside the item.
-    const long = menu.getByRole('menuitem', { name: `${UNBROKEN_NAME} ${GEAR_MARKER}` })
-    await expect(long).toBeVisible()
-    const overflow = await long.evaluate((element) =>
-      Math.max(
-        ...[element, ...element.querySelectorAll('*')].map(
-          (node) => node.scrollWidth - node.clientWidth,
+    // A long name with no break in it wraps inside the item, marked or not.
+    for (const name of [`${UNBROKEN_NAME} ${GEAR_MARKER}`, UNBROKEN_PLAIN_NAME]) {
+      const long = menu.getByRole('menuitem', { name, exact: true })
+      await expect(long).toBeVisible()
+      const overflow = await long.evaluate((element) =>
+        Math.max(
+          ...[element, ...element.querySelectorAll('*')].map(
+            (node) => node.scrollWidth - node.clientWidth,
+          ),
         ),
-      ),
-    )
-    expect(overflow).toBeLessThanOrEqual(0)
+      )
+      expect(overflow).toBeLessThanOrEqual(0)
+    }
   })
 })
 

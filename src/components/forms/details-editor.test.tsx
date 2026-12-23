@@ -434,7 +434,9 @@ describe('DetailsEditor — My templates', () => {
       'Errand',
     ])
     const mine = screen.getByRole('group', { name: 'My templates' })
-    expect(within(mine).getByRole('menuitem', { name: 'Leg day' })).toBeInTheDocument()
+    const item = within(mine).getByRole('menuitem', { name: 'Leg day' })
+    // Its name can break anywhere, as a marked one's can.
+    expect(within(item).getByText('Leg day')).toHaveClass('break-words')
     const builtIn = screen.getByRole('group', { name: 'Built-in' })
     expect(within(builtIn).getAllByRole('menuitem')).toHaveLength(4)
   })
