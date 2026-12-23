@@ -45,7 +45,7 @@ describe('buildSystemPrompt', () => {
       'as the context block or getWeekSchedule shows them (getWeekSchedule reports the ref as `id`)',
     )
     expect(buildSystemPrompt()).toContain(
-      'call it again with what is still to change (if the block says items are left out, read the week with `getWeekSchedule` again first)',
+      'call it again with what is still to change (first read with `getWeekSchedule` again any week the context block does not list in full: refs hold for this turn only)',
     )
   })
 
