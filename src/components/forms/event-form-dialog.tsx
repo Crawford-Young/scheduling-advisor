@@ -6,7 +6,6 @@ import {
   Button,
   ColorSwatchPicker,
   DatePicker,
-  FormDialog,
   Input,
   Label,
   NumberInput,
@@ -40,7 +39,7 @@ import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { loosensSharing } from '@/lib/sharing-strictness'
 import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 import { cn } from '@/lib/utils'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { FormSheet } from './form-sheet'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { templateEndTime, type EventTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
@@ -1211,7 +1210,7 @@ export function EventFormDialog({
   }
 
   return (
-    <FormDialog
+    <FormSheet
       open={open}
       onOpenChange={onOpenChange}
       onSubmit={handleSubmit}
@@ -1223,10 +1222,7 @@ export function EventFormDialog({
             ? 'A repeating event with a weekly target.'
             : 'Create an event.'
       }
-      isPending={isPending}
-      className={DIALOG_GUTTER_CLASS}
-      // Own footer (same Cancel/Save pair as FormDialog's default) so a disabled
-      // Save can name its reason via aria-describedby.
+      // A disabled Save names its reason via aria-describedby.
       // One row (the library footer is flex-col-reverse with no gap, so bare
       // buttons touched on phones): the reason first, then the buttons, 12px
       // apart; on phones Save stacks over Cancel 8px apart, and from sm up the
@@ -1236,7 +1232,7 @@ export function EventFormDialog({
       // status regions are always mounted, empty until there is a line, so
       // while the notes column is empty it takes back the 12px the stacked
       // phone footer's gap would still give it.
-      footer={({ formId: dialogFormId, isPending: pending, close }) => (
+      footer={({ formId: sheetFormId, close }) => (
         <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
           {(isSeriesEdit || blockedReason !== null) && (
             <div
@@ -1268,11 +1264,11 @@ export function EventFormDialog({
             </Button>
             <Button
               type="submit"
-              form={dialogFormId}
-              disabled={blockedReason !== null || pending}
+              form={sheetFormId}
+              disabled={blockedReason !== null || isPending}
               aria-describedby={footerNoteIds}
             >
-              {pending ? 'Saving…' : 'Save'}
+              {isPending ? 'Saving…' : 'Save'}
             </Button>
           </div>
         </div>
@@ -1738,7 +1734,7 @@ export function EventFormDialog({
           <SaveAsTemplate onSave={onSaveAsTemplate} defaultName={initialValues?.title ?? ''} />
         )}
       </div>
-    </FormDialog>
+    </FormSheet>
   )
 }
 
