@@ -745,25 +745,25 @@ function localDayOf(zone: string | null, startAt: Date) {
  * status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside. A kept row takes its own instant alone when a check-in or a
  * Google link names it or it is completed; one fixed on its own holds its day,
- * but its day in the NEW zone. A row counts for its current day in the old
- * zone. One the rebuild keeps also counts for its day in the new zone, where it
- * now stands: `removed` is the DELETE's own condition, so the two agree on
- * which rows those are. "By hand" is measured against the series as it was
- * before the save, on the row's current weekday in the old zone.
+ * but its day in the NEW zone. Every row counts for its current day in the old
+ * zone and for its day in the new zone, where a kept one then stands. Which rows
+ * the DELETE will take is not known here: a check-in or a lock can still land
+ * before it, so one it does take also makes its new-zone day stricter. "By hand"
+ * is measured against the series as it was before the save, on the row's current
+ * weekday in the old zone.
  *
  * `read` holds the rows that count for their old-zone day. One that counts for
- * its new-zone day alone is not in it: should the DELETE take it after all, it
- * no longer stands there.
+ * its new-zone day alone is not in it: a change to it holds up no save, as it no
+ * longer stands there once the DELETE takes it.
  */
 async function withHandCuts(
   planned: readonly EventInsert[],
-  removed: SQL,
   current: SeriesRow,
   next: SeriesRow,
 ): Promise<PlannedRows> {
   const starts = planned.flatMap(({ startAt }) => startAt?.getTime() ?? [])
   if (starts.length === 0) return { rows: planned, read: [] }
-  const rowsNear = await db
+  const rowsNear: StandingRow[] = await db
     .select({
       id: events.id,
       startAt: events.startAt,
@@ -771,8 +771,6 @@ async function withHandCuts(
       locationVisible: events.locationVisible,
       descriptionVisible: events.descriptionVisible,
       details: events.details,
-      // Without a new zone a row's two days are one, and this is not asked.
-      removed: current.timeZone === next.timeZone ? sql<boolean>`true` : sql<boolean>`${removed}`,
     })
     .from(events)
     .where(
@@ -786,7 +784,7 @@ async function withHandCuts(
   const standing = rowsNear.flatMap((row) => {
     if (row.startAt === null) return []
     const { key, weekday } = localDayOf(current.timeZone, row.startAt)
-    const newKey = row.removed ? key : localDayOf(next.timeZone, row.startAt).key
+    const newKey = localDayOf(next.timeZone, row.startAt).key
     return [{ row, key, newKey, before: sharingOn(current, weekday) }]
   })
   const read = new Set<StandingRow>()
@@ -1302,7 +1300,7 @@ async function editRule(
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
-    const { rows, read } = await withHandCuts(planned, removed, current, next)
+    const { rows, read } = await withHandCuts(planned, current, next)
     const fill = day?.fill ?? {}
     // Past the series' end, a row kept only for its check-in leaves the series
     // (#873). The edited row is detached only after its own move, by its new start.
