@@ -6,8 +6,7 @@ import {
   GOOGLE_IMPORT_SCOPES,
   LEGACY_CALENDAR_SCOPES,
 } from '@/lib/google-calendar-scopes'
-import { revokeAtGoogle } from './google-revoke'
-import { googleTokensToRevoke } from './store'
+import { endStoredGrant } from './google-revoke'
 
 // Forgetting every outside account a person connected, as part of someone
 // else's statement (the reset, docs/agents/mfa.md), and ending the grants
@@ -80,9 +79,13 @@ export async function revokeForgotten(
   userId: string,
   forgotten: readonly ForgottenGrant[],
 ): Promise<void> {
+  // One per account, the last one: a connection's token wins over its sign-in's.
   const byAccount = new Map(forgotten.map(({ account, token }) => [account, token]))
-  const { tokens } = await googleTokensToRevoke(userId, byAccount)
-  await Promise.all(tokens.map((token) => revokeAtGoogle(userId, token)))
+  await Promise.all(
+    [...byAccount].map(([providerAccountId, token]) =>
+      endStoredGrant(userId, { providerAccountId, token }),
+    ),
+  )
 }
 
 function scopeList(): SQL {

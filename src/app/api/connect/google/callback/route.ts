@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { auth, stillSignedIn } from '@/auth'
 import { env } from '@/env'
 import { CONNECT_PARAM, type GoogleConnectRefusal } from '@/lib/connections'
+import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import {
   CONNECT_COOKIE_OPTIONS,
@@ -9,15 +10,20 @@ import {
   connectKey,
   openConnect,
 } from '@/server/connections/connect-cookie'
-import { exchangeGoogleCode } from '@/server/connections/google-oauth'
-import { returnGrant, revokeAtGoogle } from '@/server/connections/google-revoke'
-import { deleteGoogleConnection, saveConnection } from '@/server/connections/store'
+import { lockGoogleAccount } from '@/server/connections/google-account-lock'
+import {
+  exchangeGoogleCode,
+  isGrantLive,
+  type GoogleGrant,
+} from '@/server/connections/google-oauth'
+import { endStoredGrant, returnGrant } from '@/server/connections/google-revoke'
+import { deleteGoogleConnection, getConnection, saveConnection } from '@/server/connections/store'
 
 // GET /api/connect/google/callback (cybond-specs#63): where Google sends the
 // browser back after a calendar consent. The answer counts only against the
 // signed cookie the same person's connect wrote, which is cleared once an answer
-// has matched it. A signed-out caller gets the API's usual 401. It connects a calendar
-// and never signs anyone in.
+// has matched it. A signed-out caller gets the API's usual 401. It connects a
+// calendar and never signs anyone in.
 
 const PROVIDER = 'google'
 const COOKIE = connectCookieName(PROVIDER)
@@ -44,6 +50,32 @@ const refusal = (reason: GoogleConnectRefusal): string =>
 
 const signedOut = (): NextResponse =>
   NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED })
+
+/**
+ * Stores a grant: null once it is, or why not. Never throws: a failure here has a
+ * person waiting on it. No revoke of the same Google account may overlap, so it
+ * holds the account's lock, and first asks Google whether one ended this grant
+ * before the lock was taken. With Redis down it goes on: revokes are skipped then.
+ */
+async function storeGrant(
+  userId: string,
+  grant: GoogleGrant,
+): Promise<GoogleConnectRefusal | null> {
+  const lock = await lockGoogleAccount(grant.providerAccountId)
+  if (lock.status === 'busy') return 'not-saved'
+  try {
+    if (!(await isGrantLive(grant.refreshToken))) return 'not-saved'
+    if (await saveConnection({ userId, provider: PROVIDER, ...grant })) return null
+    // Imported calendars belong to the connected account, so another one does not take its place.
+    const held = await getConnection(userId, PROVIDER)
+    return held?.status === 'reconnect_needed' ? 'other-needs-reconnect' : 'other-account'
+  } catch (err) {
+    logger.error({ err, userId }, 'A Google calendar connection was not saved')
+    return 'not-saved'
+  } finally {
+    if (lock.status === 'held') await lock.release()
+  }
+}
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const userId = (await auth())?.user?.id
@@ -73,16 +105,16 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     if (outcome.unwanted) await returnGrant(userId, outcome.unwanted)
     return finish(refusal(outcome.refused))
   }
-  // Imported calendars belong to the connected account, so another one never takes its place.
-  if (!(await saveConnection({ userId, provider: PROVIDER, ...outcome.grant }))) {
+  const refused = await storeGrant(userId, outcome.grant)
+  if (refused !== null) {
     const { providerAccountId, refreshToken: token } = outcome.grant
     await returnGrant(userId, { providerAccountId, token })
-    return finish(refusal('other-account'))
+    return finish(refusal(refused))
   }
   // Google was asked in between: a calendar never outlives the session that connected it.
   if (!(await stillSignedIn())) {
-    const { tokens } = await deleteGoogleConnection(userId)
-    await Promise.all(tokens.map((token) => revokeAtGoogle(userId, token)))
+    const grants = await deleteGoogleConnection(userId)
+    await Promise.all(grants.map((grant) => endStoredGrant(userId, grant)))
     return signedOut()
   }
   return finish(ticket.returnTo)

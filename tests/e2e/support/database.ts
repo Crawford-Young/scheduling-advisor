@@ -2512,15 +2512,6 @@ export async function seedGoogleImportUser({
 /** The Google account id a seeded import user signs in with. */
 export const googleAccountOf = (userId: string): string => `google-${userId}`
 
-/** The Google account ids that sign in to `userId`'s account. */
-export async function googleSignInsOf(userId: string): Promise<readonly string[]> {
-  const rows = await db
-    .select({ id: schema.accounts.providerAccountId })
-    .from(schema.accounts)
-    .where(eq(schema.accounts.userId, userId))
-  return rows.map(({ id }) => id)
-}
-
 /** `userId`'s Google connection as stored, or null. */
 export async function googleConnectionOf(
   userId: string,
@@ -2533,6 +2524,15 @@ export async function googleConnectionOf(
     .from(schema.connections)
     .where(and(eq(schema.connections.userId, userId), eq(schema.connections.provider, 'google')))
   return row ?? null
+}
+
+/** The Google accounts `userId` signs in with. */
+export async function googleSignInsOf(userId: string): Promise<readonly string[]> {
+  const rows = await db
+    .select({ providerAccountId: schema.accounts.providerAccountId })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.provider, 'google')))
+  return rows.map(({ providerAccountId }) => providerAccountId)
 }
 
 /** Whether `userId`'s Google sign-in still holds a calendar's refresh token. */

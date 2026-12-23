@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, ne, sql, type AnyColumn, type SQL } from 'drizzle-orm'
+import { and, eq, exists, ne, or, sql, type AnyColumn, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, connections } from '@/db/schema'
 import type { ConnectionProvider, ConnectionStatus } from '@/lib/connections'
@@ -22,6 +22,16 @@ import { TokenDecryptError, decryptToken, encryptToken } from '@/lib/token-crypt
 
 const GOOGLE = 'google'
 const MS_PER_SECOND = 1000
+/** A connection whose grant has ended. */
+const NO_GRANT = {
+  accessToken: null,
+  refreshToken: null,
+  expiresAt: null,
+  status: 'reconnect_needed',
+} as const
+/** The same for a sign-in: its scopes stay, so it reads as a calendar that stopped working. */
+const NO_SIGN_IN_GRANT = { access_token: null, refresh_token: null, expires_at: null } as const
+const MAX_CAUSES = 10
 const SQLSTATE = /^[0-9A-Z]{5}$/
 
 type AccountRow = typeof accounts.$inferSelect
@@ -49,13 +59,18 @@ export class ConnectionStoreError extends Error {
 }
 
 function sqlState(error: unknown): string | null {
-  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: unknown }
-  if (typeof code === 'string' && SQLSTATE.test(code)) return code
-  return cause === undefined ? null : sqlState(cause)
+  let current = error
+  // Bounded: an error can name itself as its cause.
+  for (let depth = 0; depth < MAX_CAUSES; depth += 1) {
+    const { code, cause } = (current ?? {}) as { code?: unknown; cause?: unknown }
+    if (typeof code === 'string' && SQLSTATE.test(code)) return code
+    current = cause
+  }
+  return null
 }
 
 /** Runs a query. Its error is replaced, never wrapped, so nothing that logs it can print a value. */
-async function run<T>(query: PromiseLike<T>): Promise<T> {
+export async function run<T>(query: PromiseLike<T>): Promise<T> {
   try {
     return await query
   } catch (error) {
@@ -141,8 +156,8 @@ async function signInConnection(userId: string): Promise<Connection | null> {
 
 /**
  * `userId`'s connection to `provider`, or null. Only reads. A Google calendar
- * connected through a sign-in is found in `accounts`, unless a connect of its
- * own holds a grant that works.
+ * connected through a sign-in is found in `accounts`, until a connect of its own
+ * stores a row here: from then on that row is the truth, working or not.
  */
 export async function getConnection(
   userId: string,
@@ -150,9 +165,7 @@ export async function getConnection(
 ): Promise<Connection | null> {
   const row = await run(db.query.connections.findFirst({ where: ownedBy(userId, provider) }))
   const own = row === undefined ? null : asUsable(row)
-  if (provider !== GOOGLE || own?.status === 'active') return own
-  const signIn = await signInConnection(userId)
-  return own === null || signIn?.status === 'active' ? signIn : own
+  return provider !== GOOGLE || own !== null ? own : signInConnection(userId)
 }
 
 export interface NewConnection {
@@ -170,7 +183,12 @@ export interface NewConnection {
 
 /**
  * Stores a fresh grant and makes the connection `active`. False, with nothing
- * written, when another account of the same provider is connected.
+ * written, when another account of the same provider is connected. One that
+ * waits for a reconnect does not stand in the way of a Google account the person
+ * signs in with: that one takes its place.
+ *
+ * A calendar the same Google account's sign-in held goes in the same transaction,
+ * so the grant is stored once.
  */
 export async function saveConnection({
   userId,
@@ -178,24 +196,45 @@ export async function saveConnection({
   ...grant
 }: NewConnection): Promise<boolean> {
   const connected = await getConnection(userId, provider)
-  if (connected !== null && connected.providerAccountId !== grant.providerAccountId) return false
+  const signIns = provider === GOOGLE ? await googleSignInsOf(userId) : []
+  const signIn = signIns.find((row) => row.providerAccountId === grant.providerAccountId)
+  const sameAccount = eq(connections.providerAccountId, grant.providerAccountId)
+  const replaceable =
+    signIn === undefined ? sameAccount : or(sameAccount, eq(connections.status, 'reconnect_needed'))
+  if (connected !== null && connected.providerAccountId !== grant.providerAccountId) {
+    if (signIn === undefined || connected.status === 'active') return false
+  }
   const values = {
     ...grant,
     accessToken: encryptToken(grant.accessToken),
     refreshToken: encryptToken(grant.refreshToken),
     status: 'active' as const,
   }
-  const saved = await run(
-    db
-      .insert(connections)
-      .values({ userId, provider, ...values })
-      .onConflictDoUpdate({
-        target: [connections.userId, connections.provider],
-        set: { ...values, updatedAt: new Date() },
-        // Another account may have connected since the read above.
-        setWhere: eq(connections.providerAccountId, grant.providerAccountId),
-      })
-      .returning({ id: connections.id }),
+  const save = db
+    .insert(connections)
+    .values({ userId, provider, ...values })
+    .onConflictDoUpdate({
+      target: [connections.userId, connections.provider],
+      set: { ...values, updatedAt: new Date() },
+      // Another account may have connected since the read above.
+      setWhere: replaceable,
+    })
+    .returning({ id: connections.id })
+  if (signIn === undefined || !hasCalendarScopes(signIn.scope)) {
+    return (await run(save)).length > 0
+  }
+  const stored = db
+    .select()
+    .from(connections)
+    .where(and(ownedBy(userId, provider), sameAccount))
+  const [saved] = await run(
+    db.batch([
+      save,
+      db
+        .update(accounts)
+        .set({ ...NO_SIGN_IN_GRANT, scope: stripCalendarScopes(signIn.scope) })
+        .where(and(isGoogleSignIn(userId, grant.providerAccountId), exists(stored))),
+    ]),
   )
   return saved.length > 0
 }
@@ -224,24 +263,13 @@ const signInStillHolds = ({ userId, providerAccountId, refreshToken }: ReadConne
  */
 export async function markReconnectNeeded(read: ReadConnection): Promise<void> {
   if (read.id === null) {
-    await run(
-      db
-        .update(accounts)
-        .set({ access_token: null, refresh_token: null, expires_at: null })
-        .where(signInStillHolds(read)),
-    )
+    await run(db.update(accounts).set(NO_SIGN_IN_GRANT).where(signInStillHolds(read)))
     return
   }
   await run(
     db
       .update(connections)
-      .set({
-        accessToken: null,
-        refreshToken: null,
-        expiresAt: null,
-        status: 'reconnect_needed',
-        updatedAt: new Date(),
-      })
+      .set({ ...NO_GRANT, updatedAt: new Date() })
       .where(connectionStillHolds(read.id, read)),
   )
 }
@@ -273,39 +301,42 @@ export async function saveAccessToken(
   )
 }
 
-/** What a disconnect left for the caller to end at Google. */
-export interface ForgottenGoogle {
-  /** Refresh tokens to revoke, still encrypted. */
-  readonly tokens: readonly string[]
-  /** True when nobody could say whether someone else has the account, so nothing may be revoked. */
-  readonly unknown: boolean
+/** One Google account's grant, for a caller to end at Google. */
+export interface RevocableGrant {
+  readonly providerAccountId: string
+  /** The refresh token. */
+  readonly token: string
 }
+
+const forgetConnection = (userId: string) =>
+  db.delete(connections).where(ownedBy(userId, GOOGLE)).returning({
+    providerAccountId: connections.providerAccountId,
+    token: connections.refreshToken,
+  })
+
+interface DroppedConnection {
+  readonly providerAccountId: string
+  readonly token: string | null
+}
+
+const grantOf = ({ providerAccountId, token }: DroppedConnection): RevocableGrant | null =>
+  token ? { providerAccountId, token } : null
 
 /**
  * Forgets `userId`'s Google calendar: deletes the connection and clears the
  * tokens and calendar scopes in `accounts`, in one transaction. The sign-in
  * itself stays.
  *
- * Answers the refresh tokens it forgot for the caller to revoke: one per Google
- * account, and none for an account someone still has connected, because Google's
- * revoke ends the grant for all of them. It looks after the delete, so of two
- * people disconnecting at once the last one revokes.
+ * Answers the grants it forgot, their tokens still encrypted, one per Google
+ * account. Whether one may be ended at Google is for `endStoredGrant` to find out.
  */
-export async function deleteGoogleConnection(userId: string): Promise<ForgottenGoogle> {
+export async function deleteGoogleConnection(userId: string): Promise<readonly RevocableGrant[]> {
   const signIns = await googleSignInsOf(userId)
-  const forget = db
-    .delete(connections)
-    .where(ownedBy(userId, GOOGLE))
-    .returning({ account: connections.providerAccountId, token: connections.refreshToken })
+  const forget = forgetConnection(userId)
   const [first, ...rest] = signIns.map((row) =>
     db
       .update(accounts)
-      .set({
-        access_token: null,
-        refresh_token: null,
-        expires_at: null,
-        scope: stripCalendarScopes(row.scope),
-      })
+      .set({ ...NO_SIGN_IN_GRANT, scope: stripCalendarScopes(row.scope) })
       .where(isGoogleSignIn(userId, row.providerAccountId)),
   )
   // The row as deleted, so the token of a reconnect to the same account that
@@ -315,65 +346,75 @@ export async function deleteGoogleConnection(userId: string): Promise<ForgottenG
       ? await run(forget)
       : ((await run(db.batch([first, ...rest, forget]))).at(-1) as Awaited<typeof forget>)
 
-  const forgotten = new Map<string, string>()
-  for (const { providerAccountId, refresh_token: token } of signIns) {
-    if (token) forgotten.set(providerAccountId, token)
-  }
-  for (const { account, token } of deleted) {
-    if (token !== null) forgotten.set(account, token)
-  }
-  return googleTokensToRevoke(userId, forgotten)
+  const held = signIns.map((row) => ({ ...row, token: row.refresh_token }))
+  const grants = [...held, ...deleted].map(grantOf).filter((grant) => grant !== null)
+  // One per account, the connection's own in front of its sign-in's.
+  return [...new Map(grants.map((grant) => [grant.providerAccountId, grant])).values()]
 }
 
-/**
- * Of the tokens just forgotten, by Google account, those to revoke: none for an
- * account someone still has connected, because Google's revoke ends the grant
- * for all of them. Only right once the delete they came from is done.
- */
-export async function googleTokensToRevoke(
-  userId: string,
-  forgotten: ReadonlyMap<string, string>,
-): Promise<ForgottenGoogle> {
-  if (forgotten.size === 0) return { tokens: [], unknown: false }
-  try {
-    const inUse = await googleAccountsInUse([...forgotten.keys()])
-    const unused = [...forgotten].filter(([account]) => !inUse.has(account))
-    return { tokens: unused.map(([, token]) => token), unknown: false }
-  } catch (error) {
-    // Already disconnected here. Revoking blind could cut off somebody else.
-    logger.error({ err: error, userId }, 'Google accounts in use are unknown: nothing was revoked')
-    return { tokens: [], unknown: true }
-  }
-}
-
-/** Which of these Google accounts anyone has connected, through a sign-in or on its own. */
-async function googleAccountsInUse(ids: readonly string[]): Promise<ReadonlySet<string>> {
+/** Whether anyone has a calendar of this Google account connected, through a sign-in or on its own. */
+export async function isGoogleCalendarInUse(providerAccountId: string): Promise<boolean> {
   const signIns = await run(
     db
-      .select({ id: accounts.providerAccountId, scope: accounts.scope })
+      .select({ scope: accounts.scope })
       .from(accounts)
       .where(
         and(
           eq(accounts.provider, GOOGLE),
-          inArray(accounts.providerAccountId, ids),
+          eq(accounts.providerAccountId, providerAccountId),
           ne(accounts.refresh_token, ''),
         ),
       ),
   )
+  if (signIns.some(({ scope }) => hasCalendarScopes(scope))) return true
   const connected = await run(
     db
-      .select({ id: connections.providerAccountId })
+      .select({ id: connections.id })
       .from(connections)
       .where(
         and(
           eq(connections.provider, GOOGLE),
           eq(connections.status, 'active'),
-          inArray(connections.providerAccountId, ids),
+          eq(connections.providerAccountId, providerAccountId),
         ),
-      ),
+      )
+      .limit(1),
   )
-  const withCalendar = signIns.filter(({ scope }) => hasCalendarScopes(scope))
-  return new Set([...withCalendar, ...connected].map(({ id }) => id))
+  return connected.length > 0
+}
+
+/**
+ * Asks everyone who has this Google account connected to reconnect. For after a
+ * revoke: it ended the grant for all of them. Nobody had it just before, so
+ * whoever is found now connected without the account's lock (a sign-in, or a
+ * connect while Redis was down).
+ */
+export async function markGoogleAccountEnded(providerAccountId: string): Promise<void> {
+  await run(
+    db.batch([
+      db
+        .update(connections)
+        .set({ ...NO_GRANT, updatedAt: new Date() })
+        .where(
+          and(
+            eq(connections.provider, GOOGLE),
+            eq(connections.providerAccountId, providerAccountId),
+            eq(connections.status, 'active'),
+          ),
+        ),
+      db
+        .update(accounts)
+        .set(NO_SIGN_IN_GRANT)
+        .where(
+          and(
+            eq(accounts.provider, GOOGLE),
+            eq(accounts.providerAccountId, providerAccountId),
+            // An empty one is a calendar that was disconnected, and stays so.
+            ne(accounts.refresh_token, ''),
+          ),
+        ),
+    ]),
+  )
 }
 
 /**

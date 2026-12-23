@@ -143,11 +143,11 @@ test.describe('a calendar whose access was taken away', () => {
       await expect(integrations(page).getByText(STOPPED)).toBeVisible()
       await page.waitForLoadState('networkidle')
 
-      // Another account is refused: the one it was connected to still holds the place.
+      // An account they do not sign in with is refused: the one it was connected to holds the place.
       await signInToGoogleAs(page, `other-${userId}`)
       await integrations(page).getByRole('button', { name: 'Reconnect' }).click()
       await expect(integrations(page).getByRole('alert')).toHaveText(
-        /^That is a different Google account/,
+        /^Your calendar connection to another Google account needs reconnecting\./,
         { timeout: SETTLE_TIMEOUT_MS },
       )
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({

@@ -5,9 +5,14 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   stillSignedIn: vi.fn(),
   deleteConnection: vi.fn(),
-  revokeAtGoogle: vi.fn(),
+  endStoredGrant: vi.fn(),
   checkRateLimit: vi.fn(),
   exchange: vi.fn(),
+  getConnection: vi.fn(),
+  isGrantLive: vi.fn(),
+  lock: vi.fn(),
+  logError: vi.fn(),
+  release: vi.fn(),
   returnGrant: vi.fn(),
   saveConnection: vi.fn(),
 }))
@@ -19,15 +24,21 @@ vi.mock('@/env', () => ({
 }))
 vi.mock('@/auth', () => ({ auth: mocks.auth, stillSignedIn: mocks.stillSignedIn }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mocks.checkRateLimit }))
-vi.mock('@/server/connections/google-oauth', () => ({ exchangeGoogleCode: mocks.exchange }))
+vi.mock('@/server/connections/google-oauth', () => ({
+  exchangeGoogleCode: mocks.exchange,
+  isGrantLive: mocks.isGrantLive,
+}))
+vi.mock('@/server/connections/google-account-lock', () => ({ lockGoogleAccount: mocks.lock }))
 vi.mock('@/server/connections/google-revoke', () => ({
+  endStoredGrant: mocks.endStoredGrant,
   returnGrant: mocks.returnGrant,
-  revokeAtGoogle: mocks.revokeAtGoogle,
 }))
 vi.mock('@/server/connections/store', () => ({
   deleteGoogleConnection: mocks.deleteConnection,
+  getConnection: mocks.getConnection,
   saveConnection: mocks.saveConnection,
 }))
+vi.mock('@/lib/logger', () => ({ logger: { error: mocks.logError } }))
 
 import { NextRequest } from 'next/server'
 import {
@@ -84,6 +95,8 @@ beforeEach(() => {
   mocks.exchange.mockResolvedValue({ grant })
   mocks.saveConnection.mockResolvedValue(true)
   mocks.stillSignedIn.mockResolvedValue(true)
+  mocks.isGrantLive.mockResolvedValue(true)
+  mocks.lock.mockResolvedValue({ status: 'held', release: mocks.release })
 })
 
 describe('GET /api/connect/google/callback', () => {
@@ -109,14 +122,52 @@ describe('GET /api/connect/google/callback', () => {
 
   it('keeps nothing when the person was signed out while Google was asked', async () => {
     mocks.stillSignedIn.mockResolvedValue(false)
-    mocks.deleteConnection.mockResolvedValue({ tokens: ['rt'], unknown: false })
+    mocks.deleteConnection.mockResolvedValue([{ providerAccountId: 'google-1', token: 'v1:rt' }])
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(401)
     expect(mocks.stillSignedIn.mock.invocationCallOrder[0]!).toBeGreaterThan(
       mocks.saveConnection.mock.invocationCallOrder[0]!,
     )
     expect(mocks.deleteConnection).toHaveBeenCalledExactlyOnceWith('user-1')
-    expect(mocks.revokeAtGoogle).toHaveBeenCalledExactlyOnceWith('user-1', 'rt')
+    expect(mocks.endStoredGrant).toHaveBeenCalledExactlyOnceWith('user-1', {
+      providerAccountId: 'google-1',
+      token: 'v1:rt',
+    })
+  })
+
+  it('holds the Google account’s lock from the look at the grant until it is stored', async () => {
+    const steps: string[] = []
+    const step = (name: string, answer?: unknown) => async () => {
+      steps.push(name)
+      return answer
+    }
+    mocks.lock.mockImplementation(step('lock', { status: 'held', release: mocks.release }))
+    mocks.isGrantLive.mockImplementation(step('ask', true))
+    mocks.saveConnection.mockImplementation(step('save', true))
+    mocks.release.mockImplementation(step('release'))
+    await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(steps).toEqual(['lock', 'ask', 'save', 'release'])
+    expect(mocks.lock).toHaveBeenCalledExactlyOnceWith('google-1')
+    expect(mocks.isGrantLive).toHaveBeenCalledExactlyOnceWith('rt')
+  })
+
+  it.each([
+    [
+      'a revoke of the account is under way',
+      () => mocks.lock.mockResolvedValue({ status: 'busy' }),
+    ],
+    ['a revoke has just ended the grant', () => mocks.isGrantLive.mockResolvedValue(false)],
+  ])('stores nothing, and asks to try again, when %s', async (_case, given) => {
+    given()
+    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'not-saved')
+    expect(mocks.logError).not.toHaveBeenCalled()
+  })
+
+  // Every revoke is skipped then, so there is nothing to wait for.
+  it('still connects while Redis is down', async () => {
+    mocks.lock.mockResolvedValue({ status: 'unavailable' })
+    await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(mocks.saveConnection).toHaveBeenCalledOnce()
   })
 
   it('refuses a signed-out caller before anything else', async () => {
@@ -185,16 +236,53 @@ describe('GET /api/connect/google/callback', () => {
     expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', unwanted)
   })
 
-  it('refuses another account than the one connected, and hands its grant back', async () => {
+  it.each([
+    ['one that works', { status: 'active' }, 'other-account'],
+    ['one that needs a reconnect', { status: 'reconnect_needed' }, 'other-needs-reconnect'],
+    ['one that has gone since', null, 'other-account'],
+  ])('refuses another account than %s, and hands its grant back', async (_case, held, reason) => {
     mocks.saveConnection.mockResolvedValue(false)
+    mocks.getConnection.mockResolvedValue(held)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.headers.get('location')).toBe(
-      `${ORIGIN}/settings?connect=other-account#integrations`,
+      `${ORIGIN}/settings?connect=${reason}#integrations`,
     )
     expect(response.headers.get('set-cookie')).toMatch(CLEARED)
     expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', {
       providerAccountId: 'google-1',
       token: 'rt',
     })
+  })
+
+  it.each([
+    [
+      'asking Google whether it stands',
+      () => mocks.isGrantLive.mockRejectedValue(new Error('down')),
+    ],
+    ['the save', () => mocks.saveConnection.mockRejectedValue(new Error('down'))],
+    [
+      'reading what is connected',
+      () => {
+        mocks.saveConnection.mockResolvedValue(false)
+        mocks.getConnection.mockRejectedValue(new Error('down'))
+      },
+    ],
+  ])('says so in Settings, and hands the grant back, when %s fails', async (_case, fail) => {
+    fail()
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe(
+      `${ORIGIN}/settings?connect=not-saved#integrations`,
+    )
+    expect(response.headers.get('set-cookie')).toMatch(CLEARED)
+    expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', {
+      providerAccountId: 'google-1',
+      token: 'rt',
+    })
+    expect(mocks.release).toHaveBeenCalledOnce()
+    expect(mocks.logError).toHaveBeenCalledExactlyOnceWith(
+      { err: new Error('down'), userId: 'user-1' },
+      expect.any(String),
+    )
   })
 })
