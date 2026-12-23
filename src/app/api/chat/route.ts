@@ -476,7 +476,10 @@ export async function POST(req: NextRequest): Promise<Response> {
           const { type } = err
           if (isProviderErrorType(type)) fields.errorType = type
         } else if (err instanceof ProviderStreamCutError && err.cause !== undefined) {
-          fields.causeName = errorName(err.cause)
+          // The provider wraps a lost socket in an APICallError of its own.
+          const { cause } = err
+          const wrapped = APICallError.isInstance(cause) && cause.cause !== undefined
+          fields.causeName = errorName(wrapped ? cause.cause : cause)
         }
       } catch {
         // Unreadable fields: log the name alone.

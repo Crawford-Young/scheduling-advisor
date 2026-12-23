@@ -90,7 +90,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
         {prefill === 'decoy' && <textarea aria-label="Not the composer" />}
-        {seededBalance > 0 && <textarea aria-label="Message Cy" />}
+        {seededBalance > 0 && (
+          <textarea aria-label="Message Cy" defaultValue={prefill === 'decoy' ? '' : prefill} />
+        )}
       </div>
     )
   },
@@ -251,6 +253,37 @@ describe('ChatPopup', () => {
       expect(elsewhere).toHaveFocus()
       // Only that remount is left alone: a New chat takes focus as before.
       fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
+    })
+
+    it('keeps the person typing when the delete lands mid-sentence', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      composer.focus()
+      fireEvent.change(composer, { target: { value: 'half a sen' } })
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      const next = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Cy' })
+      expect(next).not.toBe(composer)
+      expect(next).toHaveFocus()
+      expect(next.selectionStart).toBe('half a sen'.length)
+    })
+
+    it('keeps a prefill, and takes focus, when the delete lands while the popup loads', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      getLatestConversationMock.mockReturnValue(new Promise(() => undefined))
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('open-chat', { detail: { prefill: 'Move the made-up picnic' } }),
+        )
+      })
+      expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(screen.getByTestId('cs-prefill')).toHaveTextContent('Move the made-up picnic')
       expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
     })
 

@@ -103,8 +103,8 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   React.useEffect(() => {
     isPhoneRef.current = isPhone
   }, [isPhone])
-  // Set for the one remount that follows a delete made outside the panel,
-  // which must not pull focus away from where the person is.
+  // Set for the one remount that follows a delete while the person is outside
+  // the panel, which must not pull focus away from where they are.
   const keepFocusRef = React.useRef(false)
   React.useEffect(() => {
     const keepFocus = keepFocusRef.current
@@ -117,6 +117,10 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ??
         panel?.querySelector<HTMLElement>('button')
       target?.focus()
+      // A draft carried over goes on where it stopped.
+      if (target instanceof HTMLTextAreaElement) {
+        target.setSelectionRange(target.value.length, target.value.length)
+      }
       return
     }
     if (!wasOpenRef.current) return
@@ -309,15 +313,19 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       const { conversationId } = (event as CustomEvent<ConversationDeletedDetail>).detail
       deletedIdsRef.current.add(conversationId)
       if (conversationId !== shownConversationId) return
-      const composer = document
-        .getElementById(PANEL_ID)
-        ?.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`)
-      keepFocusRef.current = true
-      resetToNewChat(composer?.value || undefined)
+      const panel = document.getElementById(PANEL_ID)
+      const composer = panel?.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${COMPOSER_LABEL}"]`,
+      )
+      // Someone typing in the panel goes on typing, and a panel still loading
+      // takes focus once it shows, as after any load.
+      keepFocusRef.current = !isLoading && !panel?.contains(document.activeElement)
+      // With no composer yet, what the panel was opened with still stands.
+      resetToNewChat(composer ? composer.value || undefined : prefill)
     }
     window.addEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
     return () => window.removeEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
-  }, [shownConversationId, resetToNewChat])
+  }, [shownConversationId, isLoading, prefill, resetToNewChat])
 
   async function handleExpand(): Promise<void> {
     const id = conversation?.id ?? (await createConversation('general', model)).id

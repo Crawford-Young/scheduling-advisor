@@ -68,8 +68,11 @@ const { LEAVE } = vi.hoisted(() => ({ LEAVE: 'LEAVE' }))
 
 // A DROP entry last in a step's parts is the connection to the model lost
 // there: the provider stream itself throws, with no error part, as undici's
-// body does when its socket closes.
-const { DROP } = vi.hoisted(() => ({ DROP: 'DROP' }))
+// body does when its socket closes, or with `dropError.current` when it is set.
+const { DROP, dropError } = vi.hoisted(() => ({
+  DROP: 'DROP',
+  dropError: { current: undefined as unknown },
+}))
 const DROP_ERROR_TEXT = 'terminated: other side closed 10.0.0.7'
 
 // An in-memory stand-in for the per-user turn lock (#48 review): one holder at
@@ -173,7 +176,7 @@ vi.mock('@/lib/chat/model-tiers', async () => {
             pull(controller) {
               const next = sent.shift()
               if (next) controller.enqueue(next)
-              else controller.error(new TypeError(DROP_ERROR_TEXT))
+              else controller.error(dropError.current ?? new TypeError(DROP_ERROR_TEXT))
             },
           }),
         }
@@ -352,6 +355,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     vi.clearAllMocks()
     model.calls = 0
     model.maxOutputTokens = []
+    dropError.current = undefined
     afterTasks.length = 0
     turnLock.holder = null
     turnLock.taken = 0
@@ -999,6 +1003,31 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       )
       expect(logger.error).toHaveBeenCalledWith(
         { errorName: 'ProviderStreamCutError', causeName: 'TypeError' },
+        'streamText error',
+      )
+      expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(DROP_ERROR_TEXT)
+    })
+
+    it('a socket error the provider wrapped in its own is logged by the socket error', async () => {
+      const lost = (cause?: unknown): APICallError =>
+        new APICallError({
+          message: DROP_ERROR_TEXT,
+          url: 'https://provider.test',
+          requestBodyValues: {},
+          cause,
+        })
+      dropError.current = lost(new TypeError(DROP_ERROR_TEXT))
+      model.plan = [{ parts: [...textSoFar, DROP] }]
+      await runTurn()
+      expect(logger.error).toHaveBeenCalledWith(
+        { errorName: 'ProviderStreamCutError', causeName: 'TypeError' },
+        'streamText error',
+      )
+      model.calls = 0
+      dropError.current = lost()
+      await runTurn()
+      expect(logger.error).toHaveBeenCalledWith(
+        { errorName: 'ProviderStreamCutError', causeName: 'AI_APICallError' },
         'streamText error',
       )
       expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(DROP_ERROR_TEXT)

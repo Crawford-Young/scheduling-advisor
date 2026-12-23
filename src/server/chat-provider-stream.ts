@@ -58,7 +58,12 @@ export function endCutStream(stream: ProviderStream, abortSignal?: AbortSignal):
   )
 }
 
-/** The model, its streams ended by `endCutStream`. A gateway id is left as it is. */
+/**
+ * The model, its streams ended by `endCutStream`. A connection lost before the
+ * reply's first event is not seen here: the provider then refuses the call
+ * itself, which the SDK reports as any failed call. A gateway id has no stream
+ * to wrap and is left as it is; the model tiers' type allows none.
+ */
 export function withCutStreamsEnded(model: LanguageModel): LanguageModel {
   if (typeof model === 'string') return model
   return wrapLanguageModel({
