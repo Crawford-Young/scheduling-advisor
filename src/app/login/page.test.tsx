@@ -3,6 +3,8 @@ import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { openSession, signInWithGoogle } from '@/auth'
+import { askForSignInCode } from '@/server/actions/sign-in-email'
+import { emailIsOn } from '@/server/email/send'
 
 import LoginPage, { metadata } from './page'
 
@@ -12,6 +14,8 @@ vi.mock('@/components/login/passkey-sign-in', () => ({
     <output data-testid="passkey">{target}</output>
   ),
 }))
+vi.mock('@/server/actions/sign-in-email', () => ({ askForSignInCode: vi.fn() }))
+vi.mock('@/server/email/send', () => ({ emailIsOn: vi.fn() }))
 vi.mock('next/navigation', () => ({
   redirect: (url: string) => {
     throw new Error(`redirect ${url}`)
@@ -29,6 +33,8 @@ async function loginPage(
 describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(emailIsOn).mockReturnValue(true)
+    vi.mocked(askForSignInCode).mockResolvedValue({ error: 'No.' })
     vi.mocked(openSession).mockResolvedValue({ session: null, pending: false, mustSetUp: false })
   })
 
@@ -42,6 +48,23 @@ describe('LoginPage', () => {
   it('offers a passkey too, leading where the person was going', async () => {
     render(await loginPage({ callbackUrl: '/goals' }))
     expect(screen.getByTestId('passkey')).toHaveTextContent('/goals')
+  })
+
+  it('offers a code by email after the passkey, and only while email is on', async () => {
+    const { unmount } = render(await loginPage({ callbackUrl: '/goals' }))
+    const field = screen.getByRole('textbox', { name: 'Email address' })
+    expect(field).toHaveValue('')
+    const passkey = screen.getByTestId('passkey')
+    expect(passkey.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.change(field, { target: { value: 'ada@example.com' } })
+    fireEvent.submit(field.closest('form')!)
+    await waitFor(() =>
+      expect(askForSignInCode).toHaveBeenCalledExactlyOnceWith('ada@example.com', '/goals'),
+    )
+    unmount()
+    vi.mocked(emailIsOn).mockReturnValue(false)
+    render(await loginPage())
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 
   // dvh, not vh: on phones 100vh is the viewport with the browser toolbar

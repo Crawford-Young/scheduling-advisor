@@ -4,41 +4,52 @@ import { LOGIN_PATH } from '@/lib/login-callback'
 import { Button, Input } from '@/lib/ui'
 import { useStep, type Step } from './use-sign-in-step'
 
-interface Done {
+export interface Done {
   readonly done: true
 }
 
 interface Failed {
   readonly error: string
-  /** The session is gone: only signing in again helps. */
+  /** There is nothing left to type a code for: only `endedLink` helps. */
   readonly ended?: true
 }
 
-interface EmailedCodeProps {
+interface EndedLink {
+  readonly href: string
+  readonly label: string
+}
+
+interface EmailedCodeProps<R extends Done> {
+  /** The page before this one sent the code, so this starts at typing it. */
+  readonly alreadyAsked?: boolean
   /** Emails a code. */
   readonly send: () => Promise<Done | Failed>
   /** Takes the code that was typed. */
-  readonly check: (code: string) => Promise<Done | Failed>
+  readonly check: (code: string) => Promise<R | Failed>
   readonly submitLabel: string
   readonly destructive?: boolean
-  readonly onAccepted: (leaveFor: Step['leaveFor']) => void
+  readonly onAccepted: (leaveFor: Step['leaveFor'], result: R) => void
+  readonly endedLink?: EndedLink
   /** A refusal with the session still standing: the page may be about something else by now. */
-  readonly onRefused: () => void
+  readonly onRefused?: () => void
 }
 
 const MAX_CODE_LENGTH = 64
+const SIGN_IN_AGAIN: EndedLink = { href: LOGIN_PATH, label: 'Sign in again' }
 
 /** Asks for a code by email, then for the code. */
-export function EmailedCode({
+export function EmailedCode<R extends Done>({
+  alreadyAsked = false,
   send,
   check,
   submitLabel,
   destructive = false,
   onAccepted,
+  endedLink = SIGN_IN_AGAIN,
   onRefused,
-}: EmailedCodeProps): React.JSX.Element {
+}: EmailedCodeProps<R>): React.JSX.Element {
   const { busy, error, ended, attempt, leaveFor, clearError } = useStep()
-  const [asked, setAsked] = useState(false)
+  const [asked, setAsked] = useState(alreadyAsked)
   const [code, setCode] = useState('')
   const [sentAgain, setSentAgain] = useState(false)
   const field = useRef<HTMLInputElement>(null)
@@ -64,7 +75,7 @@ export function EmailedCode({
     setSentAgain(false)
     attempt(
       () => check(code),
-      () => onAccepted(leaveFor),
+      (result) => onAccepted(leaveFor, result),
       onRefused,
     )
   }
@@ -129,7 +140,7 @@ export function EmailedCode({
       )}
       {ended && (
         <Button asChild variant="outline" className="min-h-11 w-full">
-          <a href={LOGIN_PATH}>Sign in again</a>
+          <a href={endedLink.href}>{endedLink.label}</a>
         </Button>
       )}
     </div>

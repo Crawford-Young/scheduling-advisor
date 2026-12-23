@@ -5,12 +5,14 @@ import { redirect } from 'next/navigation'
 
 import { openSession, signInWithGoogle } from '@/auth'
 import { BrandCrest } from '@/components/layout/brand-mark'
+import { EmailSignIn } from '@/components/login/email-sign-in'
 import { LoginAmbient } from '@/components/login/login-ambient'
 import { PasskeySignIn } from '@/components/login/passkey-sign-in'
 import { loginCallbackTarget, verifyPath } from '@/lib/login-callback'
 import { loginErrorMessage } from '@/lib/login-error'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 import { MagneticButton } from '@/lib/ui'
+import { emailIsOn } from '@/server/email/send'
 
 export const metadata: Metadata = publicPageMetadata({
   path: '/login',
@@ -128,6 +130,7 @@ export default async function LoginPage({
           </p>
         </form>
         <PasskeySignIn target={callbackUrl} />
+        {emailIsOn() && <EmailSignIn target={callbackUrl} />}
 
         {/*
           A signed-out visitor or crawler reaches the policy pages by following
