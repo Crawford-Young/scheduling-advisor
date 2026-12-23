@@ -2490,6 +2490,15 @@ export async function seedGoogleImportUser({
 /** The Google account id a seeded import user signs in with. */
 export const googleAccountOf = (userId: string): string => `google-${userId}`
 
+/** The Google account ids that sign in to `userId`'s account. */
+export async function googleSignInsOf(userId: string): Promise<readonly string[]> {
+  const rows = await db
+    .select({ id: schema.accounts.providerAccountId })
+    .from(schema.accounts)
+    .where(eq(schema.accounts.userId, userId))
+  return rows.map(({ id }) => id)
+}
+
 /** `userId`'s Google connection as stored, or null. */
 export async function googleConnectionOf(
   userId: string,

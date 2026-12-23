@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { test as base, expect, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
-import { deleteUser, openSessionsOf, userIdByEmail } from '../support/database'
+import { deleteUser, googleSignInsOf, openSessionsOf, userIdByEmail } from '../support/database'
 import {
   E2E_TIMEZONE,
   FAKE_GOOGLE_API_ROOT,
@@ -93,6 +93,37 @@ test('signs up, signs out for good, and comes back to the same account', async (
   await expect(page).toHaveURL(/\/me$/, { timeout: SETTLE_TIMEOUT_MS })
   expect(await userIdByEmail(email)).toBe(userId)
   expect(await openSessionsOf(userId)).toBe(1)
+})
+
+test('signing in with a second Google account while signed in opens its own account', async ({
+  page,
+  context,
+  account,
+}) => {
+  test.setTimeout(TEST_TIMEOUT_MS)
+  await page.goto('/login?callbackUrl=%2Fme')
+  await continueWithGoogle(page)
+  await expect(page).toHaveURL(/\/me$/, { timeout: SETTLE_TIMEOUT_MS })
+  const first = await userIdByEmail(fakeGoogleEmailOf(account))
+  if (first === null) throw new Error('no account was made')
+
+  const secondAccount = `${account}-second`
+  await context.addCookies([
+    { name: FAKE_GOOGLE_ACCOUNT_COOKIE, value: secondAccount, url: FAKE_GOOGLE_API_ROOT },
+  ])
+  await page.goto('/login?callbackUrl=%2Fme')
+  await continueWithGoogle(page)
+  await expect(page).toHaveURL(/\/me$/, { timeout: SETTLE_TIMEOUT_MS })
+  const second = await userIdByEmail(fakeGoogleEmailOf(secondAccount))
+  if (second === null) throw new Error('the second Google account opened no account of its own')
+  try {
+    expect(second).not.toBe(first)
+    expect(await googleSignInsOf(first)).toEqual([account])
+    expect(await googleSignInsOf(second)).toEqual([secondAccount])
+    expect(await openSessionsOf(second)).toBe(1)
+  } finally {
+    await deleteUser(second)
+  }
 })
 
 test.describe('with an address Google has not verified', () => {
