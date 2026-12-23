@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
   nextReminderDue: vi.fn(),
   reminderDevices: vi.fn(),
   releaseReminders: vi.fn(),
+  releaseStamped: vi.fn(),
   standingSends: vi.fn(),
   noteReminderActivity: vi.fn(),
   sendPush: vi.fn(),
@@ -18,23 +19,31 @@ const m = vi.hoisted(() => ({
   error: vi.fn(),
 }))
 vi.mock('@/db', () => ({ db: {} }))
-vi.mock('@/lib/redis', () => ({ noteReminderActivity: m.noteReminderActivity }))
+vi.mock('@/lib/redis', () => ({ noteReminderActivity: m.noteReminderActivity, redis: {} }))
 vi.mock('@/lib/report-error', () => ({ reportError: m.reportError }))
 vi.mock('@/lib/logger', () => ({ logger: { info: m.info, error: m.error } }))
 vi.mock('@/server/services', () => ({ getNotificationService: m.getNotificationService }))
-vi.mock('./reminder-gate', () => ({ readGate: m.readGate, writeNextDue: m.writeNextDue }))
+vi.mock('./reminder-gate', async (original) => ({
+  ...(await original<typeof import('./reminder-gate')>()),
+  readGate: m.readGate,
+  writeNextDue: m.writeNextDue,
+}))
 vi.mock('./reminder-claims', async (original) => ({
   ...(await original<typeof import('./reminder-claims')>()),
   claimDueReminders: m.claimDueReminders,
   nextReminderDue: m.nextReminderDue,
   reminderDevices: m.reminderDevices,
   releaseReminders: m.releaseReminders,
+  releaseStamped: m.releaseStamped,
   standingSends: m.standingSends,
 }))
 
 import { maxDuration } from '@/app/api/cron/send-reminders/route'
 import { ACTIVITY_NOTE_TIMEOUT_MS } from '@/lib/reminder-activity'
+import { GATE_TIMEOUT_MS } from './reminder-gate'
 import {
+  CLAIM_TIMEOUT_MS,
+  QUERY_TIMEOUT_MS,
   RELEASE_RETRY_WAIT_MS,
   SEND_BUDGET_MS,
   SEND_CONCURRENCY,
@@ -78,6 +87,9 @@ function status(statusCode: number): Error {
   return Object.assign(new Error('Received unexpected response code'), { statusCode })
 }
 
+/** Never answers. */
+const hangs = (): Promise<never> => new Promise(() => {})
+
 beforeEach(() => {
   for (const mock of Object.values(m)) mock.mockReset()
   vi.useFakeTimers({ now: NOW })
@@ -86,6 +98,7 @@ beforeEach(() => {
   m.nextReminderDue.mockResolvedValue(at(20))
   m.reminderDevices.mockResolvedValue([device('a')])
   m.releaseReminders.mockImplementation((ids: readonly string[]) => Promise.resolve(ids.length))
+  m.releaseStamped.mockResolvedValue(1)
   m.standingSends.mockImplementation(async () =>
     ((await m.reminderDevices()) as ReminderDevice[]).map(({ endpoint }) => ({
       id: EVENT,
@@ -162,6 +175,24 @@ describe('sendReminders sending', () => {
     await vi.runAllTimersAsync()
     await expect(run).resolves.toMatchObject({ sent: total })
     expect(most).toBe(SEND_CONCURRENCY)
+  })
+
+  it("starts another person's push at once while one device hangs", async () => {
+    m.claimDueReminders.mockResolvedValue([reminder(), reminder({ id: 'e2', userId: 'u2' })])
+    m.reminderDevices.mockResolvedValue([
+      ...Array.from({ length: 20 }, (_, i) => device(`${i}`)),
+      device('other', 'u2'),
+    ])
+    const started: string[] = []
+    m.sendPush.mockImplementation(({ endpoint }: { endpoint: string }) => {
+      started.push(endpoint)
+      return endpoint.endsWith('/0') ? new Promise(() => {}) : Promise.resolve('sent')
+    })
+    const run = sendReminders()
+    await vi.advanceTimersByTimeAsync(SEND_TIMEOUT_MS - 1)
+    expect(started).toContain('https://push.test/other')
+    await vi.runAllTimersAsync()
+    await expect(run).resolves.toMatchObject({ sent: 20, failed: 1, released: 0 })
   })
 
   it('logs counts only, and nothing when nothing was due', async () => {
@@ -267,6 +298,32 @@ describe('sendReminders after a failed send', () => {
     },
   )
 
+  it('gives back whatever holds its stamp, noting activity first, when the claim fails', async () => {
+    const lost = new Error('answer lost')
+    m.claimDueReminders.mockRejectedValue(lost)
+    m.releaseStamped.mockRejectedValueOnce(new RangeError(`params: ${EVENT}`))
+    const run = expect(sendReminders()).rejects.toBe(lost)
+    await vi.runAllTimersAsync()
+    await run
+    expect(m.releaseStamped.mock.calls).toEqual([[NOW], [NOW]])
+    expect(m.noteReminderActivity).toHaveBeenCalledTimes(1)
+    expect(m.noteReminderActivity.mock.invocationCallOrder[0]).toBeLessThan(
+      m.releaseStamped.mock.invocationCallOrder[0] ?? 0,
+    )
+    expect(m.error.mock.calls).toEqual([RELEASE_FAILURE])
+    expect(m.reminderDevices).not.toHaveBeenCalled()
+  })
+
+  it("throws the claim's error when that release fails twice too", async () => {
+    const lost = new Error('answer lost')
+    m.claimDueReminders.mockRejectedValue(lost)
+    m.releaseStamped.mockRejectedValue(new RangeError('still down'))
+    const run = expect(sendReminders()).rejects.toBe(lost)
+    await vi.runAllTimersAsync()
+    await run
+    expect(m.releaseStamped).toHaveBeenCalledTimes(2)
+  })
+
   it('throws the first error when the release fails twice too, and logs those by name only', async () => {
     m.reminderDevices.mockRejectedValue(new Error('first'))
     m.releaseReminders.mockRejectedValue(new RangeError(`second ${EVENT}`))
@@ -327,15 +384,89 @@ describe("the run's time", () => {
     expect(SEND_BUDGET_MS).toBe(50_000)
   })
 
-  it('leaves the route room for the last send, the note and two tries at the release', () => {
-    const RELEASE_MS = 5000
-    expect(maxDuration * 1000).toBeGreaterThanOrEqual(
-      SEND_BUDGET_MS +
-        SEND_TIMEOUT_MS +
-        ACTIVITY_NOTE_TIMEOUT_MS +
-        RELEASE_RETRY_WAIT_MS +
-        2 * RELEASE_MS,
+  /** Answers `value` after `ms`: at a step's own deadline, the slowest it can be. */
+  const slow = (ms: number, value?: unknown) => (): Promise<unknown> =>
+    new Promise((resolve) => setTimeout(() => resolve(value), ms))
+
+  it('ends inside the route limit even when every step takes as long as it may', async () => {
+    m.readGate.mockImplementation(slow(GATE_TIMEOUT_MS, 'query'))
+    m.claimDueReminders.mockImplementation(
+      slow(CLAIM_TIMEOUT_MS - 1, [reminder({ endAt: at(90) })]),
     )
+    // More than the time allows, so only the budget ends the sending.
+    const devices = Array.from({ length: SEND_CONCURRENCY * 5 }, (_, i) => device(`${i}`))
+    m.reminderDevices.mockImplementation(slow(QUERY_TIMEOUT_MS - 1, devices))
+    m.nextReminderDue.mockImplementation(slow(QUERY_TIMEOUT_MS - 1, at(20)))
+    m.writeNextDue.mockImplementation(slow(GATE_TIMEOUT_MS))
+    m.standingSends.mockResolvedValue(devices.map(({ endpoint }) => ({ id: EVENT, endpoint })))
+    m.sendPush.mockImplementation(hangs)
+    m.noteReminderActivity.mockImplementation(slow(ACTIVITY_NOTE_TIMEOUT_MS))
+    m.releaseReminders.mockImplementation(hangs)
+    const run = expect(sendReminders()).rejects.toThrow('Release timed out')
+    await vi.runAllTimersAsync()
+    await run
+
+    const worst =
+      SEND_BUDGET_MS +
+      SEND_TIMEOUT_MS +
+      ACTIVITY_NOTE_TIMEOUT_MS +
+      2 * QUERY_TIMEOUT_MS +
+      RELEASE_RETRY_WAIT_MS
+    const took = Date.now() - NOW.getTime()
+    expect(took).toBeLessThanOrEqual(worst)
+    expect(took).toBeGreaterThan(worst - 100)
+    expect(worst).toBeLessThanOrEqual(maxDuration * 1000)
+    // A check that hangs is over before a push that does.
+    expect(QUERY_TIMEOUT_MS).toBeLessThanOrEqual(SEND_TIMEOUT_MS)
+  })
+
+  it('is through every read before the budget for sending runs out', () => {
+    expect(
+      GATE_TIMEOUT_MS + CLAIM_TIMEOUT_MS + 2 * QUERY_TIMEOUT_MS + GATE_TIMEOUT_MS,
+    ).toBeLessThan(SEND_BUDGET_MS)
+  })
+})
+
+describe('sendReminders on a database that never answers', () => {
+  it('gives up on the claim, and gives back what it may have stamped', async () => {
+    m.claimDueReminders.mockImplementation(hangs)
+    const run = expect(sendReminders()).rejects.toThrow('Claim timed out')
+    await vi.advanceTimersByTimeAsync(CLAIM_TIMEOUT_MS)
+    await run
+    expect(m.releaseStamped).toHaveBeenCalledExactlyOnceWith(NOW)
+  })
+
+  it.each([
+    ['reminderDevices', 'Device read timed out'],
+    ['nextReminderDue', 'Next due read timed out'],
+  ] as const)('gives up on %s, and releases every claim', async (step, message) => {
+    m[step].mockImplementation(hangs)
+    const run = expect(sendReminders()).rejects.toThrow(message)
+    await vi.advanceTimersByTimeAsync(QUERY_TIMEOUT_MS)
+    await run
+    expect(m.releaseReminders).toHaveBeenCalledExactlyOnceWith([EVENT], NOW)
+    expect(m.sendPush).not.toHaveBeenCalled()
+  })
+
+  it('gives up on the check, and releases the claim', async () => {
+    m.reminderDevices.mockImplementation(async () => {
+      vi.setSystemTime(NOW.getTime() + SNAPSHOT_MAX_AGE_MS + 1)
+      return [device('a')]
+    })
+    m.standingSends.mockImplementation(hangs)
+    const run = sendReminders()
+    await vi.advanceTimersByTimeAsync(QUERY_TIMEOUT_MS)
+    await expect(run).resolves.toMatchObject({ sent: 0, failed: 1, released: 1 })
+    expect(m.sendPush).not.toHaveBeenCalled()
+  })
+
+  it('tries a release that hangs once more', async () => {
+    m.sendPush.mockRejectedValue(status(503))
+    m.releaseReminders.mockImplementationOnce(hangs)
+    const run = sendReminders()
+    await vi.advanceTimersByTimeAsync(QUERY_TIMEOUT_MS + RELEASE_RETRY_WAIT_MS)
+    await expect(run).resolves.toMatchObject({ failed: 1, released: 1 })
+    expect(m.releaseReminders).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -353,6 +484,25 @@ describe('sendReminders on a slow run', () => {
     readsTake(SNAPSHOT_MAX_AGE_MS)
     await expect(sendReminders()).resolves.toMatchObject({ sent: 2 })
     expect(m.standingSends).not.toHaveBeenCalled()
+  })
+
+  it('checks nothing more once the run has used its time', async () => {
+    readsTake(SEND_BUDGET_MS)
+    await expect(sendReminders()).resolves.toMatchObject({ failed: 2, released: 1 })
+    expect(m.standingSends).not.toHaveBeenCalled()
+  })
+
+  it('starts no send when its check ends after the time is used', async () => {
+    readsTake(SEND_BUDGET_MS - 1)
+    m.standingSends.mockImplementation(async () => {
+      vi.setSystemTime(NOW.getTime() + SEND_BUDGET_MS)
+      return [
+        { id: EVENT, endpoint: 'https://push.test/a' },
+        { id: EVENT, endpoint: 'https://push.test/b' },
+      ]
+    })
+    await expect(sendReminders()).resolves.toMatchObject({ failed: 2, released: 1 })
+    expect(m.sendPush).not.toHaveBeenCalled()
   })
 
   it('checks once for every worker, and skips a send that no longer stands', async () => {

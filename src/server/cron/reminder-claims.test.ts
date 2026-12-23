@@ -20,6 +20,7 @@ import {
   reminderCutoff,
   reminderDevices,
   releaseReminders,
+  releaseStamped,
   standingSends,
 } from './reminder-claims'
 
@@ -111,6 +112,22 @@ describe('releaseReminders', () => {
     const { sql, params } = sent()
     expect(sql).toContain('"events"."reminder_sent_at" = ')
     expect(params).toEqual([null, 'e1', 'e2', NOW.toISOString()])
+  })
+})
+
+describe('releaseStamped', () => {
+  it("clears every row that holds this stamp, inside the claim's own window", async () => {
+    query.mockResolvedValueOnce({ rows: [['e1'], ['e2']] })
+    await expect(releaseStamped(NOW)).resolves.toBe(2)
+    const { sql, params } = sent()
+    expect(sql).toMatch(/^update "events" set "reminder_sent_at" = \$1 where /)
+    expect(params).toEqual([
+      null,
+      false,
+      at(-10).toISOString(),
+      at(60).toISOString(),
+      NOW.toISOString(),
+    ])
   })
 })
 

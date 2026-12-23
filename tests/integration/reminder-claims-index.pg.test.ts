@@ -1,27 +1,31 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The push reminder reads must not grow with the number of events in the app
-// (cybond-specs#5). They look across every user, so migration 0064 gave them a
-// partial index over the timed events with a lead. Here two users hold
-// thousands of rows that are not due, all starting inside the reads'
-// window; each read's own statement (captured as the driver sends it, with its
-// parameters) is run again under EXPLAIN, which must show events searched
-// through that index alone (the claim then updates its rows by primary key).
+// Which index the push reminder statements use (cybond-specs#5). They look
+// across every user, so migration 0064 gave them a partial index over the timed
+// events with a lead. Here two users hold thousands of rows that are not due
+// though they start inside the statements' window, and more that started days
+// ago; each statement (captured as the driver sends it, with its parameters) is
+// run again under EXPLAIN. That proves the plan: events searched through that
+// index alone, over a range of start_at (the claim then updates its rows by
+// primary key), so past events are not read. It does not prove a flat cost:
+// more timed events with a lead inside the window still mean more rows read.
 
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/redis', () => ({ noteReminderActivity: vi.fn(), redis: {} }))
 
 import { neon } from '@neondatabase/serverless'
-import { sql } from 'drizzle-orm'
+import { inArray, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, events, pushSubscriptions, users } from '@/db/schema'
-import { claimDueReminders, nextReminderDue } from '@/server/cron/reminder-claims'
+import { claimDueReminders, nextReminderDue, releaseStamped } from '@/server/cron/reminder-claims'
 import { resetDatabase } from '../e2e/support/database'
 import { restoreFetch, statementsOf } from './support/race'
 
 const OWNER = '64000000-0000-4000-8000-000000000064'
 const OTHER = '65000000-0000-4000-8000-000000000065'
 const ROWS_PER_KIND = 4_000
+/** Timed events with a lead that started days ago: in the index, outside the range. */
+const PAST_ROWS = 40_000
 const DUE_ROWS = 3
 const LEAD = 10
 const INDEX = 'events_push_due_idx'
@@ -77,6 +81,8 @@ async function explain({ query, params }: SentQuery): Promise<PlanNode> {
   return parsed[0]!.Plan
 }
 
+const dueIds: string[] = []
+
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values([
@@ -101,17 +107,30 @@ beforeAll(async () => {
       from generate_series(1, ${ROWS_PER_KIND}) as g, generate_series(0, 3) as kind`)
     await db.execute(sql`
       insert into events (user_id, title, start_at, end_at, remind_minutes_before)
+      select ${userId}, 'Past', now() - (1 + g % 400) * interval '1 day',
+             now() - (1 + g % 400) * interval '1 day' + interval '45 minutes', ${LEAD}
+      from generate_series(1, ${PAST_ROWS}) as g`)
+    const due = await db.execute<{ id: string }>(sql`
+      insert into events (user_id, title, start_at, end_at, remind_minutes_before)
       select ${userId}, 'Due', now() + g * interval '1 minute',
              now() + (g + 45) * interval '1 minute', ${LEAD}
-      from generate_series(1, ${DUE_ROWS}) as g`)
+      from generate_series(1, ${DUE_ROWS}) as g
+      returning id`)
+    dueIds.push(...due.rows.map((row) => row.id))
   }
   await db.execute(sql`analyze events`)
 })
 
-describe('the push reminder reads among many events', () => {
+// The claim stamps the due rows: each test starts with them unstamped.
+beforeEach(async () => {
+  await db.update(events).set({ reminderSentAt: null }).where(inArray(events.id, dueIds))
+})
+
+describe('the push reminder statements among many events', () => {
   it.each([
     ['the next due time', nextReminderDue],
     ['the claim', claimDueReminders],
+    ['the release by stamp', releaseStamped],
   ])('%s scans events through the partial index only', async (_, read) => {
     const plan = await explain(await capture(() => read(new Date())))
     const nodes = nodesOf(plan)
@@ -126,11 +145,15 @@ describe('the push reminder reads among many events', () => {
     for (const node of used) expect(node['Index Cond']).toContain('start_at >')
   })
 
-  it('claimed every due event and none of the others', async () => {
+  it('the claim takes every due event and none of the others', async () => {
+    const claimed = await claimDueReminders(new Date())
     const stamped = await db
-      .select({ title: events.title })
+      .select({ id: events.id })
       .from(events)
       .where(sql`${events.reminderSentAt} > ${EARLIER}::timestamptz`)
-    expect(stamped).toEqual(Array.from({ length: 2 * DUE_ROWS }, () => ({ title: 'Due' })))
+    const expected = [...dueIds].sort()
+    expect(expected).toHaveLength(2 * DUE_ROWS)
+    expect(claimed.map((row) => row.id).sort()).toEqual(expected)
+    expect(stamped.map((row) => row.id).sort()).toEqual(expected)
   })
 })

@@ -61,6 +61,21 @@ export function reminderCutoff({
 
 const opensAt = sql`${events.startAt} - ${events.remindMinutesBefore} * interval '1 minute'`
 
+/** Timed events with a lead, by start: the rows and the range `events_push_due_idx` serves. */
+function startsWithin(now: Date, latestStart: Date): SQL | undefined {
+  return and(
+    eq(events.allDay, false),
+    isNotNull(events.remindMinutesBefore),
+    gt(events.startAt, plusMinutes(now, -REMINDER_CUTOFF_MINUTES)),
+    lte(events.startAt, latestStart),
+  )
+}
+
+/** The latest start a claim made at `now` can reach. */
+function latestClaimedStart(now: Date): Date {
+  return plusMinutes(now, MAX_REMIND_MINUTES_BEFORE)
+}
+
 /**
  * An event still waiting for its push, whether or not its window has opened:
  * `isReminderDue` (src/lib/session-reminders.ts) without the window, plus not
@@ -71,10 +86,7 @@ function awaitsReminder(now: Date, latestStart: Date): SQL | undefined {
   return and(
     isNull(events.reminderSentAt),
     eq(events.status, 'pending'),
-    eq(events.allDay, false),
-    isNotNull(events.remindMinutesBefore),
-    gt(events.startAt, plusMinutes(now, -REMINDER_CUTOFF_MINUTES)),
-    lte(events.startAt, latestStart),
+    startsWithin(now, latestStart),
     gt(events.endAt, now),
   )
 }
@@ -111,10 +123,7 @@ function ownerWantsReminder(): SQL | undefined {
  * checks the outer conditions again on what the first left, and takes nothing.
  */
 export async function claimDueReminders(now: Date): Promise<readonly ClaimedReminder[]> {
-  const due = and(
-    awaitsReminder(now, plusMinutes(now, MAX_REMIND_MINUTES_BEFORE)),
-    lte(opensAt, now),
-  )
+  const due = and(awaitsReminder(now, latestClaimedStart(now)), lte(opensAt, now))
   const batch = db
     .select({ id: events.id })
     .from(events)
@@ -207,10 +216,22 @@ export async function standingSends(
  */
 export async function releaseReminders(ids: readonly string[], stamp: Date): Promise<number> {
   if (ids.length === 0) return 0
+  return clearStamp(inArray(events.id, [...ids]), stamp)
+}
+
+/**
+ * The same for a claim whose answer was lost, so its ids are not known: every
+ * event that holds `stamp`, looked for where the claim looked.
+ */
+export async function releaseStamped(stamp: Date): Promise<number> {
+  return clearStamp(startsWithin(stamp, latestClaimedStart(stamp)), stamp)
+}
+
+async function clearStamp(among: SQL | undefined, stamp: Date): Promise<number> {
   const rows = await db
     .update(events)
     .set({ reminderSentAt: null })
-    .where(and(inArray(events.id, [...ids]), eq(events.reminderSentAt, stamp)))
+    .where(and(among, eq(events.reminderSentAt, stamp)))
     .returning({ id: events.id })
   return rows.length
 }

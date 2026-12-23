@@ -113,6 +113,16 @@ describe('writeNextDue', () => {
     })
   })
 
+  it('does not wait for a Redis that never answers the write', async () => {
+    redis.set.mockReturnValueOnce(new Promise(() => {}))
+    const written = vi.fn()
+    const write = writeNextDue(null, NOW).then(written)
+    await vi.advanceTimersByTimeAsync(GATE_TIMEOUT_MS)
+    expect(written).toHaveBeenCalledTimes(1)
+    await write
+    expect(reportError).toHaveBeenCalledTimes(1)
+  })
+
   it('reports a failed write and carries on', async () => {
     redis.set.mockRejectedValueOnce(new Error('down'))
     await expect(writeNextDue(null, NOW)).resolves.toBeUndefined()

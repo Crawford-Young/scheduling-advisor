@@ -45,6 +45,8 @@ const LEAD = 10
 const DURATION_MIN = 45
 const LOCK_HELD_S = 2
 const CLAIM = 'update "events" set "reminder_sent_at"'
+/** Only the claim asks what its owner wants; a release starts the same way. */
+const CLAIM_ONLY = '"calendar_prefs"'
 
 type EventValues = Partial<typeof events.$inferInsert>
 
@@ -86,6 +88,32 @@ function pushedIds(): readonly string[] {
 
 function status(statusCode: number): Error {
   return Object.assign(new Error('refused'), { statusCode })
+}
+
+/**
+ * Postgres commits each kind of statement asked for, once, but its answer is
+ * lost; `meanwhile` runs right after, on the plain fetch.
+ */
+function loseAnswers(
+  kinds: readonly ('claim' | 'release')[],
+  meanwhile: () => Promise<unknown> = async () => {},
+): () => boolean {
+  const left = new Set(kinds)
+  const plainFetch = globalThis.fetch
+  const losing: typeof fetch = async (input, init) => {
+    const [statement = ''] = statementsOf(init)
+    const kind = statement.includes(CLAIM_ONLY) ? 'claim' : 'release'
+    const answer = await plainFetch(input, init)
+    if (!statement.startsWith(CLAIM) || !left.delete(kind)) return answer
+    expect(answer.ok).toBe(true)
+    if (left.size === 0) {
+      globalThis.fetch = plainFetch
+      await meanwhile()
+    }
+    throw new TypeError('fetch failed')
+  }
+  globalThis.fetch = losing
+  return () => left.size === 0
 }
 
 beforeAll(async () => {
@@ -447,6 +475,50 @@ describe('claims after a failed send', () => {
     await expect(releaseReminders([id], stamp)).resolves.toBe(0)
     await expect(sentAt(id)).resolves.toEqual(newer)
   })
+})
+
+describe('an answer that never arrives', () => {
+  it('gives back a claim that was committed, and nothing else; a later run sends it', async () => {
+    const earlier = minutesFromNow(-1)
+    const ids = [await seedEvent(), await seedEvent({ userId: OTHER })]
+    const done = await seedEvent({ reminderSentAt: earlier })
+    const lost = loseAnswers(['claim'])
+    await expect(sendReminders()).rejects.toThrow('Failed query')
+    expect(lost()).toBe(true)
+    await expect(Promise.all(ids.map(sentAt))).resolves.toEqual([null, null])
+    await expect(sentAt(done)).resolves.toEqual(earlier)
+    expect(noteReminderActivity).toHaveBeenCalledTimes(1)
+    expect(sendPush).not.toHaveBeenCalled()
+
+    await expect(sendReminders()).resolves.toMatchObject({ claimed: 2, sent: 2 })
+    expect([...pushedIds()].sort()).toEqual([...ids].sort())
+  })
+
+  it.each([
+    ['of a failed send', ['release']],
+    ['of a lost claim', ['claim', 'release']],
+  ] as const)(
+    'the second try at a release %s leaves alone what another run sent since',
+    async (_label, kinds) => {
+      const id = await seedEvent()
+      const delivered: string[] = []
+      sendPush.mockImplementation(async (_device, { tag }: { tag: string }) => {
+        delivered.push(tag)
+        return 'sent'
+      })
+      if (kinds.length === 1) sendPush.mockRejectedValueOnce(status(503))
+      const lost = loseAnswers(kinds, async () => {
+        store.clear()
+        await expect(sendReminders()).resolves.toMatchObject({ claimed: 1, sent: 1 })
+      })
+      await Promise.allSettled([sendReminders()])
+      expect(lost()).toBe(true)
+
+      store.clear()
+      await expect(sendReminders()).resolves.toMatchObject({ queried: 1, claimed: 0 })
+      expect(delivered).toEqual([id])
+    },
+  )
 })
 
 describe('a moved event', () => {

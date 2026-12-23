@@ -13,6 +13,7 @@ import {
   claimDueReminders,
   nextReminderDue,
   releaseReminders,
+  releaseStamped,
   reminderCutoff,
   reminderDevices,
   standingSends,
@@ -29,13 +30,22 @@ const MS_PER_SECOND = 1000
 export const SEND_TIMEOUT_MS = 10_000
 export const SEND_CONCURRENCY = 20
 /**
+ * The database client sets no deadline of its own, so each statement gets one.
+ * The claim's is longer: one given up on may still commit after the release.
+ */
+export const CLAIM_TIMEOUT_MS = 20_000
+export const QUERY_TIMEOUT_MS = 5000
+/**
  * No send starts later than this into a run, so a run is done sending about
- * when the next begins; the route's `maxDuration` leaves room after it.
+ * when the next begins. The slowest run fits the route's `maxDuration` (80 s):
+ * - before the first send: gate 5 + claim 20 + devices 5 + next due 5 + marker 5 = 40 s,
+ *   inside the 50 s;
+ * - in all: 50 + the last send 10 + the note 5 + release 5 + wait 2 + release 5 = 77 s.
  */
 export const SEND_BUDGET_MS = 50_000
 /** A send starts on what was read at most this long ago; past it, the run checks again. */
 export const SNAPSHOT_MAX_AGE_MS = 5000
-/** Between the two tries at a release; the route's `maxDuration` has room for it. */
+/** Between the two tries at a release. */
 export const RELEASE_RETRY_WAIT_MS = 2000
 
 const HTTP_TOO_MANY_REQUESTS = 429
@@ -84,7 +94,11 @@ function standingCheck(ids: readonly string[], stamp: Date): StillStands {
   return async ({ reminder, device }) => {
     if (Date.now() - readAt > SNAPSHOT_MAX_AGE_MS) {
       readAt = Date.now()
-      standing = standingSends(ids, stamp).catch((error: unknown) => {
+      standing = withDeadline(
+        standingSends(ids, stamp),
+        QUERY_TIMEOUT_MS,
+        'Reminder check timed out',
+      ).catch((error: unknown) => {
         logFailure(error, 'Could not check the reminders again')
         throw new Error('Reminder check failed')
       })
@@ -116,6 +130,8 @@ async function sendOne(
 ): Promise<SendResult> {
   const { reminder, device } = send
   const { endpoint, p256dh, auth, timeZone, use24h } = device
+  // Before the check too, which can take a while itself.
+  if (Date.now() >= stopAt) return 'failed'
   try {
     if (!(await stillStands(send))) return 'skipped'
     const now = new Date()
@@ -180,20 +196,34 @@ function worthRetrying(results: readonly SendResult[]): boolean {
  * A claim left standing is a reminder lost, so a failed release is tried once
  * more; each failure is logged, and the second rejects.
  */
-async function release(ids: readonly string[], stamp: Date): Promise<number> {
-  if (ids.length === 0) return 0
+async function release(giveBack: () => Promise<number>): Promise<number> {
   await noteReminderActivity()
-  const giveBack = (): Promise<number> =>
-    releaseReminders(ids, stamp).catch((error: unknown) => {
+  const attempt = (): Promise<number> =>
+    withDeadline(giveBack(), QUERY_TIMEOUT_MS, 'Release timed out').catch((error: unknown) => {
       logFailure(error, 'Could not release the reminder claims')
       throw error
     })
   try {
-    return await giveBack()
+    return await attempt()
   } catch {
+    // Safe where the first try did commit: both touch only this run's stamp.
     await new Promise((resolve) => setTimeout(resolve, RELEASE_RETRY_WAIT_MS))
-    return giveBack()
+    return attempt()
   }
+}
+
+async function releaseIds(ids: readonly string[], stamp: Date): Promise<number> {
+  return ids.length === 0 ? 0 : release(() => releaseReminders(ids, stamp))
+}
+
+/** Gives claims back, then throws `error`, the one to report. */
+async function releaseAndThrow(error: unknown, giveBack: () => Promise<number>): Promise<never> {
+  try {
+    await giveBack()
+  } catch {
+    // Logged already.
+  }
+  throw error
 }
 
 function counted(results: readonly SendResult[], result: SendResult): number {
@@ -219,19 +249,30 @@ export async function sendReminders(): Promise<ReminderCounts> {
 
   // Before the claim: without it there is nothing to claim for.
   const service = await getNotificationService()
-  const claimed = await claimDueReminders(now)
+  // A claim that fails may have been committed all the same, its answer lost.
+  const claimed = await withDeadline(
+    claimDueReminders(now),
+    CLAIM_TIMEOUT_MS,
+    'Claim timed out',
+  ).catch((error: unknown) => releaseAndThrow(error, () => release(() => releaseStamped(now))))
   const claimedIds = claimed.map((reminder) => reminder.id)
   let devices: readonly ReminderDevice[]
   try {
-    devices = await reminderDevices(claimed.map((reminder) => reminder.userId))
-    if (gate === 'query') await writeNextDue(await nextReminderDue(now), now)
-  } catch (error) {
-    try {
-      await release(claimedIds, now)
-    } catch {
-      // Logged already; the first error is the one to report.
+    devices = await withDeadline(
+      reminderDevices(claimed.map((reminder) => reminder.userId)),
+      QUERY_TIMEOUT_MS,
+      'Device read timed out',
+    )
+    if (gate === 'query') {
+      const nextDue = await withDeadline(
+        nextReminderDue(now),
+        QUERY_TIMEOUT_MS,
+        'Next due read timed out',
+      )
+      await writeNextDue(nextDue, now)
     }
-    throw error
+  } catch (error) {
+    return releaseAndThrow(error, () => releaseIds(claimedIds, now))
   }
 
   const sends = claimed.flatMap((reminder) =>
@@ -246,7 +287,7 @@ export async function sendReminders(): Promise<ReminderCounts> {
     now.getTime() + SEND_BUDGET_MS,
   )
   const retry = [...resultsByEvent].filter(([, results]) => worthRetrying(results))
-  const released = await release(
+  const released = await releaseIds(
     retry.map(([id]) => id),
     now,
   )
