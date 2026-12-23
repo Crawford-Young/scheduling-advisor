@@ -108,12 +108,8 @@ const RULE_FLOOR_OFFSET_MS = 1
 // A generation window's end is exclusive and a mark inclusive: a window capped
 // at a mark ends 1 ms past it, so a slot on the mark is still planned.
 const MARK_INCLUSIVE_OFFSET_MS = 1
-/**
- * The furthest apart a session and a planned row of its day can start: one
- * date's 24 hours, and the 26 between the zones it is read in (UTC+14 to
- * UTC-12). Two on one date of the same zone are nearer.
- */
-const SAME_DAY_REACH_MS = 50 * 60 * 60 * 1000
+/** No two instants of one local date are further apart: 24 hours, or 25 where the clock falls back. */
+const SAME_DAY_REACH_MS = 25 * 60 * 60 * 1000
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 export const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
@@ -207,8 +203,9 @@ function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: D
  * any depth (cybond-specs#57): they are its sessions too, and those series take
  * no save of their own. `onlyWhen` is the MCP mode's own condition
  * (`unlessFixed`), for "All in series" (src/server/core/series-edit.ts). Both
- * read weekdays in `zone`, the series' own now: a merge takes only series of
- * one zone, and no screen, tool or sync changes a merged series' zone after it.
+ * read weekdays in `zone`, the series' own: a merge takes only series of one
+ * zone and none linked to Google, whose sync is the one writer of a stored
+ * series' zone; no save changes it (`updateSeriesSchema` has no `timeZone`).
  */
 export function sharingCarries(
   seriesId: string,
@@ -878,18 +875,12 @@ function localDayOf(zone: string | null, startAt: Date) {
  * `planned`, each row holding what a person made stricter by hand
  * (`keepHandCuts`) on any of the series' rows on its day, whatever their
  * status: one the rebuild removes, or one it keeps, which the new row then
- * stands beside. A kept row takes its own instant alone when a check-in or a
- * Google link names it or it is completed; one fixed on its own holds its day,
- * but its day in the NEW zone. Every row counts for its current day in the old
- * zone and for its day in the new zone, where a kept one then stands. Which rows
- * the DELETE will take is not known here: a check-in or a lock can still land
- * before it, so one it does take also makes its new-zone day stricter. "By hand"
- * is measured against the series as it was before the save, on the row's current
- * weekday in the old zone.
+ * stands beside (a check-in, a Google link or being completed holds a row's own
+ * instant alone). "By hand" is measured against the series as it was before the
+ * save, on the row's weekday. A save changes no zone, so days are read in the
+ * series' own on both sides.
  *
- * `read` holds the rows that count for their old-zone day. One that counts for
- * its new-zone day alone is not in it: a change to it holds up no save, as it no
- * longer stands there once the DELETE takes it.
+ * `read` holds the rows a planned one took its sharing from.
  */
 async function withHandCuts(
   planned: readonly EventInsert[],
@@ -919,18 +910,17 @@ async function withHandCuts(
   const standing = rowsNear.flatMap((row) => {
     if (row.startAt === null) return []
     const { key, weekday } = localDayOf(current.timeZone, row.startAt)
-    const newKey = localDayOf(next.timeZone, row.startAt).key
-    return [{ row, key, newKey, before: sharingOn(current, weekday) }]
+    return [{ row, key, before: sharingOn(current, weekday) }]
   })
   const read = new Set<StandingRow>()
   const rows = planned.map((row) => {
     if (!row.startAt) return row
-    const day = localDayOf(next.timeZone, row.startAt)
-    const sameDay = standing.filter(({ key, newKey }) => key === day.key || newKey === day.key)
+    const day = localDayOf(current.timeZone, row.startAt)
+    const sameDay = standing.filter(({ key }) => key === day.key)
     if (sameDay.length === 0) return row
     const { visibility, locationVisible, descriptionVisible, details } = sameDay.reduce(
-      (kept, { row: old, key, before }) => {
-        if (key === day.key) read.add(old)
+      (kept, { row: old, before }) => {
+        read.add(old)
         return keepHandCuts(
           { ...old, details: parseStoredDetails(old.details, 'event') },
           before,
@@ -1292,8 +1282,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * rule change reaches every upcoming occurrence (cybond-specs#9). A series
  * that was never imported has none of this. A skipped slot is matched by its
  * local day as well as its instant (#518): Google's slots stand at the series'
- * old time, so the rebuild skips their days (`skippedDays`), and a new time, zone
- * or weekday never fills a day Google skips nor stands beside an override on
+ * old time, so the rebuild skips their days (`skippedDays`), and a new time or
+ * weekday never fills a day Google skips nor stands beside an override on
  * its original day. An override Google moved to another day holds only its
  * own instant there (#475), beside that day's own occurrence, as in Google.
  *
@@ -1338,7 +1328,7 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * Stricter sharing (`fills.cut`) reaches every row the DELETE leaves
  * (`sharingCarries`), before the detach, so a row that leaves the series takes it
  * too, and before the INSERT: the rebuilt rows take the new sharing from the
- * plan. Its weekdays are read in the zone those rows were generated in.
+ * plan.
  *
  * A row a person made stricter by hand, removed or kept, hands that part to
  * the row planned on its day (`withHandCuts`), read before the batch;
@@ -1365,9 +1355,9 @@ async function editRule(
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
     const edited = day?.edited
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
-    // The zone the rebuild plans in: the scoped DELETE's weekday and every
-    // fill are read on its wall clock (#888).
-    const zone = next.timeZone ?? DEFAULT_TIME_ZONE
+    // The zone the rebuild plans in: the scoped DELETE's weekday, every fill
+    // (#888) and the sharing cut are read on its wall clock. No save changes it.
+    const zone = current.timeZone ?? DEFAULT_TIME_ZONE
     const end = next.until
     // A weekday-scoped rebuild removes that weekday's rows alone, and every
     // weekday's past the end (#888), unless a row was moved on its own or the
@@ -1465,9 +1455,7 @@ async function editRule(
       ruleWriteHeld(seriesId, userId),
       ...(read.length > 0 ? [sharingAsRead(removed, read)] : []),
       db.delete(events).where(removed),
-      ...(fills.cut
-        ? sharingCarries(seriesId, userId, fills.cut, current.timeZone ?? DEFAULT_TIME_ZONE, now)
-        : []),
+      ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, zone, now) : []),
       // Before the other carries, on the rows as they stood: one of them first
       // (the `fixed` one above all) could leave the WHERE missing them. A detached
       // row is out of the series, so it takes none of the carries below.
@@ -1742,7 +1730,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
           : (current.month ?? undefined),
     startMinutes: fields.startMinutes !== undefined ? fields.startMinutes : current.startMinutes,
     durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
-    timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
     // Sent variants are merged by weekday over the stored ones (#932,
     // `mergeSentVariants`) and checked as sent; stored ones on a day the merged
@@ -1757,8 +1744,8 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     ),
   }
 
-  // A stored zone from before #299 (a raw offset) may no longer parse; it must
-  // not block an edit that leaves the zone alone, so only a sent zone is checked.
+  // The stored zone is left out: one from before #299 (a raw offset) may no
+  // longer parse, and must not block an edit, which never changes it.
   // The same goes for text stored before the caps (#871): only sent text is checked.
   // The title is required, so it is always checked, cut to its cap: a sent one
   // already met the cap in updateSeriesSchema, and a stored one from before the
@@ -1766,7 +1753,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const revalidated = createSeriesSchema.safeParse({
     ...merged,
     title: merged.title.slice(0, MAX_TITLE_LENGTH),
-    timeZone: fields.timeZone === undefined ? undefined : merged.timeZone,
     description: fields.description === undefined ? undefined : merged.description,
     location: fields.location === undefined ? undefined : merged.location,
     color: fields.color === undefined ? undefined : merged.color,
@@ -1795,7 +1781,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     numOrNull(merged.month) !== numOrNull(current.month) ||
     merged.startMinutes !== current.startMinutes ||
     merged.durationMin !== current.durationMin ||
-    (merged.timeZone ?? null) !== (current.timeZone ?? null) ||
     !untilEqual(merged.until, current.until)
 
   // A variant's own start or length is a rule change too (cybond-specs#46):
@@ -1818,7 +1803,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // The regeneration window, floored at the series' first day (#202).
   const editWindow = ruleEditWindow(now, {
     startsAt: current.startsAt,
-    timeZone: merged.timeZone ?? null,
+    timeZone: current.timeZone,
   })
   // The save's own fields. The rule's are written by a rule edit, or by a
   // save that changes the variants, and then only as read (#922, below).
@@ -1869,7 +1854,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       month: merged.month ?? null,
       startMinutes: merged.startMinutes,
       durationMin: merged.durationMin,
-      timeZone: merged.timeZone ?? null,
       until: merged.until ?? null,
       dayVariants: merged.dayVariants,
     }

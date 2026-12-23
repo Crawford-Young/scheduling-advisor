@@ -444,12 +444,12 @@ describe('createSeriesSchema — misc field validation', () => {
     },
   )
 
-  it('refuses an offset in the update schema too', () => {
+  it('is no part of an update: a sent zone is dropped', () => {
     const id = '11111111-1111-4111-8111-111111111111'
-    expect(updateSeriesSchema.safeParse({ id, timeZone: '-0500' }).success).toBe(false)
-    expect(updateSeriesSchema.parse({ id, timeZone: 'Asia/Kolkata' }).timeZone).toBe(
-      canonicalSeriesTimeZone('Asia/Kolkata'),
-    )
+    expect(updateSeriesSchema.parse({ id, title: 'Swim', timeZone: 'Asia/Kolkata' })).toEqual({
+      id,
+      title: 'Swim',
+    })
   })
 
   it('refuses an offset in a day series', () => {

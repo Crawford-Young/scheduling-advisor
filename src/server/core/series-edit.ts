@@ -463,6 +463,10 @@ function revalidateCalendar(): void {
  * A series gone since the read selects no row and passes; one with no target
  * left, its event deleted since the read, fails.
  *
+ * `targets` is tested as it stands, so one the sharing carry alone had written
+ * would pass too. No `unlessFixed` caller can bring that about: the MCP tools
+ * send neither sharing nor blocks, so theirs is never a cut to carry.
+ *
  * An edit that sets `fixed` itself would always fail here, on its own rows. No
  * `unlessFixed` caller sends it: the MCP tools have no such input.
  */
@@ -927,9 +931,17 @@ export async function updateSeriesOccurrencesFor(
       updated = await occurrences
       if (guarded && updated.length === 0) {
         // A target still there means the condition refused. With none left, the
-        // edited row went since the read: it answers as the batch does then.
+        // edited row went since the read, or the series did: each answers as
+        // the batch does then.
         const [still] = await db.select({ id: events.id }).from(events).where(targets).limit(1)
-        if (!still) return { error: SERIES_EDIT_FAILED }
+        if (!still) {
+          const [standing] = await db
+            .select({ id: eventSeries.id })
+            .from(eventSeries)
+            .where(and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId)))
+            .limit(1)
+          return { error: standing ? SERIES_EDIT_FAILED : NOT_FOUND }
+        }
         refused = true
       }
     }

@@ -1034,12 +1034,15 @@ describe('updateSeriesFor', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('refuses a raw offset sent as the new zone', async () => {
-    // Refused by the input parse, before the stored row is read.
-    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: '-0500' })
+  it('keeps the stored zone when one is sent, and rebuilds nothing for it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-    expect(result).toHaveProperty('error')
-    expect(mockUpdate).not.toHaveBeenCalled()
+    const sent = { id: SERIES_ID, title: 'Swim', timeZone: 'Asia/Tokyo' }
+    expect(await updateSeriesFor(USER_B, sent)).toHaveProperty('data')
+
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('timeZone')
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
   // #934: a monthly series stays monthly while its mode switches, so `freq` is
@@ -2232,28 +2235,19 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     })
   })
 
-  it('keys the skipped slots by their day in the zone they stand in, not the edited one (#518)', async () => {
-    // 03:00 UTC on Mar 4 is 22:00 on Mar 3 in New York, and 12:00 on Mar 4 in Tokyo.
+  it('plans the rebuild, and keys the skipped slots by their day, in the series’ own zone (#518)', async () => {
+    // 03:00 UTC on Mar 4 is 22:00 on Mar 3 in New York.
     const slots = new Set([Date.parse('2026-03-04T03:00:00.000Z')])
     mockImportedSkipSlots.mockResolvedValueOnce(new Map([[SERIES_ID, slots]]))
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
-    const options = mockPlanSeriesGeneration.mock.calls[0]![3]
+    const [series, , , options] = mockPlanSeriesGeneration.mock.calls[0]!
+    expect(series).toMatchObject({ timeZone: 'America/New_York' })
     expect(options.skipLocalDays).toEqual(localDayKeys('America/New_York', slots))
-    expect(options.skipLocalDays).not.toEqual(localDayKeys('Asia/Tokyo', slots))
-  })
-
-  it('plans the rebuild in the edited zone (#518)', async () => {
-    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
-
-    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
-
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ timeZone: 'Asia/Tokyo' }))
-    expect(mockPlanSeriesGeneration.mock.calls[0]![0]).toMatchObject({ timeZone: 'Asia/Tokyo' })
+    expect(options.skipLocalDays).not.toEqual(localDayKeys('UTC', slots))
   })
 
   it('plans with the instants of the linked events its DELETE keeps, read for this user and series', async () => {

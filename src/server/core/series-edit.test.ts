@@ -499,11 +499,12 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
   })
 
   it.each([
-    ['is fixed when a target still stands', [{ id: EVENT_ID }], FIXED_EVENT_ERROR],
-    ['is a failed edit when none is left', [], SERIES_EDIT_FAILED],
-  ])('with unlessFixed, unchanged times that wrote no row: %s', async (_what, still, error) => {
+    ['is fixed when a target still stands', [[{ id: EVENT_ID }]], FIXED_EVENT_ERROR],
+    ['is a failed edit when none is left', [[], [{ id: SERIES_ID }]], SERIES_EDIT_FAILED],
+    ['is not found when the series is gone too', [[], []], NOT_FOUND],
+  ])('with unlessFixed, unchanged times that wrote no row: %s', async (_what, left, error) => {
     readEditedAndSeries()
-    mockSelectLimit.mockResolvedValueOnce(still)
+    for (const rows of left) mockSelectLimit.mockResolvedValueOnce(rows)
     mockUpdateReturning.mockResolvedValueOnce([])
 
     const result = await updateSeriesOccurrencesFor(

@@ -1106,7 +1106,6 @@ describe('updateSeries', () => {
       ['freq', { freq: 'daily' }],
       ['duration', { durationMin: 45 }],
       ['until', { until: new Date('2026-12-31T23:59:59.999Z') }],
-      ['time zone', { timeZone: 'America/Chicago' }],
     ])('refuses a %s change on a fixed series', async (_name, change) => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
 
@@ -1317,7 +1316,6 @@ describe('updateSeries', () => {
       dayOfMonth: 15,
       startMinutes: 600,
       durationMin: 15,
-      timeZone: 'America/New_York',
       until: '2027-01-01T00:00:00.000Z',
     }
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(fullEdit)])
@@ -1337,7 +1335,6 @@ describe('updateSeries', () => {
         dayOfMonth: 15,
         startMinutes: 600,
         durationMin: 15,
-        timeZone: 'America/New_York',
         until: new Date('2027-01-01T00:00:00.000Z'),
       }),
     )

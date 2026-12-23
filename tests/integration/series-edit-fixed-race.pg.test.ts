@@ -16,7 +16,11 @@ import { asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
-import { SERIES_EDIT_FAILED, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import {
+  NOT_FOUND,
+  SERIES_EDIT_FAILED,
+  updateSeriesOccurrencesFor,
+} from '@/server/core/series-edit'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, restoreFetch } from './support/race'
 
@@ -149,6 +153,35 @@ describe('an "All in series" edit that refuses fixed rows, with one changed whil
     expect(await rows()).toEqual(before)
   })
 
+  // The series row was refused, and the one session a later statement wrote is
+  // on a series merged into it: none of the series' own was left to write.
+  it('a past session unfixed, the event deleted, one on a merged series: nothing is written', async () => {
+    const { seriesId, named, past } = await seedSeries(true)
+    const merged = await seedSeries(false)
+    await db.delete(events).where(eq(events.id, merged.named))
+    await db
+      .update(eventSeries)
+      .set({ mergedIntoId: seriesId })
+      .where(eq(eventSeries.id, merged.seriesId))
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, past))
+    await db.execute(AFTER_SERIES_ROW)
+
+    const saving = updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: named, fields: { visibility: 'private' } },
+      { unlessFixed: true },
+    )
+    await untilHeld()
+    await db.batch([
+      db.update(events).set({ fixed: false }).where(eq(events.id, past)),
+      db.delete(events).where(eq(events.id, named)),
+    ])
+    const before = await rows()
+
+    expect(await saving).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(await rows()).toEqual(before)
+  })
+
   it('writes the series and every session when nothing changes', async () => {
     const { named } = await seedSeries(false)
 
@@ -216,6 +249,29 @@ describe('an "All in series" edit that refuses fixed rows, its event gone since 
 
     expect(raced()).toBe(true)
     expect(await rows()).toEqual(left)
+  })
+
+  it.each([
+    ['only the sessions would be written', 'update "events"', {}],
+    ['the series would be too', 'update "event_series"', { fields: { title: 'Changed' } }],
+  ])('answers not found when the series is deleted as well: %s', async (_what, write, change) => {
+    const { seriesId, named } = await seedSeries(false)
+    const times = await sameTimes(named)
+    const raced = justBefore(write, async () => {
+      await db.delete(events).where(eq(events.seriesId, seriesId))
+      await db.delete(eventSeries).where(eq(eventSeries.id, seriesId))
+    })
+
+    expect(
+      await updateSeriesOccurrencesFor(
+        OWNER,
+        { eventId: named, ...times, ...change },
+        { unlessFixed: true },
+      ),
+    ).toEqual({ error: NOT_FOUND })
+
+    expect(raced()).toBe(true)
+    expect(await rows()).toEqual({ series: [], events: [] })
   })
 
   it('still names a fixed session when only the sessions would be written', async () => {

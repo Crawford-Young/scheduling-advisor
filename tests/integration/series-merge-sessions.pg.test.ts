@@ -238,6 +238,28 @@ describe('sharing set on a merged series and the sessions left on its sources', 
     expect(await sharedBlocks(thursday)).toEqual(['n1'])
   })
 
+  // Monday noon in UTC is Monday in the series' zone and Tuesday in Kiritimati.
+  it('a zone sent with a save is not kept: weekdays are read in the series’ own', async () => {
+    const push = await seedSeries('Push', MONDAY, [note('n1', true)])
+    const pull = await seedSeries('Pull', TUESDAY)
+    const monday = await seedPast(push, MONDAY, { details: [note('n1', true)] })
+    const { seriesId } = await merged([push, pull])
+
+    const sent = { id: seriesId, timeZone: 'Pacific/Kiritimati' }
+    expect(await updateSeriesFor(OWNER, sent)).toMatchObject({ data: { timeZone: ZONE } })
+    expect(
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        dayVariants: [
+          { weekday: MONDAY, details: [note('n1', false)] },
+          { weekday: TUESDAY, title: 'Pull', details: [note('n1', true)] },
+        ],
+      }),
+    ).toHaveProperty('data')
+
+    expect(await sharedBlocks(monday)).toEqual([])
+  })
+
   it('reaches the sessions of a series merged twice over', async () => {
     const push = await seedSeries('Push', MONDAY)
     const pull = await seedSeries('Pull', TUESDAY)

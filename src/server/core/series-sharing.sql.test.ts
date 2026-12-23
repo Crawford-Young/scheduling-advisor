@@ -159,12 +159,12 @@ describe('a rule change and the sessions it replaces', () => {
     expect(read.sql.split(' from "events" where ')[1]).toBe(
       '("events"."series_id" = ? and "events"."user_id" = ? and "events"."start_at" >= ? and "events"."start_at" <= ?)',
     )
-    // 50 hours either side: as far apart as one date's starts get between two zones.
+    // 25 hours either side: as far apart as one date's starts get, where the clock falls back.
     expect(read.params).toEqual([
       SERIES,
       USER,
-      '2026-01-04T21:00:00.000Z',
-      '2026-01-10T01:00:00.000Z',
+      '2026-01-05T22:00:00.000Z',
+      '2026-01-09T00:00:00.000Z',
     ])
     expect(removal.sql).toBe(`delete from "events" where ${REMOVED}`)
 
