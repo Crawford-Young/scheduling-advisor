@@ -53,6 +53,20 @@ export function takeComposerDraft(conversationId: string): string | null {
   }
 }
 
+const returnListeners = new Set<() => void>()
+
+/** Hand back a text whose send failed after its chat was left: before any draft kept there since. */
+export function returnToDraft(conversationId: string, text: string): void {
+  saveComposerDraft(conversationId, joinTexts([text, takeComposerDraft(conversationId)]))
+  returnListeners.forEach((listener) => listener())
+}
+
+/** Calls `listener` after each text handed back, until the returned function is called. */
+export function subscribeToReturnedDrafts(listener: () => void): () => void {
+  returnListeners.add(listener)
+  return () => void returnListeners.delete(listener)
+}
+
 /** Texts that belong in one composer, oldest first, each on its own line; blank ones are left out. */
 export function joinTexts(texts: readonly (string | null)[]): string {
   return texts.filter((text) => text !== null && text.trim() !== '').join(TEXT_SEPARATOR)

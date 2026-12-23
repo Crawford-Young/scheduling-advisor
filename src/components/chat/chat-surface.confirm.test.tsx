@@ -1,4 +1,8 @@
 import * as React from 'react'
+import { returnToDraft } from '@/lib/chat/composer-draft'
+import { createConversation } from '@/server/actions/conversations'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
+import { closeCard, openCards } from '@/lib/chat/open-cards'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -53,6 +57,7 @@ vi.mock('@/server/actions/conversations', () => ({
 const push = vi.hoisted(() => vi.fn<(href: string) => void>())
 const route = vi.hoisted(() => ({ pathname: '/calendar' }))
 vi.mock('next/navigation', () => ({
+  unstable_isUnrecognizedActionError: () => false,
   usePathname: () => route.pathname,
   useRouter: () => ({ push }),
 }))
@@ -60,6 +65,7 @@ vi.mock('next/navigation', () => ({
 type Ending = 'ok' | 'failed' | 'refused' | 'cut'
 
 interface Turn {
+  readonly id: string
   readonly content: string
   readonly trigger: string
   readonly draw: (toolName: string, id: string, output: object) => void
@@ -73,7 +79,7 @@ let nextStatus: number | undefined
 function stubRoute(): void {
   vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
     const { messages, trigger } = JSON.parse(init.body) as {
-      messages: { content: string }[]
+      messages: { id: string; content: string }[]
       trigger: string
     }
     if (nextStatus !== undefined) {
@@ -97,6 +103,7 @@ function stubRoute(): void {
       },
     })
     turns.push({
+      id: messages[0]!.id,
       content: messages[0]!.content,
       trigger,
       draw: (toolName, toolCallId, output) => {
@@ -200,6 +207,9 @@ afterEach(async () => {
   // A save left open would hold the next test's Retry.
   while (saves.length > 0) await answer()
   await settle()
+  for (const id of ['conv-1', 'conv-2', 'conv-new']) {
+    openCards(id).forEach(({ toolCallId }) => closeCard(id, toolCallId))
+  }
   Element.prototype.scrollIntoView = originalScrollIntoView
   vi.unstubAllGlobals()
 })
@@ -699,7 +709,7 @@ describe('ChatSurface: the composer kept as the chat is left', () => {
     expect(screen.getByRole('textbox')).toHaveValue('')
     other.unmount()
     render(<React.StrictMode>{surface({ prefill: 'Plan my week' })}</React.StrictMode>)
-    expect(screen.getByRole('textbox')).toHaveValue('Half a thou')
+    expect(screen.getByRole('textbox')).toHaveValue('Half a thou\nPlan my week')
     expect(takeComposerDraft('conv-1')).toBeNull()
   })
 
@@ -792,7 +802,10 @@ describe('ChatPopup: what Expand carries after a failed reply', () => {
       await ask()
       await draw(0, 'proposeEvent', 'first', event('Dentist'))
       await press('Close panel')
-      storedMessages.mockResolvedValue([...stored])
+      // The server stores the question under the id the browser gave it.
+      storedMessages.mockResolvedValue(
+        stored.map((m) => (m.role === 'user' ? { ...m, id: turns[0]!.id } : m)),
+      )
       await press('Open Cy')
       await press(EXPAND)
       expect(marks()).toEqual(expected)
@@ -889,18 +902,22 @@ describe('ChatPopup: what Expand carries after a failed reply', () => {
     expect(readPendingProposals('conv-new').map((p) => p.toolCallId)).toEqual(['run'])
   })
 
-  // /chat has the card now, and the popup never hears what became of it.
-  it('carries a card once', async () => {
+  it('carries a card again until it is declined, on whichever surface', async () => {
     await openPopup()
     await ask()
     await draw(0, 'proposeEvent', 'first', event('Dentist'))
     await end(0)
     await press(EXPAND)
     expect(carriedIds()).toEqual(['first'])
-    window.sessionStorage.clear()
-    await press('Open Cy')
+    cleanup()
+    render(surface({ carriedProposals: readPendingProposals('conv-1') }))
+    await press('Deny: Dentist')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]!)
+    await settle()
+    cleanup()
+    await openPopup()
+    expect(confirms('Dentist')).toHaveLength(0)
     await press(EXPAND)
-    expect(push).toHaveBeenCalledTimes(2)
     expect(carriedIds()).toEqual([])
   })
 })
@@ -1026,3 +1043,173 @@ it('gives back only the reason typed on a refused decline, not its title', async
   await settle()
   expect(screen.getByRole('textbox')).toHaveValue('')
 })
+
+describe('An open card belongs to its conversation and its reply', () => {
+  const carriedIds = (): string[] => readPendingProposals('conv-1').map((p) => p.toolCallId)
+  const asked = (): ConversationMessage[] => [{ id: turns[0]!.id, role: 'user', content: QUESTION }]
+
+  it('is shown again as the popup reopens on its chat, and on no other', async () => {
+    const popup = await openPopup()
+    await ask()
+    await draw(0, 'proposeEvent', 'first', event('Dentist'))
+    await end(0)
+    popup.unmount()
+    const other = render(surface({ conversation: { id: 'conv-2', title: 'Other' } }))
+    await settle()
+    expect(confirms('Dentist')).toHaveLength(0)
+    other.unmount()
+    storedMessages.mockResolvedValue([...asked(), { id: 'r', role: 'assistant', content: 'Ok' }])
+    await openPopup()
+    expect(confirms('Dentist')).toHaveLength(1)
+    await press(EXPAND)
+    expect(carriedIds()).toEqual(['first'])
+  })
+
+  it('goes for good when its reply failed and /chat answered the question', async () => {
+    await openPopup()
+    await ask()
+    await draw(0, 'proposeEvent', 'first', event('Dentist'))
+    await press('Close panel')
+    storedMessages.mockResolvedValue(asked())
+    const page = render(surface({ initialMessages: asked() }))
+    await settle()
+    page.unmount()
+    storedMessages.mockResolvedValue([...asked(), { id: 'r', role: 'assistant', content: 'Ok' }])
+    await press('Open Cy')
+    expect(confirms('Dentist')).toHaveLength(0)
+    await press(EXPAND)
+    expect(carriedIds()).toEqual([])
+  })
+})
+
+describe('Text whose send fails after the chat was left', () => {
+  it.each([409, 401, 'lost'] as const)('is the draft of its chat (%s)', async (how) => {
+    let finish: () => void = () => {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve, reject) => {
+            finish = () =>
+              how === 'lost'
+                ? reject(new TypeError('Failed to fetch'))
+                : resolve(new Response('{}', { status: how }))
+          }),
+      ),
+    )
+    const view = render(surface())
+    await ask('Do not lose me')
+    type('And this')
+    view.unmount()
+    await act(async () => finish())
+    await settle()
+    expect(takeComposerDraft('conv-1')).toBe('Do not lose me\nAnd this')
+    expect(takeComposerDraft('conv-2')).toBeNull()
+  })
+})
+
+describe('ChatPopup: prompts, Expand and the too-long error', () => {
+  it('puts a text handed back in the composer that is open on its chat', () => {
+    render(surface())
+    type('And this')
+    act(() => returnToDraft('conv-1', 'Do not lose me'))
+    expect(screen.getByRole('textbox')).toHaveValue('Do not lose me\nAnd this')
+  })
+
+  it('says nothing when a failed creation belongs to an Expand called off', async () => {
+    await openPopup()
+    await press('New chat')
+    let fail: (error: Error) => void = () => {}
+    vi.mocked(createConversation).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject)),
+    )
+    await press(EXPAND)
+    await press('New chat')
+    await act(async () => fail(new Error('down')))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('does not bring back a prompt that was sent', async () => {
+    const view = await openPopup()
+    act(() => {
+      window.dispatchEvent(new CustomEvent('open-chat', { detail: { prefill: 'Plan my week' } }))
+    })
+    await settle()
+    await press('Send')
+    await end(0)
+    // Another page and back mounts the composer anew.
+    route.pathname = '/chat/conv-1'
+    view.rerender(<ChatPopup />)
+    route.pathname = '/calendar'
+    view.rerender(<ChatPopup />)
+    await settle()
+    expect(screen.getByRole('textbox')).toHaveValue('')
+  })
+
+  it('says so when the chat cannot be created, and goes nowhere', async () => {
+    await openPopup()
+    await press('New chat')
+    vi.mocked(createConversation).mockRejectedValueOnce(new Error('down'))
+    await press(EXPAND)
+    expect(screen.getByRole('alert')).toHaveTextContent("The full chat didn't open. Try again.")
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it.each(['two presses', 'a first send'])('creates one chat for %s', async (how) => {
+    await openPopup()
+    await press('New chat')
+    let create: (row: never) => void = () => {}
+    vi.mocked(createConversation).mockClear()
+    vi.mocked(createConversation).mockImplementation(
+      () => new Promise((resolve) => (create = resolve)),
+    )
+    if (how === 'a first send') await ask()
+    else await press(EXPAND)
+    await press(EXPAND)
+    await act(async () => create({ id: 'conv-new' } as never))
+    await settle()
+    vi.mocked(createConversation).mockResolvedValue({ id: 'conv-new' } as never)
+    expect(createConversation).toHaveBeenCalledTimes(1)
+    expect(push).toHaveBeenCalledTimes(1)
+  })
+
+  it('ties the too-long error to the composer, and announces each press', async () => {
+    render(surface())
+    await ask('x'.repeat(MAX_CHAT_MESSAGE_LENGTH + 1))
+    const first = screen.getByRole('alert')
+    const box = screen.getByRole('textbox')
+    expect(box).toHaveAttribute('aria-invalid', 'true')
+    expect(box.getAttribute('aria-describedby')).toContain(first.id)
+    await press('Send')
+    expect(screen.getByRole('alert')).not.toBe(first)
+  })
+})
+
+it.each([401, 'lost'] as const)(
+  'keeps the reason of a decline that fails after the chat was left (%s)',
+  async (how) => {
+    const view = render(surface())
+    await ask()
+    await draw(0, 'proposeEvent', 'a', event('Dentist'))
+    await end(0)
+    let answerSend: () => void = () => {}
+    const waiting = new Promise<void>((resolve) => (answerSend = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await waiting
+        if (how === 'lost') throw new TypeError('Failed to fetch')
+        return new Response('{}', { status: how })
+      }),
+    )
+    await press('Deny: Dentist')
+    fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Too early' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]!)
+    await settle()
+    view.unmount()
+    await act(async () => answerSend())
+    await settle()
+    expect(takeComposerDraft('conv-1')).toBe('Too early')
+  },
+)

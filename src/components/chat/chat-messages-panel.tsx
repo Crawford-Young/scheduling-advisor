@@ -244,6 +244,8 @@ export interface ChatMessagesPanelProps {
   readonly loadingNote?: string
   // Said at the composer when a send never left, e.g. a failed lazy create (#266).
   readonly composerError?: string
+  /** Changes with each press that ends in the same error, so it is read out again. */
+  readonly composerErrorKey?: number
   // Said above the composer, or above what replaces it (cybond-specs#50).
   readonly notice?: string
   /** `replyId` is the reply whose card sent the line; a carried card has none. */
@@ -288,6 +290,7 @@ export function ChatMessagesPanel({
   isLoading,
   loadingNote,
   composerError,
+  composerErrorKey,
   notice,
   append,
   onScheduleUpdate,
@@ -305,9 +308,15 @@ export function ChatMessagesPanel({
   const bottomRef = React.useRef<HTMLDivElement>(null)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
   const counterId = React.useId()
+  const composerErrorId = React.useId()
   const recovery = error === undefined ? undefined : recoveryFor(error)
   const showCounter = input.length >= COUNTER_FROM_LENGTH
   const atLimit = input.length >= MAX_CHAT_MESSAGE_LENGTH
+  const tooLong = composerError !== undefined && input.trim().length > MAX_CHAT_MESSAGE_LENGTH
+  const composerNoteIds = [
+    composerError !== undefined && composerErrorId,
+    showCounter && counterId,
+  ].filter(Boolean)
 
   // The composer grows with its text (max-h-32 then caps it and it scrolls),
   // and shrinks back to the 44px CSS floor when a send clears it. Measured before paint, so a new
@@ -637,7 +646,8 @@ export function ChatMessagesPanel({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               aria-label={COMPOSER_LABEL}
-              aria-describedby={showCounter ? counterId : undefined}
+              aria-describedby={composerNoteIds.join(' ') || undefined}
+              aria-invalid={tooLong || undefined}
               maxLength={MAX_CHAT_MESSAGE_LENGTH}
               placeholder="Ask about your schedule..."
               rows={1}
@@ -654,7 +664,12 @@ export function ChatMessagesPanel({
             </Button>
           </div>
           {composerError !== undefined && (
-            <p role="alert" className="text-destructive-text mt-1 text-sm">
+            <p
+              key={composerErrorKey}
+              id={composerErrorId}
+              role="alert"
+              className="text-destructive-text mt-1 text-sm"
+            >
               {composerError}
             </p>
           )}

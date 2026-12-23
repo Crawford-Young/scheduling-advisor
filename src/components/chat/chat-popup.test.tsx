@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { closeCard, keepOpenCard, openCards } from '@/lib/chat/open-cards'
 import { renderToString } from 'react-dom/server'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -29,8 +30,6 @@ interface MockChatSurfaceProps {
   readonly initialTokenBalance: number
   readonly prefill?: string
   readonly onEnsureConversation?: () => Promise<{ id: string }>
-  readonly onEventProposed?: (proposal: MockProposal) => void
-  readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
   readonly inlineDayPreview?: boolean
   readonly onTitleGenerated?: (title: string) => void
   readonly signupDeal?: { readonly label: string; readonly tokens: number } | null
@@ -61,8 +60,6 @@ vi.mock('@/components/chat/chat-surface', () => ({
     initialTokenBalance,
     prefill,
     onEnsureConversation,
-    onEventProposed,
-    onEventResolved,
     inlineDayPreview,
     onTitleGenerated,
     signupDeal,
@@ -84,9 +81,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <span data-testid="cs-signup-deal">{signupDeal ? signupDeal.label : 'none'}</span>
         <span data-testid="cs-awaiting-reply">{String(awaitingReply)}</span>
         <button onClick={() => void onEnsureConversation?.()}>ensure</button>
-        <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
-        <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
-        <button onClick={() => onEventResolved?.('call-a', 'confirmed')}>resolve-a</button>
+        <button onClick={() => keepOpenCard(conversation!.id, PROPOSAL_A)}>propose-a</button>
+        <button onClick={() => keepOpenCard(conversation!.id, PROPOSAL_B)}>propose-b</button>
+        <button onClick={() => closeCard(conversation!.id, 'call-a')}>resolve-a</button>
         <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
         {prefill === 'decoy' && <textarea aria-label="Not the composer" />}
@@ -177,6 +174,12 @@ vi.mock('@/server/actions/tokens', () => ({
 function openFab(): void {
   fireEvent.click(screen.getByRole('button', { name: 'Open Cy' }))
 }
+
+afterEach(() => {
+  for (const id of ['conv-1', 'conv-new']) {
+    openCards(id).forEach(({ toolCallId }) => closeCard(id, toolCallId))
+  }
+})
 
 describe('ChatPopup', () => {
   beforeEach(() => {

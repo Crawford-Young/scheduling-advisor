@@ -25,7 +25,9 @@ import {
   clearComposerDraft,
   declineReason,
   joinTexts,
+  returnToDraft,
   saveComposerDraft,
+  subscribeToReturnedDrafts,
   takeComposerDraft,
 } from '@/lib/chat/composer-draft'
 import { isFinalError } from '@/lib/chat/final-error'
@@ -36,6 +38,7 @@ import {
   subscribeToOpenSaves,
   trackOpenSave,
 } from '@/lib/chat/open-saves'
+import { closeCard, keepOpenCard, openCards, settleOpenCards } from '@/lib/chat/open-cards'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
@@ -88,6 +91,10 @@ const isSignedOut = (error: Error | undefined): boolean =>
 
 /** Refused before anything was stored or charged. */
 const storedNothing = (error: Error | undefined): boolean => isConflict(error) || isSignedOut(error)
+const REFUSED_UNSTORED: readonly number[] = [HTTP_CONFLICT, HTTP_UNAUTHORIZED]
+
+/** The person's text goes back to them: nothing stored it, or nobody can tell. */
+const handsTextBack = (error: Error): boolean => storedNothing(error) || isConnectionLost(error)
 
 /**
  * The id of the last stored message when it is a user turn and a question is
@@ -137,8 +144,7 @@ export interface ChatSurfaceProps {
     date?: string,
     time?: string,
   ) => void
-  // `unfinished` is set while the reply that drew the card is still coming.
-  readonly onEventProposed?: (proposal: CarriedProposal) => void
+  readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
     outcome: 'confirmed' | 'denied',
@@ -148,9 +154,8 @@ export interface ChatSurfaceProps {
   // Proposals carried across the popup → /chat expand handoff, rendered as
   // actionable cards below the (text-only) message history.
   readonly carriedProposals?: readonly CarriedProposal[]
-  // Fired once no turn runs, on mount too: whether the newest question has its
-  // answer. The cards of an `unfinished` reply are void when it has none.
-  readonly onReplyEnded?: (answered: boolean) => void
+  // Fired as a message goes out: the prefill was used, and must not come back.
+  readonly onPrefillSent?: () => void
   readonly inlineDayPreview?: boolean
   // Fired with the auto-generated title so the host header can show it at once
   // instead of "Untitled" (the title otherwise only arrives on the next load).
@@ -174,7 +179,7 @@ export function ChatSurface({
   onEventResolved,
   onEnsureConversation,
   carriedProposals,
-  onReplyEnded,
+  onPrefillSent,
   inlineDayPreview,
   onTitleGenerated,
   signupDeal,
@@ -185,24 +190,69 @@ export function ChatSurface({
     conversation?.id ?? null,
   )
   // ai@7's useChat no longer owns the input — controlled input is the caller's.
-  const [input, setInput] = React.useState('')
+  const [input, setInputState] = React.useState('')
+  // What the composer holds, ahead of the next render, for the draft kept on unmount.
+  const inputRef = React.useRef('')
+  const setInput = React.useCallback((text: string): void => {
+    inputRef.current = text
+    setInputState(text)
+  }, [])
+  // Set once the surface is gone, its composer with it.
+  const leftRef = React.useRef(false)
+  const deletedRef = React.useRef(false)
+  // The typed text of the newest request that sent a new user turn: the
+  // composer's, or the reason on a declined card (empty for any other card
+  // line). Null for a Retry, whose user turn is stored already.
+  const unsentRef = React.useRef<string | null>(null)
+  // For what goes on after unmount, whose callbacks must not change with it.
+  const conversationIdRef = React.useRef(conversationId)
+  React.useLayoutEffect(() => {
+    conversationIdRef.current = conversationId
+  }, [conversationId])
+  /** A text that was not sent, before anything newer: in the composer, or once that is gone, the draft. */
+  const handBack = React.useCallback(
+    (text: string | null): void => {
+      const id = conversationIdRef.current
+      if (!leftRef.current) setInput(joinTexts([text, inputRef.current]))
+      else if (text?.trim() && id !== null && !deletedRef.current) returnToDraft(id, text)
+    },
+    [setInput],
+  )
   // A send in flight, from the submit until useChat is done with it.
   const sendingRef = React.useRef(false)
   const [isSending, setIsSending] = React.useState(false)
   // The popup's lazy create failed, so the newest submit sent nothing (#266).
   const [startFailed, setStartFailed] = React.useState(false)
   // The text Send refused as too long; editing it takes the message away.
-  const [tooLongText, setTooLongText] = React.useState<string | null>(null)
+  const [tooLong, setTooLong] = React.useState({ text: '', presses: 0 })
 
   // DefaultChatTransport sends UIMessage-shaped messages (with `parts`) by
   // default, but the /api/chat route validates a `{ role, content }[]` body.
   // prepareSendMessagesRequest flattens each message's text parts back to a
   // string so the wire format matches the server zod schema; `conversationId`
   // rides through the transport body (per-send override handles lazy create).
+  // Unmounting aborts the request in useChat, which then reports nothing of it.
+  // So the signal is not passed on: how the send ended is still read here, and a
+  // text that was not stored is handed back. useChat cancels an open stream itself.
+  const post = React.useCallback<typeof fetch>(
+    async (url, init) => {
+      const text = unsentRef.current
+      try {
+        const response = await fetch(url, { ...init, signal: null })
+        if (init?.signal?.aborted && REFUSED_UNSTORED.includes(response.status)) handBack(text)
+        return response
+      } catch (error) {
+        if (init?.signal?.aborted) handBack(text)
+        throw error
+      }
+    },
+    [handBack],
+  )
   const transport = React.useMemo(
     () =>
       new DefaultChatTransport<UIMessage>({
         api: CHAT_API_ROUTE,
+        fetch: post,
         body: { conversationId },
         // Only the newest turn (the user's) goes on the wire: the route keeps the
         // history itself and refuses any role but user (#332, #274). The
@@ -222,7 +272,7 @@ export function ChatSurface({
           },
         }),
       }),
-    [conversationId],
+    [conversationId, post],
   )
 
   // Replayed history is text-only (proposeEvent tool blocks are never
@@ -301,11 +351,6 @@ export function ChatSurface({
     (save) => trackOpenSave(conversationId, save),
     [conversationId],
   )
-  // For the lines sent after unmount, whose callbacks must not change with it.
-  const conversationIdRef = React.useRef(conversationId)
-  React.useLayoutEffect(() => {
-    conversationIdRef.current = conversationId
-  }, [conversationId])
 
   // What the person confirmed in a reply that then failed: its cards go with
   // it, the changes are made. The lines each reply's cards sent are kept by its
@@ -329,11 +374,6 @@ export function ChatSurface({
     setRefusedAfterId(unansweredAtMount)
   }, [unansweredAtMount])
 
-  // The typed text of the newest request that sent a new user turn: the
-  // composer's, or the reason on a declined card (empty for any other card
-  // line). Null for a Retry, whose user turn is stored already.
-  const unsentRef = React.useRef<string | null>(null)
-
   // The proposed events nobody confirmed or declined yet, by tool call. A reply
   // that fails takes its own with it: they are declined for the host, whose
   // schedule takes the proposed times off.
@@ -342,7 +382,10 @@ export function ChatSurface({
     (toolCallIds: readonly string[]): void => {
       toolCallIds
         .filter((id) => openEventsRef.current.delete(id))
-        .forEach((id) => onEventResolved?.(id, 'denied'))
+        .forEach((id) => {
+          closeCard(conversationIdRef.current!, id)
+          onEventResolved?.(id, 'denied')
+        })
     },
     [onEventResolved],
   )
@@ -364,14 +407,13 @@ export function ChatSurface({
         const sent = unsentRef.current
         unsentRef.current = null
         if (sent === null) return
-        const unstored = storedNothing(err)
-        if (!unstored && !isConnectionLost(err)) return
-        if (unstored) {
+        if (!handsTextBack(err)) return
+        if (storedNothing(err)) {
           setMessages((current) =>
             current.at(-1)?.role === 'user' ? current.slice(0, -1) : current,
           )
         }
-        setInput((current) => joinTexts([sent, current]))
+        handBack(sent)
       },
       onFinish: async ({ messages: finished, finishReason, isError }) => {
         const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
@@ -484,26 +526,34 @@ export function ChatSurface({
   // lock held, so a 409 is sent again (see CONFLICT_RETRY_*); after the window
   // the line is dropped unsaid, as nothing is left on screen to say it.
   const deliverAfterUnmount = React.useCallback(
-    async (text: string): Promise<void> => {
+    async (line: ChatAppendMessage): Promise<void> => {
+      const reason = declineReason(line)
       let waited = 0
       let wait = CONFLICT_RETRY_FIRST_DELAY_MS
       await openSavesSettled(conversationIdRef.current)
       const held = lastErrorRef.current
-      if (held !== undefined && isFinalError(held)) return
+      if (held !== undefined && isFinalError(held)) return handBack(reason)
       for (;;) {
         lastErrorRef.current = undefined
-        await sendMessage({ text })
-        if (!isConflict(lastErrorRef.current) || waited >= CONFLICT_RETRY_WINDOW_MS) return
+        // Handed back below, not by each 409.
+        unsentRef.current = null
+        await sendMessage({ text: line.content })
+        const failed = lastErrorRef.current as Error | undefined
+        if (failed === undefined) return
+        if (!isConflict(failed) || waited >= CONFLICT_RETRY_WINDOW_MS) {
+          if (handsTextBack(failed)) handBack(reason)
+          return
+        }
         await delay(wait)
         waited += wait
         wait = Math.min(wait * CONFLICT_RETRY_BACKOFF_FACTOR, CONFLICT_RETRY_MAX_DELAY_MS)
       }
     },
-    [sendMessage],
+    [sendMessage, handBack],
   )
   const sendAfterUnmount = React.useCallback((): void => {
-    for (const { content } of heldRef.current.splice(0)) {
-      const deliver = (): Promise<void> => deliverAfterUnmount(content)
+    for (const line of heldRef.current.splice(0)) {
+      const deliver = (): Promise<void> => deliverAfterUnmount(line)
       lastSendRef.current = lastSendRef.current.then(deliver, deliver).catch(reportError)
     }
   }, [deliverAfterUnmount])
@@ -550,41 +600,67 @@ export function ChatSurface({
   // declined stays, with its outcome, and so does every card of an answered reply.
   const marksStandRef = React.useRef(true)
   React.useEffect(() => {
-    if (inFlight) return
-    if (!unanswered) marksStandRef.current = false
-    onReplyEnded?.(!unanswered)
-  }, [inFlight, unanswered, onReplyEnded])
+    if (!inFlight && !unanswered) marksStandRef.current = false
+  }, [inFlight, unanswered])
+  // The conversation's open cards that no message here holds (`open-cards.ts`):
+  // drawn before the chat was last left. They are read once its saves have
+  // answered, as one being saved must not be confirmed again, and shown once
+  // their reply is known to have answered.
+  const [reopened, setReopened] = React.useState<readonly CarriedProposal[]>([])
+  React.useEffect(() => {
+    if (conversationId === null || savingCount > 0) return
+    if (!inFlight) {
+      settleOpenCards(
+        conversationId,
+        messages.map((m) => ({ id: m.id, role: isCutOffMessage(m) ? CUT_OFF_ROLE : m.role })),
+      )
+    }
+    const more = openCards(conversationId).filter(
+      (card) => !card.unfinished && !openEventsRef.current.has(card.toolCallId),
+    )
+
+    if (more.length > 0) setReopened((current) => [...current, ...more])
+  }, [conversationId, inFlight, savingCount, messages])
   const [droppedCarried, setDroppedCarried] = React.useState<readonly string[]>([])
-  const shownCarried = React.useMemo(
-    () =>
-      droppedCarried.length === 0
-        ? carriedProposals
-        : carriedProposals?.filter((p) => !droppedCarried.includes(p.toolCallId)),
-    [carriedProposals, droppedCarried],
-  )
+  const shownCarried = React.useMemo(() => {
+    if (reopened.length + droppedCarried.length === 0) return carriedProposals ?? []
+    const byId = new Map([...(carriedProposals ?? []), ...reopened].map((p) => [p.toolCallId, p]))
+    return [...byId.values()].filter((p) => !droppedCarried.includes(p.toolCallId))
+  }, [carriedProposals, reopened, droppedCarried])
+  const questionId = messages.findLast((m) => m.role === 'user')?.id
+  const questionIdRef = React.useRef(questionId)
+  React.useLayoutEffect(() => {
+    questionIdRef.current = questionId
+  }, [questionId])
   const proposeEvent = React.useCallback(
     (proposal: EventProposal): void => {
       openEventsRef.current.add(proposal.toolCallId)
-      onEventProposed?.(inFlightRef.current ? { ...proposal, unfinished: true } : proposal)
+      // A card drawn again keeps its own mark and question.
+      const known = shownCarried.find((p) => p.toolCallId === proposal.toolCallId)
+      const unfinished = inFlightRef.current
+      const drawn = { ...proposal, questionId: questionIdRef.current, unfinished }
+      keepOpenCard(conversationIdRef.current!, known ?? drawn)
+      onEventProposed?.(proposal)
     },
-    [onEventProposed],
+    [onEventProposed, shownCarried],
   )
   const resolveEvent = React.useCallback<NonNullable<ChatSurfaceProps['onEventResolved']>>(
     (toolCallId, outcome, created) => {
       openEventsRef.current.delete(toolCallId)
+      closeCard(conversationIdRef.current!, toolCallId)
       onEventResolved?.(toolCallId, outcome, created)
     },
     [onEventResolved],
   )
   const dropUnfinishedCards = React.useCallback((): void => {
     if (!marksStandRef.current) return
-    const open = (carriedProposals ?? [])
+    const open = shownCarried
       .filter((p) => p.unfinished && openEventsRef.current.has(p.toolCallId))
       .map((p) => p.toolCallId)
     if (open.length === 0) return
     declineOpenEvents(open)
     setDroppedCarried((current) => [...current, ...open])
-  }, [carriedProposals, declineOpenEvents])
+  }, [shownCarried, declineOpenEvents])
 
   // Held lines wait behind a turn that did not end well, so its Retry stays
   // offered. Behind an error no send gets past they are dropped, and it is said.
@@ -598,7 +674,7 @@ export function ChatSurface({
       heldRef.current = []
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setHeldCount(0)
-      setInput((current) => joinTexts([...reasons, current]))
+      handBack(joinTexts(reasons))
       setPressedPast(false)
       setLineDropped(true)
       return
@@ -618,6 +694,7 @@ export function ChatSurface({
     pressedPast,
     savingCount,
     dropUnfinishedCards,
+    handBack,
     runTurn,
     sendMessage,
   ])
@@ -659,45 +736,45 @@ export function ChatSurface({
     onTitleGenerated?.(title)
   }, [isLoading, messages, activeConversationId, activeConversationTitle, onTitleGenerated])
 
-  // The prefill the composer still holds as it came, not the person's own text.
-  const untouchedRef = React.useRef<string | undefined>(undefined)
+  // A composer nobody has typed in since its prefill: its whole text, and the
+  // part of it that was the person's own draft.
+  const untouchedRef = React.useRef<{ readonly text: string; readonly own: string } | null>(null)
   // Strict mode runs effects twice; the second seed would replace a kept draft.
   const seenPrefillRef = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
     const seen = seenPrefillRef.current
     seenPrefillRef.current = prefill
-    if (prefill === undefined || prefill === seen) return
-    if (input !== '') return
-    untouchedRef.current = prefill
-    // Sync an external prefill prop (a quick-action deep link) into the composer
-    // exactly once per prefill change — prop→state synchronization, not a value
-    // derivable during render, so it belongs in an effect.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (prefill === undefined || prefill === seen || inputRef.current !== '') return
+    // An external prop (a quick-action deep link) seeds the composer once per change.
+    untouchedRef.current = { text: prefill, own: '' }
     setInput(prefill)
-    // input/setInput intentionally omitted: the prefill seeds the input only when it changes,
-    // never re-firing while the user edits the input afterwards.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefill])
+  }, [prefill, setInput])
 
   // #883: the text kept for this conversation when it was last left comes back
-  // to the composer. Read after mount, as storage is client-only;
-  // it runs after the prefill above, so the user's own text wins over it.
+  // to the composer, before a prefill, and so does one handed back while the chat
+  // is open. Read after mount, as storage is client-only.
   React.useEffect(() => {
     if (conversationId === null) return
-    const draft = takeComposerDraft(conversationId)
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (draft !== null) setInput(draft)
-  }, [conversationId])
+    const take = (): void => {
+      const draft = takeComposerDraft(conversationId)
+      if (draft === null) return
+      const seeded = inputRef.current
+      const untouched = seeded !== '' && seeded === untouchedRef.current?.text
+      // Strict mode's second run finds the draft its first one took and kept again.
+      if (untouched && untouchedRef.current?.own === draft) return
+      // The prompt can be in the draft already: edited, or its send was refused.
+      const text = untouched && draft.includes(seeded) ? draft : joinTexts([draft, seeded])
+      if (untouched) untouchedRef.current = { text, own: draft }
+      setInput(text)
+    }
+    take()
+    return subscribeToReturnedDrafts(take)
+  }, [conversationId, setInput])
 
   // The popup closing, New chat or another page unmounts the surface: its text is
   // kept for the way back. An empty composer (its text was sent) drops an older
   // draft. A prefill nobody touched is not kept, or it would come back in place
   // of the next one; nor is the text of a deleted conversation.
-  const inputRef = React.useRef(input)
-  React.useLayoutEffect(() => {
-    inputRef.current = input
-  }, [input])
-  const deletedRef = React.useRef(false)
   React.useEffect(() => {
     function handleDeleted(event: Event): void {
       const { conversationId: id } = (event as CustomEvent<ConversationDeletedDetail>).detail
@@ -706,15 +783,18 @@ export function ChatSurface({
     window.addEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
     return () => window.removeEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
   }, [])
-  React.useLayoutEffect(
-    () => () => {
+  React.useLayoutEffect(() => {
+    leftRef.current = false
+    return () => {
+      leftRef.current = true
       const id = conversationIdRef.current
       const text = inputRef.current
-      if (id === null || deletedRef.current || text === untouchedRef.current) return
-      saveComposerDraft(id, text)
-    },
-    [],
-  )
+      const untouched = untouchedRef.current
+      if (id === null || deletedRef.current) return
+      if (text !== untouched?.text) saveComposerDraft(id, text)
+      else if (untouched.own !== '') saveComposerDraft(id, untouched.own)
+    }
+  }, [])
 
   // The error row's reload keeps the composer's text for after it (#883), and
   // the reasons typed on declined cards whose lines it drops.
@@ -749,7 +829,9 @@ export function ChatSurface({
     if (text === '' || sendingRef.current || turnRef.current || isLoading) return
     // A text handed back can make the composer longer than the route takes: it is
     // said by how much, and the person cuts it.
-    if (text.length > MAX_CHAT_MESSAGE_LENGTH) return setTooLongText(input)
+    if (text.length > MAX_CHAT_MESSAGE_LENGTH) {
+      return setTooLong(({ presses }) => ({ text: input, presses: presses + 1 }))
+    }
     // A message past an unanswered question has Cy answer it, as a Retry does, and
     // draw a card again whose save has not landed. It waits for another press.
     if (unanswered && openSaveCount(conversationId) > 0) return setSendHeld(true)
@@ -761,7 +843,7 @@ export function ChatSurface({
     setIsSending(true)
     setStartFailed(false)
     setInput('')
-    untouchedRef.current = undefined
+    untouchedRef.current = null
     try {
       let id = conversationId
       if (id === null) {
@@ -771,14 +853,16 @@ export function ChatSurface({
           // Nothing was sent: hand the text back, before anything newer typed,
           // and say so. Handled here, as the panel drops this promise.
           // A session that has ended is the signed-out notice, not a fault.
-          setInput((current) => joinTexts([input, current]))
+          handBack(input)
           if (noticeActionError(error)) return
           reportError(error)
           setStartFailed(true)
           return
         }
+        conversationIdRef.current = id
         setConversationId(id)
       }
+      onPrefillSent?.()
       if (unanswered) dropUnfinishedCards()
       unsentRef.current = input
       await runTurn(() => sendMessage({ text }, { body: { conversationId: id } }))
@@ -794,7 +878,7 @@ export function ChatSurface({
   }
 
   const composerError =
-    tooLongText !== null && tooLongText === input
+    tooLong.presses > 0 && tooLong.text === input
       ? tooLongNote(input.trim().length - MAX_CHAT_MESSAGE_LENGTH)
       : startFailed
         ? START_FAILED_NOTE
@@ -842,13 +926,14 @@ export function ChatSurface({
           awaitingReply ? STILL_REPLYING_NOTE : retryHeld ? SAVING_FIRST_NOTE : undefined
         }
         composerError={composerError}
+        composerErrorKey={tooLong.presses}
         notice={sendHeld ? SEND_HELD_NOTE : cardLineNote}
         append={append}
         onScheduleUpdate={onScheduleUpdate}
         onItemConfirmed={onItemConfirmed}
         onEventProposed={proposeEvent}
         onEventResolved={resolveEvent}
-        carriedProposals={shownCarried}
+        carriedProposals={shownCarried.length > 0 ? shownCarried : undefined}
         inlineDayPreview={inlineDayPreview}
         inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
         error={retryHeld ? undefined : (error ?? (refused ? REFUSED_REPLY_ERROR : undefined))}

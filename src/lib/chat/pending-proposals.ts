@@ -29,12 +29,15 @@ const pendingProposalSchema = z.object({
   color: z.string().nullable().optional(),
   templateName: z.string().optional(),
   unfinished: z.boolean().optional(),
+  questionId: z.string().optional(),
 })
 
 /** A card carried to /chat. One without the mark (an older hand-off) counts as answered. */
 export interface CarriedProposal extends EventProposal {
   /** Its reply was still coming: if that fails, a Retry draws the card again. */
   readonly unfinished?: boolean
+  /** The id of the user turn whose reply drew it. */
+  readonly questionId?: string
 }
 
 const pendingProposalsSchema = z.array(pendingProposalSchema).readonly()

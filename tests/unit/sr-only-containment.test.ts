@@ -26,6 +26,8 @@ const AUDITED_OUTSIDE_MAIN: Readonly<Record<string, string>> = {
   'src/app/(app)/layout.tsx':
     'collapsed sidebar rail header, inside the fixed shell root, not main',
   'src/components/splash/intro-splash.tsx': 'inside the fixed inset-0 splash cover',
+  'src/components/chat/chat-popup.tsx':
+    'the Expand note in the popup header, whose ChatPanel is fixed',
   'src/components/chat/chat-messages-panel.tsx':
     'inside the fixed chat popup, a sibling of the shell',
   'src/components/chat/chat-surface.tsx':

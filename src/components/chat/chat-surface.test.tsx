@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { closeCard, openCards } from '@/lib/chat/open-cards'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { APICallError, type UIMessage } from 'ai'
@@ -230,6 +231,12 @@ function renderSurface(
     />,
   )
 }
+
+afterEach(() => {
+  for (const id of ['conv-1', 'conv-2', 'conv-new']) {
+    openCards(id).forEach(({ toolCallId }) => closeCard(id, toolCallId))
+  }
+})
 
 describe('ChatSurface', () => {
   beforeEach(() => {
@@ -1085,7 +1092,9 @@ describe('ChatSurface', () => {
     it('the reloaded page gives the kept text back to the composer, once', () => {
       saveComposerDraft(existingConversation.id, 'And on Friday?')
       renderSurface({ prefill: 'Reschedule my afternoon' })
-      expect(screen.getByLabelText('chat input')).toHaveValue('And on Friday?')
+      expect(screen.getByLabelText('chat input')).toHaveValue(
+        'And on Friday?\nReschedule my afternoon',
+      )
       expect(takeComposerDraft(existingConversation.id)).toBeNull()
     })
   })
