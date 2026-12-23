@@ -10,6 +10,7 @@ import {
   jsonb,
   index,
   uniqueIndex,
+  bigint,
   boolean,
   check,
   date,
@@ -131,8 +132,78 @@ export const authSessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    // When this session last passed the second step (src/server/mfa/). Null =
+    // never; a person with a second step set up then gets nothing from it.
+    mfaPassedAt: timestamp('mfa_passed_at', { withTimezone: true, mode: 'date' }),
+    // "Chrome on Windows": what the owner's device list calls it. Never the
+    // browser's own long description of itself.
+    deviceLabel: text('device_label'),
   },
   (t) => [index('auth_sessions_user_id_idx').on(t.userId)],
+)
+
+// ── Second step at sign-in (docs/agents/mfa.md) ───────────────────────────────
+// Every row is owner-only and read only in src/server/mfa/.
+
+export const passkeys = pgTable(
+  'passkeys',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    credentialId: text('credential_id').notNull().unique(),
+    /** The COSE public key, base64url. Not a secret. */
+    publicKey: text('public_key').notNull(),
+    /** The device's own use count; 0 for ever on one that keeps none. */
+    counter: bigint('counter', { mode: 'number' }).notNull(),
+    transports: text('transports').array().notNull(),
+    name: text('name').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'date' }),
+  },
+  (t) => [index('passkeys_user_id_idx').on(t.userId)],
+)
+
+// One authenticator app per person. `secret` counts only once a code from it
+// was typed back; until then it waits in `pending_secret`, beside the one in
+// use, so moving to a new phone never leaves a gap. Both are encrypted.
+export const authenticatorApps = pgTable('authenticator_apps', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  secret: text('secret'),
+  pendingSecret: text('pending_secret'),
+  /** The 30-second step of the last accepted code: no code is taken twice. */
+  lastUsedStep: bigint('last_used_step', { mode: 'number' }),
+  confirmedAt: timestamp('confirmed_at', { withTimezone: true, mode: 'date' }),
+})
+
+// Unused recovery codes, as hashes. Using one deletes its row.
+export const recoveryCodes = pgTable(
+  'recovery_codes',
+  {
+    codeHash: text('code_hash').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [index('recovery_codes_user_id_idx').on(t.userId)],
+)
+
+// What a passkey was asked to sign, for five minutes and one answer.
+export const passkeyChallenges = pgTable(
+  'passkey_challenges',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    challenge: text('challenge').notNull(),
+    purpose: text('purpose', { enum: ['register', 'sign-in', 'confirm'] }).notNull(),
+    /** Null for a sign-in: nobody is known yet. */
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (t) => [index('passkey_challenges_expires_at_idx').on(t.expiresAt)],
 )
 
 export const sessions = pgTable('sessions', {

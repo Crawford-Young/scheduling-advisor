@@ -18,11 +18,13 @@ describe('auth_sessions', () => {
     expect(index!.config.columns.map((column) => (column as PgColumn).name)).toEqual(['user_id'])
   })
 
-  it('keeps no address or browser of the visitor', () => {
+  it('keeps no address of the visitor, and only a coarse name for their browser', () => {
     expect(config.columns.map(({ name }) => name).sort()).toEqual([
       'created_at',
+      'device_label',
       'expires_at',
       'id',
+      'mfa_passed_at',
       'token',
       'updated_at',
       'user_id',
