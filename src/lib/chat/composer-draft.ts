@@ -1,14 +1,21 @@
 import { z } from 'zod'
-import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
+import { DENY_SIGNAL, denyLine } from '@/lib/chat/card-signal'
 
 // #883: the chat composer's text, kept across the way on an error row offers: a
-// reload ("Reload to see the reply" after a 409 or a lost connection), or signing
-// in again after a 401. The failed send handed its text back to the composer. One-shot, per conversation, in
-// sessionStorage, so it stays in this tab. Client-only; read after mount.
+// reload ("Reload to see the reply" after a 409 or a lost connection), or
+// signing in again after a 401. The failed send handed its text back to the
+// composer. One-shot, per conversation, in sessionStorage, so it stays in this
+// tab. Client-only; read after mount.
 const STORAGE_KEY_PREFIX = 'chat-composer-draft:'
 
-// sessionStorage is untrusted input: only a text a send could carry comes back.
-const draftSchema = z.string().trim().min(1).max(MAX_CHAT_MESSAGE_LENGTH)
+// sessionStorage is untrusted input: only a text comes back. It may be longer
+// than one message, as a refused text is put before a newer one (`joinTexts`).
+const draftSchema = z.string().trim().min(1)
+
+const TEXT_SEPARATOR = '\n'
+// What sits between a declined card's summary and the typed reason, read off a
+// line built without a summary.
+const REASON_MARKER = denyLine('', '.').slice(DENY_SIGNAL.length, -1)
 
 function storageKey(conversationId: string): string {
   return `${STORAGE_KEY_PREFIX}${conversationId}`
@@ -48,4 +55,20 @@ export function takeComposerDraft(conversationId: string): string | null {
   } catch {
     return null
   }
+}
+
+/** Texts that belong in one composer, oldest first, each on its own line; blank ones are left out. */
+export function joinTexts(texts: readonly string[]): string {
+  return texts.filter((text) => text.trim() !== '').join(TEXT_SEPARATOR)
+}
+
+/**
+ * The reason the person typed on a declined card, read off the line the card
+ * sent; empty when it carries none. Split at the first marker, so a reason that
+ * holds the marker's own words comes back whole.
+ */
+export function declineReason(line: string): string {
+  const marker = line.indexOf(REASON_MARKER)
+  if (!line.startsWith(DENY_SIGNAL) || marker === -1) return ''
+  return line.slice(marker + REASON_MARKER.length)
 }

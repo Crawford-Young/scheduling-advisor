@@ -698,7 +698,7 @@ describe('ChatSurface card lines against the real useChat', () => {
       expect(getTokenBalanceAction).not.toHaveBeenCalled()
     })
 
-    it('leaves what was typed meanwhile alone', async () => {
+    it('goes before what was typed meanwhile, in the composer and in the kept copy', async () => {
       render(surface({ history }))
       nextStatus = 401
       typed('Move my run')
@@ -706,7 +706,9 @@ describe('ChatSurface card lines against the real useChat', () => {
       typed('Something newer')
       await settle()
       expect(screen.getByRole('alert')).toHaveTextContent('You are signed out.')
-      expect(composer()).toHaveValue('Something newer')
+      expect(composer()).toHaveValue('Move my run\nSomething newer')
+      leavePage()
+      expect(takeComposerDraft('conv-1')).toBe('Move my run\nSomething newer')
     })
 
     it('keeps the question of a Retry, which is stored', async () => {
@@ -773,6 +775,68 @@ describe('ChatSurface card lines against the real useChat', () => {
       leavePage()
       showPage(false)
       expect(takeComposerDraft('conv-1')).toBe('Move my run')
+    })
+  })
+
+  describe('the reason typed on a declined card', () => {
+    const REASON = 'too early, reason: school run'
+    const composer = (): HTMLElement => screen.getByRole('textbox', { name: 'Message Cy' })
+
+    async function decline(title: string, reason: string): Promise<void> {
+      fireEvent.click(screen.getByRole('button', { name: `Deny: ${title}` }))
+      fireEvent.change(screen.getByPlaceholderText('Why not? (optional)'), {
+        target: { value: reason },
+      })
+      // The card's own Send comes before the composer's.
+      fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]!)
+      await settle()
+    }
+
+    afterEach(() => {
+      window.sessionStorage.clear()
+    })
+
+    it.each([401, 409])(
+      'goes to the composer when its line is refused with a %s',
+      async (status) => {
+        render(surface())
+        nextStatus = status
+        await decline('Gym', REASON)
+        expect(posts).toEqual([`[DENY] Gym — 2027-01-05 09:00–10:00 reason: ${REASON}`])
+        expect(composer()).toHaveValue(REASON)
+      },
+    )
+
+    it('puts nothing there when no reason was given', async () => {
+      render(surface())
+      nextStatus = 409
+      await decline('Gym', '')
+      expect(composer()).toHaveValue('')
+    })
+
+    it('goes to the composer when its line is dropped behind a signed-out send', async () => {
+      render(surface())
+      await type('Hello')
+      await decline('Gym', REASON)
+      await confirm('Run')
+      await endTurn(0, 'failed')
+      nextStatus = 401
+      await type('Hello again')
+      await waitFor(() => expect(screen.getByText(DROPPED)).toBeInTheDocument())
+      expect(composer()).toHaveValue(`${REASON}\nHello again`)
+    })
+
+    it('is kept with the composer across the reload that drops its waiting line', async () => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      render(surface())
+      await type('Hello')
+      await decline('Gym', REASON)
+      await endTurn(0, 'failed')
+      locked = true
+      await type('Hello again')
+      fireEvent.click(screen.getByRole('button', { name: /^Reload/ }))
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(takeComposerDraft('conv-1')).toBe(`${REASON}\nHello again`)
     })
   })
 

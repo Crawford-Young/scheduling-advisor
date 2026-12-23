@@ -20,6 +20,7 @@ import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
+import { openSavesSettled } from '@/lib/chat/open-saves'
 import { writePendingProposals } from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
 import {
@@ -329,9 +330,16 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
 
   async function handleExpand(): Promise<void> {
     const id = conversation?.id ?? (await createConversation('general', model)).id
+    // A card carried while its save is open could be confirmed a second time.
+    // Closed, or on another chat, by the time it answers: nowhere to go.
+    const token = loadTokenRef.current
+    await openSavesSettled(id)
+    if (!wasOpenRef.current || token !== loadTokenRef.current) return
     // Hand the still-unresolved proposals off to /chat before navigating; the
     // reloaded conversation is text-only, so /chat re-renders these as cards.
     writePendingProposals(id, [...pendingProposalsRef.current.values()])
+    // /chat has them now, and nothing here hears what becomes of them.
+    pendingProposalsRef.current = new Map()
     setIsOpen(false)
     router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
   }
@@ -342,6 +350,14 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
 
   function handleEventResolved(toolCallId: string): void {
     pendingProposalsRef.current.delete(toolCallId)
+  }
+
+  // A Retry may draw a failed reply's cards again: only the cards still on
+  // screen stay pending, or Expand would carry both.
+  function handleOpenCardsDropped(onScreen: ReadonlySet<string>): void {
+    pendingProposalsRef.current = new Map(
+      [...pendingProposalsRef.current].filter(([toolCallId]) => onScreen.has(toolCallId)),
+    )
   }
 
   function handleModelChange(tier: ModelTier): void {
@@ -466,6 +482,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
           onEnsureConversation={ensureConversation}
           onEventProposed={handleEventProposed}
           onEventResolved={handleEventResolved}
+          onOpenCardsDropped={handleOpenCardsDropped}
           onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
           signupDeal={signupDeal}

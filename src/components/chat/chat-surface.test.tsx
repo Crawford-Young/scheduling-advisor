@@ -2,9 +2,10 @@ import * as React from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { APICallError, type UIMessage } from 'ai'
-import { ChatSurface } from './chat-surface'
+import { ChatSurface, type ChatSurfaceProps } from './chat-surface'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent } from './tool-result-renderer'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
@@ -92,7 +93,7 @@ let capturedOnItemConfirmed:
   | ((action: string, entityType: 'habit' | 'goal' | 'event', date?: string, time?: string) => void)
   | undefined
 let capturedOnEventProposed: unknown
-let capturedOnEventResolved: unknown
+let capturedOnEventResolved: ChatSurfaceProps['onEventResolved']
 let capturedInlineDayPreview: unknown
 let capturedCarriedProposals: unknown
 
@@ -131,7 +132,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
       time?: string,
     ) => void
     onEventProposed?: unknown
-    onEventResolved?: unknown
+    onEventResolved?: ChatSurfaceProps['onEventResolved']
     carriedProposals?: unknown
     inlineDayPreview?: boolean
     inputReplacement?: React.ReactNode
@@ -193,7 +194,6 @@ vi.mock('@/server/actions/tokens', () => ({
   getTokenBalanceAction: () => getTokenBalanceActionMock(),
 }))
 
-// True whether the box got the failed message back or kept newer text (#266).
 const START_FAILED = "Couldn't start the chat, so your message wasn't sent. Try again."
 
 const reportErrorMock = vi.hoisted(() => vi.fn())
@@ -536,7 +536,7 @@ describe('ChatSurface', () => {
       expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
     })
 
-    it('keeps what was typed during a create that then fails', async () => {
+    it('keeps both the message and what was typed during a create that then fails', async () => {
       const create = deferred()
       renderSurface({ conversation: null, onEnsureConversation: () => create.promise })
       type('hello')
@@ -549,9 +549,7 @@ describe('ChatSurface', () => {
         create.reject(new Error('create failed'))
         await pending
       })
-      expect(screen.getByLabelText('chat input')).toHaveValue('newer')
-      // #266: the box holds the newer text, not the failed message, so the note
-      // claims no restore: it holds whichever text the box kept.
+      expect(screen.getByLabelText('chat input')).toHaveValue('hello\nnewer')
       expect(screen.getByTestId('composer-error')).toHaveTextContent(START_FAILED)
     })
 
@@ -937,12 +935,27 @@ describe('ChatSurface', () => {
       expect(keptAfter([earlier, reply])).toEqual([earlier, reply])
     })
 
-    it('keeps what was typed after the send', async () => {
+    it('puts the text before what was typed after the send', async () => {
       renderSurface()
       await send('Plan my Friday')
       type('Something newer')
       refuse()
-      expect(screen.getByLabelText('chat input')).toHaveValue('Something newer')
+      expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday\nSomething newer')
+    })
+
+    // The two texts together can be longer than one message may be.
+    it('sends no message over the limit, and keeps its text', async () => {
+      const long = 'x'.repeat(MAX_CHAT_MESSAGE_LENGTH)
+      renderSurface()
+      await send(long)
+      type('y')
+      refuse()
+      sendMessageMock.mockClear()
+      await act(async () => {
+        await capturedPanelSubmit?.()
+      })
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue(`${long}\ny`)
     })
 
     it('drops a card line, and puts nothing of it in the composer', async () => {
@@ -975,12 +988,12 @@ describe('ChatSurface', () => {
       expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday')
     })
 
-    it('keeps what was typed after the send when the connection is lost', async () => {
+    it('puts it before what was typed after the send when the connection is lost', async () => {
       renderSurface()
       await send('Plan my Friday')
       type('Something newer')
       refuse(new TypeError('Failed to fetch'))
-      expect(screen.getByLabelText('chat input')).toHaveValue('Something newer')
+      expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday\nSomething newer')
     })
 
     // Once the reply streams, the route has the turn: the text stays out.
@@ -1362,7 +1375,8 @@ describe('ChatSurface', () => {
     const onEventResolved = vi.fn()
     renderSurface({ onEventProposed, onEventResolved })
     expect(capturedOnEventProposed).toBe(onEventProposed)
-    expect(capturedOnEventResolved).toBe(onEventResolved)
+    capturedOnEventResolved?.('call-1', 'denied')
+    expect(onEventResolved).toHaveBeenCalledExactlyOnceWith('call-1', 'denied', undefined)
   })
 
   it('forwards inlineDayPreview to the panel', () => {

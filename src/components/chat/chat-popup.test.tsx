@@ -262,12 +262,17 @@ describe('ChatPopup', () => {
       const composer = screen.getByRole('textbox', { name: 'Message Cy' })
       composer.focus()
       fireEvent.change(composer, { target: { value: 'half a sen' } })
+      // The DOM of these tests puts the caret at the end by itself; a browser does not.
+      const setCaret = vi.spyOn(HTMLTextAreaElement.prototype, 'setSelectionRange')
       deleteElsewhere('conv-1')
       expectNewChat()
       const next = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Cy' })
       expect(next).not.toBe(composer)
       expect(next).toHaveFocus()
-      expect(next.selectionStart).toBe('half a sen'.length)
+      const end = 'half a sen'.length
+      expect(setCaret).toHaveBeenCalledExactlyOnceWith(end, end)
+      expect(setCaret.mock.contexts).toEqual([next])
+      setCaret.mockRestore()
     })
 
     it('keeps a prefill, and takes focus, when the delete lands while the popup loads', async () => {
