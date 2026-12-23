@@ -19,7 +19,16 @@ vi.mock('@/lib/redis', () => ({
 
 import { and, asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { calendarPrefs, events, eventSeries, pushSubscriptions, users } from '@/db/schema'
+import {
+  calendarPrefs,
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  pushSubscriptions,
+  users,
+} from '@/db/schema'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
 import { sendReminders } from '@/server/cron/send-reminders'
@@ -31,6 +40,7 @@ const MS_PER_MINUTE = 60_000
 /** A Tuesday, five minutes before the 10:00 session. */
 const NOW = new Date('2027-03-02T09:55:00Z')
 const START = new Date('2027-03-02T10:00:00Z')
+const MINUTES_PER_DAY = 24 * 60
 const TEN_O_CLOCK = 600
 const LEAD = 10
 const DURATION_MIN = 45
@@ -48,6 +58,27 @@ async function dailySeries(): Promise<string> {
   })
   if (!('data' in created)) throw new Error('the series was not created')
   return created.data.id
+}
+
+/** A Google event's link on the row, as a sync that lands mid-edit writes it. */
+async function linkFromGoogle(eventId: string) {
+  const calendar = { userId: OWNER, calendarId: 'work@group.calendar.google.com' }
+  await db
+    .insert(googleImportCalendars)
+    .values({ ...calendar, summary: 'Work', timeZone: 'UTC', accessRole: 'owner', selected: true })
+  await db.insert(googleEventLinks).values({
+    ...calendar,
+    googleEventId: 'strength_20270302T100000Z',
+    recurringEventId: 'strength',
+    kind: 'override',
+    eventId,
+    originalStartAt: START,
+    etag: '"1"',
+  })
+}
+
+function checkIn(eventId: string) {
+  return db.insert(checkIns).values({ userId: OWNER, eventId, occurredAt: NOW, results: [] })
 }
 
 /** The series' rows at one start: a rebuild must leave exactly one. */
@@ -159,6 +190,39 @@ describe('a rule edit after the reminder went out', () => {
       expect(ran()).toBe(true)
       expect(await rowsAt(id, START)).toEqual([{ ...row, ...change }])
     })
+
+    it.each([
+      ['linked by Google', linkFromGoogle],
+      ['checked in', checkIn],
+    ])('a row %s stays as it is, alone', async (_what, protect) => {
+      const id = await dailySeries()
+      const [row] = await rowsAt(id, START)
+      const ran = justBefore(statement, () => protect(row!.id))
+
+      expect(await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })).toHaveProperty('data')
+
+      expect(ran()).toBe(true)
+      expect(await rowsAt(id, START)).toEqual([row])
+    })
+  })
+
+  it.each([
+    ['moved to a start already past', { startAt: minutesAfter(NOW, -5) }],
+    ['taken out of the series', { seriesId: null }],
+  ])('a row %s between the lookup and the batch stays so, alone', async (_what, change) => {
+    const id = await dailySeries()
+    const [row] = await rowsAt(id, START)
+    const ran = justBefore('update "event_series"', () =>
+      db.update(events).set(change).where(eq(events.id, row!.id)),
+    )
+
+    expect(await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect(await db.select().from(events).where(eq(events.id, row!.id))).toEqual([
+      { ...row, ...change },
+    ])
+    expect(await rowsAt(id, START)).toEqual([])
   })
 
   it('a row deleted between the lookup and the batch stays deleted', async () => {
@@ -177,7 +241,7 @@ describe('a rule edit after the reminder went out', () => {
   it('keeps the reminded row when another occurrence was moved onto its start', async () => {
     const id = await dailySeries()
     await sendReminders()
-    const [tomorrow] = await rowsAt(id, minutesAfter(START, 24 * 60))
+    const [tomorrow] = await rowsAt(id, minutesAfter(START, MINUTES_PER_DAY))
     await db.update(events).set({ startAt: START }).where(eq(events.id, tomorrow!.id))
 
     await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })
@@ -217,5 +281,50 @@ describe('a rule edit after the reminder went out', () => {
     const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
     expect(series!.dayVariants).toHaveLength(1)
     await expect(sendReminders()).resolves.toMatchObject({ claimed })
+  })
+
+  describe('“Every <Weekday>” from next week’s row', () => {
+    const NEXT_WEEK = minutesAfter(START, 7 * MINUTES_PER_DAY)
+
+    async function lengthenTuesdays(eventId: string) {
+      const result = await updateSeriesDayFor(OWNER, {
+        eventId,
+        startAt: NEXT_WEEK.toISOString(),
+        endAt: minutesAfter(NEXT_WEEK, LONGER_MIN).toISOString(),
+      })
+      expect(result).toHaveProperty('data')
+    }
+
+    it('leaves today’s row where it was moved, on another weekday, before the batch', async () => {
+      const id = await dailySeries()
+      const [today] = await rowsAt(id, START)
+      const [nextWeek] = await rowsAt(id, NEXT_WEEK)
+      const change = { startAt: minutesAfter(START, MINUTES_PER_DAY + 60) }
+      const ran = justBefore('update "event_series"', () =>
+        db.update(events).set(change).where(eq(events.id, today!.id)),
+      )
+
+      await lengthenTuesdays(nextWeek!.id)
+
+      expect(ran()).toBe(true)
+      expect(await rowsAt(id, change.startAt)).toEqual([{ ...today, ...change }])
+    })
+
+    it('keeps today’s row when the edited one was moved onto its start before the lookup', async () => {
+      const id = await dailySeries()
+      const [today] = await rowsAt(id, START)
+      const [nextWeek] = await rowsAt(id, NEXT_WEEK)
+      const ran = justBefore(LOOKUP, () =>
+        db
+          .update(events)
+          .set({ startAt: START, reminderSentAt: NOW })
+          .where(eq(events.id, nextWeek!.id)),
+      )
+
+      await lengthenTuesdays(nextWeek!.id)
+
+      expect(ran()).toBe(true)
+      expect((await rowsAt(id, START)).map((row) => row.id)).toContain(today!.id)
+    })
   })
 })

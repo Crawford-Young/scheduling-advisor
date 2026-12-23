@@ -57,6 +57,7 @@ import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
 import { logger } from '@/lib/logger'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { updateSeriesFor } from '@/server/core/series'
+import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { sendReminders } from '@/server/cron/send-reminders'
 import {
   ADOPT_SETTLE_MS,
@@ -570,18 +571,23 @@ describe('incremental sync', () => {
       return row!
     }
 
-    async function renameInGoogle(at: Date = RUN_AT) {
+    /** A run at `at` that lists the series renamed, and `changes` to its sessions. */
+    async function renameInGoogle(
+      at: Date = RUN_AT,
+      changes: readonly GoogleEvent[] = [],
+      times: Pick<GoogleEvent, 'start' | 'end'> = {},
+    ) {
       const gym = FIRST.find((item) => item.id === 'gym0001')!
-      const renamed = { ...gym, etag: '"renamed"', summary: 'Gym (new room)' }
-      read.listGoogleEvents.mockResolvedValueOnce(listed([renamed], TOKEN_2))
+      const renamed = { ...gym, ...times, etag: '"renamed"', summary: 'Gym (new room)' }
+      read.listGoogleEvents.mockResolvedValueOnce(listed([renamed, ...changes], TOKEN_2))
       expect(await syncGoogleCalendar(OWNER, CAL, at)).toMatchObject({ kind: 'synced' })
     }
 
-    async function rowsAtStart() {
+    async function rowsAtStart(startAt: Date = GYM_START) {
       return db
         .select()
         .from(events)
-        .where(and(eq(events.userId, OWNER), eq(events.startAt, GYM_START)))
+        .where(and(eq(events.userId, OWNER), eq(events.startAt, startAt)))
     }
 
     type GymRow = Awaited<ReturnType<typeof gymWithLead>>
@@ -696,6 +702,216 @@ describe('incremental sync', () => {
 
       expect(ran()).toBe(true)
       expect(await eventById(id)).toMatchObject({ seriesId: null, title: 'Gym' })
+      expect(await rowsAtStart()).toHaveLength(1)
+    })
+
+    // Friday's session, moved in Google onto Wednesday's start: its linked row holds
+    // that slot alone. The run that moves or cancels it frees the slot again.
+    describe('and a linked row at that start the run itself takes away', () => {
+      const FRIDAY_ID = 'gym0001_20270108T120000Z'
+      const FRIDAY = new Date('2027-01-08T12:00:00Z')
+      const FRIDAY_LATER = new Date('2027-01-08T15:00:00Z')
+      const RENAMED = 'Gym (new room)'
+
+      function fridayAt(start: Date, etag: string): GoogleEvent {
+        return {
+          id: FRIDAY_ID,
+          etag,
+          status: 'confirmed',
+          summary: 'Gym',
+          recurringEventId: 'gym0001',
+          originalStartTime: { dateTime: FRIDAY.toISOString() },
+          start: { dateTime: start.toISOString() },
+          end: { dateTime: new Date(start.getTime() + HOUR_MS).toISOString() },
+        }
+      }
+      const MOVES_ON = fridayAt(FRIDAY_LATER, '"friday-2"')
+      const CANCELLED: GoogleEvent = {
+        id: FRIDAY_ID,
+        etag: '"friday-2"',
+        status: 'cancelled',
+        recurringEventId: 'gym0001',
+        originalStartTime: { dateTime: FRIDAY.toISOString() },
+      }
+
+      /** Friday's row at `GYM_START`, its lead set by a save of the series, its reminder sent. */
+      async function fridayOnWednesday() {
+        await firstSync()
+        read.listGoogleEvents.mockResolvedValueOnce(
+          listed([fridayAt(GYM_START, '"friday-1"')], TOKEN_2),
+        )
+        vi.useFakeTimers({ toFake: ['Date'], now: LATER })
+        onTestFinished(() => void vi.useRealTimers())
+        expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+        const seriesId = (await linkOf('gym0001'))!.seriesId!
+        expect(
+          await updateSeriesFor(OWNER, { id: seriesId, remindMinutesBefore: LEAD }),
+        ).toHaveProperty('data')
+        await db
+          .update(events)
+          .set({ reminderSentAt: RUN_AT })
+          .where(and(eq(events.seriesId, seriesId), eq(events.startAt, GYM_START)))
+        const rows = await rowsAtStart()
+        expect(rows.map((row) => [row.id, row.remindMinutesBefore])).toEqual([
+          [(await linkOf(FRIDAY_ID))!.eventId, LEAD],
+        ])
+        return rows[0]!
+      }
+
+      const sessions = async () =>
+        (await eventsOf())
+          .filter((row) => row.startAt! >= GYM_START && row.startAt! <= FRIDAY_LATER)
+          .filter((row) => row.title.startsWith('Gym'))
+          .map((row) => [row.startAt!.toISOString(), row.title])
+          .toSorted()
+
+      it.each([
+        ['moves on', MOVES_ON, [[FRIDAY_LATER.toISOString(), 'Gym']]],
+        ['is cancelled', CANCELLED, []],
+      ])('fills the start again when it %s', async (_what, change, friday) => {
+        await fridayOnWednesday()
+
+        await renameInGoogle(RUN_AT, [change])
+
+        expect(await sessions()).toEqual([[GYM_START.toISOString(), RENAMED], ...friday])
+        expect((await rowsAtStart()).map((row) => row.reminderSentAt)).toEqual([null])
+      })
+
+      it.each([
+        ['moves on', MOVES_ON],
+        ['is cancelled', CANCELLED],
+      ])('keeps the other row at the start when it %s', async (_what, change) => {
+        const { seriesId } = await fridayOnWednesday()
+        const [beside] = await db
+          .update(events)
+          .set({ startAt: GYM_START, endAt: new Date(GYM_START.getTime() + HOUR_MS) })
+          .where(
+            and(
+              eq(events.seriesId, seriesId!),
+              eq(events.startAt, new Date('2027-01-18T12:00:00Z')),
+            ),
+          )
+          .returning()
+
+        await renameInGoogle(RUN_AT, [change])
+
+        expect((await rowsAtStart()).map((row) => [row.id, row.title])).toEqual([
+          [beside!.id, RENAMED],
+        ])
+      })
+
+      const [FIXED, COMPLETED, CHECKED_IN] = PROTECTIONS
+      const EDITED: (typeof PROTECTIONS)[number] = [
+        'edited',
+        ({ id }) =>
+          db
+            .update(events)
+            .set({ title: 'Gym, mine', updatedAt: new Date(RUN_AT.getTime() + 1) })
+            .where(eq(events.id, id)),
+      ]
+      it.each([FIXED!, COMPLETED!, EDITED])(
+        'leaves it alone at the start when it was %s before the lookup',
+        async (_how, protect) => {
+          const row = await fridayOnWednesday()
+          let before: unknown
+          const ran = justBefore(LOOKUP, async () => {
+            await protect(row)
+            before = await rowsAtStart()
+          })
+
+          await renameInGoogle(RUN_AT, [MOVES_ON])
+
+          expect(ran()).toBe(true)
+          expect(await rowsAtStart()).toEqual(before)
+          expect(before).toHaveLength(1)
+        },
+      )
+
+      it('leaves it alone at the start when it started before the lookup', async () => {
+        const LEFT_MS = 200
+        const row = await fridayOnWednesday()
+        const ran = justBefore(LOOKUP, () => sleep(2 * LEFT_MS))
+
+        await renameInGoogle(new Date(GYM_START.getTime() - LEFT_MS), [MOVES_ON])
+
+        expect(ran()).toBe(true)
+        expect(await rowsAtStart()).toEqual([row])
+      })
+
+      // The series was moved an hour on in Cybond, and Google now moves it there too,
+      // cancelling the session of the old hour: that session's row stands at a start
+      // the new rule fills.
+      describe('and an unlinked row the run deletes for its cancelled session', () => {
+        const MOVED_START = new Date(GYM_START.getTime() + HOUR_MS)
+        const RUN_AT_MOVED = new Date(RUN_AT.getTime() + HOUR_MS)
+        const OLD_HOUR: GoogleEvent = {
+          id: 'gym0001_20270106T120000Z',
+          etag: '"wednesday-2"',
+          status: 'cancelled',
+          recurringEventId: 'gym0001',
+          originalStartTime: { dateTime: GYM_START.toISOString() },
+        }
+
+        async function movedAnHourOn() {
+          vi.useFakeTimers({ toFake: ['Date'], now: LATER })
+          onTestFinished(() => void vi.useRealTimers())
+          const row = await gymWithLead()
+          const moved = await updateSeriesOccurrencesFor(OWNER, {
+            eventId: row.id,
+            startAt: MOVED_START.toISOString(),
+            endAt: new Date(MOVED_START.getTime() + HOUR_MS).toISOString(),
+          })
+          expect(moved).toHaveProperty('data')
+          return (await eventById(row.id))!
+        }
+
+        function moveInGoogle() {
+          const start = { dateTime: '2026-11-02T08:00:00-05:00', timeZone: 'America/New_York' }
+          const end = { dateTime: '2026-11-02T09:00:00-05:00', timeZone: 'America/New_York' }
+          return renameInGoogle(RUN_AT_MOVED, [OLD_HOUR], { start, end })
+        }
+
+        it('fills the start again', async () => {
+          await movedAnHourOn()
+
+          await moveInGoogle()
+
+          expect((await rowsAtStart(MOVED_START)).map(({ title }) => title)).toEqual([RENAMED])
+        })
+
+        const EDITED_LATER: (typeof PROTECTIONS)[number] = [
+          'edited',
+          ({ id }) =>
+            db
+              .update(events)
+              .set({ location: 'Room 2', updatedAt: new Date(RUN_AT_MOVED.getTime() + 1) })
+              .where(eq(events.id, id)),
+        ]
+        it.each([FIXED!, COMPLETED!, CHECKED_IN!, EDITED_LATER])(
+          'leaves the row alone when it was %s before the lookup',
+          async (_how, protect) => {
+            const { id } = await movedAnHourOn()
+            const ran = justBefore(LOOKUP, async () => protect((await eventById(id))!))
+
+            await moveInGoogle()
+
+            expect(ran()).toBe(true)
+            expect((await rowsAtStart(MOVED_START)).map((row) => row.id)).toEqual([id])
+          },
+        )
+      })
+
+      it('moves it on though it was checked in before the lookup, and fills the start again', async () => {
+        const row = await fridayOnWednesday()
+        const [, checkIn] = CHECKED_IN!
+        const ran = justBefore(LOOKUP, () => checkIn(row))
+
+        await renameInGoogle(RUN_AT, [MOVES_ON])
+
+        expect(ran()).toBe(true)
+        expect((await eventById(row.id))!.startAt).toEqual(FRIDAY_LATER)
+        expect((await rowsAtStart()).map(({ title }) => title)).toEqual([RENAMED])
+      })
     })
   })
 

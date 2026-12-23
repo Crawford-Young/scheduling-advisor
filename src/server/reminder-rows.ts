@@ -49,10 +49,13 @@ function mayBeReminded(row: PlannedRow, now: Date): boolean {
  * the plan, so a claim landing before the batch is kept like an earlier one.
  *
  * Only rows whose reminder may have gone out are looked up: none, no read.
- * `among` says whose rows, and never leaves out one fixed, linked, completed or
- * checked in: the plan holds the slot of any it saw, so one matched here became
- * so since, and leaving it out would insert a second row beside it. The caller's
- * UPDATE carries its DELETE's condition, so such a row stays as it is, alone.
+ * `among` says whose rows. It leaves out a row the caller's own batch moves or
+ * deletes by id: the plan fills the start that row leaves. It never leaves out
+ * another for being fixed, linked, completed or checked in: the plan holds the
+ * slot of any it saw so, so one matched here became so since, and leaving it out
+ * would insert a second row beside it. The caller's UPDATE carries its DELETE's
+ * condition, so such a row stays as it is, alone; so does one that leaves the
+ * series after this lookup, with no occurrence of the series at its start.
  * Where two stored rows share the start (one was moved there), the reminded one
  * is kept, the other removed.
  */

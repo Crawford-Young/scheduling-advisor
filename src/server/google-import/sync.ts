@@ -16,6 +16,7 @@ import {
   lt,
   lte,
   ne,
+  not,
   notExists,
   notInArray,
   or,
@@ -1287,13 +1288,48 @@ function batchInstant(now: Date, lease: Date, leaseMs: number): SQL {
   return sql`(${now.toISOString()}::timestamptz + (now() - ${claimed.toISOString()}::timestamptz))`
 }
 
+/** The rows the batch may still rewrite or delete: the plan's `changeable` rule at its instant. */
+function changeableAt(now: Date, lease: Date, leaseMs: number) {
+  return [
+    eq(events.fixed, false),
+    eq(events.status, 'pending'),
+    gt(events.startAt, batchInstant(now, lease, leaseMs)),
+  ] as const
+}
+
+/** The rows the plan deletes. A checked-in row stays (#813), whatever the plan names. */
+function plannedDeletes(plan: SyncPlan) {
+  return [inArray(events.id, plan.eventDeletes), noCheckIn()] as const
+}
+
 /**
  * The plan's event inserts, less the rebuilt rows whose reminder may already
  * have gone out: those are written over the stored row (`keepRemindedRows`).
+ * A row the batch itself deletes or moves to another start is never such a row:
+ * the plan fills the start it leaves. That is judged by the batch's own guards,
+ * so a row they have come to spare since the plan's read (completed, fixed,
+ * started, edited) is still looked up, and gets no second row beside it. An
+ * update that keeps the start needs no rule: the plan holds that slot.
  */
-async function splitReminded(userId: string, plan: SyncPlan, now: Date): Promise<RowSplit> {
+async function splitReminded(
+  userId: string,
+  plan: SyncPlan,
+  now: Date,
+  lease: Date,
+  leaseMs: number,
+): Promise<RowSplit> {
   if (plan.seriesClears.length === 0) return { kept: [], inserts: plan.eventInserts }
-  const rebuilt = and(eq(events.userId, userId), inArray(events.seriesId, plan.seriesClears))
+  const movedIds = plan.eventUpdates.flatMap(({ id, fields }) => (fields.startAt ? [id] : []))
+  const leaving = and(
+    or(and(...plannedDeletes(plan)), inArray(events.id, movedIds)),
+    ...changeableAt(now, lease, leaseMs),
+    lte(events.updatedAt, now),
+  )!
+  const rebuilt = and(
+    eq(events.userId, userId),
+    inArray(events.seriesId, plan.seriesClears),
+    not(leaving),
+  )
   return keepRemindedRows(plan.eventInserts, rebuilt, now)
 }
 
@@ -1327,11 +1363,10 @@ function batchOf(
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
-  // Upcoming at the batch's own instant, never at the run's `now` (#421).
-  const upcoming = gt(events.startAt, batchInstant(now, lease, leaseMs))
-  // The plan's `changeable` rule again, at that instant: one predicate for an
-  // event update and its link's detach, so the two never judge a row apart (#419).
-  const changeable = [eq(events.fixed, false), eq(events.status, 'pending'), upcoming] as const
+  // Upcoming at the batch's own instant, never at the run's `now` (#421): one
+  // predicate for an event update and its link's detach, so the two never judge
+  // a row apart (#419).
+  const changeable = changeableAt(now, lease, leaseMs)
   const guard = db.$with('guard').as(
     db
       .update(googleImportCalendars)
@@ -1446,7 +1481,8 @@ function batchOf(
   const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
   const cleared =
     plan.seriesClears.length > 0 ? inArray(events.seriesId, plan.seriesClears) : undefined
-  const removable = [eq(events.status, 'pending'), upcoming, eq(events.fixed, false), notLinked()]
+  const [free, pending, upcoming] = changeable
+  const removable = [pending, upcoming, free, notLinked()]
   const spared = kept.map((row) => row.id)
   if (ended !== undefined || cleared !== undefined) {
     writes.push(
@@ -1488,12 +1524,10 @@ function batchOf(
       db.delete(events).where(
         and(
           eq(events.userId, userId),
-          inArray(events.id, plan.eventDeletes),
-          // A checked-in row stays (#813), whatever the plan names.
-          noCheckIn(),
-          eq(events.fixed, false),
-          eq(events.status, 'pending'),
-          upcoming,
+          ...plannedDeletes(plan),
+          ...changeable,
+          // Nor a row kept in place above: nothing else fills its start.
+          ...(spared.length > 0 ? [notInArray(events.id, spared)] : []),
           // Not edited after the run began (a move mid-run): judged by the run's
           // own `now`, the clock every sync stamp uses, not the database's.
           lte(events.updatedAt, now),
@@ -1997,7 +2031,9 @@ async function run(
   )
   const generated = await at('generate', () => generate(planned, now))
   const merged = await at('plan', async () => withGenerations(planned, generated))
-  const { kept, inserts } = await at('read', () => splitReminded(userId, merged, now))
+  const { kept, inserts } = await at('read', () =>
+    splitReminded(userId, merged, now, lease, leaseMs),
+  )
   const plan = { ...merged, eventInserts: [...inserts] }
   // A list forced only by the backfill, the remap, a full adoption page or a
   // fallback master the delta brought back as a series keeps its prior token, so
