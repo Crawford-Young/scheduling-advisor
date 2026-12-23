@@ -5,6 +5,11 @@ import { pushSubscriptions } from '@/db/schema'
 import { env } from '@/env'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import {
+  isAllowedPushEndpoint,
+  pushEndpointHost,
+  UNSUPPORTED_PUSH_SERVICE,
+} from '@/lib/push-endpoint'
 import type {
   NotificationService,
   PushSubscriptionData,
@@ -40,8 +45,47 @@ function loggedPushError(err: unknown): unknown {
   return err instanceof Error ? err : { name: errorName(err) }
 }
 
+/**
+ * Deletes the row a send used, matched on all three columns, so a device that
+ * re-subscribed the same endpoint with fresh keys keeps its new row. Says
+ * whether it did; a failure is logged with `context`.
+ */
+async function removeSubscription(
+  subscription: PushSubscriptionData,
+  context: Readonly<Record<string, unknown>>,
+  failureMessage: string,
+): Promise<boolean> {
+  try {
+    await db
+      .delete(pushSubscriptions)
+      .where(
+        and(
+          eq(pushSubscriptions.endpoint, subscription.endpoint),
+          eq(pushSubscriptions.p256dh, subscription.p256dh),
+          eq(pushSubscriptions.auth, subscription.auth),
+        ),
+      )
+    return true
+  } catch (err) {
+    // A failed query's text holds its bound values (the endpoint): name only.
+    logger.error({ ...context, err: { name: errorName(err) } }, failureMessage)
+    return false
+  }
+}
+
 export const webPushService: NotificationService = {
   async sendPush(subscription: PushSubscriptionData, payload: NotificationPayload) {
+    if (!isAllowedPushEndpoint(subscription.endpoint)) {
+      const context = { pushHost: pushEndpointHost(subscription.endpoint) }
+      const removed = await removeSubscription(
+        subscription,
+        context,
+        'Removing an unsupported push subscription failed',
+      )
+      if (!removed) throw new Error(UNSUPPORTED_PUSH_SERVICE)
+      logger.warn(context, 'Push subscription is not on a supported push service; removed')
+      return
+    }
     try {
       await sendNotification(
         {
@@ -57,26 +101,12 @@ export const webPushService: NotificationService = {
     } catch (err) {
       const statusCode = statusCodeOf(err)
       if (statusCode !== undefined && GONE_STATUS_CODES.has(statusCode)) {
-        try {
-          // Matches the row this send used on all three columns, so a device that
-          // re-subscribed the same endpoint with fresh keys keeps its new row.
-          await db
-            .delete(pushSubscriptions)
-            .where(
-              and(
-                eq(pushSubscriptions.endpoint, subscription.endpoint),
-                eq(pushSubscriptions.p256dh, subscription.p256dh),
-                eq(pushSubscriptions.auth, subscription.auth),
-              ),
-            )
-        } catch (pruneErr) {
-          // A failed query's text holds its bound values (the endpoint): name only.
-          logger.error(
-            { statusCode, err: { name: errorName(pruneErr) } },
-            'Pruning a gone push subscription failed',
-          )
-          throw err
-        }
+        const removed = await removeSubscription(
+          subscription,
+          { statusCode },
+          'Pruning a gone push subscription failed',
+        )
+        if (!removed) throw err
         logger.info({ statusCode }, 'Push subscription gone; removed')
         return
       }
