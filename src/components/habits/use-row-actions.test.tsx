@@ -10,8 +10,10 @@ import {
   type SeriesActionsRow,
 } from './use-row-actions'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
+import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 
@@ -80,12 +82,17 @@ interface MockEventValues {
   readonly remindMinutesBefore?: number | null
   readonly usesGear?: boolean
   readonly dayVariants?: readonly unknown[]
+  readonly slots?: readonly unknown[]
   readonly wallClockSlot?: { readonly startMinutes: number; readonly durationMin: number }
 }
 
 // cybond-specs#46: a series' per-weekday fields, as stored and as edited under "Per day".
 const STORED_VARIANTS: readonly DayVariant[] = [{ weekday: 1, title: 'Legs', durationMin: 45 }]
 const EDITED_VARIANTS: readonly DayVariant[] = [{ weekday: 1, title: 'Hills', durationMin: 45 }]
+
+// cybond-specs#58: a series' extra times a day, as stored and as edited in the dialog.
+const STORED_SLOTS: readonly SeriesSlot[] = [{ slot: 1, startMinutes: 1080, durationMin: 45 }]
+const EDITED_SLOTS: readonly SeriesSlot[] = [{ slot: 1, startMinutes: 1140, durationMin: 45 }]
 
 const EVENT_DETAILS: readonly DetailBlock[] = [
   { id: 'n1', kind: 'note', text: 'Bring ID', shared: false },
@@ -390,6 +397,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-day-variants">
           {JSON.stringify(initialValues?.dayVariants ?? null)}
         </span>
+        <span data-testid="evt-slots">{JSON.stringify(initialValues?.slots ?? null)}</span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
         </button>
@@ -487,6 +495,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
           onClick={() => onSubmit({ ...SERIES_SUBMIT_WEEKLY, dayVariants: EDITED_VARIANTS })}
         >
           series-save-day-variants
+        </button>
+        <button
+          type="button"
+          onClick={() => onSubmit({ ...untouchedSubmit(seeded), slots: EDITED_SLOTS })}
+        >
+          series-save-slots
         </button>
         <button
           type="button"
@@ -624,6 +638,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     imported: false,
     usesGear: false,
     dayVariants: [],
+    slots: [],
     ...over,
   }
 }
@@ -1394,6 +1409,12 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
     ])
   })
 
+  it("sends one time's fields of a weekday, not the weekday's other time", async () => {
+    const evening = { weekday: 1, slot: 1, title: 'Stretch' }
+    const payload = await savePerDay((seeded) => [...seeded, evening])
+    expect(payload.dayVariants).toEqual([evening])
+  })
+
   it('reads a variant rebuilt with the same fields, in another key order, as unchanged', async () => {
     const payload = await savePerDay(() => [
       { durationMin: 45, title: 'Legs', weekday: 1 },
@@ -1762,6 +1783,40 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save series'))
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#58: the extra times are seeded and saved as one list.
+  it('seeds the dialog with the extra times as it opened, and sends the list it reports', async () => {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    view.rerender(<SeriesHarness series={makeSeries()} />)
+    expect(screen.getByTestId('evt-slots')).toHaveTextContent(JSON.stringify(STORED_SLOTS))
+    await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ slots: EDITED_SLOTS })
+  })
+
+  it('leaves the extra times out of a save that does not report them', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('slots')
+  })
+
+  it.each([
+    [SERIES_SLOT_CLASH_ERROR, { fieldErrors: { slots: [SERIES_SLOT_CLASH_ERROR] } }],
+    [SERIES_SLOTS_IMPORTED, SERIES_SLOTS_IMPORTED],
+    ['Could not save series', { fieldErrors: { slots: ['Another reason'] } }],
+  ])('toasts why the extra times were refused: %s', async (message, error) => {
+    updateSeriesMock.mockResolvedValueOnce({ error })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(message))
   })
 
   // A Per day start or length is a rule change, refused on a fixed series.

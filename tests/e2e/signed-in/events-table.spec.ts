@@ -995,7 +995,10 @@ test('merges, by keyboard, series that share a weekday into two times of that da
   await expect(mondays.nth(1)).toContainText(`${EVENTS_TABLE_TITLES.standup}, 9:30 AM`)
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   await dialog.getByRole('textbox', { name: 'Name' }).fill(MERGED_NAME)
-  await dialog.getByRole('button', { name: 'Merge', exact: true }).press('Enter')
+  // "press" does not wait for a disabled button, and Merge is until the preview settles.
+  const merge = dialog.getByRole('button', { name: 'Merge', exact: true })
+  await expect(merge).toBeEnabled()
+  await merge.press('Enter')
   await expect(dialog).toBeHidden()
   await expect(titlesOf(page, 'Recurring')).toHaveText([EVENTS_TABLE_TITLES.reading, MERGED_NAME])
 })
@@ -1014,8 +1017,8 @@ test('refuses to merge series that start together on a day, and says why', async
   await expect(dialog).toBeHidden()
   await expect(titlesOf(page, 'Recurring')).toHaveText([
     ...RECURRING_TITLES,
-    MERGE_PAIR_TITLES.laps,
     MERGE_PAIR_TITLES.drills,
+    MERGE_PAIR_TITLES.laps,
   ])
 })
 
@@ -1040,12 +1043,14 @@ test.describe('the merge dialog on a 375px phone', () => {
 for (const theme of THEMES) {
   test(`the merge preview has no WCAG AA axe violations in the ${theme} theme`, async ({
     page,
+    eventsUser,
   }) => {
+    await seedMergePair(eventsUser.id, { sameStart: true })
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
     await openEvents(page)
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
     const dialog = await openMerge(page)
-    await previewMerge(dialog, [EVENTS_TABLE_TITLES.mobility, EVENTS_TABLE_TITLES.standup])
+    await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
     await expect(dialog.getByRole('alert')).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,

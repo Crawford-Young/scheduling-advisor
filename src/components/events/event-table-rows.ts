@@ -80,6 +80,7 @@ export function toSeriesActionsRow(
     imported: importedSeriesIds.has(series.id),
     usesGear: series.usesGear,
     dayVariants: series.dayVariants,
+    slots: series.slots,
   }
 }
 

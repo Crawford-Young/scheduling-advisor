@@ -19,6 +19,7 @@ import {
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
+import { byDayAndSlot } from '@/components/forms/per-day-fields'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
@@ -30,11 +31,13 @@ import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import type { SeriesFreq } from '@/lib/schemas/series'
+import { SERIES_SLOT_CLASH_ERROR, type SeriesFreq } from '@/lib/schemas/series'
+import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import { variantAt } from '@/lib/series-slots'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
@@ -174,9 +177,9 @@ function changedSeriesFlags(
 /** The fields a weekday's variant may hold besides its weekday and details. */
 const VARIANT_VALUE_KEYS = ['title', 'description', 'startMinutes', 'durationMin'] as const
 
-/** Whether two weekdays' variants (either absent) hold the same fields, key order ignored. */
-function sameVariant(a: DayVariant | undefined, b: DayVariant | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b
+/** Whether two variants hold the same fields, key order ignored; an absent one holds none. */
+function sameVariant(a: DayVariant | undefined, b: DayVariant): boolean {
+  if (a === undefined) return false
   if (!VARIANT_VALUE_KEYS.every((key) => a[key] === b[key])) return false
   if (a.details === undefined || b.details === undefined) return a.details === b.details
   return sameDetails(a.details, b.details)
@@ -185,7 +188,8 @@ function sameVariant(a: DayVariant | undefined, b: DayVariant | undefined): bool
 /**
  * The Per day weekdays a series save changed (#932), compared with the list
  * the dialog opened with, in weekday order: each changed or added weekday's
- * variant whole, and a weekday cleared in the dialog as the bare weekday.
+ * variant whole, and a weekday cleared in the dialog as the bare weekday, with
+ * its slot when it is for an extra time of the day (cybond-specs#58).
  * updateSeries merges them over the variants as stored, so another weekday's
  * variant written since the dialog opened (an "Every <Weekday>" edit) stands.
  */
@@ -193,15 +197,13 @@ function changedDayVariants(
   edited: readonly DayVariant[],
   seeded: readonly DayVariant[],
 ): DayVariant[] {
-  const on = (variants: readonly DayVariant[], weekday: number): DayVariant | undefined =>
-    variants.find((variant) => variant.weekday === weekday)
-  const weekdays = new Set([...seeded, ...edited].map((variant) => variant.weekday))
-  return [...weekdays]
-    .sort((a, b) => a - b)
-    .flatMap((weekday) => {
-      const after = on(edited, weekday)
-      return sameVariant(on(seeded, weekday), after) ? [] : [after ?? { weekday }]
-    })
+  const at = (list: readonly DayVariant[], { weekday, slot }: DayVariant): DayVariant | undefined =>
+    variantAt(list, weekday, slot ?? BASE_SLOT)
+  const changed = edited.filter((variant) => !sameVariant(at(seeded, variant), variant))
+  const cleared = seeded
+    .filter((variant) => at(edited, variant) === undefined)
+    .map(({ weekday, slot }) => ({ weekday, ...(slot === undefined ? {} : { slot }) }))
+  return [...changed, ...cleared].sort(byDayAndSlot)
 }
 
 interface ReminderField {
@@ -498,6 +500,8 @@ export interface SeriesActionsRow {
   readonly usesGear: boolean
   /** Per-weekday title, start and length (cybond-specs#46): the dialog's "Per day". */
   readonly dayVariants: readonly DayVariant[]
+  /** The extra times a day beside its own (cybond-specs#58): the dialog's "Times a day". */
+  readonly slots: readonly SeriesSlot[]
 }
 
 export interface UseSeriesActionsArgs {
@@ -699,10 +703,20 @@ function ConfirmDeleteSeriesDialog({
   )
 }
 
+/** Whether the server refused two times of a series that start together. */
+function refusedSlotClash(error: unknown): boolean {
+  const fieldErrors = (error as { readonly fieldErrors?: { readonly slots?: unknown } } | null)
+    ?.fieldErrors
+  return Array.isArray(fieldErrors?.slots) && fieldErrors.slots.includes(SERIES_SLOT_CLASH_ERROR)
+}
+
 /** The toast for a refused series save. */
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
   if (error === SERIES_FIXED) return SERIES_FIXED
+  // Extra times (cybond-specs#58): a series from Google, or two that start together.
+  if (error === SERIES_SLOTS_IMPORTED) return SERIES_SLOTS_IMPORTED
+  if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
 
@@ -730,6 +744,8 @@ export function useSeriesActions({
   // "Per day" as seeded, taken with the seed: a save sends only the weekdays
   // the person changed, never another weekday's variant from before (#932).
   const [seededVariants, setSeededVariants] = useState(() => series.dayVariants)
+  // The extra times as seeded: an edit of them is sent as one list (cybond-specs#58).
+  const [seededSlots, setSeededSlots] = useState(() => series.slots)
   // The weekly target as the dialog showed it when it opened (#944).
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
   // The title as the dialog showed it: a save sends it only when it changed (#423).
@@ -832,6 +848,7 @@ export function useSeriesActions({
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
         // The weekdays "Per day" changed alone: absent keeps the stored list.
         ...(dayVariants.length > 0 ? { dayVariants } : {}),
+        ...(values.slots !== undefined ? { slots: values.slots } : {}),
       }).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
@@ -888,6 +905,7 @@ export function useSeriesActions({
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
             dayVariants: seededVariants,
+            slots: seededSlots,
           }}
         />
       )}
@@ -909,6 +927,7 @@ export function useSeriesActions({
       setSeed(buildSeriesSeed(series))
       setSeededFlags(seriesFlags(series))
       setSeededVariants(series.dayVariants)
+      setSeededSlots(series.slots)
       setSeededTarget(shownWeeklyTarget(series))
       setSeededTitle(series.title)
       setEditOpen(true)

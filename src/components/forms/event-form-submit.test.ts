@@ -212,6 +212,19 @@ describe('toEventCreateInput', () => {
 })
 
 describe('toSeriesSubmitInput', () => {
+  it('sends the extra times a day when the dialog has some, and no key otherwise', () => {
+    const values = {
+      title: 'Run',
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      visibility: 'friends',
+      recurrence: { freq: 'daily' },
+    } as const
+    const slots = [{ slot: 1, startMinutes: 1080, durationMin: 45 }]
+    expect(toSeriesSubmitInput({ ...values, slots }).slots).toEqual(slots)
+    expect(toSeriesSubmitInput(values)).not.toHaveProperty('slots')
+  })
+
   // Built per test: the describe body runs before beforeAll pins the TZ.
   let start: Date
   let end: Date

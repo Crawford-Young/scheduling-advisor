@@ -207,6 +207,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     imported: false,
     usesGear: false,
     dayVariants: [],
+    slots: [],
     ...over,
   }
 }

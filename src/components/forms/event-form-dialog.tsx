@@ -50,14 +50,18 @@ import { timeStringToMinutes } from '@/lib/time-of-day'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
+import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
+import { ownsAField, slotClash, slotsOnRuleDays, variantAt } from '@/lib/series-slots'
 import {
   isValidDayLength,
+  byDayAndSlot,
   PerDayFields,
   ruleDaysOf,
   variantsOnRuleDays,
   withSeededTimes,
 } from './per-day-fields'
+import { SeriesTimesFields } from './series-times-fields'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -175,6 +179,13 @@ export interface EventFormValues {
    * longer runs).
    */
   readonly dayVariants?: readonly DayVariant[]
+  /**
+   * A daily or weekly series' extra times a day (cybond-specs#58), beside its
+   * own start and length. Emitted only while "Times a day" is shown and only
+   * when it differs from the baseline's, as the whole list, each time on days
+   * the rule runs. Absent, it keeps the stored list.
+   */
+  readonly slots?: readonly SeriesSlot[]
   /**
    * The new series' id (#646). Emitted only by a create with a repeat: one id
    * per open dialog, the same on every Save, so a retry after a reply that was
@@ -390,6 +401,8 @@ const BLOCKED_REASON = {
   repeatOnGap: 'Fix the time or the days to save.',
   weekdays: 'Pick at least one repeat day.',
   dayLength: "Fix a day's length to save.",
+  timeLength: "Fix a time's length to save.",
+  timesClash: SERIES_SLOT_CLASH_ERROR,
   weeklyTarget: `Set a weekly target from ${MIN_WEEKLY_TARGET} to ${MAX_WEEKLY_TARGET}.`,
 } as const
 
@@ -401,6 +414,8 @@ interface SaveBlockers {
   readonly repeatOnInGap: boolean
   readonly weekdaysMissing: boolean
   readonly dayLengthInvalid: boolean
+  readonly timeLengthInvalid: boolean
+  readonly timesClash: boolean
   readonly weeklyTargetInvalid: boolean
 }
 
@@ -413,6 +428,8 @@ function saveBlockedReason(blockers: SaveBlockers): string | null {
   if (blockers.repeatOnInGap) return BLOCKED_REASON.repeatOnGap
   if (blockers.weekdaysMissing) return BLOCKED_REASON.weekdays
   if (blockers.dayLengthInvalid) return BLOCKED_REASON.dayLength
+  if (blockers.timeLengthInvalid) return BLOCKED_REASON.timeLength
+  if (blockers.timesClash) return BLOCKED_REASON.timesClash
   if (blockers.weeklyTargetInvalid) return BLOCKED_REASON.weeklyTarget
   return null
 }
@@ -810,6 +827,9 @@ export function EventFormDialog({
   const [dayVariants, setDayVariants] = React.useState<readonly DayVariant[]>(
     () => initialValues?.dayVariants ?? [],
   )
+  // "Times a day" (cybond-specs#58), kept as the full stored list too.
+  const seededSlots = baseline?.slots ?? []
+  const [slots, setSlots] = React.useState<readonly SeriesSlot[]>(() => initialValues?.slots ?? [])
   // "Repeat on…" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
   // Seeded from `initialValues`, so a draft kept after a failed save (#49) keeps its days.
   const [repeatOn, setRepeatOn] = React.useState<number[]>(() =>
@@ -957,6 +977,7 @@ export function EventFormDialog({
     if (!next || !storedFixed) return
     // The days' own starts and lengths are time too: back as stored, titles kept.
     setDayVariants((draft) => withSeededTimes(draft, seededVariants))
+    setSlots(seededSlots)
     const current: SeededTime = {
       taskDate,
       startTime,
@@ -1039,7 +1060,7 @@ export function EventFormDialog({
   const ruleDays = ruleDaysOf(freq, weekdays)
   const ruleVariants = variantsOnRuleDays(dayVariants, freq, weekdays)
   const perDayShown = isSeriesEdit && showRecurrence && ruleDays.length > 0
-  const savedVariants = ruleVariants.filter((v) => Object.keys(v).length > 1)
+  const savedVariants = ruleVariants.filter(ownsAField)
   const variantsChanged =
     perDayShown &&
     JSON.stringify(savedVariants) !==
@@ -1050,6 +1071,27 @@ export function EventFormDialog({
     perDayShown &&
     !allDay &&
     ruleVariants.some((v) => v.durationMin !== undefined && !isValidDayLength(v.durationMin))
+  // The extra times of a daily or weekly series, in a new one too; an all-day
+  // series has no time to add to.
+  const timesShown = showRecurrence && ruleDays.length > 0 && !allDay
+  const ruleSlots = slotsOnRuleDays(slots, ruleDays)
+  const slotsChanged =
+    timesShown &&
+    JSON.stringify(ruleSlots) !== JSON.stringify(slotsOnRuleDays(seededSlots, ruleDays))
+  const baseTimes = {
+    title,
+    startMinutes: timeStringToMinutes(startTime),
+    durationMin: Math.max(MIN_DAY_LENGTH_MIN, typedLengthMinutes(startTime, endTime)),
+  }
+  const timesClash =
+    timesShown &&
+    slotClash({
+      ...baseTimes,
+      freq: freq === 'daily' ? 'daily' : 'weekly',
+      weekdays,
+      slots: ruleSlots,
+      dayVariants: ruleVariants,
+    }) !== null
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
     dateMissing: !taskDate,
@@ -1058,6 +1100,8 @@ export function EventFormDialog({
     repeatOnInGap: repeatOnGapDay !== null,
     weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
     dayLengthInvalid,
+    timeLengthInvalid: timesShown && ruleSlots.some((s) => !isValidDayLength(s.durationMin)),
+    timesClash,
     weeklyTargetInvalid: isHabit && !isValidWeeklyTarget(weeklyTarget),
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
@@ -1069,9 +1113,18 @@ export function EventFormDialog({
    */
   function handleDayVariantsChange(next: readonly DayVariant[]): void {
     setDayVariants((all) =>
-      [...all.filter((v) => !next.some((n) => n.weekday === v.weekday)), ...next].sort(
-        (a, b) => a.weekday - b.weekday,
-      ),
+      [
+        ...all.filter((v) => variantAt(next, v.weekday, v.slot ?? BASE_SLOT) === undefined),
+        ...next,
+      ].sort(byDayAndSlot),
+    )
+  }
+
+  /** The extra times as edited; a removed one takes its weekdays' own fields with it. */
+  function handleSlotsChange(next: readonly SeriesSlot[]): void {
+    setSlots(next)
+    setDayVariants((all) =>
+      all.filter((v) => v.slot === undefined || next.some((s) => s.slot === v.slot)),
     )
   }
   // The footer notes Save is described by: the kept line, then the blocking reason.
@@ -1184,6 +1237,7 @@ export function EventFormDialog({
       ...tracking,
       ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
       ...(variantsChanged ? { dayVariants: savedVariants } : {}),
+      ...(slotsChanged ? { slots: ruleSlots } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
       ...(isEdit && sameDetails(savedDetails, baseline?.details ?? [])
         ? {}
@@ -1551,10 +1605,27 @@ export function EventFormDialog({
             variants={ruleVariants}
             ruleDays={ruleDays}
             onChange={handleDayVariantsChange}
+            slots={ruleSlots}
             baseTitle={title}
-            baseStartMinutes={timeStringToMinutes(startTime)}
-            baseDurationMin={Math.max(MIN_DAY_LENGTH_MIN, typedLengthMinutes(startTime, endTime))}
+            baseStartMinutes={baseTimes.startMinutes}
+            baseDurationMin={baseTimes.durationMin}
             showTime={!allDay}
+            timeDisabled={fixed}
+            timeDescribedBy={fixed ? fixedHintId : undefined}
+            use24h={use24h}
+          />
+        )}
+
+        {timesShown && (
+          <SeriesTimesFields
+            slots={slots}
+            onChange={handleSlotsChange}
+            takenNumbers={seededSlots.map(({ slot }) => slot)}
+            ruleDays={ruleDays}
+            imported={isSeriesEdit && imported}
+            baseTitle={title}
+            baseStartMinutes={baseTimes.startMinutes}
+            baseDurationMin={baseTimes.durationMin}
             timeDisabled={fixed}
             timeDescribedBy={fixed ? fixedHintId : undefined}
             use24h={use24h}
