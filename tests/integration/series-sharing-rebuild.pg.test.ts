@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // What a session set more private by hand keeps when a rule change replaces it,
 // against a real Postgres (docs/agents/testing-and-qa.md, "Postgres integration
@@ -11,7 +11,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, eventSeries } from '@/db/schema'
+import { checkIns, events, eventSeries } from '@/db/schema'
 import type { Sharing } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
@@ -32,6 +32,7 @@ import {
   START_HOUR,
   weekdayOf,
 } from './series-sharing-fixture'
+import { justBefore, restoreFetch } from './support/race'
 
 const HOUR_MS = 3_600_000
 const NOON = 12
@@ -52,6 +53,7 @@ const HOUR = new Intl.DateTimeFormat('en-US', {
 const ALL = 'friends location description n1 n2'
 
 beforeAll(resetOwner)
+afterEach(restoreFetch)
 
 async function changeRule(seriesId: string, change: Record<string, unknown> = {}): Promise<void> {
   expect(
@@ -383,11 +385,38 @@ describe('a fixed session', () => {
   })
 })
 
-describe('a new zone far from the old one', () => {
-  // The last new session is 00:00 on `HAND` in Kiritimati (UTC+14), 41 hours
-  // before that day's 22:00 in New York (40 in summer time).
-  it('a session hands its sharing to its day, a day and a half earlier', async () => {
-    const seriesId = await seedSeries({ byHand: { [HAND]: { visibility: 'private' } } })
+// Etc/GMT+12 is UTC-12 and Kiritimati UTC+14, both all year: a day's 23:30 in
+// the first is 49.5 hours after its 00:00 in the second. In New York, where
+// `dayOf` reads, those are the morning after that day and the morning before.
+describe('a new zone at the far end from the old one', () => {
+  const LAST_SLOT_MINUTES = 23 * 60 + 30
+  const STRICT = 'private location description n1 n2'
+
+  /** The series at 23:30 in Etc/GMT+12, `HAND`'s session set private there; answers that session. */
+  async function seedFarWest(): Promise<{ seriesId: string; hand: Date }> {
+    const seriesId = await seedSeries()
+    await changeRule(seriesId, { startMinutes: LAST_SLOT_MINUTES, timeZone: 'Etc/GMT+12' })
+    const { id, startAt } = await sessionOn(seriesId, HAND + 1)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, id))
+    return { seriesId, hand: startAt! }
+  }
+
+  it('a removed session hands its sharing to its current day in the old zone alone', async () => {
+    const { seriesId } = await seedFarWest()
+
+    await changeRule(seriesId, { startMinutes: 0, timeZone: 'Pacific/Kiritimati' })
+
+    // The days `HAND` to `HAND + 3`; that session stood on `HAND + 2` here.
+    expect(await sharesOn(seriesId, [HAND - 1, HAND, HAND + 1, HAND + 2])).toEqual({
+      [HAND - 1]: STRICT,
+      [HAND]: ALL,
+      [HAND + 1]: ALL,
+      [HAND + 2]: ALL,
+    })
+  })
+
+  it('reaches the last planned day from 49.5 hours after it', async () => {
+    const { seriesId, hand } = await seedFarWest()
 
     await changeRule(seriesId, {
       startMinutes: 0,
@@ -395,14 +424,31 @@ describe('a new zone far from the old one', () => {
       until: at(HAND - 1, NOON),
     })
 
-    // Kiritimati's midnight is the morning of the day before in New York.
     expect(await sharesOn(seriesId, [HAND - 2, HAND - 1])).toEqual({
       [HAND - 2]: ALL,
-      [HAND - 1]: 'private location description n1 n2',
+      [HAND - 1]: STRICT,
     })
     const last = (await sessionsOf(seriesId)).at(-1)!
-    const apart = (at(HAND, START_HOUR).getTime() - last.startAt!.getTime()) / HOUR_MS
-    expect([40, 41]).toContain(apart)
+    expect(dayOf(last.startAt!)).toBe(HAND - 1)
+    expect((hand.getTime() - last.startAt!.getTime()) / HOUR_MS).toBe(49.5)
+  })
+})
+
+describe('a session kept when it was read, and removed by the save', () => {
+  it('writes nothing when its sharing changed in between', async () => {
+    const seriesId = await seedSeries({ checkedIn: [HAND] })
+    const { id } = await sessionOn(seriesId, HAND)
+    const ran = justBefore('update "event_series"', async () => {
+      await db.delete(checkIns).where(eq(checkIns.eventId, id))
+      await db.update(events).set({ visibility: 'private' }).where(eq(events.id, id))
+    })
+
+    expect(await updateSeriesFor(OWNER, { id: seriesId, startMinutes: NEW_START_MINUTES })).toEqual(
+      { error: expect.stringContaining('Save again to retry') },
+    )
+
+    expect(ran()).toBe(true)
+    expect((await sessionOn(seriesId, HAND)).id).toBe(id)
   })
 })
 

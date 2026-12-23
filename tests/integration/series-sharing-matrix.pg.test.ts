@@ -209,20 +209,20 @@ async function looserThanSeries(seriesId: string): Promise<string[]> {
 
 /**
  * The sessions sharing more than one a person made more private on the same
- * day, in New York or in the zone the series is in now.
+ * day in New York or, for the two every save keeps, in the zone the series is
+ * in now.
  */
 async function looserThanByHand(seriesId: string): Promise<string[]> {
   // The parts `BEFORE` did not share were not made stricter by hand.
   const byHand = { ...BY_HAND, descriptionVisible: true, details: [note('n1', false)] }
-  const starts = [HAND, CHECKED_IN_HAND, LINKED_HAND].map((day) => at(day, START_HOUR))
+  const kept = [CHECKED_IN_HAND, LINKED_HAND]
   const { timeZone } = await seriesRow(seriesId)
   const now = new Intl.DateTimeFormat('en-CA', { timeZone: timeZone!, dateStyle: 'short' })
-  const sameDay = (a: Date, b: Date): boolean =>
-    dayOf(a) === dayOf(b) || now.format(a) === now.format(b)
+  const isByHand = (start: Date): boolean =>
+    [HAND, ...kept].includes(dayOf(start)) ||
+    kept.some((day) => now.format(at(day, START_HOUR)) === now.format(start))
   return (await sessionsOf(seriesId))
-    .filter(
-      (row) => starts.some((start) => sameDay(start, row.startAt!)) && sharesMore(row, byHand),
-    )
+    .filter((row) => isByHand(row.startAt!) && sharesMore(row, byHand))
     .map((row) => `day ${dayOf(row.startAt!)}: ${shares(row)}`)
 }
 
