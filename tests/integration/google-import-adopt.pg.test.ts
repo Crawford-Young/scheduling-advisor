@@ -629,6 +629,9 @@ describe('a delta that lists a fallback master that now maps (#756)', () => {
         },
       })
       .where(eq(googleImportCalendars.userId, OWNER))
+    // Already reminded: the new text below carries no start, so the stamp stays.
+    const remindedAt = new Date(Date.now() - MS_PER_HOUR)
+    await db.update(events).set({ reminderSentAt: remindedAt }).where(eq(events.id, seeded.plain))
     // The person edited the master in Google into a rule Cybond repeats, and renamed it.
     const renamed: GoogleEvent = { ...master, etag: '"m2"', summary: 'Team sync (renamed)' }
     read.listGoogleEvents
@@ -664,6 +667,11 @@ describe('a delta that lists a fallback master that now maps (#756)', () => {
     }
     expect(titles.get(seeded.past)).toBe('Team sync')
     expect(titles.get(seeded.moved)).toBe('Team sync')
+    const [reminded] = await db
+      .select({ reminderSentAt: events.reminderSentAt })
+      .from(events)
+      .where(eq(events.id, seeded.plain))
+    expect(reminded).toEqual({ reminderSentAt: remindedAt })
     const links = await ownLinks()
     for (const name of ['past', 'checkedIn', 'plain'] as const) {
       expect(

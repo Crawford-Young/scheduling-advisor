@@ -272,6 +272,19 @@ describe('usePushSubscription', () => {
     })
   })
 
+  it('unsubscribe removes the server row when the browser refuses its half, and still rejects', async () => {
+    const sub = makePushSubscription('https://push.example.com/sub')
+    vi.spyOn(sub, 'unsubscribe').mockRejectedValueOnce(new Error('Push service unreachable'))
+    setupPushManager({ subscription: sub })
+    const { result } = renderHook(() => usePushSubscription())
+
+    await act(async () => {
+      await expect(result.current.unsubscribe()).rejects.toThrow('Push service unreachable')
+    })
+
+    expect(mockUnsubscribeFromPush).toHaveBeenCalledWith('https://push.example.com/sub')
+  })
+
   it('unsubscribe is no-op when no active subscription', async () => {
     setupPushManager({ subscription: null })
     const { result } = renderHook(() => usePushSubscription())
