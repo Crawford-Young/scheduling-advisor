@@ -1,4 +1,5 @@
-import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
+import { test, expect } from '../support/test'
 import { ALL_DAY_TEMPLATE_DURATION_MINUTES } from '@/lib/event-templates'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
