@@ -21,6 +21,7 @@ vi.mock('@/db/schema', () => ({
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
 }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn(), reportError: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
@@ -40,6 +41,7 @@ import {
   confirmChatActions,
   eventVersion,
   readChatTarget,
+  readChatTargets,
 } from '@/server/chat-action-writes'
 import {
   MAX_COLOR_LENGTH,
@@ -114,6 +116,43 @@ describe('readChatTarget', () => {
   it('answers undefined when the id is not one of the caller’s events', async () => {
     mockLimit.mockResolvedValue([])
     await expect(readChatTarget('u1', EVENT_ID)).resolves.toBeUndefined()
+  })
+})
+
+// cybond-specs#60: proposeChanges reads every event it names in one read.
+describe('readChatTargets', () => {
+  const OTHER_ID = '1c7a3b5f-2d4e-4f60-9b8c-0d1e2f3a4b5c'
+
+  it("reads the caller's own rows by id and user in one read, keyed by id", async () => {
+    mockWhere.mockResolvedValueOnce([
+      { id: EVENT_ID, ...ROW },
+      { id: OTHER_ID, ...ROW, title: 'Glaze firing' },
+    ])
+    const rows = await readChatTargets('u1', [EVENT_ID, OTHER_ID])
+    expect(mockWhere).toHaveBeenCalledExactlyOnceWith({
+      op: 'and',
+      args: [
+        { op: 'inArray', col: 'events.id', val: [EVENT_ID, OTHER_ID] },
+        { op: 'eq', col: 'events.userId', val: 'u1' },
+      ],
+    })
+    expect(rows).toEqual(
+      new Map([
+        [EVENT_ID, ROW],
+        [OTHER_ID, { ...ROW, title: 'Glaze firing' }],
+      ]),
+    )
+  })
+
+  it('leaves out an id that is not one of the caller’s events', async () => {
+    mockWhere.mockResolvedValueOnce([{ id: EVENT_ID, ...ROW }])
+    const rows = await readChatTargets('u1', [EVENT_ID, OTHER_ID])
+    expect([...rows.keys()]).toEqual([EVENT_ID])
+  })
+
+  it('reads nothing for no ids', async () => {
+    await expect(readChatTargets('u1', [])).resolves.toEqual(new Map())
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 })
 

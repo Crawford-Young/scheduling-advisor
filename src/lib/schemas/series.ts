@@ -17,6 +17,7 @@ import {
   MIN_WEEKDAY,
   dayVariantsSchema,
   sentDayVariantsSchema,
+  type DayVariant,
 } from '@/lib/schemas/series-variants'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
@@ -108,6 +109,17 @@ const timeZoneSchema = z
 export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
+const ONE_TIME_A_DAY = 'This series has one time a day'
+
+/**
+ * A sent variant that names a slot is refused, on a create and on an update:
+ * generation and every edit still read variants by weekday alone, and no input
+ * takes `slots` yet.
+ */
+function namesNoSlot(variants: readonly DayVariant[]): boolean {
+  return variants.every((variant) => variant.slot === undefined)
+}
+
 const seriesBaseShape = z.object({
   title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
@@ -135,7 +147,7 @@ const seriesBaseShape = z.object({
   nthWeekday: z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY).optional(),
   month: z.number().int().min(MIN_MONTH).max(MAX_MONTH).optional(),
   // Per-weekday overrides (cybond-specs#46): weekly and daily rules only.
-  dayVariants: dayVariantsSchema.optional(),
+  dayVariants: dayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
   startMinutes: z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES),
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
@@ -240,7 +252,7 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 export const updateSeriesSchema = seriesBaseShape.partial().extend({
   id: z.uuid(),
   usesGear: z.boolean().optional(),
-  dayVariants: sentDayVariantsSchema.optional(),
+  dayVariants: sentDayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
 })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 

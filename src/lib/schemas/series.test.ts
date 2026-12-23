@@ -766,6 +766,19 @@ describe('series schemas — dayVariants', () => {
     const create = { ...base, freq: 'weekly', weekdays: [1], dayVariants: [kept] }
     expect(createSeriesSchema.safeParse(create).success).toBe(false)
   })
+
+  // Generation and the edits read one time a day until slots are in use, so no
+  // write may store a variant that names a slot.
+  it('refuses a variant that names a slot, on a create and on an update', () => {
+    const dayVariants = [{ weekday: 1 }, { weekday: 1, slot: 1, title: 'Legs' }]
+    expect(messages({ ...base, freq: 'daily', dayVariants })).toEqual([
+      'This series has one time a day',
+    ])
+    const update = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), dayVariants })
+    expect(update.error?.issues.map((issue) => issue.message)).toEqual([
+      'This series has one time a day',
+    ])
+  })
 })
 
 describe('series title cap (#423)', () => {

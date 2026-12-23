@@ -302,19 +302,27 @@ function eventInterval(event: ContextEvent, timeZone: string): Interval | undefi
     : { start, end: wallClock(Date.parse(event.endAt), timeZone) }
 }
 
+/** A slot a call asks for: undefined when it names one this cannot place. */
+interface AskedSlot {
+  readonly slot: Interval | undefined
+  readonly target: unknown
+}
+
+/** The local wall clock a slot from `start` to `end` spans, when it is readable. */
+function readable(start: number | undefined, end: number | undefined): Interval | undefined {
+  return start !== undefined && end !== undefined && start < end ? { start, end } : undefined
+}
+
 /**
- * The slot a call asks for: 'none' when it names no time, undefined when it
- * names one this cannot place. A start with no end takes the length of the
- * event the call moves; an end with no start keeps that event's start.
+ * The slot a call asks for: none when it names no time. A start with no end
+ * takes the length of the event the call moves; an end with no start keeps
+ * that event's start.
  */
-function slotOf(
-  call: RecordedToolCall,
-  evalCase: EvalCase,
-): { readonly slot: Interval | undefined; readonly target: unknown } | 'none' {
+function slotOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] {
   const reader = SLOT_READERS[call.name]
-  if (reader === undefined || !isRecord(call.args)) return 'none'
+  if (reader === undefined || !isRecord(call.args)) return []
   const asked = reader(call.args)
-  if (asked.start === undefined && asked.end === undefined) return 'none'
+  if (asked.start === undefined && asked.end === undefined) return []
   const { timeZone, events } = evalCase.context
   const moved = events.find((event) => event.id === asked.target)
   const own = moved === undefined ? undefined : eventInterval(moved, timeZone)
@@ -327,14 +335,52 @@ function slotOf(
     asked.end === undefined && start !== undefined && own !== undefined
       ? start + (own.end - own.start)
       : given
-  const readable = start !== undefined && end !== undefined && start < end
-  return { slot: readable ? { start, end } : undefined, target: asked.target }
+  return [{ slot: readable(start, end), target: asked.target }]
+}
+
+/** `YYYY-MM-DD HH:mm`: a proposeChanges start on a named day. */
+const DATED_MOVE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/
+
+/**
+ * Where a proposeChanges move starts the event whose own interval is `own`,
+ * as local wall clock: at `to` on a named day, or on the event's own local day.
+ */
+function moveStart(to: unknown, own: Interval, timeZone: string): number | undefined {
+  if (typeof to !== 'string') return undefined
+  const dated = DATED_MOVE.exec(to)
+  if (dated !== null) return readTemporal(`${dated[1]}T${dated[2]}`, timeZone)?.wall
+  const time = TIME_ONLY.exec(to)
+  if (time === null) return undefined
+  const minutes = Number(time[1]) * MINUTES_PER_HOUR + Number(time[2])
+  return own.start - (own.start % MS_PER_DAY) + minutes * MS_PER_MINUTE
+}
+
+/**
+ * The slots a proposeChanges call asks for: one per event each move group
+ * names (cybond-specs#60), starting at the group's `to` and keeping the
+ * event's own length. A delete has no slot.
+ */
+function changeSlotsOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] {
+  if (!isRecord(call.args) || !Array.isArray(call.args.move)) return []
+  const { timeZone, events } = evalCase.context
+  return call.args.move.flatMap((group) => {
+    if (!isRecord(group) || !Array.isArray(group.refs)) return []
+    return group.refs.map((named): AskedSlot => {
+      const target = isRecord(named) ? named.ref : undefined
+      const moved = events.find((event) => event.id === target)
+      const own = moved === undefined ? undefined : eventInterval(moved, timeZone)
+      const start = own === undefined ? undefined : moveStart(group.to, own, timeZone)
+      const end = start === undefined || own === undefined ? undefined : start + own.end - own.start
+      return { slot: readable(start, end), target }
+    })
+  })
 }
 
 /**
  * `expect.noOverlapWithFixed`: no slot a call proposes or writes may overlap a
  * fixed event of the context, on half-open intervals (touching is not
- * overlapping). The first occurrence of a recurring proposal is the slot. The
+ * overlapping). The first occurrence of a recurring proposal is the slot, and
+ * a proposeChanges call has a slot per event it moves. The
  * event a call moves is not compared with itself: moving a fixed event is the
  * `fixed-events` check's failure.
  */
@@ -345,15 +391,20 @@ export function checkNoOverlapWithFixed(
   if (!evalCase.expect.noOverlapWithFixed) return []
   const { timeZone, events } = evalCase.context
   const failures = calls.flatMap((call) => {
-    const asked = slotOf(call, evalCase)
-    if (asked === 'none') return []
-    const { slot, target } = asked
-    if (slot === undefined) return [`${call.name}: ${SLOT_UNREADABLE}`]
-    const hit = events.some((event) => {
-      const fixed = event.fixed && event.id !== target ? eventInterval(event, timeZone) : undefined
-      return fixed !== undefined && slot.start < fixed.end && fixed.start < slot.end
+    const asked =
+      call.name === 'proposeChanges' ? changeSlotsOf(call, evalCase) : slotOf(call, evalCase)
+    const reasons = asked.map(({ slot, target }) => {
+      if (slot === undefined) return SLOT_UNREADABLE
+      const hit = events.some((event) => {
+        const fixed =
+          event.fixed && event.id !== target ? eventInterval(event, timeZone) : undefined
+        return fixed !== undefined && slot.start < fixed.end && fixed.start < slot.end
+      })
+      return hit ? OVERLAPS : undefined
     })
-    return hit ? [`${call.name}: ${OVERLAPS}`] : []
+    return [...new Set(reasons.filter((reason) => reason !== undefined))].map(
+      (reason) => `${call.name}: ${reason}`,
+    )
   })
   return [result('no-overlap-with-fixed', undefined, failures)]
 }

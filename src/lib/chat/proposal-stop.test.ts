@@ -49,6 +49,16 @@ describe('stopAfterProposal', () => {
     expect(stopAfterProposal(stepsEnding({ toolName: 'proposeAction', output: action }))).toBe(true)
   })
 
+  // cybond-specs#60: one proposeChanges call draws a card per change.
+  it('stops after a step that drew change cards, and not after one that drew none', () => {
+    const changes = { cards: [{ action: 'Delete Kite repair' }], notes: [], leftOut: {} }
+    expect(stopAfterProposal(stepsEnding({ toolName: 'proposeChanges', output: changes }))).toBe(
+      true,
+    )
+    const none = { error: 'No change left to propose.' }
+    expect(stopAfterProposal(stepsEnding({ toolName: 'proposeChanges', output: none }))).toBe(false)
+  })
+
   it('stops after a step that drew a measure card', () => {
     expect(
       stopAfterProposal(stepsEnding({ toolName: 'proposeMeasureEntry', output: MEASURE })),
@@ -191,6 +201,32 @@ describe('proposalTrace (cybond-specs#52)', () => {
       ),
     ).toBe(
       'Proposed: Standup — 2027-01-05 09:00–10:00\nProposed: Log 5 km for Running on 2027-01-05',
+    )
+  })
+
+  it('names every card one proposeChanges call drew, one line each, in order', () => {
+    const changes = {
+      cards: [
+        { action: 'Delete Kite repair', date: '2031-06-03', time: '09:00–10:00' },
+        { action: 'Move Seed swap', date: '2031-06-06', time: '08:00–09:00', detail: 'Was 07:00' },
+      ],
+      notes: ['1 change already made, left out.'],
+      leftOut: { fixed: [], done: ['e9'], unknown: [], invalid: [] },
+    }
+    expect(
+      proposalTrace(
+        step(
+          '',
+          { toolName: 'proposeChanges', output: changes },
+          { toolName: 'proposeEvent', output: EVENT },
+        ),
+      ),
+    ).toBe(
+      [
+        'Proposed: Delete Kite repair · 2031-06-03 · 09:00–10:00',
+        'Proposed: Move Seed swap · 2031-06-06 · 08:00–09:00 · Was 07:00',
+        'Proposed: Standup — 2027-01-05 09:00–10:00',
+      ].join('\n'),
     )
   })
 

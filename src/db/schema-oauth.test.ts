@@ -253,12 +253,14 @@ describe('mcpAuditLog', () => {
     expect(checkNamesOf(mcpAuditLog)).toEqual(['mcp_audit_log_outcome_valid'])
   })
 
-  it('cascades with the user, keeps its rows when the grant goes, and indexes the user by time', () => {
+  it('cascades with the user, keeps its rows when the grant goes, and indexes the user and the grant by time', () => {
     expect(foreignKeysOf(mcpAuditLog)).toEqual([
       ['grant_id', 'id', oauthGrants, 'set null'],
       ['user_id', 'id', users, 'cascade'],
     ])
     expect(indexesOf(mcpAuditLog)).toEqual([
+      // Connected apps' last rows per grant (#337).
+      ['mcp_audit_grant_created_idx', ['grant_id', 'created_at', 'id'], false],
       ['mcp_audit_user_created_idx', ['user_id', 'created_at'], false],
     ])
   })
