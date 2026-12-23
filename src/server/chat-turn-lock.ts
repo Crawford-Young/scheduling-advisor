@@ -1,7 +1,7 @@
 import { redis } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { errorName } from '@/lib/log-error'
-import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
+import { CHAT_TURN_LOCK_TTL_MS } from '@/lib/chat/reply-pending'
 
 // cybond-specs#48: one Cy turn in flight per user. The balance is read before
 // a turn and charged after it, so without this a user could start many turns
@@ -12,18 +12,12 @@ import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 const KEY_PREFIX = 'chat-turn:'
 // What the stored value holds: the conversation, then the turn's own token.
 const VALUE_SEPARATOR = ':'
-// Past the reply-pending window no turn can still be running, so a lock its
-// release never reached (a function killed mid-turn) frees the user then.
-const TTL_MARGIN_MS = 10_000
 
 // An Upstash error can carry the command it failed on (the key, so the user
 // id, and the value): only the class name of what was thrown is logged.
 function logFailure(error: unknown, step: 'acquire' | 'release' | 'read'): void {
   logger.error({ errorName: errorName(error) }, `chat turn lock: ${step} failed`)
 }
-
-/** How long an unreleased lock lasts: just over the reply-pending window. */
-export const CHAT_TURN_LOCK_TTL_MS = REPLY_PENDING_WINDOW_MS + TTL_MARGIN_MS
 
 // Compare-and-delete in one step: a lock that lapsed and was taken by a newer
 // turn holds another value, so the older turn's release leaves it alone.

@@ -174,6 +174,9 @@ async function type(text: string): Promise<void> {
   await settle()
 }
 
+/** What the page's status regions hold for a screen reader. */
+const announced = (): readonly (string | null)[] =>
+  screen.queryAllByRole('status').map((node) => node.textContent)
 const retryButton = (): HTMLElement | null => screen.queryByRole('button', { name: 'Retry' })
 const DROPPED = "Cy didn't get your last card response."
 const WAITING = 'Your card response is waiting to send. Reloading drops it.'
@@ -387,9 +390,7 @@ describe('ChatSurface card lines against the real useChat', () => {
     await endTurn(0, 'cut')
     expect(screen.queryByText(/couldn.t respond/i)).not.toBeInTheDocument()
     expect(screen.getAllByText('Cy was cut off.').length).toBeGreaterThan(0)
-    expect(screen.getAllByRole('status').map((node) => node.textContent)).toContain(
-      'Cy was cut off.',
-    )
+    expect(announced()).toContain('Cy was cut off.')
     await act(async () => fireEvent.click(retryButton()!))
     await settle()
     expect(sent()).toEqual(['Hello', 'Hello'])
@@ -420,11 +421,25 @@ describe('ChatSurface card lines against the real useChat', () => {
 
   it('shows a Retry that was cut off again as cut off, not failed', async () => {
     const view = render(surface({ history: [question, marker('m2')], awaitingReply: true }))
+    expect(announced()).not.toContain('Cy was cut off.')
     view.rerender(surface({ history: [question, marker('m3')] }))
     await settle()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(screen.getByText('Cy was cut off.')).toBeInTheDocument()
+    // Read out too: nothing else says that the wait is over.
+    expect(announced()).toContain('Cy was cut off.')
     expect(retryButton()).toBeInTheDocument()
+  })
+
+  it('reads a cut turn out once: after a refused send, the refusal is the news', async () => {
+    render(surface())
+    await type('Hello')
+    await endTurn(0, 'cut')
+    expect(announced()).toContain('Cy was cut off.')
+    locked = true
+    await type('Second question')
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByText('Cy was cut off.')).toBeInTheDocument()
+    expect(announced()).not.toContain('Cy was cut off.')
   })
 
   // #898: a refused Retry hands nothing back to the composer, so the row that

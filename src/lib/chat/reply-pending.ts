@@ -43,19 +43,21 @@ export const REPLY_PENDING_WINDOW_MS = CHAT_TURN_DEADLINE_MS + SETTLE_MARGIN_MS
 /** How often a reloaded page re-reads the conversation while the reply is pending. */
 export const REPLY_POLL_INTERVAL_MS = 4_000
 
-// The turn lock outlives the window by this much (`CHAT_TURN_LOCK_TTL_MS`, a
-// server module this file cannot import; the test holds the two together).
 const LOCK_MARGIN_MS = 10_000
 
-/** The most re-reads one page load makes: enough to outlast a lock a crash left behind. */
-export const REPLY_POLL_LIMIT = Math.ceil(
-  (REPLY_PENDING_WINDOW_MS + LOCK_MARGIN_MS) / REPLY_POLL_INTERVAL_MS,
-)
+/**
+ * How long an unreleased turn lock lasts: just over the window. Past it no turn
+ * can still be running, so a lock its release never reached (a function killed
+ * mid-turn) frees the user then.
+ */
+export const CHAT_TURN_LOCK_TTL_MS = REPLY_PENDING_WINDOW_MS + LOCK_MARGIN_MS
 
-/** The newest stored message of a conversation: who wrote it, and when. */
+/** The most re-reads one page load makes: enough to outlast a lock a crash left behind. */
+export const REPLY_POLL_LIMIT = Math.ceil(CHAT_TURN_LOCK_TTL_MS / REPLY_POLL_INTERVAL_MS)
+
+/** Who wrote the newest stored message of a conversation. */
 export interface NewestTurn {
   readonly role: string
-  readonly createdAt: Date
 }
 
 /**

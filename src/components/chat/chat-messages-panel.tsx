@@ -409,7 +409,7 @@ export function ChatMessagesPanel({
           )}
           {messages.map((message, index) => {
             if (isCutOffMessage(message)) {
-              // #894: a turn its deadline cut short, replayed after a reload. Only
+              // #894: a turn its deadline cut short, live or after a reload. Only
               // the newest one, with nothing running and no error row, offers Retry.
               const retryable = index === messages.length - 1 && !isLoading && !recovery
               return (

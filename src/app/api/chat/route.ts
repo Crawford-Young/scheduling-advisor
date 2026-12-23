@@ -494,7 +494,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   // Stores a cut turn's marker row (#894). Never throws: a failure costs
-  // only the marker, and a reload shows the question with Retry instead.
+  // only the marker, and a reload shows the question alone.
   const storeCutOff = async (): Promise<void> => {
     try {
       await db.insert(messages).values({ conversationId, role: CUT_OFF_ROLE, content: '' })

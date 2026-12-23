@@ -1,16 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { CUT_OFF_ROLE } from './cut-off'
 import {
   CHAT_TURN_DEADLINE_MS,
+  CHAT_TURN_LOCK_TTL_MS,
   REPLY_PENDING_WINDOW_MS,
   REPLY_POLL_INTERVAL_MS,
   REPLY_POLL_LIMIT,
   isReplyPending,
   turnDeadlineMs,
 } from './reply-pending'
-import { CHAT_TURN_LOCK_TTL_MS } from '@/server/chat-turn-lock'
-
-vi.mock('@/lib/redis', () => ({ redis: {} }))
 
 const SENT = new Date('2026-12-07T20:00:00Z')
 const SECOND_MS = 1_000
@@ -20,20 +18,17 @@ const SECOND_MS = 1_000
 // write mid-turn moves too.
 describe('isReplyPending (#48)', () => {
   // #898: a Retry stores no new row, so its question can be of any age.
-  it.each([
-    ['just sent', SENT],
-    ['asked days ago, as a Retry of it runs', new Date('2026-12-01T20:00:00Z')],
-  ])('a user turn %s, with a turn in flight here: pending', (_name, createdAt) => {
-    expect(isReplyPending({ role: 'user', createdAt }, true)).toBe(true)
+  it('a user turn, with a turn in flight here: pending', () => {
+    expect(isReplyPending({ role: 'user' }, true)).toBe(true)
   })
 
   // #898: during a Retry of a cut turn its marker is still the newest row.
   it('a cut-off marker with a turn in flight here: pending', () => {
-    expect(isReplyPending({ role: CUT_OFF_ROLE, createdAt: SENT }, true)).toBe(true)
+    expect(isReplyPending({ role: CUT_OFF_ROLE }, true)).toBe(true)
   })
 
   it('an assistant reply as the newest row: not pending, even with a turn in flight', () => {
-    expect(isReplyPending({ role: 'assistant', createdAt: SENT }, true)).toBe(false)
+    expect(isReplyPending({ role: 'assistant' }, true)).toBe(false)
   })
 
   it('no rows at all: not pending', () => {
@@ -43,7 +38,7 @@ describe('isReplyPending (#48)', () => {
   // A refused, failed or deadline-cut turn stores no reply, but its end
   // releases the lock; a crashed turn's lock lapses by itself.
   it.each(['user', CUT_OFF_ROLE])('a newest %s row with no turn in flight: not pending', (role) => {
-    expect(isReplyPending({ role, createdAt: SENT }, false)).toBe(false)
+    expect(isReplyPending({ role }, false)).toBe(false)
   })
 
   // #898: only the lock bounds a pending reply, so one page load polls until

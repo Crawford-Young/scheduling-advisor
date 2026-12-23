@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatPage from './page'
 
 const authMock = vi.hoisted(() => vi.fn())
@@ -85,7 +85,6 @@ vi.mock('@/components/chat/full-page-chat-layout', async () => {
 
 const CONVO_ID = '6f1c2a9e-3b7d-4e21-9c5a-1d2e3f4a5b6c'
 const NOW = new Date('2026-12-07T20:00:00Z')
-const SECOND_MS = 1000
 
 function row(type: 'check_in' | 'general'): Record<string, unknown> {
   return {
@@ -246,12 +245,8 @@ describe('ChatPage', () => {
   // cybond-specs#48: a reload while Cy is replying. The user turn is stored and
   // the reply is still being generated, so the layout is told to wait for it.
   describe('a reply still being generated', () => {
-    afterEach(() => {
-      vi.useRealTimers()
-    })
-
-    function pendingAt(sentAt: Date): void {
-      newestTurnMock.mockResolvedValueOnce({ role: 'user', createdAt: sentAt })
+    function newestIsQuestion(): void {
+      newestTurnMock.mockResolvedValueOnce({ role: 'user' })
     }
 
     function replyPending(): string | null {
@@ -259,8 +254,7 @@ describe('ChatPage', () => {
     }
 
     it('is pending when the newest turn is a user turn and its turn is in flight here', async () => {
-      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
-      pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      newestIsQuestion()
       inFlightMock.mockResolvedValueOnce(CONVO_ID)
       await renderPage()
       expect(newestTurnMock).toHaveBeenCalledWith('user-1', CONVO_ID)
@@ -269,10 +263,8 @@ describe('ChatPage', () => {
     })
 
     it('is not pending when the newest turn is the reply', async () => {
-      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
       newestTurnMock.mockResolvedValueOnce({
         role: 'assistant',
-        createdAt: new Date(NOW.getTime() + SECOND_MS),
       })
       inFlightMock.mockResolvedValueOnce(CONVO_ID)
       await renderPage()
@@ -282,15 +274,13 @@ describe('ChatPage', () => {
     // #48 review: a refused, failed or deadline-cut turn stores no reply; its
     // end releases the lock. A title or model write mid-turn changes nothing.
     it('is not pending when no turn is in flight', async () => {
-      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
-      pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      newestIsQuestion()
       await renderPage()
       expect(replyPending()).toBe('false')
     })
 
     it('is not pending when the turn in flight is in another conversation', async () => {
-      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
-      pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      newestIsQuestion()
       inFlightMock.mockResolvedValueOnce('00000000-0000-0000-0000-000000000001')
       await renderPage()
       expect(replyPending()).toBe('false')
@@ -301,7 +291,7 @@ describe('ChatPage', () => {
     it.each(['user', 'cut_off'])(
       'is pending while a Retry runs over an old %s row',
       async (role) => {
-        newestTurnMock.mockResolvedValueOnce({ role, createdAt: new Date('2026-01-01T00:00:00Z') })
+        newestTurnMock.mockResolvedValueOnce({ role })
         inFlightMock.mockResolvedValueOnce(CONVO_ID)
         await renderPage()
         expect(replyPending()).toBe('true')

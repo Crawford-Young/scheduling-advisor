@@ -177,6 +177,10 @@ export function ChatSurface({
   // The newest send of ours is a Retry: its question is stored, so a refusal
   // hands nothing back to the composer (#898).
   const [isRetry, setIsRetry] = React.useState(false)
+  // The id of the marker left by a turn cut while this page sent or awaited it,
+  // so it is announced (#897). The next send clears it: one that is refused
+  // leaves the marker last again, and it would be read out twice.
+  const [liveCutId, setLiveCutId] = React.useState<string | null>(null)
   // The newest send of ours, settled or not: a card line sent after the surface
   // unmounts goes once it has settled.
   const lastSendRef = React.useRef<Promise<void>>(Promise.resolve())
@@ -189,6 +193,7 @@ export function ChatSurface({
       lastErrorRef.current = undefined
       setTurnOpen(true)
       setIsRetry(retrying)
+      setLiveCutId(null)
       setLineDropped(false)
       const run = (async (): Promise<void> => {
         try {
@@ -213,9 +218,6 @@ export function ChatSurface({
   // The newest request that sent a new user turn: the composer's text, or null
   // for a card line. Null itself for a Retry, whose user turn is stored already.
   const unsentRef = React.useRef<{ readonly composerText: string | null } | null>(null)
-
-  // The id of the marker a turn cut on this page left, so it is announced (#897).
-  const [liveCutId, setLiveCutId] = React.useState<string | null>(null)
 
   const { messages, sendMessage, regenerate, setMessages, status, error, clearError } =
     useChat<UIMessage>({
@@ -316,7 +318,9 @@ export function ChatSurface({
     const last = replayedMessages.at(-1)
     // A recorded card line gets no reply by design (cybond-specs#52).
     const unanswered = last?.role === 'user' && !isRecordOnlySignal(extractText(last.parts))
-    const retryFailed = last !== undefined && isCutOffMessage(last) && last.id === firstAwaitedId
+    const cut = last !== undefined && isCutOffMessage(last)
+    const retryFailed = cut && last.id === firstAwaitedId
+    if (cut && !retryFailed) setLiveCutId(last.id)
     setRefusedAfterId(unanswered || retryFailed ? last.id : null)
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
