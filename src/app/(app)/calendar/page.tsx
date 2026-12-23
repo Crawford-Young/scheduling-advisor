@@ -164,7 +164,8 @@ export default async function CalendarPage({
   // Google calendar's colour (#674 C), the owner's own page only. The
   // session user's own series give each occurrence its "Repeats · …" line
   // (cybond-specs#46): only the words, the link, whether a weekday has its
-  // own fields, the series' zone and its rule days reach the client.
+  // own fields, the series' zone, its rule days and what it shares (its blocks
+  // by id, no content) reach the client.
   const now = new Date()
   const knownTimeZone = await getKnownViewerTimeZone()
   const timeZone = knownTimeZone ?? FALLBACK_TIME_ZONE
@@ -178,7 +179,9 @@ export default async function CalendarPage({
       getSeriesForUser(userId),
       getCalendarConnection(userId),
     ])
-  const seriesInfo = buildSeriesLinks(series)
+  const seriesInfo = buildSeriesLinks(
+    series.map((s) => ({ ...s, details: parseStoredDetails(s.details, 'series') })),
+  )
   const dayEventIds = new Set(promptDay?.reflection.events.map((e) => e.id))
   // The card's clock reads every answerable event of the day, grid or not: an
   // event with no end time (unschedulable, so absent from the grid) ends at its start.

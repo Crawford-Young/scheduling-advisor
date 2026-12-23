@@ -28,7 +28,9 @@ import {
   seriesMerges,
   users,
 } from '@/db/schema'
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { SERIES_MERGED } from '@/lib/refusals'
+import { VISIBILITY_STRICTNESS } from '@/lib/series-merge'
 import { unlinkSeries } from '@/server/actions/goal-links'
 import { listSeriesFor } from '@/server/core/reads'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
@@ -408,6 +410,11 @@ function zonedDay(at: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: ZONE }).format(at)
 }
 
+/** The local weekday of `at` in ZONE, Sunday 0. */
+function zonedWeekday(at: Date): number {
+  return new Date(`${zonedDay(at)}T00:00:00Z`).getUTCDay()
+}
+
 /**
  * Merges `first` and `second`, then has generation write the merged series'
  * later weeks again, as it does once time passes: the rows after the cut
@@ -525,13 +532,10 @@ describe('a merged series’ sharing on Postgres (cybond-specs#57)', () => {
           })
       }
 
-      // Before any edit: each day's upcoming sessions as its own series shared them.
+      // Before any edit: the moved sessions of both days already hold the stricter sharing.
       const before = await friendSees()
       expectHidden(before.view, before.strictDay)
-      expect(before.view.find((event) => event.id === before.looseDay.id)).toMatchObject({
-        kind: 'public',
-        title: before.looseDay.title,
-      })
+      expectHidden(before.view, before.looseDay)
 
       // A time change regenerates every upcoming session from the merged series.
       const edited = await updateSeriesFor(OWNER, {
@@ -562,6 +566,510 @@ describe('a merged series’ sharing on Postgres (cybond-specs#57)', () => {
     }
     const ownView = await getProfileWeekEvents(OWNER, OWNER, day, ZONE)
     expect(ownView.map((event) => event.id)).toContain(generated.id)
+  })
+})
+
+const PUBLIC_SHOWN: SeedSharing = {
+  visibility: 'public',
+  locationVisible: true,
+  descriptionVisible: true,
+}
+const FRIENDS_NO_PLACE: SeedSharing = {
+  visibility: 'friends',
+  locationVisible: false,
+  descriptionVisible: true,
+}
+const PUBLIC_HIDDEN: SeedSharing = {
+  visibility: 'public',
+  locationVisible: false,
+  descriptionVisible: false,
+}
+const PRIVATE_SHOWN: SeedSharing = { ...PUBLIC_SHOWN, visibility: 'private' }
+
+const SHARING_COLUMNS = {
+  visibility: events.visibility,
+  locationVisible: events.locationVisible,
+  descriptionVisible: events.descriptionVisible,
+}
+
+/** Every column of every event of the owner, by id. */
+async function allEvents(): Promise<(typeof events.$inferSelect)[]> {
+  return db.select().from(events).where(eq(events.userId, OWNER)).orderBy(asc(events.id))
+}
+
+/** Every column of every series of the owner, by id, the stamp blanked. */
+async function allSeries(): Promise<object[]> {
+  const rows = await db
+    .select()
+    .from(eventSeries)
+    .where(eq(eventSeries.userId, OWNER))
+    .orderBy(asc(eventSeries.id))
+  return rows.map((row) => ({ ...row, updatedAt: null }))
+}
+
+async function sharingOf(eventId: string): Promise<SeedSharing> {
+  const [row] = await db.select(SHARING_COLUMNS).from(events).where(eq(events.id, eventId))
+  return row!
+}
+
+async function sharingOfEach(rows: readonly EventRow[]): Promise<SeedSharing[]> {
+  return Promise.all(rows.map((row) => sharingOf(row.id)))
+}
+
+async function seriesSharing(id: string): Promise<SeedSharing> {
+  const row = (await seriesRow(id))!
+  return {
+    visibility: row.visibility,
+    locationVisible: row.locationVisible,
+    descriptionVisible: row.descriptionVisible,
+  }
+}
+
+/** Every upcoming session of the series shows a friend no more than the series itself does. */
+async function noSessionLooserThan(seriesId: string): Promise<void> {
+  const own = await seriesSharing(seriesId)
+  const rows = await eventsOf(seriesId)
+  expect(rows.length).toBeGreaterThan(0)
+  const rank = (level: SeedSharing['visibility']): number => VISIBILITY_STRICTNESS.indexOf(level)
+  for (const sharing of await sharingOfEach(rows)) {
+    expect(rank(sharing.visibility)).toBeGreaterThanOrEqual(rank(own.visibility))
+    expect(sharing.locationVisible && !own.locationVisible).toBe(false)
+    expect(sharing.descriptionVisible && !own.descriptionVisible).toBe(false)
+  }
+}
+
+/** Changes one session by itself, as its own edit would: the stamp moves on. */
+async function editAlone(
+  eventId: string,
+  values: Partial<SeedSharing> & { readonly title?: string },
+): Promise<void> {
+  await db
+    .update(events)
+    .set({ ...values, updatedAt: new Date(Date.now() + MS_PER_DAY) })
+    .where(eq(events.id, eventId))
+}
+
+/** A Monday `Push` and a Tuesday `Pull`, each with its own sharing. */
+async function seedPair(
+  first: SeedSharing,
+  second: SeedSharing,
+): Promise<{ push: string; pull: string }> {
+  const push = await seedSeries('Push', { weekdays: [MONDAY], sharing: first })
+  const pull = await seedSeries('Pull', { weekdays: [TUESDAY], sharing: second })
+  return { push, pull }
+}
+
+/** Deletes the series' rows some weeks out and has generation write them again. */
+async function regenerated(seriesId: string): Promise<EventRow[]> {
+  const cut = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
+  const ahead = (await eventsOf(seriesId)).filter((row) => row.startAt! > cut)
+  await db.delete(events).where(
+    inArray(
+      events.id,
+      ahead.map((row) => row.id),
+    ),
+  )
+  await db.update(eventSeries).set({ generatedThrough: cut }).where(eq(eventSeries.id, seriesId))
+  expect(await generateEvents(OWNER)).toBe(ahead.length)
+  return (await eventsOf(seriesId)).filter((row) => row.startAt! > cut)
+}
+
+/** An "All in series" visibility change through one of the series' rows. */
+async function setAllVisibility(
+  seriesId: string,
+  visibility: SeedSharing['visibility'],
+): Promise<void> {
+  const [row] = await eventsOf(seriesId)
+  expect(
+    await updateSeriesOccurrencesFor(OWNER, { eventId: row!.id, fields: { visibility } }),
+  ).toHaveProperty('data')
+}
+
+/** Whether the merge record says the person set the sharing through the merged series. */
+async function marked(mergeId: string): Promise<boolean> {
+  const [record] = await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId))
+  return record!.sources.some((source) => source.sharingSet === true)
+}
+
+async function undone(mergeId: string): Promise<void> {
+  expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+}
+
+describe('moved sessions’ sharing on Postgres (cybond-specs#57)', () => {
+  it('gives each moved and caught-up session the stricter sharing, stamps untouched', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, FRIENDS_NO_PLACE)
+    const cut = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
+    const behind = (await eventsOf(push)).filter((row) => row.startAt! > cut)
+    await db.delete(events).where(
+      inArray(
+        events.id,
+        behind.map((row) => row.id),
+      ),
+    )
+    await db.update(eventSeries).set({ generatedThrough: cut }).where(eq(eventSeries.id, push))
+    const [alonePrivate, ...pushRows] = await eventsOf(push)
+    const [aloneNoNote, ...pullRows] = await eventsOf(pull)
+    await editAlone(alonePrivate!.id, { visibility: 'private' })
+    await editAlone(aloneNoNote!.id, { descriptionVisible: false })
+    const stamps = new Map((await allEvents()).map((row) => [row.id, row.updatedAt]))
+
+    const { id } = await merged([push, pull])
+
+    for (const row of [...pushRows, ...pullRows]) {
+      expect(await sharingOf(row.id)).toEqual(FRIENDS_NO_PLACE)
+    }
+    expect(await sharingOf(alonePrivate!.id)).toEqual({
+      ...FRIENDS_NO_PLACE,
+      visibility: 'private',
+    })
+    expect(await sharingOf(aloneNoNote!.id)).toEqual({
+      ...FRIENDS_NO_PLACE,
+      descriptionVisible: false,
+    })
+    const caughtUp = (await eventsOf(id)).filter((row) => !stamps.has(row.id))
+    expect(caughtUp).toHaveLength(behind.length)
+    for (const sharing of await sharingOfEach(caughtUp)) expect(sharing).toEqual(FRIENDS_NO_PLACE)
+    for (const row of await allEvents()) {
+      if (stamps.has(row.id)) expect(row.updatedAt).toEqual(stamps.get(row.id))
+    }
+  })
+
+  it.each(['the series form', 'all in series'] as const)(
+    'shows a friend none of a public and private merge after a rename through %s',
+    async (path) => {
+      const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+      const [privateRow] = await eventsOf(pull)
+      const { id } = await merged([push, pull])
+
+      const renamed =
+        path === 'the series form'
+          ? await updateSeriesFor(OWNER, { id, title: 'Training' })
+          : await updateSeriesOccurrencesFor(OWNER, {
+              eventId: privateRow!.id,
+              fields: { title: 'Training' },
+            })
+
+      expect(renamed).toHaveProperty('data')
+      const upcoming = await eventsOf(id)
+      expect(upcoming.length).toBeGreaterThan(0)
+      const seen: string[] = []
+      for (const row of upcoming) {
+        const view = await getProfileWeekEvents(FRIEND, OWNER, zonedDay(row.startAt!), ZONE)
+        seen.push(...view.map((event) => event.id))
+      }
+      const ids = new Set(upcoming.map((row) => row.id))
+      expect(seen.filter((eventId) => ids.has(eventId))).toEqual([])
+    },
+  )
+})
+
+describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
+  it('leaves every session and series exactly as before when nothing was touched', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, FRIENDS_NO_PLACE)
+    const [alonePrivate, publicRow] = await eventsOf(push)
+    await editAlone(alonePrivate!.id, { visibility: 'private' })
+    const eventsBefore = await allEvents()
+    const seriesBefore = await allSeries()
+    const { mergeId } = await merged([push, pull])
+    expect(await sharingOf(publicRow!.id)).toEqual(FRIENDS_NO_PLACE)
+
+    await undone(mergeId)
+
+    expect(await allEvents()).toEqual(eventsBefore)
+    expect(await allSeries()).toEqual(seriesBefore)
+  })
+
+  it('gives a session edited while merged the stricter of its old and current sharing', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const [retitled, friendsNoPlace] = await eventsOf(push)
+    const [madePublic] = await eventsOf(pull)
+    const before = await allEvents()
+    const { mergeId } = await merged([push, pull])
+    await editAlone(retitled!.id, { title: 'Push heavy' })
+    await editAlone(friendsNoPlace!.id, FRIENDS_NO_PLACE)
+    await editAlone(madePublic!.id, { visibility: 'public' })
+
+    await undone(mergeId)
+
+    expect(await sharingOf(retitled!.id)).toEqual(PRIVATE_SHOWN)
+    expect(await sharingOf(friendsNoPlace!.id)).toEqual(FRIENDS_NO_PLACE)
+    expect(await sharingOf(madePublic!.id)).toEqual(PRIVATE_SHOWN)
+    const edited = new Set([retitled!.id, friendsNoPlace!.id, madePublic!.id])
+    expect((await allEvents()).filter((row) => !edited.has(row.id))).toEqual(
+      before.filter((row) => !edited.has(row.id)),
+    )
+  })
+
+  it.each(['all in series', 'the series form, set and set back'] as const)(
+    'keeps a private choice made through %s on what every source generates later',
+    async (path) => {
+      const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+      const moved = [...(await eventsOf(push)), ...(await eventsOf(pull))]
+      const { id, mergeId } = await merged([push, pull])
+      if (path === 'all in series') await setAllVisibility(id, 'private')
+      else {
+        for (const visibility of ['friends', 'private'] as const) {
+          expect(await updateSeriesFor(OWNER, { id, visibility })).toHaveProperty('data')
+        }
+      }
+
+      await undone(mergeId)
+
+      // The series form writes no session, so a session is held by its series' new sharing.
+      expect(await sharingOfEach(moved)).toEqual(moved.map(() => PRIVATE_SHOWN))
+      expect((await seriesSharing(push)).visibility).toBe('private')
+      const later = await regenerated(push)
+      expect(later.length).toBeGreaterThan(0)
+      for (const sharing of await sharingOfEach(later)) expect(sharing.visibility).toBe('private')
+    },
+  )
+
+  it.each([
+    ['the merge', PUBLIC_SHOWN, FRIENDS_NO_PLACE],
+    ['the merge, place and description alone', PUBLIC_SHOWN, PUBLIC_HIDDEN],
+  ])(
+    'leaves no session looser than its series after %s, a choice set since, and Undo',
+    async (_what, first, second) => {
+      const { push, pull } = await seedPair(first, second)
+      const [alone] = await eventsOf(push)
+      const { id, mergeId } = await merged([push, pull])
+      await noSessionLooserThan(id)
+      const [row] = await eventsOf(id)
+      const { visibility, locationVisible, descriptionVisible } = await seriesSharing(id)
+      expect(
+        await updateSeriesOccurrencesFor(OWNER, {
+          eventId: row!.id,
+          fields: { visibility, locationVisible, descriptionVisible },
+        }),
+      ).toHaveProperty('data')
+      // One session opened up by itself while merged is held to its series too.
+      await editAlone(alone!.id, PUBLIC_SHOWN)
+
+      await undone(mergeId)
+
+      await noSessionLooserThan(push)
+      await noSessionLooserThan(pull)
+      await regenerated(push)
+      await noSessionLooserThan(push)
+    },
+  )
+
+  it('keeps no mark from an edit that was refused, so Undo gives each source its own back', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const [first, second] = await eventsOf(id)
+    await db.update(events).set({ fixed: true }).where(eq(events.id, first!.id))
+
+    const refused = await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: second!.id, fields: { visibility: 'private' } },
+      { unlessFixed: true },
+    )
+
+    expect(refused).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(await marked(mergeId)).toBe(false)
+    await undone(mergeId)
+    expect(await seriesSharing(push)).toEqual(PUBLIC_SHOWN)
+    expect(await seriesSharing(pull)).toEqual(PRIVATE_SHOWN)
+  })
+
+  it.each([
+    'all in series',
+    'all in series, unless fixed',
+    'the series form',
+    'the series form, with a new title',
+    'the series form, with a new time',
+  ] as const)('marks the merge when an edit through %s is written', async (path) => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const [row] = await eventsOf(id)
+    const all = { eventId: row!.id, fields: { visibility: 'friends' } }
+    const form = { id, visibility: 'friends' }
+    expect(await marked(mergeId)).toBe(false)
+
+    const edits: Record<typeof path, () => Promise<unknown>> = {
+      'all in series': () => updateSeriesOccurrencesFor(OWNER, all),
+      'all in series, unless fixed': () =>
+        updateSeriesOccurrencesFor(OWNER, all, { unlessFixed: true }),
+      'the series form': () => updateSeriesFor(OWNER, form),
+      'the series form, with a new title': () =>
+        updateSeriesFor(OWNER, { ...form, title: 'Training' }),
+      'the series form, with a new time': () =>
+        updateSeriesFor(OWNER, { ...form, startMinutes: LATER_HOUR * MINUTES_PER_HOUR }),
+    }
+    expect(await edits[path]()).toHaveProperty('data')
+
+    expect(await marked(mergeId)).toBe(true)
+  })
+
+  it.each(['all in series', 'the series form'] as const)(
+    'a stricter level through %s reaches every session of a merged series, and stays after Undo',
+    async (path) => {
+      const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+      const { id, mergeId } = await merged([push, pull])
+      const [done, ...upcoming] = await eventsOf(id)
+      const everyOne = [done!, ...upcoming]
+      const levels = async () => new Set((await sharingOfEach(everyOne)).map((s) => s.visibility))
+      await setAllVisibility(id, 'friends')
+      expect(await levels()).toEqual(new Set(['friends']))
+      await db.update(events).set({ status: 'completed' }).where(eq(events.id, done!.id))
+
+      // Back to the level the merge wrote: Undo is offered again.
+      const visibility = 'private'
+      const saved =
+        path === 'the series form'
+          ? await updateSeriesFor(OWNER, { id, visibility })
+          : await updateSeriesOccurrencesFor(OWNER, {
+              eventId: upcoming[0]!.id,
+              fields: { visibility },
+            })
+      expect(saved).toHaveProperty('data')
+      expect(await levels()).toEqual(new Set(['private']))
+      expect(await marked(mergeId)).toBe(true)
+
+      await undone(mergeId)
+
+      expect((await seriesSharing(push)).visibility).toBe('private')
+      expect(await levels()).toEqual(new Set(['private']))
+    },
+  )
+
+  it('holds a done session the merged series made to the source it goes back to', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const made = await regenerated(id)
+    await setAllVisibility(id, 'friends')
+    const done = made.slice(0, 2).map((row) => row.id)
+    await db.update(events).set({ status: 'completed' }).where(inArray(events.id, done))
+    await setAllVisibility(id, 'private')
+    // The done ones follow a stricter level too, then are opened up by hand.
+    for (const eventId of done) {
+      expect((await sharingOf(eventId)).visibility).toBe('private')
+      await editAlone(eventId, { visibility: 'friends' })
+      expect((await sharingOf(eventId)).visibility).toBe('friends')
+    }
+
+    await undone(mergeId)
+
+    for (const eventId of done) expect((await sharingOf(eventId)).visibility).toBe('private')
+    await noSessionLooserThan(push)
+    await noSessionLooserThan(pull)
+  })
+
+  it('holds a done session opened up by itself to its source, with no sharing set since', async () => {
+    const { push, pull } = await seedPair(FRIENDS_NO_PLACE, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const made = await regenerated(id)
+    const monday = made.find((row) => zonedWeekday(row.startAt!) === MONDAY)!
+    const tuesday = made.find((row) => zonedWeekday(row.startAt!) === TUESDAY)!
+    for (const row of [monday, tuesday]) {
+      await editAlone(row.id, PUBLIC_SHOWN)
+      await db.update(events).set({ status: 'completed' }).where(eq(events.id, row.id))
+    }
+
+    await undone(mergeId)
+
+    expect(await sharingOf(monday.id)).toEqual(FRIENDS_NO_PLACE)
+    expect(await sharingOf(tuesday.id)).toEqual(PRIVATE_SHOWN)
+  })
+
+  it('gives a moved session its own looser sharing back beside a done one it holds', async () => {
+    const { push, pull } = await seedPair(FRIENDS_NO_PLACE, PRIVATE_SHOWN)
+    const [opened] = await eventsOf(push)
+    await editAlone(opened!.id, PUBLIC_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    const made = await regenerated(id)
+    const monday = made.find((row) => zonedWeekday(row.startAt!) === MONDAY)!
+    await editAlone(monday.id, PUBLIC_SHOWN)
+    await db.update(events).set({ status: 'completed' }).where(eq(events.id, monday.id))
+
+    await undone(mergeId)
+
+    expect(await sharingOf(opened!.id)).toEqual(PUBLIC_SHOWN)
+    expect(await sharingOf(monday.id)).toEqual(FRIENDS_NO_PLACE)
+  })
+
+  it('gives a public source back as public after only a rename in the series form', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id, mergeId } = await merged([push, pull])
+    // The dialog sends the unchanged level with every save.
+    expect(
+      await updateSeriesFor(OWNER, { id, title: 'Training', visibility: 'private' }),
+    ).toHaveProperty('data')
+
+    await undone(mergeId)
+
+    expect((await seriesSharing(push)).visibility).toBe('public')
+    expect((await seriesSharing(pull)).visibility).toBe('private')
+  })
+
+  it('carries a private choice back through a chain of two merges', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const legs = await seedSeries('Legs', { weekdays: [WEDNESDAY], sharing: PUBLIC_SHOWN })
+    const moved = await eventsOf(push)
+    const first = await merged([push, pull], 'Upper')
+    const second = await merged([first.id, legs])
+    await setAllVisibility(second.id, 'private')
+
+    await undone(second.mergeId)
+    await undone(first.mergeId)
+
+    expect((await seriesSharing(push)).visibility).toBe('private')
+    for (const sharing of await sharingOfEach(moved)) expect(sharing.visibility).toBe('private')
+  })
+
+  it('writes no sharing for a merge recorded without any', async () => {
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const moved = [...(await eventsOf(push)), ...(await eventsOf(pull))]
+    const { id, mergeId } = await merged([push, pull])
+    const [record] = await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId))
+    await db
+      .update(seriesMerges)
+      .set({
+        sources: record!.sources.map(({ seriesId, untilBefore, updatedAtBefore }) => ({
+          seriesId,
+          untilBefore,
+          updatedAtBefore,
+        })),
+      })
+      .where(eq(seriesMerges.id, mergeId))
+    await setAllVisibility(id, 'private')
+    const sharingBefore = await sharingOfEach(moved)
+
+    await undone(mergeId)
+
+    expect(await sharingOfEach(moved)).toEqual(sharingBefore)
+    expect([...(await eventsOf(push)), ...(await eventsOf(pull))].map((row) => row.id)).toEqual(
+      moved.map((row) => row.id),
+    )
+    expect(await seriesSharing(push)).toEqual(PUBLIC_SHOWN)
+    expect(await seriesSharing(pull)).toEqual(PRIVATE_SHOWN)
+  })
+
+  it("leaves another person's merge record alone on an all-in-series sharing edit", async () => {
+    const theirs: string[] = []
+    for (const [title, weekday, sharing] of [
+      ['Row', MONDAY, PUBLIC_SHOWN],
+      ['Swim', TUESDAY, PRIVATE_SHOWN],
+    ] as const) {
+      theirs.push(await seedSeries(title, { weekdays: [weekday], sharing, userId: STRANGER }))
+    }
+    expect(await mergeSeriesFor(STRANGER, { seriesIds: theirs, title: 'Cardio' })).toHaveProperty(
+      'data',
+    )
+    const records = async (): Promise<unknown[]> =>
+      db
+        .select({ sources: seriesMerges.sources })
+        .from(seriesMerges)
+        .where(eq(seriesMerges.userId, STRANGER))
+    const before = await records()
+    const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
+    const { id } = await merged([push, pull])
+
+    await setAllVisibility(id, 'private')
+
+    expect(before).toHaveLength(1)
+    expect(await records()).toEqual(before)
   })
 })
 

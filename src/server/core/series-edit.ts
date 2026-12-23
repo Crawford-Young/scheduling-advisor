@@ -5,6 +5,7 @@ import { and, eq, gt, ne, notExists, or, sql, type Column, type SQL } from 'driz
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { keepStoredShared } from '@/lib/changed-sharing'
 import { dropMarks, markEdited, sameContent } from '@/lib/edited-marks'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import { NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
@@ -31,6 +32,7 @@ import {
   type SeriesOccurrenceFields,
 } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
+import { visibilitySchema } from '@/lib/schemas/visibility'
 import {
   DEFAULT_TIME_ZONE,
   MINUTES_PER_HOUR,
@@ -41,18 +43,30 @@ import {
   zonedWallClock,
 } from '@/lib/series-generation'
 import { WEEKDAY_ONLY_KEYS, shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
+import {
+  isStricter,
+  sharingCut,
+  stricterOf,
+  type Sharing,
+  type SharingCut,
+} from '@/lib/sharing-strictness'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
+  WEEKDAYS,
+  isOneOf,
   onWeekday,
   rebuildSeriesWeekday,
   ruleAsRead,
   ruleWriteHeld,
   seriesWriteFailure,
+  sharingCarry,
+  withBlocksUnshared,
   type DayFill,
   type SeriesRow,
 } from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
@@ -177,97 +191,208 @@ function jsonbSql(value: unknown): SQL {
 }
 
 // Whether the sent list leaves the edited session's plan as it is stored: the
-// same exercise block (key order and marks ignored), or none in either.
+// same exercise block (key order, marks and Shared ignored: that flag is not
+// the plan, and has rules of its own, `sharingFill`), or none in either.
 function planUntouched(sent: readonly DetailBlock[], stored: readonly DetailBlock[]): boolean {
-  return sameContent(findExerciseBlock(dropMarks(sent)), findExerciseBlock(dropMarks(stored)))
+  const planIn = (blocks: readonly DetailBlock[]) => {
+    const block = findExerciseBlock(dropMarks(blocks))
+    return block === null ? null : { ...block, shared: false }
+  }
+  return sameContent(planIn(sent), planIn(stored))
 }
+
+const sharedOff = (): SQL => sql`'{"shared": false}'::jsonb`
 
 // `sent` with the exercise block the row holds in `column`, if any, in place of
 // its own (at the end when it has none). Read from the row as the UPDATE finds
-// it, so a plan a check-in moved on since is kept too. The jsonpath is lax: a
-// value that is no list has no block, never an error. A block whose id another
-// sent block has takes a new one, and a row whose plan would not fit beside the
-// sent blocks keeps the list it has: either merged list would read as invalid,
-// so as empty, plan included. The length test counts bytes of Postgres's
-// spaced-out text, never less than the characters the schema's cap counts.
-function withOwnPlan(column: Column, sent: readonly DetailBlock[]): SQL {
+// it, so a plan a check-in moved on since is kept too. The kept block takes the
+// Shared sent for it; under another id than the sent one it keeps its own, off
+// where the save switched the sent one off (`offIds`). The jsonpath is strict and
+// silent: a value that is no list has no block, never an error. A block whose id
+// another sent block has takes a new one, and a row whose plan would not fit
+// beside the sent blocks keeps the list it has, less the shares switched off:
+// either merged list would read as invalid, so as empty, plan included. The
+// length test counts bytes of Postgres's spaced-out text, never less than the
+// characters the schema's cap counts, and every Shared at its longest, off.
+function withOwnPlan(column: Column, sent: readonly DetailBlock[], offIds: readonly string[]): SQL {
   const others = sent.filter((block) => block.kind !== 'exercise')
   const planAt = sent.findIndex((block) => block.kind === 'exercise')
   const place = planAt === -1 ? others.length : planAt
+  const sentPlan = sent[planAt]
+  const longest = others.map((block) => ({ ...block, shared: false }))
   const room =
     others.length < MAX_DETAIL_BLOCKS
-      ? MAX_DETAILS_CHARS - JSON.stringify([...others, 0]).length
+      ? MAX_DETAILS_CHARS - JSON.stringify([...longest, 0]).length
       : 0
-  return sql`(SELECT CASE WHEN octet_length(plan::text) > ${room}::int THEN ${column}
-    ELSE ${jsonbSql(others.slice(0, place))}
-      || CASE WHEN plan IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(plan) END
-      || ${jsonbSql(others.slice(place))}
-  END FROM (
-    SELECT CASE WHEN ${jsonbSql(others.map((block) => block.id))} @> (own -> 'id')
-      THEN jsonb_set(own, '{id}', ${jsonbSql(randomUUID())}) ELSE own END AS plan
-    FROM (
-      SELECT jsonb_path_query_first(${column}, '$[*] ? (@.kind == "exercise")') AS own
-    ) AS stored
-  ) AS kept)`
+  const shared =
+    sentPlan === undefined
+      ? sql`own`
+      : sql`CASE WHEN own -> 'id' = ${jsonbSql(sentPlan.id)} THEN own || ${jsonbSql({ shared: sentPlan.shared })} ELSE ${
+          offIds.includes(sentPlan.id) ? sql`own || ${sharedOff()}` : sql`own`
+        } END`
+  const whole = offIds.length === 0 ? column : orEmpty(withBlocksUnshared(column, isOneOf(offIds)))
+  // One line: the tests read a statement's SQL up to its next column.
+  return sql`(SELECT CASE WHEN octet_length((plan || ${sharedOff()})::text) > ${room}::int THEN ${whole} ELSE ${jsonbSql(others.slice(0, place))} || CASE WHEN plan IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(plan) END || ${jsonbSql(others.slice(place))} END FROM (SELECT CASE WHEN ${jsonbSql(others.map((block) => block.id))} @> (own -> 'id') THEN jsonb_set(own, '{id}', ${jsonbSql(randomUUID())}) ELSE own END AS plan FROM (SELECT ${shared} AS own FROM (SELECT jsonb_path_query_first(${column}, 'strict $[*] ? (@.kind == "exercise")', '{}', true) AS own) AS stored) AS flagged) AS kept)`
 }
 
-// `withOwnPlan` on the occurrences. The edited row, while it holds the list
-// `stored` that was read, takes the sent one itself, its marks as they were
-// (`own`): its plan is the same, and one whose stored list cannot be read
-// becomes readable again.
-function occurrenceDetails(
-  eventId: string,
-  stored: unknown,
-  sent: readonly DetailBlock[],
-  own: readonly DetailBlock[],
-): SQL {
-  const asRead = sql`${eq(events.id, eventId)} AND ${events.details} = ${jsonbSql(stored)}`
-  return sql`CASE WHEN ${asRead} THEN ${jsonbSql(own)} ELSE ${withOwnPlan(events.details, sent)} END`
+// `list`, a walk over blocks (`withBlocksUnshared`), as the empty list rather
+// than null when it has none.
+function orEmpty(list: SQL): SQL {
+  return sql`coalesce(${list}, '[]'::jsonb)`
 }
 
+/** What "All in series" writes of a sent details list, before each row's own Shared. */
 interface SentLists {
-  readonly occurrences: SQL | DetailBlock[]
+  /** The edited row's own while it is as read, and what every other row takes. */
+  readonly edited: SQL | DetailBlock[]
+  readonly others: SQL | DetailBlock[]
   readonly series: SQL | DetailBlock[]
 }
 
-// What "All in series" writes of a sent details list. A plan the person left as
-// it is stays each row's own; one they changed goes to every session as sent,
-// and the series alone marks what is new in it.
+// A plan the person left as it is stays each row's own; one they changed goes to
+// every session as sent, and the series alone marks what is new in it. The
+// edited row, while it holds the list `editedDetails` that was read, takes the
+// sent one itself, its marks as they were: its plan is the same, and one whose
+// stored list cannot be read becomes readable again.
 function sentLists(
   eventId: string,
   sent: readonly DetailBlock[] | undefined,
+  offIds: readonly string[],
   editedDetails: unknown,
   seriesDetails: unknown,
 ): SentLists | undefined {
   if (sent === undefined) return undefined
   const stored = parseStoredDetails(editedDetails, 'event')
   if (planUntouched(sent, stored)) {
+    const others = withOwnPlan(events.details, sent, offIds)
+    const asRead = and(eq(events.id, eventId), sql`${events.details} = ${jsonbSql(editedDetails)}`)
     return {
-      occurrences: occurrenceDetails(eventId, editedDetails, sent, markEdited(sent, stored)),
-      series: withOwnPlan(eventSeries.details, sent),
+      edited: sql`CASE WHEN ${asRead} THEN ${jsonbSql(markEdited(sent, stored))} ELSE ${others} END`,
+      others,
+      series: withOwnPlan(eventSeries.details, sent, offIds),
     }
   }
+  const plain = dropMarks(sent)
   return {
-    occurrences: dropMarks(sent),
+    edited: plain,
+    others: plain,
     series: markEdited(sent, parseStoredDetails(seriesDetails, 'series')),
   }
 }
 
+const listSql = (list: SQL | DetailBlock[]): SQL => (Array.isArray(list) ? jsonbSql(list) : list)
+
+// The sharing in `fields` as the occurrences take it: `keepHandCuts` in SQL,
+// row by row. The edited row takes what was sent. Another row a person made
+// stricter by hand, against the series' own sharing `before` the save, keeps
+// that part. A value no row can hold back from is written plain. A block the
+// save did not change the Shared of (`keptIds`) keeps each row's own flag, the
+// edited row's too, and the list's on a row that has no such block. `lists` is
+// what the rows take of the sent list (`sentLists`).
+function sharingFill(
+  { visibility, locationVisible, descriptionVisible, details = [] }: SeriesOccurrenceFields,
+  eventId: string,
+  before: Sharing,
+  keptIds: readonly string[],
+  lists: SentLists | undefined,
+): PgUpdateSetSource<typeof events> {
+  const fill: PgUpdateSetSource<typeof events> = {}
+  if (visibility !== undefined) {
+    // Stricter than both, so the stricter of the two is the row's own.
+    const stricterSide = stricterOf(before.visibility, visibility)
+    const kept = visibilitySchema.options.filter((level) => isStricter(level, stricterSide))
+    if (kept.length > 0) {
+      const stricter = or(...kept.map((level) => eq(events.visibility, level)))
+      const own = sql`CASE WHEN ${stricter} THEN ${events.visibility} ELSE ${visibility} END`
+      fill.visibility = onEditedRow(eventId, sql`${visibility}`, own)
+    }
+  }
+  if (locationVisible === true && before.locationVisible) {
+    fill.locationVisible = onEditedRow(eventId, sql`true`, events.locationVisible)
+  }
+  if (descriptionVisible === true && before.descriptionVisible) {
+    fill.descriptionVisible = onEditedRow(eventId, sql`true`, events.descriptionVisible)
+  }
+  const wasShared = new Set(before.details.filter((block) => block.shared).map(({ id }) => id))
+  const stillShared = details
+    .filter(({ id, shared }) => shared && wasShared.has(id) && !keptIds.includes(id))
+    .map(({ id }) => id)
+  if (lists !== undefined && stillShared.length + keptIds.length > 0) {
+    const has = sql`${events.details} @> jsonb_build_array(jsonb_build_object('id', block -> 'id'))`
+    const shares = sql`${events.details} @> jsonb_build_array(jsonb_build_object('id', block -> 'id', 'shared', true))`
+    // A block with no `shared` key is not shared either (`sharedSchema`).
+    const off = (ids: readonly string[]) => sql`${isOneOf(ids)} and ${has} and not ${shares}`
+    const on = keptIds.length === 0 ? undefined : sql`${isOneOf(keptIds)} and ${shares}`
+    fill.details = onEditedRow(
+      eventId,
+      on === undefined
+        ? listSql(lists.edited)
+        : orEmpty(withBlocksUnshared(listSql(lists.edited), off(keptIds), on)),
+      orEmpty(withBlocksUnshared(listSql(lists.others), off([...stillShared, ...keptIds]), on)),
+    )
+  } else if (lists !== undefined) {
+    fill.details = lists.edited
+  }
+  return fill
+}
+
+// The looser of two, part by part; of the blocks, those either one shares.
+function looserOf(a: Sharing, b: Sharing): Sharing {
+  const shared = [...a.details, ...b.details].filter((block) => block.shared)
+  return {
+    visibility: isStricter(a.visibility, b.visibility) ? b.visibility : a.visibility,
+    locationVisible: a.locationVisible || b.locationVisible,
+    descriptionVisible: a.descriptionVisible || b.descriptionVisible,
+    details: [...new Map(shared.map((block) => [block.id, block])).values()],
+  }
+}
+
+// What `fields` make stricter than `before`, null for nothing. A field that is
+// not sent changes nothing.
+function sentCut(before: Sharing, fields: SeriesOccurrenceFields): SharingCut | null {
+  return sharingCut(before, {
+    visibility: fields.visibility ?? before.visibility,
+    locationVisible: fields.locationVisible ?? before.locationVisible,
+    descriptionVisible: fields.descriptionVisible ?? before.descriptionVisible,
+    details: fields.details ?? before.details,
+  })
+}
+
+/**
+ * `variants` with the blocks a save switched off (`blockIds`) switched off in
+ * each weekday's own copy, so the rows generated later match the ones the save
+ * reaches; `null` when no copy shares one.
+ */
+function variantsUnshared(
+  variants: readonly DayVariant[],
+  blockIds: readonly string[],
+): DayVariant[] | null {
+  const goesOff = (block: DetailBlock) => block.shared && blockIds.includes(block.id)
+  if (!variants.some(({ details }) => details?.some(goesOff))) return null
+  return variants.map((variant) =>
+    variant.details === undefined
+      ? variant
+      : {
+          ...variant,
+          details: variant.details.map((block) =>
+            goesOff(block) ? { ...block, shared: false } : block,
+          ),
+        },
+  )
+}
+
 // `fields` as the occurrences take them (cybond-specs#46): on a weekday whose
 // variant names its own title, description or details, the row keeps its own.
-// `details` is the list each row takes, when one was sent.
+// `sharing` is what `sharingFill` gives each row, its details list included.
 const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
 
 function occurrenceFill(
   fields: SeriesOccurrenceFields,
   zone: string,
   variants: readonly DayVariant[],
-  details: SQL | DetailBlock[] | undefined,
+  sharing: PgUpdateSetSource<typeof events>,
 ): PgUpdateSetSource<typeof events> {
-  const fill: PgUpdateSetSource<typeof events> = {
-    ...fields,
-    ...(details === undefined ? {} : { details }),
-  }
+  const fill: PgUpdateSetSource<typeof events> = { ...fields, ...sharing }
   for (const key of VARIANT_FILL_KEYS) {
     const value = fill[key]
     const kept = variants.flatMap((variant) =>
@@ -442,9 +567,10 @@ function revalidateCalendar(): void {
 /**
  * "All in series" (cybond-specs#26 part 2): one occurrence's move, resize or
  * edit applied to it AND its series' future pending occurrences (`start_at >
- * now`, not completed), for the session user only; past and completed
- * occurrences and other series are never touched. A new time travels as a
- * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST),
+ * now`, not completed), for the session user only; other series are never
+ * touched, and past and completed occurrences only by stricter sharing (below).
+ * A new time travels as a wall-clock shift in the series' zone (9:00 → 10:00
+ * stays 10:00 across DST),
  * in ONE statement: each end is the row's wall-clock start plus shift plus a
  * length (#393, a gap row's start read at the rule's own wall clock, #561
  * moves, #563 resizes; measured from the start's own wall clock where a gap
@@ -479,6 +605,14 @@ function revalidateCalendar(): void {
  * (`SERIES_VARIANT_DAYS_ERROR`), or, the edited row staying on its day, one
  * that would take another weekday's own start, or the series', past midnight
  * (`SERIES_VARIANT_SLOT_ERROR`).
+ * Sharing: the edited row and the series take what was sent, and so does every
+ * other target, except for a part a person made stricter on it by hand
+ * (`sharingFill`). What the save shares less than the series or the edited row
+ * did also reaches the series' other rows, past and completed ones included,
+ * in their sharing alone (`sharingCarry`), and a block it switches off goes off
+ * in every weekday variant's own copy (`variantsUnshared`). When the save names
+ * the blocks whose Shared it changed (`detailsSharedChanged`), the others keep
+ * the flag each row and the series have stored.
  * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
  * transaction: all or nothing), the series row first, so a generation sweep
  * cannot put old-time occurrences beside the moved ones (#446). A batch that
@@ -506,7 +640,8 @@ export async function updateSeriesOccurrencesFor(
   const parsed = updateSeriesOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { eventId, startAt, endAt, allDay, fields = {}, allowFixed, wallClockSlot } = parsed.data
+  const { eventId, startAt, endAt, allDay, allowFixed, wallClockSlot } = parsed.data
+  const { detailsSharedChanged, ...sent } = parsed.data.fields ?? {}
   const [edited] = await db
     .select({
       seriesId: events.seriesId,
@@ -514,6 +649,9 @@ export async function updateSeriesOccurrencesFor(
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      visibility: events.visibility,
+      locationVisible: events.locationVisible,
+      descriptionVisible: events.descriptionVisible,
       details: events.details,
     })
     .from(events)
@@ -538,6 +676,9 @@ export async function updateSeriesOccurrencesFor(
       until: eventSeries.until,
       dayVariants: eventSeries.dayVariants,
       fixed: eventSeries.fixed,
+      visibility: eventSeries.visibility,
+      locationVisible: eventSeries.locationVisible,
+      descriptionVisible: eventSeries.descriptionVisible,
       details: eventSeries.details,
       mergedIntoId: eventSeries.mergedIntoId,
     })
@@ -550,6 +691,21 @@ export async function updateSeriesOccurrencesFor(
   if (series.mergedIntoId) return { error: SERIES_MERGED }
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
   const variants = series.dayVariants
+  const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
+  const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
+  // The series keeps its own Shared on a block the form did not change; on one
+  // it does not have, the edited row's.
+  const known = [
+    ...new Map(
+      [...editedSharing.details, ...seriesSharing.details].map((block) => [block.id, block]),
+    ).values(),
+  ]
+  const fields: SeriesOccurrenceFields =
+    sent.details === undefined
+      ? sent
+      : { ...sent, details: keepStoredShared(sent.details, known, detailsSharedChanged) }
+  const isChanged = ({ id }: DetailBlock) => detailsSharedChanged?.includes(id) ?? true
+  const keptIds = (fields.details ?? []).filter((block) => !isChanged(block)).map(({ id }) => id)
 
   const now = new Date()
   const targets = and(
@@ -560,6 +716,7 @@ export async function updateSeriesOccurrencesFor(
 
   let time: TimeValues = {}
   let rule: PgUpdateSetSource<typeof eventSeries> = {}
+  let ruleVariants: readonly DayVariant[] = variants
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
@@ -687,6 +844,7 @@ export async function updateSeriesOccurrencesFor(
       if (allowFixed === true && fields.fixed !== false && !series.fixed) {
         time = heldOnOtherFixed(time, eventId, fields.remindMinutesBefore)
       }
+      if ('dayVariants' in rulePatch) ruleVariants = rulePatch.dayVariants
       rule = {
         ...rulePatch,
         // The series' first start and its high-water mark move with the
@@ -736,6 +894,7 @@ export async function updateSeriesOccurrencesFor(
   const guarded = options.unlessFixed === true
   let writable = targets
   let seriesWritable = seriesWhere
+  let noneFixed: SQL | undefined
   if (guarded) {
     const noFixedSeries = notExists(
       db
@@ -756,25 +915,50 @@ export async function updateSeriesOccurrencesFor(
     // against; the subqueries make each statement all or nothing.
     writable = and(targets, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
     seriesWritable = and(seriesWhere, eq(eventSeries.fixed, false), noFixedOccurrence)
+    noneFixed = and(eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
   }
-  const lists = sentLists(eventId, fields.details, edited.details, series.details)
+  // The blocks the save switched off, or a save that names none sent unshared.
+  const offIds = (fields.details ?? [])
+    .filter((block) => !block.shared && isChanged(block))
+    .map(({ id }) => id)
+  const lists = sentLists(eventId, fields.details, offIds, edited.details, series.details)
   const occurrences = db
     .update(events)
     .set({
-      ...occurrenceFill(fields, zone, variants, lists?.occurrences),
+      ...occurrenceFill(
+        fields,
+        zone,
+        variants,
+        sharingFill(fields, eventId, seriesSharing, keptIds, lists),
+      ),
       ...time,
       ...rearm,
       updatedAt: now,
     })
     .where(writable)
     .returning({ id: events.id })
+  // What this save shares less than the series or the edited row did.
+  const cut = sentCut(looserOf(seriesSharing, editedSharing), {
+    ...fields,
+    ...(fields.details === undefined ? {} : { details: fields.details.filter(isChanged) }),
+  })
+  // Over the variants a new time or length has already rewritten.
+  const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
   const seriesValues = {
     ...fields,
     ...(lists === undefined ? {} : { details: lists.series }),
     ...rule,
+    ...(dayVariants === null ? {} : { dayVariants }),
   }
+  // Sharing set through a merged series is marked on its merge, last in the batch (cybond-specs#57).
+  const sharingSent =
+    fields.visibility !== undefined ||
+    fields.locationVisible !== undefined ||
+    fields.descriptionVisible !== undefined
+  const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
   let updated: { id: string }[]
   let seriesWritten = true
+  let seriesGone = false
   try {
     if (Object.keys(seriesValues).length > 0) {
       // ONE batch (one transaction), the series row FIRST (#446): a sweep that
@@ -784,22 +968,42 @@ export async function updateSeriesOccurrencesFor(
       // row is written only while it holds the rule as read (#851), and
       // `ruleWriteHeld` fails the batch before the occurrences' UPDATE when a
       // rule edited since then refused it.
-      const write = db
-        .update(eventSeries)
-        .set({ ...seriesValues, updatedAt: SERIES_STAMP })
-        .where(and(seriesWritable, ruleAsRead(series)))
-      if (guarded) {
-        const [written, , moved] = await db.batch([
-          write.returning({ id: eventSeries.id }),
-          // A row the fixed condition refused still holds the rule as read.
-          ruleWriteHeld(seriesId, userId, ruleAsRead(series)),
-          occurrences,
-        ])
-        updated = moved
-        seriesWritten = written.length > 0
-      } else {
-        ;[, , updated] = await db.batch([write, ruleWriteHeld(seriesId, userId), occurrences])
-      }
+      const [written, standing, moved] = await db.batch([
+        db
+          .update(eventSeries)
+          .set({ ...seriesValues, updatedAt: SERIES_STAMP })
+          .where(and(seriesWritable, ruleAsRead(series)))
+          .returning({ id: eventSeries.id }),
+        // A row the fixed condition refused still holds the rule as read.
+        ruleWriteHeld(seriesId, userId, guarded ? ruleAsRead(series) : undefined),
+        occurrences,
+        // The cut reaches every other row too, past and completed ones included.
+        // After the targets' UPDATE, which leaves none of them looser, so it finds
+        // the rest. A block is unshared on every weekday that has it, one with its
+        // own blocks too.
+        ...(cut === null
+          ? []
+          : [
+              sharingCarry(
+                seriesId,
+                userId,
+                {
+                  ...cut,
+                  blocks:
+                    cut.blockIds.length === 0
+                      ? []
+                      : [{ blockIds: cut.blockIds, weekdays: WEEKDAYS }],
+                },
+                zone,
+                now,
+                noneFixed,
+              ),
+            ]),
+        ...marks,
+      ])
+      updated = moved
+      seriesWritten = written.length > 0
+      seriesGone = standing.length === 0
     } else {
       updated = await occurrences
     }
@@ -807,6 +1011,9 @@ export async function updateSeriesOccurrencesFor(
     logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'All in series update failed')
     return { error: SERIES_EDIT_FAILED }
   }
+  // The series went after the read, and its events with it: deleted, or taken
+  // back by the Undo of its merge (cybond-specs#57). Nothing was written.
+  if (seriesGone) return { error: NOT_FOUND }
   // The edited row was read above and is always a target, so with the
   // condition on, nothing written means the condition refused.
   if (guarded && updated.length === 0) return { error: FIXED_EVENT_ERROR }
