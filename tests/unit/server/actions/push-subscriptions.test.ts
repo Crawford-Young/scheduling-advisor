@@ -20,12 +20,14 @@ const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhereDe
 
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-123' } }),
+  stillSignedIn: vi.fn(),
 }))
 
 vi.mock('@/db', () => ({ db: { insert: mockInsert, delete: mockDelete } }))
 vi.mock('@/db/schema', () => ({ pushSubscriptions: {} }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
 
+import { stillSignedIn } from '@/auth'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
 
@@ -38,6 +40,7 @@ const validSub = {
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(checkRateLimit).mockResolvedValue('ok')
+  vi.mocked(stillSignedIn).mockResolvedValue(true)
 })
 
 describe('subscribeToPush', () => {
@@ -55,6 +58,15 @@ describe('subscribeToPush', () => {
         set: { userId: 'user-123', p256dh: 'p256dh-key', auth: 'auth-key' },
       }),
     )
+  })
+
+  it('keeps no device that was signed out meanwhile', async () => {
+    vi.mocked(stillSignedIn).mockResolvedValue(false)
+    await expect(subscribeToPush(validSub)).resolves.toEqual({ error: 'Unauthorized' })
+    expect(vi.mocked(stillSignedIn).mock.invocationCallOrder[0]!).toBeGreaterThan(
+      mockReturningUpsert.mock.invocationCallOrder[0]!,
+    )
+    expect(mockWhereDelete).toHaveBeenCalledOnce()
   })
 
   it('returns error for invalid endpoint', async () => {

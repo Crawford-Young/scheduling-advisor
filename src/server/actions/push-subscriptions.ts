@@ -1,12 +1,15 @@
 'use server'
 import { z } from 'zod'
-import { auth } from '@/auth'
+import { auth, stillSignedIn } from '@/auth'
 import { db } from '@/db'
 import { pushSubscriptions } from '@/db/schema'
 import { pushSubscriptionSchema } from '@/lib/schemas/push-subscription'
 import { eq, and } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+
+const ownSubscription = (userId: string, endpoint: string) =>
+  and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint))
 
 export async function subscribeToPush(input: unknown) {
   const session = await auth()
@@ -29,6 +32,12 @@ export async function subscribeToPush(input: unknown) {
     })
     .returning()
 
+  // A device that was signed out meanwhile gets no more of this person's reminders.
+  if (!(await stillSignedIn())) {
+    await db.delete(pushSubscriptions).where(ownSubscription(session.user.id, parsed.data.endpoint))
+    return { error: 'Unauthorized' }
+  }
+
   logger.info({ userId: session.user.id }, 'Push subscription created')
   return { data: sub }
 }
@@ -42,14 +51,7 @@ export async function unsubscribeFromPush(endpoint: string) {
   const endpointResult = pushSubscriptionSchema.shape.endpoint.safeParse(endpoint)
   if (!endpointResult.success) return { error: z.flattenError(endpointResult.error) }
 
-  await db
-    .delete(pushSubscriptions)
-    .where(
-      and(
-        eq(pushSubscriptions.userId, session.user.id),
-        eq(pushSubscriptions.endpoint, endpointResult.data),
-      ),
-    )
+  await db.delete(pushSubscriptions).where(ownSubscription(session.user.id, endpointResult.data))
 
   return { data: { success: true } }
 }

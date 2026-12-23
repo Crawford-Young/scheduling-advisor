@@ -25,19 +25,20 @@ const ACCOUNT_LIMITER = {
 const callerIp = async (): Promise<string> => clientIp({ headers: await headers() })
 
 /**
- * One try at a typed code: from this IP, then for this account. Fails CLOSED:
+ * One try at a typed code: from this IP, then for whoever types it. Fails CLOSED:
  * six digits can be guessed, so without a limiter none is checked. Wrong
  * authenticator codes can use up the account's few tries, but recovery codes
  * have their own, far larger allowance: one address cannot use that up, so the
- * owner always has a way in.
+ * owner always has a way in. An emailed code belongs to one session, so its
+ * tries count for that session (`whose`): another one cannot use them up.
  */
-export async function codeLimit(kind: TypedCode, userId: string): Promise<RateLimitOutcome> {
+export async function codeLimit(kind: TypedCode, whose: string): Promise<RateLimitOutcome> {
   const byIp = await checkRateLimit(`mfa:ip:${await callerIp()}`, {
     failClosed: true,
     limiter: mfaIpRatelimit,
   })
   if (byIp !== 'ok') return byIp
-  return checkRateLimit(`mfa:${kind}:u:${userId}`, {
+  return checkRateLimit(`mfa:${kind}:${kind === 'email' ? 's' : 'u'}:${whose}`, {
     failClosed: true,
     limiter: ACCOUNT_LIMITER[kind],
   })

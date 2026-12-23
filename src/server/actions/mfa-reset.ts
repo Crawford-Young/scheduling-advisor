@@ -67,6 +67,8 @@ const LINK_ONLY: Failed = {
 const ALREADY_OVER: Failed = {
   error: 'That reset is already over: it was cancelled, finished or ran out.',
 }
+/** The link works from the moment the warning is sent, before the wait has started. */
+const STOPPED: Failed = { error: 'This reset was cancelled with the link in the email.' }
 const CUT_SHORT: Failed = {
   error:
     'Part of this link is missing, so nothing was cancelled. Copy the whole link from the email.',
@@ -76,6 +78,7 @@ const REFUSED: Readonly<Record<Exclude<RateLimitOutcome, 'ok'>, Failed>> = {
   unavailable: { error: UNAVAILABLE_MESSAGE },
 }
 
+const SENDING_MS = 60_000
 const typedSchema = z.string().max(MAX_LENGTH)
 
 /** Emails a code: to start a reset, or to finish the one whose wait is over. */
@@ -104,12 +107,15 @@ export async function beginReset(code: unknown): Promise<Done | Failed> {
   const id = await prepareReset(userId, spent.accepting, cancelToken)
   if (id === null) return WRONG_CODE
   const to = await addresseeOf(userId)
-  if (!(await warnOfReset(to, id, readyAfter(new Date()), cancelToken))) {
+  // The wait starts once this is on its way, so a minute is allowed for that.
+  const readyAt = readyAfter(new Date(Date.now() + SENDING_MS))
+  if (!(await warnOfReset(to, id, readyAt, cancelToken))) {
     await dropUnstartedReset(id)
     return NOT_SENT
   }
   const reset = await startReset(id)
-  if (reset !== null) inBackground(userId, () => pushReset(userId, reset, to.timeZone))
+  if (reset === null) return STOPPED
+  inBackground(userId, () => pushReset(userId, reset, to.timeZone))
   return DONE
 }
 
@@ -195,7 +201,7 @@ async function typedCode(
   purpose: EmailCodePurpose,
   code: unknown,
 ): Promise<Typed | Failed> {
-  const limit = await codeLimit('email', user.id)
+  const limit = await codeLimit('email', sessionId)
   if (limit !== 'ok') return REFUSED[limit]
   const typed = typedSchema.safeParse(code)
   const accepting = typed.success

@@ -4,7 +4,7 @@ import { pushSubscriptions, users } from '@/db/schema'
 import { env } from '@/env'
 import { CANCEL_RESET_PATH } from '@/lib/login-callback'
 import type { OpenSession } from '@/server/auth/session'
-import { emailIsOn, sendEmail } from '@/server/email/send'
+import { emailIsOn, sendEmail, type Email } from '@/server/email/send'
 import { getNotificationService } from '@/server/services'
 import { withdrawEmailCode, type EmailCodePurpose, type IssuedCode } from './email-code'
 import type { Reset } from './reset'
@@ -55,11 +55,16 @@ export async function warnOfReset(
 }
 
 export async function tellCancelled(userId: string, id: string, by: CancelledBy): Promise<void> {
-  await sendEmail(cancelledEmail((await addresseeOf(userId)).email, id, by))
+  await mustSend(cancelledEmail((await addresseeOf(userId)).email, id, by))
 }
 
 export async function tellFinished(to: string, id: string): Promise<void> {
-  await sendEmail(finishedEmail(to, id))
+  await mustSend(finishedEmail(to, id))
+}
+
+/** Throws when it did not go out, so whoever asked can log whose it was. */
+async function mustSend(email: Email): Promise<void> {
+  if (!(await sendEmail(email))) throw new Error('The email did not go out')
 }
 
 /** To every device that takes notifications. The email has already gone, so a failure stops nothing. */

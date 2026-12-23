@@ -36,6 +36,7 @@ import {
   handleGoogleCallback,
   openPasskeySession,
   openSession,
+  stillSignedIn,
   proxySession,
   signInWithGoogle,
   signOut,
@@ -89,6 +90,24 @@ describe('auth', () => {
     engine.readSession.mockResolvedValue({ session: OPEN, setCookies: [] })
     stepOwed.mockRejectedValue(new Error('db down'))
     expect(await auth()).toBeNull()
+  })
+})
+
+describe('stillSignedIn', () => {
+  it.each([
+    [OPEN, 'nothing', true],
+    [OPEN, 'pass', false],
+    [null, 'nothing', false],
+  ])('answers for the session as it is now', async (session, owed, still) => {
+    engine.readSession.mockResolvedValue({ session, setCookies: [] })
+    stepOwed.mockResolvedValue(owed)
+    expect(await stillSignedIn()).toBe(still)
+    expect(engine.readSession).toHaveBeenCalledExactlyOnceWith(REQUEST_HEADERS, { refresh: false })
+  })
+
+  it('does not guess when the database cannot be asked', async () => {
+    engine.readSession.mockRejectedValue(new Error('db down'))
+    await expect(stillSignedIn()).rejects.toThrow('db down')
   })
 })
 

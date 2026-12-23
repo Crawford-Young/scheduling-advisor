@@ -38,9 +38,9 @@ import {
   startReset,
   type FinishedReset,
 } from '@/server/mfa/reset'
-import { replaceRecoveryCodes } from '@/server/mfa/statements'
+import { addSecondStep, bare, replaceRecoveryCodes } from '@/server/mfa/statements'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, restoreFetch } from './support/race'
+import { justBefore, recordSql, restoreFetch } from './support/race'
 
 const ADA = 'ada'
 const BOB = 'bob'
@@ -105,6 +105,20 @@ async function passedAgo(sessionId: string, minutes: number): Promise<void> {
     .set({ mfaPassedAt: sql`now() - make_interval(mins => ${minutes}::int)` })
     .where(eq(authSessions.id, sessionId))
 }
+
+/** A passkey added from one of Ada's sessions. */
+const addPasskeyFrom = (sessionId: string) =>
+  addSecondStep(
+    ADA,
+    sessionId,
+    (mayAdd) => sql`(insert into ${passkeys} (${bare(passkeys.userId)},
+      ${bare(passkeys.credentialId)}, ${bare(passkeys.publicKey)}, ${bare(passkeys.counter)},
+      ${bare(passkeys.transports)}, ${bare(passkeys.name)})
+      select ${ADA}, 'late', 'key', 0, '{}', 'Late' where ${mayAdd} returning user_id)`,
+  )
+
+const mustSetUp = async (): Promise<boolean> =>
+  (await db.select().from(users).where(eq(users.id, ADA)))[0]!.mustSetUpMfa
 
 const outcomes = async () =>
   (await db.select().from(mfaResets).orderBy(mfaResets.createdAt)).map((row) => row.outcome)
@@ -480,6 +494,46 @@ describe('finishing a reset', () => {
     expect(await finishReset(ADA, spent)).toBeNull()
     expect(cancelled()).toBe(true)
     expect(await held(ADA)).toEqual(ALL_OF_ADAS)
+  })
+
+  it('does nothing with a code that was spent meanwhile', async () => {
+    await begin()
+    await hoursPass(WAIT_HOURS)
+    const spent = await rightCode(FINISH)
+    await db.delete(emailCodes)
+    expect(await finishReset(ADA, spent)).toBeNull()
+    expect(await held(ADA)).toEqual(ALL_OF_ADAS)
+  })
+
+  it('holds the person and their sign-ins before it takes anything', async () => {
+    const spent = await rightCode(FINISH)
+    const sent = recordSql()
+    await finishReset(ADA, spent)
+    expect(sent).toHaveLength(3)
+    expect(sent[0]).toMatch(/^select .* from "users" .* for update$/)
+    expect(sent[1]).toMatch(/from "?accounts"? .*for update$/)
+  })
+
+  it('lets nothing in that was on its way in from a signed-out device', async () => {
+    await begin()
+    await hoursPass(WAIT_HOURS)
+    await passedAgo(THERE, 1)
+    const spent = await rightCode(FINISH)
+    const finished = justBefore('select', () => finishReset(ADA, spent))
+    expect(await addPasskeyFrom(THERE)).toBeNull()
+    expect(finished()).toBe(true)
+    expect(await held(ADA)).toMatchObject({ passkeys: 0, recoveryCodes: 0 })
+    expect(await mustSetUp()).toBe(true)
+  })
+
+  it('is over once a new second step is set up', async () => {
+    await begin()
+    await hoursPass(WAIT_HOURS)
+    await finish()
+    const expiresAt = new Date(Date.now() + HOUR_MS)
+    await db.insert(authSessions).values({ id: HERE, token: 'again', userId: ADA, expiresAt })
+    expect((await addPasskeyFrom(HERE))!.recoveryCodes).toHaveLength(10)
+    expect(await mustSetUp()).toBe(false)
   })
 
   it('happens once when asked for twice', async () => {

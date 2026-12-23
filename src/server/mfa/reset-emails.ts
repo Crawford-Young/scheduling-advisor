@@ -33,6 +33,13 @@ export function when(at: Date, timeZone: string): string {
   }
 }
 
+const MINUTE_MS = 60_000
+
+/** When something can be done from: never a minute too early. */
+export function whenFrom(at: Date, timeZone: string): string {
+  return when(new Date(Math.ceil(at.getTime() / MINUTE_MS) * MINUTE_MS), timeZone)
+}
+
 const text = (...paragraphs: readonly string[]): string => [...paragraphs, SIGN_OFF].join('\n\n')
 
 const CODE_FOR: Readonly<Record<EmailCodePurpose, string>> = {
@@ -66,7 +73,7 @@ export function warningEmail(
     subject: 'Your Cybond second step is being reset',
     text: text(
       'Someone signed in to your Cybond account and asked to reset its second step, because they no longer have your passkey, authenticator app or recovery codes.',
-      `If this was you, come back in ${RESET_WAIT_HOURS} hours, on ${when(readyAt, timeZone)}. Sign in and finish it within ${RESET_FINISH_DAYS} days. Finishing signs every device out and disconnects your calendars and connected apps. Your events, goals and history stay.`,
+      `If this was you, come back in ${RESET_WAIT_HOURS} hours, on ${whenFrom(readyAt, timeZone)}. Sign in and finish it within ${RESET_FINISH_DAYS} days. Finishing signs every device out and disconnects your calendars and connected apps. Your events, goals and history stay.`,
       `If this was not you, cancel it now:\n${cancelUrl}`,
       'Then change the password of the Google account you use with Cybond.',
     ),

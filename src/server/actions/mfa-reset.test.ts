@@ -181,7 +181,7 @@ describe.each([
   it('is counted before it is looked at', async () => {
     vi.mocked(codeLimit).mockResolvedValue('limited')
     await expect(run('123456')).resolves.toEqual(TOO_MANY)
-    expect(codeLimit).toHaveBeenCalledExactlyOnceWith('email', 'ada')
+    expect(codeLimit).toHaveBeenCalledExactlyOnceWith('email', 's1')
     expect(checkEmailCode).not.toHaveBeenCalled()
   })
 
@@ -229,9 +229,11 @@ describe('starting', () => {
     expect(notices.warnOfReset).not.toHaveBeenCalled()
   })
 
-  it('tells no phone about one its link already cancelled', async () => {
+  it('says so, and tells no phone, when its link already cancelled it', async () => {
     vi.mocked(resets.startReset).mockResolvedValue(null)
-    await expect(beginReset('123456')).resolves.toEqual({ done: true })
+    await expect(beginReset('123456')).resolves.toEqual({
+      error: 'This reset was cancelled with the link in the email.',
+    })
     expect(later).toHaveLength(0)
   })
 })

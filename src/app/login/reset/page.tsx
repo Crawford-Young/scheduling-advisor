@@ -7,7 +7,7 @@ import { StepPage } from '@/components/login/step-page'
 import { DEFAULT_LOGIN_REDIRECT, LOGIN_PATH, SET_UP_PATH, VERIFY_PATH } from '@/lib/login-callback'
 import { Button } from '@/lib/ui'
 import { isReady, openResetOf, RESET_FINISH_DAYS, RESET_WAIT_HOURS } from '@/server/mfa/reset'
-import { when } from '@/server/mfa/reset-emails'
+import { when, whenFrom } from '@/server/mfa/reset-emails'
 import { addresseeOf, canReset } from '@/server/mfa/reset-notices'
 
 export const metadata: Metadata = {
@@ -63,7 +63,7 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
   return (
     <StepPage
       title="Your reset has started"
-      intro={`Come back on ${when(reset.readyAt, timeZone)}. Sign in with Google and choose "Finish your reset". You then have ${RESET_FINISH_DAYS} days. ${reset.deviceCancelAllowed ? FOUND_IT : FOUND_IT_LOCKED}`}
+      intro={`Come back on ${whenFrom(reset.readyAt, timeZone)}. Sign in with Google and choose "Finish your reset". You then have ${RESET_FINISH_DAYS} days. ${reset.deviceCancelAllowed ? FOUND_IT : FOUND_IT_LOCKED}`}
     >
       <Button asChild variant="outline" className="min-h-11 w-full">
         <Link href={VERIFY_PATH}>Go back</Link>

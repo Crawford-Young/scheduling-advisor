@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
+  stillSignedIn: vi.fn(),
+  deleteConnection: vi.fn(),
+  revokeAtGoogle: vi.fn(),
   checkRateLimit: vi.fn(),
   exchange: vi.fn(),
   getConnection: vi.fn(),
@@ -14,10 +17,12 @@ vi.mock('@/env', () => ({
     NEXT_PUBLIC_APP_URL: 'https://app.example.test',
   },
 }))
-vi.mock('@/auth', () => ({ auth: mocks.auth }))
+vi.mock('@/auth', () => ({ auth: mocks.auth, stillSignedIn: mocks.stillSignedIn }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mocks.checkRateLimit }))
 vi.mock('@/server/connections/google-oauth', () => ({ exchangeGoogleCode: mocks.exchange }))
+vi.mock('@/server/connections/forget', () => ({ revokeAtGoogle: mocks.revokeAtGoogle }))
 vi.mock('@/server/connections/store', () => ({
+  deleteGoogleConnection: mocks.deleteConnection,
   getConnection: mocks.getConnection,
   saveConnection: mocks.saveConnection,
 }))
@@ -75,6 +80,7 @@ beforeEach(() => {
   mocks.checkRateLimit.mockResolvedValue('ok')
   mocks.exchange.mockResolvedValue({ grant })
   mocks.saveConnection.mockResolvedValue(true)
+  mocks.stillSignedIn.mockResolvedValue(true)
 })
 
 describe('GET /api/connect/google/callback', () => {
@@ -102,6 +108,18 @@ describe('GET /api/connect/google/callback', () => {
     expect(mocks.getConnection.mock.invocationCallOrder[0]!).toBeLessThan(
       mocks.saveConnection.mock.invocationCallOrder[0]!,
     )
+  })
+
+  it('keeps nothing when the person was signed out while Google was asked', async () => {
+    mocks.stillSignedIn.mockResolvedValue(false)
+    mocks.deleteConnection.mockResolvedValue(['rt'])
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.status).toBe(401)
+    expect(mocks.stillSignedIn.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      mocks.saveConnection.mock.invocationCallOrder[0]!,
+    )
+    expect(mocks.deleteConnection).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(mocks.revokeAtGoogle).toHaveBeenCalledExactlyOnceWith('user-1', 'rt')
   })
 
   it('refuses a signed-out caller before anything else', async () => {

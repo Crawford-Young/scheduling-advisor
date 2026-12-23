@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { auth } from '@/auth'
+import { auth, stillSignedIn } from '@/auth'
 import { env } from '@/env'
 import { CONNECT_PARAM, type GoogleConnectRefusal } from '@/lib/connections'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
@@ -9,8 +9,9 @@ import {
   connectKey,
   openConnect,
 } from '@/server/connections/connect-cookie'
+import { revokeAtGoogle } from '@/server/connections/forget'
 import { exchangeGoogleCode } from '@/server/connections/google-oauth'
-import { getConnection, saveConnection } from '@/server/connections/store'
+import { deleteGoogleConnection, getConnection, saveConnection } from '@/server/connections/store'
 
 // GET /api/connect/google/callback (cybond-specs#63): where Google sends the
 // browser back after a calendar consent. The answer counts only against the
@@ -35,9 +36,12 @@ function backTo(path: string): NextResponse {
 const refuse = (reason: GoogleConnectRefusal): NextResponse =>
   backTo(`/settings?${CONNECT_PARAM}=${reason}#integrations`)
 
+const signedOut = (): NextResponse =>
+  NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED })
+
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const userId = (await auth())?.user?.id
-  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED })
+  if (!userId) return signedOut()
   if ((await checkRateLimit(userId)) === 'limited') return refuse('failed')
 
   const now = new Date()
@@ -62,5 +66,12 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     { userId, provider: PROVIDER, ...outcome.grant },
     { replaceAccount: false },
   )
-  return saved ? backTo(ticket.returnTo) : refuse('other-account')
+  if (!saved) return refuse('other-account')
+  // Google was asked in between: a calendar never outlives the session that connected it.
+  if (!(await stillSignedIn())) {
+    const forgotten = await deleteGoogleConnection(userId)
+    await Promise.all(forgotten.map((token) => revokeAtGoogle(userId, token)))
+    return signedOut()
+  }
+  return backTo(ticket.returnTo)
 }

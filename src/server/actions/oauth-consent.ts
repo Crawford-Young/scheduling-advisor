@@ -1,7 +1,7 @@
 'use server'
 import { cookies } from 'next/headers'
 import { z } from 'zod'
-import { auth } from '@/auth'
+import { auth, stillSignedIn } from '@/auth'
 import { env } from '@/env'
 import { displayClientName } from '@/lib/oauth-client-name'
 import { confirmPath } from '@/lib/login-callback'
@@ -19,7 +19,7 @@ import {
   nonceMatches,
 } from '@/server/oauth/consent-cookie'
 import { redirectHostOf } from '@/server/oauth/redirect-uri'
-import { upsertGrant } from '@/server/oauth/store'
+import { revokeConnection, upsertGrant } from '@/server/oauth/store'
 import { issueAuthorizationCode } from '@/server/oauth/tokens'
 
 // Threat model (cybond-specs#37, design note §2.3, §11 "Consent CSRF"): every
@@ -112,6 +112,12 @@ export async function decideAuthorization(raw: unknown): Promise<DecisionResult>
     redirectHost: redirectHostOf(ticket.redirectUri),
     scopes,
   })
+  // A grant never outlives the session that allowed it. If that ends after
+  // this check, a reset has deleted the grant and no code can be stored for it.
+  if (!(await stillSignedIn())) {
+    await revokeConnection(userId, grantId)
+    return { error: 'Unauthorized' }
+  }
   const code = await issueAuthorizationCode({
     grantId,
     clientId: client.id,

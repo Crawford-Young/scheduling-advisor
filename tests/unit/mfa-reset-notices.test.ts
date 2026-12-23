@@ -92,6 +92,13 @@ it('tells what became of it', async () => {
   ])
 })
 
+it('fails out loud when that did not go out', async () => {
+  vi.mocked(sendEmail).mockResolvedValue(false)
+  neon.answer([{ email: TO, zone: 'UTC' }])
+  await expect(tellCancelled('ada', 'r1', 'link')).rejects.toThrow('did not go out')
+  await expect(tellFinished(TO, 'r1')).rejects.toThrow('did not go out')
+})
+
 describe('a push', () => {
   it('goes nowhere when no device takes one', async () => {
     neon.answer([])

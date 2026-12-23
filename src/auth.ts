@@ -38,15 +38,22 @@ export interface ProxyRead {
 
 const NOBODY: FullRead = { session: null, pending: false, mustSetUp: false, setCookies: [] }
 
+async function askForSession(
+  requestHeaders: Headers,
+  options: { readonly refresh: boolean },
+): Promise<FullRead> {
+  const { session, setCookies } = await engine.readSession(requestHeaders, options)
+  const owed = session === null ? 'nothing' : await stepOwed(session)
+  return { session, pending: owed !== 'nothing', mustSetUp: owed === 'set-up', setCookies }
+}
+
 /** A database that cannot be asked opens nothing: the person reads as signed out, their cookie kept. */
 async function readSession(
   requestHeaders: Headers,
   options: { readonly refresh: boolean },
 ): Promise<FullRead> {
   try {
-    const { session, setCookies } = await engine.readSession(requestHeaders, options)
-    const owed = session === null ? 'nothing' : await stepOwed(session)
-    return { session, pending: owed !== 'nothing', mustSetUp: owed === 'set-up', setCookies }
+    return await askForSession(requestHeaders, options)
   } catch {
     // Nothing is known, so nothing opens. The engine logs its own failures
     // (src/server/auth/engine-log.ts).
@@ -68,6 +75,16 @@ function passedSession({ session, pending }: OpenRead): Session | null {
  */
 export async function auth(): Promise<Session | null> {
   return passedSession(await readSession(await headers(), { refresh: false }))
+}
+
+/**
+ * Whether the session `auth()` answered with still stands. Asked again after a
+ * write that must not outlive it, such as a new calendar connection: signing
+ * out everywhere can land in between (docs/agents/mfa.md). A database that
+ * cannot be asked throws here, so that never reads as signed out.
+ */
+export async function stillSignedIn(): Promise<boolean> {
+  return passedSession(await askForSession(await headers(), { refresh: false })) !== null
 }
 
 /**

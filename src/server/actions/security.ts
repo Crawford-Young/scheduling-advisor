@@ -25,7 +25,9 @@ import { z } from 'zod'
 
 // Settings → Security (docs/agents/mfa.md). Whatever changes how the account
 // is signed in to asks `securityActor`, which also wants a recent proof of who
-// this is. Adding one also works from the set-up page a reset leads to. Signing a device out needs none: it only ever takes access away.
+// this is. Adding one asks `settingUpActor` instead, which also works from the
+// set-up page a reset leads to. Signing a device out needs neither: it only
+// ever takes access away.
 
 const PAGE = '/settings/security'
 const MAX_CODE_LENGTH = 64

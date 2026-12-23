@@ -8,18 +8,29 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // re-checked in the database. The answer is a URL the page navigates to
 // (CSP form-action 'self' covers redirects, §2.3), never a server redirect.
 
-const { mockMustConfirm, mockUpsertGrant, mockIssueCode, mockFindClient, mockLimit, cookieJar } =
-  vi.hoisted(() => ({
-    mockMustConfirm: vi.fn(),
-    mockUpsertGrant: vi.fn(),
-    mockIssueCode: vi.fn(),
-    mockFindClient: vi.fn(),
-    mockLimit: vi.fn(),
-    cookieJar: { get: vi.fn(), set: vi.fn() },
-  }))
+const {
+  mockMustConfirm,
+  mockUpsertGrant,
+  mockIssueCode,
+  mockFindClient,
+  mockLimit,
+  cookieJar,
+  mockStill,
+  mockRevoke,
+} = vi.hoisted(() => ({
+  mockStill: vi.fn(),
+  mockRevoke: vi.fn(),
+  mockMustConfirm: vi.fn(),
+  mockUpsertGrant: vi.fn(),
+  mockIssueCode: vi.fn(),
+  mockFindClient: vi.fn(),
+  mockLimit: vi.fn(),
+  cookieJar: { get: vi.fn(), set: vi.fn() },
+}))
 
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-1', plan: 'starter' } }),
+  stillSignedIn: mockStill,
 }))
 vi.mock('@/env', () => ({
   env: { AUTH_SECRET: 'a-test-secret-that-is-at-least-32-characters' },
@@ -29,6 +40,7 @@ vi.mock('@/server/mfa/actor', () => ({ mustConfirm: mockMustConfirm }))
 vi.mock('@/server/oauth/store', () => ({
   findClient: mockFindClient,
   upsertGrant: mockUpsertGrant,
+  revokeConnection: mockRevoke,
 }))
 vi.mock('@/server/oauth/tokens', () => ({ issueAuthorizationCode: mockIssueCode }))
 vi.mock('@/server/oauth/authorize-seams', () => ({ limitAuthorize: mockLimit }))
@@ -103,6 +115,7 @@ beforeEach(() => {
   mockFindClient.mockResolvedValue(CLIENT)
   mockLimit.mockResolvedValue('ok')
   mockMustConfirm.mockResolvedValue(false)
+  mockStill.mockResolvedValue(true)
   mockUpsertGrant.mockResolvedValue('grant-1')
   mockIssueCode.mockResolvedValue('the-code')
 })
@@ -138,6 +151,16 @@ describe('decideAuthorization: Allow', () => {
       redirectTo: `${REDIRECT}?code=the-code&state=st-123&iss=${encodeURIComponent(ORIGIN)}`,
     })
     expectCookieCleared()
+  })
+
+  it('takes the grant back when the person was signed out meanwhile', async () => {
+    mockStill.mockResolvedValue(false)
+    await expect(allow()).resolves.toEqual({ error: 'Unauthorized' })
+    expect(mockStill.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      mockUpsertGrant.mock.invocationCallOrder[0]!,
+    )
+    expect(mockRevoke).toHaveBeenCalledExactlyOnceWith('user-1', 'grant-1')
+    expect(mockIssueCode).not.toHaveBeenCalled()
   })
 
   it('grants only the ticked scopes, and always cybond.read (Q3)', async () => {

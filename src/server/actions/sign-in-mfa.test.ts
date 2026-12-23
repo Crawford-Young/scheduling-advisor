@@ -23,7 +23,11 @@ import {
 
 vi.mock('@/auth', () => ({ openSession: vi.fn(), openPasskeySession: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
-const error = vi.hoisted(() => vi.fn())
+const { later, error } = vi.hoisted(() => ({
+  later: [] as (() => Promise<void>)[],
+  error: vi.fn(),
+}))
+vi.mock('next/server', () => ({ after: (run: () => Promise<void>) => void later.push(run) }))
 vi.mock('@/lib/logger', () => ({ logger: { error } }))
 vi.mock('next/headers', () => ({
   headers: async () => new Headers({ 'user-agent': 'Windows NT 10.0 Chrome/140' }),
@@ -61,8 +65,13 @@ const signedOut = (): void => {
   vi.mocked(openSession).mockResolvedValue({ session: null, pending: false, mustSetUp: false })
 }
 
+const runLater = async (): Promise<void> => {
+  await Promise.all(later.splice(0).map((run) => run()))
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
+  later.length = 0
   // The second step is still to pass: exactly who these actions are for.
   vi.mocked(openSession).mockResolvedValue({
     session: { id: 's1', user: { id: 'u1' } },
@@ -200,6 +209,9 @@ describe('a reset running against whoever signs in', () => {
     vi.mocked(cancelBySigningIn).mockResolvedValue('r1')
     await expect(signIn()).resolves.toEqual({ passed: true })
     expect(cancelBySigningIn).toHaveBeenCalledExactlyOnceWith(userId)
+    // The email goes out after the answer, so it holds nobody up.
+    expect(tellCancelled).not.toHaveBeenCalled()
+    await runLater()
     expect(tellCancelled).toHaveBeenCalledExactlyOnceWith(userId, 'r1', {
       device: 'Chrome on Windows',
     })
@@ -226,9 +238,21 @@ describe('a reset running against whoever signs in', () => {
   it('says nothing when there is none, and never keeps them out', async () => {
     works(true)
     await passWithCode('123456')
-    expect(tellCancelled).not.toHaveBeenCalled()
+    expect(later).toHaveLength(0)
     vi.mocked(cancelBySigningIn).mockRejectedValue(new Error('db down'))
     await expect(passWithCode('123456')).resolves.toEqual({ passed: true })
     expect(error).toHaveBeenCalledOnce()
+  })
+
+  it('is cancelled all the same when nobody could be told', async () => {
+    works(true)
+    vi.mocked(cancelBySigningIn).mockResolvedValue('r1')
+    vi.mocked(tellCancelled).mockRejectedValue(new Error('offline'))
+    await expect(passWithCode('123456')).resolves.toEqual({ passed: true })
+    await runLater()
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      { userId: 'u1', errorName: 'Error' },
+      'A cancelled reset could not be told',
+    )
   })
 })

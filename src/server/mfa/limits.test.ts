@@ -52,10 +52,10 @@ describe('codeLimit', () => {
     ])
   })
 
-  it('counts tries at an emailed code apart too', async () => {
-    await codeLimit('email', 'u1')
+  it('counts tries at an emailed code apart too, for the session that asked for it', async () => {
+    await codeLimit('email', 's1')
     expect(limited.mock.lastCall).toEqual([
-      'mfa:email:u:u1',
+      'mfa:email:s:s1',
       { failClosed: true, limiter: emailCodeRatelimit },
     ])
   })

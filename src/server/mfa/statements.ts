@@ -17,10 +17,11 @@ export const bare = (column: PgColumn): SQL => sql`${sql.identifier(column.name)
 /** A write that returns `user_id` for the one row it accepted, or nothing. */
 export type Accepting = SQLWrapper
 
-/** SQL: this session passed its second step, or its owner has none to pass. */
-const mayAddSql = (userId: string, sessionId: string): SQL => sql`(not (${hasSecondStepSql(userId)})
-  or exists (select 1 from ${authSessions}
-    where ${authSessions.id} = ${sessionId} and ${authSessions.mfaPassedAt} is not null))`
+/** SQL: this session still stands, and passed its second step or its owner has none to pass. */
+const mayAddSql = (userId: string, sessionId: string): SQL => sql`exists (
+  select 1 from ${authSessions}
+  where ${authSessions.id} = ${sessionId} and ${authSessions.userId} = ${userId}
+    and (${authSessions.mfaPassedAt} is not null or not (${hasSecondStepSql(userId)})))`
 
 /** Marks this session's second step as passed, only if `accepting` accepted something of its owner's. */
 export async function passSession(accepting: Accepting, sessionId: string): Promise<boolean> {

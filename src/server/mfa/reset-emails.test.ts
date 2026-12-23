@@ -35,6 +35,12 @@ describe('the warning', () => {
     expect(text).toContain(`cancel it now:\n${LINK}`)
   })
 
+  it('never names a minute before it is ready', () => {
+    const inside = new Date(READY.getTime() + 1)
+    const { text } = warningEmail({ email: TO, timeZone: 'UTC' }, 'r1', inside, LINK)
+    expect(text).toContain('6:31')
+  })
+
   it('still goes out when the zone is unknown', () => {
     const { text } = warningEmail({ email: TO, timeZone: 'Mars/Olympus' }, 'r1', READY, LINK)
     expect(text).toContain('UTC')

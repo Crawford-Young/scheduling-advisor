@@ -2,7 +2,7 @@
 import { revalidatePath } from 'next/cache'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { auth, signOut } from '@/auth'
-import { securityActor } from '@/server/mfa/actor'
+import { securityActor, settingUpActor } from '@/server/mfa/actor'
 import {
   confirmAuthenticator,
   removeAuthenticator,
@@ -36,7 +36,7 @@ vi.mock('next/headers', () => ({
   ),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn(), signOut: vi.fn() }))
-vi.mock('@/server/mfa/actor', () => ({ securityActor: vi.fn() }))
+vi.mock('@/server/mfa/actor', () => ({ securityActor: vi.fn(), settingUpActor: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({
   confirmAuthenticator: vi.fn(),
   removeAuthenticator: vi.fn(),
@@ -67,42 +67,49 @@ const ADDED = { recoveryCodes: ['AAAA-BBBB'] }
 
 beforeEach(() => {
   vi.resetAllMocks()
-  vi.mocked(securityActor).mockResolvedValue({
-    id: 's1',
-    user: { id: 'u1', email: 'a@example.com' },
-  } as Awaited<ReturnType<typeof securityActor>>)
+  for (const guard of [securityActor, settingUpActor]) {
+    vi.mocked(guard).mockResolvedValue({
+      id: 's1',
+      user: { id: 'u1', email: 'a@example.com' },
+    } as Awaited<ReturnType<typeof securityActor>>)
+  }
   vi.mocked(sessionUserId).mockResolvedValue('u1')
 })
 
 describe('every change to how the account is signed in to', () => {
   const changes = [
-    ['startAddingPasskey', () => startAddingPasskey()],
-    ['addPasskey', () => addPasskey(ANSWER)],
-    ['deletePasskey', () => deletePasskey(PASSKEY_ID)],
-    ['startAddingAuthenticator', () => startAddingAuthenticator()],
-    ['addAuthenticator', () => addAuthenticator('123456')],
-    ['deleteAuthenticator', () => deleteAuthenticator()],
-    ['makeRecoveryCodes', () => makeRecoveryCodes()],
+    ['startAddingPasskey', () => startAddingPasskey(), settingUpActor],
+    ['addPasskey', () => addPasskey(ANSWER), settingUpActor],
+    ['deletePasskey', () => deletePasskey(PASSKEY_ID), securityActor],
+    ['startAddingAuthenticator', () => startAddingAuthenticator(), settingUpActor],
+    ['addAuthenticator', () => addAuthenticator('123456'), settingUpActor],
+    ['deleteAuthenticator', () => deleteAuthenticator(), securityActor],
+    ['makeRecoveryCodes', () => makeRecoveryCodes(), securityActor],
   ] as const
 
-  it.each(changes)('%s does nothing until the person has confirmed', async (_name, change) => {
-    for (const refusal of [{ confirm: '/login/verify' }, { error: 'Unauthorized' }]) {
-      vi.mocked(securityActor).mockResolvedValueOnce(refusal)
-      await expect(change()).resolves.toEqual(refusal)
-    }
-    expect(securityActor).toHaveBeenCalledWith(PAGE)
-    for (const write of [
-      startPasskeyRegistration,
-      finishPasskeyRegistration,
-      removePasskey,
-      startAuthenticator,
-      confirmAuthenticator,
-      removeAuthenticator,
-      replaceRecoveryCodes,
-    ]) {
-      expect(write).not.toHaveBeenCalled()
-    }
-  })
+  it.each(changes)(
+    '%s does nothing until the person has confirmed',
+    async (_name, change, guard) => {
+      for (const refusal of [{ confirm: '/login/verify' }, { error: 'Unauthorized' }]) {
+        vi.mocked(guard).mockResolvedValueOnce(refusal)
+        await expect(change()).resolves.toEqual(refusal)
+      }
+      expect(guard).toHaveBeenCalledWith(PAGE)
+      // Only adding one is open to somebody a reset left without any.
+      expect(guard === securityActor ? settingUpActor : securityActor).not.toHaveBeenCalled()
+      for (const write of [
+        startPasskeyRegistration,
+        finishPasskeyRegistration,
+        removePasskey,
+        startAuthenticator,
+        confirmAuthenticator,
+        removeAuthenticator,
+        replaceRecoveryCodes,
+      ]) {
+        expect(write).not.toHaveBeenCalled()
+      }
+    },
+  )
 })
 
 describe('passkeys', () => {

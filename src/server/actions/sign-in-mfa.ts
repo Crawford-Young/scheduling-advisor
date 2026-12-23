@@ -20,6 +20,7 @@ import { tellCancelled } from '@/server/mfa/reset-notices'
 import { spendRecoveryCode } from '@/server/mfa/statements'
 import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server'
 import { headers } from 'next/headers'
+import { after } from 'next/server'
 import { z } from 'zod'
 
 // Signing in with a passkey, and passing the second step (docs/agents/mfa.md).
@@ -127,13 +128,24 @@ async function passWith(
  * running, with its notice on every page.
  */
 async function stopReset(userId: string): Promise<void> {
-  try {
+  const device = deviceLabel((await headers()).get('user-agent'))
+  await orLog(userId, 'A sign-in could not cancel a reset', async () => {
     const cancelled = await cancelBySigningIn(userId)
     if (cancelled === null) return
-    const device = deviceLabel((await headers()).get('user-agent'))
-    await tellCancelled(userId, cancelled, { device })
+    // Nobody waits for an email to be let in.
+    after(() =>
+      orLog(userId, 'A cancelled reset could not be told', () =>
+        tellCancelled(userId, cancelled, { device }),
+      ),
+    )
+  })
+}
+
+async function orLog(userId: string, message: string, run: () => Promise<void>): Promise<void> {
+  try {
+    await run()
   } catch (error) {
-    logger.error({ userId, errorName: errorName(error) }, 'A sign-in could not cancel a reset')
+    logger.error({ userId, errorName: errorName(error) }, message)
   }
 }
 

@@ -33,6 +33,7 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 - **No warning, no reset.** `prepareReset` writes the row down not started, the warning email is sent, and only when the provider has taken it does `startReset` begin the 72 hours. Otherwise the row is dropped. Signed-in devices see `ResetNotice` in the app layout and get a push.
 - **Finishing** needs a new emailed code once the wait is over, and is possible for 7 days. After that the reset has lapsed. Nothing runs on a timer: the times are read when somebody comes back.
 - **`finishReset` is one statement**, all or nothing: the code is spent, every passkey, app and recovery code goes, every session and notification subscription ends, every calendar connection and connected app goes, and `users.must_set_up_mfa` is set. Sign-ins, events, goals and history stay. The grants at Google are revoked afterwards, in the background, with the tokens the statement answered.
+- **Nothing on its way in survives it.** The statement that adds a second step needs its session to still stand. Connecting a calendar, approving an app and turning on notifications each write first and then ask `stillSignedIn()` (`src/auth.ts`), and take back what they wrote when the answer is no. A new action that leaves something behind for later access does the same.
 - **After it, only `/login/setup` opens.** `must_set_up_mfa` makes every session of that person pending until a passkey or a confirmed app exists, and the statement that adds one clears it. `openSession().mustSetUp` says so.
 
 **Cancelling:**
@@ -45,7 +46,7 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 
 ## Limits
 
-`limits.ts` holds every key. Typed codes fail **closed** when the limiter is down: 30 tries per 15 minutes from an IP, then an allowance for the account: 5 for the app's codes, 300 for recovery codes. The two count apart, and a recovery code is 80 random bits, so its larger allowance costs nothing and a stranger with the Google sign-in cannot use it up to lock the owner out. Emailed codes have an allowance of their own beside their five tries each, and sending one is limited too (`docs/agents/account-email.md`). Passkey requests fail open: a signature is not guessed.
+`limits.ts` holds every key. Typed codes fail **closed** when the limiter is down: 30 tries per 15 minutes from an IP, then an allowance for the account: 5 for the app's codes, 300 for recovery codes. The two count apart, and a recovery code is 80 random bits, so its larger allowance costs nothing and a stranger with the Google sign-in cannot use it up to lock the owner out. Tries at an emailed code count for the session that asked for it, beside the five each code has, so nobody else can use them up; and sending one is limited too (`docs/agents/account-email.md`). Passkey requests fail open: a signature is not guessed.
 
 ## Screens
 
