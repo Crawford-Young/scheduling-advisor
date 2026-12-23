@@ -1,10 +1,10 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import {
-  writePendingProposals,
-  readPendingProposals,
-  clearPendingProposals,
+  forgetPending,
+  keepPendingHabit,
+  keepPendingProposal,
   readPendingHabits,
-  writePendingHabits,
+  readPendingProposals,
   type PendingHabit,
 } from './pending-proposals'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
@@ -84,33 +84,39 @@ describe('pending-proposals', () => {
     vi.unstubAllGlobals()
   })
 
-  describe('write → read round-trip', () => {
+  describe('keep, then read', () => {
     it('preserves all fields including recurrence metadata', () => {
-      writePendingProposals(CONVERSATION_A, [singleProposal, recurringProposal])
+      keepPendingProposal(CONVERSATION_A, singleProposal)
+      keepPendingProposal(CONVERSATION_A, recurringProposal)
       expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal, recurringProposal])
     })
 
     it('preserves the template blocks, colour and name', () => {
-      writePendingProposals(CONVERSATION_A, [templatedProposal])
+      keepPendingProposal(CONVERSATION_A, templatedProposal)
       expect(readPendingProposals(CONVERSATION_A)).toEqual([templatedProposal])
     })
 
     it('serializes under the conversation-scoped storage key', () => {
-      writePendingProposals(CONVERSATION_A, [singleProposal])
+      keepPendingProposal(CONVERSATION_A, singleProposal)
       expect(window.sessionStorage.getItem(STORAGE_KEY_A)).toBe(JSON.stringify([singleProposal]))
     })
   })
 
-  describe('writePendingProposals', () => {
-    it('writes nothing for an empty array (key stays absent)', () => {
-      writePendingProposals(CONVERSATION_A, [])
-      expect(window.sessionStorage.getItem(STORAGE_KEY_A)).toBeNull()
+  describe('keepPendingProposal', () => {
+    it('keeps one copy per card, the newest', () => {
+      keepPendingProposal(CONVERSATION_A, singleProposal)
+      keepPendingProposal(CONVERSATION_A, recurringProposal)
+      keepPendingProposal(CONVERSATION_A, { ...singleProposal, title: 'Dentist, moved' })
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([
+        recurringProposal,
+        { ...singleProposal, title: 'Dentist, moved' },
+      ])
     })
 
-    it('is a no-op under SSR (no window)', () => {
-      vi.stubGlobal('window', undefined)
-      // Guard returns before any storage access; nothing throws.
-      expect(() => writePendingProposals(CONVERSATION_A, [singleProposal])).not.toThrow()
+    it('replaces a stored value that cannot be read', () => {
+      window.sessionStorage.setItem(STORAGE_KEY_A, '{not valid json')
+      keepPendingProposal(CONVERSATION_A, singleProposal)
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal])
     })
   })
 
@@ -141,22 +147,20 @@ describe('pending-proposals', () => {
     })
   })
 
-  describe('clearPendingProposals', () => {
-    it('removes the key', () => {
-      writePendingProposals(CONVERSATION_A, [singleProposal])
-      clearPendingProposals(CONVERSATION_A)
-      expect(window.sessionStorage.getItem(STORAGE_KEY_A)).toBeNull()
-    })
-
-    it('is a no-op under SSR (no window)', () => {
-      vi.stubGlobal('window', undefined)
-      expect(() => clearPendingProposals(CONVERSATION_A)).not.toThrow()
+  describe('forgetPending', () => {
+    it('removes that card only, and the key with the last one', () => {
+      keepPendingProposal(CONVERSATION_A, singleProposal)
+      keepPendingProposal(CONVERSATION_A, recurringProposal)
+      forgetPending(CONVERSATION_A, 'call-1')
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([recurringProposal])
+      forgetPending(CONVERSATION_A, 'call-2')
+      expect(window.sessionStorage).toHaveLength(0)
     })
   })
 
   describe('keyed isolation', () => {
     it('does not surface conversation A proposals under conversation B', () => {
-      writePendingProposals(CONVERSATION_A, [singleProposal])
+      keepPendingProposal(CONVERSATION_A, singleProposal)
       expect(readPendingProposals(CONVERSATION_B)).toEqual([])
     })
   })
@@ -171,15 +175,10 @@ describe('pending habits', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it('carries the proposal and its series id, for that conversation only', () => {
-    writePendingHabits(CONVERSATION_A, [HABIT])
+    keepPendingHabit(CONVERSATION_A, HABIT)
     expect(readPendingHabits(CONVERSATION_A)).toEqual([HABIT])
     expect(readPendingHabits(CONVERSATION_B)).toEqual([])
     expect(readPendingProposals(CONVERSATION_A)).toEqual([])
-  })
-
-  it('writes nothing when no habit is pending', () => {
-    writePendingHabits(CONVERSATION_A, [])
-    expect(window.sessionStorage.getItem(KEY)).toBeNull()
   })
 
   it.each([
@@ -191,26 +190,28 @@ describe('pending habits', () => {
     expect(readPendingHabits(CONVERSATION_A)).toEqual([])
   })
 
-  it('is cleared with the events, so it comes back once', () => {
-    writePendingHabits(CONVERSATION_A, [HABIT])
-    clearPendingProposals(CONVERSATION_A)
+  it('is forgotten by its card id, apart from the events', () => {
+    keepPendingProposal(CONVERSATION_A, singleProposal)
+    keepPendingHabit(CONVERSATION_A, HABIT)
+    forgetPending(CONVERSATION_A, HABIT.toolCallId)
     expect(readPendingHabits(CONVERSATION_A)).toEqual([])
+    expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal])
   })
 
   it('does nothing under SSR', () => {
     vi.stubGlobal('window', undefined)
-    expect(() => writePendingHabits(CONVERSATION_A, [HABIT])).not.toThrow()
+    expect(() => keepPendingHabit(CONVERSATION_A, HABIT)).not.toThrow()
     expect(readPendingHabits(CONVERSATION_A)).toEqual([])
   })
 })
 
 describe('session storage that cannot be used', () => {
   function expectNothingThrows(): void {
-    expect(() => writePendingProposals(CONVERSATION_A, [singleProposal])).not.toThrow()
-    expect(() => writePendingHabits(CONVERSATION_A, [HABIT])).not.toThrow()
+    expect(() => keepPendingProposal(CONVERSATION_A, singleProposal)).not.toThrow()
+    expect(() => keepPendingHabit(CONVERSATION_A, HABIT)).not.toThrow()
     expect(readPendingProposals(CONVERSATION_A)).toEqual([])
     expect(readPendingHabits(CONVERSATION_A)).toEqual([])
-    expect(() => clearPendingProposals(CONVERSATION_A)).not.toThrow()
+    expect(() => forgetPending(CONVERSATION_A, 'call-1')).not.toThrow()
   }
 
   beforeEach(() => {

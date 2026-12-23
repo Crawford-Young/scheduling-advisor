@@ -135,6 +135,13 @@ describe('habit proposal card: what it shows', () => {
     expect(await screen.findByText('Starts 2026-01-05 · 8 weeks')).toBeInTheDocument()
   })
 
+  it('keeps a number on the same line as the word it counts', async () => {
+    const { container } = draw({ ...HABIT, weeks: 8 })
+    await screen.findByRole('button', CONFIRM)
+    expect(container.textContent).toContain('3\u00a0a\u00a0week')
+    expect(container.textContent).toContain('8\u00a0weeks')
+  })
+
   it('shows each session with its day, date, time, own title and block lines', async () => {
     const { container } = draw()
     await screen.findByRole('button', CONFIRM)

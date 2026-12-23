@@ -2,7 +2,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useChat } from '@ai-sdk/react'
-import { APICallError, DefaultChatTransport } from 'ai'
+import { APICallError, DefaultChatTransport, isToolUIPart } from 'ai'
 import type { UIMessage } from 'ai'
 import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
 import type { PendingHabit } from '@/lib/chat/pending-proposals'
@@ -73,9 +73,10 @@ export interface ChatSurfaceProps {
     date?: string,
     time?: string,
   ) => void
-  /** A habit card opened; `onEventResolved` tells when it is decided. */
+  /** A habit card opened; `onEventResolved` tells when it is decided or dropped. */
   readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
+  /** A card is no longer open: answered, or gone with a failed or refused reply ('denied'). */
   readonly onEventResolved?: (
     toolCallId: string,
     outcome: 'confirmed' | 'denied',
@@ -247,9 +248,14 @@ export function ChatSurface({
         // The server stores neither a failed turn (#335) nor a refused one, so
         // drop any partial text that streamed before it; Retry then resends the
         // same user turn. A failure shows useChat's own error row.
-        if (finished.at(-1)?.role === 'assistant') {
+        const dropped = finished.at(-1)
+        if (dropped?.role === 'assistant') {
           kept = finished.slice(0, -1)
           setMessages(kept)
+          // Its cards go with it, so the host must not carry them on.
+          for (const part of dropped.parts) {
+            if (isToolUIPart(part)) onEventResolved?.(part.toolCallId, 'denied')
+          }
         }
       }
       setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)

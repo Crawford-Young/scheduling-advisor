@@ -345,6 +345,35 @@ test.describe('Cy proposes a habit', () => {
     expect(await eventsOfUser(owner.id)).toHaveLength(6)
   })
 
+  test('a carried card left undecided is there on the next visit, and gone once decided', async ({
+    page,
+    owner,
+  }) => {
+    const panel = await proposeInPopup(page)
+    await expand(page, panel, owner)
+    await expect(confirmButton(page)).toHaveCount(1)
+
+    // Away and back inside the app, then by a reload.
+    await page.goBack()
+    await page.waitForURL('**/events')
+    await expect(confirmButton(page)).toHaveCount(0)
+    await page.goForward()
+    await page.waitForURL(`**/chat/${owner.conversationId}`)
+    await expect(confirmButton(page)).toHaveCount(1)
+    await page.reload()
+    await expect(confirmButton(page)).toHaveCount(1)
+    expect(await habitsOfUser(owner.id)).toEqual([])
+
+    await confirmButton(page).click()
+    await expect(added(page)).toBeVisible()
+    await page.reload()
+    // The composer takes text only once hydrated, and a carried card is drawn on mount.
+    await page.getByRole('textbox', { name: 'Message Cy' }).fill('Thanks')
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
+    await expect(confirmButton(page)).toHaveCount(0)
+    expect(await habitsOfUser(owner.id)).toHaveLength(1)
+  })
+
   test('a card answered in the popup does not come back open after Expand', async ({
     page,
     owner,
@@ -451,29 +480,37 @@ test.describe('Cy proposes a habit', () => {
     await expect(page.getByText(MEDICAL_LINE)).toBeVisible()
 
     const sideways = await denyButton(page).evaluate((deny, lastLine) => {
-      let card: HTMLElement = deny as HTMLElement
-      while (!card.textContent?.includes(lastLine)) card = card.parentElement!
-      const box = card.getBoundingClientRect()
+      let content: HTMLElement = deny as HTMLElement
+      while (!content.textContent?.includes(lastLine)) content = content.parentElement!
+      let card = content
+      while (getComputedStyle(card).borderLeftWidth === '0px') card = card.parentElement!
       const log = card.closest('[data-testid="chat-scroll"]')!
       const page = document.documentElement
       // What is drawn, by its own boxes: the card's scrollWidth also counts the
       // invisible hit area that reaches a few pixels past the Deny circle.
-      const outside = (node: Element | Range): boolean =>
+      // Text keeps to the content column. A "Show plan" button reaches into the
+      // card's padding on purpose (its arrow lines up with the text), so boxes
+      // are held to the card's own edge.
+      const outside = (node: Element | Range, box: DOMRect): boolean =>
         [...node.getClientRects()].some(
           ({ left, right, width }) => width > 0 && (left < box.left - 1 || right > box.right + 1),
         )
+      const column = content.getBoundingClientRect()
+      const edge = card.getBoundingClientRect()
       const texts: string[] = []
       const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT)
       while (walker.nextNode()) {
         const range = document.createRange()
         range.selectNodeContents(walker.currentNode)
-        if (outside(range)) texts.push(walker.currentNode.textContent ?? '')
+        if (outside(range, column)) texts.push(walker.currentNode.textContent ?? '')
       }
       return {
         page: page.scrollWidth - page.clientWidth,
         log: log.scrollWidth - log.clientWidth,
         texts,
-        boxes: [...card.querySelectorAll('*')].filter(outside).map((el) => el.outerHTML),
+        boxes: [...card.querySelectorAll('*')]
+          .filter((el) => outside(el, edge))
+          .map((el) => el.outerHTML),
       }
     }, MEDICAL_LINE)
     expect(sideways).toEqual({ page: 0, log: 0, texts: [], boxes: [] })

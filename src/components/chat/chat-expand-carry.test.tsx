@@ -10,9 +10,9 @@ import type { ChatSurface as RealChatSurface } from '@/components/chat/chat-surf
 const { createSeriesMock, createEventMock, nav } = vi.hoisted(() => ({
   createSeriesMock: vi.fn(),
   createEventMock: vi.fn(),
-  // `live`: the reply's tool parts are on screen. They are never stored, so after
-  // the first Expand only a carried card can draw.
-  nav: { path: '/dashboard', live: true, latest: 'conv-1' },
+  // `live`: which reply's tool parts are on screen, if any. They are never stored,
+  // so once the popup or /chat closes only a carried card can draw.
+  nav: { path: '/dashboard', live: 'first' as 'first' | 'second' | null, latest: 'conv-1' },
 }))
 
 vi.mock('@/components/cards/schedule-suggestion', () => ({ ScheduleSuggestion: () => null }))
@@ -50,13 +50,22 @@ vi.mock('@/components/chat/schedule-panel', () => ({ SchedulePanel: () => null }
 vi.mock('@/components/chat/chat-surface', async () => {
   const { ToolResultRenderer, ProposeEventResult, ProposeHabitResult } =
     await import('@/components/chat/tool-result-renderer')
-  const habit = {
-    title: 'Reading',
+  const habit = (title: string): object => ({
+    title,
     date: '2027-01-04',
     weeklyTarget: 1,
     sessions: [{ day: 'Mon', date: '2027-01-04', start: '21:00', end: '21:20', minutes: 20 }],
+  })
+  const event = (title: string): object => ({
+    title,
+    date: '2027-01-05',
+    start: '14:00',
+    end: '15:00',
+  })
+  const replies = {
+    first: { h1: habit('Reading'), e1: event('Dentist') },
+    second: { h2: habit('Stretching'), e2: event('Haircut') },
   }
-  const event = { title: 'Dentist', date: '2027-01-05', start: '14:00', end: '15:00' }
   return {
     ChatSurface: ({
       carriedHabits = [],
@@ -66,20 +75,20 @@ vi.mock('@/components/chat/chat-surface', async () => {
       onHabitProposed,
     }: React.ComponentProps<typeof RealChatSurface>) => (
       <div>
-        {nav.live && (
-          <>
+        {nav.live !== null &&
+          Object.entries(replies[nav.live]).map(([toolCallId, result]) => (
             <ToolResultRenderer
-              toolInvocation={{ toolCallId: 'h1', toolName: 'proposeHabit', result: habit }}
+              key={toolCallId}
+              toolInvocation={{
+                toolCallId,
+                toolName: toolCallId.startsWith('h') ? 'proposeHabit' : 'proposeEvent',
+                result,
+              }}
               onHabitProposed={onHabitProposed}
-              onEventResolved={onEventResolved}
-            />
-            <ToolResultRenderer
-              toolInvocation={{ toolCallId: 'e1', toolName: 'proposeEvent', result: event }}
               onEventProposed={onEventProposed}
               onEventResolved={onEventResolved}
             />
-          </>
-        )}
+          ))}
         {carriedHabits.map((carried) => (
           <ProposeHabitResult
             key={carried.toolCallId}
@@ -143,16 +152,28 @@ async function press(name: string): Promise<void> {
   })
 }
 
-async function openPopup(view: View): Promise<void> {
-  nav.path = '/dashboard'
+async function visit(view: View, path: string): Promise<void> {
+  nav.path = path
   await act(async () => view.rerender(<App />))
+}
+
+async function openPopup(view: View): Promise<void> {
+  await visit(view, '/dashboard')
   await press('Open Cy')
 }
 
 async function expand(view: View): Promise<void> {
   await press('Expand to full chat')
-  nav.live = false
-  await act(async () => view.rerender(<App />))
+  nav.live = null
+  await visit(view, nav.path)
+}
+
+/** The titles of the cards still open, each as often as it is drawn. */
+function openCards(): string[] {
+  return screen
+    .queryAllByRole('button', { name: /^Confirm: / })
+    .map((button) => button.getAttribute('aria-label')!.replace('Confirm: ', ''))
+    .sort()
 }
 
 /** Proposes both cards in the popup and carries them, still open, to /chat. */
@@ -184,7 +205,7 @@ async function decide(title: string, answer: 'denied' | 'confirmed'): Promise<vo
 
 beforeEach(() => {
   nav.path = '/dashboard'
-  nav.live = true
+  nav.live = 'first'
   nav.latest = 'conv-1'
   window.sessionStorage.clear()
   createSeriesMock.mockReset().mockResolvedValue({ data: { id: 'series-1' } })
@@ -216,6 +237,91 @@ describe.each(CARDS)('a carried $kind card decided on /chat', ({ title }) => {
     await expand(view)
     expect(nav.path).toBe('/chat/conv-2')
     expect(screen.queryByRole('button', { name: `Confirm: ${title}` })).toBeNull()
+  })
+})
+
+describe.each(CARDS)('a carried $kind card left undecided on /chat', ({ title }) => {
+  it('is there once on every later visit, until it is decided', async () => {
+    const view = await carryBoth()
+    for (let visits = 0; visits < 2; visits += 1) {
+      await visit(view, '/dashboard')
+      await visit(view, '/chat/conv-1')
+      expect(openCards()).toEqual(['Dentist', 'Reading'])
+    }
+    await decide(title, 'denied')
+    await visit(view, '/dashboard')
+    await visit(view, '/chat/conv-1')
+    expect(openCards()).toEqual(['Dentist', 'Reading'].filter((other) => other !== title))
+  })
+
+  it('stays gone when its answer lands after the person has left /chat', async () => {
+    let answer!: (value: { readonly data: { readonly id: string } }) => void
+    const slow = new Promise((resolve) => {
+      answer = resolve
+    })
+    createSeriesMock.mockReturnValue(slow)
+    createEventMock.mockReturnValue(slow)
+    const view = await carryBoth()
+    await press(`Confirm: ${title}`)
+    await visit(view, '/dashboard')
+    await act(async () => answer({ data: { id: 'made-1' } }))
+    await visit(view, '/chat/conv-1')
+    expect(openCards()).not.toContain(title)
+  })
+})
+
+describe('a habit card carried to /chat', () => {
+  it('sends the same series id after another visit', async () => {
+    createSeriesMock.mockRejectedValueOnce(new Error('answer lost'))
+    const view = await carryBoth()
+    await press('Confirm: Reading')
+    await visit(view, '/dashboard')
+    await visit(view, '/chat/conv-1')
+    await press('Confirm: Reading')
+    const ids = createSeriesMock.mock.calls.map(([input]) => (input as { id: string }).id)
+    expect(ids).toHaveLength(2)
+    expect(ids[1]).toBe(ids[0])
+  })
+})
+
+describe('cards of more than one reply', () => {
+  it('adds the cards of a second Expand to those still open', async () => {
+    const view = await carryBoth()
+    nav.live = 'second'
+    await openPopup(view)
+    await screen.findByRole('button', { name: 'Confirm: Haircut' })
+    await expand(view)
+    expect(openCards()).toEqual(['Dentist', 'Haircut', 'Reading', 'Stretching'])
+  })
+
+  it('keeps the cards of an Expand /chat never showed', async () => {
+    const view = render(<App />)
+    await openPopup(view)
+    await screen.findByRole('button', { name: 'Confirm: Reading' })
+    // The person goes elsewhere before /chat draws.
+    await press('Expand to full chat')
+    nav.live = 'second'
+    await openPopup(view)
+    await screen.findByRole('button', { name: 'Confirm: Haircut' })
+    await expand(view)
+    expect(openCards()).toEqual(['Dentist', 'Haircut', 'Reading', 'Stretching'])
+  })
+})
+
+describe('cards and the conversation they belong to', () => {
+  it('leaves the cards of a closed popup with their own conversation', async () => {
+    const view = render(<App />)
+    await openPopup(view)
+    await screen.findByRole('button', { name: 'Confirm: Reading' })
+    await press('Close panel')
+    nav.live = null
+    nav.latest = 'conv-2'
+    await openPopup(view)
+    await expand(view)
+    expect(nav.path).toBe('/chat/conv-2')
+    expect(openCards()).toEqual([])
+    await visit(view, '/chat/conv-1')
+    expect(openCards()).toEqual(['Dentist', 'Reading'])
   })
 })
 

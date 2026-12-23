@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
-import { readPendingHabits, type PendingHabit } from '@/lib/chat/pending-proposals'
+import {
+  readPendingHabits,
+  readPendingProposals,
+  type PendingHabit,
+} from '@/lib/chat/pending-proposals'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
@@ -1193,8 +1197,8 @@ describe('ChatPopup', () => {
       expect(readPendingHabits('conv-1')).toEqual([])
     })
 
-    // /chat owns a carried card: it was read and cleared there, and decided there.
-    it('hands each card over once: a second Expand carries nothing', async () => {
+    // /chat takes a decided card out of storage; the popup must not put it back.
+    it('keeps no copy of its own: a second Expand does not bring back a decided card', async () => {
       await openWithConversation()
       fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
       fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
@@ -1209,16 +1213,30 @@ describe('ChatPopup', () => {
       expect(window.sessionStorage).toHaveLength(0)
     })
 
-    it('forgets an undecided habit on New chat', async () => {
+    it('keeps the cards of a chat just started under the conversation it made', async () => {
+      render(<ChatPopup />)
+      openFab()
+      fireEvent.click(await screen.findByRole('button', { name: 'ensure' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('new-conv'),
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
+      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
+      expect(readPendingProposals('new-conv')).toEqual([PROPOSAL_A])
+      expect(readPendingHabits('new-conv')).toEqual([HABIT])
+    })
+
+    it('leaves an undecided habit with its own conversation on New chat', async () => {
       await openWithConversation()
       fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
       fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
       fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
       await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/chat/new-conv'))
       expect(readPendingHabits('new-conv')).toEqual([])
+      expect(readPendingHabits('conv-1')).toEqual([HABIT])
     })
 
-    it('clears the pending set on New chat, so a later expand writes nothing', async () => {
+    it('leaves an undecided event with its own conversation on New chat', async () => {
       await openWithConversation()
 
       fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
@@ -1229,8 +1247,8 @@ describe('ChatPopup', () => {
       await waitFor(() => {
         expect(pushMock).toHaveBeenCalledWith('/chat/new-conv')
       })
-      expect(window.sessionStorage.getItem('chat-pending-proposals:new-conv')).toBeNull()
-      expect(window.sessionStorage.getItem(KEY_CONV_1)).toBeNull()
+      expect(readPendingProposals('new-conv')).toEqual([])
+      expect(readPendingProposals('conv-1')).toEqual([PROPOSAL_A])
     })
   })
 

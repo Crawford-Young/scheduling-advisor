@@ -9,7 +9,13 @@ import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent, EventProposal, CreatedEvent } from './tool-result-renderer'
 import type { ScheduleState } from './schedule-panel'
 import type { ModelTier } from '@/lib/chat/model-tiers'
-import { writePendingHabits, type PendingHabit } from '@/lib/chat/pending-proposals'
+import {
+  keepPendingHabit,
+  keepPendingProposal,
+  readPendingHabits,
+  readPendingProposals,
+  type PendingHabit,
+} from '@/lib/chat/pending-proposals'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 
 const pushMock = vi.fn()
@@ -331,6 +337,16 @@ describe('FullPageChatLayout', () => {
       start: '14:00',
       end: '15:00',
     }
+    const carriedHabit: PendingHabit = {
+      toolCallId: 'call-h',
+      seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+      proposal: {
+        title: 'Evening reading',
+        date: '2026-01-05',
+        weeklyTarget: 1,
+        sessions: [{ day: 'Mon', date: '2026-01-05', start: '21:00', end: '21:20', minutes: 20 }],
+      },
+    }
 
     it('hydrates carried proposals from sessionStorage and passes them to the left-panel ChatSurface', () => {
       window.sessionStorage.setItem(KEY_CONV_1, JSON.stringify([carried]))
@@ -339,30 +355,31 @@ describe('FullPageChatLayout', () => {
       expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-carried-count', '1')
     })
 
-    it('hands a carried habit to the left panel once, with its series id', () => {
-      const habit: PendingHabit = {
-        toolCallId: 'call-h',
-        seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
-        proposal: {
-          title: 'Evening reading',
-          date: '2026-01-05',
-          weeklyTarget: 1,
-          sessions: [{ day: 'Mon', date: '2026-01-05', start: '21:00', end: '21:20', minutes: 20 }],
-        },
-      }
-      writePendingHabits('conv-1', [habit])
-      const first = renderLayout()
-      expect(capturedCarriedHabits).toEqual([habit])
-      first.unmount()
+    it('hands a carried habit to the left panel with its series id', () => {
+      keepPendingHabit('conv-1', carriedHabit)
       renderLayout()
-      expect(capturedCarriedHabits).toEqual([])
+      expect(capturedCarriedHabits).toEqual([carriedHabit])
     })
 
-    it('clears the sessionStorage key once hydrated (one-shot handoff)', () => {
-      window.sessionStorage.setItem(KEY_CONV_1, JSON.stringify([carried]))
-      renderLayout()
-      expect(window.sessionStorage.getItem(KEY_CONV_1)).toBeNull()
-    })
+    it.each(['confirmed', 'denied'] as const)(
+      'keeps each carried card stored until it is %s',
+      (outcome) => {
+        keepPendingProposal('conv-1', carried)
+        keepPendingHabit('conv-1', carriedHabit)
+        renderLayout()
+        expect(readPendingProposals('conv-1')).toEqual([carried])
+        expect(readPendingHabits('conv-1')).toEqual([carriedHabit])
+
+        act(() => capturedOnEventResolved?.('call-1', outcome))
+        expect(readPendingProposals('conv-1')).toEqual([])
+        expect(readPendingHabits('conv-1')).toEqual([carriedHabit])
+        // The decided card stays on screen with its outcome until the page is left.
+        expect(capturedCarriedProposals).toEqual([carried])
+
+        act(() => capturedOnEventResolved?.('call-h', outcome))
+        expect(readPendingHabits('conv-1')).toEqual([])
+      },
+    )
 
     it('passes no carried proposals when the key is absent', () => {
       renderLayout()
@@ -377,30 +394,18 @@ describe('FullPageChatLayout', () => {
       expect(window.sessionStorage.getItem('chat-pending-proposals:other')).not.toBeNull()
     })
 
-    it('hydrates only once — a later conversation id change does not re-read the handoff', () => {
-      window.sessionStorage.setItem(KEY_CONV_1, JSON.stringify([carried]))
-      const { rerender } = render(
-        <FullPageChatLayout
-          conversation={conversation}
-          initialMessages={initialMessages}
-          tokenBalance={42}
-        />,
+    it('shows each card once under StrictMode', () => {
+      keepPendingProposal('conv-1', carried)
+      render(
+        <React.StrictMode>
+          <FullPageChatLayout
+            conversation={conversation}
+            initialMessages={initialMessages}
+            tokenBalance={42}
+          />
+        </React.StrictMode>,
       )
       expect(capturedCarriedProposals).toEqual([carried])
-
-      // A second conversation's handoff must be left untouched once hydrated — the
-      // ref guard short-circuits the re-run the deps change would otherwise trigger.
-      const KEY_CONV_2 = 'chat-pending-proposals:conv-2'
-      window.sessionStorage.setItem(KEY_CONV_2, JSON.stringify([carried]))
-      rerender(
-        <FullPageChatLayout
-          conversation={{ ...conversation, id: 'conv-2' }}
-          initialMessages={initialMessages}
-          tokenBalance={42}
-        />,
-      )
-      expect(capturedCarriedProposals).toEqual([carried])
-      expect(window.sessionStorage.getItem(KEY_CONV_2)).not.toBeNull()
     })
   })
 

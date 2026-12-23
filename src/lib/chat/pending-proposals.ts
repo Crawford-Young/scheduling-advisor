@@ -4,12 +4,14 @@ import { dayOfWeekSchema, recurrenceFrequencySchema } from '@/lib/chat/weekdays'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 
-// One-shot sessionStorage handoff for pending event and habit proposals across the chat
-// popup → /chat "Expand" navigation. Persisted chat history is text-only (the
-// proposeEvent tool blocks are deliberately never stored — dangling tool_use
-// blocks 400 the Anthropic API), so an unresolved ✓/✗ card would be lost on
-// expand. This carries the live card across the reload without persisting any
-// tool block. Keyed by conversation id; the /chat surface reads then clears once.
+// The undecided event and habit cards of each conversation, in sessionStorage:
+// the one record of them that outlives the chat view they were proposed in.
+// Persisted chat history is text-only (the proposeEvent tool blocks are
+// deliberately never stored: dangling tool_use blocks 400 the Anthropic API), so
+// without it an unresolved card is lost when the popup closes or expands to
+// /chat. The popup keeps a card here as it opens, /chat draws what is kept for
+// its conversation on every visit, and a card leaves only when it is decided or
+// its reply is dropped.
 const STORAGE_KEY_PREFIX = 'chat-pending-proposals:'
 const HABITS_KEY_PREFIX = 'chat-pending-habits:'
 
@@ -46,40 +48,41 @@ function readStored(key: string): unknown {
   }
 }
 
-function writeStored(key: string, value: unknown): void {
+interface PendingCard {
+  readonly toolCallId: string
+}
+
+function writeStored(key: string, cards: readonly PendingCard[]): void {
   try {
-    window.sessionStorage.setItem(key, JSON.stringify(value))
+    if (cards.length === 0) window.sessionStorage.removeItem(key)
+    else window.sessionStorage.setItem(key, JSON.stringify(cards))
   } catch {
     // Blocked or full: nothing is carried.
   }
 }
 
-function removeStored(key: string): void {
-  try {
-    window.sessionStorage.removeItem(key)
-  } catch {
-    // Blocked: nothing was stored either.
-  }
-}
-
-function storageKey(conversationId: string): string {
+function eventsKey(conversationId: string): string {
   return `${STORAGE_KEY_PREFIX}${conversationId}`
 }
 
-/** Serialize unresolved proposals for `conversationId`. No-op under SSR or when empty. */
-export function writePendingProposals(
-  conversationId: string,
-  proposals: readonly EventProposal[],
-): void {
-  if (typeof window === 'undefined') return
-  if (proposals.length === 0) return
-  writeStored(storageKey(conversationId), proposals)
+function habitsKey(conversationId: string): string {
+  return `${HABITS_KEY_PREFIX}${conversationId}`
 }
 
-/** Read the carried proposals for `conversationId`. Returns [] under SSR, absent key, or invalid data. Does NOT delete. */
+/** Everything in `cards` but `toolCallId`. */
+function without<T extends PendingCard>(cards: readonly T[], toolCallId: string): readonly T[] {
+  return cards.filter((card) => card.toolCallId !== toolCallId)
+}
+
+/** Keep an undecided event card for its conversation, in place of an older copy of it. */
+export function keepPendingProposal(conversationId: string, proposal: EventProposal): void {
+  const others = without(readPendingProposals(conversationId), proposal.toolCallId)
+  writeStored(eventsKey(conversationId), [...others, proposal])
+}
+
+/** The undecided event cards of `conversationId`; [] under SSR, with none kept, or for invalid data. */
 export function readPendingProposals(conversationId: string): readonly EventProposal[] {
-  if (typeof window === 'undefined') return []
-  const parsed = pendingProposalsSchema.safeParse(readStored(storageKey(conversationId)))
+  const parsed = pendingProposalsSchema.safeParse(readStored(eventsKey(conversationId)))
   return parsed.success ? parsed.data : []
 }
 
@@ -107,22 +110,20 @@ const pendingHabitsSchema = z.array(
   }),
 )
 
-/** Serialize undecided habits for `conversationId`. No-op under SSR or when empty. */
-export function writePendingHabits(conversationId: string, habits: readonly PendingHabit[]): void {
-  if (typeof window === 'undefined' || habits.length === 0) return
-  writeStored(`${HABITS_KEY_PREFIX}${conversationId}`, habits)
+/** Keep an undecided habit card for its conversation, in place of an older copy of it. */
+export function keepPendingHabit(conversationId: string, habit: PendingHabit): void {
+  const others = without(readPendingHabits(conversationId), habit.toolCallId)
+  writeStored(habitsKey(conversationId), [...others, habit])
 }
 
-/** Read the carried habits, by the same rules as the events. */
+/** The undecided habit cards, by the same rules as the events. */
 export function readPendingHabits(conversationId: string): readonly PendingHabit[] {
-  if (typeof window === 'undefined') return []
-  const parsed = pendingHabitsSchema.safeParse(readStored(`${HABITS_KEY_PREFIX}${conversationId}`))
+  const parsed = pendingHabitsSchema.safeParse(readStored(habitsKey(conversationId)))
   return parsed.success ? parsed.data : []
 }
 
-/** Remove the carried proposals, events and habits, for `conversationId`. No-op under SSR. */
-export function clearPendingProposals(conversationId: string): void {
-  if (typeof window === 'undefined') return
-  removeStored(storageKey(conversationId))
-  removeStored(`${HABITS_KEY_PREFIX}${conversationId}`)
+/** Drop a card, event or habit, that was decided or whose reply was dropped. */
+export function forgetPending(conversationId: string, toolCallId: string): void {
+  writeStored(eventsKey(conversationId), without(readPendingProposals(conversationId), toolCallId))
+  writeStored(habitsKey(conversationId), without(readPendingHabits(conversationId), toolCallId))
 }

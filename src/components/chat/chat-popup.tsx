@@ -21,8 +21,9 @@ import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
 import {
-  writePendingHabits,
-  writePendingProposals,
+  forgetPending,
+  keepPendingHabit,
+  keepPendingProposal,
   type PendingHabit,
 } from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
@@ -81,10 +82,6 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // #899, #872: the latest conversation's reply was still being generated
   // when the panel loaded (a reload mid-reply, cybond-specs#48).
   const [awaitingReply, setAwaitingReply] = React.useState(false)
-  // Unresolved proposals keyed by toolCallId — a ref (no re-render needed; read
-  // only at expand time to hand off to /chat via sessionStorage).
-  const pendingProposalsRef = React.useRef<Map<string, EventProposal>>(new Map())
-  const pendingHabitsRef = React.useRef<Map<string, PendingHabit>>(new Map())
   const { fabStyle, panelStyle, handlers: fabHandlers, consumeDrag } = useFabPosition()
   const fabWrapperRef = React.useRef<HTMLDivElement>(null)
   const wasOpenRef = React.useRef(false)
@@ -285,37 +282,28 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     setMessages([])
     setAwaitingReply(false)
     setPrefill(undefined)
-    // A New chat abandons any pending proposal from the prior conversation.
-    pendingProposalsRef.current = new Map()
-    pendingHabitsRef.current = new Map()
     setSurfaceKey((key) => key + 1)
   }
 
   async function handleExpand(): Promise<void> {
     const id = conversation?.id ?? (await createConversation('general', model)).id
-    // Hand the still-unresolved proposals off to /chat before navigating; the
-    // reloaded conversation is text-only, so /chat re-renders these as cards.
-    writePendingProposals(id, [...pendingProposalsRef.current.values()])
-    writePendingHabits(id, [...pendingHabitsRef.current.values()])
-    // /chat owns these cards now and its answers never reach this popup, which
-    // stays mounted: a card kept here would come back open on the next Expand.
-    pendingProposalsRef.current = new Map()
-    pendingHabitsRef.current = new Map()
     setIsOpen(false)
     router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
   }
 
+  // Undecided cards go straight to their own conversation's record, which /chat
+  // draws from: a copy here would outlive what is decided there. A card comes
+  // with a reply, so its conversation always exists by then.
   function handleHabitProposed(habit: PendingHabit): void {
-    pendingHabitsRef.current.set(habit.toolCallId, habit)
+    if (conversation) keepPendingHabit(conversation.id, habit)
   }
 
   function handleEventProposed(proposal: EventProposal): void {
-    pendingProposalsRef.current.set(proposal.toolCallId, proposal)
+    if (conversation) keepPendingProposal(conversation.id, proposal)
   }
 
   function handleEventResolved(toolCallId: string): void {
-    pendingProposalsRef.current.delete(toolCallId)
-    pendingHabitsRef.current.delete(toolCallId)
+    if (conversation) forgetPending(conversation.id, toolCallId)
   }
 
   function handleModelChange(tier: ModelTier): void {

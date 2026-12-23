@@ -11,7 +11,7 @@ import type { ConversationRow, ConversationTitle } from '@/server/queries/conver
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { setConversationModel } from '@/server/actions/conversations'
 import {
-  clearPendingProposals,
+  forgetPending,
   readPendingHabits,
   readPendingProposals,
   type PendingHabit,
@@ -156,28 +156,20 @@ export function FullPageChatLayout({
   // fresh events prop — it renders only from internal state seeded once per token
   // identity (AGENTS.md WeekCalendarView resyncToken entry).
   const [resyncToken, setResyncToken] = React.useState(0)
-  // Proposals carried across the popup → /chat expand handoff. Read once on mount
-  // (never a useState initializer — reading sessionStorage during render diverges
-  // from SSR and triggers a hydration mismatch, the fab-hydration trap). The ref
-  // guard keeps StrictMode's dev double-invoke from dropping the carried set.
+  // The conversation's undecided cards from the popup, read after mount (never a
+  // useState initializer: reading sessionStorage during render diverges from SSR
+  // and triggers a hydration mismatch, the fab-hydration trap). They stay stored
+  // until decided, so a later visit draws them again. A card decided here keeps
+  // its place on screen, with its outcome, until the page is left.
   const [carriedHabits, setCarriedHabits] = React.useState<readonly PendingHabit[]>([])
   const [carriedProposals, setCarriedProposals] = React.useState<readonly EventProposal[]>([])
-  const hydratedRef = React.useRef(false)
 
   React.useEffect(() => {
-    if (hydratedRef.current) return
-    hydratedRef.current = true
-    const carried = readPendingProposals(conversationId)
-    const habits = readPendingHabits(conversationId)
-    // Deliberate post-mount browser read (sessionStorage). Reading during render
-    // would diverge from the server render (window undefined there) and trigger a
-    // hydration mismatch that drops the carried proposals — the fab-hydration
-    // trap. The single extra render is the accepted empty->carried settle, so the
+    // The single extra render is the accepted empty->carried settle, so the
     // set-state-in-effect guidance is waived here.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (carried.length) setCarriedProposals(carried)
-    if (habits.length) setCarriedHabits(habits)
-    clearPendingProposals(conversationId)
+    setCarriedProposals(readPendingProposals(conversationId))
+    setCarriedHabits(readPendingHabits(conversationId))
   }, [conversationId])
 
   function bumpResync(): void {
@@ -257,6 +249,7 @@ export function FullPageChatLayout({
     outcome: 'confirmed' | 'denied',
     created?: CreatedEvent,
   ): void {
+    forgetPending(conversationId, toolCallId)
     setScheduleState((prev) => {
       const withoutGhost = prev.events.filter((e) => e.id !== toolCallId)
       if (outcome === 'confirmed' && created) {

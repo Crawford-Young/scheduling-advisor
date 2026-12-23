@@ -139,12 +139,14 @@ function PlanDisclosure({ habitTitle, days, plan }: PlanDisclosureProps): React.
         aria-expanded={open}
         aria-controls={regionId}
         onClick={() => setOpen(!open)}
-        className="h-auto min-h-6 max-w-full justify-start text-left whitespace-normal"
+        // The margin takes back the padding and the icon's own, so the arrow
+        // starts level with the sessions above.
+        className="-ml-4 h-auto min-h-6 max-w-full justify-start text-left whitespace-normal"
       >
         <ChevronDown aria-hidden="true" className={cn('h-4 w-4 shrink-0', open && 'rotate-180')} />
         {label}
       </Button>
-      <div id={regionId} hidden={!open} className="mt-2">
+      <div id={regionId} hidden={!open} className="my-2">
         {open && <ReadOnlyPlan plan={plan} />}
       </div>
     </div>
@@ -195,10 +197,10 @@ export function HabitProposalCard({
         <>
           <p className="text-card-foreground text-sm font-medium break-words">{title}</p>
           <p className="text-muted-foreground mt-0.5 text-xs">
-            {`Habit · ${formatWeekdays(sessions.map(({ day }) => day))} · ${weeklyTarget} a week`}
+            {`Habit · ${formatWeekdays(sessions.map(({ day }) => day))} · ${weeklyTarget}\u00a0a\u00a0week`}
           </p>
           <p className="text-muted-foreground mt-0.5 text-xs">
-            {`Starts ${date}${weeks === undefined ? '' : ` · ${weeks} weeks`}`}
+            {`Starts ${date}${weeks === undefined ? '' : ` · ${weeks}\u00a0weeks`}`}
           </p>
           {description && (
             <p className="text-muted-foreground mt-1 text-xs break-words">{description}</p>

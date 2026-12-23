@@ -31,6 +31,7 @@ vi.mock('@/components/chat/use-day-events', () => ({
     range: { startHour: 6, endHour: 22 },
     lookup: { status: 'ready', events: [] },
   }),
+  useWeekEvents: () => ({ status: 'ready', events: [] }),
 }))
 vi.mock('@/server/actions/tokens', () => ({ getTokenBalanceAction: vi.fn(async () => 50) }))
 vi.mock('@/server/actions/conversations', () => ({ setConversationTitle: vi.fn(async () => {}) }))
@@ -41,6 +42,7 @@ type Ending = 'ok' | 'refused' | 'failed'
 
 interface Turn {
   readonly content: string
+  readonly send: (parts: readonly object[]) => void
   readonly end: (ending?: Ending) => void
 }
 
@@ -87,6 +89,7 @@ function stubRoute(): void {
     })
     turns.push({
       content,
+      send: (parts) => parts.forEach(send),
       end: (ending = 'ok') => {
         locked = false
         if (cancelled) return
@@ -181,7 +184,7 @@ const question: ConversationMessage = { id: 'm1', role: 'user', content: 'Plan m
 const MOST_POSTS_PER_LINE = 11
 const MINUTE_MS = 60_000
 
-describe('ChatSurface card lines against the real useChat', () => {
+describe('ChatSurface against the real useChat', () => {
   const originalScrollIntoView = Element.prototype.scrollIntoView
 
   beforeEach(() => {
@@ -522,5 +525,88 @@ describe('ChatSurface card lines against the real useChat', () => {
     await endTurn(0, 'failed')
     await waitFor(() => expect(screen.getByText(WAITING_MANY)).toBeInTheDocument())
     expect(screen.queryByText(WAITING)).not.toBeInTheDocument()
+  })
+
+  // The server stores neither a failed nor a refused reply, so its cards leave
+  // the screen with it. The host must drop them too, or it carries them on.
+  describe.each([
+    [
+      'habit',
+      'proposeHabit',
+      {
+        title: 'Reading',
+        date: '2027-01-04',
+        weeklyTarget: 1,
+        sessions: [{ day: 'Mon', date: '2027-01-04', start: '21:00', end: '21:20', minutes: 20 }],
+      },
+    ],
+    [
+      'event',
+      'proposeEvent',
+      { title: 'Reading', date: '2027-01-05', start: '09:00', end: '10:00' },
+    ],
+  ] as const)('a reply dropped with its %s card', (_kind, toolName, output) => {
+    const CARD = { name: 'Confirm: Reading' }
+    const cardParts = [
+      { type: 'start-step' },
+      { type: 'tool-input-available', toolCallId: 'card-1', toolName, input: {} },
+      { type: 'tool-output-available', toolCallId: 'card-1', output },
+      { type: 'finish-step' },
+    ]
+
+    /** The ids of the cards a host would still hold. */
+    function renderHost(): ReadonlySet<string> {
+      const held = new Set<string>()
+      const hold = ({ toolCallId }: { readonly toolCallId: string }): void => {
+        held.add(toolCallId)
+      }
+      render(
+        <ChatSurface
+          conversation={{ id: 'conv-1', title: 'Plan' }}
+          initialMessages={[]}
+          initialTokenBalance={50}
+          onHabitProposed={hold}
+          onEventProposed={hold}
+          onEventResolved={(toolCallId) => held.delete(toolCallId)}
+        />,
+      )
+      return held
+    }
+
+    it.each(['failed', 'refused'] as const)(
+      'is dropped by the host too when %s',
+      async (ending) => {
+        const held = renderHost()
+        await type('Help me read more')
+        await act(async () => turns[0]!.send(cardParts))
+        expect(await screen.findByRole('button', CARD)).toBeInTheDocument()
+        expect([...held]).toEqual(['card-1'])
+
+        await endTurn(0, ending)
+        expect(screen.queryByRole('button', CARD)).not.toBeInTheDocument()
+        expect([...held]).toEqual([])
+      },
+    )
+
+    it('is dropped by the host too when the card and the failure land together', async () => {
+      const held = renderHost()
+      await type('Help me read more')
+      await act(async () => {
+        turns[0]!.send(cardParts)
+        turns[0]!.end('failed')
+      })
+      await settle()
+      expect(screen.queryByRole('button', CARD)).not.toBeInTheDocument()
+      expect([...held]).toEqual([])
+    })
+
+    it('stays with the host when the reply ends well', async () => {
+      const held = renderHost()
+      await type('Help me read more')
+      await act(async () => turns[0]!.send(cardParts))
+      await endTurn(0)
+      expect(screen.getByRole('button', CARD)).toBeInTheDocument()
+      expect([...held]).toEqual(['card-1'])
+    })
   })
 })

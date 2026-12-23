@@ -69,6 +69,7 @@ interface TransportOptions {
 let capturedTransportOptions: TransportOptions | undefined
 vi.mock('ai', async (importOriginal) => ({
   APICallError: (await importOriginal<typeof import('ai')>()).APICallError,
+  isToolUIPart: (await importOriginal<typeof import('ai')>()).isToolUIPart,
   DefaultChatTransport: class {
     constructor(options: TransportOptions) {
       capturedTransportOptions = options
