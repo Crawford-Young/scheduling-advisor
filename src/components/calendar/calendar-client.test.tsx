@@ -315,6 +315,7 @@ interface MockEventFormDialogProps {
   readonly myTemplates?: readonly { readonly name: string }[]
   readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
   readonly imported?: boolean
+  readonly importedFrom?: string
   readonly seriesOccurrence?: boolean
   readonly importLinked?: boolean
   readonly seriesLink?: { readonly pattern: string; readonly href: string }
@@ -1037,6 +1038,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
         data-imported={String(props.imported ?? '')}
+        data-imported-from={props.importedFrom}
         data-series-occurrence={String(props.seriesOccurrence ?? '')}
         data-import-linked={String(props.importLinked ?? '')}
         data-series-link={JSON.stringify(props.seriesLink ?? null)}
@@ -1992,6 +1994,28 @@ describe('CalendarClient — imported from Google (issue #444)', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.imported).not.toBe('true')
+  })
+
+  it('tells it whose calendar the event came from', async () => {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS.map((event) =>
+          event.id === 'evt-1'
+            ? { ...event, imported: true, importedFrom: 'outlook' as const }
+            : event,
+        )}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.importedFrom).toBe('outlook')
   })
 
   it('tells it nothing of the kind when the flag is false', async () => {

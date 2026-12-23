@@ -3,6 +3,7 @@
 // constants). Model and rules: docs/agents/google-import.md.
 
 import { z } from 'zod'
+import type { CalendarProvider } from '@/lib/calendar-provider'
 
 /**
  * What a `google_event_links` row stands for. Also a CHECK on the table, so
@@ -363,7 +364,7 @@ export function hasCybondEventRow(event: GoogleEventMarkerShape): boolean {
 /**
  * The person's own rows an import link points at (`importedTargets`,
  * `src/server/google-import/links.ts`): Cybond ids only, never a Google id.
- * Server-side only; the client gets one boolean per row. The event sets hold
+ * Server-side only; the client gets one `ImportMark` per row. The event sets hold
  * pending events that start strictly after the read's `now` only.
  */
 export interface ImportedTargets {
@@ -383,6 +384,8 @@ export interface ImportedTargets {
   readonly seriesIds: ReadonlySet<string>
   /** The `seriesIds` that are not fixed: Google regenerates only their occurrences. */
   readonly unfixedSeriesIds: ReadonlySet<string>
+  /** Every id above, event or series, whose link is to an Outlook calendar; the rest are Google's. */
+  readonly outlookIds: ReadonlySet<string>
 }
 
 /**
@@ -451,6 +454,35 @@ export function eventFollowsGoogle(
   if (targets.eventIds.has(event.id)) return true
   if (targets.keptEventIds.has(event.id)) return false
   return event.seriesId !== null && targets.unfixedSeriesIds.has(event.seriesId)
+}
+
+/** All the client learns of a row's import, for the edit dialog's note. */
+export interface ImportMark {
+  /** A change in the calendar it came from would rewrite the row while it is not fixed (#444). */
+  readonly imported: boolean
+  /** Whose calendar that is, on an imported row only; absent reads as Google. */
+  readonly importedFrom?: CalendarProvider
+}
+
+/** An event's `ImportMark`: `eventFollowsGoogle`, and whose calendar it follows. */
+export function importMark(
+  event: ImportWritableEvent,
+  targets: ImportedTargets,
+  now: Date,
+): ImportMark {
+  if (!eventFollowsGoogle(event, targets, now)) return { imported: false }
+  const { id, seriesId } = event
+  const { outlookIds } = targets
+  const fromOutlook = outlookIds.has(id) || (seriesId !== null && outlookIds.has(seriesId))
+  return fromOutlook ? { imported: true, importedFrom: 'outlook' } : { imported: true }
+}
+
+/** A series' `ImportMark`: an `active` master link writes it, fixed or not. */
+export function seriesImportMark(seriesId: string, targets: ImportedTargets): ImportMark {
+  if (!targets.seriesIds.has(seriesId)) return { imported: false }
+  return targets.outlookIds.has(seriesId)
+    ? { imported: true, importedFrom: 'outlook' }
+    : { imported: true }
 }
 
 /**

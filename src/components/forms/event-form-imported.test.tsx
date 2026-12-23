@@ -63,6 +63,19 @@ describe('EventFormDialog: the imported-from-Google note (issue #444)', () => {
     expect(note.textContent).toBe(NOTE)
   })
 
+  it.each([
+    ['one-off', {}, NOTE],
+    ['series', { initialValues: { ...TIMED, recurrence: WEEKLY } }, SERIES_NOTE],
+    ['occurrence', { seriesOccurrence: true }, OCCURRENCE_NOTE],
+  ])('names Outlook in the %s note of an event from there', (_, props, note) => {
+    render(
+      <EventFormDialog {...editProps({ imported: true, importedFrom: 'outlook', ...props })} />,
+    )
+    expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(
+      note.replace('Google Calendar', 'Outlook Calendar'),
+    )
+  })
+
   it('is its own paragraph of plain text: no link, no button, nothing to press', () => {
     render(<EventFormDialog {...editProps({ imported: true })} />)
     const note = screen.getByTestId(NOTE_TEST_ID)

@@ -38,6 +38,7 @@ import { useSeriesScope } from '@/components/calendar/series-scope'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
+import type { CalendarProvider } from '@/lib/calendar-provider'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import {
   anchorFromGridStart,
@@ -175,9 +176,11 @@ interface AppCalendarEvent {
   readonly seriesId?: string | null
   /**
    * A Google change would rewrite this event while it is not fixed (#444); the
-   * edit dialog then says so. The only fact of the import the client gets.
+   * edit dialog then says so.
    */
   readonly imported: boolean
+  /** Whose calendar an `imported` row came from; absent reads as Google. */
+  readonly importedFrom?: CalendarProvider
   /**
    * The sync writes this event through its own active Google link (an override
    * or RDATE occurrence), not by rebuilding its series: the dialog then keeps
@@ -1286,6 +1289,7 @@ export function CalendarClient({
               ? undefined
               : importNoteApplies(editedEvent.imported, editedEvent.start)
           }
+          importedFrom={editedEvent?.importedFrom}
           importLinked={editedEvent?.importLinked}
           seriesOccurrence={editedEvent?.seriesId != null}
           seriesLink={editedEvent === undefined ? undefined : seriesLinkByEvent.get(editedEvent.id)}

@@ -14,7 +14,8 @@ vi.mock('server-only', () => ({}))
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { importedColors, importedTargets } from '@/server/google-import/links'
+import { storedCalendarId } from '@/lib/calendar-provider'
+import { googleLinkedSeries, importedColors, importedTargets } from '@/server/google-import/links'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '8b000000-0000-4000-8000-00000000008b'
@@ -102,6 +103,32 @@ beforeEach(async () => {
 })
 
 describe('importedTargets: owner-only', () => {
+  it('tells an Outlook calendar’s rows from a Google one’s', async () => {
+    const outlookCalendar = storedCalendarId('outlook', CAL)
+    await db.insert(googleImportCalendars).values({
+      userId: OWNER,
+      calendarId: outlookCalendar,
+      summary: 'Office',
+      accessRole: 'owner',
+      selected: true,
+    })
+    const fromGoogle = await newEvent()
+    const fromOutlook = await newEvent()
+    const series = await newSeries()
+    await link({ googleEventId: 'one-off', kind: 'event', eventId: fromGoogle })
+    await link(
+      { googleEventId: 'one-off', kind: 'event', eventId: fromOutlook },
+      OWNER,
+      outlookCalendar,
+    )
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: series }, OWNER, outlookCalendar)
+
+    const targets = await importedTargets(OWNER, NOW)
+    expect(targets.eventIds).toEqual(new Set([fromGoogle, fromOutlook]))
+    expect(targets.outlookIds).toEqual(new Set([fromOutlook, series]))
+    expect(await googleLinkedSeries(OWNER, [series])).toEqual(new Map([[series, 'outlook']]))
+  })
+
   it('names only the rows of the person asked for', async () => {
     const mine = await newEvent()
     const mySeries = await newSeries()
@@ -117,12 +144,14 @@ describe('importedTargets: owner-only', () => {
       keptEventIds: new Set(),
       seriesIds: new Set([mySeries]),
       unfixedSeriesIds: new Set([mySeries]),
+      outlookIds: new Set(),
     })
     expect(await importedTargets(STRANGER, NOW)).toEqual({
       eventIds: new Set([theirs]),
       keptEventIds: new Set(),
       seriesIds: new Set([theirSeries]),
       unfixedSeriesIds: new Set([theirSeries]),
+      outlookIds: new Set(),
     })
   })
 
@@ -139,6 +168,7 @@ describe('importedTargets: owner-only', () => {
       keptEventIds: new Set(),
       seriesIds: new Set(),
       unfixedSeriesIds: new Set(),
+      outlookIds: new Set(),
     })
   })
 

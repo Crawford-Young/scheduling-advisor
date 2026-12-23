@@ -4,6 +4,7 @@
 // series is, writes it, and on Undo asks here where each of the merged
 // series' events goes back to. Model: docs/agents/series-and-habits.md.
 import type { eventSeries } from '@/db/schema'
+import { PROVIDER_NAMES, type CalendarProvider } from '@/lib/calendar-provider'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
@@ -197,14 +198,14 @@ function zoneOf(row: MergeSourceRow): string {
 
 export interface MergeRefusalContext {
   readonly now: Date
-  /** The sources a Google Calendar link points at, or at one of whose events. */
-  readonly googleLinked: ReadonlySet<string>
+  /** The sources an import link points at, or at one of whose events, and whose calendar it is. */
+  readonly googleLinked: ReadonlyMap<string, CalendarProvider>
 }
 
 /**
  * Why these series cannot merge, each in a sentence for the preview; empty
  * when they can. Each source must be a weekly series on set weekdays that has
- * not ended, was not merged already and does not come from Google Calendar
+ * not ended, was not merged already and does not come from an imported calendar
  * (the import owns its rule); no two may share a weekday, since a series holds
  * one occurrence a day; and they must share a zone and an end, which a weekday
  * variant cannot carry.
@@ -221,7 +222,8 @@ export function mergeRefusals(
       refusals.push(`${name} is already merged into another series.`)
       continue
     }
-    if (googleLinked.has(row.id)) refusals.push(`${name} comes from Google Calendar.`)
+    const provider = googleLinked.get(row.id)
+    if (provider) refusals.push(`${name} comes from ${PROVIDER_NAMES[provider]} Calendar.`)
     if (row.freq !== 'weekly' || daysOf(row).length === 0) {
       refusals.push(`${name} doesn’t repeat on set weekdays.`)
       continue

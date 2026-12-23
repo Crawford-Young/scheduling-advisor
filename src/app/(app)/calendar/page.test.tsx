@@ -269,6 +269,7 @@ describe('CalendarPage', () => {
       keptEventIds: new Set(),
       seriesIds: new Set(),
       unfixedSeriesIds: new Set(),
+      outlookIds: new Set(),
     })
     importedColorsMock.mockReset().mockResolvedValue({ events: new Map(), series: new Map() })
   })
@@ -354,6 +355,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(),
         seriesIds: new Set(['ser-open', 'ser-fixed']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([
         upcoming({ id: 'evt-linked' }),
@@ -377,12 +379,33 @@ describe('CalendarPage', () => {
       ])
     })
 
+    it('names Outlook on an imported event from there, and no calendar on the others', async () => {
+      importedTargetsMock.mockResolvedValue({
+        eventIds: new Set(['evt-google', 'evt-outlook']),
+        keptEventIds: new Set(),
+        seriesIds: new Set(),
+        unfixedSeriesIds: new Set(),
+        outlookIds: new Set(['evt-outlook']),
+      })
+      getUserEventsMock.mockResolvedValue([
+        upcoming({ id: 'evt-google' }),
+        upcoming({ id: 'evt-outlook' }),
+        upcoming({ id: 'evt-own' }),
+      ])
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      const sent = JSON.parse(
+        screen.getByTestId('calendar-client').dataset.eventsJson!,
+      ) as readonly Record<string, unknown>[]
+      expect(sent.map((event) => event.importedFrom)).toEqual([undefined, 'outlook', undefined])
+    })
+
     it('marks an event with its own active link, apart from one that follows its series', async () => {
       importedTargetsMock.mockResolvedValue({
         eventIds: new Set(['ovr-linked']),
         keptEventIds: new Set(),
         seriesIds: new Set(['ser-open']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([
         upcoming({ id: 'ovr-linked', seriesId: 'ser-open' }),
@@ -408,6 +431,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(['ovr-kept']),
         seriesIds: new Set(['ser-open']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([
         upcoming({ id: 'ovr-kept', seriesId: 'ser-open' }),
@@ -441,6 +465,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(),
         seriesIds: new Set(),
         unfixedSeriesIds: new Set(),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([upcoming({ id: 'evt-linked', fixed: true })])
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
@@ -455,6 +480,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(),
         seriesIds: new Set(['ser-open']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([upcoming({ id: 'evt-linked' })])
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))

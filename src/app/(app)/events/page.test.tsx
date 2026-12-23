@@ -218,6 +218,7 @@ beforeEach(() => {
     keptEventIds: new Set(),
     seriesIds: new Set(),
     unfixedSeriesIds: new Set(),
+    outlookIds: new Set(),
   })
 })
 
@@ -242,6 +243,7 @@ describe('EventsPage: imported from Google', () => {
       keptEventIds: new Set(),
       seriesIds: new Set(['ser-g']),
       unfixedSeriesIds: new Set(['ser-g']),
+      outlookIds: new Set(),
     })
     getEventTableMock.mockResolvedValue(
       table({
@@ -304,6 +306,7 @@ describe('EventsPage: imported from Google', () => {
       keptEventIds: new Set(),
       seriesIds: new Set([VALID_UUID]),
       unfixedSeriesIds: new Set([VALID_UUID]),
+      outlookIds: new Set(),
     })
     getSeriesByIdForUserMock.mockResolvedValue(seriesRowDb({ id: VALID_UUID, title: 'Standup' }))
     await renderPage({ edit: VALID_UUID })

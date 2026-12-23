@@ -2,22 +2,24 @@
 // import still writes, for the edit dialog's "a Google change replaces this"
 // note (scheduling-advisor#444), and the Google calendar colour of each of
 // them (#674 part C). A plain server-only module, never 'use server' and never
-// client-reachable: it takes the caller's `userId`, and only a boolean and a
-// colour per row leave the server, for the owner's own calendar page. Model:
+// client-reachable: it takes the caller's `userId`, and only an `ImportMark` and
+// a colour per row leave the server, for the owner's own calendar page. Model:
 // docs/agents/google-import.md.
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars } from '@/db/schema'
+import type { CalendarProvider } from '@/lib/calendar-provider'
 import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
+import { calendarOf } from '@/server/google-import/provider-sql'
 
 /** A child link's master (an override's series master, an instance's fallback master). */
 const masterLinks = alias(googleEventLinks, 'master_links')
 
 /**
  * The events and series of `userId` that an import link points at. It returns
- * the person's own row ids, each series' `fixed` and one boolean per event
- * only: never a Google id, a calendar id or an etag. Each target is joined on
+ * the person's own row ids, each series' `fixed`, whether an event is followed
+ * and whether the link is an Outlook one only: never a Google id, a calendar id or an etag. Each target is joined on
  * `id` AND `user_id`, so a link can never surface another person's row.
  *
  * Events: only pending ones that start strictly after `now`, the only ones the
@@ -39,6 +41,7 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
       )}`,
       seriesId: eventSeries.id,
       seriesFixed: eventSeries.fixed,
+      fromOutlook: sql<boolean>`${calendarOf('outlook', googleEventLinks.calendarId)}`,
     })
     .from(googleEventLinks)
     .leftJoin(
@@ -79,18 +82,23 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
   const keptEventIds = new Set<string>()
   const seriesIds = new Set<string>()
   const unfixedSeriesIds = new Set<string>()
+  const outlookIds = new Set<string>()
   for (const row of rows) {
+    if (row.fromOutlook) {
+      for (const id of [row.eventId, row.seriesId]) if (id !== null) outlookIds.add(id)
+    }
     if (row.eventId !== null) (row.followed ? eventIds : keptEventIds).add(row.eventId)
     if (row.seriesId !== null) {
       seriesIds.add(row.seriesId)
       if (row.seriesFixed === false) unfixedSeriesIds.add(row.seriesId)
     }
   }
-  return { eventIds, keptEventIds, seriesIds, unfixedSeriesIds }
+  return { eventIds, keptEventIds, seriesIds, unfixedSeriesIds, outlookIds }
 }
 
 /**
- * Which of `seriesIds` a Google Calendar link names (cybond-specs#57): a link
+ * Which of `seriesIds` an import link names (cybond-specs#57), each with whose
+ * calendar the link is to: a link
  * to the series itself or to one of its events, of any kind or state, since
  * the import owns a linked series' rule and its rows. A merge refuses such a
  * series. `userId`'s own links only, each event joined on `id` AND
@@ -99,10 +107,14 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
 export async function googleLinkedSeries(
   userId: string,
   seriesIds: readonly string[],
-): Promise<Set<string>> {
-  if (seriesIds.length === 0) return new Set()
+): Promise<Map<string, CalendarProvider>> {
+  if (seriesIds.length === 0) return new Map()
   const rows = await db
-    .select({ linkSeriesId: googleEventLinks.seriesId, eventSeriesId: events.seriesId })
+    .select({
+      linkSeriesId: googleEventLinks.seriesId,
+      eventSeriesId: events.seriesId,
+      fromOutlook: sql<boolean>`${calendarOf('outlook', googleEventLinks.calendarId)}`,
+    })
     .from(googleEventLinks)
     .leftJoin(
       events,
@@ -118,9 +130,11 @@ export async function googleLinkedSeries(
       ),
     )
   const asked = new Set(seriesIds)
-  const linked = new Set<string>()
-  for (const { linkSeriesId, eventSeriesId } of rows) {
-    for (const id of [linkSeriesId, eventSeriesId]) if (id !== null && asked.has(id)) linked.add(id)
+  const linked = new Map<string, CalendarProvider>()
+  for (const { linkSeriesId, eventSeriesId, fromOutlook } of rows) {
+    for (const id of [linkSeriesId, eventSeriesId]) {
+      if (id !== null && asked.has(id)) linked.set(id, fromOutlook ? 'outlook' : 'google')
+    }
   }
   return linked
 }

@@ -129,7 +129,7 @@ export default async function EventsPage({
           // Keyed so ?edit=A → ?edit=B remounts: the dialog's open flag and
           // seed are mount-time state, and App Router keeps it otherwise.
           key={editSeries.id}
-          series={toSeriesActionsRow(editSeries, imported.seriesIds)}
+          series={toSeriesActionsRow(editSeries, imported)}
           use24h={use24h}
           shareDetailsByDefault={shareDetailsByDefault}
         />

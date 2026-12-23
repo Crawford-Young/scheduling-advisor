@@ -154,7 +154,7 @@ beforeEach(() => {
   proxy.calls.length = 0
   proxy.batchError = null
   proxy.respond = () => []
-  vi.mocked(googleLinkedSeries).mockResolvedValue(new Set())
+  vi.mocked(googleLinkedSeries).mockResolvedValue(new Map())
   vi.mocked(planSeriesGeneration).mockResolvedValue({ rows: [], generatedThrough: MARK })
 })
 
@@ -292,7 +292,7 @@ describe('mergeSeriesFor', () => {
 
   it('answers the refusals in words and writes nothing', async () => {
     mergeable()
-    vi.mocked(googleLinkedSeries).mockResolvedValue(new Set([PULL]))
+    vi.mocked(googleLinkedSeries).mockResolvedValue(new Map([[PULL, 'google']]))
 
     expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toEqual({
       error: '“Gym - pull” comes from Google Calendar.',

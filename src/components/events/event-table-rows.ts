@@ -9,7 +9,7 @@ import { weeklyStreakFromCounts, zonedWeekKey } from '@/lib/weekly-fit'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { GoalLabel } from '@/server/queries/goals'
-import { eventFollowsGoogle, type ImportedTargets } from '@/lib/google-import'
+import { importMark, seriesImportMark, type ImportedTargets } from '@/lib/google-import'
 
 /** A series row: a habit (tracked) or a repeating event. */
 export interface SeriesListRowData {
@@ -47,12 +47,12 @@ function toRemindMinutes(value: number | null): RemindMinutesBefore | null {
 }
 
 /**
- * The edit and delete dialogs' view of a series row. `importedSeriesIds`
- * (`importedTargets`) marks a series Google still writes (#444).
+ * The edit and delete dialogs' view of a series row. `imported`
+ * (`importedTargets`) marks a series an import still writes (#444).
  */
 export function toSeriesActionsRow(
   series: SeriesRowDb,
-  importedSeriesIds: ReadonlySet<string>,
+  imported: ImportedTargets,
 ): SeriesActionsRow {
   return {
     id: series.id,
@@ -77,7 +77,7 @@ export function toSeriesActionsRow(
     until: toIso(series.until),
     details: parseStoredDetails(series.details, 'series'),
     remindMinutesBefore: toRemindMinutes(series.remindMinutesBefore),
-    imported: importedSeriesIds.has(series.id),
+    ...seriesImportMark(series.id, imported),
     usesGear: series.usesGear,
     dayVariants: series.dayVariants,
   }
@@ -104,7 +104,7 @@ function toEventActionsRow(
     fixed: event.fixed,
     details: parseStoredDetails(event.details, 'event'),
     remindMinutesBefore: toRemindMinutes(event.remindMinutesBefore),
-    imported: eventFollowsGoogle(event, imported, now),
+    ...importMark(event, imported, now),
   }
 }
 
@@ -142,7 +142,7 @@ function weeksBySeries(
  * only those done while tracked (#798); "this week" is the Sunday–Saturday of `data.weekZone`, the
  * zone the query keyed its counts in (the viewer's, or UTC as a fallback).
  * `labelsBySeries` (`getGoalLabelsBySeries`) names each series' goals, and
- * `imported` (`importedTargets`) becomes one boolean per row (#444), and
+ * `imported` (`importedTargets`) becomes one `ImportMark` per row (#444), and
  * `undoableMerges` (`undoableMergesFor`: merged series id to merge id) the merge
  * a row's Undo names.
  */
@@ -168,7 +168,7 @@ export function toEventGroups(
     const tracked = doneTracked.get(series.id) ?? new Map<string, number>()
     return {
       kind: 'series',
-      series: toSeriesActionsRow(series, imported.seriesIds),
+      series: toSeriesActionsRow(series, imported),
       nextStartIso: toIso(entry.nextStart),
       completedThisWeek: done.get(series.id)?.get(thisWeek) ?? 0,
       streak: weeklyStreakFromCounts(tracked, series.weeklyTarget, now, data.weekZone),

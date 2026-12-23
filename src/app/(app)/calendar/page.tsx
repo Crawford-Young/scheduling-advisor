@@ -17,7 +17,7 @@ import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { importedColors, importedTargets } from '@/server/google-import/links'
-import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
+import { importMark, importedEventColor } from '@/lib/google-import'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { logger } from '@/lib/logger'
@@ -225,8 +225,8 @@ export default async function CalendarPage({
       // A plain integer column, zod-validated at write time to one of the offered
       // lead times; the dialog contract narrows it to that union.
       remindMinutesBefore: e.remindMinutesBefore as RemindMinutesBefore | null,
-      // A Google change would rewrite it while it is not fixed (#444).
-      imported: eventFollowsGoogle(e, imported, now),
+      // A change in its calendar would rewrite it while it is not fixed (#444).
+      ...importMark(e, imported, now),
       // Written through its own link, not by a series rebuild: the dialog's
       // one-off note, not the occurrence one.
       importLinked: imported.eventIds.has(e.id),
