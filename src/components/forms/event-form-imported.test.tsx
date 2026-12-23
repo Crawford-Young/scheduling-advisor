@@ -28,7 +28,7 @@ const NOTE =
 const SERIES_NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
 const OCCURRENCE_NOTE =
-  'Imported from Google Calendar. A change to its series there regenerates this event, so colour, details and reminder edits are lost.'
+  'Imported from Google Calendar. A change to its series there regenerates this event, so every edit made to it here is lost.'
 const FIXED_LABEL = FIXED_SWITCH_LABEL
 const TIMED = {
   title: 'Standup',
@@ -140,7 +140,7 @@ describe('EventFormDialog: the imported-from-Google note (issue #444)', () => {
     expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(SERIES_NOTE)
   })
 
-  it('says a Google change regenerates an occurrence, losing colour, details and reminder edits', () => {
+  it('says a Google change regenerates an occurrence, losing every edit made here', () => {
     render(<EventFormDialog {...editProps({ imported: true, seriesOccurrence: true })} />)
     expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(OCCURRENCE_NOTE)
   })
