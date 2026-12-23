@@ -50,7 +50,7 @@ import {
   ruleAsRead,
   ruleWriteHeld,
   seriesWriteFailure,
-  sharingCarry,
+  sharingCarries,
   type DayFill,
   type SeriesRow,
 } from '@/server/core/series'
@@ -496,7 +496,7 @@ function revalidateCalendar(): void {
  * other target, except for a part a person made stricter on it by hand
  * (`sharingFill`). What the save shares less than the series or the edited row
  * did also reaches the series' other rows, past and completed ones included,
- * in their sharing alone (`sharingCarry`), and a block it switches off goes off
+ * in their sharing alone (`sharingCarries`), and a block it switches off goes off
  * in every weekday variant's own copy (`variantsUnshared`). When the save names
  * the blocks whose Shared it changed (`detailsSharedChanged`), the others keep
  * the flag each row and the series have stored.
@@ -832,6 +832,7 @@ export async function updateSeriesOccurrencesFor(
   })
   // Over the variants a new time or length has already rewritten.
   const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
+  const everyDay = cut?.blockIds.length ? [{ blockIds: cut.blockIds, weekdays: WEEKDAYS }] : []
   const seriesValues = {
     ...fields,
     ...(keptIds.length === 0 ? {} : { details: listedWith(eventSeries.details) }),
@@ -871,22 +872,14 @@ export async function updateSeriesOccurrencesFor(
         // own blocks too.
         ...(cut === null
           ? []
-          : [
-              sharingCarry(
-                seriesId,
-                userId,
-                {
-                  ...cut,
-                  blocks:
-                    cut.blockIds.length === 0
-                      ? []
-                      : [{ blockIds: cut.blockIds, weekdays: WEEKDAYS }],
-                },
-                zone,
-                now,
-                noneFixed,
-              ),
-            ]),
+          : sharingCarries(
+              seriesId,
+              userId,
+              { ...cut, blocks: everyDay, mergedBlocks: everyDay },
+              zone,
+              now,
+              noneFixed,
+            )),
         ...marks,
       ])
       updated = moved

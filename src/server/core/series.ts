@@ -58,6 +58,7 @@ import {
   withStoredShared,
 } from '@/server/core/shared-blocks'
 import { planSeriesGeneration } from '@/server/generation'
+import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
   importedSkipSlots,
   linked,
@@ -200,21 +201,45 @@ function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: D
 }
 
 /**
- * The statement that carries a save's stricter sharing to every occurrence of
+ * The statements that carry a save's stricter sharing to every occurrence of
  * the series, past and completed ones included: each is shown by its own
- * sharing. It writes the sharing columns alone, and only the rows still looser
- * than `cut`, so a stricter row keeps its level and its stamp. A block is
- * matched by id, on the weekdays its share was switched off, read in `zone`.
- * `onlyWhen` is the MCP mode's own condition (`unlessFixed`), for "All in
- * series" (src/server/core/series-edit.ts).
+ * sharing. The second reaches the ones left on the series merged into it, at
+ * any depth (cybond-specs#57): they are its sessions too, and those series take
+ * no save of their own. `onlyWhen` is the MCP mode's own condition
+ * (`unlessFixed`), for "All in series" (src/server/core/series-edit.ts).
  */
-export function sharingCarry(
+export function sharingCarries(
   seriesId: string,
   userId: string,
-  cut: SeriesCut,
+  { blocks, mergedBlocks, ...cut }: SeriesCut,
   zone: string,
   now: Date,
   onlyWhen?: SQL,
+) {
+  const only = onlyWhen === undefined ? [] : [onlyWhen]
+  const own = eq(events.seriesId, seriesId)
+  const merged = allOf(
+    sql`${events.seriesId} in ${seriesFamilyOf([seriesId], userId)}`,
+    ne(events.seriesId, seriesId),
+  )
+  return [
+    sharingCarry(userId, { ...cut, blocks }, zone, now, allOf(own, ...only)),
+    sharingCarry(userId, { ...cut, blocks: mergedBlocks }, zone, now, allOf(merged, ...only)),
+  ] as const
+}
+
+/**
+ * One UPDATE of `sharingCarries`, on the user's `rows`. It writes the sharing
+ * columns alone, and only the rows still looser than `cut`, so a stricter row
+ * keeps its level and its stamp. A block is matched by id, on the weekdays its
+ * share was switched off, read in `zone`.
+ */
+function sharingCarry(
+  userId: string,
+  cut: Omit<SeriesCut, 'mergedBlocks'>,
+  zone: string,
+  now: Date,
+  rows: SQL,
 ) {
   const { visibility, locationOff, descriptionOff, blocks } = cut
   const looser =
@@ -269,14 +294,7 @@ export function sharingCarry(
   return db
     .update(events)
     .set(set)
-    .where(
-      allOf(
-        eq(events.seriesId, seriesId),
-        eq(events.userId, userId),
-        stillLooser,
-        ...(onlyWhen === undefined ? [] : [onlyWhen]),
-      ),
-    )
+    .where(allOf(rows, eq(events.userId, userId), stillLooser))
 }
 
 /** This series' fixed occurrences, whatever their status or time. */
@@ -583,6 +601,12 @@ interface BlockCut {
 /** What a save makes stricter on a series, its blocks by weekday (`seriesCut`). */
 export interface SeriesCut extends Omit<SharingCut, 'blockIds'> {
   readonly blocks: readonly BlockCut[]
+  /**
+   * The same blocks for the sessions left on the series merged into this one.
+   * Those stand on days this series may never have run, so each goes off on
+   * every weekday this series does not still share it.
+   */
+  readonly mergedBlocks: readonly BlockCut[]
 }
 
 /**
@@ -786,6 +810,19 @@ function sharingOn(series: SharingSource, weekday: number): Sharing {
   return { ...series, details: parseStoredDetails(variant?.details ?? series.details, 'series') }
 }
 
+/** The blocks named on each weekday, the weekdays that name the same ones together. */
+function blocksByIds(
+  days: readonly { readonly weekday: number; readonly blockIds: readonly string[] }[],
+): BlockCut[] {
+  const blocks = new Map<string, BlockCut>()
+  for (const { blockIds, weekday } of days) {
+    if (blockIds.length === 0) continue
+    const key = JSON.stringify(blockIds)
+    blocks.set(key, { blockIds, weekdays: [...(blocks.get(key)?.weekdays ?? []), weekday] })
+  }
+  return [...blocks.values()]
+}
+
 /**
  * What a save makes stricter (`sharingCut`), or null for nothing. Blocks are
  * compared weekday by weekday, as each weekday's rows have them, so a variant's
@@ -798,15 +835,21 @@ function seriesCut(before: SharingSource, after: SharingSource): SeriesCut | nul
   })
   const [first] = cuts
   if (first === undefined) return null
-  const blocks = new Map<string, BlockCut>()
-  for (const { blockIds, weekday } of cuts) {
-    if (blockIds.length === 0) continue
-    const key = JSON.stringify(blockIds)
-    blocks.set(key, { blockIds, weekdays: [...(blocks.get(key)?.weekdays ?? []), weekday] })
-  }
+  const cutIds = [...new Set(cuts.flatMap(({ blockIds }) => blockIds))]
+  const notShared = WEEKDAYS.map((weekday) => {
+    const { details } = sharingOn(after, weekday)
+    const shared = new Set(details.filter((block) => block.shared).map(({ id }) => id))
+    return { weekday, blockIds: cutIds.filter((id) => !shared.has(id)) }
+  })
   // The level and the two flags are the series' own: the same on every weekday.
   const { visibility, locationOff, descriptionOff } = first
-  return { visibility, locationOff, descriptionOff, blocks: [...blocks.values()] }
+  return {
+    visibility,
+    locationOff,
+    descriptionOff,
+    blocks: blocksByIds(cuts),
+    mergedBlocks: blocksByIds(notShared),
+  }
 }
 
 /** A row standing on a day a rule edit plans, as read before its batch. */
@@ -1290,7 +1333,7 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * mid-day `until` can leave one there.
  *
  * Stricter sharing (`fills.cut`) reaches every row the DELETE leaves
- * (`sharingCarry`), before the detach, so a row that leaves the series takes it
+ * (`sharingCarries`), before the detach, so a row that leaves the series takes it
  * too, and before the INSERT: the rebuilt rows take the new sharing from the
  * plan. Its weekdays are read in the zone those rows were generated in.
  *
@@ -1420,7 +1463,7 @@ async function editRule(
       ...(read.length > 0 ? [sharingAsRead(removed, read)] : []),
       db.delete(events).where(removed),
       ...(fills.cut
-        ? [sharingCarry(seriesId, userId, fills.cut, current.timeZone ?? DEFAULT_TIME_ZONE, now)]
+        ? sharingCarries(seriesId, userId, fills.cut, current.timeZone ?? DEFAULT_TIME_ZONE, now)
         : []),
       // Before the other carries, on the rows as they stood: one of them first
       // (the `fixed` one above all) could leave the WHERE missing them. A detached
@@ -1508,7 +1551,7 @@ async function editRule(
  * exceptions to the fill-field rule a rule-free save makes; past and completed
  * rows are untouched, but for `tracked`, which reaches past pending rows too
  * (#798, `trackedCarry`), and stricter sharing, which reaches every row
- * (`sharingCarry`). The series row (first, #446) and that carry go in ONE
+ * (`sharingCarries`). The series row (first, #446) and that carry go in ONE
  * `db.batch`, one transaction on neon-http, as a rule change does (#295): they
  * are never out of step, and a failure writes neither, so nothing is put back
  * and a re-save sees the change again. The batch needs no read between its
@@ -1563,7 +1606,7 @@ async function carryToOccurrences(
         : []
     const retracked =
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
-    const unshared = cut ? [sharingCarry(seriesId, userId, cut, change.zone, now)] : []
+    const unshared = cut ? sharingCarries(seriesId, userId, cut, change.zone, now) : []
     const filled = fillWrites(upcoming, change.zone, change.fills, now)
     const [[updated]] = await db.batch([
       seriesWrite,
@@ -1736,7 +1779,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // (#887, #903); the series' own title or description, which reaches its
   // upcoming rows no check-in names (#888, `baseFills`); and stricter sharing (a
   // stricter level, or a share switched off), which reaches every row of the
-  // series (`sharingCarry`). A looser one is for new rows alone.
+  // series (`sharingCarries`). A looser one is for new rows alone.
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||

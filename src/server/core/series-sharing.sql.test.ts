@@ -346,9 +346,12 @@ describe('"All in series" and what the other sessions keep', () => {
       await save({ details: sent, detailsSharedChanged: ['n1', 'n2'] })
 
       expect(seriesUpdate().params).toContain(blockList(sent))
-      expect(occurrenceUpdates()).toHaveLength(2)
-      expect(occurrenceUpdates()[1]!.call.params).toContain(blockList(['n1']))
-      expect(occurrenceUpdates()[1]!.call.params).not.toContain(blockList(['n1', 'n2']))
+      const [, ...cuts] = occurrenceUpdates()
+      expect(cuts).toHaveLength(2)
+      for (const { call } of cuts) {
+        expect(call.params).toContain(blockList(['n1']))
+        expect(call.params).not.toContain(blockList(['n1', 'n2']))
+      }
     })
 
     it('a block it named that stays on in the series: a session that has it off keeps it off', async () => {
@@ -408,14 +411,20 @@ describe('"All in series" and what the other sessions keep', () => {
       'select 1 /',
       'update "events" set',
       'update "events" set',
+      'update "events" set',
       'update "series_merges" set',
     ])
-    const { call } = occurrenceUpdates()[1]!
+    const [, { call }, onMerged] = occurrenceUpdates() as [unknown, { call: Call }, { call: Call }]
     const where = call.sql.split('"updated_at" = ? where ')[1]!
     expect(where).toMatch(/^\("events"."series_id" = \? and "events"."user_id" = \? and \(/)
     // Whatever the row's time or status, and on every weekday.
     expect(where).not.toMatch(/start_at|status|extract/)
     expect(call.params).toEqual(expect.arrayContaining(['busy', JSON.stringify(['n1'])]))
+    // The same onto the rows left on the series merged into this one.
+    const mergedWhere = onMerged.call.sql.split('"updated_at" = ? where ')[1]!
+    expect(mergedWhere).toMatch(/^\(\("events"."series_id" in \(with recursive "family"/)
+    expect(mergedWhere).toContain('"events"."series_id" <> ?) and "events"."user_id" = ? and (')
+    expect(mergedWhere).not.toMatch(/start_at|status|extract/)
   })
 
   it('a share alone switched off names no block', async () => {
@@ -465,10 +474,11 @@ describe('"All in series" and what the other sessions keep', () => {
     proxy.calls = []
     await save({ visibility: 'private' }, { unlessFixed: true })
 
-    const [targets, cut] = occurrenceUpdates().map(({ call }) => call.sql)
+    const [targets, cut, onMerged] = occurrenceUpdates().map(({ call }) => call.sql)
     const condition = targets!.slice(targets!.indexOf('"events"."fixed" = ? and not exists'))
     const held = condition.slice(0, condition.indexOf(' returning')).replace(/\)$/, '')
     expect(held.match(/not exists/g)).toHaveLength(2)
     expect(cut).toContain(held)
+    expect(onMerged).toContain(held)
   })
 })
