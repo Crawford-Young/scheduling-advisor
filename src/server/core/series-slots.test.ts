@@ -1,0 +1,377 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The edits of a series with several times a day (cybond-specs#58), as the SQL
+// and values that would reach Postgres: a real drizzle query builder on the
+// pg-proxy driver, as in series.sql.test.ts. What those statements do to stored
+// rows is proven in tests/integration/series-slots.pg.test.ts.
+
+interface Call {
+  readonly sql: string
+  readonly params: readonly unknown[]
+}
+
+const proxy = vi.hoisted(() => ({
+  calls: [] as Call[],
+  respond: (() => []) as (call: Call) => unknown[][],
+}))
+
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn() }))
+vi.mock('@/db', async () => {
+  const { drizzle } = await import('drizzle-orm/pg-proxy')
+  const db = drizzle(async (sql: string, params: unknown[]) => {
+    const call = { sql, params }
+    proxy.calls.push(call)
+    return { rows: proxy.respond(call) }
+  })
+  const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
+    const results: unknown[] = []
+    for (const query of queries) results.push(await query)
+    return results
+  }
+  return { db: Object.assign(db, { batch }) }
+})
+
+import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import { NOT_ON_SERIES_DAY } from '@/lib/schemas/event-bulk'
+import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
+import { updateSeriesFor } from '@/server/core/series'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { planSeriesGeneration } from '@/server/generation'
+import { isImportedSeries } from '@/server/google-import/links'
+
+const USER = 'user-a'
+const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
+const EVENT = '22222222-2222-4222-8222-aaaaaaaaaaaa'
+const NOW = new Date('2026-01-05T08:00:00.000Z')
+const STAMP = '2026-01-01 00:00:00+00'
+const MONDAY = 1
+const WEDNESDAY = 3
+const NINE = 540
+const TEN = 600
+const SIX_PM = 1080
+const LENGTH = 30
+
+const evening = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH, title: 'Evening' }
+
+/** The stored series: Mondays and Wednesdays, 09:00 and an 18:00 "Evening". */
+const STORED: Readonly<Record<string, unknown>> = {
+  id: SERIES,
+  user_id: USER,
+  title: 'Stretch',
+  visibility: 'private',
+  location_visible: false,
+  description_visible: false,
+  tracked: false,
+  fixed: false,
+  details: [],
+  freq: 'weekly',
+  weekdays: [MONDAY, WEDNESDAY],
+  start_minutes: NINE,
+  duration_min: LENGTH,
+  time_zone: 'UTC',
+  day_variants: [],
+  slots: [evening],
+  generated_through: '2026-03-01 00:00:00+00',
+  created_at: STAMP,
+  updated_at: STAMP,
+}
+
+/** The edited occurrence: Wednesday 7 January 2026, the 18:00 one. */
+const EDITED: Readonly<Record<string, unknown>> = {
+  id: EVENT,
+  series_id: SERIES,
+  start_at: '2026-01-07 18:00:00+00',
+  end_at: '2026-01-07 18:30:00+00',
+  all_day: false,
+  fixed: false,
+  series_slot: 1,
+}
+
+/** The columns a statement answers, in order: its select list or its RETURNING. */
+function answered(sql: string): string[] {
+  const list = sql.startsWith('select')
+    ? sql.slice('select '.length, sql.indexOf(' from '))
+    : (sql.split(' returning ')[1] ?? '')
+  return [...list.matchAll(/"(\w+)"(?=,|$)/g)].map((match) => match[1]!)
+}
+
+interface World {
+  readonly series?: Readonly<Record<string, unknown>>
+  readonly edited?: Readonly<Record<string, unknown>>
+  /** The upcoming rows a weekday's rebuild reads. */
+  readonly upcoming?: readonly Readonly<Record<string, unknown>>[]
+  /** The highest number any of the series' events carries. */
+  readonly highest?: number | null
+}
+
+/** Plays the database: one series, its edited event, and what its other events answer. */
+function stores({ series, edited, upcoming = [], highest = null }: World = {}): void {
+  const seriesRow: Readonly<Record<string, unknown>> = { ...STORED, ...series }
+  const editedRow: Readonly<Record<string, unknown>> = { ...EDITED, ...edited }
+  const rowFor = (sql: string, row: Readonly<Record<string, unknown>>): unknown[] =>
+    answered(sql).map((column) => row[column] ?? null)
+  proxy.respond = ({ sql }) => {
+    if (sql.startsWith('select max(')) return [[highest]]
+    if (/^(select .* from|update) "event_series"/.test(sql)) return [rowFor(sql, seriesRow)]
+    if (sql.startsWith('select') && sql.includes(' from "events"')) {
+      if (!sql.includes(' limit ')) return upcoming.map((row) => rowFor(sql, row))
+      // The fixed probe of "All in series" finds no fixed row.
+      return sql.includes('"events"."fixed" = ') ? [] : [rowFor(sql, editedRow)]
+    }
+    return sql.startsWith('update "events"') ? [rowFor(sql, editedRow)] : []
+  }
+}
+
+/** A statement with its numbered placeholders made one mark. */
+function shape(sql: string): string {
+  return sql.replaceAll(/\$\d+/g, '?')
+}
+
+function sent(start: string): Call[] {
+  return proxy.calls
+    .filter(({ sql }) => sql.startsWith(start))
+    .map(({ sql, params }) => ({ sql: shape(sql), params }))
+}
+
+function writes(): Call[] {
+  return proxy.calls.filter(({ sql }) => /^(update|insert|delete)/.test(sql))
+}
+
+/** The value the series row's UPDATE sets a jsonb column to. */
+function writtenJson(column: string): unknown {
+  const update = proxy.calls.find(({ sql }) => sql.startsWith('update "event_series"'))!
+  const index = Number(new RegExp(`"${column}" = \\$(\\d+)`).exec(update.sql)![1]) - 1
+  return JSON.parse(update.params[index] as string)
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.useFakeTimers({ now: NOW })
+  proxy.calls.length = 0
+  vi.mocked(isImportedSeries).mockResolvedValue(false)
+  vi.mocked(planSeriesGeneration).mockResolvedValue({ rows: [], generatedThrough: NOW })
+  stores()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('updateSeriesFor on a series with several times a day', () => {
+  it('numbers a new time above every one its events carry, and its variant with it', async () => {
+    stores({ highest: 4 })
+    const noon = { slot: 2, startMinutes: 720, durationMin: LENGTH }
+
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [evening, noon],
+      dayVariants: [
+        { weekday: MONDAY, title: 'Legs' },
+        { weekday: MONDAY, slot: 2, title: 'Lunch' },
+      ],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(writtenJson('slots')).toEqual([evening, { ...noon, slot: 5 }])
+    expect(writtenJson('day_variants')).toEqual([
+      { weekday: MONDAY, title: 'Legs' },
+      { weekday: MONDAY, slot: 5, title: 'Lunch' },
+    ])
+    const highest = sent('select max(')[0]!
+    expect(highest.params).toEqual([SERIES, USER])
+  })
+
+  it('numbers it above the times the series holds when its events carry none', async () => {
+    const noon = { slot: 7, startMinutes: 720, durationMin: LENGTH }
+
+    await updateSeriesFor(USER, { id: SERIES, slots: [evening, noon] })
+
+    expect(writtenJson('slots')).toEqual([evening, { ...noon, slot: 2 }])
+  })
+
+  it('drops a removed time’s variants, and removes the rows of that time alone', async () => {
+    stores({
+      series: {
+        day_variants: [
+          { weekday: MONDAY, title: 'Legs' },
+          { weekday: MONDAY, slot: 1, title: 'Late legs' },
+        ],
+      },
+    })
+
+    const result = await updateSeriesFor(USER, { id: SERIES, slots: [] })
+
+    expect(result).toHaveProperty('data')
+    expect(writtenJson('slots')).toEqual([])
+    expect(writtenJson('day_variants')).toEqual([{ weekday: MONDAY, title: 'Legs' }])
+    const [removal] = sent('delete from "events"')
+    expect(removal!.sql).toContain('"events"."series_slot" in (?)')
+    expect(removal!.params).toContain(evening.slot)
+  })
+
+  it('drops only the weekdays a time no longer runs on from its variants', async () => {
+    const wednesdays = { weekday: WEDNESDAY, slot: 1, title: 'Late arms' }
+    stores({
+      series: { day_variants: [{ weekday: MONDAY, slot: 1, title: 'Late legs' }, wednesdays] },
+    })
+
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [{ ...evening, weekdays: [WEDNESDAY] }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(writtenJson('day_variants')).toEqual([wednesdays])
+  })
+
+  it('writes a time’s new title on the rows of that time alone', async () => {
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [{ ...evening, title: 'Late' }],
+    })
+
+    expect(result).toHaveProperty('data')
+    const fills = sent('update "events"')
+    // One a weekday, each on the evening's rows.
+    expect(fills).toHaveLength(2)
+    for (const fill of fills) {
+      expect(fill.sql).toContain('"events"."series_slot" = ?')
+      expect(fill.params).toContain('Late')
+      expect(fill.params.at(-1)).toBe(evening.slot)
+    }
+  })
+
+  it('refuses times on a series Google keeps in step, writing nothing', async () => {
+    vi.mocked(isImportedSeries).mockResolvedValue(true)
+
+    expect(await updateSeriesFor(USER, { id: SERIES, slots: [evening] })).toEqual({
+      error: SERIES_SLOTS_IMPORTED,
+    })
+    expect(isImportedSeries).toHaveBeenCalledWith(USER, SERIES)
+    expect(writes()).toEqual([])
+  })
+})
+
+describe('"All in series" on a series with several times a day', () => {
+  it('reads each row at its own time, and moves every time by the same minutes', async () => {
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT,
+      startAt: '2026-01-07T19:00:00.000Z',
+      endAt: '2026-01-07T19:30:00.000Z',
+    })
+
+    expect(result).toEqual({ data: { count: 1 } })
+    const [move] = sent('update "events"')
+    expect(move!.sql).toContain(
+      '(CASE "events"."series_slot" WHEN ?::int THEN ?::int ELSE ?::int END)',
+    )
+    expect(move!.params.join()).toContain([evening.slot, SIX_PM, NINE].join())
+    expect(writtenJson('slots')).toEqual([{ ...evening, startMinutes: SIX_PM + 60 }])
+  })
+
+  it('reads a row of any of three times at its own', async () => {
+    const noon = { slot: 4, startMinutes: 720, durationMin: LENGTH }
+    stores({ series: { slots: [evening, noon] } })
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT,
+      startAt: '2026-01-07T19:00:00.000Z',
+      endAt: '2026-01-07T19:30:00.000Z',
+    })
+
+    const [move] = sent('update "events"')
+    expect(move!.sql).toContain(
+      '(CASE "events"."series_slot" WHEN ?::int THEN ?::int WHEN ?::int THEN ?::int ELSE ?::int END)',
+    )
+    expect(move!.params.join()).toContain([evening.slot, SIX_PM, noon.slot, 720, NINE].join())
+    expect(writtenJson('slots')).toEqual([
+      { ...evening, startMinutes: SIX_PM + 60 },
+      { ...noon, startMinutes: 780 },
+    ])
+  })
+
+  it('keeps a title a time or its weekday has of its own', async () => {
+    stores({ series: { day_variants: [{ weekday: MONDAY, title: 'Legs' }] } })
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT,
+      fields: { title: 'Mobility' },
+    })
+
+    expect(result).toEqual({ data: { count: 1 } })
+    const [fill] = sent('update "events"')
+    const own = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    expect(fill!.sql).toContain(
+      [
+        `"title" = CASE WHEN (${own} and "events"."series_slot" = ?) THEN "events"."title"`,
+        'WHEN "events"."series_slot" = ? THEN "events"."title" ELSE ? END',
+      ].join(' '),
+    )
+    expect(fill!.params).toEqual(expect.arrayContaining(['UTC', MONDAY, 0, evening.slot]))
+  })
+})
+
+describe('"Every <Weekday>" on a series with several times a day', () => {
+  const moveTo = (start: string, end: string) =>
+    updateSeriesDayFor(USER, { eventId: EVENT, startAt: start, endAt: end })
+
+  it('stores the variant under the edited time, and rebuilds that time’s rows alone', async () => {
+    const result = await moveTo('2026-01-07T19:00:00.000Z', '2026-01-07T19:30:00.000Z')
+
+    expect(result).toEqual({ data: { weekday: WEDNESDAY } })
+    expect(writtenJson('day_variants')).toEqual([
+      { weekday: WEDNESDAY, slot: evening.slot, startMinutes: SIX_PM + 60 },
+    ])
+    const [removal] = sent('delete from "events"')
+    expect(removal!.sql).toContain('extract(dow from ')
+    expect(removal!.sql).toContain('"events"."series_slot" in (?)')
+    expect(removal!.params).toEqual(expect.arrayContaining([WEDNESDAY, evening.slot]))
+  })
+
+  it('rebuilds every weekday when an upcoming row is of a time the day has not', async () => {
+    const stray = { ...EDITED, start_at: '2026-01-14 12:00:00+00', series_slot: 9 }
+    stores({ upcoming: [EDITED, stray] })
+
+    const result = await moveTo('2026-01-07T19:00:00.000Z', '2026-01-07T19:30:00.000Z')
+
+    expect(result).toEqual({ data: { weekday: WEDNESDAY } })
+    expect(sent('delete from "events"')[0]!.sql).not.toContain('extract(dow from ')
+    expect(sent('delete from "events"')[0]!.sql).toContain('"events"."series_slot" in (?)')
+  })
+
+  it('refuses the start another time of that day has, writing nothing', async () => {
+    expect(await moveTo('2026-01-07T09:00:00.000Z', '2026-01-07T09:30:00.000Z')).toEqual({
+      error: SERIES_SLOT_CLASH_ERROR,
+    })
+    expect(writes()).toEqual([])
+  })
+
+  it('refuses a row kept from a time the series no longer has, writing nothing', async () => {
+    stores({ edited: { series_slot: 9 } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Late' })).toEqual({
+      error: NOT_ON_SERIES_DAY,
+    })
+    expect(writes()).toEqual([])
+  })
+
+  it('takes the series’ title as no title of a time that has none itself', async () => {
+    const untitled = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH }
+    stores({
+      series: {
+        slots: [untitled],
+        day_variants: [{ weekday: WEDNESDAY, slot: 1, title: 'Late', startMinutes: TEN * 2 }],
+      },
+    })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Stretch' })
+
+    expect(writtenJson('day_variants')).toEqual([
+      { weekday: WEDNESDAY, slot: 1, startMinutes: TEN * 2 },
+    ])
+  })
+})
