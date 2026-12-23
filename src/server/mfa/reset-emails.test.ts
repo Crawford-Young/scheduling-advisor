@@ -54,7 +54,7 @@ describe('the warning', () => {
       url: '/settings/security',
     })
     expect(resetPush({ ...reset, deviceCancelAllowed: false }, 'UTC').body).toContain(
-      'Cancel with the link we emailed you before',
+      'Cancel with the link we emailed you, or by signing in again, before',
     )
   })
 })
@@ -64,6 +64,9 @@ describe('what became of it', () => {
     expect(cancelledEmail(TO, 'r1', { device: 'Chrome on Windows' }).text).toContain(
       'from a signed-in device: Chrome on Windows.',
     )
+    expect(
+      cancelledEmail(TO, 'r1', { device: 'Safari on iPhone', signingIn: true }).text,
+    ).toContain('by someone signing in with your second step: Safari on iPhone.')
     expect(cancelledEmail(TO, 'r1', { device: null }).text).toContain('from a signed-in device.')
     expect(cancelledEmail(TO, 'r1', 'link').text).toContain('with the link we emailed you.')
   })

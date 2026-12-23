@@ -66,7 +66,7 @@ describe('ResetNotice', () => {
     vi.mocked(fetchMyReset).mockResolvedValue({ ...waiting, cancelHere: false })
     show()
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'cancel it with the link in the email we sent you.',
+      'cancel it with the link in the email we sent you, or sign out and in again with your second step.',
     )
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })

@@ -40,9 +40,9 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 
 - **The link in the warning** (`/login/cancel-reset#<token>`) cancels with nothing more. The token sits after the `#`, which no server is sent and analytics strips, and is posted by a button, so a mail scanner that opens the link cancels nothing. Only its hash is stored.
 - **A signed-in device** can cancel if it passed its second step in the last 15 minutes, else it is sent to confirm first.
-- **Passing the second step at sign-in cancels too:** whoever did has not lost it. It counts as that device cancelling. A confirmation (`/login/verify` for someone already in) does not cancel.
+- **Passing the second step at sign-in cancels too:** whoever did has not lost it. It always works and counts for nothing below. A confirmation (`/login/verify` for someone already in) does not cancel.
 - **Every cancel is emailed** to the account's address, and names the device.
-- **Three cancels from devices lock devices out**, so that a stolen signed-in device cannot stop its owner for ever. They are counted over the 10 days before a reset opens, which is the longest a reset can live (72 hours and 7 days), and the answer is fixed on the row when it opens (`device_cancel_allowed`). While it is false only the emailed link cancels, passing the second step does not, and the notice, the push and `/login/reset` say so.
+- **Three presses of that button lock devices out**, so that a stolen signed-in device cannot stop its owner for ever. They are counted over the 10 days before a reset opens, which is the longest a reset can live (72 hours and 7 days), and the answer is fixed on the row when it opens (`device_cancel_allowed`). While it is false only the emailed link and a new sign-in cancel, and the notice and the push say so. The sign-in has to stay open: whoever holds the second step must never be left with a way out that someone in the mailbox can delete.
 
 ## Limits
 

@@ -14,7 +14,13 @@ export interface Addressee {
 }
 
 /** Who cancelled: a device by its coarse name, null when that is unknown, or the emailed link. */
-export type CancelledBy = 'link' | { readonly device: string | null }
+export interface CancellingDevice {
+  readonly device: string | null
+  /** It was not signed in yet, and passed the second step just now. */
+  readonly signingIn?: true
+}
+
+export type CancelledBy = 'link' | CancellingDevice
 
 export function when(at: Date, timeZone: string): string {
   const options: Intl.DateTimeFormatOptions = {
@@ -85,7 +91,7 @@ export function cancelledEmail(to: string, id: string, by: CancelledBy): Email {
   const how =
     by === 'link'
       ? 'with the link we emailed you'
-      : `from a signed-in device${by.device === null ? '' : `: ${by.device}`}`
+      : `${by.signingIn ? 'by someone signing in with your second step' : 'from a signed-in device'}${by.device === null ? '' : `: ${by.device}`}`
   return {
     to,
     subject: 'Your Cybond reset was cancelled',
@@ -110,11 +116,11 @@ export function finishedEmail(to: string, id: string): Email {
   }
 }
 
-/** The same news on a phone: whichever device sees it first can cancel, unless only the email still can. */
+/** The same news on a phone: whichever device sees it first can cancel, unless devices are locked out. */
 export function resetPush({ readyAt, deviceCancelAllowed }: Reset, timeZone: string): PushWords {
   return {
     title: 'Your second step is being reset',
-    body: `Not you? ${deviceCancelAllowed ? 'Open Cybond and cancel' : 'Cancel with the link we emailed you'} before ${when(readyAt, timeZone)}.`,
+    body: `Not you? ${deviceCancelAllowed ? 'Open Cybond and cancel' : 'Cancel with the link we emailed you, or by signing in again,'} before ${when(readyAt, timeZone)}.`,
     url: '/settings/security',
   }
 }

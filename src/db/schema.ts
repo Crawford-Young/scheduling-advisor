@@ -257,13 +257,13 @@ export const mfaResets = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     /** SHA-256 of the secret in the warning email's cancel link. */
     cancelTokenHash: text('cancel_token_hash').notNull().unique(),
-    /** False when devices cancelled too often lately: then only the email link can. */
+    /** False when devices cancelled too often lately: then only the email link or a new sign-in can. */
     deviceCancelAllowed: boolean('device_cancel_allowed').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     startedAt: timestamp('started_at', { withTimezone: true, mode: 'date' }),
     closedAt: timestamp('closed_at', { withTimezone: true, mode: 'date' }),
     outcome: text('outcome', {
-      enum: ['device-cancelled', 'email-cancelled', 'finished', 'lapsed'],
+      enum: ['device-cancelled', 'sign-in-cancelled', 'email-cancelled', 'finished', 'lapsed'],
     }),
   },
   (t) => [
@@ -273,7 +273,7 @@ export const mfaResets = pgTable(
     index('mfa_resets_user_id_idx').on(t.userId),
     check(
       'mfa_resets_outcome_known',
-      sql`${t.outcome} IN ('device-cancelled', 'email-cancelled', 'finished', 'lapsed')`,
+      sql`${t.outcome} IN ('device-cancelled', 'sign-in-cancelled', 'email-cancelled', 'finished', 'lapsed')`,
     ),
     check('mfa_resets_closed_has_outcome', sql`(${t.closedAt} IS NULL) = (${t.outcome} IS NULL)`),
   ],

@@ -29,6 +29,7 @@ import {
   type EmailCodeFor,
 } from '@/server/mfa/email-code'
 import {
+  cancelBySigningIn,
   cancelFromDevice,
   cancelWithToken,
   dropUnstartedReset,
@@ -305,6 +306,25 @@ describe('cancelling', () => {
     await hoursPass(2)
     await passedAgo(HERE, 1)
     expect(await cancelFromDevice(ADA, HERE)).toBeNull()
+  })
+
+  it('is always cancelled by signing in with the second step, which counts for nothing', async () => {
+    for (let cancels = 0; cancels < 4; cancels += 1) {
+      const id = await begin(`signing-in-${cancels}`)
+      expect((await openResetOf(ADA))!.deviceCancelAllowed).toBe(true)
+      expect(await cancelBySigningIn(BOB)).toBeNull()
+      expect(await cancelBySigningIn(ADA)).toBe(id)
+    }
+    expect(new Set(await outcomes())).toEqual(new Set(['sign-in-cancelled']))
+
+    await passedAgo(HERE, 1)
+    for (let cancels = 0; cancels < 3; cancels += 1) {
+      await begin(`device-${cancels}`)
+      await cancelFromDevice(ADA, HERE)
+    }
+    const locked = await begin('locked')
+    expect((await openResetOf(ADA))!.deviceCancelAllowed).toBe(false)
+    expect(await cancelBySigningIn(ADA)).toBe(locked)
   })
 
   it('does not count cancels made with the emailed link', async () => {

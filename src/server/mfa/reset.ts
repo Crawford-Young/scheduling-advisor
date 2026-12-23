@@ -31,7 +31,7 @@ export const RESET_WAIT_HOURS = 72
 export const RESET_FINISH_DAYS = 7
 /** From its warning on, the longest a reset can be open. */
 const RESET_LIFE_HOURS = RESET_WAIT_HOURS + RESET_FINISH_DAYS * HOURS_PER_DAY
-/** After this many cancels from devices within one reset's life, only the emailed link cancels. */
+/** After this many cancels from devices within one reset's life, the button on a device no longer does. */
 const MAX_DEVICE_CANCELS = 3
 /** Far longer than sending the warning takes: the request that opened it is gone. */
 const UNSENT_MINUTES = 5
@@ -171,19 +171,30 @@ export async function cancelFromDevice(userId: string, sessionId: string): Promi
         sql`${authSessions.mfaPassedAt} > now() - make_interval(secs => ${FRESH_MS / MS_PER_SECOND}::int)`,
       ),
     )
-  return cancelByDevice(userId, sql`exists ${passedHere}`)
+  return cancelOpen(
+    userId,
+    'device-cancelled',
+    and(eq(mfaResets.deviceCancelAllowed, true), sql`exists ${passedHere}`),
+  )
 }
 
-/** Signing in with the second step cancels too: whoever did has not lost it. */
+/**
+ * Signing in with the second step cancels too: whoever did has not lost it.
+ * It counts for no lock-out, and none stops it.
+ */
 export async function cancelBySigningIn(userId: string): Promise<string | null> {
-  return cancelByDevice(userId)
+  return cancelOpen(userId, 'sign-in-cancelled')
 }
 
-async function cancelByDevice(userId: string, also?: SQL): Promise<string | null> {
+async function cancelOpen(
+  userId: string,
+  outcome: 'device-cancelled' | 'sign-in-cancelled',
+  only?: SQL,
+): Promise<string | null> {
   const [cancelled] = await db
     .update(mfaResets)
-    .set({ closedAt: sql`now()`, outcome: 'device-cancelled' })
-    .where(and(openSql(userId), eq(mfaResets.deviceCancelAllowed, true), also))
+    .set({ closedAt: sql`now()`, outcome })
+    .where(and(openSql(userId), only))
     .returning({ id: mfaResets.id })
   return cancelled?.id ?? null
 }

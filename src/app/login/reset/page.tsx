@@ -21,10 +21,6 @@ const WHAT_GOES =
 const FOUND_IT =
   'If you find your device or your codes first, sign in with them, and the reset is cancelled.'
 
-/** After three cancels from devices (docs/agents/mfa.md), signing in cancels nothing. */
-const FOUND_IT_LOCKED =
-  'If you find your device or your codes first, cancel the reset with the link in the email we sent you. Signing in does not cancel this one.'
-
 /**
  * For someone who lost their second step and their recovery codes
  * (docs/agents/mfa.md). Only a session that still owes that step gets here.
@@ -63,7 +59,7 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
   return (
     <StepPage
       title="Your reset has started"
-      intro={`Come back on ${whenFrom(reset.readyAt, timeZone)}. Sign in with Google and choose "Finish your reset". You then have ${RESET_FINISH_DAYS} days. ${reset.deviceCancelAllowed ? FOUND_IT : FOUND_IT_LOCKED}`}
+      intro={`Come back on ${whenFrom(reset.readyAt, timeZone)}. Sign in with Google and choose "Finish your reset". You then have ${RESET_FINISH_DAYS} days. ${FOUND_IT}`}
     >
       <Button asChild variant="outline" className="min-h-11 w-full">
         <Link href={VERIFY_PATH}>Go back</Link>

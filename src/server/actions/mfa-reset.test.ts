@@ -330,7 +330,8 @@ describe('cancelling from a device', () => {
     vi.mocked(resets.cancelFromDevice).mockResolvedValue(null)
     vi.mocked(resets.openResetOf).mockResolvedValue({ id: 'r1' } as never)
     await expect(cancelMyReset()).resolves.toEqual({
-      error: 'It could not be cancelled from here. Use the link in the email we sent you.',
+      error:
+        'It could not be cancelled from here. Use the link in the email we sent you, or sign out and in again with your second step.',
     })
     expect(later).toHaveLength(0)
   })

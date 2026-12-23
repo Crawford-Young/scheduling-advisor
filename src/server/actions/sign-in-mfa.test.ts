@@ -214,6 +214,7 @@ describe('a reset running against whoever signs in', () => {
     await runLater()
     expect(tellCancelled).toHaveBeenCalledExactlyOnceWith(userId, 'r1', {
       device: 'Chrome on Windows',
+      signingIn: true,
     })
   })
 

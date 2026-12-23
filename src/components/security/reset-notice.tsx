@@ -91,7 +91,7 @@ export function ResetNotice(): React.JSX.Element | null {
           : `They can finish it from ${at(reset.readyAt)}.`}{' '}
         {reset.cancelHere
           ? 'If it is not you, cancel it.'
-          : 'If it is not you, cancel it with the link in the email we sent you.'}
+          : 'If it is not you, cancel it with the link in the email we sent you, or sign out and in again with your second step.'}
       </p>
       {reset.cancelHere && (
         <Button

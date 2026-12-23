@@ -19,7 +19,7 @@ CREATE TABLE "mfa_resets" (
 	"closed_at" timestamp with time zone,
 	"outcome" text,
 	CONSTRAINT "mfa_resets_cancel_token_hash_unique" UNIQUE("cancel_token_hash"),
-	CONSTRAINT "mfa_resets_outcome_known" CHECK ("mfa_resets"."outcome" IN ('device-cancelled', 'email-cancelled', 'finished', 'lapsed')),
+	CONSTRAINT "mfa_resets_outcome_known" CHECK ("mfa_resets"."outcome" IN ('device-cancelled', 'sign-in-cancelled', 'email-cancelled', 'finished', 'lapsed')),
 	CONSTRAINT "mfa_resets_closed_has_outcome" CHECK (("mfa_resets"."closed_at" IS NULL) = ("mfa_resets"."outcome" IS NULL))
 );
 --> statement-breakpoint

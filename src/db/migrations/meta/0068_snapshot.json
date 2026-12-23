@@ -3322,7 +3322,7 @@
       "checkConstraints": {
         "mfa_resets_outcome_known": {
           "name": "mfa_resets_outcome_known",
-          "value": "\"mfa_resets\".\"outcome\" IN ('device-cancelled', 'email-cancelled', 'finished', 'lapsed')"
+          "value": "\"mfa_resets\".\"outcome\" IN ('device-cancelled', 'sign-in-cancelled', 'email-cancelled', 'finished', 'lapsed')"
         },
         "mfa_resets_closed_has_outcome": {
           "name": "mfa_resets_closed_has_outcome",

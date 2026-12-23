@@ -62,7 +62,8 @@ const WRONG_CODE: Failed = {
   error: 'That code did not work. Type the newest one, or ask for another.',
 }
 const LINK_ONLY: Failed = {
-  error: 'It could not be cancelled from here. Use the link in the email we sent you.',
+  error:
+    'It could not be cancelled from here. Use the link in the email we sent you, or sign out and in again with your second step.',
 }
 const ALREADY_OVER: Failed = {
   error: 'That reset is already over: it was cancelled, finished or ran out.',

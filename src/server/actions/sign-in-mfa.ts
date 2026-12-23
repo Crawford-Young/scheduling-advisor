@@ -135,7 +135,7 @@ async function stopReset(userId: string): Promise<void> {
     // Nobody waits for an email to be let in.
     after(() =>
       orLog(userId, 'A cancelled reset could not be told', () =>
-        tellCancelled(userId, cancelled, { device }),
+        tellCancelled(userId, cancelled, { device, signingIn: true }),
       ),
     )
   })
