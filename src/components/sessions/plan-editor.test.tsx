@@ -683,7 +683,7 @@ describe('plan editor: saving', () => {
     expect(savedItems()).toStrictEqual([PUSH_UP, WALK, PLANK, FINISHER])
   })
 
-  it('tidies the text of a changed exercise and drops emptied optional fields', async () => {
+  it('tidies the text of a changed exercise and leaves its untouched dose as stored', async () => {
     const { user } = await openEditor()
     const li = await openRow(user, 'Glute bridge')
     setField(li, 'Name', '  Hip thrust  ')
@@ -694,7 +694,8 @@ describe('plan editor: saving', () => {
     expect(savedItems()[1]).toStrictEqual({
       id: 'untidy',
       name: 'Hip thrust',
-      dose: { kind: 'sets', sets: 2, repsMin: 6, repsMax: 6, restSec: 0 },
+      // Nobody touched the dose, so it goes back as it was stored.
+      dose: UNTIDY.dose,
       cues: ['Chin down', 'Pause at the top'],
     })
   })

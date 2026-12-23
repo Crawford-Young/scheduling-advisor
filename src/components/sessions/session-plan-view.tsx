@@ -332,7 +332,6 @@ export function SessionPlanView({
 
   function draftFor(r: SessionRoute, item: SessionItem): ItemDraft {
     const edit = edits[r.id]?.[item.id]
-    if (edit === null) return initialItemDraft(item, undefined)
     const saved = savedRoute === r.id ? checkIn?.results : undefined
     return (
       edit ??
@@ -492,7 +491,12 @@ export function SessionPlanView({
 
   function handlePlanSaved(before: SessionRoute | null, after: SessionRoute): void {
     if (before !== null) {
-      const { edits: kept, keepsCheckIn } = afterPlanEdit(before, after, edits[before.id] ?? {})
+      const { edits: kept, keepsCheckIn } = afterPlanEdit(
+        before,
+        after,
+        edits[before.id] ?? {},
+        (item) => draftFor(before, item),
+      )
       setEdits((current) => ({ ...current, [before.id]: kept }))
       if (!keepsCheckIn) markUnsaved(before)
     }

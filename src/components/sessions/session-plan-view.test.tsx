@@ -2575,5 +2575,88 @@ describe('SessionPlanView — editing the plan', () => {
       expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
       expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
     })
+
+    /** ONE_ROUTE as another writer stores it: a push-up dose that spells out what it leaves off. */
+    const SPELLED_OUT: SessionPlan = {
+      routes: [
+        {
+          ...ONE_ROUTE.routes[0]!,
+          items: ONE_ROUTE.routes[0]!.items.map((item) =>
+            item.id === 'pushup' ? { ...item, dose: { ...item.dose, perSide: false } } : item,
+          ) as SessionPlan['routes'][0]['items'],
+        },
+      ],
+    }
+
+    it.each([
+      ['a plain dose', ONE_ROUTE],
+      ['a dose with perSide off', SPELLED_OUT],
+    ])('still reads Saved, with its result, after a new name: %s', async (_label, plan) => {
+      const { rerender } = render(view(plan, COVERING))
+
+      press('Edit plan')
+      expand('Push-up')
+      type('Name', 'Press-up')
+      await saveAndRefresh(rerender, COVERING)
+
+      expect(result('Press-up', 'Done')).toBeChecked()
+      expect(screen.getByText('Saved.')).toBeInTheDocument()
+    })
+
+    const SORE: SavedCheckIn = {
+      ...COVERING,
+      results: [
+        {
+          itemId: 'pushup',
+          status: 'partial',
+          actual: { kind: 'sets', reps: [4, 4, 4] },
+          note: 'Left knee sore',
+        },
+        ...COVERING.results.slice(1),
+      ],
+    }
+
+    async function changeRest(rerender: (ui: React.ReactNode) => void): Promise<void> {
+      press('Edit plan')
+      expand('Push-up')
+      type('Rest (seconds)', '45')
+      await saveAndRefresh(rerender, SORE)
+    }
+
+    it("sends the plan's numbers and the kept note once a changed exercise is answered", async () => {
+      const { rerender } = render(view(ONE_ROUTE, SORE))
+      await changeRest(rerender)
+
+      press('Save check-in')
+      expect(screen.getByText('Choose Done, Partly or Skipped for Push-up.')).toBeInTheDocument()
+      expect(saveCheckIn).not.toHaveBeenCalled()
+
+      fireEvent.click(result('Push-up', 'Done'))
+      await act(async () => press('Save check-in'))
+
+      expect(saveCheckIn).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(saveCheckIn).mock.calls[0]![0]).toMatchObject({
+        results: [
+          {
+            itemId: 'pushup',
+            status: 'done',
+            actual: { kind: 'sets', reps: [5, 5, 5] },
+            note: 'Left knee sore',
+          },
+          { itemId: 'plank', status: 'skipped' },
+          { itemId: 'finisher', status: 'skipped' },
+        ],
+      })
+      expect(screen.getByText('Saved.')).toBeInTheDocument()
+    })
+
+    it('skips a changed exercise with the rest of the session', async () => {
+      const { rerender } = render(view(ONE_ROUTE, SORE))
+      await changeRest(rerender)
+
+      press('Skip session')
+
+      expect(result('Push-up', 'Skipped')).toBeChecked()
+    })
   })
 })

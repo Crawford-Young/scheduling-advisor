@@ -282,10 +282,42 @@ describe('a changed exercise', () => {
     ['intervals', INTERVALS],
     ['circuit', CIRCUIT],
   ] as const)('has perSide only when it is on: %s', (_label, dose) => {
-    const off = renamed({ ...dose, perSide: false })
+    const on = renamed({ ...dose, perSide: true })
 
-    expect(builtOne(off).dose).not.toHaveProperty('perSide')
-    expect(builtOne(editDose(off, { perSide: true })).dose).toMatchObject({ perSide: true })
+    expect(builtOne(on).dose).toMatchObject({ perSide: true })
+    expect(builtOne(editDose(on, { perSide: false })).dose).not.toHaveProperty('perSide')
+  })
+
+  it.each([
+    ['sets', { ...SETS, perSide: false, weight: '25 lb ' }],
+    ['holds', { ...HOLD, perSide: false }],
+    ['time', { ...DURATION, perSide: false, effort: ' easy' }],
+    ['intervals', { ...INTERVALS, perSide: false }],
+    ['circuit', CIRCUIT],
+  ] as const)(
+    'hands back the stored dose when only the words around it changed: %s',
+    (_l, dose) => {
+      const source = item({ dose, variant: 'Tempo' })
+      const draft = exerciseDraftOf(source)
+
+      for (const change of [{ name: 'Renamed' }, { variant: '' }, { cues: 'Slow down' }]) {
+        const changed = builtOne(edit(draft, change))
+        expect(changed).not.toBe(source)
+        expect(changed.dose).toBe(source.dose)
+      }
+    },
+  )
+
+  it('hands back the stored dose of a renamed circuit part', () => {
+    const dose = { ...HOLD, perSide: false } as const
+    const source = item({
+      dose: { kind: 'circuit', rounds: 2, parts: [{ id: 'a', name: 'A', dose }] },
+    })
+    const changed = builtOne(editPart(exerciseDraftOf(source), 0, { name: 'B' }))
+
+    if (changed.dose.kind !== 'circuit') throw new Error('kind')
+    expect(changed.dose.parts[0]).toMatchObject({ name: 'B' })
+    expect(changed.dose.parts[0]?.dose).toBe(dose)
   })
 
   it('takes minutes as a decimal', () => {

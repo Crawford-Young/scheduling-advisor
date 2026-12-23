@@ -16,6 +16,8 @@ const WALK: SessionItem = {
   cues: [],
 }
 const DRAFT: ItemDraft = { status: 'done', values: ['5'], weight: '', note: '' }
+/** What the form shows for an exercise: an answer with a note. */
+const shown = (): ItemDraft => ({ ...DRAFT, note: 'Left knee sore' })
 
 function routeOf(...items: SessionItem[]): SessionRoute {
   return { id: 'main', name: 'Main', items: items as SessionRoute['items'] }
@@ -26,7 +28,7 @@ describe('afterPlanEdit', () => {
 
   it('keeps everything through a reorder', () => {
     const edits = { squat: DRAFT, walk: DRAFT }
-    expect(afterPlanEdit(before, routeOf(WALK, SQUAT), edits)).toEqual({
+    expect(afterPlanEdit(before, routeOf(WALK, SQUAT), edits, shown)).toEqual({
       edits,
       keepsCheckIn: true,
     })
@@ -38,7 +40,7 @@ describe('afterPlanEdit', () => {
     ['a new variant', { ...SQUAT, variant: 'With a pause' }],
   ])('keeps everything through %s', (_label, squat) => {
     const edits = { squat: DRAFT, walk: DRAFT }
-    expect(afterPlanEdit(before, routeOf(squat, WALK), edits)).toEqual({
+    expect(afterPlanEdit(before, routeOf(squat, WALK), edits, shown)).toEqual({
       edits,
       keepsCheckIn: true,
     })
@@ -61,19 +63,20 @@ describe('afterPlanEdit', () => {
         rounds: 3,
       },
     }
-    expect(afterPlanEdit(routeOf(circuit), routeOf(rebuilt), { squat: DRAFT })).toEqual({
+    expect(afterPlanEdit(routeOf(circuit), routeOf(rebuilt), { squat: DRAFT }, shown)).toEqual({
       edits: { squat: DRAFT },
       keepsCheckIn: true,
     })
   })
 
-  it('starts a changed dose from the plan, and keeps it so through later edits', () => {
+  it('starts a changed dose from the plan with the note kept, and leaves it so in later edits', () => {
     const eased = routeOf({ ...SQUAT, dose: WALK.dose }, WALK)
-    const once = afterPlanEdit(before, eased, { squat: DRAFT, walk: DRAFT })
-    expect(once).toEqual({ edits: { squat: null, walk: DRAFT }, keepsCheckIn: false })
+    const fresh: ItemDraft = { status: null, values: ['5'], weight: '', note: 'Left knee sore' }
+    const once = afterPlanEdit(before, eased, { squat: DRAFT, walk: DRAFT }, shown)
+    expect(once).toEqual({ edits: { squat: fresh, walk: DRAFT }, keepsCheckIn: false })
     // An untouched form too: the stored check-in answered the old dose.
-    expect(afterPlanEdit(before, eased, {}).edits).toEqual({ squat: null })
-    expect(afterPlanEdit(eased, eased, once.edits).edits).toEqual(once.edits)
+    expect(afterPlanEdit(before, eased, {}, shown).edits).toEqual({ squat: fresh })
+    expect(afterPlanEdit(eased, eased, once.edits, shown).edits).toEqual(once.edits)
   })
 
   it.each([
@@ -81,7 +84,12 @@ describe('afterPlanEdit', () => {
     ['a removal', routeOf(SQUAT), ['squat']],
     ['an addition', routeOf(SQUAT, WALK, { ...WALK, id: 'jog' }), ['squat', 'walk']],
   ])('lets go of the check-in after %s, and only of the drafts it touched', (_l, after, kept) => {
-    const { edits, keepsCheckIn } = afterPlanEdit(before, after, { squat: DRAFT, walk: DRAFT })
+    const { edits, keepsCheckIn } = afterPlanEdit(
+      before,
+      after,
+      { squat: DRAFT, walk: DRAFT },
+      shown,
+    )
     expect(Object.keys(edits)).toEqual(expect.arrayContaining(kept))
     expect(Object.keys(edits)).toHaveLength(kept.length)
     expect(keepsCheckIn).toBe(false)

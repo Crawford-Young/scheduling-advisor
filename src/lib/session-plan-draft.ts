@@ -223,8 +223,8 @@ function isSamePart(a: PartDraft, b: PartDraft): boolean {
   return a.name === b.name && a.cues === b.cues && isSameDose(a.dose, b.dose)
 }
 
-function isSameExercise(a: ExerciseDraft, b: ExerciseDraft): boolean {
-  if (a.name !== b.name || a.variant !== b.variant || a.cues !== b.cues) return false
+/** A circuit's parts are part of its dose. */
+function isSameWholeDose(a: ExerciseDraft, b: ExerciseDraft): boolean {
   if (!isSameDose(a.dose, b.dose)) return false
   if (a.dose.kind !== 'circuit') return true
   return (
@@ -234,6 +234,10 @@ function isSameExercise(a: ExerciseDraft, b: ExerciseDraft): boolean {
       return other !== undefined && part.id === other.id && isSamePart(part, other)
     })
   )
+}
+
+function isSameExercise(a: ExerciseDraft, b: ExerciseDraft): boolean {
+  return a.name === b.name && a.variant === b.variant && a.cues === b.cues && isSameWholeDose(a, b)
 }
 
 // ── Back into a route ─────────────────────────────────────────────────────────
@@ -400,9 +404,13 @@ function readPartDose(dose: DoseDraft, report: Report): PartDose {
 
 function buildPart(draft: PartDraft, report: Report): CircuitPart {
   const { source } = draft
-  if (source !== null && isSamePart(draft, partDraftOf(source))) return source
+  const stored = source === null ? null : partDraftOf(source)
+  if (source !== null && stored !== null && isSamePart(draft, stored)) return source
   const name = readName(draft.name, report)
-  const dose = readPartDose(draft.dose, report)
+  const dose =
+    source !== null && stored !== null && isSameDose(draft.dose, stored.dose)
+      ? source.dose
+      : readPartDose(draft.dose, report)
   const cues = readCues(draft.cues, report)
   return {
     id: draft.id,
@@ -423,25 +431,41 @@ function readParts(parts: readonly PartDraft[], reportOn: PartReport): CircuitDo
   return parts.map((part) => buildPart(part, reportOn(part.id))) as CircuitDose['parts']
 }
 
+/** An exercise's dose in two steps: its own fields now, a circuit's parts when asked. */
+function readDose(draft: ExerciseDraft, reportOn: PartReport): () => Dose {
+  const report = reportOn(null)
+  if (draft.dose.kind !== 'circuit') {
+    const dose = readPartDose(draft.dose, report)
+    return () => dose
+  }
+  const read = new DoseReader(draft.dose, report)
+  const own = { rounds: read.whole('rounds'), ...read.optionalRest(), ...read.perSide() }
+  return () => ({ kind: 'circuit', ...own, parts: readParts(draft.parts, reportOn) })
+}
+
+/**
+ * An untouched exercise is handed back as it is stored, and so is an untouched
+ * dose under a new name or cue: a check-in answers a dose, so the same dose
+ * must not come back written another way.
+ */
 function buildExercise(draft: ExerciseDraft, reportOn: PartReport): SessionItem {
   const { source } = draft
-  if (source !== null && isSameExercise(draft, exerciseDraftOf(source))) return source
+  const stored = source === null ? null : exerciseDraftOf(source)
+  if (source !== null && stored !== null && isSameExercise(draft, stored)) return source
   const report = reportOn(null)
   const name = readName(draft.name, report)
   const variant = shortText(draft.variant, 'variant', 'The version', MAX_VARIANT_LENGTH, report)
-  const circuit = new DoseReader(draft.dose, report)
   const dose =
-    draft.dose.kind === 'circuit'
-      ? { rounds: circuit.whole('rounds'), ...circuit.optionalRest(), ...circuit.perSide() }
-      : readPartDose(draft.dose, report)
+    source !== null && stored !== null && isSameWholeDose(draft, stored)
+      ? () => source.dose
+      : readDose(draft, reportOn)
   // Read before the parts, as on screen, so the first problem is the topmost one.
   const cues = readCues(draft.cues, report)
   return {
     id: draft.id,
     name,
     ...(variant !== '' && { variant }),
-    dose:
-      'kind' in dose ? dose : { kind: 'circuit', ...dose, parts: readParts(draft.parts, reportOn) },
+    dose: dose(),
     cues,
     ...(source?.diagram !== undefined && { diagram: source.diagram }),
   }
