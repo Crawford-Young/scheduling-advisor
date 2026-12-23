@@ -607,12 +607,18 @@ export async function undoableMergesFor(
  *
  * Undo stays open while the merged series stands as the merge wrote it, its
  * name aside (`mergedTargetMatches`): an edit to its days, times, settings or
- * end, a later merge of it, or its delete closes it, so Undo never throws an
- * edit away.
+ * end, a later merge of it, or its delete closes it, so Undo never throws a
+ * series-level edit away. It does delete the merged series' untouched
+ * upcoming rows, one edited on its own included; the sources generate them
+ * again without that edit.
  *
- * ONE `db.batch`, so it applies fully or not at all. In order: the guard
- * (the merge record marked undone, only while it was not and the merged
- * series still has the stamp read here); the events moved back; their
+ * ONE `db.batch`, so it applies fully or not at all. In order: the merged
+ * series' row locked (`for update`), first, as a generation claim and a
+ * series edit take it before its events, so an in-flight claim commits
+ * before the guard reads and neither deadlocks with Undo; its events locked,
+ * so none changes before the end; the guard (the merge record marked undone,
+ * only while it was not and the merged series still has the stamp and the
+ * events' fingerprint read here); the events moved back; their
  * check-ins after them; the merged series' untouched upcoming rows deleted;
  * the sources restored; their goal links brought in line with the merged
  * series' (`goalLinksBack`); the merged series deleted, which takes the merge
@@ -716,6 +722,11 @@ export async function undoSeriesMergeFor(
       .returning({ id: seriesMerges.id }),
   )
   const statements: BatchItem<'pg'>[] = [
+    db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(and(eq(eventSeries.id, target.id), eq(eventSeries.userId, userId)))
+      .for('update'),
     db.select({ id: events.id }).from(events).where(onTarget).for('update'),
     db
       .with(claimed)

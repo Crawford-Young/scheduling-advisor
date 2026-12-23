@@ -396,6 +396,7 @@ describe('undoSeriesMergeFor', () => {
 
     const statements = batched()
     expect(statements.map((call) => shape(call.sql).slice(0, 40))).toEqual([
+      'select "id" from "event_series" where ("',
       'select "id" from "events" where ("events',
       'with "claimed" as (update "series_merges',
       'update "events" set "series_id" = ? wher',
@@ -410,8 +411,16 @@ describe('undoSeriesMergeFor', () => {
       'delete from "event_series" where ("event',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
-    const [lock, guard, toPull, toPush, , orphans, removed, restorePush, restorePull] = statements
-    // The merged series' events are locked first, so none changes between the guard and the end.
+    const [seriesLock, lock, guard, toPull, toPush, , orphans, removed, restorePush, restorePull] =
+      statements
+    // The merged series' row is locked first, in the order a generation claim
+    // and a series edit take it (the row, then its events): an in-flight claim
+    // commits before the guard reads, and an edit waits instead of deadlocking.
+    expect(shape(seriesLock!.sql)).toBe(
+      'select "id" from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?) for update',
+    )
+    expect(seriesLock!.params).toEqual([TARGET, USER])
+    // Then its events, so none changes between the guard and the end.
     expect(shape(lock!.sql)).toBe(
       'select "id" from "events" where ("events"."user_id" = ? and "events"."series_id" = ?) for update',
     )

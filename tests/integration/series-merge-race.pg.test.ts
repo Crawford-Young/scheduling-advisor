@@ -10,7 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, seriesMergeEvents, seriesMerges, users } from '@/db/schema'
 import { updateEventFor } from '@/server/core/events'
@@ -38,6 +38,12 @@ const WEEKS_GENERATED_BEHIND = 3
 const MERGE_GUARD = 'with "ended"'
 /** Undo's batch: its guard claims the merge record. */
 const UNDO_GUARD = 'with "claimed"'
+/** How long the in-flight generation write holds its rows uncommitted. */
+const IN_FLIGHT_SECONDS = 1
+const POLL_MS = 20
+const POLL_ATTEMPTS = 100
+/** Past every generated occurrence: a day only the in-flight write fills. */
+const DAYS_AHEAD = 365
 
 beforeAll(async () => {
   await resetDatabase()
@@ -117,6 +123,30 @@ async function snapshot(): Promise<unknown> {
   }
 }
 
+/**
+ * Answers once another connection's activity matches `condition` (a column
+ * test on `pg_stat_activity`); throws `never` when none does in time, so a
+ * race that was not played fails instead of passing.
+ */
+async function untilActivity(condition: SQL, never: string): Promise<void> {
+  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
+    const { rows } = await db.execute(
+      sql`select 1 from pg_stat_activity where pid <> pg_backend_pid() and ${condition}`,
+    )
+    if (rows.length > 0) return
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+  }
+  throw new Error(never)
+}
+
+/** The person's events no series holds: a row a deleted series left behind. */
+async function orphans(): Promise<unknown[]> {
+  return db
+    .select({ id: events.id })
+    .from(events)
+    .where(and(eq(events.userId, OWNER), isNull(events.seriesId)))
+}
+
 async function merged(seriesIds: string[]): Promise<{ id: string; mergeId: string }> {
   const result = await mergeSeriesFor(OWNER, { seriesIds, title: 'Gym' })
   if (!('data' in result)) throw new Error(`the merge was refused: ${JSON.stringify(result)}`)
@@ -190,6 +220,51 @@ describe('undoSeriesMergeFor against a write before its batch (cybond-specs#57)'
       .from(events)
       .where(eq(events.id, caughtUp!.id))
     expect(kept).toEqual({ seriesId: pull, status: 'completed' })
+    expect(await db.select().from(eventSeries).where(eq(eventSeries.id, id))).toEqual([])
+  })
+
+  // A generation claim in flight when Undo starts: what its one statement does
+  // (stamp the series row, INSERT an occurrence) is held open in a batch that
+  // sleeps before it commits, on its own connection. Undo must wait for it on
+  // the merged series' row, then refuse on the new stamp: a batch that does
+  // not take that row first passes the guard on the old stamp, waits only at
+  // the series' DELETE, and unlinks the occurrence (ON DELETE SET NULL), a
+  // twin of the day a restored source generates again.
+  it('waits on a generation claim in flight, refuses, and leaves no orphaned row', async () => {
+    const { push, pull } = await seedSources()
+    const { id, mergeId } = await merged([push, pull])
+    const nextYear = new Date(Date.now() + DAYS_AHEAD * MS_PER_DAY)
+    const inFlight = db.batch([
+      db.update(eventSeries).set({ updatedAt: new Date() }).where(eq(eventSeries.id, id)),
+      db.insert(events).values({
+        userId: OWNER,
+        seriesId: id,
+        title: 'Gym',
+        startAt: nextYear,
+        endAt: new Date(nextYear.getTime() + DURATION_MIN * 60_000),
+      }),
+      db.execute(sql`select pg_sleep(${IN_FLIGHT_SECONDS})`),
+    ])
+    await untilActivity(
+      sql`query like 'select pg_sleep(%'`,
+      'the in-flight batch never reached its sleep',
+    )
+
+    const undoing = undoSeriesMergeFor(OWNER, { mergeId })
+    // Undo waits on the series row the in-flight write holds: the race was
+    // played. An Undo that started after the write committed never waits, and
+    // the case fails here instead of passing.
+    await untilActivity(sql`wait_event_type = 'Lock'`, 'Undo never waited on the in-flight write')
+    const result = await undoing
+    await inFlight
+
+    expect(result).toEqual({ error: SERIES_MERGE_UNDO_MOVED })
+    expect(await orphans()).toEqual([])
+    // Trying again reads the new row and undoes, taking the untouched occurrence with it.
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toEqual({
+      data: { seriesIds: [push, pull] },
+    })
+    expect(await orphans()).toEqual([])
     expect(await db.select().from(eventSeries).where(eq(eventSeries.id, id))).toEqual([])
   })
 })
