@@ -42,6 +42,7 @@ import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import { wallClockToUtc } from '@/lib/series-generation'
 import { describeSeriesPattern } from '@/lib/series-pattern-words'
+import { mergeRoots } from '@/lib/series-merge'
 import { escapeLikePattern } from '@/lib/sql-like'
 import { NOT_FOUND } from '@/lib/refusals'
 import { minutesToTimeString } from '@/lib/time-of-day'
@@ -772,10 +773,13 @@ function toMcpSeriesVariants(
  * `userId`'s series, each with its pattern in words, its occurrence count,
  * its next occurrence (the first that starts now or later), the series
  * merged into it and its per-weekday variants. A series merged into another
- * is listed only under that one, in `mergedFrom`. One page: at most `limit`,
- * in id order (stable, not meaningful), after `cursor` when given. Three
- * queries a page whatever it holds: the series, then their occurrences
- * counted per series and the series merged into them, each owner-bound.
+ * is listed only under that one, in `mergedFrom`, and its events (its past,
+ * and any upcoming one done or checked in that stayed) count under the series
+ * it went into, at any depth (cybond-specs#57). One page: at most `limit`, in
+ * id order (stable, not meaningful), after `cursor` when given. Three queries
+ * a page whatever it holds, each owner-bound: the series, then every series
+ * of the caller's merged into another, then the occurrences of the page's
+ * families counted per series.
  */
 export async function listSeriesFor(
   userId: string,
@@ -806,40 +810,50 @@ export async function listSeriesFor(
     const page = rows.slice(0, limit)
     const ids = page.map((row) => row.id)
     const now = new Date()
-    const [occurrences, sources] =
+    const merged =
       ids.length === 0
-        ? [[], []]
-        : await Promise.all([
-            db
-              .select({
-                seriesId: events.seriesId,
-                count: count(),
-                next: sql<Date | null>`min(${events.startAt}) filter (where ${events.startAt} >= ${now})`.mapWith(
-                  events.startAt,
-                ),
-              })
-              .from(events)
-              .where(and(eq(events.userId, userId), inArray(events.seriesId, ids)))
-              .groupBy(events.seriesId),
-            db
-              .select({
-                id: eventSeries.id,
-                title: eventSeries.title,
-                mergedIntoId: eventSeries.mergedIntoId,
-              })
-              .from(eventSeries)
-              .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.mergedIntoId, ids)))
-              .orderBy(asc(eventSeries.id)),
-          ])
+        ? []
+        : await db
+            .select({
+              id: eventSeries.id,
+              title: eventSeries.title,
+              mergedIntoId: eventSeries.mergedIntoId,
+            })
+            .from(eventSeries)
+            .where(and(eq(eventSeries.userId, userId), isNotNull(eventSeries.mergedIntoId)))
+            .orderBy(asc(eventSeries.id))
+    const rootOf = mergeRoots([...page, ...merged])
+    const pageIds = new Set(ids)
+    const sources = merged.filter((source) => pageIds.has(rootOf.get(source.id)!))
+    const occurrences =
+      ids.length === 0
+        ? []
+        : await db
+            .select({
+              seriesId: events.seriesId,
+              count: count(),
+              next: sql<Date | null>`min(${events.startAt}) filter (where ${events.startAt} >= ${now})`.mapWith(
+                events.startAt,
+              ),
+            })
+            .from(events)
+            .where(
+              and(
+                eq(events.userId, userId),
+                inArray(events.seriesId, [...ids, ...sources.map((source) => source.id)]),
+              ),
+            )
+            .groupBy(events.seriesId)
     const series = page.map((row): McpSeries => {
-      const occurrence = occurrences.find((group) => group.seriesId === row.id)
+      const family = occurrences.filter((group) => rootOf.get(group.seriesId!) === row.id)
+      const nexts = family.flatMap((group) => (group.next === null ? [] : [group.next.getTime()]))
       return {
         id: row.id,
         name: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
         pattern: describeSeriesPattern(row),
         tracked: row.tracked,
-        nextOccurrence: occurrence?.next?.toISOString() ?? null,
-        occurrenceCount: occurrence?.count ?? 0,
+        nextOccurrence: nexts.length === 0 ? null : new Date(Math.min(...nexts)).toISOString(),
+        occurrenceCount: family.reduce((total, group) => total + group.count, 0),
         mergedFrom: sources
           .filter((source) => source.mergedIntoId === row.id)
           .map((source) => ({

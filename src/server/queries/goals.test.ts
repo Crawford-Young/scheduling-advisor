@@ -82,7 +82,7 @@ vi.mock('@/db/schema', () => {
     checkIns: table('checkIns', ['id', 'userId', 'eventId']),
     users: table('users', ['id', 'massUnit', 'distanceUnit']),
     goalSeriesLinks: table('goalSeriesLinks', ['goalId', 'userId', 'seriesId', 'promptMeasureId']),
-    eventSeries: table('eventSeries', ['id', 'userId', 'title']),
+    eventSeries: table('eventSeries', ['id', 'userId', 'title', 'mergedIntoId']),
     events: table('events', ['id', 'userId', 'seriesId', 'title', 'startAt', 'status']),
   }
 })
@@ -217,10 +217,12 @@ describe('getGoals', () => {
     expect(links?.joins).toEqual([
       {
         table: 'eventSeries',
+        // A series merged into another is listed only as that one (cybond-specs#57).
         on: {
           and: [
             { eq: ['eventSeries.id', 'goalSeriesLinks.seriesId'] },
             { eq: ['eventSeries.userId', USER] },
+            { isNull: 'eventSeries.mergedIntoId' },
           ],
         },
       },
@@ -411,13 +413,15 @@ describe('getLinkableSeries', () => {
     expect(state.chains).toEqual([])
   })
 
-  it('lists the caller’s series, id and title only', async () => {
+  it('lists the caller’s series, id and title only, never one merged into another', async () => {
     const series = [{ id: 's-1', title: 'Run' }]
     queue('eventSeries', series)
     expect(await getLinkableSeries()).toEqual(series)
     expect(state.chains[0]).toMatchObject({
       table: 'eventSeries',
-      where: { eq: ['eventSeries.userId', USER] },
+      where: {
+        and: [{ eq: ['eventSeries.userId', USER] }, { isNull: 'eventSeries.mergedIntoId' }],
+      },
     })
   })
 })

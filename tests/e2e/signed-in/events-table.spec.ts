@@ -7,12 +7,14 @@ import {
   EVENTS_TABLE_ONE_OFFS,
   EVENTS_TABLE_PAST_TITLES,
   EVENTS_TABLE_TITLES,
+  MERGE_PAIR_TITLES,
   createSession,
   deleteSession,
   deleteUser,
   eventsTableOneOffTitle,
   executeRaw,
   seedEventsTableUser,
+  seedMergePair,
   trackedFlags,
   type EventsTableUser,
 } from '../support/database'
@@ -890,5 +892,138 @@ for (const viewport of [PHONE, DESKTOP]) {
         })
       })
     }
+  })
+}
+
+// cybond-specs#57 slice 2: two or more series merge into one, each source's
+// weekday becoming that day of the merged series, after a preview that names
+// it and counts what moves. The merged series offers Undo in its toast and on
+// its row until it is changed. Sources that share a weekday are refused.
+const MERGED_NAME = 'Swim'
+
+/** Opens the merge dialog, retried until hydration makes its button live. */
+async function openMerge(page: Page): Promise<Locator> {
+  const dialog = page.getByRole('dialog', { name: 'Merge series' })
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Merge series', exact: true }).click()
+    await expect(dialog).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+  }).toPass()
+  return dialog
+}
+
+/** Picks `titles` in the open merge dialog and previews the merge. */
+async function previewMerge(dialog: Locator, titles: readonly string[]): Promise<void> {
+  for (const title of titles) await dialog.getByRole('checkbox', { name: title }).check()
+  await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
+  await expect(dialog.getByRole('textbox', { name: 'Name' })).toBeVisible()
+}
+
+/** Merges the seeded swim pair into "Swim" through the dialog. */
+async function mergeSwims(page: Page): Promise<void> {
+  const dialog = await openMerge(page)
+  await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+  await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
+  await expect(dialog).toBeHidden()
+}
+
+test('merges two series after a preview, rolls their past up, and undoes from the row', async ({
+  page,
+  eventsUser,
+}) => {
+  await seedMergePair(eventsUser.id)
+  await openEvents(page)
+  const dialog = await openMerge(page)
+  await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+  await expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue(MERGED_NAME)
+  const week = dialog.getByRole('list', { name: 'The merged week' }).getByRole('listitem')
+  await expect(week).toHaveCount(2)
+  await expect(week.nth(0)).toContainText(`Tuesday: ${MERGE_PAIR_TITLES.laps}`)
+  await expect(week.nth(1)).toContainText(`Thursday: ${MERGE_PAIR_TITLES.drills}`)
+  await expect(dialog).toContainText('2 upcoming events move to the merged series.')
+  await expect(dialog).toContainText('1 fixed event moves with them. Merging confirms its move.')
+  await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText(`Merged into “${MERGED_NAME}”`)).toBeVisible()
+
+  // The sources leave the list; the merged series holds the past session laps kept.
+  await expect(titlesOf(page, 'Recurring')).toHaveText([...RECURRING_TITLES, MERGED_NAME])
+  await pressSeriesEvents(page, MERGED_NAME, true)
+  await expect(seriesEvents(page, 'Past')).toHaveCount(1)
+
+  await page.reload()
+  await waitForHydration(page, 'h2 > button[aria-expanded]')
+  await page.getByRole('button', { name: `Undo merge, ${MERGED_NAME}`, exact: true }).click()
+  await expect(page.getByText('Merge undone')).toBeVisible()
+  await expect(titlesOf(page, 'Recurring')).toHaveText([
+    ...RECURRING_TITLES,
+    MERGE_PAIR_TITLES.laps,
+    MERGE_PAIR_TITLES.drills,
+  ])
+  await expect(page.getByRole('button', { name: /^Undo merge, / })).toHaveCount(0)
+})
+
+test('the merge toast’s Undo restores the sources', async ({ page, eventsUser }) => {
+  await seedMergePair(eventsUser.id)
+  await openEvents(page)
+  await mergeSwims(page)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.getByText('Merge undone')).toBeVisible()
+  await expect(titlesOf(page, 'Recurring')).toHaveText([
+    ...RECURRING_TITLES,
+    MERGE_PAIR_TITLES.laps,
+    MERGE_PAIR_TITLES.drills,
+  ])
+})
+
+test('refuses, by keyboard, to merge series that share a weekday, and says why', async ({
+  page,
+}) => {
+  await openEvents(page)
+  const dialog = await openMerge(page)
+  for (const title of [EVENTS_TABLE_TITLES.mobility, EVENTS_TABLE_TITLES.standup]) {
+    await dialog.getByRole('checkbox', { name: title }).press('Space')
+    await expect(dialog.getByRole('checkbox', { name: title })).toBeChecked()
+  }
+  await dialog.getByRole('button', { name: 'Preview', exact: true }).press('Enter')
+  await expect(dialog.getByRole('alert')).toContainText(
+    `“${EVENTS_TABLE_TITLES.mobility}” and “${EVENTS_TABLE_TITLES.standup}” both fall on Monday.`,
+  )
+  await expect(dialog.getByRole('button', { name: 'Merge', exact: true })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+})
+
+test.describe('the merge dialog on a 375px phone', () => {
+  test.use({ viewport: PHONE })
+
+  test('keeps the button and every control at 44px, in view', async ({ page, eventsUser }) => {
+    await seedMergePair(eventsUser.id)
+    await openEvents(page)
+    await expectTapTargetInView(page, page.getByRole('button', { name: 'Merge series' }))
+    const dialog = await openMerge(page)
+    for (const title of [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills]) {
+      await expectTapTargetInView(page, dialog.locator('label', { hasText: title }))
+    }
+    await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+    for (const name of ['Back', 'Merge']) {
+      await expectTapTargetInView(page, dialog.getByRole('button', { name, exact: true }))
+    }
+  })
+})
+
+for (const theme of THEMES) {
+  test(`the merge preview has no WCAG AA axe violations in the ${theme} theme`, async ({
+    page,
+  }) => {
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await openEvents(page)
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    const dialog = await openMerge(page)
+    await previewMerge(dialog, [EVENTS_TABLE_TITLES.mobility, EVENTS_TABLE_TITLES.standup])
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
   })
 }

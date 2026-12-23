@@ -126,7 +126,9 @@ describe('the Events table next-start read on long series histories (#208)', () 
     expect(scans.length).toBeGreaterThan(0)
     for (const scan of scans) {
       expect(scan['Index Name']).toBe(INDEX)
-      expect(scan['Index Cond']).toContain('series_id = event_series.id')
+      // Keyed on each series of the listed series' family, its own included
+      // (cybond-specs#57): Postgres names the family's rows `family_N`.
+      expect(scan['Index Cond']).toMatch(/series_id = family_\d+\.id/)
       expect(scan['Index Cond']).toContain('user_id =')
       const loops = scan['Actual Loops'] ?? 0
       const read = ((scan['Actual Rows'] ?? 0) + (scan['Rows Removed by Filter'] ?? 0)) * loops

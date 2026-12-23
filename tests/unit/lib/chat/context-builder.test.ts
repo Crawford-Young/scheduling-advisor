@@ -200,6 +200,20 @@ describe('buildContextBlock (habits model)', () => {
     expect(repeating).not.toContain('[s1]')
   })
 
+  it('never lists a series merged into another in either block (cybond-specs#57)', async () => {
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      series({ id: 'club', title: 'Book club', mergedIntoId: null }),
+      series({ id: 'club-tue', title: 'Book club Tue', mergedIntoId: 'club' }),
+      series({ id: 'gym', title: 'Gym', tracked: true, mergedIntoId: null }),
+      series({ id: 'gym-mon', title: 'Gym Mon', tracked: true, mergedIntoId: 'gym' }),
+    ] as never)
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('Book club')
+    expect(ctx).toContain('Gym')
+    expect(ctx).not.toContain('Book club Tue')
+    expect(ctx).not.toContain('Gym Mon')
+  })
+
   it('caps the standalone series block at 20 lines', async () => {
     const many = Array.from({ length: 25 }, (_, i) =>
       series({ id: `s-${i}`, title: `Series ${i}` }),
