@@ -419,18 +419,26 @@ function utcDate(at: Date): string {
 }
 
 describe('a zone or weekday change keeps the sessions the person made stricter', () => {
-  it('a Google zone change keeps each hand-hidden session hidden', async () => {
+  it('a Google zone change keeps only the hand-hidden session hidden', async () => {
     const seriesId = await importWeekly()
-    await hideUpcoming(seriesId)
+    const hidden = await rowAt(seriesId, SECOND_THURSDAY)
+    await db
+      .update(events)
+      .set({ visibility: 'private', locationVisible: false })
+      .where(eq(events.id, hidden.id))
     read.listGoogleEvents.mockResolvedValueOnce(listed([WEEKLY_WEST], 'token-2'))
 
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
 
     const rows = await upcomingOf(seriesId)
     expect(rows.length).toBeGreaterThan(1)
-    // Every session moved to the new zone's 07:00, and none came back shared.
+    // Every session moved to the new zone's 07:00, and only that day's stayed hidden.
     expect(rows.every((row) => row.startAt!.getUTCHours() === 15)).toBe(true)
-    expect(rows.filter((row) => row.visibility !== 'private' || row.locationVisible)).toEqual([])
+    expect(
+      rows
+        .filter((row) => row.visibility !== 'public' || !row.locationVisible)
+        .map((row) => [utcDate(row.startAt!), row.visibility, row.locationVisible]),
+    ).toEqual([[utcDate(SECOND_THURSDAY), 'private', false]])
   })
 
   it('a Google zone change west adds no second row beside a checked-in session', async () => {

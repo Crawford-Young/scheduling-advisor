@@ -316,15 +316,16 @@ export interface SeriesGeneration {
   /** A changed rule: the series' upcoming loose occurrences are replaced by the batch. */
   readonly rebuild: boolean
   /**
-   * A rebuild's floors, by `localDayKeys` key in the series' zone: the row
-   * generated on a day the clear empties is never looser than what stood
-   * there (`withGenerations`). Absent or empty: no floor.
+   * A rebuild's floors, by `localDayKeys` key in the STORED series' zone
+   * (null is UTC): the row generated on a day the clear empties is never looser
+   * than what stood there (`withGenerations`). Absent or empty: no floor.
    */
   readonly floors?: ReadonlyMap<string, SharingFloor>
   /**
-   * A rebuild's kept days, as `localDayKeys` keys in the series' zone: the
-   * days of the upcoming rows its clear keeps (completed, checked in or fixed,
-   * `clearKeptStarts`). No second row lands on one, at any time.
+   * A rebuild's kept days, as `localDayKeys` keys in the STORED series' zone
+   * (null is UTC): the days of the upcoming rows its clear keeps (completed,
+   * checked in or fixed, `clearKeptStarts`). No second row lands on one, at any
+   * time.
    */
   readonly keptDays?: ReadonlySet<string>
 }
