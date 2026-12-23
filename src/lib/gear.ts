@@ -102,7 +102,9 @@ export function gearKey(name: string): string {
 
 /**
  * The gear names in `needs` that the person's gear keys do not cover: empty when
- * nothing is needed. A name matches whole, by `gearKey`.
+ * nothing is needed. `needs` are already clean names (as `normaliseGearName`
+ * writes them) and `gearKeys` are stored keys, so a name matches whole, by
+ * `gearKey`.
  */
 export function unmetNeeds(
   needs: readonly string[] | undefined,

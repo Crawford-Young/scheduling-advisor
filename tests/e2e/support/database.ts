@@ -2314,6 +2314,26 @@ export async function templateGoalRows(userId: string): Promise<TemplateGoalRows
   return { goals, measures, targets, events, series, links }
 }
 
+/** Makes new events and series of a user's visible to friends unless a write says otherwise. */
+export async function shareByDefault(userId: string): Promise<void> {
+  await db
+    .insert(schema.calendarPrefs)
+    .values({ userId, defaultVisibility: 'friends' })
+    .onConflictDoUpdate({
+      target: schema.calendarPrefs.userId,
+      set: { defaultVisibility: 'friends' },
+    })
+}
+
+/** Each of a user's series with who may see it, by title. */
+export async function seriesVisibilities(userId: string) {
+  return db
+    .select({ title: schema.eventSeries.title, visibility: schema.eventSeries.visibility })
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.userId, userId))
+    .orderBy(asc(schema.eventSeries.title))
+}
+
 export interface MilestoneGoalSeed {
   readonly title: string
   readonly measureName: string

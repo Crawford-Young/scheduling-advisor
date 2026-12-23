@@ -37,7 +37,7 @@ import {
   stillNeeded,
   type StoredGoal,
 } from '@/lib/goals/builder-form'
-import { composeGoal, type ComposedGoal } from '@/lib/goals/compose'
+import { composeGoal, needsGear, type ComposedGoal } from '@/lib/goals/compose'
 import { TEMPLATES_BY_KEY, type HabitSuggestion, type MeasureSpec } from '@/lib/goals/templates'
 import {
   GOAL_AGGREGATIONS,
@@ -262,7 +262,7 @@ export function GoalBuilder({
 
   // A habit that needs gear is an offer: it starts unticked.
   const addsHabit = (habit: HabitSuggestion): boolean =>
-    habitChoices.get(habit.title) ?? habit.needs === undefined
+    habitChoices.get(habit.title) ?? !needsGear(habit)
 
   /** Shows what stops a save, or clears the last save's errors; true when something does. */
   function refused(found: DraftErrors | null): boolean {

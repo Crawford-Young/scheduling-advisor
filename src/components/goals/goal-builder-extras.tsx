@@ -225,14 +225,14 @@ interface ChoiceProps {
 
 function Choice({ id, label, describedBy, checked, onChange }: ChoiceProps): React.JSX.Element {
   return (
-    <div className="flex min-h-10 items-center gap-3">
+    <div className="flex min-h-11 items-center gap-3">
       <Checkbox
         id={id}
         aria-describedby={describedBy}
         checked={checked}
         onCheckedChange={(next) => onChange(next === true)}
       />
-      <Label htmlFor={id} className="flex min-h-10 flex-1 items-center leading-snug">
+      <Label htmlFor={id} className="flex min-h-11 flex-1 items-center leading-snug">
         {label}
       </Label>
     </div>

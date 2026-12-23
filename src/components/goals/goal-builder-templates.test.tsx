@@ -183,6 +183,10 @@ describe('GoalBuilder: starting from templates', () => {
     ).toBeChecked()
     expect(also.getByRole('checkbox', { name: 'Add the habit “Run”' })).toBeChecked()
     expect(also.getByRole('checkbox', { name: 'Add the habit “Long run”' })).toBeChecked()
+    // No gear passed: no habit that needs any.
+    expect(
+      also.queryByRole('checkbox', { name: 'Add the habit “Treadmill run”' }),
+    ).not.toBeInTheDocument()
     await save(user)
 
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith(`/goals/${GOAL_ID}`))
@@ -422,6 +426,8 @@ describe('GoalBuilder: a habit that needs gear', () => {
     await waitFor(() => expect(pushMock).toHaveBeenCalled())
     expect(createSeriesMock).toHaveBeenCalledOnce()
     expect(createSeriesMock.mock.lastCall?.[0]).toMatchObject({ title: 'Run' })
+    // An outdoor habit takes the person's default visibility, as before.
+    expect(createSeriesMock.mock.lastCall?.[0]).not.toHaveProperty('visibility')
   })
 
   it('once ticked, creates an ordinary tracked series and tells the goal nothing of gear', async () => {
@@ -442,9 +448,21 @@ describe('GoalBuilder: a habit that needs gear', () => {
       durationMin: 30,
       tracked: true,
       weeklyTarget: 1,
+      // Offered from owner-only gear, so never left to the default visibility.
+      visibility: 'private',
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     })
     expect(linkSeriesMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the tick while a second template is added and removed', async () => {
+    const user = setup([], ['treadmill'])
+    await pick(user, 'Run every week')
+    await user.click(treadmill()!)
+    await pick(user, 'Marathon')
+    expect(treadmill()).toBeChecked()
+    await pick(user, 'Marathon')
+    expect(treadmill()).toBeChecked()
   })
 
   it('forgets the tick when the form is cleared', async () => {

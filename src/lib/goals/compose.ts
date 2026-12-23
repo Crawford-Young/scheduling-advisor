@@ -153,9 +153,10 @@ function uniqueHabits(habits: readonly HabitSuggestion[]): HabitSuggestion[] {
 /**
  * Any set of templates as one goal's drafts: targets in order, measures shared
  * by key (`template:<key>`), habits by title (less any whose gear the person
- * does not list), the first template's title, and a milestone when any part needs a target date. Nothing is invented: a
- * missing target date or baseline is listed in `required`, and a target that
- * would already be due is listed in `dropped`.
+ * does not list), the first template's title, and a milestone when any part
+ * needs a target date. Nothing is invented: a missing target date or baseline
+ * is listed in `required`, and a target that would already be due is listed in
+ * `dropped`.
  */
 export function composeGoal(
   templateKeys: readonly TemplateKey[],
@@ -189,6 +190,11 @@ export function composeGoal(
     required: [...dateNeeded, ...present(outcomes.map((o) => o.required))],
     dropped: present(outcomes.map((o) => o.dropped)),
   }
+}
+
+/** Whether a habit is offered only to someone with the right gear; `[]` needs none. */
+export function needsGear(habit: HabitSuggestion): boolean {
+  return (habit.needs?.length ?? 0) > 0
 }
 
 export type HabitSeriesInput = Pick<

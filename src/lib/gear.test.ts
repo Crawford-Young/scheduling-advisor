@@ -258,6 +258,13 @@ describe('unmetNeeds', () => {
     expect(unmetNeeds(['Treadmill'], [gearKey('TREADMILL')])).toEqual([])
   })
 
+  it('matches a cleaned apostrophe or accented name against its stored key', () => {
+    for (const typed of ['Runner’s belt', 'Ve\u0301lo']) {
+      const stored = normaliseGearName(typed)!
+      expect(unmetNeeds([stored.name], [stored.nameKey])).toEqual([])
+    }
+  })
+
   it('matches a whole name only', () => {
     expect(unmetNeeds(['treadmill'], ['treadmill mat'])).toEqual(['treadmill'])
   })

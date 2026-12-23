@@ -5,10 +5,10 @@ import { eventSeries, userGear } from '@/db/schema'
 import { gearSuggestionsForTitle, type GearItem, type MyGearView } from '@/lib/gear'
 import { mergeRoots } from '@/lib/series-merge'
 
-// Plain module, not `'use server'`: called from the /me server component only,
-// never client-reachable. OWNER-ONLY: identity comes from `auth()` and both
-// reads bind the session user; nothing here takes a user id, so no friend,
-// profile, search, Cy or MCP path can reach another person's gear
+// Plain module, not `'use server'`: called from the /me and /goals/new server
+// components only, never client-reachable. OWNER-ONLY: identity comes from
+// `auth()` and both reads bind the session user; nothing here takes a user id,
+// so no friend, profile, search, Cy or MCP path can reach another person's gear
 // (tests/unit/gear-privacy.test.ts, docs/agents/gear.md).
 
 const NO_GEAR: MyGearView = { sections: [], other: [] }

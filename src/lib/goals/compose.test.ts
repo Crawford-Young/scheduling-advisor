@@ -3,7 +3,13 @@ import { createGoalSchema, type CreateGoalInput } from '@/lib/schemas/goals'
 import { createSeriesSchema } from '@/lib/schemas/series'
 import { DEFAULT_UNIT_PREFS, KG_PER_LB, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import { buildGoalInput } from './builder'
-import { composeGoal, habitSeriesInput, type ComposeOptions, type ComposedGoal } from './compose'
+import {
+  composeGoal,
+  habitSeriesInput,
+  needsGear,
+  type ComposeOptions,
+  type ComposedGoal,
+} from './compose'
 import { GOAL_TEMPLATES, TEMPLATE_KEYS, type TemplateKey } from './templates'
 
 const TODAY = '2026-12-08'
@@ -312,5 +318,14 @@ describe('composeGoal: habits that need gear', () => {
   it('gives it once across two running templates', () => {
     const habits = titles(['weekly_running', 'marathon'], TREADMILL)
     expect(habits.filter((title) => title === 'Treadmill run')).toHaveLength(1)
+  })
+})
+
+describe('needsGear', () => {
+  it('is true only for a habit that names some gear', () => {
+    const run = first(composeGoal(['weekly_running'], BASE).habits)
+    expect(needsGear(run)).toBe(false)
+    expect(needsGear({ ...run, needs: [] })).toBe(false)
+    expect(needsGear({ ...run, needs: ['treadmill'] })).toBe(true)
   })
 })
