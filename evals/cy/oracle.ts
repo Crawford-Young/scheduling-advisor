@@ -277,9 +277,33 @@ function addMinutes(value: unknown, minutes: number): string | null {
   return instant ? moved.toISOString() : moved.toISOString().slice(0, NAIVE_DATE_TIME_LENGTH)
 }
 
+/** Blocks the app builds onto a `proposeHabit` session: on the card, never in the arguments. */
+const CARD_ONLY_PATH = /^sessions\.\d+\.details\./
+
+/** What each call of the tool has to pass: one list per expected call. */
+function callAssertions(evalCase: EvalCase, tool: string): readonly (readonly ArgAssertion[])[] {
+  const {
+    calls = 1,
+    assert = [],
+    byTitle,
+  } = evalCase.expect.args[tool as keyof EvalCase['expect']['args']] ?? {}
+  if (byTitle === undefined) return Array.from({ length: calls }, () => assert)
+  return byTitle.map((entry) => [
+    ...assert,
+    { path: 'title', contains: entry.title },
+    ...entry.assert,
+  ])
+}
+
 /** The arguments of one oracle call: the base, then every assertion met; null when one cannot be. */
-function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
-  const assertions = evalCase.expect.args[tool as keyof EvalCase['expect']['args']]?.assert ?? []
+function oracleArgs(
+  evalCase: EvalCase,
+  tool: string,
+  asserted: readonly ArgAssertion[],
+): Args | null {
+  const assertions = asserted.filter(
+    ({ path }) => tool !== 'proposeHabit' || !CARD_ONLY_PATH.test(path),
+  )
   const args = baseArgs(evalCase, tool, assertions)
   if (args === null) return null
   if (assertions.some((a) => pathSegments(a.path).includes(WILDCARD))) return null
@@ -363,13 +387,11 @@ export function oracleReply(evalCase: EvalCase): ModelResponse | null {
     const calls: RecordedToolCall[] = []
     let buildable = true
     for (const tool of tools) {
-      const args = oracleArgs(evalCase, tool)
-      if (args === null) {
-        buildable = false
-        break
+      for (const assertions of callAssertions(evalCase, tool)) {
+        const args = oracleArgs(evalCase, tool, assertions)
+        if (args === null) buildable = false
+        else calls.push({ name: tool, args })
       }
-      const count = evalCase.expect.args[tool as keyof EvalCase['expect']['args']]?.calls ?? 1
-      for (let call = 0; call < count; call += 1) calls.push({ name: tool, args })
     }
     // A required list with one tool that cannot be built has no oracle, not a partial reply.
     if (!buildable) continue

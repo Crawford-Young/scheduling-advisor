@@ -1,3 +1,5 @@
+import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
+import { MAX_DESCRIPTION_LENGTH } from '@/lib/schemas/event'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -2693,10 +2695,28 @@ describe('buildChatTools (habits model)', () => {
       ).toBe(true)
     })
 
-    it('rejects a recurrenceCount below the minimum of 2', () => {
-      expect(schema.safeParse({ ...valid, recurrence: 'daily', recurrenceCount: 1 }).success).toBe(
-        false,
-      )
+    it('accepts a weekly recurrenceCount of 1: a set of days within one week', () => {
+      const week = { ...valid, recurrence: 'weekly', recurrenceDays: ['Mon', 'Wed', 'Fri'] }
+      expect(schema.safeParse({ ...week, recurrenceCount: 1 }).data).toMatchObject({
+        recurrenceCount: 1,
+      })
+      expect(schema.safeParse({ ...week, recurrenceCount: 0 }).success).toBe(false)
+    })
+
+    it('takes a description no longer than the event can store', () => {
+      const text = 'a'.repeat(MAX_DESCRIPTION_LENGTH)
+      expect(schema.safeParse({ ...valid, description: text }).success).toBe(true)
+      expect(schema.safeParse({ ...valid, description: `${text}a` }).success).toBe(false)
+    })
+
+    it.each(['daily', 'monthly', undefined])('rejects a count of 1 when it is %s', (recurrence) => {
+      expect(schema.safeParse({ ...valid, recurrence, recurrenceCount: 1 }).success).toBe(false)
+    })
+
+    it('says in the count field when 1 is right', () => {
+      expect(
+        CHAT_TOOL_DEFINITIONS.proposeEvent.inputSchema.shape.recurrenceCount.description,
+      ).toMatch(/\b1\b[^.]*weekly[^.]*7 days from `date`.*this calendar week only.*leave it out/i)
     })
 
     it('rejects a recurrenceCount above the maximum of 52', () => {

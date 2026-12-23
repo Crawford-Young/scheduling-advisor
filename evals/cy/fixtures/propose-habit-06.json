@@ -44,7 +44,9 @@
           { "path": "sessions.1.day", "equals": "Fri" },
           { "path": "sessions.1.start", "localTime": "20:00" },
           { "path": "sessions.1.minutes", "equals": 30 },
-          { "path": "sessions.2", "exists": false }
+          { "path": "sessions.2", "exists": false },
+          { "path": "weeklyTarget", "equals": 2 },
+          { "path": "weeks", "exists": false }
         ]
       }
     },

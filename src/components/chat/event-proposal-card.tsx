@@ -29,14 +29,14 @@ export type { ChatAppendMessage, RecurrenceFrequency }
 // selected weekdays), while daily/monthly's is a plain occurrence count in that
 // frequency's own unit.
 const COUNT_UNIT: Record<RecurrenceFrequency, string> = {
-  weekly: 'weeks',
-  daily: 'days',
-  monthly: 'months',
+  weekly: 'week',
+  daily: 'day',
+  monthly: 'month',
 }
 
-/** The count segment of the summary: `8 weeks` / `4 days` / `6 months`. */
+/** The count segment of the summary: `8 weeks` / `4 days` / `6 months` / `1 week`. */
 function formatCount(recurrence: RecurrenceFrequency, count: number): string {
-  return `${count} ${COUNT_UNIT[recurrence]}`
+  return `${count} ${COUNT_UNIT[recurrence]}${count === 1 ? '' : 's'}`
 }
 
 /** `Repeats weekly · Mon–Fri · 8 weeks` — frequency, weekly-only weekday list, optional count. */

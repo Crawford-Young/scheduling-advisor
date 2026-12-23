@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { z } from 'zod'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
+import { MAX_HABIT_WEEKS, MIN_HABIT_WEEKS } from '@/lib/chat/habit-proposal'
 import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 
 describe('buildSystemPrompt', () => {
@@ -295,12 +296,6 @@ describe('buildSystemPrompt', () => {
       expect(sys).not.toMatch(/cannot create a habit/i)
     })
 
-    it('lists proposeHabit among the propose tools and keeps proposeEvent for other events', () => {
-      const contracts = sys.split('**Propose tools**')[1]?.split('\n**')[0] ?? ''
-      expect(contracts).toContain('`proposeHabit')
-      expect(contracts).toContain('`proposeEvent')
-    })
-
     it('chooses by what is asked: a habit to keep up, or a one-off or set commitment', () => {
       const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
       const habitRule = /\bhabit\b[^.]*\bregular[^.]*`proposeHabit`/i.exec(rule)?.[0] ?? ''
@@ -366,12 +361,6 @@ describe('buildSystemPrompt', () => {
       expect(description).not.toMatch(/always use this for calendar events/i)
     })
 
-    it('proposes once per habit, around fixed events, with an easy first week', () => {
-      expect(plans).toMatch(/`proposeHabit`[^.]*(once|one call)[^.]*habit/i)
-      expect(plans).toMatch(/fixed/i)
-      expect(plans).toMatch(/first week/i)
-    })
-
     it('works around an injury, never diagnoses, and sends lasting pain to a professional', () => {
       expect(plans).toMatch(/swap|leave out/i)
       expect(plans).toMatch(/(never|not) diagnos/i)
@@ -379,16 +368,85 @@ describe('buildSystemPrompt', () => {
       expect(plans).toMatch(/professional/i)
     })
 
-    it('offers switch-ups without guilt, and proposes the picked one as an event', () => {
-      expect(plans).toMatch(/switch/i)
-      expect(plans).toMatch(/guilt/i)
-      expect(plans).toContain('`proposeEvent`')
-      expect(plans).toContain('`proposeAction`')
+    it('keeps clear of fixed events and starts with an easy first week', () => {
+      expect(plans).toMatch(/never overlap a fixed event/i)
+      expect(plans).toMatch(/first week[^.]*easy/i)
     })
 
-    it('treats the plan as it stands now as the plan, hand changes included', () => {
-      expect(plans).toMatch(/now/i)
-      expect(plans).toMatch(/never[^.]*(put|restor|bring|go)[^.]*(back|old)/i)
+    it('puts no guilt on a missed session', () => {
+      expect(plans).toMatch(/no guilt[^.]*missed/i)
+    })
+
+    it('builds on the plan as it stands now, hand changes included, and never brings the old one back', () => {
+      const bullet = plans.split('\n').find((line) => /plan lines/i.test(line)) ?? ''
+      const [stands = '', then = ''] = bullet.split(/(?<=\.)\s/)
+      expect(stands).toMatch(/\bnow\b/i)
+      expect(stands).toMatch(/\bchanges\b[^.]*\bby hand\b/i)
+      expect(then).toMatch(/\bbuild on\b/i)
+      expect(then).toMatch(/\bnever\b[^.]*\bold plan back\b/i)
+    })
+
+    it('sends a habit proposeHabit cannot hold to proposeEvent, with the limits the tool has', () => {
+      const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
+      const sentences = rule.split(/(?<=\.)\s/)
+      expect(sentences.find((line) => /\bweekly\b/i.test(line))).toContain(
+        `${MIN_HABIT_WEEKS} to ${MAX_HABIT_WEEKS} weeks`,
+      )
+      const other = sentences.find((line) => /\bmonthly\b/i.test(line)) ?? ''
+      expect(other).toMatch(/one week[^.]*set number of days[^.]*`proposeEvent`/i)
+    })
+
+    it('puts the plan of such a habit in the description, as its card holds no exercises', () => {
+      const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
+      expect(rule).toMatch(
+        /`proposeEvent`[^.]*plan in `description`[^.]*no exercises[^.]*template/i,
+      )
+    })
+
+    it('says what neither card can hold, and offers the nearest', () => {
+      const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
+      expect(rule).toMatch(
+        /any other rhythm or length[^.]*every other day or week[^.]*yearly[^.]*first Monday of a month[^.]*nearest/i,
+      )
+      expect(rule).toMatch(/at most 52/)
+    })
+
+    it('sends a denied event or habit card to the tool that fits after the change', () => {
+      const after = (card: string): string =>
+        sys.split(/(?<=\.)\s/).find((text) => text.includes(`after ${card}`)) ?? ''
+      const ending = 'if the Confirmation rule picks it after the change'
+      expect(after('a proposed new event')).toContain(
+        `call \`proposeEvent\` again, or \`proposeHabit\` ${ending}`,
+      )
+      expect(after('a habit card')).toContain(
+        `call \`proposeHabit\` again, or \`proposeEvent\` ${ending}`,
+      )
+    })
+
+    it('lets proposeEvent take the habits the rule sends there, in the prompt and the tool', () => {
+      const line = sys.split('\n').find((text) => text.startsWith('- `proposeEvent(')) ?? ''
+      expect(line).toMatch(/or a habit the Confirmation rule sends here/)
+      const { description } = CHAT_TOOL_DEFINITIONS.proposeEvent
+      expect(description).toMatch(/monthly[^.]*one week only[^.]*set number of days[^.]*here/i)
+    })
+
+    it('says a count of 1 is seven days from date, and date is still to come', () => {
+      const line = sys.split('\n').find((text) => text.startsWith('- `proposeEvent(')) ?? ''
+      expect(line).toMatch(/1 = the 7 days from `date`[^)]*leave out[^)]*past/i)
+      expect(line).toMatch(/for a repeat, set `date` to the first occurrence still to come/i)
+      expect(line).toMatch(/for this calendar week only, leave out a weekday already past/i)
+      expect(CHAT_TOOL_DEFINITIONS.proposeEvent.description).toMatch(
+        /for a repeat, `date` is the first occurrence still to come/i,
+      )
+    })
+
+    it('leaves room for that exception wherever a habit is proposed or proposed again', () => {
+      const sentences = sys.split(/(?<=\.)\s/)
+      for (const place of [/after a habit card/, /put one on their calendar/, /once per habit/]) {
+        const sentence = sentences.find((text) => place.test(text)) ?? ''
+        expect(sentence).toContain('`proposeHabit`')
+        expect(sentence).toContain('Confirmation rule')
+      }
     })
 
     it('never proposes a habit the person already has', () => {

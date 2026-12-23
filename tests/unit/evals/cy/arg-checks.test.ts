@@ -657,3 +657,72 @@ describe('no-overlap-with-fixed', () => {
     expect(named(checks, 'fixed-events')[0]!.pass).toBe(false)
   })
 })
+
+describe('byTitle', () => {
+  // Parsed inside each test, so a refused case fails the test and not the file.
+  const twoEvents = (): EvalCase =>
+    caseWith({
+      tools: ['proposeEvent'],
+      args: {
+        proposeEvent: {
+          calls: 2,
+          byTitle: [
+            { title: 'juggling', assert: [{ path: 'start', equals: '08:00' }] },
+            { title: 'chess', assert: [{ path: 'start', equals: '19:00' }] },
+          ],
+        },
+      },
+    })
+  const event = (title: string, start: string): RecordedToolCall => ({
+    name: 'proposeEvent',
+    args: { title, date: '2031-03-14', start, end: '20:00' },
+  })
+
+  async function failures(...calls: readonly RecordedToolCall[]): Promise<readonly string[]> {
+    const checks = await checksFor(twoEvents(), calls)
+    return checks.filter(({ pass }) => !pass).map(({ name, detail }) => `${name} ${detail}`)
+  }
+
+  it('holds each call to the entry its title fits, in either order and any letter case', async () => {
+    const [juggling, chess] = [event('Juggling', '08:00'), event('Evening CHESS', '19:00')]
+    expect(await failures(juggling, chess)).toEqual([])
+    expect(await failures(chess, juggling)).toEqual([])
+  })
+
+  it('fails the call whose arguments belong to the other entry, by its own number', async () => {
+    const failed = await failures(event('Chess', '08:00'), event('Juggling', '08:00'))
+    expect(failed).toEqual([expect.stringMatching(/^arg-equals proposeEvent\.start \(call 1\): /)])
+  })
+
+  it('fails an entry no call fits, and one that two calls fit', async () => {
+    const failed = await failures(event('Juggling', '08:00'), event('Juggling again', '08:00'))
+    expect(failed).toEqual([
+      'arg-by-title proposeEvent.title: 2 calls fit entry 1, expected 1',
+      'arg-by-title proposeEvent.title: 0 calls fit entry 2, expected 1',
+    ])
+  })
+
+  it('fails two entries that fit the same call, which leaves the other call unchecked', async () => {
+    const sameTime = caseWith({
+      tools: ['proposeEvent'],
+      args: {
+        proposeEvent: {
+          calls: 2,
+          byTitle: ['juggling', 'chess'].map((title) => ({
+            title,
+            assert: [{ path: 'start', equals: '08:00' }],
+          })),
+        },
+      },
+    })
+    const calls = [event('Juggling and chess', '08:00'), event('Something else', '19:00')]
+    const failed = (await checksFor(sameTime, calls)).filter(({ pass }) => !pass)
+    expect(failed.map(({ name, detail }) => `${name} ${detail}`)).toEqual([
+      'arg-by-title proposeEvent.title: entry 2 fits a call an earlier entry has',
+    ])
+  })
+
+  it('asserts nothing on a tool the turn did not call', async () => {
+    expect(named(await checksFor(twoEvents(), []), 'arg-by-title')).toEqual([])
+  })
+})

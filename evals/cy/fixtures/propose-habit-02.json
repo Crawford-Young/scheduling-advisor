@@ -35,7 +35,11 @@
           { "path": "sessions.1.day", "equals": "Fri" },
           { "path": "sessions.1.start", "localTime": "18:00" },
           { "path": "sessions.1.minutes", "equals": 30 },
-          { "path": "exercises.0.name", "exists": true }
+          { "path": "sessions.2", "exists": false },
+          { "path": "weeklyTarget", "equals": 2 },
+          { "path": "exercises.0.name", "exists": true },
+          { "path": "sessions.0.details.*.kind", "equals": "exercise" },
+          { "path": "sessions.1.details.*.kind", "equals": "exercise" }
         ]
       }
     },

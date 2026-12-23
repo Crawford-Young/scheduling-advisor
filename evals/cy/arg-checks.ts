@@ -48,6 +48,10 @@ const ASSERTION_KINDS = {
   durationMinutes: 'arg-duration',
 } as const
 
+/** The check that each `byTitle` entry fits one call, and the argument it reads. */
+const BY_TITLE_CHECK = 'arg-by-title'
+const TITLE_PATH = 'title'
+
 type Operator = keyof typeof ASSERTION_KINDS
 
 function operatorOf(assertion: ArgAssertion): Operator {
@@ -225,6 +229,8 @@ function result(
  * One result per call count and per assertion of `expect.args`. Every call of
  * the tool must pass an assertion; a tool the turn did not call has nothing to
  * assert on, so it yields no assertion result (a call count still fails it).
+ * A `byTitle` entry must fit the title of exactly one call, a
+ * different one for each entry, and holds only that one.
  * A refusal is not failed for the calls it did not make.
  */
 export function checkArgs(
@@ -248,15 +254,40 @@ export function checkArgs(
             ),
           ]
     if (own.length === 0) return counted
-    const asserted = expected.assert.map((assertion) => {
+    const numbered = own.map(({ args }, index) => ({ args, number: index + 1 }))
+    const assertOn = (assertion: ArgAssertion, on: typeof numbered): CheckResult => {
       const subject = `${tool}.${assertion.path}`
-      const failures = own.flatMap((call, index) => {
-        const reason = failureReason(assertion, call.args, timeZone)
-        return reason === undefined ? [] : [`${subject} (call ${index + 1}): ${reason}`]
+      const failures = on.flatMap(({ args, number }) => {
+        const reason = failureReason(assertion, args, timeZone)
+        return reason === undefined ? [] : [`${subject} (call ${number}): ${reason}`]
       })
       return result(ASSERTION_KINDS[operatorOf(assertion)], subject, failures)
+    }
+    const taken = new Set<number>()
+    const titled = (expected.byTitle ?? []).flatMap(({ title, assert }, index) => {
+      const inTitle: ArgAssertion = { path: TITLE_PATH, contains: title }
+      const fits = numbered.filter(({ args }) => !failureReason(inTitle, args, timeZone))
+      const subject = `${tool}.${TITLE_PATH}`
+      const [fit] = fits
+      if (fits.length === 1 && fit !== undefined) {
+        if (taken.has(fit.number)) {
+          const reused = `${subject}: entry ${index + 1} fits a call an earlier entry has`
+          return [result(BY_TITLE_CHECK, subject, [reused])]
+        }
+        taken.add(fit.number)
+        return [
+          result(BY_TITLE_CHECK, subject, []),
+          ...assert.map((assertion) => assertOn(assertion, fits)),
+        ]
+      }
+      const failure = `${subject}: ${fits.length} calls fit entry ${index + 1}, expected 1`
+      return [result(BY_TITLE_CHECK, subject, [failure])]
     })
-    return [...counted, ...asserted]
+    return [
+      ...counted,
+      ...expected.assert.map((assertion) => assertOn(assertion, numbered)),
+      ...titled,
+    ]
   })
 }
 

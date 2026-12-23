@@ -197,6 +197,27 @@ describe('smoke replies', () => {
     expect(await passes(evalCase)).toBe(true)
   })
 
+  it('gives each call told apart by title its own arguments', async () => {
+    const evalCase = makeCase('two-habits', {
+      tools: ['proposeHabit'],
+      args: {
+        proposeHabit: {
+          calls: 2,
+          assert: [{ path: 'date', localDate: '2031-06-03' }],
+          byTitle: [
+            { title: 'read', assert: [{ path: 'sessions.0.day', equals: 'Tue' }] },
+            { title: 'chess', assert: [{ path: 'sessions.0.day', equals: 'Thu' }] },
+          ],
+        },
+      },
+    })
+    expect(oracleReply(evalCase)?.toolCalls.map(({ args }) => args)).toMatchObject([
+      { title: expect.stringMatching(/read/i), date: '2031-06-03', sessions: [{ day: 'Tue' }] },
+      { title: expect.stringMatching(/chess/i), date: '2031-06-03', sessions: [{ day: 'Thu' }] },
+    ])
+    expect(await passes(evalCase)).toBe(true)
+  })
+
   it('gives a proposal with no stated length an hour, and keeps a title that already holds the text', async () => {
     const evalCase = makeCase('swim', {
       tools: ['proposeEvent'],
@@ -392,6 +413,19 @@ describe('smoke replies', () => {
               { path: 'date', localDate: '2031-06-03' },
               { path: 'start', localTime: '07:00' },
               { path: 'recurrenceDays.*', equals: 'Mon' },
+            ],
+          },
+        },
+      }),
+      makeCase('card-only-path-of-another-tool', {
+        tools: ['proposeEvent'],
+        args: {
+          proposeEvent: {
+            assert: [
+              { path: 'title', contains: 'run' },
+              { path: 'date', localDate: '2031-06-03' },
+              { path: 'start', localTime: '07:00' },
+              { path: 'sessions.0.details.*.kind', equals: 'exercise' },
             ],
           },
         },
