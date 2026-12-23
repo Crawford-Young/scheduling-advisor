@@ -2219,6 +2219,15 @@ describe('updateSeriesFor: the "Uses gear" switch (#758)', () => {
     expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('usesGear')
   })
 
+  it('leaves usesGear out of the write when it is already as sent (#898)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ usesGear: true, title: 'Lift' })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Lift', usesGear: true })
+
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('usesGear')
+  })
+
   it('carries usesGear in the series write of a rule change too', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, usesGear: true })])

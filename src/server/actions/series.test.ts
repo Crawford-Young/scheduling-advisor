@@ -999,9 +999,7 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, title: 'Run' })
 
       // Not written: the row's own stands, an edit of it since the read included (#898).
-      expect(mockUpdateSet).not.toHaveBeenCalledWith(
-        expect.objectContaining({ remindMinutesBefore: expect.anything() }),
-      )
+      expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('remindMinutesBefore')
     })
 
     it('a rule edit that also changes the lead time rebuilds occurrences and re-arms kept ones in its batch (#480)', async () => {
@@ -1143,9 +1141,7 @@ describe('updateSeries', () => {
     await updateSeries({ id: VALID_ID, title: 'Renamed' })
 
     expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: 'Renamed' }))
-    expect(mockUpdateSet).not.toHaveBeenCalledWith(
-      expect.objectContaining({ fixed: expect.anything() }),
-    )
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('fixed')
   })
 
   it('keeps the stored tracking fields when the payload omits them', async () => {
@@ -1154,12 +1150,8 @@ describe('updateSeries', () => {
     await updateSeries({ id: VALID_ID, title: 'Renamed' })
 
     expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: 'Renamed' }))
-    expect(mockUpdateSet).not.toHaveBeenCalledWith(
-      expect.objectContaining({ tracked: expect.anything() }),
-    )
-    expect(mockUpdateSet).not.toHaveBeenCalledWith(
-      expect.objectContaining({ weeklyTarget: expect.anything() }),
-    )
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('tracked')
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('weeklyTarget')
   })
 
   it('fill-only edit (details) replaces the list, touches no events, and does not regenerate', async () => {
@@ -1415,9 +1407,7 @@ describe('updateSeries', () => {
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ freq: 'weekly', weekdays: [2, 4] }),
     )
-    expect(mockUpdateSet).not.toHaveBeenCalledWith(
-      expect.objectContaining({ visibility: expect.anything() }),
-    )
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('visibility')
     expect(mockDelete).toHaveBeenCalledWith(events)
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ visibility: 'public', freq: 'weekly' }),

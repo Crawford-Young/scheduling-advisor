@@ -272,11 +272,12 @@ function fillAsRead(read: SeriesRow): SQL {
  * interactive transaction, so no statement can read the UPDATE's rowcount;
  * this one fails the batch instead, which rolls the whole of it back: when
  * the series row still stands but this transaction did not write it (its
- * `xmin` is another's), the guarded UPDATE lost to a rule edited since the
- * read, and `1 / 0` raises 22012. A series gone since the read selects no
- * row and raises nothing, so each writer's not-found path stands. `orHeld` is
+ * `xmin` is another's), the guarded UPDATE lost to an edit since the read, of
+ * the rule or of a field the occurrences are filled from, and `1 / 0` raises
+ * 22012. A series gone since the read selects no row and raises
+ * nothing, so each writer's not-found path stands. `orHeld` is
  * the MCP mode's own refusal (`unlessFixed`): a series it left unwritten for
- * being fixed still holds the rule as read and passes. That comparison is
+ * being fixed still holds the row as read and passes. That comparison is
  * three-valued: a rule column cleared since the read compares as unknown, and
  * `1 / null` raises nothing, so it is coalesced to false and refuses (#921).
  * `ours` alone needs no coalesce: an existing row's `xmin` is never null.
@@ -298,7 +299,8 @@ interface SeriesWriteFailure {
 /**
  * A failed series write's log fields: the error's name only (a driver error
  * holds the statement and its bound values), and whether `ruleWriteHeld`
- * refused it because the rule changed since the read (#851).
+ * refused it because the row changed since the read: its rule, or a
+ * field the occurrences are filled from (#851, #898).
  */
 export function seriesWriteFailure(err: unknown): SeriesWriteFailure {
   const cause = unwrapQueryError(err)
@@ -1359,7 +1361,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const fillValues: Partial<SeriesInsert> = {
     ...changedFill,
     // The series row only: switching it off leaves the person's items where they are (#758).
-    ...(usesGear !== undefined ? { usesGear } : {}),
+    ...(usesGear !== undefined ? changedColumns(current, { usesGear }) : {}),
   }
   // One weekday's new slot and nothing else carried or filled: that weekday
   // alone is rebuilt. Anything more takes the whole rule's rebuild, since every
