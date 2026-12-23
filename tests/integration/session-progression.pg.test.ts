@@ -35,6 +35,7 @@ import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
   SERIES_MERGE_UNDO_CLOSED,
+  SERIES_MERGE_UNDO_MOVED,
   undoSeriesMergeFor,
 } from '@/server/core/series-merge'
 import { generateEvents } from '@/server/generation'
@@ -59,6 +60,8 @@ const DAYS = [0, 2, 4, 7, 9, 11, 14, 16, 18]
 /** How the writes of the progression begin. */
 const SERIES_WRITE = 'update "event_series"'
 const SESSION_WRITE = 'update "events" set "details"'
+/** How the guard begins in the batch that undoes a merge. */
+const UNDO_WRITE = 'with "claimed"'
 
 interface Plan {
   readonly plank: number
@@ -1859,6 +1862,61 @@ describe('a series merged into another', () => {
     expect(landed()).toBe(true)
     expect(plankIn(await templateOf(gym))).toBe(30)
     expect(plankIn(await templateOf(target))).toBe(33)
+  })
+
+  it('two series with the same plan share it once merged, and its one step a week', async () => {
+    const { gym, ids } = await seedHalves()
+    const same = await addSeries({ weekdays: [2] })
+    const tuesday = await addRow(same, startOf(1), details())
+    const { id } = await mergeOn(0, [gym, same])
+
+    await save(ids[0]!, [plankDone(30)], later(0))
+    expect(await plankOf(tuesday)).toBe(33)
+    await save(tuesday, [plankDone(33)])
+
+    expect((await seriesOf(id)).dayVariants).toEqual([])
+    expect(plankIn(await templateOf(id))).toBe(33)
+  })
+
+  it('an Undo that lands between the read and the write leaves the step to the restored series', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const { id, mergeId } = await mergeOn(0, [gym, pull])
+    expect((await rowOf(ids[1]!)).seriesId).toBe(id)
+    let undone: unknown
+    const landed = justBefore(SERIES_WRITE, async () => {
+      undone = await undoSeriesMergeFor(OWNER, { mergeId })
+    })
+
+    await save(ids[1]!, MET)
+
+    expect(landed()).toBe(true)
+    expect(undone).toEqual({ data: { seriesIds: [gym, pull] } })
+    expect((await rowOf(ids[1]!)).seriesId).toBe(gym)
+    expect(await templateOf(gym)).toEqual(details({ plank: 33, press: '22.5 lb' }))
+    expect(await planks(others(ids).slice(1))).toEqual([33, 33, 33, 33])
+    expect(await templateOf(pull)).toEqual(PULL)
+    expect(await planks(fridays(ids))).toEqual([60, 60, 60])
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('a step that lands before the batch of an Undo stands, and so does the merge', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const { id, mergeId } = await mergeOn(0, [gym, pull])
+    let moved: unknown
+    const landed = justBefore(UNDO_WRITE, async () => {
+      await save(ids[0]!, MET, later(0))
+      moved = await snapshot(ids[0]!)
+    })
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toEqual({
+      error: SERIES_MERGE_UNDO_MOVED,
+    })
+
+    expect(landed()).toBe(true)
+    expect(await snapshot(ids[0]!)).toEqual(moved)
+    expect(plankIn(await templateOf(id))).toBe(33)
+    expect((await seriesOf(gym)).mergedIntoId).toBe(id)
+    expect((await seriesOf(pull)).mergedIntoId).toBe(id)
   })
 
   it('a step on the merged series closes Undo, a check-in that moves nothing does not', async () => {

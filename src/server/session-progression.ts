@@ -48,7 +48,7 @@ function grouped(sessions: readonly PlannedSession[]): readonly (readonly Planne
 }
 
 /** Reads, plans and writes once; false when the series changed in between and nothing was written. */
-async function progressOnce(input: ProgressionInput, seriesId: string): Promise<boolean> {
+async function progressOnce(input: ProgressionInput): Promise<boolean> {
   const { userId, eventId, startAt } = input
   const isStillSaved = and(
     eq(checkIns.eventId, eventId),
@@ -57,8 +57,13 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
     eq(checkIns.results, input.results),
   )
   // A series merged into another keeps its past sessions and takes no writes: a
-  // late check-in on one of them moves the series it was merged up into.
-  const root = seriesRoot(sql`${seriesId}`, userId)
+  // late check-in on one of them moves the series it was merged up into. Asked
+  // of the event each time: undoing a merge deletes the merged series and hands
+  // its sessions back, so the id the caller read may be gone.
+  const root = seriesRoot(
+    sql`(select "e"."series_id" from "events" as "e" where "e"."id" = ${eventId} and "e"."user_id" = ${userId})`,
+    userId,
+  )
   // No row once another save has replaced this check-in: that one moves the plan.
   const theSeries = and(
     inArray(eventSeries.id, root),
@@ -160,14 +165,14 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
 
 /**
  * Moves the plan of the series, and of the upcoming sessions that follow it, to
- * what the check-in earned. A series edited, or merged into another, between the
- * read and the write is read once more. Throws when that is not enough or a query fails: the caller
- * logs it, the check-in is already saved, and saving it again heals it.
+ * what the check-in earned. A series edited, merged into another or handed back
+ * by an undone merge between the read and the write is read once more. Throws
+ * when that is not enough or a query fails: the caller logs it, the check-in is
+ * already saved, and saving it again heals it.
  */
 export async function progressUpcomingSessions(input: ProgressionInput): Promise<void> {
-  const { seriesId } = input
-  if (seriesId === null) return
-  if (await progressOnce(input, seriesId)) return
-  if (await progressOnce(input, seriesId)) return
+  if (input.seriesId === null) return
+  if (await progressOnce(input)) return
+  if (await progressOnce(input)) return
   throw new Error('The series kept changing while its plan was moved')
 }
