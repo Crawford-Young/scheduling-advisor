@@ -770,7 +770,10 @@ function changeable(event: TargetEvent, now: Date): boolean {
   )
 }
 
-/** The columns of a series' schedule a master sets (`seriesFields`): all but its text. */
+/**
+ * The plain columns of a series' schedule a master sets (`seriesFields`).
+ * Weekdays, start and end are compared on their own, its text not at all.
+ */
 const SCHEDULE_COLUMNS = [
   'freq',
   'dayOfMonth',

@@ -221,7 +221,8 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  vi.clearAllMocks()
+  // Reset, not clear: an answer a failed test left queued never reaches the next.
+  vi.resetAllMocks()
   // A planted calendar has no colour, so each run reads calendarList once (#674).
   read.listGoogleCalendars.mockResolvedValue([])
   // No copy of a released meeting in the calendar a run looks it up in (#377 adoption).
