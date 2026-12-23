@@ -1,6 +1,10 @@
 import { z } from 'zod'
 import { instantSchema } from '@/lib/schemas/instant'
-import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
+import {
+  detailVisibilityShape,
+  duplicateSourceShape,
+  visibilitySchema,
+} from '@/lib/schemas/visibility'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
@@ -42,7 +46,8 @@ function endAfterStart(d: {
   return new Date(d.endAt).getTime() > new Date(d.startAt).getTime()
 }
 
-export const createEventSchema = eventBaseShape.refine(endAfterStart, {
+// Only a create is a Duplicate: the update shapes below derive from the base.
+export const createEventSchema = eventBaseShape.extend(duplicateSourceShape).refine(endAfterStart, {
   message: 'endAt must be after startAt',
   path: ['endAt'],
 })

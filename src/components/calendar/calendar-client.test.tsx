@@ -2922,6 +2922,8 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     locationVisible: false,
     descriptionVisible: true,
   }
+  /** A copy also names its source, so the server caps it at the source's sharing now. */
+  const FROM_SOURCE = { ...SOURCE_SHARING, duplicateOf: 'evt-src' }
 
   beforeEach(() => {
     resetMocks()
@@ -2936,12 +2938,12 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     nav.anchorDay = 6
   })
 
-  function setup(): ReturnType<typeof userEvent.setup> {
+  function setup(source: Record<string, unknown> = SOURCE): ReturnType<typeof userEvent.setup> {
     const user = userEvent.setup()
     render(
       <CalendarClient
         date={WEEK_START}
-        events={[...EVENTS, SOURCE]}
+        events={[...EVENTS, source as typeof SOURCE]}
         wakeHour={9}
         sleepHour={17}
         dayWindows={DAY_WINDOWS}
@@ -2968,6 +2970,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     expect(input.visibility).toBe('busy')
     expect(input.locationVisible).toBeUndefined()
     expect(input.descriptionVisible).toBeUndefined()
+    expect(input).not.toHaveProperty('duplicateOf')
   }
 
   /** The control for a dropped copy: a fresh duplicate still carries the source's sharing. */
@@ -2977,7 +2980,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
   ): Promise<void> {
     await press(user, 'trigger-duplicate-stored-evt-src')
     await press(user, 'trigger-create-min')
-    expect(await createdOne(nth)).toMatchObject(SOURCE_SHARING)
+    expect(await createdOne(nth)).toMatchObject(FROM_SOURCE)
   }
 
   it('creates a one-off copy with the source level and both switches', async () => {
@@ -2986,7 +2989,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     await press(user, 'trigger-duplicate-stored-evt-src')
     await press(user, 'trigger-create-min')
 
-    expect(await createdOne(1)).toMatchObject(SOURCE_SHARING)
+    expect(await createdOne(1)).toMatchObject(FROM_SOURCE)
   })
 
   it('takes each switch from the source it duplicates', async () => {
@@ -2999,6 +3002,26 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
       visibility: 'public',
       locationVisible: true,
       descriptionVisible: false,
+      duplicateOf: 'evt-1',
+    })
+  })
+
+  it('sends both switches off for a source that leaves them unset', async () => {
+    const user = setup({
+      ...SOURCE,
+      visibility: 'friends',
+      locationVisible: undefined,
+      descriptionVisible: undefined,
+    })
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'friends',
+      locationVisible: false,
+      descriptionVisible: false,
+      duplicateOf: 'evt-src',
     })
   })
 
@@ -3009,7 +3032,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     await press(user, 'trigger-create-span')
 
     await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
-    expect(createDaySeriesMock).toHaveBeenCalledWith(expect.objectContaining(SOURCE_SHARING))
+    expect(createDaySeriesMock).toHaveBeenCalledWith(expect.objectContaining(FROM_SOURCE))
   })
 
   it('creates every event of a several-day copy with the source sharing', async () => {
@@ -3023,7 +3046,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
       events: readonly Record<string, unknown>[]
     }
     expect(events).toHaveLength(3)
-    for (const input of events) expect(input).toMatchObject(SOURCE_SHARING)
+    for (const input of events) expect(input).toMatchObject(FROM_SOURCE)
   })
 
   it('keeps the sharing across a re-render of the same view and date', async () => {
@@ -3084,6 +3107,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
       visibility: 'private',
       locationVisible: false,
       descriptionVisible: false,
+      duplicateOf: 'evt-dup',
     })
     await expectNextDuplicateCarries(user, 2)
   })
@@ -3115,6 +3139,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     expect(input.visibility).toBeUndefined()
     expect(input.locationVisible).toBeUndefined()
     expect(input.descriptionVisible).toBeUndefined()
+    expect(input).not.toHaveProperty('duplicateOf')
   })
 })
 

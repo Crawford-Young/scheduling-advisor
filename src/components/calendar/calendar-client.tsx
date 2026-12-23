@@ -311,21 +311,25 @@ interface CalendarClientProps {
 /** Who may see an event, and its location and description. */
 interface EventSharing {
   readonly visibility: Visibility
-  readonly locationVisible?: boolean
-  readonly descriptionVisible?: boolean
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
 }
 
-/** What a copy shares when its source is unknown: nothing. */
+/** What a copy shares when its source is unknown: private, both switches off. */
 const SHARES_NOTHING: EventSharing = {
   visibility: 'private',
   locationVisible: false,
   descriptionVisible: false,
 }
 
-/** One Duplicate popover: what reopens it, and the sharing its copy takes. */
+/**
+ * One Duplicate popover: what reopens it, the sharing its copy asks for, and
+ * the source's id, so the server caps the copy at the source's sharing now.
+ */
 interface Duplicate {
   readonly request: CreateRequest
   readonly sharing: EventSharing
+  readonly sourceId: string
 }
 
 interface DropDuplicateOnMoveProps {
@@ -943,13 +947,18 @@ export function CalendarClient({
   // activity picker is wired, so every row is plain: a one-off is untracked,
   // and the day series is tracked, as every new series is by default (#798).
   // Each carries the account default visibility like the "New event" dialog's
-  // seeded Visibility select, or a Duplicate's source sharing. resyncToken:
+  // seeded Visibility select, or a Duplicate's source sharing (private with
+  // both switches off for a source not in `events`) and the source's id: the
+  // server caps the copy at the source's current sharing. resyncToken:
   // refreshAndResync() once per batch, so the library's N optimistic chips
   // re-seed from the fresh rows (the series' generated occurrences, or the
   // one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
     const rule = deriveDaySeries(payloads)
-    const sharing: EventSharing = duplicate?.sharing ?? { visibility: defaultVisibility }
+    const sharing =
+      duplicate === null
+        ? { visibility: defaultVisibility }
+        : { ...duplicate.sharing, duplicateOf: duplicate.sourceId }
     setDuplicate(null)
     if (rule) {
       const first = payloads[0]!
@@ -1055,8 +1064,9 @@ export function CalendarClient({
   // popover shows no sharing, so the source's is held here for that create.
   // Pure state (no server write) — persistence happens only if the user submits,
   // through onEventCreate. A source not in `events` (one just created, whose
-  // stored row has not landed here yet) has no known sharing: its copy shares
-  // nothing.
+  // stored row has not landed here yet) has no known sharing: its copy goes
+  // out private with both switches off. Either way the server caps the copy
+  // at the source's current sharing (src/server/duplicate-sharing.ts).
   function handleEventDuplicate(libEvent: LibraryCalendarEvent): void {
     const source = events.find((e) => e.id === libEvent.id)
     setDuplicate({
@@ -1074,9 +1084,10 @@ export function CalendarClient({
           ? SHARES_NOTHING
           : {
               visibility: source.visibility,
-              locationVisible: source.locationVisible,
-              descriptionVisible: source.descriptionVisible,
+              locationVisible: source.locationVisible ?? false,
+              descriptionVisible: source.descriptionVisible ?? false,
             },
+      sourceId: libEvent.id,
     })
   }
 

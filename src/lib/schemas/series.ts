@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
+import {
+  detailVisibilityShape,
+  duplicateSourceShape,
+  visibilitySchema,
+} from '@/lib/schemas/visibility'
 import {
   MAX_COLOR_LENGTH,
   MAX_DESCRIPTION_LENGTH,
@@ -271,6 +275,8 @@ export const createDaySeriesSchema = seriesBaseShape
     durationMin: true,
   })
   .extend({
+    // A Duplicate laid over several days: capped at its source's sharing.
+    ...duplicateSourceShape,
     weekdays: z
       .array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY))
       .nonempty()

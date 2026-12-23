@@ -38,6 +38,7 @@ import {
 } from '@/lib/series-generation'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
+import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration } from '@/server/generation'
 import {
   importedSkipSlots,
@@ -824,13 +825,16 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
   const parsed = createDaySeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { anchorStartAt, ...rule } = parsed.data
+  const { anchorStartAt, duplicateOf, ...rule } = parsed.data
+  // A Duplicate laid over several days shares no more than its source does now.
+  const sharing =
+    duplicateOf === undefined ? {} : await createSharingFor(userId, { ...rule, duplicateOf })
 
   // Generated from the anchor mark, so stored marked through `until`. `to` is
   // exclusive and `until` inclusive: one past `until` covers the last day.
   const result = await createAndGenerate(
     userId,
-    { ...rule, freq: 'weekly' },
+    { ...rule, ...sharing, freq: 'weekly' },
     anchorStartAt,
     anchorMark(anchorStartAt),
     { from: anchorStartAt, to: new Date(rule.until.getTime() + 1) },
