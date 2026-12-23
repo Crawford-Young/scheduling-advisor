@@ -23,6 +23,19 @@ export const SIGN_IN_COOKIE_OPTIONS = Object.freeze({
   maxAge: TTL_SECONDS,
 } as const)
 
+/**
+ * What takes the ticket's place once its code was accepted. Setting a cookie in
+ * an action makes Next render the page again at once: finding no cookie, the
+ * code page would go back to /login before the browser has left for the target.
+ */
+export const SIGNED_IN_MARK = 'signed-in'
+const MARK_SECONDS = 30
+
+export const SIGNED_IN_COOKIE_OPTIONS = Object.freeze({
+  ...SIGN_IN_COOKIE_OPTIONS,
+  maxAge: MARK_SECONDS,
+} as const)
+
 export interface AskedSignIn {
   /** The code's row. */
   readonly id: string

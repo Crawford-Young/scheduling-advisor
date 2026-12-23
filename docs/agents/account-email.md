@@ -1,6 +1,6 @@
 # Account email
 
-Emails about the account itself: today the codes and warnings of a reset (`docs/agents/mfa.md`). The codes that sign someone in (`docs/agents/auth-and-google.md`) have their server half; nothing sends them yet. Never marketing, never reminders.
+Emails about the account itself: today the codes and warnings of a reset (`docs/agents/mfa.md`). The codes that sign someone in (`docs/agents/auth-and-google.md`) are sent by `src/server/actions/sign-in-email.ts`, which no page calls yet. Never marketing, never reminders.
 
 ## Sending
 
