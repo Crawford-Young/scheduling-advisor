@@ -31,6 +31,8 @@ import { noticeActionError } from '@/lib/action-error-notice'
 // Generic on purpose: an action's own error text never reaches the page.
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
 const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
+const LEFT_AT_GOOGLE =
+  "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
 
 interface IntegrationsSectionProps {
   readonly status: CalendarConnectionStatus
@@ -58,6 +60,7 @@ export function IntegrationsSection({
 }: IntegrationsSectionProps): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
+  const [leftAtGoogle, setLeftAtGoogle] = useState(false)
   const connected = status === 'connected'
   const reconnectNeeded = status === 'reconnect_needed'
   const selectedWithoutConnection = !connected && importWithoutConnection
@@ -81,7 +84,10 @@ export function IntegrationsSection({
   function handleDisconnect(imported?: ImportDisconnectMode): void {
     startTransition(async () => {
       try {
-        await (imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar())
+        const { leftAtGoogle: left } = await (imported
+          ? disconnectGoogleCalendar({ imported })
+          : disconnectGoogleCalendar())
+        setLeftAtGoogle(left)
         // A refused connect's words are in the address, and about the account just let go.
         if (notice !== null) router.replace('/settings#integrations', { scroll: false })
       } catch (error) {
@@ -102,6 +108,11 @@ export function IntegrationsSection({
           {notice}
         </p>
       )}
+      {leftAtGoogle ? (
+        <p role="status" className="text-foreground text-sm">
+          {LEFT_AT_GOOGLE}
+        </p>
+      ) : null}
       {/* A list, so later integrations add a Row after this one. */}
       <div className="divide-border divide-y">
         <Row

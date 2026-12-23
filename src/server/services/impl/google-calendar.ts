@@ -1,6 +1,6 @@
 import { google } from 'googleapis'
 import { logger } from '@/lib/logger'
-import { decryptToken, TokenDecryptError } from '@/lib/token-crypto'
+import { decryptToken } from '@/lib/token-crypto'
 import { hasCalendarScopes } from '@/lib/google-calendar-scopes'
 import { CYBOND_EVENT_ID_PROPERTY, NO_CYBOND_EVENT } from '@/lib/google-import'
 import {
@@ -29,27 +29,18 @@ async function getClient(userId: string, hasScopes: ScopeCheck) {
     throw new CalendarNotConnectedError()
   }
   // As read: a later write compares against it (#193).
-  const read: ReadConnection = { id: connection.id, refreshToken: connection.refreshToken }
+  const read: ReadConnection = { ...connection, refreshToken: connection.refreshToken }
 
   const oauth2Client = new google.auth.OAuth2({
     clientId: process.env.AUTH_GOOGLE_ID,
     clientSecret: process.env.AUTH_GOOGLE_SECRET,
     endpoints: { oauth2TokenUrl: googleTokenUrl() },
   })
-  try {
-    oauth2Client.setCredentials({
-      access_token: connection.accessToken ? decryptToken(connection.accessToken) : undefined,
-      refresh_token: decryptToken(connection.refreshToken),
-      expiry_date: connection.expiresAt?.getTime(),
-    })
-  } catch (err) {
-    // Only an unreadable ciphertext asks for a reconnect; a misconfigured key must surface as a 500.
-    if (!(err instanceof TokenDecryptError)) throw err
-    // TOKEN_ENC_KEY was rotated (or the row is corrupt): the stored tokens can never be read again.
-    logger.warn({ userId }, 'Stored Google tokens are undecryptable; asking for a reconnect')
-    await markReconnectNeeded(read)
-    throw new CalendarNotConnectedError()
-  }
+  oauth2Client.setCredentials({
+    access_token: connection.accessToken ? decryptToken(connection.accessToken) : undefined,
+    refresh_token: decryptToken(connection.refreshToken),
+    expiry_date: connection.expiresAt?.getTime(),
+  })
   oauth2Client.on('tokens', ({ access_token: accessToken, expiry_date: expiry }) => {
     if (!accessToken) return
     void saveAccessToken(read, accessToken, expiry ? new Date(expiry) : null).catch(
@@ -70,7 +61,7 @@ export type CalendarClient = Awaited<ReturnType<typeof getClient>>['calendar']
 
 /**
  * Runs one Google Calendar call for `userId`, with the stored tokens. A missing
- * scope (per `hasScopes`) or undecryptable tokens throw CalendarNotConnectedError;
+ * scope (per `hasScopes`) or unreadable tokens throw CalendarNotConnectedError;
  * a revoked grant marks the connection `reconnect_needed` (unless a reconnect has
  * since replaced the refresh token) and throws the same; any other token
  * refresh failure throws GoogleTokenRefreshError (no status, #753). Plain server-only

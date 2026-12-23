@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   checkRateLimit: vi.fn(),
   exchange: vi.fn(),
-  getConnection: vi.fn(),
+  returnGrant: vi.fn(),
   saveConnection: vi.fn(),
 }))
 vi.mock('@/env', () => ({
@@ -17,10 +17,8 @@ vi.mock('@/env', () => ({
 vi.mock('@/auth', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mocks.checkRateLimit }))
 vi.mock('@/server/connections/google-oauth', () => ({ exchangeGoogleCode: mocks.exchange }))
-vi.mock('@/server/connections/store', () => ({
-  getConnection: mocks.getConnection,
-  saveConnection: mocks.saveConnection,
-}))
+vi.mock('@/server/connections/google-revoke', () => ({ returnGrant: mocks.returnGrant }))
+vi.mock('@/server/connections/store', () => ({ saveConnection: mocks.saveConnection }))
 
 import { NextRequest } from 'next/server'
 import {
@@ -62,10 +60,11 @@ function call({ ticket, query = {} }: Answer): Promise<Response> {
   )
 }
 
+const CLEARED = new RegExp(`^${COOKIE}=;.*Max-Age=0`)
+
 function expectRefused(response: Response, reason: string): void {
   expect(response.status).toBe(303)
   expect(response.headers.get('location')).toBe(`${ORIGIN}/settings?connect=${reason}#integrations`)
-  expect(response.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0`))
   expect(mocks.saveConnection).not.toHaveBeenCalled()
 }
 
@@ -84,24 +83,18 @@ describe('GET /api/connect/google/callback', () => {
     expect(response.status).toBe(303)
     expect(response.headers.get('location')).toBe(`${ORIGIN}/calendar?view=day`)
     expect(response.headers.get('cache-control')).toBe('no-store')
-    expect(response.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0`))
+    expect(response.headers.get('set-cookie')).toMatch(CLEARED)
     expect(mocks.exchange).toHaveBeenCalledWith({
       code: 'the-code',
       ticket: expect.objectContaining({ verifier: ticket.verifier }),
       now: expect.any(Date),
     })
-    expect(mocks.saveConnection).toHaveBeenCalledWith(
-      { userId: 'user-1', provider: 'google', ...grant },
-      { replaceAccount: false },
-    )
-  })
-
-  it('reads the connection first, so one still in the sign-in row counts', async () => {
-    await call({ ticket: newTicket(), query: { code: 'c' } })
-    expect(mocks.getConnection).toHaveBeenCalledWith('user-1', 'google')
-    expect(mocks.getConnection.mock.invocationCallOrder[0]!).toBeLessThan(
-      mocks.saveConnection.mock.invocationCallOrder[0]!,
-    )
+    expect(mocks.saveConnection).toHaveBeenCalledExactlyOnceWith({
+      userId: 'user-1',
+      provider: 'google',
+      ...grant,
+    })
+    expect(mocks.returnGrant).not.toHaveBeenCalled()
   })
 
   it('refuses a signed-out caller before anything else', async () => {
@@ -115,9 +108,10 @@ describe('GET /api/connect/google/callback', () => {
     ['there is no cookie', {}],
     ['the cookie is another person’s', { ticket: newTicket('user-2') }],
     ['the state is not the cookie’s', { ticket: newTicket(), query: { state: 'forged' } }],
-  ])('refuses as expired when %s', async (_case, answer: Answer) => {
+  ])('refuses as expired, and leaves the cookie, when %s', async (_case, answer: Answer) => {
     const response = await call({ ...answer, query: { code: 'c', ...answer.query } })
     expectRefused(response, 'expired')
+    expect(response.headers.get('set-cookie')).toBeNull()
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
@@ -126,26 +120,59 @@ describe('GET /api/connect/google/callback', () => {
     ['failed', { error: 'server_error' }],
     ['failed', {}],
   ])('says %s for an answer with no code: %j', async (reason, query) => {
-    expectRefused(await call({ ticket: newTicket(), query }), reason)
+    const response = await call({ ticket: newTicket(), query })
+    expectRefused(response, reason)
+    expect(response.headers.get('set-cookie')).toMatch(CLEARED)
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
-  it('is rate limited', async () => {
+  it('finishes the newest of two connects, whichever answer comes first', async () => {
+    const older = newTicket()
+    const newer = newTicket()
+    // Both tabs share one cookie, and the second connect wrote it last.
+    const first = await call({ ticket: newer, query: { state: older.state, code: 'older' } })
+    expectRefused(first, 'expired')
+    expect(first.headers.get('set-cookie')).toBeNull()
+    const second = await call({ ticket: newer, query: { code: 'newer' } })
+    expect(second.headers.get('location')).toBe(`${ORIGIN}/calendar?view=day`)
+    expect(mocks.exchange).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: 'newer' }),
+    )
+  })
+
+  it('is rate limited, and leaves the connect open', async () => {
     mocks.checkRateLimit.mockResolvedValue('limited')
-    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'failed')
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expectRefused(response, 'failed')
+    expect(response.headers.get('set-cookie')).toBeNull()
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
   it('passes on why the exchange was refused', async () => {
-    mocks.exchange.mockResolvedValue({ refused: 'no-access' })
-    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'no-access')
+    mocks.exchange.mockResolvedValue({ refused: 'expired' })
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expectRefused(response, 'expired')
+    expect(response.headers.get('set-cookie')).toMatch(CLEARED)
+    expect(mocks.returnGrant).not.toHaveBeenCalled()
   })
 
-  it('refuses another account than the one connected', async () => {
+  it('hands back a grant without the calendar', async () => {
+    const unwanted = { providerAccountId: 'google-2', token: 'rt-2' }
+    mocks.exchange.mockResolvedValue({ refused: 'no-access', unwanted })
+    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'no-access')
+    expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', unwanted)
+  })
+
+  it('refuses another account than the one connected, and hands its grant back', async () => {
     mocks.saveConnection.mockResolvedValue(false)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.headers.get('location')).toBe(
       `${ORIGIN}/settings?connect=other-account#integrations`,
     )
+    expect(response.headers.get('set-cookie')).toMatch(CLEARED)
+    expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', {
+      providerAccountId: 'google-1',
+      token: 'rt',
+    })
   })
 })
