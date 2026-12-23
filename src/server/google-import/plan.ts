@@ -28,6 +28,7 @@ import {
   MINUTES_PER_HOUR,
   generateSeriesSeeds,
   ruleEditWindow,
+  skippedDays,
   slotEnd,
   wallClockToUtc,
   zonedWallClock,
@@ -199,6 +200,11 @@ export interface SyncState {
    */
   readonly releasedKept?: ReadonlyMap<string, ReadonlySet<number>>
   /**
+   * The instants of the fixed rows among them (#898): each holds its whole local
+   * day, as a series' own fixed row does (`skipFixedDays`), by iCalUID.
+   */
+  readonly releasedFixed?: ReadonlyMap<string, ReadonlySet<number>>
+  /**
    * Link targets, the occurrences of linked series (any status, #880), and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
    */
@@ -277,6 +283,8 @@ export interface SeriesGeneration {
   readonly window: GenerationWindow
   /** Slots Google does not hold: EXDATEs, cancelled and moved instances (epoch ms). */
   readonly skipStartAtMs: ReadonlySet<number>
+  /** Local days a released series' kept fixed rows hold (`releasedFixed`). */
+  readonly skipLocalDays?: ReadonlySet<string>
   /**
    * Where the series' linked rows stand once the batch has run (epoch ms): the
    * rows the series clear spares, moved as this run moves them, and the
@@ -462,12 +470,13 @@ export function seriesMatchKey(series: SeriesMatchFields): string {
  * linked ones are the overrides the batch inserts, skipped by their instants.
  */
 export function generationOptions(generation: SeriesGeneration, now: Date): GenerationOptions {
-  const { skipStartAtMs, keptStartAtMs } = generation
+  const { skipStartAtMs, skipLocalDays, keptStartAtMs } = generation
+  const days = { skipFixedDays: true, ...(skipLocalDays && { skipLocalDays }) }
   if (!generation.rebuild) {
-    return { skipFixedDays: true, skipStartAtMs: new Set([...skipStartAtMs, ...keptStartAtMs]) }
+    return { ...days, skipStartAtMs: new Set([...skipStartAtMs, ...keptStartAtMs]) }
   }
   return {
-    skipFixedDays: true,
+    ...days,
     skipStartAtMs,
     skipStartedDay: true,
     replacing: { after: now, keepFixed: true, keptStartAtMs },
@@ -1456,10 +1465,15 @@ export function planSync(input: SyncState): SyncPlan {
     mapped: MappedGoogleSeries,
     rebuild: boolean,
   ): void => {
+    const fixedDays = skippedDays(
+      series.timeZone,
+      item.iCalUID ? state.releasedFixed?.get(item.iCalUID) : undefined,
+    )
     generations.push({
       series: { ...series, generatedThrough: null },
       window: ruleEditWindow(now, series),
       skipStartAtMs: skipSlots(item, mapped),
+      ...(fixedDays && { skipLocalDays: fixedDays }),
       rebuild,
     })
   }

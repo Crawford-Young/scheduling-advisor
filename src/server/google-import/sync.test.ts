@@ -1749,11 +1749,11 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
         [OTHER, 'gone', null, UID],
       ],
       keptRows: [
-        [ENDED_SERIES, null, '2026-01-08 14:00:00+00'],
+        [ENDED_SERIES, null, '2026-01-08 14:00:00+00', true],
         // Checked in, so the end made it a one-off: its check-in still names the series.
-        [null, ENDED_SERIES, '2026-01-12 14:00:00+00'],
+        [null, ENDED_SERIES, '2026-01-12 14:00:00+00', false],
         // Checked in under it, but in another series now: that series' row.
-        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00'],
+        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00', true],
       ],
       keptOverrides: [
         [UID, OTHER, 'gym', '2026-01-09 14:00:00+00'],
@@ -1780,7 +1780,7 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
     const [rows] = callsMatching(KEPT_ROW_READ)
     // Any status, upcoming: in the series still, or a one-off its check-in ties to it.
     expect(shape(rows!.sql)).toBe(
-      'select "events"."series_id", "check_ins"."series_id", "events"."start_at" from "events"' +
+      'select "events"."series_id", "check_ins"."series_id", "events"."start_at", "events"."fixed" from "events"' +
         ' left join "check_ins" on ("check_ins"."event_id" = "events"."id"' +
         ' and "check_ins"."user_id" = "events"."user_id")' +
         ' where ("events"."user_id" = ? and "events"."start_at" > ?' +
@@ -1810,6 +1810,8 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
         ],
       ]),
     )
+    // Only the fixed one holds its whole day (#898).
+    expect(planned().releasedFixed).toEqual(new Map([[UID, new Set([at('2026-01-08T14:00:00Z')])]]))
     // The kept override stays the one row there, under this calendar's own master too.
     expect(planned().items.map((item) => item.id)).toEqual(['gym-b', 'gym-b_free'])
     // An iCalUID and a calendar id are never logged.

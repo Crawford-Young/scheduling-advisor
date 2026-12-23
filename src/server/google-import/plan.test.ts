@@ -6,7 +6,7 @@ import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
-import { generateSeriesSeeds, ruleEditWindow } from '@/lib/series-generation'
+import { generateSeriesSeeds, localDayKeys, ruleEditWindow } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import {
@@ -2819,6 +2819,20 @@ describe('planSync: a released series’ kept rows hold their slots in the new o
     )
     expect(p.generations).toMatchObject([{ rebuild: true, series: { id: 's1' } }])
     for (const at of [FIXED, OVERRIDDEN]) expect(skipped(p).has(at)).toBe(true)
+  })
+
+  it('a kept fixed row holds its local day in the series’ zone, another meeting’s does not (#898)', () => {
+    // Moved from 07:00 to 20:30 in New York, already the 9th in UTC.
+    const releasedFixed = map<ReadonlySet<number>>([
+      [GYM.iCalUID!, new Set([Date.parse('2027-01-09T01:30:00Z')])],
+      ['other@google.com', new Set([OTHER_MEETING])],
+    ])
+    // The 8th at noon in New York.
+    const EIGHTH = localDayKeys('America/New_York', [Date.parse('2027-01-08T17:00:00Z')])
+    const [generation] = planSync(state({ items: [GYM], releasedFixed })).generations
+    expect(generation!.skipLocalDays).toEqual(EIGHTH)
+    expect(generationOptions(generation!, NOW).skipLocalDays).toEqual(EIGHTH)
+    expect(generationOptions({ ...generation!, rebuild: true }, NOW).skipLocalDays).toEqual(EIGHTH)
   })
 
   it('an RDATE on a kept row’s instant adds no row; one elsewhere does', () => {

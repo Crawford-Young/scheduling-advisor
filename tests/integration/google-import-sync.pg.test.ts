@@ -2839,6 +2839,51 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           await expectOnePerSlot()
         })
 
+        it(`${label}: a kept fixed row moved within its day stands alone that day, through a rebuild`, async () => {
+          await firstSync()
+          const [fixed] = await allAt(FIXED_SLOT)
+          const moved = '2027-01-08T15:00:00Z'
+          await db
+            .update(events)
+            .set({
+              fixed: true,
+              startAt: new Date(moved),
+              endAt: new Date(Date.parse(moved) + HOUR_MS),
+            })
+            .where(eq(events.id, fixed!.id))
+          const expectAlone = async (): Promise<void> => {
+            const day = (await eventsOf()).filter(
+              (e) => e.startAt?.toISOString().slice(0, 10) === moved.slice(0, 10),
+            )
+            expect(day.filter((e) => e.title === fixed!.title).map((e) => e.id)).toEqual([
+              fixed!.id,
+            ])
+          }
+
+          await endThenImport([master])
+          await expectAlone()
+          const other = await linkOf(otherId, OTHER_CAL)
+          expect(await rowsAt(other!.seriesId, FREE_SLOT)).toBe(1)
+
+          // Google changes the length: the series is rebuilt, the day stays the row's.
+          const longer = {
+            ...master,
+            etag: '"longer"',
+            end: { ...master.end, dateTime: master.end!.dateTime!.replace(':00:00', ':30:00') },
+          }
+          read.listGoogleEvents.mockResolvedValueOnce(listed([longer], TOKEN_2))
+          const rebuiltAt = new Date(LATEST.getTime() + HOUR_MS)
+          expect(await syncGoogleCalendar(OWNER, OTHER_CAL, rebuiltAt)).toMatchObject({
+            kind: 'synced',
+          })
+          const [rebuilt] = await db
+            .select()
+            .from(eventSeries)
+            .where(eq(eventSeries.id, other!.seriesId!))
+          expect(rebuilt).toMatchObject({ durationMin: 90 })
+          await expectAlone()
+        })
+
         it(`${label}: a kept override holds its original slot and stays the one row at its own, through a rebuild`, async () => {
           await firstSync()
           const override = await linkOf(OVERRIDE_ID)

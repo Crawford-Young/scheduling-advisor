@@ -495,6 +495,8 @@ function isListedMaster(item: GoogleEvent): boolean {
 interface ReleasedKept {
   /** The instants its kept rows and its kept overrides' original slots fill, by iCalUID. */
   readonly starts: Map<string, Set<number>>
+  /** The instants of the fixed rows among them, by iCalUID (#898). */
+  readonly fixed: Map<string, Set<number>>
   /** The uid keys (`uidKeyOf`) of its kept override links. */
   readonly overrides: Set<string>
 }
@@ -508,7 +510,8 @@ interface ReleasedKept {
  * its master's override links that still own (`OWNING_STATES`, unreleased: a
  * fixed, past or completed row, or a Cybond delete). A series of the meeting
  * the run generates or rebuilds leaves their instants and the overrides'
- * original slots (`releasedKept`), and a listed child at a kept override's slot
+ * original slots (`releasedKept`), and a fixed row's whole day (`releasedFixed`,
+ * #898: the person may have moved it off its slot), and a listed child at a kept override's slot
  * is skipped (`withoutCopies`), so each kept row stays the one at its slot.
  * Owner-scoped; read in chunks of `INSERT_CHUNK` iCalUIDs and ids, which are
  * never logged.
@@ -518,11 +521,11 @@ async function readReleasedKept(
   items: readonly GoogleEvent[],
   now: Date,
 ): Promise<ReleasedKept> {
-  const kept: ReleasedKept = { starts: new Map(), overrides: new Set() }
-  const hold = (uid: string, at: Date): void => {
-    const starts = kept.starts.get(uid) ?? new Set<number>()
+  const kept: ReleasedKept = { starts: new Map(), fixed: new Map(), overrides: new Set() }
+  const hold = (uid: string, at: Date, into = kept.starts): void => {
+    const starts = into.get(uid) ?? new Set<number>()
     starts.add(at.getTime())
-    kept.starts.set(uid, starts)
+    into.set(uid, starts)
   }
   const uids = new Set<string>()
   for (const item of items) if (isListedMaster(item) && item.iCalUID) uids.add(item.iCalUID)
@@ -558,6 +561,7 @@ async function readReleasedKept(
         seriesId: events.seriesId,
         checkInSeriesId: checkIns.seriesId,
         startAt: events.startAt,
+        fixed: events.fixed,
       })
       .from(events)
       .leftJoin(checkIns, and(eq(checkIns.eventId, events.id), eq(checkIns.userId, events.userId)))
@@ -571,7 +575,9 @@ async function readReleasedKept(
     for (const row of rows) {
       // A row in another series now is that series'; the `or` names one of the two ids.
       const uid = seriesUids.get((row.seriesId ?? row.checkInSeriesId)!)
-      if (uid !== undefined) hold(uid, row.startAt!)
+      if (uid === undefined) continue
+      hold(uid, row.startAt!)
+      if (row.fixed) hold(uid, row.startAt!, kept.fixed)
     }
   }
   const masters = new Set(released.map((link) => `${link.calendarId}\u0000${link.googleEventId}`))
@@ -1927,6 +1933,7 @@ async function run(
       series,
       donors: donated.donors,
       releasedKept: released.starts,
+      releasedFixed: released.fixed,
       // Slot rows first, so a target they also hold keeps its mark (#901).
       events: new Map([
         ...held.map((row) => [row.id, row] as const),
