@@ -17,6 +17,7 @@ vi.mock('@/db', async () => {
 
 import { eq } from 'drizzle-orm'
 import { events } from '@/db/schema'
+import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow, type PlannedRow } from '@/server/reminder-rows'
 
 const NOW = new Date('2026-01-05T09:55:00.000Z')
@@ -73,6 +74,22 @@ describe('keepRemindedRows', () => {
     })
   })
 
+  // An RDATE or override row the calendar sync inserts: its link names its own id.
+  it('inserts a row with no lead, even over a stored one another series’ lookup found', async () => {
+    const reminded = planned(TEN)
+    const rdate = planned(TEN, {
+      id: 'rdate',
+      seriesId: 'series-2',
+      remindMinutesBefore: undefined,
+    })
+    proxy.rows = [stored('row', TEN), stored('stands-there', TEN, null, 'series-2')]
+
+    await expect(keepRemindedRows([reminded, rdate], REMOVED, NOW)).resolves.toEqual({
+      kept: [{ id: 'row', row: reminded }],
+      inserts: [rdate],
+    })
+  })
+
   it('keeps the first of two stored rows at one start, and asks for the reminded one first', async () => {
     proxy.rows = [stored('reminded', TEN), stored('moved-there', TEN)]
 
@@ -107,12 +124,17 @@ describe('keepRemindedRows', () => {
 })
 
 describe('rewrittenRow', () => {
-  it('sets the planned values and leaves the reminder stamp out', () => {
+  it('sets the planned values as a fresh insert would, re-armed only if the start moved', () => {
     const row = planned('2026-01-05T10:00:00.000Z')
 
     const values = rewrittenRow(row, NOW)
 
-    expect(values).toEqual({ ...row, allDay: false, updatedAt: NOW })
-    expect(values).not.toHaveProperty('reminderSentAt')
+    expect(values).toEqual({
+      ...row,
+      allDay: false,
+      seriesSlot: 0,
+      reminderSentAt: rearmedReminderSentAt(events.startAt, row.startAt),
+      updatedAt: NOW,
+    })
   })
 })

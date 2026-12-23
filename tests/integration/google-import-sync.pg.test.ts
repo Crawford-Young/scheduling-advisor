@@ -15,15 +15,29 @@ const read = vi.hoisted(() => ({
   listGoogleInstances: vi.fn(),
 }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+// The reminder sender's push service and store: fakes, so nothing leaves the machine.
+const sendPush = vi.hoisted(() => vi.fn(async () => 'sent'))
+vi.mock('@/server/services', async (original) => ({
+  ...(await original<object>()),
+  getNotificationService: async () => ({ sendPush }),
+}))
+vi.mock('@/lib/redis', async (original) => ({
+  ...(await original<object>()),
+  noteReminderActivity: vi.fn(),
+  redis: { mget: async (...keys: string[]) => keys.map(() => null), set: vi.fn() },
+}))
 
+import { setTimeout as sleep } from 'node:timers/promises'
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import {
+  calendarPrefs,
   checkIns,
   events,
   eventSeries,
   googleEventLinks,
   googleImportCalendars,
+  pushSubscriptions,
   users,
 } from '@/db/schema'
 import {
@@ -43,6 +57,7 @@ import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
 import { logger } from '@/lib/logger'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { updateSeriesFor } from '@/server/core/series'
+import { sendReminders } from '@/server/cron/send-reminders'
 import {
   ADOPT_SETTLE_MS,
   MAX_ADOPTIONS_PER_RUN,
@@ -529,34 +544,159 @@ describe('incremental sync', () => {
     })
   }
 
-  // A change to a repeating Google event rebuilds the series' upcoming rows.
-  it('keeps the reminder of a series row Google’s rebuild plans at the same start', async () => {
+  // A change to a repeating Google event rebuilds the series' upcoming rows. A
+  // row whose reminder may have gone out is written over in place, never replaced.
+  describe('the rebuild and a row whose reminder is near (cybond-specs#5)', () => {
     const GYM_START = new Date('2027-01-06T12:00:00Z')
     const LEAD = 10
-    await firstSync()
-    const { seriesId } = (await linkOf('gym0001'))!
-    const sentAt = new Date(GYM_START.getTime() - LEAD * 60_000)
-    await db
-      .update(eventSeries)
-      .set({ remindMinutesBefore: LEAD })
-      .where(eq(eventSeries.id, seriesId!))
-    const atStart = and(eq(events.seriesId, seriesId!), eq(events.startAt, GYM_START))
-    const [before] = await db
-      .update(events)
-      .set({ remindMinutesBefore: LEAD, reminderSentAt: sentAt })
-      .where(atStart)
-      .returning()
-    const gym = FIRST.find((item) => item.id === 'gym0001')!
-    const renamed = { ...gym, etag: '"renamed"', summary: 'Gym (new room)' }
-    read.listGoogleEvents.mockResolvedValueOnce(listed([renamed], TOKEN_2))
+    /** Five minutes before the session: its reminder has opened. */
+    const RUN_AT = new Date('2027-01-06T11:55:00Z')
+    const LOOKUP =
+      'select "id", "series_id", "start_at", "remind_minutes_before" from "events" where'
 
-    const run = await syncGoogleCalendar(OWNER, CAL, new Date(sentAt.getTime() + 60_000))
+    /** The first sync's gym series and its row at `GYM_START`, both with a lead. */
+    async function gymWithLead() {
+      await firstSync()
+      const seriesId = (await linkOf('gym0001'))!.seriesId!
+      await db
+        .update(eventSeries)
+        .set({ remindMinutesBefore: LEAD })
+        .where(eq(eventSeries.id, seriesId))
+      const [row] = await db
+        .update(events)
+        .set({ remindMinutesBefore: LEAD })
+        .where(and(eq(events.seriesId, seriesId), eq(events.startAt, GYM_START)))
+        .returning()
+      return row!
+    }
 
-    expect(run).toMatchObject({ kind: 'synced' })
-    const after = await db.select().from(events).where(atStart)
-    expect(after.map((row) => [row.id, row.title, row.reminderSentAt])).toEqual([
-      [before!.id, 'Gym (new room)', sentAt],
-    ])
+    async function renameInGoogle(at: Date = RUN_AT) {
+      const gym = FIRST.find((item) => item.id === 'gym0001')!
+      const renamed = { ...gym, etag: '"renamed"', summary: 'Gym (new room)' }
+      read.listGoogleEvents.mockResolvedValueOnce(listed([renamed], TOKEN_2))
+      expect(await syncGoogleCalendar(OWNER, CAL, at)).toMatchObject({ kind: 'synced' })
+    }
+
+    async function rowsAtStart() {
+      return db
+        .select()
+        .from(events)
+        .where(and(eq(events.userId, OWNER), eq(events.startAt, GYM_START)))
+    }
+
+    type GymRow = Awaited<ReturnType<typeof gymWithLead>>
+    /** What keeps a row from the clear, each as the person or another run leaves it. */
+    const PROTECTIONS: readonly (readonly [string, (row: GymRow) => Promise<unknown>])[] = [
+      ['fixed', ({ id }) => db.update(events).set({ fixed: true }).where(eq(events.id, id))],
+      [
+        'completed',
+        ({ id }) => db.update(events).set({ status: 'completed' }).where(eq(events.id, id)),
+      ],
+      [
+        'checked in',
+        ({ id, seriesId }) =>
+          db.insert(checkIns).values({
+            userId: OWNER,
+            eventId: id,
+            seriesId,
+            occurredAt: GYM_START,
+            results: [],
+          }),
+      ],
+      [
+        'linked',
+        ({ id }) =>
+          db.insert(googleEventLinks).values({
+            userId: OWNER,
+            calendarId: CAL,
+            googleEventId: 'gym0001_20270106T120000Z',
+            kind: 'override',
+            recurringEventId: 'gym0001',
+            originalStartAt: GYM_START,
+            eventId: id,
+            etag: '"x"',
+          }),
+      ],
+    ]
+
+    it('does not push a session again when Google changes only its title', async () => {
+      await db.insert(calendarPrefs).values({ userId: OWNER, remindersEnabled: true })
+      await db
+        .insert(pushSubscriptions)
+        .values({ userId: OWNER, endpoint: 'https://push.test/phone', p256dh: 'p', auth: 'a' })
+      onTestFinished(async () => {
+        vi.useRealTimers()
+        await db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, OWNER))
+        await db.delete(calendarPrefs).where(eq(calendarPrefs.userId, OWNER))
+      })
+      const before = await gymWithLead()
+      vi.useFakeTimers({ toFake: ['Date'], now: RUN_AT })
+      expect(await sendReminders()).toMatchObject({ claimed: 1, sent: 1 })
+
+      await renameInGoogle()
+
+      expect((await rowsAtStart()).map((row) => [row.id, row.title])).toEqual([
+        [before.id, 'Gym (new room)'],
+      ])
+      expect(await sendReminders()).toMatchObject({ claimed: 0, sent: 0 })
+      expect(sendPush).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(PROTECTIONS)('leaves a row already %s as it is, alone', async (_what, protect) => {
+      const row = await gymWithLead()
+      await protect(row)
+      const before = await rowsAtStart()
+
+      await renameInGoogle()
+
+      expect(await rowsAtStart()).toEqual(before)
+      expect(before).toHaveLength(1)
+    })
+
+    describe.each([
+      ['between the plan and the lookup', LOOKUP],
+      ['between the lookup and the batch', 'with "guard"'],
+    ])('%s', (_when, statement) => {
+      it.each(PROTECTIONS)('a row %s stays as it is, alone', async (_what, protect) => {
+        const row = await gymWithLead()
+        let before: unknown
+        const ran = justBefore(statement, async () => {
+          await protect(row)
+          before = await rowsAtStart()
+        })
+
+        await renameInGoogle()
+
+        expect(ran()).toBe(true)
+        expect(await rowsAtStart()).toEqual(before)
+        expect(before).toHaveLength(1)
+      })
+    })
+
+    it('a row that starts between the lookup and the batch stays as it is, alone', async () => {
+      const LEFT_MS = 200
+      await gymWithLead()
+      const before = await rowsAtStart()
+      const ran = justBefore('with "guard"', () => sleep(2 * LEFT_MS))
+
+      await renameInGoogle(new Date(GYM_START.getTime() - LEFT_MS))
+
+      expect(ran()).toBe(true)
+      expect(await rowsAtStart()).toEqual(before)
+      expect(before).toHaveLength(1)
+    })
+
+    it('a row taken out of the series between the lookup and the batch stays out', async () => {
+      const { id } = await gymWithLead()
+      const ran = justBefore('with "guard"', () =>
+        db.update(events).set({ seriesId: null }).where(eq(events.id, id)),
+      )
+
+      await renameInGoogle()
+
+      expect(ran()).toBe(true)
+      expect(await eventById(id)).toMatchObject({ seriesId: null, title: 'Gym' })
+    })
   })
 
   // #545: a new series takes the columns' UTC default, as every other series

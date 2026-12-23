@@ -1,6 +1,8 @@
 import { and, asc, inArray, type SQL } from 'drizzle-orm'
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events } from '@/db/schema'
+import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 
 // A plain server-only module, never 'use server' and never client-reachable:
 // its callers pass the condition that scopes every row to its owner.
@@ -12,6 +14,12 @@ export type PlannedRow = typeof events.$inferInsert
 export interface KeptRow {
   readonly id: string
   readonly row: PlannedRow
+}
+
+/** A rebuild's planned rows, by how its batch writes each. */
+export interface RowSplit {
+  readonly kept: readonly KeptRow[]
+  readonly inserts: readonly PlannedRow[]
 }
 
 const MS_PER_MINUTE = 60_000
@@ -37,22 +45,26 @@ function mayBeReminded(row: PlannedRow, now: Date): boolean {
  * and which it inserts (cybond-specs#5). A series' row at the same start with the
  * same lead keeps its id, and so its `reminder_sent_at`: a reminder already
  * pushed does not go out again, its notification still opens the session, and a
- * send under way can still release its claim by id. The stamp itself is never
- * read here, so a claim landing before the batch is kept like an earlier one.
+ * send under way can still release its claim by id. The stamp is never read into
+ * the plan, so a claim landing before the batch is kept like an earlier one.
  *
  * Only rows whose reminder may have gone out are looked up: none, no read.
- * `removed` is the rebuild's own DELETE condition. Where two stored rows share
- * the start (one was moved there), the reminded one is kept, the other removed.
+ * `among` says whose rows, and never leaves out one fixed, linked, completed or
+ * checked in: the plan holds the slot of any it saw, so one matched here became
+ * so since, and leaving it out would insert a second row beside it. The caller's
+ * UPDATE carries its DELETE's condition, so such a row stays as it is, alone.
+ * Where two stored rows share the start (one was moved there), the reminded one
+ * is kept, the other removed.
  */
 export async function keepRemindedRows(
   rows: readonly PlannedRow[],
-  removed: SQL | undefined,
+  among: SQL | undefined,
   now: Date,
-): Promise<{ kept: KeptRow[]; inserts: PlannedRow[] }> {
+): Promise<RowSplit> {
   const starts = rows.flatMap((row) =>
     row.startAt && mayBeReminded(row, now) ? [row.startAt] : [],
   )
-  if (starts.length === 0) return { kept: [], inserts: [...rows] }
+  if (starts.length === 0) return { kept: [], inserts: rows }
   const stored = await db
     .select({
       id: events.id,
@@ -61,13 +73,15 @@ export async function keepRemindedRows(
       remindMinutesBefore: events.remindMinutesBefore,
     })
     .from(events)
-    .where(and(removed, inArray(events.startAt, starts)))
+    .where(and(among, inArray(events.startAt, starts)))
     // Ascending puts the nulls last, so a reminded row comes first.
     .orderBy(asc(events.reminderSentAt))
   const idBySlot = new Map(stored.toReversed().map((row) => [slotKey(row), row.id]))
   const kept: KeptRow[] = []
   const inserts: PlannedRow[] = []
   for (const row of rows) {
+    // A row with no lead is never matched: the calendar sync's own (an RDATE, an
+    // override) carries the id its link names, so it must be inserted.
     const id = mayBeReminded(row, now) ? idBySlot.get(slotKey(row)) : undefined
     if (id === undefined) inserts.push(row)
     else kept.push({ id, row })
@@ -75,7 +89,17 @@ export async function keepRemindedRows(
   return { kept, inserts }
 }
 
-/** What a kept row's UPDATE sets: the planned values, never the reminder stamp. */
-export function rewrittenRow(row: PlannedRow, now: Date) {
-  return { ...row, allDay: false, updatedAt: now }
+/**
+ * What a kept row's UPDATE sets: all a fresh insert would, but the reminder stamp
+ * stays while the row still stands at the planned start. One moved since the
+ * lookup is put back re-armed: what was pushed was its other start.
+ */
+export function rewrittenRow(row: PlannedRow, now: Date): PgUpdateSetSource<typeof events> {
+  return {
+    ...row,
+    allDay: false,
+    seriesSlot: 0,
+    reminderSentAt: rearmedReminderSentAt(events.startAt, row.startAt),
+    updatedAt: now,
+  }
 }

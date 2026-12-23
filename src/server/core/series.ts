@@ -918,8 +918,9 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * WHERE, but its day was not skipped; one un-fixed in that window is removed
  * by the DELETE though its day was skipped. Check-ins the same way (#771): one
  * saved in that window is kept by the DELETE but its slot is not deduplicated,
- * and one removed in that window leaves its slot empty. A failure anywhere
- * writes nothing.
+ * and one removed in that window leaves its slot empty. Not so for a row whose
+ * reminder is near (last paragraph): fixed, completed or checked in within that
+ * window, it stays alone on its start. A failure anywhere writes nothing.
  *
  * An imported series keeps what Google holds (#416, docs/agents/google-import.md):
  * the rebuild skips the slots Google does not hold (`importedSkipSlots`, the
@@ -981,7 +982,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * A reminder already pushed does not go out again (cybond-specs#5): a row the
  * DELETE would take whose start and lead time the plan repeats, and whose
  * reminder has opened or is about to, is updated in place instead
- * (`keepRemindedRows`), with its id and its stamp.
+ * (`keepRemindedRows`), with its id and, unless it was moved meanwhile, its stamp.
+ * One deleted between that lookup and the batch stays deleted.
  */
 async function editRule(
   userId: string,
@@ -1075,7 +1077,8 @@ async function editRule(
           )
     // A row at a start and lead that stand is rewritten, not replaced, so a
     // reminder already pushed for it does not go out again (cybond-specs#5).
-    const { kept, inserts } = await keepRemindedRows(rows, removed, now)
+    const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
+    const { kept, inserts } = await keepRemindedRows(rows, ownRows, now)
     const replaced =
       kept.length === 0
         ? removed
@@ -1111,8 +1114,8 @@ async function editRule(
       // the batch here, before any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
       db.delete(events).where(replaced),
-      // Under the DELETE's own condition: a row fixed, linked or checked in
-      // since the read stays as it is, alone on its slot.
+      // Under the DELETE's own condition: a row completed, fixed, linked or
+      // checked in since the plan's read stays as it is, alone on its slot.
       ...kept.map(({ id, row }) =>
         db
           .update(events)
@@ -1142,7 +1145,7 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(inserts.length > 0 ? [db.insert(events).values(inserts)] : []),
+      ...(inserts.length > 0 ? [db.insert(events).values([...inserts])] : []),
       // The edited row moves whatever kept it from the DELETE: fixed (the
       // caller's allowFixed), linked, checked in or past (cybond-specs#46).
       ...(edited === undefined

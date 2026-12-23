@@ -413,7 +413,9 @@ describe('the rule change is one batch (#295)', () => {
     expect(sent[2]).toContain('"events"."id" not in (?)')
     expect(batch[2]!.params).toContain(ROW)
     expect(sent[3]).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
-    expect(sent[3]).not.toContain('"reminder_sent_at"')
+    expect(sent[3]).toContain(
+      '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
+    )
     // Only a row the DELETE would have taken: one fixed or checked in since stays as it is.
     expect(sent[3]).toContain(NO_CHECK_IN)
     expect(batch[3]!.params).toEqual(expect.arrayContaining([ROW, '2026-01-05T10:35:00.000Z']))

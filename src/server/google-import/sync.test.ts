@@ -3280,7 +3280,9 @@ describe('the batch', () => {
     )
     expect(clear!.params).toContain(REMINDED)
     expect(shape(rewrite!.sql)).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
-    expect(rewrite!.sql).not.toContain('"reminder_sent_at"')
+    expect(shape(rewrite!.sql)).toContain(
+      '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
+    )
     expect(rewrite!.params).toContain(REMINDED)
     const inserts = callsMatching(/^insert into "events"/)
     expect(inserts).toHaveLength(1)

@@ -76,7 +76,7 @@ import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
-import { keepRemindedRows, rewrittenRow, type KeptRow } from '@/server/reminder-rows'
+import { keepRemindedRows, rewrittenRow, type KeptRow, type RowSplit } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   getGoogleEvent,
@@ -1287,24 +1287,14 @@ function batchInstant(now: Date, lease: Date, leaseMs: number): SQL {
   return sql`(${now.toISOString()}::timestamptz + (now() - ${claimed.toISOString()}::timestamptz))`
 }
 
-/** What a rebuild's clear or an end may delete, beside its owner, series and check-ins. */
-function removableRows(upcoming: SQL): SQL[] {
-  return [eq(events.status, 'pending'), upcoming, eq(events.fixed, false), notLinked()]
-}
-
 /**
  * The plan's event inserts, less the rebuilt rows whose reminder may already
  * have gone out: those are written over the stored row (`keepRemindedRows`).
  */
-async function splitReminded(userId: string, plan: SyncPlan, now: Date) {
+async function splitReminded(userId: string, plan: SyncPlan, now: Date): Promise<RowSplit> {
   if (plan.seriesClears.length === 0) return { kept: [], inserts: plan.eventInserts }
-  const cleared = and(
-    eq(events.userId, userId),
-    inArray(events.seriesId, plan.seriesClears),
-    noCheckIn(),
-    ...removableRows(gt(events.startAt, now)),
-  )
-  return keepRemindedRows(plan.eventInserts, cleared, now)
+  const rebuilt = and(eq(events.userId, userId), inArray(events.seriesId, plan.seriesClears))
+  return keepRemindedRows(plan.eventInserts, rebuilt, now)
 }
 
 /**
@@ -1456,7 +1446,7 @@ function batchOf(
   const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
   const cleared =
     plan.seriesClears.length > 0 ? inArray(events.seriesId, plan.seriesClears) : undefined
-  const removable = removableRows(upcoming)
+  const removable = [eq(events.status, 'pending'), upcoming, eq(events.fixed, false), notLinked()]
   const spared = kept.map((row) => row.id)
   if (ended !== undefined || cleared !== undefined) {
     writes.push(
@@ -1473,8 +1463,8 @@ function batchOf(
         ),
     )
   }
-  // Under the clear's own condition: a row that started, or was fixed, linked or
-  // checked in since the read stays as it is.
+  // Under the clear's own condition: a row that started, left the series, or was
+  // completed, fixed, linked or checked in since the plan's read stays as it is.
   for (const { id, row } of kept) {
     writes.push(
       db
@@ -2008,7 +1998,7 @@ async function run(
   const generated = await at('generate', () => generate(planned, now))
   const merged = await at('plan', async () => withGenerations(planned, generated))
   const { kept, inserts } = await at('read', () => splitReminded(userId, merged, now))
-  const plan = { ...merged, eventInserts: inserts }
+  const plan = { ...merged, eventInserts: [...inserts] }
   // A list forced only by the backfill, the remap, a full adoption page or a
   // fallback master the delta brought back as a series keeps its prior token, so
   // the next run re-reads the delta since it: a change it holds is never lost to

@@ -35,6 +35,7 @@ const TEN_O_CLOCK = 600
 const LEAD = 10
 const DURATION_MIN = 45
 const LONGER_MIN = 60
+const LOOKUP = 'select "id", "series_id", "start_at", "remind_minutes_before" from "events" where'
 
 async function dailySeries(): Promise<string> {
   const created = await createSeriesFor(OWNER, {
@@ -117,6 +118,60 @@ describe('a rule edit after the reminder went out', () => {
     await expect(sendReminders()).resolves.toMatchObject({ claimed: 0, sent: 0 })
     const after = await rowsAt(id, START)
     expect(after.map((row) => row.endAt)).toEqual([minutesAfter(START, LONGER_MIN)])
+  })
+
+  it('reminds at the planned start when the row was moved and pushed there meanwhile', async () => {
+    const id = await dailySeries()
+    const [row] = await rowsAt(id, START)
+    const moved = justBefore('update "event_series"', async () => {
+      await db
+        .update(events)
+        .set({ startAt: minutesAfter(START, 2), endAt: minutesAfter(START, DURATION_MIN) })
+        .where(eq(events.id, row!.id))
+      await expect(sendReminders()).resolves.toMatchObject({ claimed: 1, sent: 1 })
+    })
+
+    await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })
+
+    expect(moved()).toBe(true)
+    expect((await rowsAt(id, START)).map((r) => [r.id, r.reminderSentAt])).toEqual([
+      [row!.id, null],
+    ])
+    await expect(sendReminders()).resolves.toMatchObject({ claimed: 1, sent: 1 })
+  })
+
+  describe.each([
+    ['between the plan and the lookup', LOOKUP],
+    ['between the lookup and the batch', 'update "event_series"'],
+  ])('%s', (_when, statement) => {
+    it.each([
+      ['fixed', { fixed: true }],
+      ['completed', { status: 'completed' }],
+    ] as const)('a row %s stays as it is, alone', async (_what, change) => {
+      const id = await dailySeries()
+      const [row] = await rowsAt(id, START)
+      const ran = justBefore(statement, () =>
+        db.update(events).set(change).where(eq(events.id, row!.id)),
+      )
+
+      expect(await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })).toHaveProperty('data')
+
+      expect(ran()).toBe(true)
+      expect(await rowsAt(id, START)).toEqual([{ ...row, ...change }])
+    })
+  })
+
+  it('a row deleted between the lookup and the batch stays deleted', async () => {
+    const id = await dailySeries()
+    const [row] = await rowsAt(id, START)
+    const ran = justBefore('update "event_series"', () =>
+      db.delete(events).where(eq(events.id, row!.id)),
+    )
+
+    await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })
+
+    expect(ran()).toBe(true)
+    expect(await rowsAt(id, START)).toEqual([])
   })
 
   it('keeps the reminded row when another occurrence was moved onto its start', async () => {
