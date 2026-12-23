@@ -15,14 +15,16 @@ import { LIST_ROW_CLASS, ListRowLink } from '@/components/ui-shims/list-row'
 import { FriendCounts, ProfileCard } from '@/components/me/profile-card'
 import { FriendsSeeControls } from '@/components/me/friends-see-controls'
 import { MyGear } from '@/components/me/my-gear'
+import { ThemeRow } from '@/components/settings/theme-row'
 
 const ICON_CLASS = 'h-4 w-4'
 const FRIENDS_SEE_HEADING_ID = 'me-friends-see'
 
 /**
- * The phone tab bar's Me tab (cybond-specs#17): the member's profile card,
- * "What friends see" (the two sharing defaults and the friend counts), "My
- * gear" (owner-only, docs/agents/gear.md), then the Account list and Sign out.
+ * The phone tab bar's Me tab (cybond-specs#17): one card with the member's
+ * profile and friend counts, "What friends see" (the two sharing defaults), "My
+ * gear" (owner-only, docs/agents/gear.md), the theme, then the Account list and
+ * Sign out.
  * Identity comes only from `auth()` here.
  */
 export default async function MePage(): Promise<React.JSX.Element> {
@@ -48,12 +50,15 @@ export default async function MePage(): Promise<React.JSX.Element> {
       <div>
         <h1 className="sr-only">Me</h1>
         <StaggerReveal className="mx-auto max-w-2xl space-y-6">
-          <ProfileCard
-            name={profileUser?.name ?? null}
-            username={profileUser?.username ?? null}
-            image={profileUser?.image ?? null}
-            bio={profileUser?.bio ?? null}
-          />
+          <div className="bg-card space-y-2 rounded-xl border p-4">
+            <ProfileCard
+              name={profileUser?.name ?? null}
+              username={profileUser?.username ?? null}
+              image={profileUser?.image ?? null}
+              bio={profileUser?.bio ?? null}
+            />
+            <FriendCounts friends={counts.friends} requests={counts.requests} />
+          </div>
           <section aria-labelledby={FRIENDS_SEE_HEADING_ID} className="space-y-2">
             <h2 id={FRIENDS_SEE_HEADING_ID} className="text-foreground text-base font-semibold">
               What friends see
@@ -62,9 +67,9 @@ export default async function MePage(): Promise<React.JSX.Element> {
               defaultVisibility={prefs?.defaultVisibility ?? 'private'}
               shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
             />
-            <FriendCounts friends={counts.friends} requests={counts.requests} />
           </section>
           <MyGear gear={gear} />
+          <ThemeRow />
           <nav aria-label="Account">
             <ul className="divide-border divide-y">
               {/* The check-in is sidebar-only, so this row is how phones reach it. */}

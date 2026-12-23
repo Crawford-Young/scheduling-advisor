@@ -90,6 +90,9 @@ async function expectTapTargets(page: Page): Promise<void> {
     main.getByRole('combobox', { name: 'Event and habit details' }),
     main.getByRole('link', { name: /^Friends \d+$/ }),
     main.getByRole('link', { name: /^Requests \d+$/ }),
+    main.getByRole('radio', { name: 'System' }),
+    main.getByRole('radio', { name: 'Dark' }),
+    main.getByRole('radio', { name: 'Light' }),
     main.getByRole('link', { name: 'Settings' }),
     main.getByRole('link', { name: 'Integrations' }),
     main.getByRole('link', { name: /^Tokens/ }),
@@ -134,6 +137,24 @@ test.describe('at 375px', () => {
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
       profileShareUrl(ME_PROFILE_USER.username),
     )
+  })
+
+  test('the theme applies at once, survives a reload and shows the same in Settings', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openMe(page)
+    await page.getByRole('radio', { name: 'Light' }).click()
+    await expect(page.locator('html')).toHaveClass(/\blight\b/)
+    await page.reload()
+    await expect(page.locator('html')).toHaveClass(/\blight\b/)
+    await expect(page.getByRole('radio', { name: 'Light' })).toBeChecked()
+
+    await page.goto('/settings')
+    await expect(page.getByRole('radio', { name: 'Light' })).toBeChecked()
+    await expectNoHorizontalOverflow(page)
+    await page.getByRole('radio', { name: 'Dark' }).click()
+    await expect(page.locator('html')).toHaveClass(/\bdark\b/)
   })
 
   test('"What friends see" saves each default the moment it changes', async ({ page }) => {

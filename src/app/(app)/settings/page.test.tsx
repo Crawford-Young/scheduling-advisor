@@ -354,6 +354,17 @@ describe('SettingsPage', () => {
     expect(container.querySelector('.w-16')).toBeNull()
   })
 
+  // Browser-local like the intro switch below, so it sits in the same section (#128).
+  it('offers the theme in the Profile section, outside the one Save', async () => {
+    await renderPage()
+    const profile = document.getElementById('profile') as HTMLElement
+    const theme = within(profile).getByRole('radiogroup', { name: 'Theme' })
+    const intro = within(profile).getByRole('switch', { name: 'Show intro animation' })
+    expect(theme.compareDocumentPosition(intro)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    fireEvent.click(within(theme).getByRole('radio', { name: 'Light' }))
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  })
+
   // #128: a browser-local choice, one row inside the Profile card — no card,
   // heading or tab of its own.
   it('offers the Show intro animation switch in the Profile section', async () => {

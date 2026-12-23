@@ -26,12 +26,15 @@ describe('MeLoading', () => {
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')
   })
 
-  it('matches the page: a form-width column with the avatar, two sharing rows, the gear sections and six rows', () => {
+  it('matches the page: a form-width column with the profile card, two sharing rows, the gear sections, the theme and six rows', () => {
     const { container } = render(<MeLoading />)
     const busy = container.querySelector('[aria-busy="true"]')
     expect(busy).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
-    // The profile card's 48px avatar, a circle.
-    expect(busy?.querySelectorAll('.size-12.rounded-full')).toHaveLength(1)
+    // The profile card: a 48px round avatar and the two friend counts.
+    const card = busy?.querySelector('.bg-card.rounded-xl.border')
+    expect(card?.querySelectorAll('.size-12.rounded-full')).toHaveLength(1)
+    expect(card?.querySelectorAll('.h-11')).toHaveLength(2)
+    expect(busy?.querySelectorAll('[data-skeleton="theme"]')).toHaveLength(1)
     // "What friends see": two rows, each a 44px Select with 8px above and below.
     expect(busy?.querySelectorAll('.h-15')).toHaveLength(2)
     // Daily check-in, Goals, Settings, Integrations, Tokens and Sign out: 48px rows.

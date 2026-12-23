@@ -15,6 +15,7 @@ import {
   Switch,
   Textarea,
 } from '@/lib/ui'
+import { ThemeRow } from '@/components/settings/theme-row'
 import { Row } from '@/components/ui-shims/row'
 import {
   getIntroServerSnapshot,
@@ -51,7 +52,7 @@ interface ProfileSectionProps {
 
 const USERNAME_HELP_ID = 'username-help'
 
-/** Name, bio and username fields (saved by the page's one Save), plus the intro switch. */
+/** Name, bio and username fields (saved by the one Save), plus the theme and intro switch. */
 export function ProfileSection({
   draft,
   onChange,
@@ -149,7 +150,11 @@ export function ProfileSection({
           />
         </li>
       </ul>
-      <IntroRow />
+      {/* Kept in this browser and applied at once: neither joins the one Save. */}
+      <div className="divide-border border-border mt-4 divide-y border-t">
+        <ThemeRow />
+        <IntroRow />
+      </div>
     </SettingsSection>
   )
 }
@@ -271,8 +276,7 @@ const INTRO_HELP_ID = 'show-intro-help'
  * Show intro animation (#128): browser-local, so it reads and writes
  * localStorage, applies at once with no Save, and covers this browser only.
  * Read through `useSyncExternalStore`, never a `useState` initializer, so the
- * server render and hydration agree. A Row at the end of Profile, set apart
- * from the fields by a hairline.
+ * server render and hydration agree. The last Row of Profile.
  */
 function IntroRow(): React.JSX.Element {
   const intro = useSyncExternalStore(subscribeIntro, getIntroSnapshot, getIntroServerSnapshot)
@@ -281,7 +285,6 @@ function IntroRow(): React.JSX.Element {
 
   return (
     <Row
-      className="border-border mt-4 border-t"
       label="Show intro animation"
       htmlFor={INTRO_SWITCH_ID}
       description={

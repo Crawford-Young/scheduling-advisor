@@ -204,6 +204,15 @@ describe('MePage', () => {
     )
   })
 
+  it('sets the profile and the friend counts in one card', async () => {
+    await renderMe()
+    const card = screen.getByRole('heading', { level: 2, name: 'Ada Lovelace' }).closest('.bg-card')
+    expect(card).toHaveClass('rounded-xl', 'border', 'p-4')
+    const inCard = within(card as HTMLElement)
+    expect(inCard.getByRole('link', { name: /Friends/ })).toHaveTextContent('3')
+    expect(inCard.getByRole('link', { name: /Requests/ })).toHaveTextContent('1')
+  })
+
   it('asks a member with no username to choose one', async () => {
     findUserMock.mockResolvedValue({ ...ADA, username: null })
     await renderMe()
@@ -220,12 +229,11 @@ describe('MePage', () => {
     expect(screen.getByRole('link', { name: 'Choose a username' })).toBeInTheDocument()
   })
 
-  it('seeds "What friends see" from the calendar prefs, with the friend counts', async () => {
+  it('seeds "What friends see" from the calendar prefs', async () => {
     await renderMe()
     const section = screen.getByRole('region', { name: 'What friends see' })
     expect(within(section).getByTestId('friends-see-controls')).toHaveTextContent('friends|true')
-    expect(within(section).getByRole('link', { name: /Friends/ })).toHaveTextContent('3')
-    expect(within(section).getByRole('link', { name: /Requests/ })).toHaveTextContent('1')
+    expect(within(section).queryByRole('link')).toBeNull()
   })
 
   it('falls back to private and hidden details when there is no prefs row', async () => {
@@ -249,12 +257,13 @@ describe('MePage', () => {
     ])
   })
 
-  it('orders the page: profile card, What friends see, My gear, Account, Sign out', async () => {
+  it('orders the page: profile card, What friends see, My gear, Theme, Account, Sign out', async () => {
     await renderMe()
     const order = [
       screen.getByRole('heading', { level: 2, name: 'Ada Lovelace' }),
       screen.getByRole('region', { name: 'What friends see' }),
       screen.getByRole('region', { name: 'My gear' }),
+      screen.getByRole('radiogroup', { name: 'Theme' }),
       screen.getByRole('navigation', { name: 'Account' }),
       screen.getByRole('button', { name: 'Sign out' }),
     ]
