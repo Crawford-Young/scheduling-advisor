@@ -952,7 +952,15 @@ test('merges two series after a preview, rolls their past up, and undoes from th
 
   await page.reload()
   await waitForHydration(page, 'h2 > button[aria-expanded]')
-  await page.getByRole('button', { name: `Undo merge, ${MERGED_NAME}`, exact: true }).click()
+  const undoRow = page.getByRole('button', { name: `Undo merge, ${MERGED_NAME}`, exact: true })
+  // The row's Undo asks first; Keep merged changes nothing.
+  await undoRow.click()
+  const confirm = page.getByRole('alertdialog', { name: `Undo merge of “${MERGED_NAME}”?` })
+  await confirm.getByRole('button', { name: 'Keep merged' }).click()
+  await expect(confirm).toBeHidden()
+  await expect(undoRow).toBeFocused()
+  await undoRow.click()
+  await confirm.getByRole('button', { name: 'Undo merge', exact: true }).click()
   await expect(page.getByText('Merge undone')).toBeVisible()
   await expect(titlesOf(page, 'Recurring')).toHaveText([
     ...RECURRING_TITLES,

@@ -187,6 +187,32 @@ describe('previewSeriesMergeFor', () => {
     expect(googleLinkedSeries).toHaveBeenCalledWith(USER, [PUSH, PULL])
   })
 
+  it('tells the merged sharing: the strictest source’s, and whether the sources differ', async () => {
+    proxy.respond = ({ sql }) => {
+      if (sql.includes('from "event_series"')) {
+        return seriesRows([
+          push({ visibility: 'public', locationVisible: true, descriptionVisible: true }),
+          pull({ visibility: 'friends', locationVisible: true, descriptionVisible: false }),
+        ])
+      }
+      if (sql.startsWith('select count(*)')) return [[0, 0]]
+      return []
+    }
+
+    const result = await previewSeriesMergeFor(USER, { seriesIds: [PUSH, PULL] })
+
+    expect(result).toMatchObject({
+      data: {
+        sharing: {
+          visibility: 'friends',
+          locationVisible: true,
+          descriptionVisible: false,
+          mixed: true,
+        },
+      },
+    })
+  })
+
   it('answers Not found when a series is missing or someone else’s', async () => {
     proxy.respond = () => seriesRows([push()])
 

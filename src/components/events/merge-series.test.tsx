@@ -65,6 +65,12 @@ const PREVIEW: SeriesMergePreview = {
   moving: 3,
   fixedMoving: 1,
   refusals: [],
+  sharing: {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+    mixed: false,
+  },
 }
 
 const THEMES = ['dark', 'light'] as const
@@ -105,6 +111,31 @@ function renderButton(
     </main>,
   )
   return user
+}
+
+interface PageProps {
+  readonly series: readonly MergeCandidate[]
+  /** Whether the merged series' row, with its Undo merge, is on the list. */
+  readonly mergedRow: boolean
+}
+
+/** The Events page as far as merging goes: the header's button and a merged row. */
+function Page({ series, mergedRow }: PageProps): React.JSX.Element {
+  return (
+    <main>
+      <MergeSeriesButton series={series} use24h={false} />
+      {mergedRow && <UndoMergeButton mergeId={MERGE_ID} title="Upper body" />}
+    </main>
+  )
+}
+
+/** Clicks the merge toast's Undo, as sonner calls it. */
+function clickToastUndo(): void {
+  const [, options] = vi.mocked(toast.success).mock.calls[0]!
+  const action = options?.action as {
+    readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void
+  }
+  act(() => action.onClick({} as MouseEvent<HTMLButtonElement>))
 }
 
 async function pick(user: ReturnType<typeof userEvent.setup>, ...titles: string[]): Promise<void> {
@@ -176,10 +207,75 @@ describe('MergeSeriesButton', () => {
         'Past events and check-ins stay where they are and count toward the merged series.',
       ),
     ).toBeInTheDocument()
-    expect(
-      screen.getByText('Colour, place, sharing and reminder come from “Gym push”.'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('Colour, place and reminder come from “Gym push”.')).toBeInTheDocument()
+    expect(screen.getByText('Sharing: Private, as in each series.')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('says plainly what the merged series shares when the series differ', async () => {
+    vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
+      data: {
+        ...PREVIEW,
+        sharing: {
+          visibility: 'private',
+          locationVisible: false,
+          descriptionVisible: false,
+          mixed: true,
+        },
+      },
+    })
+    const user = renderButton()
+    await preview(user)
+    expect(
+      screen.getByText('Sharing: Private, the strictest of the series merged.'),
+    ).toBeInTheDocument()
+
+    vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
+      data: {
+        ...PREVIEW,
+        sharing: {
+          visibility: 'friends',
+          locationVisible: false,
+          descriptionVisible: true,
+          mixed: true,
+        },
+      },
+    })
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(
+      await screen.findByText(
+        'Sharing: Friends (place hidden, description shown), the strictest of the series merged.',
+      ),
+    ).toBeInTheDocument()
+
+    vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
+      data: {
+        ...PREVIEW,
+        sharing: {
+          visibility: 'public',
+          locationVisible: true,
+          descriptionVisible: false,
+          mixed: false,
+        },
+      },
+    })
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(
+      await screen.findByText(
+        'Sharing: Public (place shown, description hidden), as in each series.',
+      ),
+    ).toBeInTheDocument()
+
+    vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
+      data: { ...PREVIEW, sharing: { ...PREVIEW.sharing, visibility: 'busy', mixed: true } },
+    })
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(
+      await screen.findByText('Sharing: Busy (time only), the strictest of the series merged.'),
+    ).toBeInTheDocument()
   })
 
   it('says so when nothing, or nothing fixed, moves, and in 24-hour time when asked', async () => {
@@ -215,6 +311,7 @@ describe('MergeSeriesButton', () => {
     const refusals = [
       '“Gym push” and “Gym pull” both fall on Monday.',
       '“Gym pull” follows Google Calendar.',
+      '“Gym pull” hasn’t started yet. Merge it once it starts.',
     ]
     vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, refusals } })
     const user = renderButton()
@@ -242,11 +339,9 @@ describe('MergeSeriesButton', () => {
       action: { label: 'Undo', onClick: expect.any(Function) },
     })
 
-    const [, options] = vi.mocked(toast.success).mock.calls[0]!
-    const action = options?.action as {
-      readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void
-    }
-    act(() => action.onClick({} as MouseEvent<HTMLButtonElement>))
+    clickToastUndo()
+    // Right after the merge, its Undo asks nothing more.
+    expect(screen.queryByRole('alertdialog')).toBeNull()
     await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Merge undone'))
     expect(undoSeriesMerge).toHaveBeenCalledWith({ mergeId: MERGE_ID })
     expect(refreshMock).toHaveBeenCalledTimes(2)
@@ -331,6 +426,54 @@ describe('MergeSeriesButton', () => {
     )
   })
 
+  it('hands focus back to Merge series when the dialog closes', async () => {
+    const user = renderButton()
+    const opener = screen.getByRole('button', { name: 'Merge series' })
+    await pick(user)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(opener).toHaveFocus()
+    await pick(user)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(opener).toHaveFocus()
+  })
+
+  it('keeps focus on Merge series after a merge while it is still offered', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Page series={CANDIDATES} mergedRow={false} />)
+    await preview(user)
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    rerender(<Page series={[{ id: MERGED, title: 'Gym' }, CANDIDATES[2]!]} mergedRow />)
+    expect(screen.getByRole('button', { name: 'Merge series' })).toHaveFocus()
+  })
+
+  it('moves focus to the merged series’ Undo merge once Merge series is gone', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Page series={CANDIDATES.slice(0, 2)} mergedRow={false} />)
+    await preview(user)
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    rerender(<Page series={[{ id: MERGED, title: 'Gym' }]} mergedRow />)
+    expect(screen.queryByRole('button', { name: 'Merge series' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Undo merge, Upper body' })).toHaveFocus()
+  })
+
+  it('brings focus back to Merge series after the toast’s Undo', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Page series={CANDIDATES.slice(0, 2)} mergedRow={false} />)
+    await preview(user)
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    rerender(<Page series={[{ id: MERGED, title: 'Gym' }]} mergedRow />)
+    // The toast's Undo held focus; sonner removes it once clicked.
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    clickToastUndo()
+    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Merge undone'))
+    rerender(<Page series={CANDIDATES.slice(0, 2)} mergedRow={false} />)
+    expect(screen.getByRole('button', { name: 'Merge series' })).toHaveFocus()
+  })
+
   it('works from the keyboard alone', async () => {
     const user = renderButton()
     await user.tab()
@@ -394,14 +537,59 @@ describe('UndoMergeButton', () => {
     return user
   }
 
-  it('undoes the merge it names and refreshes the list', async () => {
+  /** Asks to undo from the row, then answers the confirm with `answer`. */
+  async function undoFromRow(
+    user: ReturnType<typeof userEvent.setup>,
+    answer: 'Undo merge' | 'Keep merged' = 'Undo merge',
+  ): Promise<void> {
+    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    const confirm = await screen.findByRole('alertdialog')
+    await user.click(within(confirm).getByRole('button', { name: answer }))
+  }
+
+  it('asks first, saying plainly what an undo brings back and what it loses', async () => {
+    const user = renderUndo()
+    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
+    expect(confirm).toHaveAccessibleDescription(
+      'The series you merged come back as they were before the merge. Changes made to single ' +
+        'sessions since the merge are lost, and sessions deleted since the merge come back.',
+    )
+    expect(within(confirm).getByRole('button', { name: 'Undo merge' })).toBeInTheDocument()
+    expect(within(confirm).getByRole('button', { name: 'Keep merged' })).toBeInTheDocument()
+    expect(undoSeriesMerge).not.toHaveBeenCalled()
+  })
+
+  it('keeps the merge, and hands focus back to the row, on Keep merged', async () => {
+    const user = renderUndo()
+    await undoFromRow(user, 'Keep merged')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(undoSeriesMerge).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Undo merge, Gym' })).toHaveFocus()
+  })
+
+  it('undoes the merge it names once confirmed, and refreshes the list', async () => {
     const user = renderUndo()
     const button = screen.getByRole('button', { name: 'Undo merge, Gym' })
     expect(button).toHaveClass('min-h-11')
-    await user.click(button)
+    await undoFromRow(user)
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Merge undone'))
     expect(undoSeriesMerge).toHaveBeenCalledWith({ mergeId: MERGE_ID })
     expect(refreshMock).toHaveBeenCalledOnce()
+  })
+
+  it('hands focus to Merge series once the undone row is gone', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Page series={[{ id: MERGED, title: 'Gym' }]} mergedRow />)
+    await user.click(screen.getByRole('button', { name: 'Undo merge, Upper body' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Undo merge' }),
+    )
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Merge undone'))
+    rerender(<Page series={CANDIDATES.slice(0, 2)} mergedRow={false} />)
+    expect(screen.getByRole('button', { name: 'Merge series' })).toHaveFocus()
   })
 
   it('says why when the merge can no longer be undone, or that it failed', async () => {
@@ -409,14 +597,14 @@ describe('UndoMergeButton', () => {
       error: 'This merge can no longer be undone: the merged series was changed since.',
     })
     const user = renderUndo()
-    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    await undoFromRow(user)
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
         'This merge can no longer be undone: the merged series was changed since.',
       ),
     )
     vi.mocked(undoSeriesMerge).mockRejectedValueOnce(new Error('network'))
-    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    await undoFromRow(user)
     await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('Could not undo the merge.'))
     expect(refreshMock).not.toHaveBeenCalled()
   })
@@ -424,15 +612,27 @@ describe('UndoMergeButton', () => {
   it('shows only the stale-build notice when the action is gone', async () => {
     vi.mocked(undoSeriesMerge).mockRejectedValue(new UnrecognizedActionError('gone'))
     const user = renderUndo()
-    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    await undoFromRow(user)
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
     )
     expect(toast.error).toHaveBeenCalledOnce()
   })
 
-  it('has no axe violations in either theme', async () => {
-    renderUndo()
+  it('gives the confirm’s buttons a 44px target', async () => {
+    const user = renderUndo()
+    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    const confirm = await screen.findByRole('alertdialog')
+    for (const name of ['Undo merge', 'Keep merged']) {
+      expect(within(confirm).getByRole('button', { name })).toHaveClass('min-h-11')
+    }
+  })
+
+  it('has no axe violations in either theme, closed or asking', async () => {
+    const user = renderUndo()
     await expectNoViolationsInBothThemes()
+    await user.click(screen.getByRole('button', { name: 'Undo merge, Gym' }))
+    const confirm = await screen.findByRole('alertdialog')
+    await expectNoViolationsInBothThemes(() => confirm)
   })
 })
