@@ -19,13 +19,13 @@ const PAD_WIDTH = 2
 const PAD_CHAR = '0'
 
 /** Local `Date` (midnight) from a `'YYYY-MM-DD'` string via local constructor parts — never `new Date(str)`, which parses UTC midnight. */
-function parseLocalDate(date: string): Date {
+export function parseLocalDate(date: string): Date {
   const [year, month, day] = date.split('-').map(Number)
   return new Date(year!, month! - MONTH_INDEX_OFFSET, day!)
 }
 
 /** Local `'YYYY-MM-DD'` from a `Date`'s LOCAL getters — never `toISOString`. */
-function formatLocalDate(date: Date): string {
+export function formatLocalDate(date: Date): string {
   const year = date.getFullYear()
   const month = String(date.getMonth() + MONTH_INDEX_OFFSET).padStart(PAD_WIDTH, PAD_CHAR)
   const day = String(date.getDate()).padStart(PAD_WIDTH, PAD_CHAR)
@@ -33,7 +33,7 @@ function formatLocalDate(date: Date): string {
 }
 
 /** Add `n` calendar days, local calendar math (DST-safe: no hour/minute components involved). */
-function addLocalDays(base: Date, n: number): Date {
+export function addLocalDays(base: Date, n: number): Date {
   return new Date(base.getFullYear(), base.getMonth(), base.getDate() + n)
 }
 

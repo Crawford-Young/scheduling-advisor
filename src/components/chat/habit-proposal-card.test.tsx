@@ -607,3 +607,91 @@ describe('habit proposal card: keyboard and screen reader', () => {
     expect(document.activeElement).toHaveAttribute('tabindex', '-1')
   })
 })
+
+describe('habit proposal card: the week strip', () => {
+  const strip = (): HTMLElement => screen.getByTestId('week-proposal-preview')
+  const variants = (): (string | undefined)[] =>
+    screen.queryAllByTestId('week-block').map((block) => block.dataset['variant'])
+  const sessionDays = (): (string | undefined)[] =>
+    screen
+      .queryAllByTestId('week-block')
+      .filter((block) => block.dataset['variant'] !== 'solid')
+      .map((block) => block.dataset['day'])
+
+  it('sits under the heading and above the session list', async () => {
+    draw()
+    await screen.findByRole('button', CONFIRM)
+    const follows = Node.DOCUMENT_POSITION_FOLLOWING
+    expect(screen.getByText('Starts 2026-01-05').compareDocumentPosition(strip()) & follows).toBe(
+      follows,
+    )
+    const firstRow = screen.getByText('Mon 2026-01-05 · 18:00–18:30')
+    expect(strip().compareDocumentPosition(firstRow) & follows).toBe(follows)
+  })
+
+  it('draws the new sessions while the week is still being checked', () => {
+    getEventsForWeekMock.mockReturnValue(new Promise(() => undefined))
+    draw()
+    expect(variants()).toEqual(['ghost', 'ghost', 'ghost'])
+    expect(sessionDays()).toEqual(['2026-01-05', '2026-01-07', '2026-01-09'])
+  })
+
+  it('adds the person’s events from the one lookup the card makes', async () => {
+    getEventsForWeekMock.mockResolvedValue([{ ...fixedOn('Groceries', 7, 18, 19), fixed: false }])
+    draw()
+    expect(
+      await screen.findByText('Overlaps an event you can move: Groceries (Wed).'),
+    ).toBeInTheDocument()
+    expect(variants()).toContain('solid')
+    expect(getEventsForWeekMock).toHaveBeenCalledOnce()
+  })
+
+  it('says so when the week could not be read', async () => {
+    getEventsForWeekMock.mockRejectedValue(new Error('offline'))
+    draw()
+    expect(
+      await screen.findByText(
+        'Your own events could not be loaded, so only the new sessions are shown.',
+      ),
+    ).toBeInTheDocument()
+    expect(variants()).toEqual(['ghost', 'ghost', 'ghost'])
+  })
+
+  it('starts on the first session’s day', async () => {
+    const nextMonday = { ...MON, date: '2026-01-12' }
+    draw({ ...HABIT, date: '2026-01-07', sessions: [WED, FRI, nextMonday] })
+    await screen.findByRole('button', CONFIRM)
+    expect(strip()).toHaveAccessibleName(/^First week, Wed 7 Jan to Tue 13 Jan: 3 new sessions/)
+  })
+
+  it('shows the sessions as added after Confirm', async () => {
+    draw()
+    await confirm()
+    await screen.findByText('Added')
+    expect(variants()).toEqual(['confirmed', 'confirmed', 'confirmed'])
+  })
+
+  it('takes the sessions out after Deny, and keeps the events', async () => {
+    getEventsForWeekMock.mockResolvedValue([fixedOn('Dentist', 6, 18, 19)])
+    const user = userEvent.setup()
+    draw()
+    await screen.findByRole('button', CONFIRM)
+    await user.click(screen.getByRole('button', DENY))
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText('Declined')
+    expect(strip()).toBeInTheDocument()
+    expect(variants()).toEqual(['solid'])
+  })
+
+  it('is drawn for two sessions', async () => {
+    draw({ ...HABIT, weeklyTarget: 2, sessions: [MON, FRI] })
+    await screen.findByRole('button', CONFIRM)
+    expect(sessionDays()).toEqual(['2026-01-05', '2026-01-09'])
+  })
+
+  it('is not drawn for a habit with one session', async () => {
+    draw({ ...HABIT, weeklyTarget: 1, sessions: [MON] })
+    await screen.findByRole('button', CONFIRM)
+    expect(screen.queryByTestId('week-proposal-preview')).not.toBeInTheDocument()
+  })
+})

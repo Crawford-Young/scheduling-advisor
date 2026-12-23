@@ -19,7 +19,8 @@ export interface DayEvent {
   readonly allDay: boolean
 }
 
-type PreviewState = 'ghost' | 'confirmed' | 'removed'
+/** Open, added or declined. */
+export type PreviewState = 'ghost' | 'confirmed' | 'removed'
 
 export interface DayProposalPreviewProps {
   /** The proposal day's local range, as looked up by the parent (`useDayEvents`). */
@@ -40,11 +41,11 @@ export interface DayProposalPreviewProps {
 
 const MINUTES_PER_HOUR = 60
 const HOURS_PER_DAY = 24
-const MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR
+export const MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR
 const HOUR_HEIGHT_PX = 28
 const MIN_BLOCK_HEIGHT_PX = 14
 
-type BlockVariant = 'solid' | 'ghost' | 'confirmed'
+export type BlockVariant = 'solid' | 'ghost' | 'confirmed'
 
 interface Block {
   readonly key: string
@@ -61,7 +62,7 @@ interface Block {
  * to the day: an event that began the previous evening starts at 0, one running
  * past midnight ends at 24:00.
  */
-function isoToDayMinutes(iso: string, range: DayRange): number {
+export function isoToDayMinutes(iso: string, range: DayRange): number {
   const time = Date.parse(iso)
   if (time <= Date.parse(range.dayStart)) return 0
   if (time >= Date.parse(range.dayEnd)) return MINUTES_PER_DAY
@@ -75,7 +76,8 @@ function timeToMinutes(hhmm: string): number {
   return h! * MINUTES_PER_HOUR + m!
 }
 
-const VARIANT_CLASS: Record<BlockVariant, string> = {
+/** The look of a block, shared with the week strip (`WeekProposalPreview`). */
+export const BLOCK_VARIANT_CLASS: Readonly<Record<BlockVariant, string>> = {
   solid: 'border-border bg-surface-raised text-foreground',
   ghost: 'border-dashed border-primary bg-primary/5 text-foreground',
   confirmed: 'border-primary bg-primary/10 text-foreground',
@@ -148,7 +150,7 @@ export function DayProposalPreview({
             key={block.key}
             data-testid="day-block"
             data-variant={block.variant}
-            className={`absolute right-1 left-1 overflow-hidden rounded border px-1.5 text-[10px] leading-tight ${VARIANT_CLASS[block.variant]}`}
+            className={`absolute right-1 left-1 overflow-hidden rounded border px-1.5 text-[10px] leading-tight ${BLOCK_VARIANT_CLASS[block.variant]}`}
             style={{ top, height }}
           >
             {/* One line: the title truncates and the lock (sized to the 10px

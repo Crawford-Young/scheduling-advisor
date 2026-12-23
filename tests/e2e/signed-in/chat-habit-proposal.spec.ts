@@ -182,6 +182,29 @@ async function propose(
   return followUps
 }
 
+const weekStrip = (scope: Page | Locator): Locator => scope.getByTestId('week-proposal-preview')
+
+/** How far the strip and its blocks run past the chat column or the page; all 0 when they fit. */
+async function stripOverflow(strip: Locator): Promise<Record<string, number>> {
+  return strip.evaluate((grid) => {
+    const log = grid.closest('[data-testid="chat-scroll"]')!
+    const page = document.documentElement
+    const box = grid.getBoundingClientRect()
+    const column = log.getBoundingClientRect()
+    return {
+      page: page.scrollWidth - page.clientWidth,
+      log: log.scrollWidth - log.clientWidth,
+      grid: box.left < column.left - 1 || box.right > column.right + 1 ? 1 : 0,
+      blocks: [...grid.querySelectorAll('[data-testid="week-block"]')].filter((block) => {
+        const { left, right } = block.getBoundingClientRect()
+        return left < box.left - 1 || right > box.right + 1
+      }).length,
+    }
+  })
+}
+
+const NO_OVERFLOW = { page: 0, log: 0, grid: 0, blocks: 0 }
+
 /** Opens the popup away from /chat and has Cy propose the habit in it. */
 async function proposeInPopup(page: Page): Promise<Locator> {
   await page.setViewportSize(DESKTOP)
@@ -331,15 +354,116 @@ test.describe('Cy proposes a habit', () => {
     })
   })
 
+  for (const theme of THEMES) {
+    test(`the week strip fits at 320, 375 and 1280px in the ${theme} theme`, async ({
+      page,
+      owner,
+    }) => {
+      await page.setViewportSize(NARROW)
+      await propose(page, owner, habitInput(nextMonday()), theme)
+      for (const viewport of [NARROW, ...WIDTHS.map(([, size]) => size)]) {
+        await page.setViewportSize(viewport)
+        await expect(weekStrip(page)).toBeVisible()
+        await expect(async () =>
+          expect(await stripOverflow(weekStrip(page))).toEqual(NO_OVERFLOW),
+        ).toPass({ timeout: SETTLE_TIMEOUT_MS })
+      }
+    })
+  }
+
+  test('the week strip keeps its height and names a movable event it overlaps', async ({
+    page,
+    owner,
+  }) => {
+    const monday = nextMonday()
+    const wednesday = plusDays(monday, 2)
+    await seedTimedEvent(owner.id, 'Call home', at(wednesday, '18:30'), at(wednesday, '19:30'))
+    let release = (): void => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    // Holds the week lookup, the one server action sent a day range.
+    await page.route(`**/chat/${owner.conversationId}`, async (route) => {
+      const request = route.request()
+      const isLookup =
+        request.headers()['next-action'] !== undefined && request.postData()?.includes('dayStart')
+      if (isLookup) await held
+      return route.fallback()
+    })
+    await fakeHabit(page, habitInput(monday))
+    await page.goto(`/chat/${owner.conversationId}`)
+    await ask(page.getByRole('textbox', { name: 'Message Cy' }))
+
+    const strip = weekStrip(page)
+    const session = strip.locator(`[data-testid="week-block"][data-day="${wednesday}"]`)
+    await expect(session).toHaveCount(1)
+    const height = (): Promise<number> => strip.evaluate((el) => (el as HTMLElement).offsetHeight)
+    const before = await height()
+    release()
+    const event = strip.locator('[data-testid="week-block"][data-variant="solid"]')
+    await expect(event).toHaveCount(1)
+    expect(await height()).toBe(before)
+
+    await expect(
+      page.getByText('Overlaps an event you can move: Call home (Wed).', { exact: true }),
+    ).toBeVisible()
+    const met = strip.locator('[data-testid="week-block"][data-overlap="true"]')
+    await expect(met).toHaveCount(1)
+    await expect(met).toHaveAttribute('data-day', wednesday)
+
+    // Told apart by shape, not by colour alone.
+    const shape = (block: Locator): Promise<string> =>
+      block.evaluate((el) =>
+        [el, ...el.querySelectorAll('*')]
+          .flatMap((node) =>
+            ['', '::before', '::after'].map((pseudo) => {
+              const style = getComputedStyle(node, pseudo || null)
+              const colour = /(rgba?|hsla?|oklab|oklch|lab|lch|color)\([^()]*\)/g
+              return [
+                style.borderTopStyle,
+                style.borderTopWidth,
+                style.borderLeftStyle,
+                style.borderLeftWidth,
+                style.outlineStyle,
+                style.outlineWidth,
+                style.boxShadow.replace(colour, ''),
+                style.backgroundImage.replace(colour, ''),
+                style.content,
+              ].join('|')
+            }),
+          )
+          .join(';'),
+      )
+    const clear = strip.locator(`[data-testid="week-block"][data-day="${monday}"]`)
+    expect(await shape(met)).not.toBe(await shape(clear))
+
+    // The session is on top, and the event under it still shows.
+    await met.scrollIntoViewIfNeeded()
+    const onTop = await met.evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      return el.contains(hit)
+    })
+    expect(onTop).toBe(true)
+    const [over, under] = [(await met.boundingBox())!, (await event.boundingBox())!]
+    expect(
+      under.x < over.x ||
+        under.y < over.y ||
+        under.x + under.width > over.x + over.width ||
+        under.y + under.height > over.y + over.height,
+    ).toBe(true)
+  })
+
   test('Expand carries an unanswered card to /chat once, where Confirm makes one series', async ({
     page,
     owner,
   }) => {
     const panel = await proposeInPopup(page)
+    await expect(weekStrip(panel)).toBeVisible()
+    expect(await stripOverflow(weekStrip(panel))).toEqual(NO_OVERFLOW)
     await expand(page, panel, owner)
 
     await expect(confirmButton(page)).toHaveCount(1)
     await expect(denyButton(page)).toHaveCount(1)
+    await expect(weekStrip(page)).toHaveCount(1)
     await confirmButton(page).click()
     await expect(added(page)).toHaveCount(1)
     expect(await habitsOfUser(owner.id)).toHaveLength(1)

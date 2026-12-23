@@ -6,6 +6,7 @@ import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import type { DayLookup } from '@/components/chat/use-day-events'
 import type { DayRange } from '@/lib/chat/day-range'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { weeklyRepeatDays } from '@/lib/chat/first-week'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
@@ -80,16 +81,12 @@ function buildSeriesRuleFields(
 ): SeriesRuleFields {
   // The typed calendar date, never the built instant: a time in a gap that ends
   // the day builds on the next day (#628).
-  const typedDay = localDateTime(date, CLEAR_OF_ANY_GAP)
   if (recurrence === 'weekly') {
-    const tokens =
-      recurrenceDays && recurrenceDays.length > 0
-        ? recurrenceDays
-        : [WEEKDAY_ORDER[typedDay.getDay()]!]
-    return { weekdays: tokens.map((token) => WEEKDAY_ORDER.indexOf(token)) }
+    const days = weeklyRepeatDays(recurrenceDays, date)
+    return { weekdays: days.map((day) => WEEKDAY_ORDER.indexOf(day)) }
   }
   if (recurrence === 'monthly') {
-    return { dayOfMonth: typedDay.getDate() }
+    return { dayOfMonth: localDateTime(date, CLEAR_OF_ANY_GAP).getDate() }
   }
   return {}
 }

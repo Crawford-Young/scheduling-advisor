@@ -16,15 +16,15 @@ function localInstant(date: string, time: string): number {
 }
 
 /**
- * The fixed events among `dayEvents` that a proposal overlaps (cybond-specs#9),
- * in input order. Pure. `range` is the proposal day's local range — the same
- * one the events were looked up with (`localDayRange`). Timed events overlap on
- * half-open intervals, so an event ending exactly when the proposal starts (or
- * starting when it ends) does not overlap, and one that began the previous
- * evening counts while it runs. An all-day fixed event overlaps everything on
- * the day when it overlaps any part of the range.
+ * The events among `dayEvents` that a proposal overlaps, in input order. Pure.
+ * `range` is the proposal day's local range (`localDayRange`). Timed events
+ * overlap on half-open intervals, so an event ending exactly when the proposal
+ * starts (or starting when it ends) does not overlap, and one that began the
+ * previous evening counts while it runs. An all-day event counts only when it is
+ * fixed; it then overlaps everything on the day when it overlaps any part of
+ * the range.
  */
-export function overlapsFixed(
+export function overlapsSlot(
   proposal: ProposalSlot,
   dayEvents: readonly DayEvent[],
   range: DayRange,
@@ -35,10 +35,18 @@ export function overlapsFixed(
   const dayEnd = Date.parse(range.dayEnd)
 
   return dayEvents.filter((event) => {
-    if (!event.fixed) return false
     const eventStart = Date.parse(event.start)
     const eventEnd = Date.parse(event.end)
-    if (event.allDay) return eventStart < dayEnd && dayStart < eventEnd
+    if (event.allDay) return event.fixed && eventStart < dayEnd && dayStart < eventEnd
     return start < eventEnd && eventStart < end
   })
+}
+
+/** The fixed ones among them (cybond-specs#9), which the proposal card warns about. */
+export function overlapsFixed(
+  proposal: ProposalSlot,
+  dayEvents: readonly DayEvent[],
+  range: DayRange,
+): readonly DayEvent[] {
+  return overlapsSlot(proposal, dayEvents, range).filter((event) => event.fixed)
 }

@@ -13,6 +13,8 @@ import {
   type SeriesSlotFields,
 } from '@/components/chat/proposal-series'
 import { useWeekEvents, type DayLookup } from '@/components/chat/use-day-events'
+import type { PreviewState } from '@/components/chat/day-proposal-preview'
+import { WeekProposalPreview } from '@/components/chat/week-proposal-preview'
 import { ReadOnlyPlan } from '@/components/sessions/read-only-plan'
 import { habitCardSummary } from '@/lib/chat/card-signal'
 import { localDayRange } from '@/lib/chat/day-range'
@@ -25,6 +27,8 @@ import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { cn } from '@/lib/utils'
 
 const CHECKING_WEEK_TEXT = 'Checking your week…'
+/** One session reads well enough from its own line. */
+const MIN_STRIP_SESSIONS = 2
 
 interface HabitDayVariant {
   readonly weekday: number
@@ -188,7 +192,19 @@ export function HabitProposalCard({
   const { title, description, date, weeks, weeklyTarget, sessions } = proposal
   // Sessions come in date order, so seven days from the first hold them all.
   const lookup = useWeekEvents(sessions[0]!.date)
+  const [preview, setPreview] = React.useState<PreviewState>('ghost')
   const plans = planGroups(sessions)
+
+  function handleConfirmed(): void {
+    setPreview('confirmed')
+    onConfirmed()
+  }
+
+  function handleDenied(): void {
+    setPreview('removed')
+    onDenied()
+  }
+
   return (
     <ProposalCardShell
       title={title}
@@ -212,10 +228,20 @@ export function HabitProposalCard({
       overlapWarning={weekWarning(sessions, lookup)}
       failureText="Couldn't create the habit. Try again."
       write={() => createSeries(habitSeriesInput(proposal, seriesId))}
-      onConfirmed={onConfirmed}
-      onDenied={onDenied}
+      onConfirmed={handleConfirmed}
+      onDenied={handleDenied}
       append={append}
     >
+      {sessions.length >= MIN_STRIP_SESSIONS && (
+        <div className="mb-3">
+          <WeekProposalPreview
+            date={sessions[0]!.date}
+            sessions={sessions}
+            lookup={lookup}
+            state={preview}
+          />
+        </div>
+      )}
       <ul className="space-y-2">
         {sessions.map((session) => (
           <SessionRow key={session.day} session={session} />
