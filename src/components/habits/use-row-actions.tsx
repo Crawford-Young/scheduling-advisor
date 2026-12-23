@@ -860,8 +860,12 @@ export function useSeriesActions({
       if (result === NOTICED) return
       if ('error' in result) {
         toast.error(seriesSaveRefusal(result.error))
-        // Reopening seeds the dialog from the row, so the row must be the latest.
-        if (refusedAsChanged(result.error)) router.refresh()
+        // The dialog's seeds are from before the change, so a second save would
+        // write over it: close, and load the latest row for the reopen.
+        if (refusedAsChanged(result.error)) {
+          setEditOpen(false)
+          router.refresh()
+        }
         return
       }
       setEditOpen(false)

@@ -1808,7 +1808,8 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_TIMES_CHANGED))
-    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    // Closed: its seeds are old, so a second save would write over the change.
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
     expect(refreshMock).toHaveBeenCalledTimes(1)
   })
 
@@ -1819,7 +1820,8 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_CHANGED))
-    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    // Closed: its seeds are old, so a second save would write over the change.
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
     expect(refreshMock).toHaveBeenCalledTimes(1)
   })
 
