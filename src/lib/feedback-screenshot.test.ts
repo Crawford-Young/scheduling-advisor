@@ -121,6 +121,30 @@ describe('captureViewportScreenshot', () => {
     expect(seen).toEqual([false, false, true])
   })
 
+  it('keeps an offscreen svg, dialog or sprite holder, and a hidden wrapper of an svg with an id', async () => {
+    const offscreen = { top: -40, bottom: -10, left: 0, right: 30 }
+    const svgRoot = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svgRoot.setAttribute('style', 'position: absolute')
+    svgRoot.getBoundingClientRect = () => offscreen as DOMRect
+    document.body.appendChild(svgRoot)
+    const dialog = chip('absolute', offscreen, { role: 'dialog' })
+    const holder = chip('absolute', offscreen)
+    holder.innerHTML = '<svg><linearGradient id="fade"></linearGradient></svg>'
+    const wrapper = chip('static', {})
+    wrapper.style.display = 'none'
+    wrapper.innerHTML = '<svg id="glyphs"></svg>'
+    const seen: boolean[] = []
+    vi.mocked(captureFeedbackScreenshot).mockImplementation(async () => {
+      seen.push(
+        ...[svgRoot, dialog, holder, wrapper].map((e) => e.hasAttribute(FEEDBACK_WIDGET_ATTR)),
+      )
+      return 'data:image/png;base64,AAAA'
+    })
+
+    await captureViewportScreenshot()
+    expect(seen).toEqual([false, false, false, false])
+  })
+
   it('never marks a style element or a hidden dialog', async () => {
     const style = document.createElement('style')
     style.textContent = '::-webkit-scrollbar { display: none }'

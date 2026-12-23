@@ -1,8 +1,8 @@
 import { FEEDBACK_WIDGET_ATTR, captureFeedbackScreenshot } from '@/lib/ui'
 
-// What a `<use>` or a `url(#…)` paint elsewhere can draw from (it is named by an id): a hidden
-// element holding one is kept.
-const SVG_SOURCES = 'svg [id]'
+// What a `<use>` or a `url(#…)` paint elsewhere can draw from (it is named by an id): a hidden or
+// offscreen element holding one is kept.
+const SVG_SOURCES = 'svg[id], svg [id]'
 const SVG_NS = 'http://www.w3.org/2000/svg'
 // The library clones an `<svg>` whole, so marks inside one do nothing; a `<style>` computes to
 // `display: none` but still styles the page; and the library also drops the node before a widget
@@ -36,9 +36,10 @@ export async function captureViewportScreenshot(): Promise<string> {
 function markUnseen(): readonly Element[] {
   const marked: Element[] = []
   for (const element of document.body.querySelectorAll('*')) {
-    if (element.hasAttribute(FEEDBACK_WIDGET_ATTR)) continue
+    if (element.hasAttribute(FEEDBACK_WIDGET_ATTR) || isNeverMarked(element)) continue
     const style = getComputedStyle(element)
-    if (isUndisplayed(element, style) || isOffscreenAbsolute(element, style)) {
+    if (!isUndisplayed(style) && !isOffscreenAbsolute(element, style)) continue
+    if (element.querySelector(SVG_SOURCES) === null) {
       element.setAttribute(FEEDBACK_WIDGET_ATTR, '')
       marked.push(element)
     }
@@ -46,12 +47,8 @@ function markUnseen(): readonly Element[] {
   return marked
 }
 
-function isUndisplayed(element: Element, style: CSSStyleDeclaration): boolean {
-  return (
-    style.display === 'none' &&
-    !isNeverMarked(element) &&
-    element.querySelector(SVG_SOURCES) === null
-  )
+function isUndisplayed(style: CSSStyleDeclaration): boolean {
+  return style.display === 'none'
 }
 
 function isOffscreenAbsolute(element: Element, style: CSSStyleDeclaration): boolean {
