@@ -9,6 +9,7 @@ import {
   DEFAULT_SLEEP_MINUTES,
   DEFAULT_WAKE_MINUTES,
   MAX_DISPLAY_MINUTES,
+  type DayWindow,
 } from '@/lib/calendar-windows'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
@@ -265,6 +266,24 @@ export async function readCalendarPrefs(
   return row
 }
 
+interface SeededHours {
+  readonly workingHoursStart: number
+  readonly workingHoursEnd: number
+  readonly dayOverrides: Readonly<Record<string, DayWindow>>
+}
+
+/**
+ * A user past the first run with its own prefs row (default hours in minutes,
+ * plus per-day overrides), so a spec can draw per-day hours without touching
+ * the seeded user's. Delete it with `deleteUser`.
+ */
+export async function seedHoursUser(hours: SeededHours): Promise<string> {
+  const { id } = await seedNewUser()
+  await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date(), ...hours })
+  return id
+}
+
 /** Deletes a user made by `seedUnansweredUser` (sessions and prefs cascade). */
 export async function deleteUser(userId: string): Promise<void> {
   await db.delete(schema.users).where(eq(schema.users.id, userId))
@@ -410,16 +429,8 @@ const A11Y_TEMPLATE_MINUTES = 25
 const GRANT_CREDITS = 100
 const USAGE_CREDITS = -5
 
-/**
- * The tinted states the light/dark contrast sweep must see: a credit and a
- * debit in the token ledger, a completed one-off event (tomorrow, so the
- * seeded day the calendar specs read is untouched), and a check-in and a
- * general conversation for the reflections badges, each with one message
- * (Reflections lists no conversation without one), and a template for the
- * Templates page (#828). Idempotent.
- */
-export async function seedAccessibilityFixtures(): Promise<void> {
-  const noon = seededNoon()
+/** One credit and one "Cy chat" debit in the seeded user's token history. Idempotent. */
+export async function seedTokenHistory(): Promise<void> {
   await db
     .insert(schema.tokenLedger)
     .values([
@@ -432,6 +443,19 @@ export async function seedAccessibilityFixtures(): Promise<void> {
       { id: A11Y_FIXTURE_IDS.usage, userId: SEEDED_USER.id, type: 'usage', amount: USAGE_CREDITS },
     ])
     .onConflictDoNothing()
+}
+
+/**
+ * The tinted states the light/dark contrast sweep must see: a credit and a
+ * debit in the token ledger, a completed one-off event (tomorrow, so the
+ * seeded day the calendar specs read is untouched), and a check-in and a
+ * general conversation for the reflections badges, each with one message
+ * (Reflections lists no conversation without one), and a template for the
+ * Templates page (#828). Idempotent.
+ */
+export async function seedAccessibilityFixtures(): Promise<void> {
+  const noon = seededNoon()
+  await seedTokenHistory()
   await db
     .insert(schema.events)
     .values({
