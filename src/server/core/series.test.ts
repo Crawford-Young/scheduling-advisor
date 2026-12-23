@@ -2973,6 +2973,59 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
   })
 })
 
+describe('updateSeriesFor: sharing changes reach the series’ sessions', () => {
+  const SHARED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [{ id: 'n1', kind: 'note', text: 'Bring a towel', shared: true }],
+  }
+
+  it.each([
+    ['a stricter level', { visibility: 'busy' }],
+    ['the location switched off', { locationVisible: false }],
+    ['the description switched off', { descriptionVisible: false }],
+    ['a block switched off', { details: [{ ...SHARED.details[0]!, shared: false }] }],
+  ])(
+    '%s alone goes in ONE batch with the series row, which is written first',
+    async (_, change) => {
+      const updated = seriesRow({ ...SHARED, ...change })
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+      expect(mockUpdate).toHaveBeenCalledWith(events)
+    },
+  )
+
+  it('a stricter level saved with a new time is written to the sessions in the rebuild’s batch', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ ...SHARED, startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, visibility: 'busy' })
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenCalledWith(events)
+  })
+
+  it('a save that only shares more writes the series row alone', async () => {
+    const change = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+    expect(result).toEqual({ data: seriesRow(change) })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+  })
+})
+
 describe('updateSeriesFor when a rule change fails (#295)', () => {
   // The rule, the DELETE, the rebuilt rows and the mark go in one batch (one
   // transaction), so a failure anywhere leaves the series and its occurrences

@@ -22,7 +22,9 @@ import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { NOT_FOUND } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
+import { visibilitySchema } from '@/lib/schemas/visibility'
 import {
   DEFAULT_TIME_ZONE,
   MINUTES_PER_HOUR,
@@ -36,6 +38,7 @@ import {
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import { isStricter, sharingCut, type Sharing, type SharingCut } from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
@@ -169,6 +172,75 @@ function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: D
     eq(events.tracked, !tracked),
   )
   return db.update(events).set({ tracked, updatedAt: now }).where(stillOld)
+}
+
+/**
+ * The statement that carries a save's stricter sharing to every occurrence of
+ * the series, past and completed ones included: each is shown by its own
+ * sharing. It writes the sharing columns alone, and only the rows still looser
+ * than `cut`, so a stricter row keeps its level and its stamp. A block is
+ * matched by id, on the weekdays its share was switched off, read in `zone`.
+ */
+function sharingCarry(seriesId: string, userId: string, cut: SeriesCut, zone: string, now: Date) {
+  const { visibility, locationOff, descriptionOff, blocks } = cut
+  const looser =
+    visibility === null
+      ? null
+      : allOf(
+          or(
+            ...visibilitySchema.options
+              .filter((level) => isStricter(visibility, level))
+              .map((level) => eq(events.visibility, level)),
+          ),
+        )
+  const stillShared = blocks.map(({ blockIds, weekdays }) => ({
+    blockIds,
+    rows: allOf(
+      or(
+        ...blockIds.map(
+          (id) => sql`${events.details} @> ${JSON.stringify([{ id, shared: true }])}::jsonb`,
+        ),
+      ),
+      ...(weekdays.length === WEEKDAYS.length
+        ? []
+        : [or(...weekdays.map((weekday) => onWeekday(zone, weekday)))]),
+    ),
+  }))
+  const set: CarriedValues = {
+    ...(looser === null
+      ? {}
+      : {
+          visibility: sql`case when ${looser} then ${visibility} else ${events.visibility} end`,
+        }),
+    ...(locationOff ? { locationVisible: false } : {}),
+    ...(descriptionOff ? { descriptionVisible: false } : {}),
+    ...(blocks.length === 0
+      ? {}
+      : {
+          // No two of `blocks` name one weekday, so at most one branch is a row's.
+          details: stillShared.reduce(
+            (rest, { blockIds, rows }) =>
+              sql`case when ${rows} then ${withBlocksUnshared(blockIds)} else ${rest} end`,
+            sql`${events.details}`,
+          ),
+        }),
+    updatedAt: now,
+  }
+  const stillLooser = or(
+    ...(looser === null ? [] : [looser]),
+    ...(locationOff ? [eq(events.locationVisible, true)] : []),
+    ...(descriptionOff ? [eq(events.descriptionVisible, true)] : []),
+    ...stillShared.map(({ rows }) => rows),
+  )
+  return db
+    .update(events)
+    .set(set)
+    .where(allOf(eq(events.seriesId, seriesId), eq(events.userId, userId), stillLooser))
+}
+
+/** The row's own blocks in their order, `shared` off on those `blockIds` names. */
+function withBlocksUnshared(blockIds: readonly string[]): SQL {
+  return sql`(select jsonb_agg(case when ${JSON.stringify(blockIds)}::jsonb @> jsonb_build_array(block -> 'id') then block || '{"shared": false}'::jsonb else block end order by place) from jsonb_array_elements(${events.details}) with ordinality as listed(block, place))`
 }
 
 /** This series' fixed occurrences, whatever their status or time. */
@@ -379,7 +451,21 @@ interface BaseFill {
   readonly besides: readonly number[]
 }
 
-/** Every fill a save writes onto the upcoming rows: by weekday, then the series' own. */
+/** The blocks a save stops sharing, and the weekdays it does so on. */
+interface BlockCut {
+  readonly blockIds: SharingCut['blockIds']
+  readonly weekdays: readonly number[]
+}
+
+/** What a save makes stricter on a series, its blocks by weekday (`seriesCut`). */
+interface SeriesCut extends Omit<SharingCut, 'blockIds'> {
+  readonly blocks: readonly BlockCut[]
+}
+
+/**
+ * What a save writes onto the rows the series has: its fills onto the upcoming
+ * ones, by weekday, then the series' own, and its stricter sharing onto all.
+ */
 interface SaveFills {
   readonly days: readonly WeekdayFill[]
   readonly base: readonly BaseFill[]
@@ -388,6 +474,7 @@ interface SaveFills {
    * fills them, an Events-page save does not (#903).
    */
   readonly daysFillCheckedIn: boolean
+  readonly cut: SeriesCut | null
 }
 
 /**
@@ -562,6 +649,41 @@ function baseFills(before: FillSource, after: FillSource): BaseFill[] {
     return [{ fill: { ...titled.fill, ...described.fill }, besides: titled.besides }]
   }
   return [...title, ...description]
+}
+
+/** A series' sharing and variants, as a save reads them before and after. */
+interface SharingSource extends Omit<Sharing, 'details'> {
+  readonly details: unknown
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/** What `weekday`'s rows are generated with: its variant's own blocks when it has them, else the series'. */
+function sharingOn(series: SharingSource, weekday: number): Sharing {
+  const variant = series.dayVariants.find((v) => v.weekday === weekday)
+  return { ...series, details: parseStoredDetails(variant?.details ?? series.details, 'series') }
+}
+
+/**
+ * What a save makes stricter (`sharingCut`), or null for nothing. Blocks are
+ * compared weekday by weekday, as each weekday's rows have them, so a variant's
+ * own blocks count on its weekday alone, also when the save adds or drops them.
+ */
+function seriesCut(before: SharingSource, after: SharingSource): SeriesCut | null {
+  const cuts = WEEKDAYS.flatMap((weekday) => {
+    const cut = sharingCut(sharingOn(before, weekday), sharingOn(after, weekday))
+    return cut === null ? [] : [{ ...cut, weekday }]
+  })
+  const [first] = cuts
+  if (first === undefined) return null
+  const blocks = new Map<string, BlockCut>()
+  for (const { blockIds, weekday } of cuts) {
+    if (blockIds.length === 0) continue
+    const key = JSON.stringify(blockIds)
+    blocks.set(key, { blockIds, weekdays: [...(blocks.get(key)?.weekdays ?? []), weekday] })
+  }
+  // The level and the two flags are the series' own: the same on every weekday.
+  const { visibility, locationOff, descriptionOff } = first
+  return { visibility, locationOff, descriptionOff, blocks: [...blocks.values()] }
 }
 
 /**
@@ -924,6 +1046,11 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * ones. A weekday-scoped rebuild also removes the rows past
  * the series' end on every weekday (#888), as the whole rule's would: a
  * mid-day `until` can leave one there.
+ *
+ * Stricter sharing (`fills.cut`) reaches every row the DELETE leaves
+ * (`sharingCarry`), before the detach, so a row that leaves the series takes it
+ * too, and before the INSERT: the rebuilt rows take the new sharing from the
+ * plan. Its weekdays are read in the zone those rows were generated in.
  */
 async function editRule(
   userId: string,
@@ -1040,8 +1167,11 @@ async function editRule(
       // the batch here, before any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
       db.delete(events).where(removed),
-      // Right after the DELETE, on the rows as they stood: a carry first (the
-      // `fixed` one above all) could leave the WHERE missing them. A detached
+      ...(fills.cut
+        ? [sharingCarry(seriesId, userId, fills.cut, current.timeZone ?? DEFAULT_TIME_ZONE, now)]
+        : []),
+      // Before the other carries, on the rows as they stood: one of them first
+      // (the `fixed` one above all) could leave the WHERE missing them. A detached
       // row is out of the series, so it takes none of the carries below.
       ...(detached
         ? [
@@ -1115,28 +1245,31 @@ async function editRule(
 
 /**
  * A save that changes `fixed`, the reminder lead time, `tracked`, a variant's
- * title or description, or the series' own, and no rule (#387). Owner ruling:
- * marking a repeating series Fixed fixes the occurrences already on the
- * calendar too (and un-fixing frees them); a new reminder lead time reaches
- * them the same way and re-arms each one that changes (cybond-specs#5). A
- * variant's new title or description reaches its weekday's upcoming rows
- * (#887), and the series' own its upcoming rows, both only those no check-in
- * names (#888, #903, `fillWrites`). These are the exceptions to the fill-field
- * rule a rule-free save makes; past and completed rows are untouched, but for
- * `tracked`, which reaches past pending rows too (#798, `trackedCarry`). The
- * series row (first, #446) and that carry go in ONE `db.batch`, one
- * transaction on neon-http, as a rule change does (#295): they are never out
- * of step, and a failure writes neither, so nothing is put back and a re-save
- * sees the change again. The batch needs no read between its statements: the
- * carry's values are the save's own. A series gone since the read leaves no
- * occurrence of it to match (its delete takes them or unlinks them).
+ * title or description, or the series' own, or that makes the sharing stricter,
+ * and no rule (#387). Owner ruling: marking a repeating series Fixed fixes the
+ * occurrences already on the calendar too (and un-fixing frees them); a new
+ * reminder lead time reaches them the same way and re-arms each one that
+ * changes (cybond-specs#5). A variant's new title or description reaches its
+ * weekday's upcoming rows (#887), and the series' own its upcoming rows, both
+ * only those no check-in names (#888, #903, `fillWrites`). These are the
+ * exceptions to the fill-field rule a rule-free save makes; past and completed
+ * rows are untouched, but for `tracked`, which reaches past pending rows too
+ * (#798, `trackedCarry`), and stricter sharing, which reaches every row
+ * (`sharingCarry`). The series row (first, #446) and that carry go in ONE
+ * `db.batch`, one transaction on neon-http, as a rule change does (#295): they
+ * are never out of step, and a failure writes neither, so nothing is put back
+ * and a re-save sees the change again. The batch needs no read between its
+ * statements: the carry's values are the save's own. A series gone since the
+ * read leaves no occurrence of it to match (its delete takes them or unlinks
+ * them).
  *
  * `values` holds no rule column but the variants a save changes (#922). Those,
- * and the fills, are worked out from the rule as `read` (its days, variants
- * and zone), so then the series row is written only while it holds that rule
- * (`ruleAsRead`), and `ruleWriteHeld` fails the batch before any occurrence
- * write when an edit since the read changed it (#851). A fixed, reminder or
- * tracked carry reads no rule and lands beside such an edit.
+ * the fills, and the blocks a save stops sharing are worked out from the rule
+ * as `read` (its days, variants and zone), so then the series row is written
+ * only while it holds that rule (`ruleAsRead`), and `ruleWriteHeld` fails the
+ * batch before any occurrence write when an edit since the read changed it
+ * (#851). A fixed, reminder or tracked carry, or a stricter level or location
+ * or description share, reads no rule and lands beside such an edit.
  */
 async function carryToOccurrences(
   userId: string,
@@ -1149,10 +1282,12 @@ async function carryToOccurrences(
   try {
     // Built before the batch: a missing part throws with nothing sent.
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
+    const { cut } = change.fills
     const asRead =
       values.dayVariants !== undefined ||
       change.fills.days.length > 0 ||
-      change.fills.base.length > 0
+      change.fills.base.length > 0 ||
+      (cut !== null && cut.blocks.length > 0)
     const seriesWrite = db
       .update(eventSeries)
       .set({ ...values, updatedAt: SERIES_STAMP })
@@ -1169,8 +1304,16 @@ async function carryToOccurrences(
         : []
     const retracked =
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
+    const unshared = cut ? [sharingCarry(seriesId, userId, cut, change.zone, now)] : []
     const filled = fillWrites(upcoming, change.zone, change.fills, now)
-    const [[updated]] = await db.batch([seriesWrite, ...held, ...carried, ...retracked, ...filled])
+    const [[updated]] = await db.batch([
+      seriesWrite,
+      ...held,
+      ...carried,
+      ...retracked,
+      ...unshared,
+      ...filled,
+    ])
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
     logger.error(
@@ -1304,14 +1447,16 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // A rule-shape edit (any field that changes what/when the sweep generates)
   // invalidates future not-yet-occurred pending occurrences; a fill-field-only
   // edit (title/description/location/color/visibility/locationVisible/
-  // descriptionVisible/weeklyTarget/details) never retro-edits existing
-  // rows — fill fields apply at generation time only. `fixed` and
+  // descriptionVisible/weeklyTarget/details) leaves existing rows as they are:
+  // fill fields apply at generation time only. `fixed` and
   // `remindMinutesBefore` are the exceptions: a change also reaches future
   // pending occurrences (below); so is `tracked`, which reaches every pending
   // occurrence, past ones too (#798, `trackedCarry`); a variant's new title or
   // description, which reaches its weekday's upcoming rows no check-in names
-  // (#887, #903); and the series' own title or description, which reaches its
-  // upcoming rows no check-in names (#888, `baseFills`).
+  // (#887, #903); the series' own title or description, which reaches its
+  // upcoming rows no check-in names (#888, `baseFills`); and stricter sharing (a
+  // stricter level, or a share switched off), which reaches every row of the
+  // series (`sharingCarry`). A looser one is for new rows alone.
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -1369,7 +1514,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // A variant's new title or description reaches its weekday's upcoming rows
   // (#887), on the saved rule's days alone (#888); the series' own reaches the rest.
   const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays))
-  const fills = { days: dayFills, base: baseFills(current, merged), daysFillCheckedIn: false }
+  const fills: SaveFills = {
+    days: dayFills,
+    base: baseFills(current, merged),
+    daysFillCheckedIn: false,
+    cut: seriesCut(current, { ...merged, details: merged.details ?? current.details }),
+  }
   const [weekday] = newSlotDays
   const scoped =
     weekday !== undefined &&
@@ -1415,7 +1565,8 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       trackedChanged ||
       variantsChanged ||
       dayFills.length > 0 ||
-      fills.base.length > 0
+      fills.base.length > 0 ||
+      fills.cut !== null
     ) {
       const carriedSave = await carryToOccurrences(userId, current, values, now, {
         fixed: fixedChanged ? merged.fixed : undefined,
@@ -1467,7 +1618,8 @@ export async function rebuildSeriesWeekday(
     timeZone: current.timeZone,
   })
   const values = { dayVariants: [...change.dayVariants] }
-  const fills = { days: [change], base: [], daysFillCheckedIn: true }
+  // It names no sharing, so there is none to carry.
+  const fills: SaveFills = { days: [change], base: [], daysFillCheckedIn: true, cut: null }
   return editRule(userId, current, values, editWindow, now, change, fills)
 }
 

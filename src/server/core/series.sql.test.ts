@@ -574,6 +574,157 @@ describe('a fixed or reminder save is one batch (#387)', () => {
   })
 })
 
+// A save that makes the sharing stricter carries it to every row of the series,
+// in the batch of its own write: one UPDATE that names the user and the series,
+// with no time or status bound, and only the rows still looser.
+describe('the stricter sharing’s occurrence UPDATE', () => {
+  const note = (shared: boolean) => ({ id: 'n1', kind: 'note', text: 'Towel', shared })
+  const SHARED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [note(true)],
+  }
+  const SERIES_ROWS = '"events"."series_id" = ? and "events"."user_id" = ?'
+  const HAS_SHARED = '"events"."details" @> ?::jsonb'
+  const UNSHARED_BLOCKS =
+    '(select jsonb_agg(case when ?::jsonb @> jsonb_build_array(block -> \'id\') then block || \'{"shared": false}\'::jsonb else block end order by place) from jsonb_array_elements("events"."details") with ordinality as listed(block, place))'
+  const SHARED_N1 = JSON.stringify([{ id: 'n1', shared: true }])
+  const N1 = JSON.stringify(['n1'])
+
+  function occurrenceUpdates(): Call[] {
+    return proxy.calls
+      .filter((call) => call.sql.startsWith('update "events"'))
+      .map((call) => ({ sql: shape(call.sql), params: call.params }))
+  }
+
+  function statements(): string[] {
+    return proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 2).join(' '))
+  }
+
+  it('a stricter level: the looser levels alone are rewritten, beside any rule edit', async () => {
+    proxy.respond = ruleChangeOf(SHARED)
+
+    await updateSeriesFor(USER, { id: SERIES, visibility: 'busy' })
+
+    const looser = '("events"."visibility" = ? or "events"."visibility" = ?)'
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "visibility" = case when ${looser} then ? else "events"."visibility" end, "updated_at" = ? where (${SERIES_ROWS} and ${looser})`,
+        params: ['public', 'friends', 'busy', NOW.toISOString(), SERIES, USER, 'public', 'friends'],
+      },
+    ])
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'update "events"',
+    ])
+  })
+
+  it('every share switched off: one UPDATE of the rows that still have one, its blocks bound as values', async () => {
+    proxy.respond = ruleChangeOf(SHARED)
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      locationVisible: false,
+      descriptionVisible: false,
+      details: [note(false)],
+    })
+
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "location_visible" = ?, "description_visible" = ?, "details" = case when ${HAS_SHARED} then ${UNSHARED_BLOCKS} else "events"."details" end, "updated_at" = ? where (${SERIES_ROWS} and ("events"."location_visible" = ? or "events"."description_visible" = ? or ${HAS_SHARED}))`,
+        params: [
+          false,
+          false,
+          SHARED_N1,
+          N1,
+          NOW.toISOString(),
+          SERIES,
+          USER,
+          true,
+          true,
+          SHARED_N1,
+        ],
+      },
+    ])
+  })
+
+  it('a block switched off on one weekday: that weekday’s rows, in the series’ zone', async () => {
+    proxy.respond = ruleChangeOf({ ...SHARED, timeZone: 'Europe/Berlin' })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      dayVariants: [{ weekday: 1, details: [note(false)] }],
+    })
+
+    const [update] = occurrenceUpdates()
+    const mondays = `(${HAS_SHARED} and extract(dow from ("events"."start_at" at time zone ?)) = ?)`
+    expect(update!.sql).toContain(`where (${SERIES_ROWS} and ${mondays})`)
+    expect(update!.params.slice(-5)).toEqual([SERIES, USER, SHARED_N1, 'Europe/Berlin', 1])
+  })
+
+  it('on a rule change it goes after the DELETE and before the detach and the rebuilt rows', async () => {
+    proxy.respond = ruleChangeOf(SHARED)
+    vi.mocked(planSeriesGeneration).mockResolvedValue({
+      rows: [{ userId: USER, title: 'Gym', startAt: NOW, endAt: NOW }],
+      generatedThrough: PLANNED_MARK,
+    })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      visibility: 'private',
+      startMinutes: 600,
+      until: '2026-02-01T00:00:00.000Z',
+    })
+
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'select 1',
+      'delete from',
+      'update "events"',
+      'update "events"',
+      'insert into',
+    ])
+    const [cut, detach] = occurrenceUpdates()
+    expect(cut!.sql).toContain('set "visibility" = ')
+    expect(detach!.sql).toContain('set "series_id" = ')
+  })
+
+  it.each([
+    ['a block switched off', { details: [note(false)] }],
+    ['a stricter level with a new time', { visibility: 'private', startMinutes: 600 }],
+    ['a stricter level with a new title', { visibility: 'private', title: 'Swim' }],
+  ])('%s writes nothing to events when the series write is refused', async (_, change) => {
+    const answer = ruleChangeOf(SHARED)
+    proxy.respond = (call) => {
+      if (call.sql.startsWith('select 1 /')) throw new Error('division by zero')
+      return answer(call)
+    }
+
+    const result = await updateSeriesFor(USER, { id: SERIES, ...change })
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(statements()).toEqual(['select "id",', BATCH, 'update "event_series"', 'select 1'])
+  })
+
+  it('a save that shares more, or drops a block, sends the series row alone', async () => {
+    proxy.respond = ruleChangeOf({ ...SHARED, visibility: 'busy', locationVisible: false })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      visibility: 'friends',
+      locationVisible: true,
+      details: [],
+    })
+
+    expect(statements()).toEqual(['select "id",', 'update "event_series"'])
+  })
+})
+
 describe('deleteSeriesFor’s DELETEs (#291)', () => {
   it('"delete future": a row goes when it is not fixed itself or the series row is, and no check-in names it', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
