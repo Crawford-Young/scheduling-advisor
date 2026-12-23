@@ -281,7 +281,7 @@ export function EventProposalCard({
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
-  // A one-off time the spring change skips in this browser's zone: no create can succeed.
+  // A one-off time the spring change skips in this browser's zone: a create would land at the wrong time.
   const [skippedTime, setSkippedTime] = React.useState<string | null>(null)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
   const denyRef = React.useRef<HTMLButtonElement>(null)
