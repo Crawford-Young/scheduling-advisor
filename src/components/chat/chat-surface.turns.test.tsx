@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { renderToString } from 'react-dom/server'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -49,6 +50,8 @@ let turns: Turn[] = []
 let conflicts: string[] = []
 // Every POST, answered or not.
 let posts: string[] = []
+// The newest POST's body, as sent.
+let lastBody: unknown
 // A status here answers the next POST with that HTTP error instead of a stream.
 let nextStatus: number | undefined
 // The route's per-user turn lock. A test can hold it for a turn the server
@@ -64,8 +67,8 @@ function stubRoute(): void {
   locked = false
   lockedBody = LOCKED_HERE
   vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
-    const content = (JSON.parse(init.body) as { messages: { content: string }[] }).messages[0]!
-      .content
+    lastBody = JSON.parse(init.body)
+    const content = (lastBody as { messages: { content: string }[] }).messages[0]!.content
     posts.push(content)
     if (nextStatus !== undefined) {
       const status = nextStatus
@@ -208,6 +211,7 @@ describe('ChatSurface card lines against the real useChat', () => {
     turns = []
     conflicts = []
     posts = []
+    lastBody = undefined
     nextStatus = undefined
     actionResolvers.length = 0
     reportErrorMock.mockClear()
@@ -769,6 +773,124 @@ describe('ChatSurface card lines against the real useChat', () => {
       leavePage()
       showPage(false)
       expect(takeComposerDraft('conv-1')).toBe('Move my run')
+    })
+  })
+
+  // A turn that failed stores no reply and no marker, so the stored history
+  // ends on the question. The page opened on it later must offer the Retry the
+  // page that sent it did.
+  describe('a chat opened on a question Cy never answered', () => {
+    const FAILED = "Cy couldn't respond. Try again."
+    const user = (id: string, content: string): ConversationMessage => ({
+      id,
+      role: 'user',
+      content,
+    })
+    const reply = (content: string): ConversationMessage => ({
+      id: 'r1',
+      role: 'assistant',
+      content,
+    })
+
+    it('offers Retry, which answers the stored question again', async () => {
+      const id = '00000000-0000-4000-8000-0000000000a1'
+      render(surface({ history: [user(id, 'Plan my week')] }))
+      expect(screen.getByRole('alert')).toHaveTextContent(FAILED)
+      fireEvent.click(retryButton()!)
+      await settle()
+      expect(lastBody).toMatchObject({
+        trigger: 'regenerate-message',
+        messages: [{ role: 'user', content: 'Plan my week', id }],
+      })
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      await endTurn(0)
+      expect(sent()).toEqual(['Plan my week'])
+      expect(screen.getAllByText('Plan my week')).toHaveLength(1)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    // An alert already in the page's html is not read out, so it comes after mount.
+    it('is announced: the row is added once the page is up', () => {
+      const element = surface({ history: [question] })
+      expect(renderToString(element)).not.toContain('role="alert"')
+      render(element)
+      expect(screen.getByRole('alert')).toHaveTextContent(FAILED)
+    })
+
+    it.each([
+      ['a card line that needs an answer', [user('l1', '[CONFIRM] Delete Gym')]],
+      ['a denial with a reason', [user('l1', '[DENY] Gym reason: too early')]],
+      ['a record sent past the question', [question, user('l1', signal('Gym'))]],
+      ['a question after a cut-off one', [question, marker('c1'), user('l1', 'And Friday?')]],
+    ])('offers Retry on %s', async (_name, history) => {
+      render(surface({ history }))
+      expect(screen.getByRole('alert')).toHaveTextContent(FAILED)
+      fireEvent.click(retryButton()!)
+      await settle()
+      expect(sent()).toEqual([history.at(-1)!.content])
+    })
+
+    it.each<[string, readonly ConversationMessage[]]>([
+      ['an answered question', [question, reply('Here is a plan')]],
+      ['a reply that only drew cards', [question, reply('')]],
+      ['a recorded confirmation', [question, reply('Gym?'), user('l1', signal('Gym'))]],
+      ['a recorded denial', [question, reply('Gym?'), user('l1', '[DENY] Gym')]],
+      ['an empty chat', []],
+    ])('offers none on %s', async (_name, history) => {
+      render(surface({ history }))
+      await settle()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(retryButton()).not.toBeInTheDocument()
+    })
+
+    it('leaves a cut-off marker its own Retry, the only one', async () => {
+      render(surface({ history: [question, marker('c1')] }))
+      await settle()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1)
+    })
+
+    it('offers none while the turn still runs, and none once its reply lands', async () => {
+      const view = render(surface({ history: [question], awaitingReply: true }))
+      await settle()
+      expect(retryButton()).not.toBeInTheDocument()
+      view.rerender(surface({ history: [question, reply('Here is a plan')] }))
+      expect(retryButton()).not.toBeInTheDocument()
+      await settle()
+      expect(screen.getByText('Here is a plan')).toBeInTheDocument()
+      expect(retryButton()).not.toBeInTheDocument()
+    })
+
+    it('offers Retry when the wait ends on a record sent past the question', async () => {
+      const history = [question, user('l1', signal('Gym'))]
+      const view = render(surface({ history, awaitingReply: true }))
+      view.rerender(surface({ history: [...history] }))
+      await settle()
+      expect(screen.getByRole('alert')).toHaveTextContent(FAILED)
+    })
+
+    it('gives way to a new message', async () => {
+      render(surface({ history: [question] }))
+      expect(retryButton()).toBeInTheDocument()
+      await type('Something else then')
+      expect(retryButton()).not.toBeInTheDocument()
+      await endTurn(0)
+      expect(sent()).toEqual(['Something else then'])
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    // The page's reads can just miss a turn starting in another tab. The route's
+    // lock then refuses the Retry, and the row offers a reload in its place.
+    it('stops offering Retry once the route says the turn is running', async () => {
+      render(surface({ history: [question] }))
+      locked = true
+      fireEvent.click(retryButton()!)
+      await settle()
+      expect(sent()).toEqual([])
+      expect(screen.getByRole('alert')).toHaveTextContent('Cy is still answering.')
+      expect(screen.getByRole('button', { name: 'Reload to see the reply' })).toBeInTheDocument()
+      expect(retryButton()).not.toBeInTheDocument()
+      expect(screen.getByText(question.content)).toBeInTheDocument()
     })
   })
 })

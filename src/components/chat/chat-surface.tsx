@@ -10,10 +10,11 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
-import { isHiddenSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { withConfirmedRecords, type ConfirmedRecord } from '@/lib/chat/confirmed-record'
 import { extractText } from '@/lib/chat/message-content'
+import { endsUnanswered } from '@/lib/chat/request-parts'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { clearComposerDraft, saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import { isFinalError } from '@/lib/chat/final-error'
@@ -69,6 +70,16 @@ const isSignedOut = (error: Error | undefined): boolean =>
 
 /** Refused before anything was stored or charged. */
 const storedNothing = (error: Error | undefined): boolean => isConflict(error) || isSignedOut(error)
+
+/**
+ * The id of the last stored message when it is a user turn and a question is
+ * still unanswered: what a Retry sends again. A history that ends on a cut-off
+ * marker has none, as the marker draws its own Retry.
+ */
+function unansweredTurnId(history: readonly ConversationMessage[]): string | null {
+  const last = history.at(-1)
+  return last?.role === 'user' && endsUnanswered(history) ? last.id : null
+}
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -247,6 +258,16 @@ export function ChatSurface({
   // panel would otherwise show nothing at all. Keyed to the last message, so a
   // newer message (a send, or a retry's reply) clears it.
   const [refusedAfterId, setRefusedAfterId] = React.useState<string | null>(null)
+  // A stored history that already ends unanswered (a failed turn, then a reload)
+  // gets the same row. Set after mount: an alert that is in the page's html from
+  // the start is not read out. A turn still running is settled by the wait below.
+  const [unansweredAtMount] = React.useState(() =>
+    awaitingReply ? null : unansweredTurnId(initialMessages),
+  )
+  React.useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRefusedAfterId(unansweredAtMount)
+  }, [unansweredAtMount])
 
   // The newest request that sent a new user turn: the composer's text, or null
   // for a card line. Null itself for a Retry, whose user turn is stored already.
@@ -353,15 +374,20 @@ export function ChatSurface({
     if (!wasAwaiting || awaitingReply) return
     setMessages(replayedMessages)
     const last = replayedMessages.at(-1)
-    // A recorded card line gets no reply by design (cybond-specs#52).
-    const unanswered = last?.role === 'user' && !isRecordOnlySignal(extractText(last.parts))
     const cut = last !== undefined && isCutOffMessage(last)
     const retryFailed = cut && last.id === firstAwaitedId
     if (cut && !retryFailed) setLiveCutId(last.id)
-    setRefusedAfterId(unanswered || retryFailed ? last.id : null)
+    setRefusedAfterId(retryFailed ? last.id : unansweredTurnId(initialMessages))
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
-  }, [awaitingReply, replayedMessages, firstAwaitedId, setMessages, initialTokenBalance])
+  }, [
+    awaitingReply,
+    initialMessages,
+    replayedMessages,
+    firstAwaitedId,
+    setMessages,
+    initialTokenBalance,
+  ])
   const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 
   // cybond-specs#50: card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM])
