@@ -36,6 +36,7 @@ import {
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import { ruleDaysOf, variantsOnRuleDays } from '@/lib/series-pattern-words'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
@@ -338,22 +339,6 @@ function anchorMark(anchor: Date): Date {
 }
 
 /**
- * The stored variants a rule edit keeps (cybond-specs#46): a daily rule holds
- * every weekday's, a weekly one only its own weekdays', any other none. A
- * weekday or freq edit drops the variants of the days it removes rather than
- * refusing the save. A weekly rule with no weekdays keeps the list, so the
- * missing weekdays are what validation reports.
- */
-function variantsOnRuleDays(
-  variants: readonly DayVariant[],
-  freq: SeriesRow['freq'],
-  weekdays: readonly number[] | undefined,
-): DayVariant[] {
-  const days = ruleDaysOf(freq, weekdays)
-  return variants.filter((variant) => days.includes(variant.weekday))
-}
-
-/**
  * The variants a save leaves (#932): each weekday the save names takes its
  * sent variant, or none when sent bare (the weekday alone, so its fields are
  * the series' own again); every other weekday keeps its stored one. The
@@ -372,20 +357,6 @@ function mergeSentVariants(
     ...stored.filter((variant) => !named.has(variant.weekday)),
     ...sent.filter(ownsAField),
   ].sort((a, b) => a.weekday - b.weekday)
-}
-
-/**
- * The weekdays a rule runs on: every one for a daily rule, its own for a
- * weekly one (every one while it has none, so validation reports the missing
- * weekdays), none for any other, whose rows a weekday names nothing of.
- */
-function ruleDaysOf(
-  freq: SeriesRow['freq'],
-  weekdays: readonly number[] | undefined,
-): readonly number[] {
-  if (freq === 'daily') return WEEKDAYS
-  if (freq !== 'weekly') return []
-  return weekdays ?? WEEKDAYS
 }
 
 /** The fill fields an "Every <Weekday>" edit gives that weekday's upcoming rows (cybond-specs#46). */
@@ -1220,7 +1191,8 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // object against the full create schema BEFORE writing.
   //
   // Rule-mode fields (weekdays/dayOfMonth/nthOrdinal/nthWeekday/month) only
-  // fall back to the CURRENT row's value when `freq` is staying the same —
+  // fall back to the CURRENT row's value when `freq` is staying the same (and,
+  // for a monthly rule, its mode too: `setsDayOfMonth` below) —
   // when freq is CHANGING, an unsupplied rule-mode field is treated as
   // absent (null on write), never carried over from the old freq's rule.
   // Without this, e.g. a weekly→monthly edit that only supplies `dayOfMonth`
@@ -1295,12 +1267,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
     // Sent variants are merged by weekday over the stored ones (#932,
     // `mergeSentVariants`) and checked as sent; stored ones on a day the merged
-    // rule no longer runs are dropped (cybond-specs#46, `variantsOnRuleDays`).
+    // rule no longer runs are dropped, not refused (cybond-specs#46).
     dayVariants: mergeSentVariants(
       variantsOnRuleDays(
         current.dayVariants,
         fields.freq ?? current.freq,
-        fields.weekdays ?? (freqChanging ? undefined : (current.weekdays ?? undefined)),
+        fields.weekdays ?? (freqChanging ? null : current.weekdays) ?? [],
       ),
       fields.dayVariants,
     ),
@@ -1394,7 +1366,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // weekday's rows would take it.
   // A variant's new title or description reaches its weekday's upcoming rows
   // (#887), on the saved rule's days alone (#888); the series' own reaches the rest.
-  const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays))
+  const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays ?? []))
   const fills = { days: dayFills, base: baseFills(current, merged), daysFillCheckedIn: false }
   const [weekday] = newSlotDays
   const scoped =
@@ -1600,9 +1572,9 @@ export async function deleteSeriesFor(
   // on neon-http) that first locks the series row (#447). The sweep's guarded
   // write UPDATEs that row before it inserts (`writeGuardedGenerations`), so it
   // either committed first, and the occurrences' DELETE removes its rows, or it
-  // waits for the batch and then finds no row to claim. Two separate DELETEs let a sweep insert between
-  // them, and the series row's delete unlinked its rows into one-offs.
-  // Past/completed rows are untouched either way.
+  // waits for the batch and then finds no row to claim. Two separate DELETEs
+  // let a sweep insert between them, and the series row's delete unlinked its
+  // rows into one-offs. Past/completed rows are untouched either way.
   const removeSeries = () => db.delete(eventSeries).where(series).returning({ id: eventSeries.id })
   const removeWithFuture = async () => {
     const [locked, upcomingRemoved, removed] = await db.batch([

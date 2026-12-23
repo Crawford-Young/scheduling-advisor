@@ -5,6 +5,7 @@
 // event itself. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
@@ -39,7 +40,7 @@ const DAYS_PER_WEEK = 7
 /** Monday to Friday, Sunday-first. */
 const WEEKDAYS: readonly number[] = [1, 2, 3, 4, 5]
 /** Every day of the week, Sunday-first: a daily series' days. */
-const EVERY_DAY: readonly number[] = [SUNDAY, ...WEEKDAYS, SATURDAY]
+export const EVERY_DAY: readonly number[] = [SUNDAY, ...WEEKDAYS, SATURDAY]
 const WEEKEND: readonly number[] = [SUNDAY, SATURDAY]
 const DAY_LIST_SEPARATOR = ', '
 
@@ -162,10 +163,23 @@ export function seriesHref(seriesId: string): string {
   return `/events?edit=${encodeURIComponent(seriesId)}`
 }
 
-function ruleDays(series: SeriesPatternInput): readonly number[] {
-  if (series.freq === 'daily') return EVERY_DAY
-  if (series.freq === 'weekly') return series.weekdays ?? []
-  return []
+/** The weekdays a rule runs on: every one when daily, its own when weekly, else none. */
+export function ruleDaysOf(
+  freq: SeriesFreq | 'none',
+  weekdays: readonly number[],
+): readonly number[] {
+  if (freq === 'daily') return EVERY_DAY
+  return freq === 'weekly' ? weekdays : []
+}
+
+/** The variants a series with this rule keeps: those on a weekday it runs on. */
+export function variantsOnRuleDays(
+  variants: readonly DayVariant[],
+  freq: SeriesFreq | 'none',
+  weekdays: readonly number[],
+): readonly DayVariant[] {
+  const days = ruleDaysOf(freq, weekdays)
+  return variants.filter((variant) => days.includes(variant.weekday))
 }
 
 /** Series id → its words and link, for the calendar's popover and edit dialog. */
@@ -180,7 +194,7 @@ export function buildSeriesLinks(
         href: seriesHref(s.id),
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
         timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
-        ruleDays: ruleDays(s),
+        ruleDays: ruleDaysOf(s.freq, s.weekdays ?? []),
       },
     ]),
   )
