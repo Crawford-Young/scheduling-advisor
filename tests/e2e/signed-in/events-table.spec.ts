@@ -162,6 +162,9 @@ async function openEvents(page: Page, path = '/events'): Promise<void> {
   })
   // The group toggles are client components: a press before React wires them is lost.
   await waitForHydration(page, 'h2 > button[aria-expanded]')
+  // A first load refreshes once for the time zone, and that commit writes the
+  // page's own address back: a jump made before it loses its hash.
+  await page.waitForSelector('html[data-tz-sync="settled"]', { state: 'attached' })
 }
 
 /** Picks a toolbar Select option, retried until hydration makes the trigger live. */
