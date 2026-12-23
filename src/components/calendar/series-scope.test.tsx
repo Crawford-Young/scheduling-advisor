@@ -189,9 +189,9 @@ describe('useSeriesScope', () => {
 
     // The line stands on its own, so the two sentences meet as they are read out.
     expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
-      /^Save the changes to only this "Run", or to this one and every upcoming one in its series\?\s*Sessions you made more private stay that way\.$/,
+      /^Save the changes to only this "Run", or to this one and every upcoming one in its series\?\s*Sessions that are more private stay that way\.$/,
     )
-    expect(screen.getByText('Sessions you made more private stay that way.')).toBeVisible()
+    expect(screen.getByText('Sessions that are more private stay that way.')).toBeVisible()
     expect(
       await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
     ).toHaveNoViolations()
@@ -206,7 +206,7 @@ describe('useSeriesScope', () => {
     await user.click(screen.getByRole('button', { name: 'ask' }))
 
     expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
-      /every upcoming one on a Monday.*Sessions you made more private stay that way\.$/,
+      /every upcoming one on a Monday.*Sessions that are more private stay that way\.$/,
     )
   })
 

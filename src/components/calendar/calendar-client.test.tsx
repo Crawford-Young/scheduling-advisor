@@ -3399,6 +3399,12 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
 
   // evt-1 and evt-locked are occurrences of series-1; evt-done is a one-off.
   const OCCURRENCES = EVENTS.map((e) => (e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' }))
+  const SHARING: SeriesPatternLink['sharing'] = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+    details: [],
+  }
   const SERIES_INFO = {
     'series-1': {
       pattern: 'Every weekday',
@@ -3406,6 +3412,7 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
       hasVariants: false,
       timeZone: 'UTC',
       ruleDays: [1, 2, 3, 4, 5],
+      sharing: SHARING,
     },
   }
 
@@ -3456,6 +3463,7 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
         hasVariants: false,
         timeZone: 'UTC',
         ruleDays: [0, 6],
+        sharing: SHARING,
       },
     })
     expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
@@ -4063,18 +4071,28 @@ describe('CalendarClient — This event / All in series', () => {
   // Sharing changes reach the series' sessions, but for the ones set more
   // private by hand: the question says so when the save shares more.
   describe('the line about sessions made more private', () => {
-    const LINE = 'Sessions you made more private stay that way.'
+    const LINE = 'Sessions that are more private stay that way.'
     const N1 = { id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }
     const N2 = { id: 'n2', kind: 'note' as const, text: 'Water', shared: true }
     /** evt-1 with something to share more and something to share less in every part. */
     const STORED = {
-      visibility: 'friends' as const,
+      visibility: 'friends' as 'friends' | 'public',
       locationVisible: true,
       descriptionVisible: false,
       details: [N1, N2],
     }
 
-    function renderStored(stored: Partial<typeof STORED> = {}): void {
+    type Series = SeriesPatternLink['sharing']
+
+    /** Without `series`, the page has no link for the event's series. */
+    function renderStored(stored: Partial<typeof STORED> = {}, series?: Series): void {
+      const link = {
+        pattern: 'Every day',
+        href: '/events?edit=series-1',
+        hasVariants: false,
+        timeZone: 'UTC',
+        ruleDays: [0, 1, 2, 3, 4, 5, 6],
+      }
       render(
         <CalendarClient
           date={WEEK_START}
@@ -4085,6 +4103,9 @@ describe('CalendarClient — This event / All in series', () => {
           use24h={false}
           defaultVisibility="busy"
           shareDetailsByDefault
+          seriesInfo={
+            series === undefined ? undefined : { 'series-1': { ...link, sharing: series } }
+          }
         />,
       )
     }
@@ -4092,10 +4113,11 @@ describe('CalendarClient — This event / All in series', () => {
     async function questionFor(
       change: Partial<MockEventFormValues>,
       stored?: Partial<typeof STORED>,
+      series?: Series,
     ): Promise<HTMLElement> {
       changedValues = change
       const user = userEvent.setup()
-      renderStored(stored)
+      renderStored(stored, series)
       await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
       await user.click(screen.getByRole('button', { name: 'event-form-save-changed' }))
       const question = await screen.findByRole('alertdialog')
@@ -4143,6 +4165,57 @@ describe('CalendarClient — This event / All in series', () => {
       expect(await questionFor(change)).not.toHaveTextContent(LINE)
     })
 
+    // The sessions are measured against their series, not against the edited one.
+    describe('measured against the series', () => {
+      const SERIES: Series = {
+        visibility: 'busy',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [
+          { id: 'n1', shared: false },
+          { id: 'n2', shared: false },
+        ],
+      }
+      const OPEN: Series = {
+        visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: true,
+        details: [
+          { id: 'n1', shared: true },
+          { id: 'n2', shared: true },
+        ],
+      }
+
+      it('is there for a session looser than its series, set to a level in between', async () => {
+        const question = await questionFor(
+          { visibility: 'friends' },
+          { visibility: 'public' },
+          SERIES,
+        )
+
+        expect(question).toHaveTextContent(LINE)
+      })
+
+      it.each<{ readonly name: string; readonly change: Partial<MockEventFormValues> }>([
+        { name: 'level', change: { visibility: 'public' } },
+        { name: 'description share', change: { descriptionVisible: true } },
+        { name: 'shared blocks', change: { details: [{ ...N1, shared: true }, N2] } },
+      ])('is not there for a stricter session set to its series’ own $name', async ({ change }) => {
+        expect(await questionFor(change, {}, OPEN)).not.toHaveTextContent(LINE)
+      })
+
+      it('is not there for a block only the session’s weekday has', async () => {
+        const question = await questionFor(
+          { details: [{ ...N1, shared: true }, N2] },
+          {},
+          { ...SERIES, details: [{ id: 'other', shared: false }] },
+        )
+
+        expect(question).toHaveTextContent(EDIT_QUESTION)
+        expect(question).not.toHaveTextContent(LINE)
+      })
+    })
+
     it('is not there for a move', async () => {
       const user = userEvent.setup()
       renderStored()
@@ -4174,6 +4247,12 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     hasVariants: true,
     timeZone: 'UTC',
     ruleDays: [2, 4],
+    sharing: {
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      details: [],
+    },
   }
   const WITH_VARIANTS = { 'series-1': TUE_THU }
   const WITHOUT_VARIANTS = {

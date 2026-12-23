@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, count, eq, exists, gt, gte, lte, ne, notExists, or, sql } from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
@@ -96,6 +96,8 @@ const RULE_FLOOR_OFFSET_MS = 1
 // A generation window's end is exclusive and a mark inclusive: a window capped
 // at a mark ends 1 ms past it, so a slot on the mark is still planned.
 const MARK_INCLUSIVE_OFFSET_MS = 1
+/** The furthest apart two starts on one local date can be, each in its own zone (UTC+14 to UTC-12). */
+const SAME_DAY_REACH_MS = 50 * 60 * 60 * 1000
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 export const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
@@ -714,15 +716,15 @@ function seriesCut(before: SharingSource, after: SharingSource): SeriesCut | nul
   return { visibility, locationOff, descriptionOff, blocks: [...blocks.values()] }
 }
 
-/** A row a rule edit is about to remove, as read before its batch. */
+/** A row standing on a day a rule edit plans, as read before its batch. */
 interface StandingRow extends Omit<Sharing, 'details'> {
   readonly id: string
   readonly startAt: Date | null
   readonly details: unknown
 }
 
-/** The rows a rule edit inserts, and the ones they replace whose sharing was read for them. */
-interface ReplacedRows {
+/** The rows a rule edit inserts, and the ones on their days whose sharing was read for them. */
+interface PlannedRows {
   readonly rows: readonly EventInsert[]
   readonly read: readonly StandingRow[]
 }
@@ -736,18 +738,21 @@ function localDayOf(zone: string | null, startAt: Date | null | undefined) {
 
 /**
  * `planned`, each row holding what a person made stricter by hand
- * (`keepHandCuts`) on the rows of its day that the rebuild removes (`removed`,
- * the DELETE's own condition). "By hand" is measured against the series as it
+ * (`keepHandCuts`) on any of the series' rows on its day, whatever their
+ * status: one the rebuild removes, or one it keeps, which the new row then
+ * stands beside. A kept row takes its own instant alone when a check-in or a
+ * Google link names it or it is completed; one fixed on its own holds its day,
+ * but its day in the NEW zone. "By hand" is measured against the series as it
  * was before the save, on that weekday. Each day is read in the zone its row
  * was generated in, so a new zone keeps a session's day.
  */
 async function withHandCuts(
   planned: readonly EventInsert[],
-  removed: SQL,
   current: SeriesRow,
   next: SeriesRow,
-): Promise<ReplacedRows> {
-  if (planned.length === 0) return { rows: planned, read: [] }
+): Promise<PlannedRows> {
+  const starts = planned.flatMap(({ startAt }) => startAt?.getTime() ?? [])
+  if (starts.length === 0) return { rows: planned, read: [] }
   const standing: StandingRow[] = await db
     .select({
       id: events.id,
@@ -758,18 +763,25 @@ async function withHandCuts(
       details: events.details,
     })
     .from(events)
-    .where(removed)
+    .where(
+      allOf(
+        eq(events.seriesId, current.id),
+        eq(events.userId, current.userId),
+        gte(events.startAt, new Date(Math.min(...starts) - SAME_DAY_REACH_MS)),
+        lte(events.startAt, new Date(Math.max(...starts) + SAME_DAY_REACH_MS)),
+      ),
+    )
   const read: StandingRow[] = []
   const rows = planned.map((row) => {
     const day = localDayOf(next.timeZone, row.startAt)
     if (day === null) return row
-    const replaced = standing.filter(
+    const sameDay = standing.filter(
       ({ startAt }) => localDayOf(current.timeZone, startAt)?.key === day.key,
     )
-    if (replaced.length === 0) return row
-    read.push(...replaced)
+    if (sameDay.length === 0) return row
+    read.push(...sameDay)
     const before = sharingOn(current, day.weekday)
-    const { visibility, locationVisible, descriptionVisible, details } = replaced.reduce(
+    const { visibility, locationVisible, descriptionVisible, details } = sameDay.reduce(
       (kept, old) =>
         keepHandCuts({ ...old, details: parseStoredDetails(old.details, 'event') }, before, kept),
       sharingOn(next, day.weekday),
@@ -784,7 +796,7 @@ async function withHandCuts(
  * in `read` has changed since, so the rows planned from it are never written
  * without the change. It goes right before the DELETE and locks the rows that
  * takes (`removed`): an edit made meanwhile either is seen here or finds its
- * row gone. A row removed or kept since is none of the DELETE's, and passes.
+ * row gone. A row the DELETE does not take, removed or kept, passes.
  */
 function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
@@ -1175,9 +1187,10 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * too, and before the INSERT: the rebuilt rows take the new sharing from the
  * plan. Its weekdays are read in the zone those rows were generated in.
  *
- * A removed row a person made stricter by hand hands that part to the row
- * planned on its day (`withHandCuts`), read before the batch;
- * `sharingAsRead` fails the batch when that sharing changed in between.
+ * A row a person made stricter by hand, removed or kept, hands that part to
+ * the row planned on its day (`withHandCuts`), read before the batch;
+ * `sharingAsRead` fails the batch when a removed one's sharing changed in
+ * between.
  */
 async function editRule(
   userId: string,
@@ -1269,7 +1282,7 @@ async function editRule(
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
-    const { rows, read } = await withHandCuts(planned, removed, current, next)
+    const { rows, read } = await withHandCuts(planned, current, next)
     const fill = day?.fill ?? {}
     // Past the series' end, a row kept only for its check-in leaves the series
     // (#873). The edited row is detached only after its own move, by its new start.

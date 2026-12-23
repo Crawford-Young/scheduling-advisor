@@ -6,6 +6,7 @@
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
+import type { SharedParts } from '@/lib/sharing-strictness'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
 const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
@@ -77,7 +78,7 @@ export interface SeriesPatternInput {
   readonly timeZone?: string | null
 }
 
-/** A series' words and the link that opens it. */
+/** A series' words, the link that opens it, and what an edit asks about it. */
 export interface SeriesPatternLink {
   readonly pattern: string
   readonly href: string
@@ -91,6 +92,11 @@ export interface SeriesPatternLink {
    * the rest (`NOT_ON_SERIES_DAY`, `SERIES_DAY_FREQ_ERROR`).
    */
   readonly ruleDays: readonly number[]
+  /**
+   * What the series shares, which an "All in series" edit is measured against,
+   * as core does: its own blocks, not a weekday's, by id with no content.
+   */
+  readonly sharing: SharedParts
 }
 
 /** A Sunday-first weekday (0-6, as `Date#getDay()` gives it) in full: "Monday". */
@@ -168,9 +174,12 @@ function ruleDays(series: SeriesPatternInput): readonly number[] {
   return []
 }
 
-/** Series id → its words and link, for the calendar's popover and edit dialog. */
+/**
+ * Series id → its words, link and sharing, for the calendar's popover and edit
+ * dialog. Only for the owner's own calendar: it says what the series shares.
+ */
 export function buildSeriesLinks(
-  series: readonly (SeriesPatternInput & { readonly id: string })[],
+  series: readonly (SeriesPatternInput & SharedParts & { readonly id: string })[],
 ): Readonly<Record<string, SeriesPatternLink>> {
   return Object.fromEntries(
     series.map((s) => [
@@ -181,6 +190,12 @@ export function buildSeriesLinks(
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
         timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
         ruleDays: ruleDays(s),
+        sharing: {
+          visibility: s.visibility,
+          locationVisible: s.locationVisible,
+          descriptionVisible: s.descriptionVisible,
+          details: s.details.map(({ id, shared }) => ({ id, shared })),
+        },
       },
     ]),
   )

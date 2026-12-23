@@ -29,8 +29,8 @@ export interface SeriesScopeContext {
    */
   readonly weekday?: string
   /**
-   * The save shares more than the occurrence does now; the dialog then adds
-   * that sessions made more private stay that way.
+   * The save shares more than the series does now; the dialog then adds that
+   * sessions that are more private stay that way.
    */
   readonly loosens?: boolean
 }
@@ -99,7 +99,7 @@ export function useSeriesScope(): SeriesScopeAsk {
           <AlertDialogDescription>
             {asked === null ? '' : question(asked)}
             {asked?.loosens === true && (
-              <span className="block">Sessions you made more private stay that way.</span>
+              <span className="block">Sessions that are more private stay that way.</span>
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>

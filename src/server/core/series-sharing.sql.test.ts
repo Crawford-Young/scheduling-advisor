@@ -137,7 +137,7 @@ describe('a rule change and the sessions it replaces', () => {
 
   const PRIVATE_ROW = [STANDING_ID, STANDING_START, 'private', true, false, [note(false)]]
 
-  it('reads the rows its DELETE takes, and plans their stricter parts on their own day', async () => {
+  it('reads every row of the series near the planned days, and plans their stricter parts on their own day', async () => {
     proxy.respond = answers([PRIVATE_ROW, [STANDING_ID, null, 'private', true, true, []]])
     plans(PLANNED_START, NEXT_DAY, undefined)
 
@@ -155,9 +155,18 @@ describe('a rule change and the sessions it replaces', () => {
     ])
     const read = proxy.calls[1]!
     const removal = proxy.calls[6]!
-    expect(read.sql.split(' from "events" where ')[1]).toBe(REMOVED)
+    // Whatever its status, checked in, linked or fixed: a kept row counts too.
+    expect(read.sql.split(' from "events" where ')[1]).toBe(
+      '("events"."series_id" = ? and "events"."user_id" = ? and "events"."start_at" >= ? and "events"."start_at" <= ?)',
+    )
+    // 50 hours either side: as far apart as one date's starts get between two zones.
+    expect(read.params).toEqual([
+      SERIES,
+      USER,
+      '2026-01-04T21:00:00.000Z',
+      '2026-01-10T01:00:00.000Z',
+    ])
     expect(removal.sql).toBe(`delete from "events" where ${REMOVED}`)
-    expect(read.params).toEqual(removal.params)
 
     const inserted = proxy.calls[7]!.params
     // The one planned on the same New York day; the other two take the plan's.

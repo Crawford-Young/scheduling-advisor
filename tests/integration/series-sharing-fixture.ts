@@ -1,7 +1,14 @@
 import { asc, eq } from 'drizzle-orm'
 import { expect } from 'vitest'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, users } from '@/db/schema'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { wallClockToUtc } from '@/lib/series-generation'
 import type { Sharing } from '@/lib/sharing-strictness'
@@ -90,6 +97,8 @@ interface Seeded {
   readonly byHand?: Readonly<Record<number, Partial<EventInsert>>>
   /** Sessions a check-in names, by their day. */
   readonly checkedIn?: readonly number[]
+  /** Sessions a Google link names, by their day: each moved there from the day before. */
+  readonly linked?: readonly number[]
 }
 
 /** The series, two sessions in the past, and the coming weeks as the sweep generates them. */
@@ -97,6 +106,8 @@ export async function seedSeries(seeded: Seeded = {}): Promise<string> {
   // One series at a time: the sweep generates every series its owner has.
   await db.delete(events).where(eq(events.userId, OWNER))
   await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+  // Its links go with it.
+  await db.delete(googleImportCalendars).where(eq(googleImportCalendars.userId, OWNER))
   const { details, ...levels } = { ...FRIENDS, ...seeded.series }
   const filled = {
     userId: OWNER,
@@ -143,7 +154,31 @@ export async function seedSeries(seeded: Seeded = {}): Promise<string> {
       results: [{ itemId: 'warm-up', status: 'done' }],
     })
   }
+  if (seeded.linked !== undefined) await linkSessions(seriesId, seeded.linked)
   return seriesId
+}
+
+/** The series as one imported from Google, where the session on each of `days` was moved to its day. */
+async function linkSessions(seriesId: string, days: readonly number[]): Promise<void> {
+  const calendarId = 'calendar@example.test'
+  const master = 'master-1'
+  await db
+    .insert(googleImportCalendars)
+    .values({ userId: OWNER, calendarId, summary: 'Walks', accessRole: 'owner' })
+  const link = { userId: OWNER, calendarId, etag: '"1"' }
+  await db
+    .insert(googleEventLinks)
+    .values({ ...link, googleEventId: master, kind: 'series', seriesId })
+  for (const day of days) {
+    await db.insert(googleEventLinks).values({
+      ...link,
+      googleEventId: `${master}-${day}`,
+      recurringEventId: master,
+      originalStartAt: at(day - 1, START_HOUR),
+      kind: 'override',
+      eventId: (await sessionOn(seriesId, day)).id,
+    })
+  }
 }
 
 export async function sessionsOf(seriesId: string): Promise<EventRow[]> {

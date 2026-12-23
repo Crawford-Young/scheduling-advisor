@@ -27,6 +27,7 @@ import {
   seedSeries,
   sessionOn,
   sessionsOf,
+  shares,
   sharesOn,
   START_HOUR,
   weekdayOf,
@@ -40,6 +41,12 @@ const PLAIN = 17
 const HAND_TOO = 24
 /** Next to `HAND`, on another weekday: a day read in UTC would hand it `HAND`'s sharing. */
 const DAY_AFTER = 11
+
+const HOUR = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  hourCycle: 'h23',
+})
 
 const ALL = 'friends location description n1 n2'
 
@@ -257,6 +264,80 @@ describe('a rule change that also changes what the series shares', () => {
       [PLAIN]: 'friends location description w1',
       [DAY_AFTER]: ALL,
     })
+  })
+})
+
+/** Why a rule change leaves a session where it is, though it takes no day from the new rule. */
+const KEPT = [
+  { name: 'one with a check-in', seeded: { checkedIn: [HAND] }, row: {} },
+  { name: 'one linked to Google', seeded: { linked: [HAND] }, row: {} },
+  { name: 'one already completed', seeded: {}, row: { status: 'completed' as const } },
+] as const
+
+/** Every session on `day`, first to last: its hour in New York and what it shares. */
+async function rowsOn(seriesId: string, day: number): Promise<string[]> {
+  return (await sessionsOf(seriesId))
+    .filter((row) => dayOf(row.startAt!) === day)
+    .map((row) => `${HOUR.format(row.startAt!)}: ${shares(row)}`)
+}
+
+describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) => {
+  const strict = { visibility: 'private' as const, details: [note('n1', false), note('n2', true)] }
+  const STRICT = 'private location description n2'
+
+  it.each(REBUILDS)('$name: the new one beside it is as private', async ({ rebuild }) => {
+    const seriesId = await seedSeries({ ...seeded, byHand: { [HAND]: { ...strict, ...row } } })
+
+    await rebuild(seriesId)
+
+    expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${STRICT}`, `22: ${STRICT}`])
+    expect(await rowsOn(seriesId, PLAIN)).toEqual([`18: ${ALL}`])
+  })
+
+  it('a new time and a looser level in one save: the new one beside it is as private', async () => {
+    const seriesId = await seedSeries({ ...seeded, byHand: { [HAND]: { ...strict, ...row } } })
+
+    await changeRule(seriesId, { visibility: 'public' })
+
+    expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${STRICT}`, `22: ${STRICT}`])
+    expect(await rowsOn(seriesId, PLAIN)).toEqual(['18: public location description n1 n2'])
+  })
+
+  it.each([
+    ['as the series has it', { visibility: 'friends' as const }, ALL],
+    ['opened up by hand', { visibility: 'public' as const }, 'public location description n1 n2'],
+  ])('%s: the new one beside it takes the series’ sharing', async (_, byHand, own) => {
+    const seriesId = await seedSeries({ ...seeded, byHand: { [HAND]: { ...byHand, ...row } } })
+
+    await changeRule(seriesId)
+
+    expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${ALL}`, `22: ${own}`])
+  })
+})
+
+describe('a fixed session', () => {
+  const byHand = { [HAND]: { fixed: true, visibility: 'private' as const } }
+  const OWN = '22: private location description n1 n2'
+
+  it('holds its day, so a new time puts none beside it', async () => {
+    const seriesId = await seedSeries({ byHand })
+
+    await changeRule(seriesId)
+
+    expect(await rowsOn(seriesId, HAND)).toEqual([OWN])
+  })
+
+  it('in a new zone it holds the day it has there, and the one on its old day is as private', async () => {
+    const seriesId = await seedSeries({ byHand })
+
+    // 22:00 in New York is the next morning in Berlin; 18:00 in Berlin is noon in New York.
+    await changeRule(seriesId, { timeZone: 'Europe/Berlin' })
+
+    expect(await rowsOn(seriesId, HAND)).toEqual([
+      expect.stringMatching(/^1[123]: private location description n1 n2$/),
+      OWN,
+    ])
+    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([])
   })
 })
 

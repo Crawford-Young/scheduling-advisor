@@ -294,9 +294,10 @@ interface CalendarClientProps {
    */
   readonly detailViews?: Readonly<Record<string, readonly DetailView[]>>
   /**
-   * Series id → the series' pattern in words and its link (`buildSeriesLinks`,
-   * built server-side from the person's own series, cybond-specs#46). Feeds the
-   * "Repeats · …" line of an occurrence's popover and edit dialog.
+   * Series id → the series' pattern in words, its link and what it shares
+   * (`buildSeriesLinks`, built server-side from the person's own series,
+   * cybond-specs#46). Feeds the "Repeats · …" line of an occurrence's popover
+   * and edit dialog, and the question an edit of one asks.
    */
   readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
@@ -681,24 +682,25 @@ export function CalendarClient({
     }
     const seriesEdit =
       persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seededFixed)
-    if (seriesEdit === null) {
+    if (persisted === undefined || seriesEdit === null) {
       saveEdit(target, values, seededFixed, persisted, keepDraft)
       return
     }
-    const weekday = variantWeekday(target.id, persisted!.start, (zone) =>
-      fitsOneWeekday(seriesEdit, persisted!, zone),
+    const weekday = variantWeekday(target.id, persisted.start, (zone) =>
+      fitsOneWeekday(seriesEdit, persisted, zone),
     )
     // The library asked "Edit anyway?" before opening a locked event.
     const allowFixed = target.locked === true ? { allowFixed: true } : {}
-    const loosens = loosensSharing(
-      {
-        visibility: persisted!.visibility,
-        locationVisible: persisted!.locationVisible ?? false,
-        descriptionVisible: persisted!.descriptionVisible ?? false,
-        details: persisted!.details ?? [],
-      },
-      seriesEdit.fields,
-    )
+    // Against the series' sharing, as core measures it, never the edited row's:
+    // that one can be looser or stricter by hand. Without a link, the row's own
+    // is the nearest there is.
+    const sharing = seriesLinkByEvent.get(target.id)?.sharing ?? {
+      visibility: persisted.visibility,
+      locationVisible: persisted.locationVisible ?? false,
+      descriptionVisible: persisted.descriptionVisible ?? false,
+      details: persisted.details ?? [],
+    }
+    const loosens = loosensSharing(sharing, seriesEdit.fields)
     void seriesScope
       .ask({ title: target.title, action: 'edit', weekday, loosens })
       .then((scope) => {

@@ -33,6 +33,7 @@ import {
   sessionsOf,
   shares,
   START_HOUR,
+  weekdayOf,
 } from './series-sharing-fixture'
 
 const HOUR_MS = 3_600_000
@@ -43,9 +44,12 @@ const HAND = 10
 const OPENED = 17
 const FIXED = 24
 const CHECKED_IN = 31
+/** Set as private as `HAND`, and left in place by a new time. */
+const CHECKED_IN_HAND = 38
+const LINKED_HAND = 45
 /** The last day already generated when the sweep has more to do, and one after it. */
-const GENERATED_TO = 40
-const NEWLY_GENERATED = 45
+const GENERATED_TO = 46
+const NEWLY_GENERATED = 52
 /** Fewer than the eight weeks generated ahead, and more than the days before `GENERATED_TO`. */
 const MANY_SESSIONS = 50
 
@@ -86,6 +90,13 @@ async function saveSeries(seriesId: string, change: Record<string, unknown>): Pr
   expect(await updateSeriesFor(OWNER, { id: seriesId, ...change })).toHaveProperty('data')
 }
 
+/** What is set by hand on `HAND` and the two kept ones: stricter than `BEFORE` in these parts. */
+const BY_HAND = {
+  visibility: 'private' as const,
+  locationVisible: false,
+  details: [note('n1', false), note('n2', false)],
+}
+
 interface Path {
   readonly path: string
   readonly write: (seriesId: string, change: SharingChange) => Promise<void>
@@ -106,6 +117,31 @@ const PATHS: readonly Path[] = [
     path: 'an /events save with a new time',
     write: (seriesId, change) =>
       saveSeries(seriesId, { ...change, startMinutes: NEW_START_MINUTES }),
+  },
+  {
+    path: 'an /events save with a new time in another zone',
+    write: (seriesId, change) =>
+      saveSeries(seriesId, {
+        ...change,
+        startMinutes: NEW_START_MINUTES,
+        // 22:00 in New York is already the next day there.
+        timeZone: 'Europe/Berlin',
+      }),
+  },
+  {
+    path: 'an /events save with a new time and a weekday with its own blocks',
+    write: (seriesId, change) =>
+      saveSeries(seriesId, {
+        ...change,
+        startMinutes: NEW_START_MINUTES,
+        // The other way round from the series' own.
+        dayVariants: [
+          {
+            weekday: weekdayOf(HAND),
+            details: change.details.map((block) => ({ ...block, shared: !block.shared })),
+          },
+        ],
+      }),
   },
   {
     // It sends no sharing of its own: it follows a save that did.
@@ -159,11 +195,25 @@ function sharesMore(row: Sharing, series: Sharing): boolean {
   )
 }
 
-/** The sessions sharing more than their series does, by day. */
+/** The sessions sharing more than their series does on their weekday, by day. */
 async function looserThanSeries(seriesId: string): Promise<string[]> {
   const series = await seriesRow(seriesId)
   return (await sessionsOf(seriesId))
-    .filter((row) => sharesMore(row, series))
+    .filter((row) => {
+      const weekday = weekdayOf(dayOf(row.startAt!))
+      const own = series.dayVariants.find((variant) => variant.weekday === weekday)?.details
+      return sharesMore(row, { ...series, details: own ?? series.details })
+    })
+    .map((row) => `day ${dayOf(row.startAt!)}: ${shares(row)}`)
+}
+
+/** The sessions sharing more than one a person made more private on the same day. */
+async function looserThanByHand(seriesId: string): Promise<string[]> {
+  // The parts `BEFORE` did not share were not made stricter by hand.
+  const byHand = { ...BY_HAND, descriptionVisible: true, details: [note('n1', false)] }
+  const days = [HAND, CHECKED_IN_HAND, LINKED_HAND]
+  return (await sessionsOf(seriesId))
+    .filter((row) => days.includes(dayOf(row.startAt!)) && sharesMore(row, byHand))
     .map((row) => `day ${dayOf(row.startAt!)}: ${shares(row)}`)
 }
 
@@ -173,16 +223,15 @@ async function seedMixed(): Promise<string> {
     series: BEFORE,
     byHand: {
       [PAST]: { visibility: 'public' },
-      [HAND]: {
-        visibility: 'private',
-        locationVisible: false,
-        details: [note('n1', false), note('n2', false)],
-      },
+      [HAND]: BY_HAND,
+      [CHECKED_IN_HAND]: BY_HAND,
+      [LINKED_HAND]: BY_HAND,
       // Only the level: a save leaves a part it does not make stricter as the person set it.
       [OPENED]: { visibility: 'public' },
       [FIXED]: { fixed: true },
     },
-    checkedIn: [CHECKED_IN],
+    checkedIn: [CHECKED_IN, CHECKED_IN_HAND],
+    linked: [LINKED_HAND],
   })
 }
 
@@ -199,6 +248,7 @@ describe('sessions share no more than their series', () => {
     expect((await sessionsOf(seriesId)).length).toBeGreaterThan(MANY_SESSIONS)
     await sessionOn(seriesId, NEWLY_GENERATED)
     expect(await looserThanSeries(seriesId)).toEqual([])
+    expect(await looserThanByHand(seriesId)).toEqual([])
 
     const hand = await sessionOn(seriesId, HAND)
     expect({

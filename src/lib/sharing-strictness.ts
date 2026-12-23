@@ -7,11 +7,16 @@ import type { Visibility } from '@/lib/schemas/visibility'
 /** Loosest first: a level's place is its strictness. */
 const LOOSEST_FIRST: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
 
-/** What decides how much of an event another person sees. */
-export interface Sharing {
+/** What a series or an event shares, its blocks by id without their content. */
+export interface SharedParts {
   readonly visibility: Visibility
   readonly locationVisible: boolean
   readonly descriptionVisible: boolean
+  readonly details: readonly Pick<DetailBlock, 'id' | 'shared'>[]
+}
+
+/** What decides how much of an event another person sees. */
+export interface Sharing extends SharedParts {
   readonly details: readonly DetailBlock[]
 }
 
@@ -81,7 +86,7 @@ export function keepHandCuts<T extends Sharing>(row: Sharing, before: Sharing, p
  * Whether `change` shares any part more than `before` did. A block only one of
  * the two has is neither: no session has it unshared by hand.
  */
-export function loosensSharing(before: Sharing, change: Partial<Sharing>): boolean {
+export function loosensSharing(before: SharedParts, change: Partial<SharedParts>): boolean {
   const unshared = new Set(before.details.filter((block) => !block.shared).map(({ id }) => id))
   return (
     (change.visibility !== undefined && isStricter(before.visibility, change.visibility)) ||

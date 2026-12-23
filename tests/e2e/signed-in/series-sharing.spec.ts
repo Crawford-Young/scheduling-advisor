@@ -505,7 +505,7 @@ test('"All in series" sharing more says so, and leaves the session made more pri
 
   const question = page.getByRole('alertdialog', { name: 'This event repeats' })
   await expect(question).toHaveAccessibleDescription(
-    /Sessions you made more private stay that way\.$/,
+    /Sessions that are more private stay that way\.$/,
   )
   await question.getByRole('button', { name: 'All in series' }).click()
   await expectSeries(owner, { visibility: 'public' })
