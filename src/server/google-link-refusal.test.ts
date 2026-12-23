@@ -306,6 +306,33 @@ describe('withGoogleRefusal', () => {
     expect(response.headers.get('location')).toBe(`${ORIGIN}/login?callbackUrl=%2Fevents`)
   })
 
+  it('keeps only the origin of an AUTH_URL that has a path', async () => {
+    vi.stubEnv('AUTH_URL', 'https://app.example.test/api/auth')
+    const request = callback(false, {
+      origin: INTERNAL_ORIGIN,
+      callbackUrl: [
+        '__Secure-authjs.callback-url',
+        encodeURIComponent('https://app.example.test/events'),
+      ],
+    })
+
+    const response = await withGoogleRefusal(refusing())(request)
+
+    expect(response.headers.get('location')).toBe(
+      'https://app.example.test/login?callbackUrl=%2Fevents',
+    )
+  })
+
+  it('lands on an AUTH_URL that is plain http', async () => {
+    vi.stubEnv('AUTH_URL', 'http://localhost:3000')
+
+    const response = await withGoogleRefusal(refusing())(
+      callback(false, { origin: INTERNAL_ORIGIN }),
+    )
+
+    expect(response.headers.get('location')).toBe('http://localhost:3000/login')
+  })
+
   it('ignores a callback-url cookie on the served address when AUTH_URL names another origin', async () => {
     vi.stubEnv('AUTH_URL', ORIGIN)
     const request = callback(false, {
@@ -369,9 +396,10 @@ describe('withGoogleRefusal', () => {
     },
   )
 
-  // Auth.js would not start on a value that is no http(s) URL; the landing
-  // keeps to the request's origin rather than fail. An empty AUTH_URL is unset
-  // to Auth.js too, and NEXTAUTH_URL is not read behind it (`??`).
+  // `authOrigin` deliberately falls back to the request's origin for any
+  // non-http(s) or unparseable value, which is stricter than Auth.js (it takes
+  // an ftp:// one); Google rejects such redirect URIs anyway. An empty AUTH_URL
+  // is unset to Auth.js too, and NEXTAUTH_URL is not read behind it (`??`).
   it.each([
     ['not a url', undefined],
     ['mailto:team@example.test', undefined],
