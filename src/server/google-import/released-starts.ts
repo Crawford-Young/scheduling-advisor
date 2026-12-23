@@ -1,0 +1,83 @@
+// Google Calendar import (cybond-specs#44): what a series Google ended still
+// fills, for the sweep and a rule edit in Cybond (#900). Server-only: it takes
+// the caller's `userId`. The sync's own read is `readReleasedKept` (sync.ts).
+import { and, eq, exists, gt, isNotNull, isNull, ne, or } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
+import { db } from '@/db'
+import { checkIns, events, googleEventLinks } from '@/db/schema'
+import { DESELECTED_ETAG } from '@/lib/google-import'
+
+const released = alias(googleEventLinks, 'released')
+const override = alias(googleEventLinks, 'override')
+
+/** The released master links of the meeting a series master imports: one user, one iCalUID. */
+const endedCopy = and(
+  eq(released.userId, googleEventLinks.userId),
+  eq(released.icalUid, googleEventLinks.icalUid),
+  eq(released.kind, 'series'),
+  isNotNull(released.releasedAt),
+  ne(released.etag, DESELECTED_ETAG),
+  ne(released.seriesId, googleEventLinks.seriesId),
+)
+
+/** Adds each row's start to its series' set in `into`. */
+export function addStarts(
+  into: Map<string, Set<number>>,
+  rows: readonly { readonly seriesId: string | null; readonly startAt: Date | null }[],
+): void {
+  for (const { seriesId, startAt } of rows) {
+    if (seriesId === null || startAt === null) continue
+    into.set(seriesId, (into.get(seriesId) ?? new Set<number>()).add(startAt.getTime()))
+  }
+}
+
+/**
+ * By imported series id, where the upcoming rows an ended copy of its meeting
+ * left behind stand: the ended series' own rows and its checked-in ones, out of
+ * any series now. `fixed` reads the fixed ones alone, which hold their whole day.
+ */
+export function releasedRowStarts(userId: string, only?: 'fixed') {
+  const checkedIn = db
+    .select({ id: checkIns.id })
+    .from(checkIns)
+    .where(
+      and(
+        eq(checkIns.userId, events.userId),
+        eq(checkIns.eventId, events.id),
+        eq(checkIns.seriesId, released.seriesId),
+      ),
+    )
+  return db
+    .select({ seriesId: googleEventLinks.seriesId, startAt: events.startAt })
+    .from(googleEventLinks)
+    .innerJoin(released, endedCopy)
+    .innerJoin(
+      events,
+      and(
+        eq(events.userId, googleEventLinks.userId),
+        gt(events.startAt, new Date()),
+        or(eq(events.seriesId, released.seriesId), and(isNull(events.seriesId), exists(checkedIn))),
+        only === 'fixed' ? eq(events.fixed, true) : undefined,
+      ),
+    )
+    .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
+}
+
+/** By imported series id, the original slots of the overrides an ended copy of its meeting kept. */
+export function releasedOverrideSlots(userId: string) {
+  return db
+    .select({ seriesId: googleEventLinks.seriesId, startAt: override.originalStartAt })
+    .from(googleEventLinks)
+    .innerJoin(released, endedCopy)
+    .innerJoin(
+      override,
+      and(
+        eq(override.userId, released.userId),
+        eq(override.calendarId, released.calendarId),
+        eq(override.recurringEventId, released.googleEventId),
+        eq(override.kind, 'override'),
+        isNull(override.releasedAt),
+      ),
+    )
+    .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
+}

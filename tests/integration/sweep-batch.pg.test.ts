@@ -60,8 +60,11 @@ const LATER_DAYS = 3
 /** The statement-count case's later sweep: one day on, no Monday slot enters the window. */
 const NEXT_DAY = 1
 const SERIES_COUNTS = [1, 5, 20] as const
-/** Series read, window rows, imported skip slots, kept instance starts, one write. */
-const SWEEP_STATEMENTS = 5
+/**
+ * Series read, window rows, imported skip slots, kept instance starts, one write,
+ * and what an ended copy of a meeting still fills: fixed rows, all rows, override slots.
+ */
+const SWEEP_STATEMENTS = 8
 const MONDAY = 1
 const TUESDAY = 2
 const WEDNESDAY = 3

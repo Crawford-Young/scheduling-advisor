@@ -43,6 +43,7 @@ import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
 import { logger } from '@/lib/logger'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { updateSeriesFor } from '@/server/core/series'
+import { generateEvents } from '@/server/generation'
 import {
   ADOPT_SETTLE_MS,
   MAX_ADOPTIONS_PER_RUN,
@@ -2922,6 +2923,97 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           await held()
         })
       }
+
+      describe('in a later sweep and a rule edit in Cybond (#900)', () => {
+        /** Past the new series' generation mark, inside a sweep two weeks on. */
+        const BEYOND_FIXED = '2027-03-08T12:00:00Z'
+        const BEYOND_CHECKED_IN = '2027-03-10T12:00:00Z'
+        const BEYOND_FREE = '2027-03-05T12:00:00Z'
+        const SWEPT_AT = new Date('2027-01-19T14:00:00Z')
+        const HOURS_3 = 3 * 60 * 60 * 1000
+        const MON_TUE_WED_FRI = [1, 2, 3, 5]
+
+        const hoursAfter = (iso: string): string =>
+          new Date(Date.parse(iso) + HOURS_3).toISOString()
+        const at = async <T>(now: Date, run: () => Promise<T>): Promise<T> => {
+          vi.useFakeTimers({ toFake: ['Date'], now })
+          try {
+            return await run()
+          } finally {
+            vi.useRealTimers()
+          }
+        }
+        /** Moves the row at `from` to `to`: fixed there, or checked in. */
+        const keepAt = async (from: string, to: string, as: 'fixed' | 'checkedIn') => {
+          const [row] = await allAt(from)
+          const startAt = new Date(to)
+          await db
+            .update(events)
+            .set({ startAt, endAt: new Date(startAt.getTime() + 1), fixed: as === 'fixed' })
+            .where(eq(events.id, row!.id))
+          if (as === 'checkedIn')
+            await db.insert(checkIns).values({
+              userId: OWNER,
+              eventId: row!.id,
+              seriesId: row!.seriesId,
+              occurredAt: startAt,
+              results: [],
+            })
+          return row!.id
+        }
+
+        it('the sweep past the new mark leaves a kept row alone: a fixed one all day, a checked-in one at its instant', async () => {
+          await firstSync()
+          const fixed = await keepAt(FIXED_SLOT, hoursAfter(BEYOND_FIXED), 'fixed')
+          const checkedIn = await keepAt(CHECKED_IN_SLOT, BEYOND_CHECKED_IN, 'checkedIn')
+          await endThenImport([shared(GYM, 'gym-b')])
+          const other = (await linkOf('gym-b', OTHER_CAL))!.seriesId
+          expect(await rowsAt(other, BEYOND_FREE)).toBe(0)
+
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+
+          expect(await rowsAt(other, BEYOND_FREE)).toBe(1)
+          expect(await allAt(BEYOND_FIXED)).toEqual([])
+          expect(await allAt(hoursAfter(BEYOND_FIXED))).toEqual([
+            expect.objectContaining({ id: fixed }),
+          ])
+          expect(await allAt(BEYOND_CHECKED_IN)).toEqual([
+            expect.objectContaining({ id: checkedIn }),
+          ])
+        })
+
+        it('a checked-in row moved within its day holds its instant alone: the slot still fills', async () => {
+          await firstSync()
+          await keepAt(CHECKED_IN_SLOT, hoursAfter(BEYOND_CHECKED_IN), 'checkedIn')
+          await endThenImport([shared(GYM, 'gym-b')])
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+          expect(await allAt(BEYOND_CHECKED_IN)).toHaveLength(1)
+        })
+
+        it('a rule edit leaves the kept rows and a kept override’s original slot alone', async () => {
+          await firstSync()
+          await keepAt(FIXED_SLOT, FIXED_SLOT, 'fixed')
+          await keepAt(CHECKED_IN_SLOT, CHECKED_IN_SLOT, 'checkedIn')
+          const override = (await linkOf(OVERRIDE_ID))!
+          await db.update(events).set({ fixed: true }).where(eq(events.id, override.eventId!))
+          await endThenImport([shared(GYM, 'gym-b')])
+          const other = (await linkOf('gym-b', OTHER_CAL))!.seriesId!
+          const original = override.originalStartAt!.toISOString()
+          expect(await linkOf(OVERRIDE_ID)).toMatchObject({ releasedAt: null })
+          expect(await rowsAt(other, original)).toBe(0)
+
+          const edited = await at(LATEST, () =>
+            updateSeriesFor(OWNER, { id: other, weekdays: MON_TUE_WED_FRI }),
+          )
+
+          expect(edited).toHaveProperty('data')
+          expect(await rowsAt(other, FREE_SLOT)).toBe(1)
+          expect(await rowsAt(other, '2027-01-19T12:00:00Z')).toBe(1)
+          expect(await allAt(FIXED_SLOT)).toHaveLength(1)
+          expect(await allAt(CHECKED_IN_SLOT)).toHaveLength(1)
+          expect(await rowsAt(other, original)).toBe(0)
+        })
+      })
     })
 
     describe('a Google delete in one calendar lets the other calendars adopt a copy they skipped (review 4 and 6 Major)', () => {

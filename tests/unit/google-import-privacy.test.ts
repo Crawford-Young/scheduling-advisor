@@ -35,6 +35,7 @@ const TABLE_READERS = [
   'src/db/schema-google-import.test.ts',
   // The sync engine: the slots generation skips, and the run. Its plan (plan.ts)
   // is pure and names neither table.
+  'src/server/google-import/released-starts.ts',
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
   // The picker (refresh, select, list), disconnect (keep or remove) and Restore,
@@ -55,6 +56,7 @@ const TABLE_READERS = [
 /** The readers the scan must find reading, so it cannot quietly go empty. */
 const KNOWN_READERS = [
   'src/db/schema.ts',
+  'src/server/google-import/released-starts.ts',
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
   'src/server/google-import/manage.ts',

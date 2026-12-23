@@ -14,6 +14,12 @@ const mockLinkWhere = vi.hoisted(() => vi.fn())
 const mockFrom = vi.hoisted(() =>
   vi.fn(() => ({ innerJoin: mockInnerJoin, leftJoin: mockLeftJoin, where: mockLinkWhere })),
 )
+const mockReleasedRows = vi.hoisted(() => vi.fn().mockResolvedValue([]))
+vi.mock('./released-starts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./released-starts')>()),
+  releasedRowStarts: mockReleasedRows,
+  releasedOverrideSlots: vi.fn().mockResolvedValue([]),
+}))
 vi.mock('@/db', () => ({ db: { select: vi.fn(() => ({ from: mockFrom })) } }))
 
 import { sql, type SQL } from 'drizzle-orm'
