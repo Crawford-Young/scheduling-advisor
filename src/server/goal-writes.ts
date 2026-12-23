@@ -1,8 +1,8 @@
-import { and, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { NeonHttpDatabase } from 'drizzle-orm/neon-http'
 import type * as schema from '@/db/schema'
-import { goalTargets, goals, measures } from '@/db/schema'
+import { goalSeriesLinks, goalTargets, goals, measureEntries, measures } from '@/db/schema'
 import type { GoalKind, MeasureKey } from '@/lib/schemas/goals'
 
 // A plain module (never 'use server'): the multi-row goal writes. It takes
@@ -323,4 +323,66 @@ export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise
     throw error
   }
   return true
+}
+
+/**
+ * True for a measure nothing refers to: no entry, no target of any goal
+ * (archived ones too), and no habit link whose check-in asks for it. Read by
+ * the "Unused measures" list and by the delete itself, so both mean the same.
+ */
+export function unusedMeasure(db: GoalWriteDb): SQL | undefined {
+  const one = { one: sql`1` }
+  return and(
+    notExists(
+      db
+        .select(one)
+        .from(measureEntries)
+        .where(
+          and(
+            eq(measureEntries.measureId, measures.id),
+            eq(measureEntries.userId, measures.userId),
+          ),
+        ),
+    ),
+    notExists(
+      db
+        .select(one)
+        .from(goalTargets)
+        .where(
+          and(eq(goalTargets.measureId, measures.id), eq(goalTargets.userId, measures.userId)),
+        ),
+    ),
+    notExists(
+      db
+        .select(one)
+        .from(goalSeriesLinks)
+        // By measure alone, as its FK is: that FK nulls whatever row it finds.
+        .where(eq(goalSeriesLinks.promptMeasureId, measures.id)),
+    ),
+  )
+}
+
+export type DeleteMeasureOutcome = 'deleted' | 'in-use' | 'not-found'
+
+/**
+ * Deletes the caller's measure only while it is unused. The row is locked by
+ * its own statement first: deleting a measure cascades to its entries, and a
+ * lone DELETE that waited for an entry being logged would go on with the "no
+ * entries" it read before the wait. After the lock, the DELETE reads afresh,
+ * and an entry logged later finds no measure to point at.
+ */
+export async function deleteUnusedMeasure(
+  db: GoalWriteDb,
+  { userId, measureId }: { readonly userId: string; readonly measureId: string },
+): Promise<DeleteMeasureOutcome> {
+  const owned = and(eq(measures.id, measureId), eq(measures.userId, userId))
+  const [locked, deleted] = await db.batch([
+    db.select({ id: measures.id }).from(measures).where(owned).for('update'),
+    db
+      .delete(measures)
+      .where(and(owned, unusedMeasure(db)))
+      .returning({ id: measures.id }),
+  ])
+  if (locked.length === 0) return 'not-found'
+  return deleted.length === 0 ? 'in-use' : 'deleted'
 }

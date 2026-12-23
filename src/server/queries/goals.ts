@@ -19,6 +19,7 @@ import type { StatusEntry, StatusGoal, StatusTarget } from '@/lib/goals/status'
 import { MS_PER_DAY } from '@/lib/iso-date'
 import { MAX_ENTRIES_READ, type GoalKind } from '@/lib/schemas/goals'
 import { DEFAULT_UNIT_PREFS, type MeasureDimension, type UnitPrefs } from '@/lib/units'
+import { unusedMeasure } from '@/server/goal-writes'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // Plain module, not `'use server'`: called from server components only.
@@ -444,6 +445,17 @@ export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
     .select(measureColumns)
     .from(measures)
     .where(eq(measures.userId, userId))
+    .orderBy(asc(measures.name))
+}
+
+/** The caller's measures that no goal and no entry refers to: the ones they may delete. */
+export async function getUnusedMeasures(): Promise<OwnerMeasureSummary[]> {
+  const userId = await sessionUserId()
+  if (userId === null) return []
+  return db
+    .select(measureColumns)
+    .from(measures)
+    .where(and(eq(measures.userId, userId), unusedMeasure(db)))
     .orderBy(asc(measures.name))
 }
 
