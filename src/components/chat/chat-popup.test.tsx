@@ -350,6 +350,11 @@ describe('ChatPopup', () => {
         '[&>div:first-child]:bg-surface-raised',
         // The panel does not clip, so the bar follows its rounded corners.
         '[&>div:first-child]:rounded-t-[inherit]',
+        // Room between the 32px buttons' 44px tap areas with a mouse from md.
+        'md:not-pointer-coarse:[&>div:first-child>div:last-child]:gap-2.5',
+        // Close's library hover is the bar's own fill, and its box is 36px.
+        '[&>div:first-child>div:last-child>button:last-child]:hover:bg-accent',
+        '[&>div:first-child>div:last-child>button:last-child]:after:size-11',
       )
       expect(panel).not.toHaveClass('bg-background')
       const header = panel.firstElementChild as HTMLElement
@@ -1080,7 +1085,7 @@ describe('ChatPopup', () => {
       await act(async () => {
         deliverOld(null)
       })
-      expect(screen.getByRole('status', { name: 'Loading chat' })).toBeInTheDocument()
+      expect(screen.getByText('Loading chat')).toBeInTheDocument()
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
       await act(async () => {
         deliverNew(null)
@@ -1274,14 +1279,14 @@ describe('ChatPopup', () => {
       await waitFor(() => expect(composer()).toHaveFocus())
     })
 
-    it('focuses a control inside the panel when there is no composer (no tokens left)', async () => {
+    it('focuses Close, which opens no tooltip, when there is no composer (no tokens left)', async () => {
       getTokenBalanceActionMock.mockResolvedValue(0)
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
       expect(screen.queryByRole('textbox', { name: 'Message Cy' })).not.toBeInTheDocument()
-      const panel = screen.getByTestId('chat-popup-panel')
-      await waitFor(() => expect(panel).toContainElement(document.activeElement as HTMLElement))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Close panel' })).toHaveFocus())
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     })
 
     it('returns focus to the fab when the panel is closed with its close button', async () => {
@@ -1586,7 +1591,7 @@ describe('ChatPopup', () => {
       render(<ChatPopup />)
       openFab()
 
-      expect(screen.getByRole('status', { name: 'Loading chat' })).toBeInTheDocument()
+      expect(screen.getByText('Loading chat')).toBeInTheDocument()
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
 
       await act(async () => {
@@ -1594,7 +1599,7 @@ describe('ChatPopup', () => {
       })
 
       await waitFor(() => {
-        expect(screen.queryByRole('status', { name: 'Loading chat' })).not.toBeInTheDocument()
+        expect(screen.queryByText('Loading chat')).not.toBeInTheDocument()
       })
       expect(screen.getByTestId('chat-surface')).toBeInTheDocument()
     })

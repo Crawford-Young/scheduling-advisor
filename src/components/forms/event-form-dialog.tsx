@@ -1448,8 +1448,13 @@ export function EventFormDialog({
 
             {freq === 'weekly' && (
               // 32px pills with a 44px hit area: gap-3 lets the overhangs meet.
-              // -mr-1 finds the 296px row its last 3px at a 375px screen.
-              <div className="-mr-1 flex flex-wrap gap-3" role="group" aria-label="Repeat days">
+              // -mr-1 finds the 296px row its last 3px at a 375px screen. Narrower
+              // screens take gap-2: the overhangs overlap by 4px, but the week stays a row.
+              <div
+                className="-mr-1 flex flex-wrap gap-3 max-[374px]:gap-2"
+                role="group"
+                aria-label="Repeat days"
+              >
                 {WEEKDAYS.map((day) => (
                   <button
                     key={day}

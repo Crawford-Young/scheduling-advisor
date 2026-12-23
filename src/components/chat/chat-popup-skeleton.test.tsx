@@ -6,9 +6,11 @@ import { ChatPopupSkeleton } from './chat-popup-skeleton'
 describe('ChatPopupSkeleton', () => {
   it('says the chat is loading, its shapes hidden from assistive tech', () => {
     render(<ChatPopupSkeleton />)
-    const status = screen.getByRole('status', { name: 'Loading chat' })
-    expect(status.children).toHaveLength(1)
-    expect(status.firstElementChild).toHaveAttribute('aria-hidden', 'true')
+    const status = screen.getByRole('status')
+    // Text, not a label: a live region announces its content.
+    expect(status).toHaveTextContent(/^Loading chat$/)
+    expect(status.children).toHaveLength(2)
+    expect(status.lastElementChild).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('draws bubbles on both sides over a composer bar', () => {

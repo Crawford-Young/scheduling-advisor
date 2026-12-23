@@ -49,6 +49,8 @@ const PANEL_ID = 'cy-chat-panel'
 const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11 pointer-coarse:size-11', HIT_AREA_CLASS)
 const NEW_CHAT_LABEL = 'New chat'
 const EXPAND_LABEL = 'Expand to full chat'
+// The library's own name for ChatPanel's Close button.
+const CLOSE_LABEL = 'Close panel'
 // ChatPanel gives its header row (the panel's first child) no class of its own,
 // nor the row's last child, which holds the actions and then Close: the panel's
 // class reaches them. The bar sits a step above the panel and follows its
@@ -121,7 +123,8 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // The lib ChatPanel only marks itself inert while closed and closes on
   // Escape; it moves no focus. The fab unmounts while the panel is open, so
   // focus goes into the panel once its content has loaded (the composer, or
-  // the first header control when there is none) and back to the fab on close.
+  // Close when there is none: it has no tooltip to open) and back to the fab on
+  // close.
   // A remounted surface (New chat) takes focus again, so surfaceKey is a dependency.
   const isPhoneRef = React.useRef(isPhone)
   React.useEffect(() => {
@@ -134,7 +137,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       const panel = document.getElementById(PANEL_ID)
       const target =
         panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ??
-        panel?.querySelector<HTMLElement>('button')
+        panel?.querySelector<HTMLElement>(`button[aria-label="${CLOSE_LABEL}"]`)
       target?.focus()
       return
     }

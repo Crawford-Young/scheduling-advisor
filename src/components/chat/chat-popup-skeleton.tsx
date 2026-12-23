@@ -16,7 +16,8 @@ const BUBBLE_CLASSES = [
 /** The chat popup's shape while its conversation loads: bubble rows over a composer bar. */
 export function ChatPopupSkeleton(): React.JSX.Element {
   return (
-    <div role="status" aria-label={LOADING_LABEL} className="h-full">
+    <div role="status" className="h-full">
+      <span className="sr-only">{LOADING_LABEL}</span>
       <div aria-hidden="true" className="flex h-full flex-col">
         <div className="min-h-0 flex-1 space-y-4 overflow-hidden p-4">
           {BUBBLE_CLASSES.map((shape) => (
