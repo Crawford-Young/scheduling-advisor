@@ -120,8 +120,10 @@ describe('OfficialTemplateBrowser: search count', () => {
     await userEvent.type(search, 'passport')
     expect(status).toHaveTextContent(/^1 template found$/)
     await userEvent.clear(search)
-    await userEvent.type(search, 'strength')
-    expect(status).toHaveTextContent(/^\d+ templates? found$/)
+    await userEvent.type(search, 'fitness')
+    const found = screen.getAllByRole('listitem').length
+    expect(found).toBeGreaterThan(1)
+    expect(status).toHaveTextContent(new RegExp(`^${found} templates found$`))
     await userEvent.clear(search)
     await userEvent.type(search, ' ')
     expect(status).toBeEmptyDOMElement()
@@ -129,6 +131,12 @@ describe('OfficialTemplateBrowser: search count', () => {
 })
 
 describe('OfficialTemplateBrowser: preview', () => {
+  it('opens with focus on Close', async () => {
+    renderBrowser()
+    const dialog = await openPreview()
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus()
+  })
+
   it('shows everything the template adds, and where Use goes', async () => {
     renderBrowser(['Yoga mat'])
     const dialog = await openPreview()

@@ -238,7 +238,8 @@ function TemplatePreview({
 
   return (
     <>
-      <DialogHeader>
+      {/* The side padding keeps the text clear of Close and its focus ring. */}
+      <DialogHeader className="px-8 sm:pl-0">
         <DialogTitle>{template.name}</DialogTitle>
         <DialogDescription>
           {`${template.title} · ${lengthText(template)} · ${colorName(knownColor(template.color))}`}
