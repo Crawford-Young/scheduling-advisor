@@ -64,6 +64,20 @@ describe('Auth.js callbacks.signIn', () => {
     await expect(callbacks().signIn!({ user: { email: 'Maya@example.com' } })).resolves.toBe(true)
     expect(mocks.grantCompIfListed).toHaveBeenCalledWith('Maya@example.com', mocks.compedEmails)
   })
+
+  it('allows the sign-in only after the comp has finished', async () => {
+    const order: string[] = []
+    // The comp finishes a tick late, so a call that is not awaited shows.
+    mocks.grantCompIfListed.mockImplementationOnce(async (): Promise<void> => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      order.push('comp')
+    })
+
+    await callbacks().signIn!({ user: { email: 'maya@example.com' } })
+    order.push('allowed')
+
+    expect(order).toEqual(['comp', 'allowed'])
+  })
 })
 
 describe('Auth.js events', () => {
@@ -81,9 +95,32 @@ describe('Auth.js events', () => {
     expect(order).toEqual(['username', 'promotions'])
   })
 
+  it('createUser grants the comp at once, last, on the new account’s own email', async () => {
+    const order: string[] = []
+    // Each step finishes a tick late, so a step that is not awaited shows.
+    const step = (name: string) => async (): Promise<void> => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      order.push(name)
+    }
+    mocks.assignDefaultUsername.mockImplementationOnce(step('username'))
+    mocks.grantSignupPromotions.mockImplementationOnce(step('promotions'))
+    mocks.grantCompIfListed.mockImplementationOnce(step('comp'))
+
+    await events().createUser!({
+      user: { id: 'user-1', name: 'Maya', email: 'Maya@example.com' },
+    })
+
+    expect(mocks.grantCompIfListed).toHaveBeenCalledExactlyOnceWith(
+      'Maya@example.com',
+      mocks.compedEmails,
+    )
+    expect(order).toEqual(['username', 'promotions', 'comp'])
+  })
+
   it('createUser grants nothing without a user id', async () => {
-    await events().createUser!({ user: { name: 'Maya' } })
+    await events().createUser!({ user: { name: 'Maya', email: 'maya@example.com' } })
     expect(mocks.grantSignupPromotions).not.toHaveBeenCalled()
+    expect(mocks.grantCompIfListed).not.toHaveBeenCalled()
   })
 
   it('signIn heals unfinished grants for the signed-in user', async () => {

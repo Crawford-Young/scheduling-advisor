@@ -544,6 +544,94 @@ describe('redeemPromotionCode', () => {
   })
 })
 
+// How long a redeem takes follows the number of statements it runs (one per
+// store call), so every "not valid" answer must run the same sequence, or the
+// timing tells which codes exist.
+describe('redeeming a code that is not valid costs the same whatever the reason', () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+  const codeDeal = (overrides: Partial<FakePromotion> = {}): FakePromotion =>
+    deal({ id: 'p-code', kind: 'code', code: 'LAUNCH', ...overrides })
+
+  interface StoreCall {
+    readonly method: string
+    readonly args: readonly unknown[]
+  }
+
+  /** Records every store call, in order, into `calls`. */
+  function recorded(store: PromotionStore): { store: PromotionStore; calls: StoreCall[] } {
+    const calls: StoreCall[] = []
+    const wrapped = Object.fromEntries(
+      Object.entries(store).map(([method, run]) => [
+        method,
+        (...args: unknown[]) => {
+          calls.push({ method, args })
+          return (run as (...a: unknown[]) => unknown)(...args)
+        },
+      ]),
+    ) as unknown as PromotionStore
+    return { store: wrapped, calls }
+  }
+
+  async function methodsForUnknownCode(): Promise<string[]> {
+    const fake = fakeStore([codeDeal()])
+    const { store, calls } = recorded(fake.store)
+    const service = createPromotionService(store)
+
+    await expect(service.redeemPromotionCode('u1', 'nope')).resolves.toBe('not_available')
+    expect(fake.grants).toEqual([])
+    expect(fake.ledger).toEqual([])
+    return calls.map((call) => call.method)
+  }
+
+  it.each([
+    ['not started', { startsAt: NOW + 1 }],
+    ['ended', { endsAt: NOW }],
+    ['over its cap', { maxGrants: 1 }],
+  ] as const)('a code that is %s runs the same store calls as an unknown one', async (_, state) => {
+    const fake = fakeStore([codeDeal(state)])
+    const { store, calls } = recorded(fake.store)
+    const service = createPromotionService(store)
+    // Takes the one slot of the capped deal; refused by the window otherwise.
+    await service.redeemPromotionCode('u0', 'LAUNCH')
+    calls.length = 0
+
+    await expect(service.redeemPromotionCode('u1', 'LAUNCH')).resolves.toBe('not_available')
+
+    expect(calls.map((call) => call.method)).toEqual(await methodsForUnknownCode())
+  })
+
+  it('probes one fixed, well-formed promotion id for every unknown code', async () => {
+    const fake = fakeStore([codeDeal()])
+    const { store, calls } = recorded(fake.store)
+    const service = createPromotionService(store)
+
+    await service.redeemPromotionCode('u1', 'nope')
+    await service.redeemPromotionCode('u2', 'other-code')
+
+    // Every call after the lookup names a promotion: (userId, promotionId, ...).
+    const probed = calls
+      .filter((call) => call.method === 'claim' || call.method === 'grantState')
+      .map((call) => call.args[1])
+    expect(probed.length).toBeGreaterThan(0)
+    expect(new Set(probed).size).toBe(1)
+    // The column is a uuid: anything else is a database error, not a miss.
+    expect(probed[0]).toMatch(UUID)
+    expect(fake.grants).toEqual([])
+  })
+
+  it.each(['claim', 'grantState'] as const)(
+    'answers a failing %s on an unknown code like one on a real code: failed, reported',
+    async (method) => {
+      const fake = fakeStore([codeDeal()])
+      const service = createPromotionService(fake.store)
+      fake.failOnce(method)
+
+      await expect(service.redeemPromotionCode('u1', 'nope')).resolves.toBe('failed')
+      expect(reportError).toHaveBeenCalledTimes(1)
+    },
+  )
+})
+
 describe('getActiveSignupDeal', () => {
   it('is the soonest-ending active signup deal with room under its cap', async () => {
     const fake = fakeStore([
