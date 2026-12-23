@@ -9,6 +9,8 @@ import {
   deleteUser,
   eventsOfUser,
   seedEventsTableUser,
+  seedSeriesOccurrence,
+  setAwakeAllDay,
   setUse24h,
   type EventsTableUser,
 } from '../support/database'
@@ -32,6 +34,16 @@ const test = base.extend<{ readonly seriesUser: EventsTableUser }>({
       const user = await seedEventsTableUser()
       // A 24-hour clock, so the time fields need no AM/PM switch.
       await setUse24h(user.id, true)
+      await setAwakeAllDay(user.id)
+      // The seed stores no session that far ahead, and adding a time makes only its own events.
+      const morning = nextWednesday() + MORNING_HOUR * HOUR_MS
+      await seedSeriesOccurrence(
+        user.id,
+        user.seriesIds.mobility,
+        EVENTS_TABLE_TITLES.mobility,
+        new Date(morning),
+        new Date(morning + MORNING_LENGTH_MIN * MINUTE_MS),
+      )
       const token = await createSession(user.id)
       await context.addCookies([
         { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
@@ -58,6 +70,7 @@ const DAYS_PER_WEEK = 7
 const WEDNESDAY = 3
 // The seeded series runs Monday, Wednesday and Friday at 07:00.
 const MORNING_HOUR = 7
+const MORNING_LENGTH_MIN = 30
 const EVENING_TITLE = 'Evening stretch'
 const EVENING_HOUR = 18
 const EVENING_LENGTH_MIN = 45
@@ -119,7 +132,10 @@ test('a second time added to a series puts both events on its days, and removing
   await save(added)
   await expect
     .poll(() => eventsOn(seriesUser, day), { timeout: SETTLE_TIMEOUT_MS })
-    .toContainEqual([EVENING_TITLE, new Date(day + EVENING_HOUR * HOUR_MS), EVENING_LENGTH_MIN])
+    .toEqual([
+      [EVENTS_TABLE_TITLES.mobility, new Date(day + MORNING_HOUR * HOUR_MS), MORNING_LENGTH_MIN],
+      [EVENING_TITLE, new Date(day + EVENING_HOUR * HOUR_MS), EVENING_LENGTH_MIN],
+    ])
 
   const region = await openCalendar(page, 'day', day)
   await expect(chip(region, EVENTS_TABLE_TITLES.mobility)).toHaveCount(1)
@@ -131,8 +147,8 @@ test('a second time added to a series puts both events on its days, and removing
   await expect
     .poll(async () => (await eventsOn(seriesUser, day)).length, { timeout: SETTLE_TIMEOUT_MS })
     .toBe(1)
-  expect(await eventsOn(seriesUser, day)).toMatchObject([
-    [EVENTS_TABLE_TITLES.mobility, new Date(day + MORNING_HOUR * HOUR_MS)],
+  expect(await eventsOn(seriesUser, day)).toEqual([
+    [EVENTS_TABLE_TITLES.mobility, new Date(day + MORNING_HOUR * HOUR_MS), MORNING_LENGTH_MIN],
   ])
 })
 

@@ -2236,6 +2236,25 @@ export async function setUse24h(userId: string, use24h: boolean): Promise<void> 
     .where(eq(schema.calendarPrefs.userId, userId))
 }
 
+/** Makes a user awake all day, so no event waits behind "Show sleeping hours" (#761). */
+export async function setAwakeAllDay(userId: string): Promise<void> {
+  await db
+    .update(schema.calendarPrefs)
+    .set({ workingHoursStart: 0, workingHoursEnd: MAX_DISPLAY_MINUTES })
+    .where(eq(schema.calendarPrefs.userId, userId))
+}
+
+/** Stores one occurrence of a series' own time, as generation would have. */
+export async function seedSeriesOccurrence(
+  userId: string,
+  seriesId: string,
+  title: string,
+  startAt: Date,
+  endAt: Date,
+): Promise<void> {
+  await db.insert(schema.events).values({ userId, seriesId, title, startAt, endAt })
+}
+
 export interface TemplateGoalRows {
   readonly goals: readonly {
     readonly id: string

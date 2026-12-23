@@ -1000,7 +1000,8 @@ test('merges, by keyboard, series that share a weekday into two times of that da
   await expect(merge).toBeEnabled()
   await merge.press('Enter')
   await expect(dialog).toBeHidden()
-  await expect(titlesOf(page, 'Recurring')).toHaveText([EVENTS_TABLE_TITLES.reading, MERGED_NAME])
+  // Sorted by the next start, and the merged series has made its coming weeks.
+  await expect(titlesOf(page, 'Recurring')).toHaveText([MERGED_NAME, EVENTS_TABLE_TITLES.reading])
 })
 
 test('refuses to merge series that start together on a day, and says why', async ({
