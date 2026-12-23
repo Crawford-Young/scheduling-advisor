@@ -349,9 +349,9 @@ export function officialTemplate(key: unknown): OfficialTemplate | null {
   return OFFICIAL_TEMPLATES.find((candidate) => candidate.key === key) ?? null
 }
 
-/** Lower case, with a phone keyboard's curly apostrophe made straight. */
+/** Lower case without apostrophes, straight or curly: "doctors" finds "Doctor's". */
 function searchText(text: string): string {
-  return text.toLowerCase().replaceAll('’', "'")
+  return text.toLowerCase().replace(/['’]/g, '')
 }
 
 function blockText(block: OfficialTemplateBlock): string {
@@ -359,10 +359,10 @@ function blockText(block: OfficialTemplateBlock): string {
   return [block.label, ...block.items.map((item) => item.text)].join('\n')
 }
 
-/** Whether every word of `query` is in the template's name, title, group or block text. */
+/** Whether every word of `query` is in the template's name, title, group, gear or block text. */
 export function matchesOfficialTemplate(candidate: OfficialTemplate, query: string): boolean {
-  const { name, title, group, build } = candidate
-  const text = searchText([name, title, group, ...build().map(blockText)].join('\n'))
+  const { name, title, group, needs, build } = candidate
+  const text = searchText([name, title, group, ...needs, ...build().map(blockText)].join('\n'))
   return searchText(query)
     .split(/\s+/)
     .every((word) => text.includes(word))

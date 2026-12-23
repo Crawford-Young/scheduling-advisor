@@ -112,11 +112,27 @@ describe('OfficialTemplateBrowser: search', () => {
   })
 })
 
+describe('OfficialTemplateBrowser: search count', () => {
+  it('says how many templates a search leaves, and nothing for a blank one', async () => {
+    renderBrowser()
+    const status = screen.getByRole('status')
+    const search = screen.getByRole('searchbox', { name: 'Search templates' })
+    await userEvent.type(search, 'passport')
+    expect(status).toHaveTextContent(/^1 template found$/)
+    await userEvent.clear(search)
+    await userEvent.type(search, 'strength')
+    expect(status).toHaveTextContent(/^\d+ templates? found$/)
+    await userEvent.clear(search)
+    await userEvent.type(search, ' ')
+    expect(status).toBeEmptyDOMElement()
+  })
+})
+
 describe('OfficialTemplateBrowser: preview', () => {
   it('shows everything the template adds, and where Use goes', async () => {
     renderBrowser(['Yoga mat'])
     const dialog = await openPreview()
-    expect(dialog).toHaveTextContent('Full-body strength · 45 min')
+    expect(dialog).toHaveTextContent('Full-body strength · 45 min · Green')
     expect(dialog).toHaveTextContent('Needs: Dumbbells')
     const template = OFFICIAL_TEMPLATES.find((t) => t.name === DUMBBELL)
     for (const block of template?.build() ?? []) {
@@ -138,10 +154,13 @@ describe('OfficialTemplateBrowser: preview', () => {
     expect(within(await openPreview()).queryByText(/^Needs:/)).toBeNull()
   })
 
-  it('closes on Escape and gives focus back to its Preview button', async () => {
+  it.each([
+    ['its Close button', () => userEvent.click(screen.getByRole('button', { name: 'Close' }))],
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+  ])('closes on %s and gives focus back to its Preview button', async (_how, close) => {
     renderBrowser()
     await openPreview()
-    await userEvent.keyboard('{Escape}')
+    await close()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByRole('button', { name: `Preview ${DUMBBELL}` })).toHaveFocus()
   })

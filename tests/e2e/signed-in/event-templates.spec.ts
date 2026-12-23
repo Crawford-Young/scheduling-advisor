@@ -792,7 +792,9 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
       await expectTapTarget(save)
       await save.click()
       await expect(preview.getByRole('status')).toHaveText('Saved to your templates.')
-      await page.keyboard.press('Escape')
+      const close = preview.getByRole('button', { name: 'Close' })
+      await expectTapTarget(close)
+      await close.click()
       await expect(main.getByRole('button', { name: `Preview ${OFFICIAL_NAME}` })).toBeFocused()
 
       await main.getByRole('link', { name: 'Templates', exact: true }).click()

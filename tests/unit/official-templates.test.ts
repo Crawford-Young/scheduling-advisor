@@ -144,7 +144,11 @@ describe('matchesOfficialTemplate', () => {
     expect(namesMatching('dumbbell passport')).toEqual([])
   })
 
-  it('takes the curly apostrophe a phone keyboard types', () => {
-    expect(namesMatching('doctor’s')).toEqual(["Doctor's visit"])
+  it('matches the gear a template needs', () => {
+    expect(namesMatching('yoga mat')).toEqual(['Full-body stretch'])
+  })
+
+  it.each(["doctor's", 'doctor’s', 'doctors'])('ignores apostrophes, as in %s', (query) => {
+    expect(namesMatching(query)).toEqual(["Doctor's visit"])
   })
 })

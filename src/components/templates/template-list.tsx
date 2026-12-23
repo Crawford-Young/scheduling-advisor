@@ -16,7 +16,6 @@ import {
   Button,
   Input,
   eventColorVariants,
-  type CalendarEventColor,
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { noticeActionError } from '@/lib/action-error-notice'
@@ -32,7 +31,7 @@ import {
   type TemplateFailure,
 } from '@/lib/event-templates'
 import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
-import { knownColor } from './template-color'
+import { colorName, knownColor } from './template-color'
 
 // The Templates page's list (#828, moved from Settings → My templates): the
 // person's own event templates, with New template, and per row Edit (the form
@@ -245,10 +244,6 @@ export function TemplateList({
       />
     </div>
   )
-}
-
-function colorName(color: CalendarEventColor): string {
-  return color.charAt(0).toUpperCase() + color.slice(1)
 }
 
 interface TemplateRowProps {

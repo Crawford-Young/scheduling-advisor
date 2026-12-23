@@ -1,10 +1,11 @@
 'use client'
 import * as React from 'react'
 import Link from 'next/link'
-import { SearchX } from 'lucide-react'
+import { SearchX, X } from 'lucide-react'
 import {
   Button,
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -30,7 +31,7 @@ import {
 } from '@/lib/official-templates'
 import { formatDuration } from '@/lib/units'
 import { cn } from '@/lib/utils'
-import { knownColor } from './template-color'
+import { colorName, knownColor } from './template-color'
 
 // The Browse templates page's list: search, preview, save a copy, use. The save
 // is the person's own `createTemplate`, handed in by the page; Use only opens the
@@ -85,8 +86,11 @@ export function OfficialTemplateBrowser({
           </section>
         )
       })}
-      {/* Always mounted, so a screen reader hears the message arrive. */}
+      {/* Always mounted, so a screen reader hears each result arrive. */}
       <div role="status">
+        {query.trim() !== '' && found.length > 0 && (
+          <p className="sr-only">{`${counted(found.length, 'template').join('')} found`}</p>
+        )}
         {found.length === 0 && (
           <EmptyPanel
             icon={SearchX}
@@ -158,7 +162,10 @@ function OfficialTemplateRow(props: OfficialTemplateProps): React.JSX.Element {
               Preview
             </Button>
           </DialogTrigger>
-          <DialogContent className={DIALOG_GUTTER_CLASS}>
+          {/* Scrolls when the window is shorter than the template (400% zoom). */}
+          <DialogContent
+            className={cn(DIALOG_GUTTER_CLASS, 'max-h-[calc(100dvh-2rem)] overflow-y-auto')}
+          >
             <TemplatePreview {...props} />
           </DialogContent>
         </Dialog>
@@ -233,14 +240,28 @@ function TemplatePreview({
     <>
       <DialogHeader>
         <DialogTitle>{template.name}</DialogTitle>
-        <DialogDescription>{`${template.title} · ${lengthText(template)}`}</DialogDescription>
+        <DialogDescription>
+          {`${template.title} · ${lengthText(template)} · ${colorName(knownColor(template.color))}`}
+        </DialogDescription>
       </DialogHeader>
+      <DialogClose asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="absolute top-2 right-2 size-11"
+          aria-label="Close"
+        >
+          <X aria-hidden="true" />
+        </Button>
+      </DialogClose>
       {missing.length > 0 && <p className="text-foreground text-sm">{needsMarker(missing)}</p>}
       <EventDetailsView views={views} />
-      <p role="status" className="text-foreground text-sm empty:hidden">
+      {/* `empty:sr-only`, not hidden: a region off the page may not be announced when it fills. */}
+      <p role="status" className="text-foreground text-sm empty:sr-only">
         {save === 'saved' && 'Saved to your templates.'}
       </p>
-      <p role="alert" className="text-destructive-text text-sm empty:hidden">
+      <p role="alert" className="text-destructive-text text-sm empty:sr-only">
         {error}
       </p>
       <DialogFooter className="gap-2">
