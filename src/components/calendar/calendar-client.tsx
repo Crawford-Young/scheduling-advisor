@@ -309,13 +309,28 @@ interface CalendarClientProps {
 }
 
 /** Who may see an event, and its location and description. */
-type EventSharing = Pick<AppCalendarEvent, 'visibility' | 'locationVisible' | 'descriptionVisible'>
+interface EventSharing {
+  readonly visibility: Visibility
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+}
+
+/** What a copy shares when its source is unknown: nothing. */
+const SHARES_NOTHING: EventSharing = {
+  visibility: 'private',
+  locationVisible: false,
+  descriptionVisible: false,
+}
 
 /** One Duplicate popover: what reopens it, and the sharing its copy takes. */
 interface Duplicate {
   readonly request: CreateRequest
-  /** Null when the source is not a stored event: the copy takes the defaults. */
-  readonly sharing: EventSharing | null
+  readonly sharing: EventSharing
+}
+
+interface DropDuplicateOnMoveProps {
+  readonly place: string
+  readonly drop: (none: null) => void
 }
 
 /**
@@ -324,13 +339,7 @@ interface Duplicate {
  * reach a later create. The navigator moves without re-rendering this page, so
  * the change is watched from inside its children.
  */
-function DropDuplicateOnMove({
-  place,
-  drop,
-}: {
-  readonly place: string
-  readonly drop: (none: null) => void
-}): null {
+function DropDuplicateOnMove({ place, drop }: DropDuplicateOnMoveProps): null {
   React.useEffect(() => () => drop(null), [place, drop])
   return null
 }
@@ -1045,7 +1054,9 @@ export function CalendarClient({
   // create popover at the same bounds, seeding its fields via `draft`. The
   // popover shows no sharing, so the source's is held here for that create.
   // Pure state (no server write) — persistence happens only if the user submits,
-  // through onEventCreate.
+  // through onEventCreate. A source not in `events` (one just created, whose
+  // stored row has not landed here yet) has no known sharing: its copy shares
+  // nothing.
   function handleEventDuplicate(libEvent: LibraryCalendarEvent): void {
     const source = events.find((e) => e.id === libEvent.id)
     setDuplicate({
@@ -1060,7 +1071,7 @@ export function CalendarClient({
       },
       sharing:
         source === undefined
-          ? null
+          ? SHARES_NOTHING
           : {
               visibility: source.visibility,
               locationVisible: source.locationVisible,

@@ -3072,7 +3072,7 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     })
   })
 
-  it('uses the defaults for a source that is not in state, over an earlier duplicate', async () => {
+  it('shares nothing for a source that is not in state, over an earlier duplicate', async () => {
     const user = setup()
 
     await press(user, 'trigger-duplicate-stored-evt-src')
@@ -3080,7 +3080,11 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     await press(user, 'trigger-duplicate')
     await press(user, 'trigger-create-min')
 
-    expectDefaults(await createdOne(1))
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+    })
     await expectNextDuplicateCarries(user, 2)
   })
 
