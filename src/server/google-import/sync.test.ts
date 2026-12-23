@@ -1063,6 +1063,7 @@ describe('the first sync’s title-and-start match', () => {
           null,
           'America/New_York',
           null,
+          '[]',
         ],
       ],
     })
@@ -1072,12 +1073,20 @@ describe('the first sync’s title-and-start match', () => {
     const [match] = callsMatching(SERIES_MATCH_READ)
     expect(shape(match!.sql)).toBe(
       'select "id", "title", "starts_at", "freq", "weekdays", "day_of_month", "nth_ordinal",' +
-        ' "nth_weekday", "month", "time_zone", "until" from "event_series" where ("event_series"."user_id" = ?' +
-        ' and "event_series"."starts_at" in (?)' +
+        ' "nth_weekday", "month", "time_zone", "until", "slots" from "event_series" where ("event_series"."user_id" = ?' +
+        ' and ("event_series"."starts_at" in (?) or ("event_series"."slots" <> ?' +
+        ' and "event_series"."starts_at" between ? and ?))' +
         ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "event_series"."user_id" and "google_event_links"."series_id" = "event_series"."id")))',
     )
     // Only the master the mapper repeats is a candidate, not the fallback one.
-    expect(match!.params).toEqual([USER, '2026-01-06T14:00:00.000Z'])
+    // A series with extra times may have started up to a week before one of them.
+    expect(match!.params).toEqual([
+      USER,
+      '2026-01-06T14:00:00.000Z',
+      '[]',
+      '2025-12-29T14:00:00.000Z',
+      '2026-01-07T14:00:00.000Z',
+    ])
     // No second series and nothing generated: the link is suppressed with no target.
     expect(callsMatching(/^insert into "event_series"/)).toEqual([])
     expect(planSeriesGeneration).not.toHaveBeenCalled()
@@ -1086,6 +1095,38 @@ describe('the first sync’s title-and-start match', () => {
     )
     expect(linkInsert!.params).toEqual(expect.arrayContaining(['gym', 'suppressed', 'match']))
     expect(JSON.stringify(proxy.calls)).not.toContain(MINE)
+  })
+
+  // cybond-specs#58: the master repeats one of the person's series' extra times.
+  it('suppresses a master that is an extra time of the person’s series', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DAILY_MASTER]))
+    play({
+      claimed: FIRST_RUN,
+      seriesMatches: [
+        [
+          MINE,
+          'Training',
+          '2026-01-06 12:00:00+00',
+          'daily',
+          null,
+          null,
+          null,
+          null,
+          null,
+          'America/New_York',
+          null,
+          '[{"slot":1,"startMinutes":540,"durationMin":30,"title":"Gym"}]',
+        ],
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(/^insert into "event_series"/)).toEqual([])
+    const linkInsert = batchCalls().find((call) =>
+      call.sql.startsWith('insert into "google_event_links"'),
+    )
+    expect(linkInsert!.params).toEqual(expect.arrayContaining(['gym', 'suppressed', 'match']))
   })
 
   it('imports the series when the person’s series has another rule', async () => {
@@ -1105,6 +1146,7 @@ describe('the first sync’s title-and-start match', () => {
           null,
           'America/New_York',
           null,
+          '[]',
         ],
       ],
     })

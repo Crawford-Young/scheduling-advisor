@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   and,
+  between,
   eq,
   gt,
   gte,
@@ -58,7 +59,9 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  FIRST_TIME_WALK_MS,
   seriesMatchKey,
+  seriesTimes,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -355,7 +358,9 @@ async function readMatches(
 /**
  * The first sync's series candidates (#415): the person's series no link of
  * any calendar names, first starting where a listed master the mapper repeats
- * does, by `seriesMatchKey` (the plan compares title and rule).
+ * does, by `seriesMatchKey` (the plan compares title and rule). A series with
+ * extra times (cybond-specs#58) is one candidate per time (`seriesTimes`), so
+ * it is read when it first starts near enough for one of them to.
  */
 async function readSeriesMatches(
   userId: string,
@@ -369,6 +374,8 @@ async function readSeriesMatches(
     if (mapping.kind === 'series') starts.add(mapping.series.startsAt.getTime())
   }
   if (starts.size === 0) return new Map()
+  const first = Math.min(...starts)
+  const last = Math.max(...starts)
   const rows = await db
     .select({
       id: eventSeries.id,
@@ -382,14 +389,26 @@ async function readSeriesMatches(
       month: eventSeries.month,
       timeZone: eventSeries.timeZone,
       until: eventSeries.until,
+      slots: eventSeries.slots,
     })
     .from(eventSeries)
     .where(
       and(
         eq(eventSeries.userId, userId),
-        inArray(
-          eventSeries.startsAt,
-          [...starts].map((ms) => new Date(ms)),
+        or(
+          inArray(
+            eventSeries.startsAt,
+            [...starts].map((ms) => new Date(ms)),
+          ),
+          and(
+            ne(eventSeries.slots, []),
+            between(
+              eventSeries.startsAt,
+              new Date(first - FIRST_TIME_WALK_MS),
+              // Later in its first day than the time a master repeats.
+              new Date(last + MS_PER_DAY),
+            ),
+          ),
         ),
         // A series a link names is an import's, never the person's own.
         notExists(
@@ -405,7 +424,11 @@ async function readSeriesMatches(
         ),
       ),
     )
-  return new Map(rows.map(({ id, ...row }) => [seriesMatchKey(row), id]))
+  return new Map(
+    rows.flatMap(({ id, ...row }) =>
+      seriesTimes(row).map((time) => [seriesMatchKey(time), id] as const),
+    ),
+  )
 }
 
 /**

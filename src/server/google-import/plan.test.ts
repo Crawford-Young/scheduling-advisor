@@ -24,6 +24,7 @@ import {
   needsUidBackfill,
   planSync,
   seriesMatchKey,
+  seriesTimes,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -502,6 +503,64 @@ describe('planSync: the first sync’s series and instance match (#415)', () => 
       const p = planTeam(matchKey('Team sync', INSTANCE_START), { firstSync: false })
       expect(linkOf(p, INSTANCE.id!)).toMatchObject({ kind: 'instance', state: 'active' })
     })
+  })
+})
+
+// cybond-specs#58: Google holds each time of the day as a master of its own.
+describe('seriesTimes', () => {
+  const noon = { slot: 1, startMinutes: 720, durationMin: 30 }
+  /** Mondays, Wednesdays and Fridays at 07:00 New York from Monday 2026-01-05. */
+  const START = new Date('2026-01-05T12:00:00.000Z')
+  const times = (fields: Partial<SeriesRow>) =>
+    seriesTimes(seriesRow('mine', { startsAt: START, ...fields })).map((time) => ({
+      title: time.title,
+      startsAt: time.startsAt?.toISOString() ?? null,
+      freq: time.freq,
+      weekdays: time.weekdays,
+    }))
+  const own = {
+    title: 'Gym',
+    startsAt: START.toISOString(),
+    freq: 'weekly',
+    weekdays: [1, 3, 5],
+  }
+
+  it('is the series alone when it has no extra time', () => {
+    expect(times({ slots: [] })).toEqual([own])
+  })
+
+  it('adds each extra time as a series of its own: its title, days and first start', () => {
+    expect(
+      times({
+        slots: [noon, { ...noon, slot: 2, startMinutes: 360, title: 'Swim', weekdays: [3] }],
+      }),
+    ).toEqual([
+      own,
+      { ...own, startsAt: '2026-01-05T17:00:00.000Z' },
+      { title: 'Swim', startsAt: '2026-01-07T11:00:00.000Z', freq: 'weekly', weekdays: [3] },
+    ])
+  })
+
+  it('keeps the first day for a time before the series’ own start on it', () => {
+    expect(times({ slots: [{ ...noon, startMinutes: 360 }] })[1]!.startsAt).toBe(
+      '2026-01-05T11:00:00.000Z',
+    )
+  })
+
+  it('names some weekdays of a daily series as a weekly rule', () => {
+    expect(
+      times({ freq: 'daily', weekdays: null, slots: [{ ...noon, weekdays: [2] }] })[1],
+    ).toEqual({
+      title: 'Gym',
+      startsAt: '2026-01-06T17:00:00.000Z',
+      freq: 'weekly',
+      weekdays: [2],
+    })
+  })
+
+  it('leaves out the extra times of a series with no first start, or that never run', () => {
+    expect(times({ startsAt: null, slots: [noon] })).toHaveLength(1)
+    expect(times({ slots: [{ ...noon, weekdays: [2] }] })).toEqual([own])
   })
 })
 

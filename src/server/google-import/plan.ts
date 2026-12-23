@@ -27,12 +27,14 @@ import {
   HORIZON_WEEKS,
   MINUTES_PER_HOUR,
   generateSeriesSeeds,
+  localDayStart,
   ruleEditWindow,
   slotEnd,
   wallClockToUtc,
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import { ruleWeekdays } from '@/lib/series-slots'
 import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -380,6 +382,25 @@ const MATCH_END_WALK_MS = 367 * MS_PER_DAY
 /** The last end the walk reads by its days: past it, the day after would overflow a Date. */
 const MAX_WALKED_END_MS = 8.64e15 - 2 * MS_PER_DAY
 
+/** What generation reads of a series besides its rule and time, blank: a match reads only starts. */
+const ONLY_TIMES = {
+  description: null,
+  location: null,
+  color: null,
+  visibility: 'private',
+  locationVisible: false,
+  descriptionVisible: false,
+  tracked: false,
+  weeklyTarget: null,
+  fixed: false,
+  remindMinutesBefore: null,
+  details: [],
+  durationMin: 0,
+  generatedThrough: null,
+  slots: [],
+  dayVariants: [],
+} as const
+
 /**
  * The start of the last occurrence a series' `until` allows (the instant
  * itself when there is none to find), so two rules with the same occurrences
@@ -395,22 +416,8 @@ function lastOccurrenceMs(series: SeriesMatchFields): number | null {
   const seeds = generateSeriesSeeds({
     series: {
       ...series,
-      description: null,
-      location: null,
-      color: null,
-      visibility: 'private',
-      locationVisible: false,
-      descriptionVisible: false,
-      tracked: false,
-      weeklyTarget: null,
-      fixed: false,
-      remindMinutesBefore: null,
-      details: [],
+      ...ONLY_TIMES,
       startMinutes: first.hour * MINUTES_PER_HOUR + first.minute,
-      durationMin: 0,
-      generatedThrough: null,
-      slots: [],
-      dayVariants: [],
     },
     window: {
       from: new Date(Math.max(startsAt.getTime(), until.getTime() - MATCH_END_WALK_MS)),
@@ -418,6 +425,42 @@ function lastOccurrenceMs(series: SeriesMatchFields): number | null {
     },
   })
   return seeds.at(-1)?.startAt.getTime() ?? until.getTime()
+}
+
+/** How far past its series' first day a weekly time first runs, at most, DST included. */
+export const FIRST_TIME_WALK_MS = 8 * MS_PER_DAY
+
+/**
+ * A series as the calendars it may be copied in hold it (cybond-specs#58): one
+ * series per time of the day, since a Google master has one. The series
+ * itself, then each extra time with its own title, its own weekdays as a
+ * weekly rule when it lists some, and its first start on or after the series'
+ * first day. An extra time that never runs, or whose series has no first
+ * start, is left out: it could match nothing.
+ */
+export function seriesTimes(
+  series: SeriesMatchFields & Pick<SeriesRow, 'slots'>,
+): SeriesMatchFields[] {
+  const { startsAt } = series
+  if (startsAt === null) return [series]
+  const from = localDayStart(series.timeZone, startsAt)
+  const window = { from, to: new Date(from.getTime() + FIRST_TIME_WALK_MS) }
+  const extra = series.slots.flatMap(({ title, startMinutes, weekdays }) => {
+    const time: SeriesMatchFields = {
+      ...series,
+      title: title ?? series.title,
+      ...(weekdays !== undefined && {
+        freq: 'weekly',
+        weekdays: ruleWeekdays(series).filter((day) => weekdays.includes(day)),
+      }),
+    }
+    const [first] = generateSeriesSeeds({
+      series: { ...time, ...ONLY_TIMES, startMinutes },
+      window,
+    })
+    return first === undefined ? [] : [{ ...time, startsAt: first.startAt }]
+  })
+  return [series, ...extra]
 }
 
 /**

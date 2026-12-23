@@ -2005,6 +2005,22 @@ describe('first sync: a series or instance the person already keeps (#415)', () 
     expect((await eventsOf()).filter((e) => e.title === 'Gym')).toEqual([])
   })
 
+  // cybond-specs#58: here the 07:00 Gym is the second time of a 05:30 series.
+  it('a master that is an extra time of the person’s series is suppressed too', async () => {
+    const mine = await mySeries({
+      title: 'Swim',
+      startMinutes: 330,
+      startsAt: new Date('2026-11-02T10:30:00Z'),
+      slots: [{ slot: 1, startMinutes: 420, durationMin: 60, title: 'Gym' }],
+    })
+
+    expect(await firstSync()).toMatchObject({ kind: 'synced' })
+
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'suppressed', suppression: 'match' })
+    expect(await seriesRows()).toEqual([mine])
+    expect((await eventsOf()).filter((e) => e.title === 'Gym')).toEqual([])
+  })
+
   it('Restore after a series match imports no second copy', async () => {
     await mySeries()
     await firstSync()

@@ -3,15 +3,18 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // Several times a day in one series, against a real Postgres (cybond-specs#58,
 // docs/agents/series-and-habits.md): `updateSeriesFor` stores the extra times,
 // numbers a new one itself, and rebuilds only the rows of the times that
-// changed. The rows are read back after every call. Only `next/cache` and
-// `server-only` are mocked.
+// changed. The rows are read back after every call. Only `next/cache`,
+// `server-only` and the session are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
 
 import { and, asc, eq } from 'drizzle-orm'
+import { auth } from '@/auth'
 import { db } from '@/db'
 import {
+  calendarPrefs,
   checkIns,
   events,
   eventSeries,
@@ -25,7 +28,9 @@ import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { saveDayCheckInFor } from '@/server/core/check-ins'
 import { generateEvents } from '@/server/generation'
+import { getDueReminders } from '@/server/queries/reminders'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '58000000-0000-4000-8000-000000000058'
@@ -119,6 +124,45 @@ function shape(rows: readonly Row[]): string[] {
 }
 
 const evening = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH, title: 'Evening' }
+
+describe('two times on one day', () => {
+  const LEAD_MIN = 60
+  const MINUTE_MS = 60_000
+  /** Soon enough after the morning one that both lead times are open at once. */
+  const second = { ...evening, startMinutes: NINE + LENGTH }
+
+  it('are reminded of and checked in one by one', async () => {
+    const id = await seedSeries()
+    expect(await save(id, { slots: [second], remindMinutesBefore: LEAD_MIN })).toEqual({})
+    await db.insert(calendarPrefs).values({ userId: OWNER, remindersEnabled: true })
+    vi.mocked(auth).mockResolvedValue({ user: { id: OWNER } } as never)
+    const late = (await rowsOf(id)).filter((row) => row.seriesSlot === 1)[1]!
+    const early = (await rowsOf(id)).find(
+      (row) => row.startAt.getTime() === late.startAt.getTime() - LENGTH * MINUTE_MS,
+    )!
+    const now = new Date(early.startAt.getTime() - MINUTE_MS)
+
+    expect((await getDueReminders(now)).map((due) => due.id)).toEqual([early.id, late.id])
+
+    const checkIn = (eventId: string, answer: string) =>
+      saveDayCheckInFor(OWNER, { entries: [{ eventId, answer }] })
+    expect(await checkIn(early.id, 'did')).not.toHaveProperty('error')
+    // One's answer leaves the other asked about.
+    expect((await getDueReminders(now)).map((due) => due.id)).toEqual([late.id])
+    expect(await checkIn(late.id, 'didnt')).not.toHaveProperty('error')
+    const saved = await db
+      .select({ eventId: checkIns.eventId, seriesId: checkIns.seriesId })
+      .from(checkIns)
+      .where(eq(checkIns.userId, OWNER))
+    expect(saved).toHaveLength(2)
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        { eventId: early.id, seriesId: id },
+        { eventId: late.id, seriesId: id },
+      ]),
+    )
+  })
+})
 
 describe('saving extra times on a series', () => {
   it('adds a time and leaves every other row as it was, hand-moved ones too', async () => {
