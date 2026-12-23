@@ -7,6 +7,11 @@ import { openSession, signInWithGoogle } from '@/auth'
 import LoginPage, { metadata } from './page'
 
 vi.mock('@/auth', () => ({ openSession: vi.fn(), signInWithGoogle: vi.fn() }))
+vi.mock('@/components/login/passkey-sign-in', () => ({
+  PasskeySignIn: ({ target }: { target: string }) => (
+    <output data-testid="passkey">{target}</output>
+  ),
+}))
 vi.mock('next/navigation', () => ({
   redirect: (url: string) => {
     throw new Error(`redirect ${url}`)
@@ -32,6 +37,11 @@ describe('LoginPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Cybond' })).toBeInTheDocument()
     expect(screen.getByText('A calendar that plans around you.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+  })
+
+  it('offers a passkey too, leading where the person was going', async () => {
+    render(await loginPage({ callbackUrl: '/goals' }))
+    expect(screen.getByTestId('passkey')).toHaveTextContent('/goals')
   })
 
   // dvh, not vh: on phones 100vh is the viewport with the browser toolbar
@@ -197,7 +207,7 @@ describe('login metadata', () => {
   it('has its own title and a full-sentence description', () => {
     expect(metadata.title).toBe('Sign in | Cybond')
     expect(metadata.description).toBe(
-      'Sign in to Cybond with your Google account. Signing in shares only your name, email address and profile image, never your calendar.',
+      'Sign in to Cybond with your Google account or a passkey. Signing in with Google shares only your name, email address and profile image, never your calendar.',
     )
   })
 

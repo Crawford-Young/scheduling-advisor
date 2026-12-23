@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation'
 import { openSession, signInWithGoogle } from '@/auth'
 import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
+import { PasskeySignIn } from '@/components/login/passkey-sign-in'
 import { loginCallbackTarget, verifyPath } from '@/lib/login-callback'
 import { loginErrorMessage } from '@/lib/login-error'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
@@ -15,7 +16,7 @@ export const metadata: Metadata = publicPageMetadata({
   path: '/login',
   title: 'Sign in | Cybond',
   description:
-    'Sign in to Cybond with your Google account. Signing in shares only your name, email address and profile image, never your calendar.',
+    'Sign in to Cybond with your Google account or a passkey. Signing in with Google shares only your name, email address and profile image, never your calendar.',
 })
 
 // Each line must stay true to the code (cybond-specs#16): Cy plans around
@@ -126,6 +127,7 @@ export default async function LoginPage({
             calendar only if you connect it later.
           </p>
         </form>
+        <PasskeySignIn target={callbackUrl} />
 
         {/*
           A signed-out visitor or crawler reaches the policy pages by following
