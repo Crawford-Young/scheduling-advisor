@@ -27,6 +27,7 @@ import {
 } from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
 import { NO_TIME } from '@/lib/refusals'
+import { currentSeriesId, lockSeriesOfEvents } from '@/server/check-in-writes'
 
 // The day check-in core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: the function takes
@@ -355,7 +356,6 @@ async function updateStatus(
 }
 
 interface CheckedInEvent {
-  readonly seriesId: string | null
   readonly startAt: Date | null
 }
 
@@ -371,40 +371,44 @@ async function saveAnswers(
   now: Date,
   keepDid: boolean,
 ): Promise<boolean> {
-  const written = await db
-    .insert(checkIns)
-    .values(
-      entries.map((entry) => {
-        const event = byId.get(entry.eventId)!
-        return {
+  // The series are locked before the insert locks the events: Undo's order.
+  const [, written] = await db.batch([
+    lockSeriesOfEvents(
+      userId,
+      entries.map((entry) => entry.eventId),
+    ),
+    db
+      .insert(checkIns)
+      .values(
+        entries.map((entry) => ({
           userId,
           eventId: entry.eventId,
-          seriesId: event.seriesId,
+          seriesId: currentSeriesId(userId, entry.eventId),
           routeId: null,
-          occurredAt: event.startAt!,
+          occurredAt: byId.get(entry.eventId)!.startAt!,
           results: wholeEventResults(entry.answer, entry.note),
           createdAt: now,
           updatedAt: now,
-        }
-      }),
-    )
-    .onConflictDoUpdate({
-      target: checkIns.eventId,
-      set: {
-        seriesId: sql.raw('excluded.series_id'),
-        occurredAt: sql.raw('excluded.occurred_at'),
-        results: sql.raw('excluded.results'),
-        updatedAt: now,
-      },
-      // Only the caller's own day rows: a session check-in (with a route)
-      // that landed after the caller's read is skipped, and the count catches it.
-      setWhere: and(
-        eq(checkIns.userId, userId),
-        isNull(checkIns.routeId),
-        ...(keepDid ? [keepsSavedDid()] : []),
-      ),
-    })
-    .returning({ id: checkIns.id })
+        })),
+      )
+      .onConflictDoUpdate({
+        target: checkIns.eventId,
+        set: {
+          seriesId: sql.raw('excluded.series_id'),
+          occurredAt: sql.raw('excluded.occurred_at'),
+          results: sql.raw('excluded.results'),
+          updatedAt: now,
+        },
+        // Only the caller's own day rows: a session check-in (with a route)
+        // that landed after the caller's read is skipped, and the count catches it.
+        setWhere: and(
+          eq(checkIns.userId, userId),
+          isNull(checkIns.routeId),
+          ...(keepDid ? [keepsSavedDid()] : []),
+        ),
+      })
+      .returning({ id: checkIns.id }),
+  ])
   return written.length === entries.length
 }
 
@@ -440,7 +444,6 @@ export async function saveDayCheckInFor(
     const rows = await db
       .select({
         id: events.id,
-        seriesId: events.seriesId,
         startAt: events.startAt,
         endAt: events.endAt,
         fixed: events.fixed,

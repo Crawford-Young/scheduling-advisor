@@ -630,9 +630,11 @@ export async function undoableMergesFor(
  * series' (`goalLinksBack`); the merged series deleted, which takes the merge
  * record, its event records and its own goal links with it.
  *
- * A refused guard, or a deadlock Postgres breaks by aborting this batch (a
- * first check-in locks its event, then its series), answers
- * `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads again.
+ * A refused guard, or a deadlock Postgres breaks by aborting this batch,
+ * answers `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads
+ * again. A check-in takes the series first too, so it waits instead. What is
+ * left is a write of several events at once (a bulk move or delete): it locks
+ * event rows without the series, in an order of its own.
  */
 export async function undoSeriesMergeFor(
   userId: string,

@@ -31,6 +31,9 @@ const mockUpdateReturning = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
 
+/** One transaction on neon-http: every statement's rows, in order. */
+const mockBatch = vi.hoisted(() => vi.fn())
+
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
 
@@ -38,8 +41,21 @@ vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// Their SQL is pinned in src/server/check-in-writes.test.ts: here each stands for itself.
+vi.mock('@/server/check-in-writes', () => ({
+  lockSeriesOfEvents: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockSeriesOfEvents',
+    userId,
+    eventIds,
+  }),
+  currentSeriesId: (userId: string, eventId: string) => ({
+    op: 'currentSeriesId',
+    userId,
+    eventId,
+  }),
+}))
 vi.mock('@/db', () => ({
-  db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
+  db: { select: mockSelect, insert: mockInsert, update: mockUpdate, batch: mockBatch },
 }))
 vi.mock('@/db/schema', () => ({
   events: {
@@ -134,6 +150,7 @@ const NOT_GOAL_DONE_EVENT = {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mockBatch.mockImplementation(async (queries: unknown[]) => Promise.all(queries))
   mockOnConflict.mockReturnValue({ returning: mockReturning })
   mockValues.mockReturnValue({ onConflictDoUpdate: mockOnConflict })
   mockInsert.mockReturnValue({ values: mockValues })
@@ -203,6 +220,19 @@ describe('saveDayCheckInFor', () => {
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
       ],
     })
+  })
+
+  it('sends one batch: the lock on the series of its events, then the check-ins', async () => {
+    const written = Promise.resolve([{ id: 'c1' }])
+    mockReturning.mockReturnValueOnce(written)
+
+    await saveDayCheckInFor(USER_B, INPUT)
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    const [lock, insert, ...rest] = mockBatch.mock.calls[0]![0] as unknown[]
+    expect(lock).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds: [EVENT_ID] })
+    expect(insert).toBe(written)
+    expect(rest).toEqual([])
   })
 
   it('answers Event not found for another user’s event id, and writes nothing', async () => {

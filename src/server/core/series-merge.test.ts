@@ -540,8 +540,8 @@ describe('undoSeriesMergeFor', () => {
     await expect(undoSeriesMergeFor(USER, { mergeId: MERGE })).rejects.toThrow()
   })
 
-  // A first check-in on an occurrence locks its event and then its series, the
-  // other way round from Undo, so Postgres may abort Undo to free the two.
+  // A bulk move or delete locks several events without their series, in an order
+  // of its own, so Postgres may abort Undo to free the two.
   const driverError = (code: string): Error =>
     Object.assign(new Error('the batch failed'), { code })
 

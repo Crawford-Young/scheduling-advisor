@@ -159,10 +159,10 @@ function checkInReads(
   return ({ sql }: Call): unknown[][] => {
     if (
       sql.startsWith(
-        'select "id", "series_id", "start_at", "end_at", "fixed", "tracked", "status" from "events"',
+        'select "id", "start_at", "end_at", "fixed", "tracked", "status" from "events"',
       )
     ) {
-      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt, fixed, tracked, 'completed']]
+      return [[FIXED_OCCURRENCE, startAt, endAt, fixed, tracked, 'completed']]
     }
     if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[ttlDays]]
     if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
@@ -566,10 +566,10 @@ describe('a didnt from a grant without cybond.write does not replace a saved did
   /** A pending event that ended yesterday, with the saved whole-event answer the read finds. */
   function pendingEvent(saved: unknown[] | null) {
     return ({ sql }: Call): unknown[][] => {
-      if (sql.startsWith('select "id", "series_id", "start_at", "end_at", "fixed", "tracked"')) {
+      if (sql.startsWith('select "id", "start_at", "end_at", "fixed", "tracked"')) {
         const start = fromNow(-MS_PER_DAY)
         const end = fromNow(-MS_PER_DAY + MS_PER_HOUR)
-        return [[PENDING_EVENT, null, start, end, false, false, 'pending']]
+        return [[PENDING_EVENT, start, end, false, false, 'pending']]
       }
       if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[null]]
       if (sql.startsWith('select "results" from "check_ins"'))
@@ -640,10 +640,10 @@ describe('a check-in from a grant without cybond.write does not change a goal’
   /** A pending event that ended yesterday; `written` is what the status UPDATE answers. */
   function doneEvent(written: boolean, named: boolean) {
     return ({ sql }: Call): unknown[][] => {
-      if (sql.startsWith('select "id", "series_id", "start_at", "end_at", "fixed", "tracked"')) {
+      if (sql.startsWith('select "id", "start_at", "end_at", "fixed", "tracked"')) {
         const start = fromNow(-MS_PER_DAY)
         const end = fromNow(-MS_PER_DAY + MS_PER_HOUR)
-        return [[DONE_EVENT, null, start, end, false, false, 'pending']]
+        return [[DONE_EVENT, start, end, false, false, 'pending']]
       }
       if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[null]]
       if (sql.startsWith('select "done_event_id" from "goals"')) return named ? [[DONE_EVENT]] : []

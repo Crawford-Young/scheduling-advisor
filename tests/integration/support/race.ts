@@ -85,6 +85,93 @@ export function betweenReads(
   return () => ran
 }
 
+/** How the wait of a held transaction begins, for a read of `pg_stat_activity`. */
+export const HOLD_STATEMENT = 'do $$'
+/**
+ * A held transaction's own `deadlock_timeout` (a superuser setting, as the
+ * e2e database's user is). The side whose timer runs out first aborts ITSELF,
+ * and the other side keeps the server's 1s: the held one is the survivor.
+ */
+const HELD_DEADLOCK_TIMEOUT = '10s'
+const HOLD_POLL_SECONDS = 0.02
+/** About 8 seconds, inside a test's own timeout. */
+const HOLD_POLLS = 400
+
+/**
+ * Waits inside Postgres until another connection to this database waits on a
+ * lock, whichever statement it is in; raises when none ever does, so a race
+ * that was not played fails instead of passing.
+ */
+const HOLD_SQL = `${HOLD_STATEMENT}
+  declare polls integer := 0;
+  begin
+    while not exists (
+      select 1 from pg_stat_activity
+      where datname = current_database() and pid <> pg_backend_pid() and wait_event_type = 'Lock'
+    ) loop
+      polls := polls + 1;
+      if polls > ${HOLD_POLLS} then
+        raise exception 'no other connection ever waited on a lock';
+      end if;
+      perform pg_sleep(${HOLD_POLL_SECONDS});
+      -- pg_stat_activity is read once per transaction unless the snapshot is cleared.
+      perform pg_stat_clear_snapshot();
+    end loop;
+  end $$`
+
+interface HeldTransaction {
+  /** Whether the transaction was sent. */
+  readonly sent: () => boolean
+  /** The SQLSTATE of every request Postgres refused since, a deadlock the app answered for included. */
+  readonly refused: readonly string[]
+}
+
+/**
+ * Holds one transaction of the app's own open in its middle. The first request
+ * with a statement that begins with `request` keeps every statement it has,
+ * and right after the first one `after` picks it waits, its locks held, until
+ * another connection waits on a lock (`HOLD_SQL`). A single query is sent as a
+ * batch of one. The results of what was added are taken out of the answer, so
+ * the app reads its own.
+ */
+export function holdAfter(request: string, after: (sql: string) => boolean): HeldTransaction {
+  let sent = false
+  const refused: string[] = []
+  const recorded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const response = await send(input, init)
+    if (!response.ok) {
+      const { code } = (await response.clone().json()) as { code?: string }
+      refused.push(code ?? 'no SQLSTATE')
+    }
+    return response
+  }
+  globalThis.fetch = async (input, init) => {
+    const statements = statementsOf(init)
+    if (sent || !statements.some((sql) => sql.startsWith(request))) return recorded(input, init)
+    sent = true
+    const at = statements.findIndex(after)
+    if (at === -1) throw new Error(`no statement to hold after in the request with ${request}`)
+
+    const body = JSON.parse(init!.body as string) as { queries?: unknown[] }
+    const own = body.queries ?? [body]
+    const queries = [
+      {
+        query: `select set_config('deadlock_timeout', '${HELD_DEADLOCK_TIMEOUT}', true)`,
+        params: [],
+      },
+      ...own.slice(0, at + 1),
+      { query: HOLD_SQL, params: [] },
+      ...own.slice(at + 1),
+    ]
+    const response = await recorded(input, { ...init, body: JSON.stringify({ queries }) })
+    if (!response.ok) return response
+    const { results } = (await response.json()) as { results: unknown[] }
+    const kept = [...results.slice(1, at + 2), ...results.slice(at + 3)]
+    return Response.json(body.queries === undefined ? kept[0] : { results: kept })
+  }
+  return { sent: () => sent, refused }
+}
+
 /** Records the SQL of every statement sent from now on; the list fills as they go. */
 export function recordSql(): string[] {
   const sent: string[] = []
