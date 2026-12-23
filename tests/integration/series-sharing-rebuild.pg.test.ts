@@ -445,6 +445,25 @@ describe('days that are not rebuilt one for one', () => {
     expect(dayOf((await sessionsOf(seriesId)).at(-1)!.startAt!)).toBe(HAND)
   })
 
+  it('the first planned session is as private as the one 22 hours before it on its day', async () => {
+    const seriesId = await seedSeries()
+    await changeRule(seriesId, { startMinutes: 0 })
+    const { id } = await sessionOn(seriesId, EDITED)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, id))
+
+    // Nothing is planned before 22:00 on that day, so only the reach finds its 00:00.
+    await changeRule(seriesId, {
+      freq: 'weekly',
+      weekdays: [weekdayOf(EDITED)],
+      startMinutes: 22 * 60,
+    })
+
+    expect(await rowsOn(seriesId, EDITED)).toEqual(['22: private location description n1 n2'])
+    expect(await sharesOn(seriesId, [HAND])).toEqual({ [HAND]: ALL })
+    const upcoming = (await sessionsOf(seriesId)).filter(({ startAt }) => startAt! > new Date())
+    expect(dayOf(upcoming[0]!.startAt!)).toBe(EDITED)
+  })
+
   it('"Every <Weekday>" leaves the other weekdays’ sessions as they were', async () => {
     const seriesId = await seedSeries({ byHand: { [DAY_AFTER]: { visibility: 'private' } } })
     const before = await sessionOn(seriesId, DAY_AFTER)

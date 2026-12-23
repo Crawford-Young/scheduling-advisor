@@ -165,7 +165,8 @@ async function openEvents(page: Page, path = '/events'): Promise<void> {
   await waitForHydration(page, 'h2 > button[aria-expanded]')
   // A first load refreshes once for the time zone, and that commit writes the
   // page's own address back: a jump made before it loses its hash.
-  await waitForFirstLoadSettled(page)
+  // The refresh may still be on its way, so the test's own budget bounds it.
+  await waitForFirstLoadSettled(page, COLD_ROUTE_TIMEOUT_MS)
 }
 
 /** Picks a toolbar Select option, retried until hydration makes the trigger live. */

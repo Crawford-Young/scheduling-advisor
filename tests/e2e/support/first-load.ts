@@ -13,8 +13,8 @@ export interface FirstLoadOptions {
 }
 
 const FIRST_LOAD_TIMEOUT_MS = 60_000
-// Each wait after the body has its own bound, so a missing commit fails here and not on the
-// caller's first-load budget.
+// The bound of each settled wait once the refresh body has landed, when only the commit is left:
+// a missing one fails here and not on the caller's first-load budget.
 const SETTLE_TIMEOUT_MS = 10_000
 // Set on <html> by `ViewerTimeZoneSync` once its refresh has committed.
 const SETTLED_SELECTOR = 'html[data-tz-sync="settled"]'
@@ -59,13 +59,17 @@ export function assertRefreshBodyLanded(failure: Error | null, pathname: string)
  * waiting for the commit. A view transition the commit starts has begun by
  * then, so `activeViewTransition == null` afterwards is a true idle check: no
  * press hits `<html>` (#822).
+ *
+ * `timeout` bounds each of the two waits. The caller here has read the refresh
+ * body first; one that has not waits for the round trip too, so it names a
+ * first load's bound.
  */
-export async function waitForFirstLoadSettled(page: Page): Promise<void> {
-  await page.waitForSelector(SETTLED_SELECTOR, { state: 'attached', timeout: SETTLE_TIMEOUT_MS })
+export async function waitForFirstLoadSettled(page: Page, timeout: number): Promise<void> {
+  await page.waitForSelector(SETTLED_SELECTOR, { state: 'attached', timeout })
   await page.waitForFunction(
     () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
     undefined,
-    { timeout: SETTLE_TIMEOUT_MS },
+    { timeout },
   )
 }
 
@@ -93,5 +97,5 @@ export async function openAfterFirstLoad(
     page.goto(url, { timeout }),
   ])
   assertRefreshBodyLanded(await refresh.finished(), target.pathname)
-  await waitForFirstLoadSettled(page)
+  await waitForFirstLoadSettled(page, SETTLE_TIMEOUT_MS)
 }
