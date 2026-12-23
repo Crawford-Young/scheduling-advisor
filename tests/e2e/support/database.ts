@@ -1177,6 +1177,94 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
   return { id, seriesIds, firstOneOffId: firstOneOff.id }
 }
 
+/** Two made-up weekly series on different weekdays, so they can merge (cybond-specs#57). */
+export const MERGE_PAIR_TITLES = { laps: 'Swim laps', drills: 'Swim drills' } as const
+const LAPS_WEEKDAY = 2
+const DRILLS_WEEKDAY = 4
+const LAPS_START_MINUTES = 7 * 60
+const DRILLS_START_MINUTES = 7 * 60 + 30
+const LAPS_DURATION_MIN = 30
+const DRILLS_DURATION_MIN = 45
+
+/**
+ * Adds the two `MERGE_PAIR_TITLES` series to `userId`: laps on Tuesdays, drills
+ * on Thursdays, each with one pending session next week (drills' is fixed) and
+ * laps with one completed session last week. Returns the series ids.
+ */
+export async function seedMergePair(
+  userId: string,
+): Promise<Readonly<Record<keyof typeof MERGE_PAIR_TITLES, string>>> {
+  const noon = seededNoon()
+  const sunday = noon.getTime() - noon.getUTCDay() * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR
+  const generatedThrough = new Date(
+    noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
+  )
+  const ids = { laps: randomUUID(), drills: randomUUID() }
+  const common = { userId, timeZone: 'UTC', generatedThrough, freq: 'weekly' } as const
+  await db.insert(schema.eventSeries).values([
+    {
+      ...common,
+      id: ids.laps,
+      title: MERGE_PAIR_TITLES.laps,
+      weekdays: [LAPS_WEEKDAY],
+      startMinutes: LAPS_START_MINUTES,
+      durationMin: LAPS_DURATION_MIN,
+    },
+    {
+      ...common,
+      id: ids.drills,
+      title: MERGE_PAIR_TITLES.drills,
+      weekdays: [DRILLS_WEEKDAY],
+      startMinutes: DRILLS_START_MINUTES,
+      durationMin: DRILLS_DURATION_MIN,
+    },
+  ])
+  const session = (
+    seriesId: string,
+    title: string,
+    weekOffset: number,
+    weekday: number,
+    startMinutes: number,
+    durationMin: number,
+  ): typeof schema.events.$inferInsert => {
+    const startAt = new Date(
+      sunday + (weekOffset * DAYS_PER_WEEK + weekday) * DAY_MS + startMinutes * MS_PER_MINUTE,
+    )
+    return {
+      userId,
+      seriesId,
+      title,
+      startAt,
+      endAt: new Date(startAt.getTime() + durationMin * MS_PER_MINUTE),
+    }
+  }
+  const laps = (weekOffset: number): typeof schema.events.$inferInsert =>
+    session(
+      ids.laps,
+      MERGE_PAIR_TITLES.laps,
+      weekOffset,
+      LAPS_WEEKDAY,
+      LAPS_START_MINUTES,
+      LAPS_DURATION_MIN,
+    )
+  await db.insert(schema.events).values([
+    { ...laps(-1), status: 'completed' },
+    laps(1),
+    {
+      ...session(
+        ids.drills,
+        MERGE_PAIR_TITLES.drills,
+        1,
+        DRILLS_WEEKDAY,
+        DRILLS_START_MINUTES,
+        DRILLS_DURATION_MIN,
+      ),
+      fixed: true,
+    },
+  ])
+  return ids
+}
+
 /** What `seedKeptFixedUser` made: the user, its one series and that series' occurrences. */
 export interface KeptFixedUser {
   readonly id: string
@@ -1732,6 +1820,11 @@ export async function deleteMeasure(userId: string, measureId: string): Promise<
   await db
     .delete(schema.measures)
     .where(and(eq(schema.measures.id, measureId), eq(schema.measures.userId, userId)))
+}
+
+/** Gives a user a measure that no goal and no entry refers to. */
+export async function seedUnusedMeasure(userId: string, name: string): Promise<void> {
+  await db.insert(schema.measures).values({ userId, name, dimension: 'distance' })
 }
 
 /** How many measure entries a user has. */

@@ -56,6 +56,11 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 vi.mock('@/server/generation', () => ({ planSeriesGeneration: mockPlanSeriesGeneration }))
 

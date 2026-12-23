@@ -1,6 +1,8 @@
 'use client'
 import * as React from 'react'
-import { Button, EmptyState } from '@/lib/ui'
+import { Inbox, SearchX, Send } from 'lucide-react'
+import { Button } from '@/lib/ui'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import {
   acceptFriendRequest,
   declineFriendRequest,
@@ -100,7 +102,12 @@ export function IncomingRequestsList({
   isFiltered,
 }: RequestListProps): React.JSX.Element {
   if (requests.length === 0) {
-    return <EmptyState message={isFiltered ? NO_MATCHES : 'No incoming requests.'} />
+    return (
+      <EmptyPanel
+        icon={isFiltered ? SearchX : Inbox}
+        title={isFiltered ? NO_MATCHES : 'No incoming requests.'}
+      />
+    )
   }
   return (
     <div className="divide-border divide-y">
@@ -116,7 +123,12 @@ export function OutgoingRequestsList({
   isFiltered,
 }: RequestListProps): React.JSX.Element {
   if (requests.length === 0) {
-    return <EmptyState message={isFiltered ? NO_MATCHES : 'No sent requests.'} />
+    return (
+      <EmptyPanel
+        icon={isFiltered ? SearchX : Send}
+        title={isFiltered ? NO_MATCHES : 'No sent requests.'}
+      />
+    )
   }
   return (
     <div className="divide-border divide-y">

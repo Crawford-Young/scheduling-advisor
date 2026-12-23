@@ -163,7 +163,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
 
   function navigate(route: string): void {
     closeSearch()
-    // With experimental viewTransition on, a raw router.push from inside a
+    // Under view transitions, a raw router.push from inside a
     // cmdk select event aborts the View Transition ("InvalidStateError:
     // Transition was aborted because of invalid state") and the navigation is
     // dropped entirely — <Link> navs work because Next wraps them in a React

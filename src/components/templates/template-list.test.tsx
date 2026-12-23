@@ -88,9 +88,10 @@ afterEach(() => {
 describe('TemplateList', () => {
   it('says how to make one when there are no templates', () => {
     renderList([])
-    expect(within(list()).getByText(/No templates yet/)).toHaveTextContent(
-      'No templates yet. Choose New template, or Save as template on an event.',
-    )
+    expect(within(list()).getByText('No templates yet')).toBeInTheDocument()
+    expect(
+      within(list()).getByText('Choose New template, or Save as template on an event.'),
+    ).toBeInTheDocument()
     expect(within(list()).queryByRole('list')).toBeNull()
   })
 
@@ -344,7 +345,9 @@ describe('TemplateList', () => {
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
     )
 
-    await waitFor(() => expect(screen.getByText(/No templates yet/)).toHaveFocus())
+    await waitFor(() =>
+      expect(screen.getByText('No templates yet').closest('[data-focus-key]')).toHaveFocus(),
+    )
   })
 
   it.each([

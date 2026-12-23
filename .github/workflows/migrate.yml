@@ -102,8 +102,10 @@ jobs:
           fi
       # pnpm version comes from package.json's packageManager field
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      # No dependency cache: this job holds the production secret, and main's cache scope can be
+      # written by jobs that run branch code (Auth DB check), so a restored store is not trusted.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with: { node-version: 24, cache: pnpm }
+        with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
       - name: Run migrations
         env:

@@ -71,6 +71,15 @@ vi.mock('@/server/queries/goals', () => ({
   getGoalLabelsBySeries: () => getGoalLabelsBySeriesMock(),
 }))
 
+// The merges still undoable (cybond-specs#57), read for the listed series.
+const getUndoableMergesMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/series-merges', () => ({ getUndoableMerges: getUndoableMergesMock }))
+vi.mock('@/components/events/merge-series', () => ({
+  MergeSeriesButton: (props: Record<string, unknown>) => (
+    <button data-props={JSON.stringify(props)}>Merge series</button>
+  ),
+}))
+
 vi.mock('@/components/habits/new-series-button', () => ({
   NewSeriesButton: (props: Record<string, unknown>) => (
     <button data-props={JSON.stringify(props)}>New habit</button>
@@ -91,6 +100,7 @@ interface MockRow {
   readonly series?: { readonly title: string; readonly imported?: boolean }
   readonly event?: { readonly title: string; readonly imported?: boolean }
   readonly goals?: readonly { readonly title: string }[]
+  readonly undoMergeId?: string | null
 }
 vi.mock('@/components/events/events-list', () => ({
   EventsList: ({
@@ -118,6 +128,7 @@ vi.mock('@/components/events/events-list', () => ({
             >
               {`${row.kind}: ${row.series?.title ?? row.event?.title}`}
               {row.goals !== undefined && ` (for ${row.goals.map((g) => g.title).join(', ')})`}
+              {row.undoMergeId != null && ` (undo ${row.undoMergeId})`}
             </p>
           ))}
         </section>
@@ -201,6 +212,7 @@ beforeEach(() => {
   getViewerTimeZoneMock.mockReset().mockResolvedValue('UTC')
   getSeriesEventsMock.mockReset().mockResolvedValue(null)
   getGoalLabelsBySeriesMock.mockReset().mockResolvedValue({})
+  getUndoableMergesMock.mockReset().mockResolvedValue(new Map())
   importedTargetsMock.mockReset().mockResolvedValue({
     eventIds: new Set(),
     keptEventIds: new Set(),
@@ -378,6 +390,61 @@ describe('EventsPage', () => {
     expect(within(screen.getByTestId('list')).getByText(/^series:/)).toHaveTextContent(
       'series: Morning run (for Run a marathon)',
     )
+  })
+
+  it('offers the recurring series to merge, with the time format the person reads', async () => {
+    getCalendarPrefsMock.mockResolvedValue({ use24h: true })
+    getEventTableMock.mockResolvedValue(
+      table({
+        recurring: {
+          entries: [
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-1', title: 'Gym push' }),
+              nextStart: null,
+            },
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-2', title: 'Gym pull' }),
+              nextStart: null,
+            },
+          ],
+          count: 2,
+        },
+      }),
+    )
+    await renderPage()
+    const button = screen.getByRole('button', { name: 'Merge series' })
+    expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toEqual({
+      series: [
+        { id: 'ser-1', title: 'Gym push' },
+        { id: 'ser-2', title: 'Gym pull' },
+      ],
+      use24h: true,
+    })
+  })
+
+  it("reads the listed series' undoable merges and marks their rows", async () => {
+    getUndoableMergesMock.mockResolvedValue(new Map([['ser-1', 'merge-1']]))
+    getEventTableMock.mockResolvedValue(
+      table({
+        past: {
+          entries: [
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-old', title: 'Swim' }),
+              nextStart: null,
+            },
+            { kind: 'event', event: eventRowDb({ id: 'evt-old', title: 'Checkup' }) },
+          ],
+          count: 2,
+        },
+      }),
+    )
+    await renderPage()
+    expect(getUndoableMergesMock).toHaveBeenCalledExactlyOnceWith(['ser-1', 'ser-old'])
+    expect(groupText('recurring')).toEqual(['series: Morning run (for ) (undo merge-1)'])
+    expect(groupText('past')).toEqual(['series: Swim (for )', 'event: Checkup'])
   })
 
   it('threads the calendar prefs to the list and the New habit button', async () => {

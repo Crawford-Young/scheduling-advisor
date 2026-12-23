@@ -1,5 +1,5 @@
 import { renderToString } from 'react-dom/server'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
@@ -25,6 +25,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn() }))
+vi.mock('@/server/actions/series-merge', () => ({ undoSeriesMerge: vi.fn() }))
 
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
@@ -147,6 +148,16 @@ describe('EventCard — a series', () => {
   it('shows no "for:" line for a series linked to no goal', () => {
     renderCard(seriesTableRow({ goals: [] }))
     expect(card()).not.toHaveTextContent('for:')
+  })
+
+  it('offers "Undo merge" on a series whose merge can still be undone, and on no other', () => {
+    renderCard(
+      seriesTableRow({ series: seriesActionsRow({ title: 'Gym' }), undoMergeId: 'merge-1' }),
+    )
+    expect(within(card()).getByRole('button', { name: 'Undo merge, Gym' })).toBeInTheDocument()
+    cleanup()
+    renderCard(seriesTableRow({ undoMergeId: null }))
+    expect(within(card()).queryByRole('button', { name: /Undo merge/ })).toBeNull()
   })
 
   it('leaves out "Next" when nothing is scheduled, and marks a fixed series', () => {
