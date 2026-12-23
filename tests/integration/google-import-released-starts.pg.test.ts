@@ -8,6 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('server-only', () => ({}))
 
+import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import {
   checkIns,
@@ -18,7 +19,11 @@ import {
   users,
 } from '@/db/schema'
 import { DESELECTED_ETAG } from '@/lib/google-import'
-import { importedSkipSlots, keptInstanceStarts } from '@/server/google-import/skip-slots'
+import {
+  importedAllDaySpans,
+  importedSkipSlots,
+  keptInstanceStarts,
+} from '@/server/google-import/skip-slots'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '8d000000-0000-4000-8000-00000000008d'
@@ -162,6 +167,29 @@ describe('what an ended copy of a meeting still fills', () => {
     // The ended series is no other copy of itself.
     expect(kept.has(ended)).toBe(false)
     expect(instants((await importedSkipSlots(OWNER)).get(live))).toEqual(sorted([own, checkedIn]))
+  })
+
+  it('is the span of its all-day rows, one under way too, never one that is over', async () => {
+    const hours = (n: number): Date => new Date(Date.now() + n * HOUR_MS)
+    const underWay = { allDay: true, startAt: hours(-30), endAt: hours(40) }
+    const ahead = { allDay: true, startAt: hours(50), endAt: hours(74) }
+    const over = { allDay: true, startAt: hours(-60), endAt: hours(-36) }
+    // A timed row holds the day it starts on, and this one has started.
+    const timed = { allDay: false, startAt: hours(-1), endAt: hours(1) }
+    for (const span of [underWay, ahead, over, timed])
+      await db
+        .update(events)
+        .set(span)
+        .where(eq(events.id, await newRow(ended, span.startAt)))
+
+    const spans = (await importedAllDaySpans(OWNER)).get(live)
+    expect(sorted(spans!.map((span) => span.startAt))).toEqual(
+      sorted([underWay.startAt, ahead.startAt]),
+    )
+    expect((await importedSkipSlots(OWNER)).get(live)).toEqual(new Set())
+    expect(instants((await keptInstanceStarts(OWNER)).get(live))).toEqual(
+      sorted([underWay.startAt, ahead.startAt]),
+    )
   })
 
   it('is its kept overrides’ slots: no other master’s, calendar’s or person’s, nor a released one', async () => {

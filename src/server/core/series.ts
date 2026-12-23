@@ -41,6 +41,7 @@ import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
 import {
+  importedAllDaySpans,
   importedSkipSlots,
   linked,
   linkedStartsAfter,
@@ -860,7 +861,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * An imported series keeps what Google holds (#416, docs/agents/google-import.md):
  * the rebuild skips the slots Google does not hold (`importedSkipSlots`, the
  * sweep's own read: the master's EXDATEs and the original slots of its
- * cancelled and overridden instances), and the DELETE never removes an event
+ * cancelled and overridden instances) and the all-day rows an ended copy of the
+ * meeting left (`importedAllDaySpans`), and the DELETE never removes an event
  * a link points at (`notLinked`, as the sync's series clear), so an override's
  * event stays, with its link. The plan is told where those kept events stand
  * (`linkedStartsAfter`, as `replacing.keptStartAtMs`) and puts no new
@@ -968,9 +970,10 @@ async function editRule(
       lead === (current.remindMinutesBefore ?? null)
         ? null
         : allOf(upcoming, sql`${events.remindMinutesBefore} is distinct from ${lead}`)
-    const [skipSlots, keptStartAtMs] = await Promise.all([
+    const [skipSlots, keptStartAtMs, spans] = await Promise.all([
       importedSkipSlots(userId),
       linkedStartsAfter(userId, seriesId, now),
+      importedAllDaySpans(userId),
     ])
     // The other weekdays keep their rows, so a scoped rebuild plans no further
     // than the stored mark and never moves it past: the sweep still owes every
@@ -991,6 +994,7 @@ async function editRule(
       replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
       skipStartAtMs: skipSlots.get(seriesId),
       skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
+      keptAllDaySpans: spans.get(seriesId),
       onlyWeekday: scoped ? weekday : undefined,
     })
     const mark = stored === null || plan.generatedThrough < stored ? plan.generatedThrough : stored

@@ -7,14 +7,9 @@ import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
 import type { GoogleLinkState } from '@/lib/google-import'
 import { atRuleTime } from '@/lib/google-rrule'
-import { zonedWallClock } from '@/lib/series-generation'
+import { zonedWallClock, type KeptSpan } from '@/lib/series-generation'
 import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
-import {
-  addStarts,
-  heldInstants,
-  releasedOverrideSlots,
-  releasedRowStarts,
-} from './released-starts'
+import { addStarts, allDaySpan, releasedOverrideSlots, releasedRowStarts } from './released-starts'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
@@ -108,14 +103,16 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
  * rule time (an RDATE occurrence's slot is not one, `foldSkipSlots`), moved by the
  * series' `importOffsetMin` (`foldSkipSlots`). A detached master keeps only
  * the original slots of its children whose row still stands (#482,
- * `foldSkipSlots`); of the children only an `instance` one's state is read. One
- * query for the whole sweep, keyed by series id; a series with no master link
+ * `foldSkipSlots`); of the children only an `instance` one's state is read. Three
+ * queries for the whole sweep, keyed by series id; a series with no master link
  * is absent. What an ended copy of the meeting left behind is added (#900): the
- * original slots of the overrides it kept, folded as the series' own, and its
- * fixed rows on every day they cover. A caller holds each slot's whole day
- * (`skippedDays`), so a fixed row the person moved to another of the rule's
- * days leaves Google's own meeting there out, as a sync does: the row stores no
- * original slot to hold instead.
+ * original slots of the overrides it kept, folded as the series' own, and the
+ * starts of its fixed rows (an all-day one is `importedAllDaySpans`'). The sweep
+ * and a rule edit hold each slot's whole day (`skippedDays`). A sync reads its own
+ * (`readReleasedKept`): the fixed rows by day too, so one the person moved to
+ * another of the rule's days leaves Google's own meeting there out (the row
+ * stores no original slot to hold instead), but the overrides' slots by instant,
+ * which differs only where a weekday has a start time of its own.
  */
 export async function importedSkipSlots(userId: string): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
@@ -166,12 +163,26 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
     return master ? [{ ...master, ...slot }] : []
   })
   const slots = foldSkipSlots([...rows, ...ended])
-  for (const row of fixed)
-    addStarts(
-      slots,
-      heldInstants(row).map((startAt) => ({ seriesId: row.seriesId, startAt })),
-    )
+  addStarts(
+    slots,
+    fixed.filter((row) => allDaySpan(row) === null),
+  )
   return slots
+}
+
+/**
+ * By imported series id, the spans of the fixed all-day rows an ended copy of its
+ * meeting left behind (#898), for the sweep and a rule edit: a slot inside one
+ * gets no occurrence, one outside does, though it is on the same local day.
+ */
+export async function importedAllDaySpans(userId: string): Promise<Map<string, KeptSpan[]>> {
+  const spans = new Map<string, KeptSpan[]>()
+  for (const row of await releasedRowStarts(userId, 'fixed')) {
+    const span = allDaySpan(row)
+    if (row.seriesId === null || span === null) continue
+    spans.set(row.seriesId, [...(spans.get(row.seriesId) ?? []), span])
+  }
+  return spans
 }
 
 /**

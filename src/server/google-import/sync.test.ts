@@ -1754,6 +1754,10 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
         [null, ENDED_SERIES, '2026-01-12 14:00:00+00', false],
         // Checked in under it, but in another series now: that series' row.
         [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00', true],
+        // All-day, fixed: two hold their spans, the one not fixed only its instant.
+        [ENDED_SERIES, null, '2026-01-20 05:00:00+00', true, '2026-01-22 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-25 05:00:00+00', true, '2026-01-26 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-27 05:00:00+00', false, '2026-01-28 04:59:00+00', true],
       ],
       keptOverrides: [
         [UID, OTHER, 'gym', '2026-01-09 14:00:00+00'],
@@ -1783,10 +1787,12 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
       'select "events"."series_id", "check_ins"."series_id", "events"."start_at", "events"."fixed", "events"."end_at", "events"."all_day" from "events"' +
         ' left join "check_ins" on ("check_ins"."event_id" = "events"."id"' +
         ' and "check_ins"."user_id" = "events"."user_id")' +
-        ' where ("events"."user_id" = ? and "events"."start_at" > ?' +
+        ' where ("events"."user_id" = ?' +
+        ' and ("events"."start_at" > ? or ("events"."all_day" = ? and "events"."end_at" > ?))' +
         ' and ("events"."series_id" in (?) or "check_ins"."series_id" in (?)))',
     )
-    expect(rows!.params).toEqual([USER, NOW.toISOString(), ENDED_SERIES, ENDED_SERIES])
+    const now = NOW.toISOString()
+    expect(rows!.params).toEqual([USER, now, true, now, ENDED_SERIES, ENDED_SERIES])
     const [overrides] = callsMatching(KEPT_OVERRIDE_READ)
     // Owning as `readCopies` reads it: unreleased, of any owning state.
     expect(shape(overrides!.sql)).toBe(
@@ -1805,13 +1811,31 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
           new Set([
             at('2026-01-08T14:00:00Z'),
             at('2026-01-12T14:00:00Z'),
+            at('2026-01-20T05:00:00Z'),
+            at('2026-01-25T05:00:00Z'),
+            at('2026-01-27T05:00:00Z'),
             at('2026-01-09T14:00:00Z'),
           ]),
         ],
       ]),
     )
-    // Only the fixed one holds its whole day (#898).
+    // Only a fixed one holds more: its whole day or, all-day, its span (#898).
     expect(planned().releasedFixed).toEqual(new Map([[UID, new Set([at('2026-01-08T14:00:00Z')])]]))
+    const span = (startAt: string, endAt: string) => ({
+      startAt: new Date(startAt),
+      endAt: new Date(endAt),
+    })
+    expect(planned().releasedSpans).toEqual(
+      new Map([
+        [
+          UID,
+          [
+            span('2026-01-20T05:00:00Z', '2026-01-22T04:59:00Z'),
+            span('2026-01-25T05:00:00Z', '2026-01-26T04:59:00Z'),
+          ],
+        ],
+      ]),
+    )
     // The kept override stays the one row there, under this calendar's own master too.
     expect(planned().items.map((item) => item.id)).toEqual(['gym-b', 'gym-b_free'])
     // An iCalUID and a calendar id are never logged.

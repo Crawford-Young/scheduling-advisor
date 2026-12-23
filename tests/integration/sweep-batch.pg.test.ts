@@ -32,7 +32,11 @@ import { logger } from '@/lib/logger'
 import { resolveGenerationWindow, skippedDays } from '@/lib/series-generation'
 import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents, planSeriesGeneration } from '@/server/generation'
-import { importedSkipSlots, keptInstanceStarts } from '@/server/google-import/skip-slots'
+import {
+  importedAllDaySpans,
+  importedSkipSlots,
+  keptInstanceStarts,
+} from '@/server/google-import/skip-slots'
 import { resetDatabase } from '../e2e/support/database'
 import { migrationStatements, runStatements } from './support/migrations'
 import { justBefore, recordSql, restoreFetch } from './support/race'
@@ -62,9 +66,10 @@ const NEXT_DAY = 1
 const SERIES_COUNTS = [1, 5, 20] as const
 /**
  * Series read, window rows, imported skip slots, kept instance starts, one write,
- * and what an ended copy of a meeting still fills: fixed rows, all rows, override slots.
+ * and what an ended copy of a meeting still fills: timed fixed rows, all-day spans, all
+ * rows, override slots.
  */
-const SWEEP_STATEMENTS = 8
+const SWEEP_STATEMENTS = 9
 const MONDAY = 1
 const TUESDAY = 2
 const WEDNESDAY = 3
@@ -337,9 +342,10 @@ async function sweepOneByOne(userId: string): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
-  const [skipSlots, kept] = await Promise.all([
+  const [skipSlots, kept, spans] = await Promise.all([
     importedSkipSlots(userId),
     keptInstanceStarts(userId),
+    importedAllDaySpans(userId),
   ])
   let total = 0
   for (const series of rows) {
@@ -348,6 +354,7 @@ async function sweepOneByOne(userId: string): Promise<number> {
     const plan = await planSeriesGeneration(series, now, window, {
       skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
       skipLocalDays: skippedDays(series.timeZone, slots),
+      keptAllDaySpans: spans.get(series.id),
     })
     const markStays = plan.generatedThrough.getTime() === series.generatedThrough?.getTime()
     if (plan.rows.length === 0 && markStays) continue

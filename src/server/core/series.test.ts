@@ -64,6 +64,7 @@ const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
 const LINKED = vi.hoisted(() => ({ op: 'linked' }))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
+  importedAllDaySpans: vi.fn(async () => new Map()),
   linkedStartsAfter: mockLinkedStartsAfter,
   notLinked: () => NOT_LINKED,
   linked: () => LINKED,

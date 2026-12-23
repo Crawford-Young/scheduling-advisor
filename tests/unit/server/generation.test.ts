@@ -57,6 +57,7 @@ const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map
 const mockKeptInstanceStarts = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
+  importedAllDaySpans: vi.fn(async () => new Map()),
   keptInstanceStarts: mockKeptInstanceStarts,
 }))
 // The check-in condition is pinned as text in its own test (src/server/check-in-kept.test.ts).

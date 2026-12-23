@@ -44,6 +44,7 @@ import {
 import { MAPPER_VERSION, mapGoogleRecurrence } from '@/lib/google-rrule'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import type { KeptSpan } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import {
@@ -74,7 +75,7 @@ import {
 } from '@/server/google-import/plan'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
-import { heldInstants } from '@/server/google-import/released-starts'
+import { allDaySpan, startsOrLastsPast } from '@/server/google-import/released-starts'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -497,8 +498,10 @@ function isListedMaster(item: GoogleEvent): boolean {
 interface ReleasedKept {
   /** The instants its kept rows and its kept overrides' original slots fill, by iCalUID. */
   readonly starts: Map<string, Set<number>>
-  /** An instant on each day the fixed rows among them hold (`heldInstants`), by iCalUID (#898). */
+  /** The starts of the timed fixed rows among them, by iCalUID: each holds its day (#898). */
   readonly fixed: Map<string, Set<number>>
+  /** The spans of the all-day fixed ones (`allDaySpan`), by iCalUID (#898). */
+  readonly spans: Map<string, KeptSpan[]>
   /** The uid keys (`uidKeyOf`) of its kept override links. */
   readonly overrides: Set<string>
 }
@@ -507,13 +510,14 @@ interface ReleasedKept {
  * What a series Google's delete released (#377) still keeps for the listed
  * masters' meetings (#735), in any of the person's calendars but never a
  * deselect's (`DESELECTED_ETAG`: that series moves on whole, `withDonors`): its
- * upcoming rows the end kept, of any status (fixed or completed, or checked
+ * upcoming rows the end kept (an all-day one under way too), of any status (fixed or completed, or checked
  * in, which the end made one-offs whose check-ins still name the series), and
  * its master's override links that still own (`OWNING_STATES`, unreleased: a
  * fixed, past or completed row, or a Cybond delete). A series of the meeting
  * the run generates or rebuilds leaves their instants and the overrides'
  * original slots (`releasedKept`), and a fixed row's whole day (`releasedFixed`,
- * #898: the person may have moved it off its slot), and a listed child at a kept override's slot
+ * #898: the person may have moved it off its slot) or, all-day, its span
+ * (`releasedSpans`), and a listed child at a kept override's slot
  * is skipped (`withoutCopies`), so each kept row stays the one at its slot.
  * Owner-scoped; read in chunks of `INSERT_CHUNK` iCalUIDs and ids, which are
  * never logged.
@@ -523,7 +527,12 @@ async function readReleasedKept(
   items: readonly GoogleEvent[],
   now: Date,
 ): Promise<ReleasedKept> {
-  const kept: ReleasedKept = { starts: new Map(), fixed: new Map(), overrides: new Set() }
+  const kept: ReleasedKept = {
+    starts: new Map(),
+    fixed: new Map(),
+    spans: new Map(),
+    overrides: new Set(),
+  }
   const hold = (uid: string, at: Date, into = kept.starts): void => {
     const starts = into.get(uid) ?? new Set<number>()
     starts.add(at.getTime())
@@ -572,7 +581,7 @@ async function readReleasedKept(
       .where(
         and(
           eq(events.userId, userId),
-          gt(events.startAt, now),
+          startsOrLastsPast(now),
           or(inArray(events.seriesId, chunk), inArray(checkIns.seriesId, chunk)),
         ),
       )
@@ -581,7 +590,10 @@ async function readReleasedKept(
       const uid = seriesUids.get((row.seriesId ?? row.checkInSeriesId)!)
       if (uid === undefined) continue
       hold(uid, row.startAt!)
-      if (row.fixed) for (const at of heldInstants(row)) hold(uid, at, kept.fixed)
+      if (!row.fixed) continue
+      const span = allDaySpan(row)
+      if (span === null) hold(uid, row.startAt!, kept.fixed)
+      else kept.spans.set(uid, [...(kept.spans.get(uid) ?? []), span])
     }
   }
   const masters = new Set(released.map((link) => `${link.calendarId}\u0000${link.googleEventId}`))
@@ -1955,6 +1967,7 @@ async function run(
       donors: donated.donors,
       releasedKept: released.starts,
       releasedFixed: released.fixed,
+      releasedSpans: released.spans,
       // Slot rows first, so a target they also hold keeps its mark (#901).
       events: new Map([
         ...held.map((row) => [row.id, row] as const),

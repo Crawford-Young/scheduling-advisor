@@ -2835,6 +2835,21 @@ describe('planSync: a released series’ kept rows hold their slots in the new o
     expect(generationOptions({ ...generation!, rebuild: true }, NOW).skipLocalDays).toEqual(EIGHTH)
   })
 
+  it('a kept all-day row holds its span, another meeting’s does not (#898)', () => {
+    const span = {
+      startAt: new Date('2027-01-08T05:00:00Z'),
+      endAt: new Date('2027-01-09T04:59:00Z'),
+    }
+    const releasedSpans = map([
+      [GYM.iCalUID!, [span]],
+      ['other@google.com', [{ ...span, startAt: new Date(OTHER_MEETING) }]],
+    ])
+    const [generation] = planSync(state({ items: [GYM], releasedSpans })).generations
+    expect(generation!.keptAllDaySpans).toEqual([span])
+    for (const rebuild of [false, true])
+      expect(generationOptions({ ...generation!, rebuild }, NOW).keptAllDaySpans).toEqual([span])
+  })
+
   it('an RDATE on a kept row’s instant adds no row; one elsewhere does', () => {
     const withRdates: GoogleEvent = {
       ...GYM,

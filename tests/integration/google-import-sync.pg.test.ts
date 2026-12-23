@@ -3112,6 +3112,89 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           expect(await startsOn(other, '2027-03-08')).toEqual([])
           expect(await startsOn(other, '2027-03-10')).toEqual([])
         })
+
+        // The row's New York day, whatever local day the series' own zone puts its slot on.
+        it.each([
+          ['Asia/Tokyo', '+09:00', 21, '12'],
+          ['Asia/Tokyo', '+09:00', 7, '22'],
+          ['Pacific/Kiritimati', '+14:00', 21, '07'],
+        ])(
+          'an all-day row saved in New York holds its own span of a daily %s meeting (%s, %i:00)',
+          async (timeZone, offset, hour, utcHour) => {
+            const on = (h: number) => ({
+              dateTime: `2026-11-02T${String(h).padStart(2, '0')}:00:00${offset}`,
+              timeZone,
+            })
+            const daily = {
+              ...GYM,
+              start: on(hour),
+              end: on(hour + 1),
+              recurrence: ['RRULE:FREQ=DAILY'],
+            }
+            read.listGoogleEvents.mockResolvedValueOnce(listed([daily], TOKEN_1))
+            await syncGoogleCalendar(OWNER, CAL, NOW)
+            /** Makes the row at `from` all-day on `day`, New York's 00:00 to 23:59. */
+            const allDayOn = async (from: string, day: string) => {
+              const startAt = new Date(`${day}T05:00:00Z`)
+              const [row] = await allAt(`${from}T${utcHour}:00:00Z`)
+              await db
+                .update(events)
+                .set({
+                  fixed: true,
+                  allDay: true,
+                  startAt,
+                  endAt: new Date(startAt.getTime() + 24 * HOUR_MS - 60_000),
+                })
+                .where(eq(events.id, row!.id))
+            }
+            await allDayOn('2027-01-20', '2027-01-20')
+            await allDayOn('2027-01-26', '2027-03-10')
+            await endThenImport([shared(daily, 'gym-b')])
+            const other = (await linkOf('gym-b', OTHER_CAL))!.seriesId!
+            const around = async (days: readonly string[]) =>
+              (await Promise.all(days.map((day) => startsOn(other, day)))).flat()
+            const at19to21 = (hh: string) =>
+              ['2027-01-19', '2027-01-21'].map((day) => `${day}T${hh}:00:00.000Z`)
+            const at9to11 = (hh: string) =>
+              ['2027-03-09', '2027-03-11'].map((day) => `${day}T${hh}:00:00.000Z`)
+            const JANUARY = ['2027-01-19', '2027-01-20', '2027-01-21']
+            const MARCH = ['2027-03-09', '2027-03-10', '2027-03-11']
+            expect(await around(JANUARY)).toEqual(at19to21(utcHour))
+
+            await at(SWEPT_AT, () => generateEvents(OWNER))
+            expect(await around(MARCH)).toEqual(at9to11(utcHour))
+
+            const later = String(Number(utcHour) + 1).padStart(2, '0')
+            const edit = { id: other, startMinutes: (hour + 1) * 60 }
+            expect(await at(LATEST, () => updateSeriesFor(OWNER, edit))).toHaveProperty('data')
+            await at(SWEPT_AT, () => generateEvents(OWNER))
+            expect(await around(JANUARY)).toEqual(at19to21(later))
+            expect(await around(MARCH)).toEqual(at9to11(later))
+          },
+        )
+
+        it('a kept fixed all-day row already under way holds the days left of it', async () => {
+          await firstSync()
+          const [row] = await allAt(FIXED_SLOT)
+          // Tuesday to Friday in New York; the other calendar's copy comes on the Tuesday.
+          await db
+            .update(events)
+            .set({
+              fixed: true,
+              allDay: true,
+              startAt: new Date('2027-01-05T05:00:00Z'),
+              endAt: new Date('2027-01-09T04:59:00Z'),
+            })
+            .where(eq(events.id, row!.id))
+          const other = await importOther()
+          const week = async () =>
+            Promise.all(['2027-01-06', '2027-01-08', '2027-01-11'].map((d) => startsOn(other, d)))
+          expect(await week()).toEqual([[], [], ['2027-01-11T12:00:00.000Z']])
+
+          await at(LATEST, () => updateSeriesFor(OWNER, { id: other, startMinutes: EIGHT }))
+
+          expect(await week()).toEqual([[], [], ['2027-01-11T13:00:00.000Z']])
+        })
       })
     })
 

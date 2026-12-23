@@ -30,6 +30,7 @@ import { events, eventSeries, googleEventLinks } from '@/db/schema'
 import { generateSeriesSeeds, skippedDays, type GenerationSeries } from '@/lib/series-generation'
 import {
   foldSkipSlots,
+  importedAllDaySpans,
   importedSkipSlots,
   keptInstanceStarts,
   linked,
@@ -323,6 +324,25 @@ describe('foldSkipSlots: a first start in a spring-forward gap (#756, #616)', ()
   })
 })
 
+/** An ended copy's fixed rows: a timed one, two all-day ones, and one whose copy has no series. */
+const SPANS = [
+  { startAt: new Date('2027-01-18T05:00:00Z'), endAt: new Date('2027-01-20T04:59:00Z') },
+  { startAt: new Date('2027-01-25T05:00:00Z'), endAt: new Date('2027-01-26T04:59:00Z') },
+]
+const ENDED_FIXED = [
+  { seriesId: 's1', startAt: B, endAt: new Date('2027-01-13T13:00:00Z'), allDay: false },
+  ...SPANS.map((span) => ({ seriesId: 's1', ...span, allDay: true })),
+  { seriesId: null, ...SPANS[0]!, allDay: true },
+]
+
+describe('importedAllDaySpans', () => {
+  it('gathers the spans of an ended copy’s fixed all-day rows by the new series (#898)', async () => {
+    mockReleasedRows.mockResolvedValueOnce(ENDED_FIXED)
+    expect(await importedAllDaySpans('user-1')).toEqual(new Map([['s1', SPANS]]))
+    expect(mockReleasedRows).toHaveBeenCalledWith('user-1', 'fixed')
+  })
+})
+
 describe('importedSkipSlots', () => {
   it('reads the master’s state and the child’s row, for a detached master (#482)', async () => {
     mockWhere.mockResolvedValueOnce([])
@@ -392,30 +412,15 @@ describe('importedSkipSlots', () => {
     )
   })
 
-  it('adds an ended copy’s fixed rows, an all-day one on every day it covers (#900)', async () => {
+  it('adds where an ended copy’s timed fixed rows stand, never an all-day one (#900)', async () => {
     mockWhere.mockResolvedValueOnce([
       row({ seriesId: 's1', originalStartAt: A, importOffsetMin: HOUR_MIN }),
     ])
-    mockReleasedRows.mockResolvedValueOnce([
-      { seriesId: 's1', startAt: B, endAt: new Date('2027-01-13T13:00:00Z'), allDay: false },
-      {
-        seriesId: 's1',
-        startAt: new Date(2027, 0, 18),
-        endAt: new Date(2027, 0, 19, 23, 59),
-        allDay: true,
-      },
-    ])
+    mockReleasedRows.mockResolvedValueOnce(ENDED_FIXED)
     const slots = await importedSkipSlots('user-1')
     expect(mockReleasedRows).toHaveBeenCalledWith('user-1', 'fixed')
-    // The offset moves Google's slot, never a row; an all-day row holds each day's noon.
-    expect(slots.get('s1')).toEqual(
-      new Set([
-        A.getTime() + HOUR_MIN * 60_000,
-        B.getTime(),
-        new Date(2027, 0, 18, 12).getTime(),
-        new Date(2027, 0, 19, 12).getTime(),
-      ]),
-    )
+    // The offset moves Google's slot, never a row: it stands where it stands.
+    expect(slots.get('s1')).toEqual(new Set([A.getTime() + HOUR_MIN * 60_000, B.getTime()]))
   })
 
   it("reads each series' zone, offset and rule time, for where the moved rule generates", async () => {

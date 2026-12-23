@@ -1,11 +1,12 @@
 // Google Calendar import (cybond-specs#44): what a series Google ended still
 // fills, for the sweep and a rule edit in Cybond (#900). Server-only: it takes
 // the caller's `userId`. The sync's own read is `readReleasedKept` (sync.ts).
-import { and, eq, exists, gt, isNotNull, isNull, ne, or } from 'drizzle-orm'
+import { and, eq, exists, gt, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { checkIns, events, googleEventLinks } from '@/db/schema'
 import { DESELECTED_ETAG } from '@/lib/google-import'
+import type { KeptSpan } from '@/lib/series-generation'
 
 /**
  * The released master links of the meeting a series master imports: one user, one
@@ -25,26 +26,23 @@ function endedCopy() {
   return { released, on }
 }
 
-const HALF_DAY_MS = 12 * 60 * 60 * 1000
-
 /**
- * The instants whose local days a kept fixed row holds: its start, or each
- * day's noon of an all-day one (00:00 to 23:59 where it was saved, #291), so a
- * series in a zone some hours off still reads the same dates.
+ * The stored span of a kept all-day row, null for any other: it holds the slots
+ * inside it, as a series' own does (`keptAllDaySpans`, #291). It was saved in a
+ * zone of its own, so no one instant of it names its day in every series' zone.
  */
-export function heldInstants(row: {
+export function allDaySpan(row: {
   readonly startAt: Date | null
   readonly endAt: Date | null
   readonly allDay: boolean
-}): Date[] {
-  if (row.startAt === null) return []
-  const noons: Date[] = []
-  if (row.allDay && row.endAt !== null) {
-    const end = row.endAt.getTime()
-    for (let at = row.startAt.getTime() + HALF_DAY_MS; at < end; at += 2 * HALF_DAY_MS)
-      noons.push(new Date(at))
-  }
-  return noons.length > 0 ? noons : [row.startAt]
+}): KeptSpan | null {
+  const { startAt, endAt } = row
+  return row.allDay && startAt !== null && endAt !== null ? { startAt, endAt } : null
+}
+
+/** A row still to start or, all-day, still under way at `now`: its span holds the days left. */
+export function startsOrLastsPast(now: Date): SQL | undefined {
+  return or(gt(events.startAt, now), and(eq(events.allDay, true), gt(events.endAt, now)))
 }
 
 /** Adds each row's start to its series' set in `into`. */
@@ -61,8 +59,8 @@ export function addStarts(
 /**
  * By imported series id, where the upcoming rows an ended copy of its meeting
  * left behind stand: the ended series' own rows and its checked-in ones, out of
- * any series now. `fixed` reads the fixed ones alone, which hold their whole days
- * (`heldInstants`).
+ * any series now. `fixed` reads the fixed ones alone, which hold a whole day, or
+ * the span of an all-day one (`allDaySpan`).
  */
 export function releasedRowStarts(userId: string, only?: 'fixed') {
   const { released, on } = endedCopy()
@@ -89,7 +87,7 @@ export function releasedRowStarts(userId: string, only?: 'fixed') {
       events,
       and(
         eq(events.userId, googleEventLinks.userId),
-        gt(events.startAt, new Date()),
+        startsOrLastsPast(new Date()),
         or(eq(events.seriesId, released.seriesId), and(isNull(events.seriesId), exists(checkedIn))),
         only === 'fixed' ? eq(events.fixed, true) : undefined,
       ),

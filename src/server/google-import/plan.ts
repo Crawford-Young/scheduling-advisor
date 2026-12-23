@@ -33,6 +33,7 @@ import {
   wallClockToUtc,
   zonedWallClock,
   type GenerationWindow,
+  type KeptSpan,
 } from '@/lib/series-generation'
 import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
@@ -204,10 +205,12 @@ export interface SyncState {
    */
   readonly releasedKept?: ReadonlyMap<string, ReadonlySet<number>>
   /**
-   * An instant on each day the fixed rows among them cover (#898), by iCalUID: each
-   * holds its whole local day, as a series' own fixed row does (`skipFixedDays`).
+   * The starts of the timed fixed rows among them (#898), by iCalUID: each holds
+   * its whole local day, as a series' own fixed row does (`skipFixedDays`).
    */
   readonly releasedFixed?: ReadonlyMap<string, ReadonlySet<number>>
+  /** The spans of the all-day ones, by iCalUID: each holds the slots inside it (#898). */
+  readonly releasedSpans?: ReadonlyMap<string, readonly KeptSpan[]>
   /**
    * Link targets, the occurrences of linked series (any status, #880), and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
@@ -289,6 +292,8 @@ export interface SeriesGeneration {
   readonly skipStartAtMs: ReadonlySet<number>
   /** Local days a released series' kept fixed rows hold (`releasedFixed`). */
   readonly skipLocalDays?: ReadonlySet<string>
+  /** The spans its kept all-day ones hold (`releasedSpans`). */
+  readonly keptAllDaySpans?: readonly KeptSpan[]
   /**
    * Where the series' linked rows stand once the batch has run (epoch ms): the
    * rows the series clear spares, moved as this run moves them, and the
@@ -474,8 +479,12 @@ export function seriesMatchKey(series: SeriesMatchFields): string {
  * linked ones are the overrides the batch inserts, skipped by their instants.
  */
 export function generationOptions(generation: SeriesGeneration, now: Date): GenerationOptions {
-  const { skipStartAtMs, skipLocalDays, keptStartAtMs } = generation
-  const days = { skipFixedDays: true, ...(skipLocalDays && { skipLocalDays }) }
+  const { skipStartAtMs, skipLocalDays, keptAllDaySpans, keptStartAtMs } = generation
+  const days = {
+    skipFixedDays: true,
+    ...(skipLocalDays && { skipLocalDays }),
+    ...(keptAllDaySpans && { keptAllDaySpans }),
+  }
   if (!generation.rebuild) {
     return { ...days, skipStartAtMs: new Set([...skipStartAtMs, ...keptStartAtMs]) }
   }
@@ -1491,11 +1500,13 @@ export function planSync(input: SyncState): SyncPlan {
       series.timeZone,
       item.iCalUID ? state.releasedFixed?.get(item.iCalUID) : undefined,
     )
+    const spans = item.iCalUID ? state.releasedSpans?.get(item.iCalUID) : undefined
     generations.push({
       series: { ...series, generatedThrough: null },
       window: ruleEditWindow(now, series),
       skipStartAtMs: skipSlots(item, mapped),
       ...(fixedDays && { skipLocalDays: fixedDays }),
+      ...(spans && { keptAllDaySpans: spans }),
       rebuild,
     })
   }
