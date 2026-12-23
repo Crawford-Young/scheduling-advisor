@@ -2,8 +2,10 @@ import { render, screen } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession } from '@/auth'
+import { signsInByEmailOnly } from '@/server/auth/google-account'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
+import { resetNeedsGoogle } from '@/server/mfa/reset'
 import SetUpPage, { metadata } from './page'
 
 vi.mock('@/auth', () => ({ openSession: vi.fn(), signInWithGoogle: vi.fn(), signOut: vi.fn() }))
@@ -17,6 +19,9 @@ vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
 vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
+vi.mock('@/server/mfa/reset', () => ({ resetNeedsGoogle: vi.fn() }))
+vi.mock('@/server/auth/google-account', () => ({ signsInByEmailOnly: vi.fn() }))
+vi.mock('@/server/actions/sign-in-email', () => ({ askForSignInCode: vi.fn() }))
 vi.mock('@/server/actions/security', () => ({}))
 vi.mock('@/server/actions/mfa-reset', () => ({ emailSetUpCode: vi.fn(), proveSetUpEmail: vi.fn() }))
 
@@ -45,6 +50,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(listPasskeys).mockResolvedValue([])
   vi.mocked(authenticatorSince).mockResolvedValue(null)
+  vi.mocked(resetNeedsGoogle).mockResolvedValue(false)
+  vi.mocked(signsInByEmailOnly).mockResolvedValue(false)
   reads({ pending: true, mustSetUp: true, emailPassedAt: new Date() })
 })
 
@@ -75,6 +82,18 @@ describe('SetUpPage', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 
+  it('wants Google instead of that code when an emailed code opened the session', async () => {
+    vi.mocked(resetNeedsGoogle).mockResolvedValue(true)
+    reads({ pending: true, mustSetUp: true })
+    const { container } = render(await page('/goals'))
+    expect(screen.getByText('Sign in with Google to do this.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeEnabled()
+    expect(container.querySelector('input[name=callbackUrl]')).toHaveValue('/goals')
+    expect(screen.queryByRole('button', { name: 'Email me a code' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/we email a code/)).not.toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
   it('offers a passkey and an app once the email is proved', async () => {
     const { container } = render(await page('/goals'))
     expect(screen.getByRole('button', { name: 'Add a passkey' })).toBeEnabled()
@@ -90,6 +109,15 @@ describe('SetUpPage', () => {
     expect(screen.getByRole('button', { name: 'Sign in again with Google' })).toBeInTheDocument()
     expect(container.querySelector('input[name=callbackUrl]')).toHaveValue('/goals')
     expect(screen.queryByRole('button', { name: 'Add a passkey' })).not.toBeInTheDocument()
+  })
+
+  it('emails a code to someone with no Google sign-in to do it again with', async () => {
+    vi.mocked(signsInByEmailOnly).mockResolvedValue(true)
+    reads({ pending: true, mustSetUp: true, startedAt: LONG_AGO })
+    const { container } = render(await page('/goals'))
+    expect(screen.getByRole('textbox', { name: 'Email address' })).toHaveValue('ada@example.com')
+    expect(screen.queryByRole('button', { name: /Google/ })).not.toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
   })
 
   it('stays put once one is added, with the way on and nothing to remove', async () => {

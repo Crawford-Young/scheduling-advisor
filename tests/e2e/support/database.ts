@@ -314,6 +314,14 @@ export async function ageLastProof(userId: string): Promise<void> {
     .where(eq(schema.authSessions.userId, userId))
 }
 
+/** The same for sign-ins whose second step is still to pass: when they were opened, and nothing else. */
+export async function ageSignIn(userId: string): Promise<void> {
+  await db
+    .update(schema.authSessions)
+    .set({ createdAt: new Date(Date.now() - LONG_AGO_MS) })
+    .where(eq(schema.authSessions.userId, userId))
+}
+
 const RESET_WAITED_MS = 73 * 60 * 60 * 1000
 
 /** Moves the start of a user's running reset back past its wait; the number of resets moved. */
@@ -327,8 +335,20 @@ export async function endResetWait(userId: string): Promise<number> {
 }
 
 /** Marks a user's address as proven theirs, as signing in with Google does. */
-export async function proveEmail(userId: string): Promise<void> {
-  await db.update(schema.users).set({ emailIsVerified: true }).where(eq(schema.users.id, userId))
+export async function proveEmail(userId: string, proven = true): Promise<void> {
+  await db.update(schema.users).set({ emailIsVerified: proven }).where(eq(schema.users.id, userId))
+}
+
+/** Leaves a user with no Google sign-in, as someone who signed up by email has none. */
+export async function forgetGoogleSignIn(userId: string): Promise<void> {
+  await db
+    .delete(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.provider, 'google')))
+}
+
+/** Whether a user has to set up a new second step, as after a finished reset. */
+export async function oweSetUp(userId: string, owes: boolean): Promise<void> {
+  await db.update(schema.users).set({ mustSetUpMfa: owes }).where(eq(schema.users.id, userId))
 }
 
 /** A user created before generated usernames: no username, no rename stamp. */

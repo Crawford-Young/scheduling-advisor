@@ -44,6 +44,7 @@ const PUBLIC_PATHS = [
   '/privacy',
   '/terms',
   '/login',
+  '/login/code',
   '/definitely-not-a-real-page',
   // Public browser-error sink: signed-out visitors post to it.
   '/api/client-errors',

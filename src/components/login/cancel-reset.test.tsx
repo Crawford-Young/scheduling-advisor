@@ -27,6 +27,9 @@ describe('CancelReset', () => {
     const open = await screen.findByRole('link', { name: 'Open Cybond' })
     expect(open).toHaveFocus()
     expect(open).toHaveAccessibleDescription(/^The reset is cancelled\./)
+    expect(open).toHaveAccessibleDescription(
+      /the Google account or email inbox you sign in with\.$/,
+    )
     expect(cancelResetByLink).toHaveBeenCalledExactlyOnceWith('a-secret')
     expect(open).toHaveAttribute('href', '/')
     expect(await axe(container)).toHaveNoViolations()

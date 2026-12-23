@@ -15,6 +15,8 @@ import { isSameOriginPath } from '@/lib/same-origin-path'
 
 export const DEFAULT_LOGIN_REDIRECT = '/'
 export const LOGIN_PATH = '/login'
+/** Typing the code that signs someone in, once /login has emailed it. */
+export const SIGN_IN_CODE_PATH = `${LOGIN_PATH}/code`
 /** The second step of signing in, and where a change that needs it again asks for it. */
 export const VERIFY_PATH = `${LOGIN_PATH}/verify`
 /** Setting a second step up again after a reset, before anything else opens. */

@@ -124,6 +124,17 @@ export async function signInWithGoogle(returnTo: string): Promise<never> {
   redirect(started.url)
 }
 
+/**
+ * Leaves for Google to add it as a sign-in to the account that is signed in
+ * here. `page` is where the answer lands, with `?error=` when it is refused.
+ * The caller has asked for a recent proof (`securityActor`).
+ */
+export async function startGoogleLink(page: string): Promise<never> {
+  const started = await engine.startGoogleLink(await headers(), page)
+  await writeCookies(started.setCookies)
+  redirect(started.url)
+}
+
 /** Google's answer to `signInWithGoogle`: a session and their page, or /login with an error. */
 export function handleGoogleCallback(request: Request): Promise<Response> {
   return engine.handleCallback(request)
@@ -135,6 +146,19 @@ export function handleGoogleCallback(request: Request): Promise<Response> {
  */
 export async function openPasskeySession(owner: PasskeyOwner): Promise<boolean> {
   const setCookies = await engine.openPasskeySession(await headers(), owner)
+  if (setCookies === null) return false
+  await writeCookies(setCookies)
+  return true
+}
+
+/**
+ * Opens a session for whoever holds an address, making the account when nobody
+ * does. Only after `spendSignInCode` (src/server/auth/sign-in-code.ts) accepted
+ * a code for that address. False, and nothing changed, when the account has to
+ * sign in with Google. A second step is still to pass afterwards.
+ */
+export async function openEmailSession(email: string): Promise<boolean> {
+  const setCookies = await engine.openEmailSession(await headers(), email)
   if (setCookies === null) return false
   await writeCookies(setCookies)
   return true

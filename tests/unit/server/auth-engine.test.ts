@@ -6,16 +6,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // The real engine and its settings over a store in memory. The suite that runs
 // every flow against Postgres is tests/integration/auth-engine.pg.test.ts; this
 // one holds the settings themselves, and what the engine asks of Cybond.
-const { store, steps, log } = vi.hoisted(() => ({
+const { store, steps, log, linkGoogleAccount, reportError } = vi.hoisted(() => ({
   store: { user: [], account: [], session: [] } as Record<string, Record<string, unknown>[]>,
   steps: {
     afterSignIn: vi.fn(),
     emailIsTaken: vi.fn(),
     endReplacedSession: vi.fn(),
+    holdersOf: vi.fn(),
     markEmailVerified: vi.fn(),
     passkeyIsHeld: vi.fn(),
     welcomeNewUser: vi.fn(),
   },
+  linkGoogleAccount: vi.fn(),
+  reportError: vi.fn(),
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }))
 vi.mock('@/env', () => ({
@@ -27,6 +30,8 @@ vi.mock('@/env', () => ({
   },
 }))
 vi.mock('@/server/auth/sign-in-steps', () => steps)
+vi.mock('@/server/auth/google-link', () => ({ linkGoogleAccount }))
+vi.mock('@/lib/report-error', () => ({ reportError }))
 vi.mock('better-auth/adapters/drizzle', async () => {
   const { memoryAdapter } = await import('better-auth/adapters/memory')
   return { drizzleAdapter: () => memoryAdapter(store) }
@@ -66,6 +71,7 @@ describe('a new person', () => {
       id: expect.any(String),
       mfaPassedAt: null,
       emailPassedAt: null,
+      byEmailCode: false,
       startedAt: expect.any(Date),
       user: {
         id,
@@ -178,6 +184,73 @@ describe('the trip to Google and the session', () => {
   })
 })
 
+describe('adding Google to the account that is signed in', () => {
+  const work: GooglePerson = { ...ada, sub: 'google-work', email: 'work@example.test' }
+
+  async function link(person: GooglePerson, browser: Browser): Promise<string | null> {
+    const { url, setCookies } = await engine.startGoogleLink(
+      browser.headers(),
+      '/settings/security',
+    )
+    browser.take(setCookies)
+    const state = new URL(url).searchParams.get('state')!
+    const query = new URLSearchParams({ code: 'code', state })
+    return landing(await returnFromGoogle(engine, browser, query, person))
+  }
+
+  it('leaves the adding to the guarded statement, with this browser’s own session', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    const { userId, token } = store.session![0]!
+    const before = structuredClone(store)
+    linkGoogleAccount.mockImplementation(async () => {
+      store.account!.push({
+        id: 'new',
+        userId,
+        provider: 'google',
+        providerAccountId: 'google-work',
+      })
+      return null
+    })
+    expect(await link(work, browser)).toBe('/settings/security')
+    expect(linkGoogleAccount).toHaveBeenCalledExactlyOnceWith({
+      userId,
+      sessionToken: token,
+      googleId: 'google-work',
+    })
+    expect(store.account).toHaveLength(2)
+    expect(JSON.stringify(store)).not.toContain('google-access')
+    expect([store.user, store.session]).toEqual([before.user, before.session])
+  })
+
+  it.each([
+    ['it is refused', work, 'google_already_linked'],
+    ['the statement left no row behind', work, null],
+    ['Google has not verified the address', { ...work, email_verified: false }, null],
+  ])('adds nothing of its own when %s', async (_label, person, refusal) => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    linkGoogleAccount.mockResolvedValue(refusal)
+    expect(await link(person, browser)).toMatch(/^\/settings\/security\?error=/)
+    expect(store.account).toHaveLength(1)
+  })
+
+  it('hands on no session when the browser has lost it', async () => {
+    const browser = new Browser()
+    await signInWithGoogle(engine, ada, browser)
+    linkGoogleAccount.mockResolvedValue('unable_to_link_account')
+    const { url, setCookies } = await engine.startGoogleLink(
+      browser.headers(),
+      '/settings/security',
+    )
+    browser.take(setCookies)
+    browser.cookies.delete('cybond.session_token')
+    const state = new URL(url).searchParams.get('state')!
+    await returnFromGoogle(engine, browser, new URLSearchParams({ code: 'code', state }), work)
+    expect(linkGoogleAccount).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: '' }))
+  })
+})
+
 describe('signing in again in the same browser', () => {
   it('ends the session that browser held, and no other', async () => {
     const browser = new Browser()
@@ -219,6 +292,79 @@ describe('a session opened by a passkey', () => {
   it('is not opened for an account that is gone', async () => {
     const owner = { userId: 'nobody', passkeyId: 'p1' }
     await expect(engine.openPasskeySession(new Headers(), owner)).rejects.toThrow()
+    expect(store.session).toEqual([])
+  })
+})
+
+describe('a session opened by an emailed code', () => {
+  const ADA = 'ada@example.test'
+
+  async function adaIsHere(): Promise<string> {
+    await signInWithGoogle(engine, ada, new Browser())
+    store.session!.length = 0
+    return String(store.user![0]!.id)
+  }
+
+  it('makes the account of a new address, and still owes any second step', async () => {
+    steps.holdersOf.mockResolvedValue([])
+    const browser = new Browser()
+    browser.take((await engine.openEmailSession(browser.headers(), ADA))!)
+    const { session } = await engine.readSession(browser.headers())
+    expect(session).toMatchObject({
+      byEmailCode: true,
+      mfaPassedAt: null,
+      user: { email: ADA, emailVerified: true, name: null, image: null },
+    })
+    expect(steps.welcomeNewUser).toHaveBeenCalledExactlyOnceWith(session!.user.id, null)
+    expect(steps.afterSignIn).toHaveBeenCalledExactlyOnceWith(session!.user.id)
+  })
+
+  it('is for the account that holds the address', async () => {
+    const id = await adaIsHere()
+    steps.holdersOf.mockResolvedValue([{ id, verified: true }])
+    const browser = new Browser()
+    browser.take((await engine.openEmailSession(browser.headers(), ADA))!)
+    const { session } = await engine.readSession(browser.headers())
+    expect(session).toMatchObject({ byEmailCode: true, user: { id } })
+    expect(store.user).toHaveLength(1)
+  })
+
+  it.each([
+    ['nobody vouched for the address', [{ id: 'a', verified: false }]],
+    [
+      'two accounts hold it',
+      [
+        { id: 'a', verified: true },
+        { id: 'b', verified: true },
+      ],
+    ],
+  ])('is not opened when %s', async (_label, holders) => {
+    steps.holdersOf.mockResolvedValue(holders)
+    expect(await engine.openEmailSession(new Headers(), ADA)).toBeNull()
+    expect(store).toEqual({ user: [], account: [], session: [] })
+  })
+
+  it('is for the account another browser made in the same moment', async () => {
+    const id = await adaIsHere()
+    steps.emailIsTaken.mockResolvedValue(true)
+    steps.holdersOf.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id, verified: true }])
+    expect(await engine.openEmailSession(new Headers(), ADA)).not.toBeNull()
+    expect(store.session).toMatchObject([{ userId: id }])
+    expect(store.user).toHaveLength(1)
+  })
+
+  it.each([
+    ['cannot be made', () => steps.holdersOf.mockResolvedValue([])],
+    ['cannot be looked up', () => steps.holdersOf.mockRejectedValue(new Error(`params: ${ADA}`))],
+    ['is gone again', () => steps.holdersOf.mockResolvedValue([{ id: 'gone', verified: true }])],
+  ])('fails without naming the address when the account %s', async (_label, arrange) => {
+    steps.emailIsTaken.mockResolvedValue(true)
+    arrange()
+    const failure = await engine.openEmailSession(new Headers(), ADA).catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).not.toContain(ADA)
+    expect((failure as Error).cause).toBeUndefined()
+    expect(reportError).toHaveBeenCalledOnce()
     expect(store.session).toEqual([])
   })
 })

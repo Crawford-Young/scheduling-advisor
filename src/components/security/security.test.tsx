@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { redirect } from 'next/navigation'
+import { Component, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { makePasskey } from '@/lib/passkey-browser'
@@ -12,16 +14,25 @@ import {
   deletePasskey,
   endDevice,
   endEveryDevice,
+  linkGoogle,
   makeRecoveryCodes,
   markCodesSaved,
   startAddingAuthenticator,
   startAddingPasskey,
+  unlinkGoogle,
 } from '@/server/actions/security'
 import { AuthenticatorSetup } from './authenticator-setup'
 import { DeviceList } from './device-list'
+import { GoogleSignIn } from './google-sign-in'
 import { PasskeyList } from './passkey-list'
 import { RecoveryCodes } from './recovery-codes'
 
+const replace = vi.hoisted(() => vi.fn())
+
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ replace }),
+}))
 vi.mock('@/lib/action-error-notice', () => ({ noticeActionError: vi.fn(() => false) }))
 vi.mock('@/lib/passkey-browser', () => ({ makePasskey: vi.fn() }))
 vi.mock('@/lib/ui', async (importOriginal) => ({
@@ -35,10 +46,12 @@ vi.mock('@/server/actions/security', () => ({
   deletePasskey: vi.fn(),
   endDevice: vi.fn(),
   endEveryDevice: vi.fn(),
+  linkGoogle: vi.fn(),
   makeRecoveryCodes: vi.fn(),
   markCodesSaved: vi.fn(),
   startAddingAuthenticator: vi.fn(),
   startAddingPasskey: vi.fn(),
+  unlinkGoogle: vi.fn(),
 }))
 
 const CODES = ['AAAA-BBBB', 'CCCC-DDDD']
@@ -104,6 +117,10 @@ describe('PasskeyList', () => {
         .getAllByRole('listitem')
         .map((item) => item.textContent),
     ).toEqual(CODES)
+    // Someone who signs in another way than Google reads this too.
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
+      /^If you lose your device, sign in and use one of these instead of your passkey or app\./,
+    )
     // A second Enter must not close them unread.
     expect(button('Copy codes')).toHaveFocus()
     await user.keyboard('{Escape}')
@@ -233,6 +250,93 @@ describe('AuthenticatorSetup', () => {
     expect(await axe(container)).toHaveNoViolations()
     await pressAndConfirm('Remove authenticator app', REMOVAL)
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Authenticator app removed.'))
+  })
+})
+
+describe('GoogleSignIn', () => {
+  const props = { linked: false, held: null, email: 'ada@example.test', notice: null }
+  const UNLINK_SAYS =
+    'You can no longer sign in with Google. You can sign in with a code sent to ada@example.test. Devices signed in now stay signed in, and a connected calendar stays connected.'
+
+  /** Next's own boundary is what takes a redirect in the app. */
+  class Boundary extends Component<
+    { readonly children: ReactNode; readonly onError: (error: unknown) => void },
+    { readonly failed: boolean }
+  > {
+    override state = { failed: false }
+    static getDerivedStateFromError = (): { failed: boolean } => ({ failed: true })
+    override componentDidCatch(error: unknown): void {
+      this.props.onError(error)
+    }
+    override render(): ReactNode {
+      return this.state.failed ? null : this.props.children
+    }
+  }
+
+  it('hands the trip to Google over to Next, and calls it no failure', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.mocked(linkGoogle).mockImplementation(async () => redirect('https://google.example.test/'))
+    const onError = vi.fn()
+    const { container } = render(
+      <Boundary onError={onError}>
+        <GoogleSignIn {...props} />
+      </Boundary>,
+    )
+    expect(screen.getByText('Google is not linked.')).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+    await userEvent.setup().click(button('Link Google'))
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce())
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ message: 'NEXT_REDIRECT' })
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('asks for a recent proof, or says why it cannot link', async () => {
+    const user = userEvent.setup()
+    vi.mocked(linkGoogle).mockResolvedValueOnce({ error: 'You already sign in with Google.' })
+    render(<GoogleSignIn {...props} />)
+    await user.click(button('Link Google'))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith('You already sign in with Google.'),
+    )
+    vi.mocked(linkGoogle).mockResolvedValueOnce(CONFIRM)
+    await user.click(button('Link Google'))
+    await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(CONFIRM.confirm))
+  })
+
+  it('unlinks after saying what signs in instead, and moves focus to Link Google', async () => {
+    const answer = Promise.withResolvers<{ readonly unlinked: true }>()
+    vi.mocked(unlinkGoogle).mockReturnValue(answer.promise)
+    const { container, rerender } = render(<GoogleSignIn {...props} linked />)
+    expect(screen.getByText('Google is linked.')).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+    await pressAndConfirm('Unlink Google', UNLINK_SAYS)
+    await waitFor(() => expect(document.body).toHaveFocus())
+    rerender(<GoogleSignIn {...props} />)
+    answer.resolve({ unlinked: true })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Google unlinked.'))
+    await waitFor(() => expect(button('Link Google')).toHaveFocus())
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['calendar', 'You cannot unlink it now. Disconnect Google Calendar first.'],
+    ['email', /^You cannot unlink it now\. You need Google to sign in\./],
+  ] as const)('gives the reason and no button while %s holds it', async (held, says) => {
+    const { container } = render(<GoogleSignIn {...props} linked held={held} />)
+    expect(screen.getByText(says)).toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('shows why a link was refused until Google is unlinked', async () => {
+    vi.mocked(unlinkGoogle).mockResolvedValue({ unlinked: true })
+    const { container } = render(<GoogleSignIn {...props} linked notice="Not linked." />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Not linked.')
+    expect(await axe(container)).toHaveNoViolations()
+    await pressAndConfirm('Unlink Google', UNLINK_SAYS)
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledExactlyOnceWith('/settings/security', { scroll: false }),
+    )
   })
 })
 

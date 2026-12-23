@@ -1,7 +1,8 @@
 'use server'
 
-import { auth, signOut } from '@/auth'
+import { auth, signOut, startGoogleLink } from '@/auth'
 import { deviceLabel } from '@/lib/device-label'
+import { UNLINK_REFUSALS } from '@/lib/google-link'
 import { passkeyRegistrationSchema } from '@/lib/schemas/passkey'
 import {
   confirmAuthenticator,
@@ -9,6 +10,7 @@ import {
   startAuthenticator,
   type AuthenticatorSetup,
 } from '@/server/mfa/authenticator'
+import { googleSignInState, unlinkGoogleAccount } from '@/server/auth/google-link'
 import { securityActor, settingUpActor, type ConfirmFirst, type Refusal } from '@/server/mfa/actor'
 import { signOutDevice, signOutEverywhere } from '@/server/mfa/devices'
 import {
@@ -154,4 +156,23 @@ export async function endEveryDevice(): Promise<never> {
   const session = await auth()
   if (session !== null) await signOutEverywhere(session.user.id)
   return signOut()
+}
+
+/** Leaves for Google to add it as a sign-in. What Google answers is held to in src/server/auth/google-link.ts. */
+export async function linkGoogle(): Promise<Refusal | ConfirmFirst> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  const { linked } = await googleSignInState(actor.user.id)
+  if (linked) return { error: 'You already sign in with Google.' }
+  return startGoogleLink(PAGE)
+}
+
+/** Takes Google away as a sign-in. Nobody is signed out, and a connected calendar stays. */
+export async function unlinkGoogle(): Promise<Answer<{ readonly unlinked: true }>> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  const refusal = await unlinkGoogleAccount(actor.user.id)
+  if (refusal !== null) return { error: UNLINK_REFUSALS[refusal] }
+  revalidatePath(PAGE)
+  return { unlinked: true }
 }

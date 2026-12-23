@@ -30,6 +30,7 @@ import {
   openResetOf,
   prepareReset,
   readyAfter,
+  resetNeedsGoogle,
   startReset,
 } from '@/server/mfa/reset'
 import type { FakeNeon } from './support/fake-neon'
@@ -145,6 +146,22 @@ describe('a reset', () => {
     expect(await finishReset('ada', SPENT)).toEqual({ id: 'r1', forgotten: [] })
     neon.answer([], [], [])
     expect(await finishReset('ada', SPENT)).toBeNull()
+  })
+})
+
+describe('a reset asked for by a session', () => {
+  const user = { id: 'ada' } as Parameters<typeof resetNeedsGoogle>[0]['user']
+
+  it('needs no look at the account unless an emailed code opened it', async () => {
+    expect(await resetNeedsGoogle({ user, byEmailCode: false })).toBe(false)
+    expect(neon.sent).toHaveLength(0)
+  })
+
+  it('waits for Google when an emailed code did, and the account signs in with Google', async () => {
+    neon.answer([{ userId: 'ada' }])
+    expect(await resetNeedsGoogle({ user, byEmailCode: true })).toBe(true)
+    neon.answer([])
+    expect(await resetNeedsGoogle({ user, byEmailCode: true })).toBe(false)
   })
 })
 

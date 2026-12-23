@@ -2,9 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession, signInWithGoogle, signOut } from '@/auth'
+import { signsInByEmailOnly } from '@/server/auth/google-account'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
-import { openResetOf } from '@/server/mfa/reset'
+import { openResetOf, resetNeedsGoogle } from '@/server/mfa/reset'
 import { canReset } from '@/server/mfa/reset-notices'
 import VerifyPage, { metadata } from './page'
 
@@ -22,7 +23,10 @@ vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/server/mfa/reset', () => ({
   isReady: ({ readyAt }: { readonly readyAt: Date }) => readyAt <= new Date(),
   openResetOf: vi.fn(),
+  resetNeedsGoogle: vi.fn(),
 }))
+vi.mock('@/server/auth/google-account', () => ({ signsInByEmailOnly: vi.fn() }))
+vi.mock('@/server/actions/sign-in-email', () => ({ askForSignInCode: vi.fn() }))
 vi.mock('@/server/mfa/reset-notices', () => ({ canReset: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
@@ -47,6 +51,8 @@ beforeEach(() => {
   vi.mocked(listPasskeys).mockResolvedValue([])
   vi.mocked(authenticatorSince).mockResolvedValue(null)
   vi.mocked(openResetOf).mockResolvedValue(null)
+  vi.mocked(resetNeedsGoogle).mockResolvedValue(false)
+  vi.mocked(signsInByEmailOnly).mockResolvedValue(false)
   reads({})
 })
 
@@ -94,6 +100,20 @@ describe('VerifyPage', () => {
     expect(screen.getByRole('link', { name })).toHaveAttribute('href', '/login/reset')
   })
 
+  it('has a session an emailed code opened sign in with Google before a reset', async () => {
+    vi.mocked(listPasskeys).mockResolvedValue([{ id: 'p' } as never])
+    vi.mocked(canReset).mockReturnValue(true)
+    vi.mocked(resetNeedsGoogle).mockResolvedValue(true)
+    reads({ pending: true })
+    const { container } = render(await page('/goals'))
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    expect(screen.getByText(/Sign in with Google to do this\./)).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+    const google = screen.getByRole('button', { name: 'Sign in with Google' })
+    fireEvent.submit(google.closest('form')!)
+    await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledExactlyOnceWith('/goals'))
+  })
+
   it('passes on whoever proved themselves a moment ago', async () => {
     reads({ startedAt: NOW })
     await expect(page('/goals')).rejects.toThrow('redirect /goals')
@@ -130,6 +150,18 @@ describe('VerifyPage', () => {
     const button = screen.getByRole('button', { name: 'Sign in again with Google' })
     fireEvent.submit(button.closest('form')!)
     await waitFor(() => expect(signInWithGoogle).toHaveBeenCalledWith('/settings/security'))
+  })
+
+  it('emails a code to someone with no second step and no Google sign-in', async () => {
+    vi.mocked(signsInByEmailOnly).mockResolvedValue(true)
+    const { container } = render(await page('/settings/security'))
+    expect(screen.getByRole('textbox', { name: 'Email address' })).toHaveValue(
+      'someone@example.com',
+    )
+    expect(screen.getByRole('button', { name: 'Email me a code' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: /Google/ })).not.toBeInTheDocument()
+    expect(signsInByEmailOnly).toHaveBeenCalledExactlyOnceWith('u1')
+    expect(await axe(container)).toHaveNoViolations()
   })
 
   it('takes only a page of ours from the form', async () => {

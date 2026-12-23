@@ -1,9 +1,16 @@
-import { createHmac, randomInt, randomUUID } from 'node:crypto'
-import { and, eq, gt, sql } from 'drizzle-orm'
+import { randomUUID } from 'node:crypto'
+import { and, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { emailCodes } from '@/db/schema'
-import { env } from '@/env'
-import { constantTimeEqual, ticketKey } from '@/server/signed-ticket'
+import {
+  codeHash,
+  newCodeLife,
+  newDigits,
+  oneTryLess,
+  sameHash,
+  typedDigits,
+  usable,
+} from '@/server/emailed-code'
 import type { Accepting } from './statements'
 
 // A six-digit code sent to the account's address (docs/agents/mfa.md). A plain
@@ -12,12 +19,6 @@ import type { Accepting } from './statements'
 
 export type EmailCodePurpose = 'reset-start' | 'reset-finish' | 'set-up'
 
-export const EMAIL_CODE_MINUTES = 10
-const MINUTE_MS = 60_000
-const TRIES = 5
-const DIGITS = 6
-const CODES = 10 ** DIGITS
-const CODE = /^\d{6}$/
 const KEY_LABEL = 'cybond email code v1'
 
 export interface EmailCodeFor {
@@ -31,12 +32,8 @@ export interface IssuedCode {
   readonly code: string
 }
 
-/** Six digits can all be tried against a plain hash, so the hash has a key the database does not hold. */
-function hashOf({ purpose, sessionId }: EmailCodeFor, code: string): string {
-  return createHmac('sha256', ticketKey(env.AUTH_SECRET, KEY_LABEL))
-    .update(`${purpose}:${sessionId}:${code}`)
-    .digest('hex')
-}
+const hashOf = ({ purpose, sessionId }: EmailCodeFor, code: string): string =>
+  codeHash(KEY_LABEL, `${purpose}:${sessionId}`, code)
 
 const matching = ({ userId, sessionId, purpose }: EmailCodeFor) =>
   and(
@@ -47,13 +44,8 @@ const matching = ({ userId, sessionId, purpose }: EmailCodeFor) =>
 
 /** A new code in place of the one before it. Whoever asks sends it, or takes it back. */
 export async function issueEmailCode(asked: EmailCodeFor): Promise<IssuedCode> {
-  const code = String(randomInt(CODES)).padStart(DIGITS, '0')
-  const row = {
-    id: randomUUID(),
-    codeHash: hashOf(asked, code),
-    triesLeft: TRIES,
-    expiresAt: new Date(Date.now() + EMAIL_CODE_MINUTES * MINUTE_MS),
-  }
+  const code = newDigits()
+  const row = { id: randomUUID(), codeHash: hashOf(asked, code), ...newCodeLife() }
   await db
     .insert(emailCodes)
     .values({ ...asked, ...row })
@@ -75,15 +67,14 @@ export async function checkEmailCode(
   asked: EmailCodeFor,
   typed: string,
 ): Promise<Accepting | null> {
-  const code = typed.replace(/\s/g, '')
-  if (!CODE.test(code)) return null
+  const code = typedDigits(typed)
+  if (code === null) return null
   const [held] = await db
     .update(emailCodes)
-    .set({ triesLeft: sql`${emailCodes.triesLeft} - 1` })
-    .where(and(matching(asked), gt(emailCodes.triesLeft, 0), gt(emailCodes.expiresAt, sql`now()`)))
+    .set({ triesLeft: oneTryLess(emailCodes) })
+    .where(and(matching(asked), usable(emailCodes)))
     .returning({ id: emailCodes.id, codeHash: emailCodes.codeHash })
-  if (held === undefined) return null
-  if (!constantTimeEqual(Buffer.from(held.codeHash), Buffer.from(hashOf(asked, code)))) return null
+  if (held === undefined || !sameHash(held.codeHash, hashOf(asked, code))) return null
   const spending = db
     .delete(emailCodes)
     .where(eq(emailCodes.id, held.id))

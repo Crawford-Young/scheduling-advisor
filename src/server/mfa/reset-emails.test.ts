@@ -60,6 +60,18 @@ describe('the warning', () => {
   })
 })
 
+describe('what to do when it was not you', () => {
+  // They may sign in with Google or with a code sent to this inbox.
+  it.each([
+    ['the code', codeEmail(TO, 'reset-start', { id: 'c1', code: '012345' })],
+    ['the warning', warningEmail({ email: TO, timeZone: 'UTC' }, 'r1', READY, LINK)],
+  ])('%s names both ways of signing in', (_which, { text }) => {
+    expect(text).toMatch(
+      /change the password of the Google account or email inbox you sign in with\./i,
+    )
+  })
+})
+
 describe('what became of it', () => {
   it('names who cancelled it', () => {
     expect(cancelledEmail(TO, 'r1', { device: 'Chrome on Windows' }).text).toContain(

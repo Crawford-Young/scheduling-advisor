@@ -45,9 +45,9 @@ export default function TermsPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Your account</h2>
           <p>
-            An account is created when you sign in with Google. You are responsible for the Google
-            account you sign in with and for the activity that happens under your Cybond account. Do
-            not share access to it.
+            An account is created the first time you sign in. You are responsible for the Google
+            account or email inbox you sign in with and for the activity that happens under your
+            Cybond account. Do not share access to it.
           </p>
         </section>
 

@@ -7,9 +7,11 @@ const { engine, stepOwed, createAuthPool, jar, redirect, envMock, REQUEST_HEADER
   () => ({
     engine: {
       readSession: vi.fn(),
+      startGoogleLink: vi.fn(),
       startGoogleSignIn: vi.fn(),
       handleCallback: vi.fn(),
       signOut: vi.fn(),
+      openEmailSession: vi.fn(),
       openPasskeySession: vi.fn(),
     },
     stepOwed: vi.fn(),
@@ -34,11 +36,13 @@ vi.mock('next/navigation', () => ({ redirect }))
 import {
   auth,
   handleGoogleCallback,
+  openEmailSession,
   openPasskeySession,
   openSession,
   stillSignedIn,
   proxySession,
   signInWithGoogle,
+  startGoogleLink,
   signOut,
 } from '@/auth'
 
@@ -50,6 +54,7 @@ const OPEN = {
   startedAt: new Date(0),
   mfaPassedAt: null,
   emailPassedAt: null,
+  byEmailCode: false,
 }
 
 beforeEach(() => {
@@ -185,6 +190,25 @@ describe('signing in and out', () => {
     )
   })
 
+  it('goes to Google to add a sign-in, and back to the page that asked', async () => {
+    engine.startGoogleLink.mockResolvedValue({
+      url: 'https://accounts.google.com/x',
+      setCookies: ['cybond.oauth_state=a%2Bb; Max-Age=600; Path=/; HttpOnly; Secure; SameSite=Lax'],
+    })
+    await expect(startGoogleLink('/settings/security')).rejects.toThrow(
+      'redirect https://accounts.google.com/x',
+    )
+    expect(engine.startGoogleLink).toHaveBeenCalledExactlyOnceWith(
+      REQUEST_HEADERS,
+      '/settings/security',
+    )
+    expect(jar.set).toHaveBeenCalledExactlyOnceWith(
+      'cybond.oauth_state',
+      'a+b',
+      expect.objectContaining({ httpOnly: true, secure: true }),
+    )
+  })
+
   it('hands Google’s answer to the engine as it came', async () => {
     const response = new Response(null, { status: 302 })
     engine.handleCallback.mockResolvedValue(response)
@@ -222,5 +246,27 @@ describe('signing in and out', () => {
       '',
       expect.objectContaining({ maxAge: 0 }),
     )
+  })
+})
+
+describe('openEmailSession', () => {
+  it('hands this browser the session of whoever holds the address', async () => {
+    engine.openEmailSession.mockResolvedValue(['cybond.session_token=a.b; Path=/; HttpOnly'])
+    expect(await openEmailSession('ada@example.test')).toBe(true)
+    expect(engine.openEmailSession).toHaveBeenCalledExactlyOnceWith(
+      REQUEST_HEADERS,
+      'ada@example.test',
+    )
+    expect(jar.set).toHaveBeenCalledExactlyOnceWith(
+      'cybond.session_token',
+      'a.b',
+      expect.objectContaining({ httpOnly: true, path: '/' }),
+    )
+  })
+
+  it('writes nothing for an address that signs in with Google', async () => {
+    engine.openEmailSession.mockResolvedValue(null)
+    expect(await openEmailSession('ada@example.test')).toBe(false)
+    expect(jar.set).not.toHaveBeenCalled()
   })
 })

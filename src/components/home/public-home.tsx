@@ -37,7 +37,7 @@ export function PublicHome(): React.JSX.Element {
         </p>
 
         <MagneticButton asChild variant="outline" size="lg" className="self-center">
-          <Link href="/login">Sign in with Google</Link>
+          <Link href="/login">Sign in</Link>
         </MagneticButton>
 
         <section className="text-muted-foreground space-y-4 leading-relaxed">

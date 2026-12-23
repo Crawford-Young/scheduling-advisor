@@ -1,4 +1,5 @@
 'use client'
+import { unstable_rethrow } from 'next/navigation'
 import { useCallback, useEffect, useRef, useTransition, type RefObject } from 'react'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { toast } from '@/lib/ui'
@@ -14,10 +15,13 @@ interface MustConfirm {
 
 export interface SecurityChange {
   readonly busy: boolean
-  /** Runs one change; a refusal goes to `onRefused`, a toast unless given. */
+  /**
+   * Runs one change; a refusal goes to `onRefused`, a toast unless given. One
+   * that only ever leaves for another page has no `onDone`.
+   */
   readonly change: <T extends object>(
     run: () => Promise<T | Refused | MustConfirm>,
-    onDone: (result: T) => void,
+    onDone?: (result: T) => void,
     onRefused?: (error: string) => void,
   ) => void
   /**
@@ -46,8 +50,10 @@ export function useSecurityChange(): SecurityChange {
         const result = await run()
         if ('confirm' in result) leaveFor(result.confirm)
         else if ('error' in result) onRefused(result.error)
-        else onDone(result)
+        else onDone?.(result)
       } catch (error) {
+        // A redirect to Google arrives as a rejection that Next must handle.
+        unstable_rethrow(error)
         if (!noticeActionError(error)) onRefused(FAILED)
       }
     })

@@ -28,4 +28,6 @@ export interface OpenSession {
   readonly mfaPassedAt: Date | null
   /** When it last proved it reads the account's email, asked only after a reset. */
   readonly emailPassedAt: Date | null
+  /** Opened by a code sent by email, not by Google or a passkey. */
+  readonly byEmailCode: boolean
 }

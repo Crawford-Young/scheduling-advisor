@@ -76,8 +76,8 @@ export default function PrivacyPage(): React.JSX.Element {
           <h2 className="text-foreground mb-3 text-xl font-semibold">Information collected</h2>
           <ul className="mt-3 list-disc space-y-3 pl-5">
             <li>
-              <strong className="text-foreground">Account information.</strong> Signing in uses your{' '}
-              <strong className="text-foreground">Google account</strong>. Cybond receives only your
+              <strong className="text-foreground">Account information.</strong> Signing in with your{' '}
+              <strong className="text-foreground">Google account</strong> gives Cybond only your
               name, email address, and profile image — the <code>openid</code>, <code>email</code>,
               and <code>profile</code> scopes. Calendar access is a separate, optional connection
               you grant explicitly; it is never part of signing in.
@@ -101,10 +101,14 @@ export default function PrivacyPage(): React.JSX.Element {
               for it.
             </li>
             <li>
-              <strong className="text-foreground">Account email.</strong> If you ask to reset a lost
-              second step, Cybond emails you codes and warnings about it. They go through Resend,
-              which receives your email address and the text of each email. Cybond keeps a record of
-              when a reset was started and how it ended, for as long as your account exists.
+              <strong className="text-foreground">Account email.</strong> If you ask for a code to
+              sign in with, or to reset a lost second step, Cybond emails you the code, and warnings
+              about a reset. These emails go through Resend, which receives your email address and
+              the text of each email. Cybond keeps a sign-in code only as a hash, without your
+              address, and an account is created only once you type the code. To limit how many
+              codes are sent, it counts them for a few hours under a hash of the address. Cybond
+              keeps a record of when a reset was started and how it ended, for as long as your
+              account exists.
             </li>
             <li>
               <strong className="text-foreground">Your content.</strong> Habits, events, and chat
@@ -134,15 +138,18 @@ export default function PrivacyPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Google user data</h2>
           <p>
-            Cybond receives information from your Google account in three cases: when you sign in,
-            when you choose to connect Google Calendar, and when you choose to import events from
-            it. Connecting Google Calendar and importing from it are both optional.
+            Cybond receives information from your Google account in four cases: when you sign in
+            with Google, when you link a Google account so you can sign in with it, when you choose
+            to connect Google Calendar, and when you choose to import events from it. All but the
+            first are optional.
           </p>
           <ul className="mt-3 list-disc space-y-3 pl-5">
             <li>
-              <strong className="text-foreground">Data accessed.</strong> Signing in gives Cybond
-              your name, email address, and profile image. If you connect Google Calendar, Cybond
-              asks Google for permission to see, create, change, and delete events on Google
+              <strong className="text-foreground">Data accessed.</strong> Signing in with Google
+              gives Cybond your name, email address, and profile image. Linking a Google account
+              gives it the same, and Cybond keeps only Google&apos;s identifier for that account,
+              until you unlink it or your Cybond account is deleted. If you connect Google Calendar,
+              Cybond asks Google for permission to see, create, change, and delete events on Google
               calendars you own. If you also choose to import events, Cybond asks for two more
               permissions, both read-only: to view events on all your calendars, and to see the list
               of Google calendars you&apos;re subscribed to. Cybond lists your calendars so you can
@@ -290,6 +297,12 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">Passkey cookie.</strong> While you add or use a
               passkey, a cookie named __Host-cy_passkey ties your device&apos;s answer to the
               question Cybond asked. It lasts five minutes at most.
+            </li>
+            <li>
+              <strong className="text-foreground">Sign-in code cookie.</strong> After you ask for a
+              code to sign in with, a cookie named __Host-cy_sign_in holds the address you typed and
+              the page to open next, so the code works only in the browser that asked for it. It
+              lasts ten minutes at most.
             </li>
             <li>Advertising cookies are set by Google as described above.</li>
             <li>

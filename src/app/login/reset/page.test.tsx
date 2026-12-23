@@ -4,7 +4,7 @@ import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession } from '@/auth'
 import type { ResetStep } from '@/components/login/reset-step'
-import { openResetOf } from '@/server/mfa/reset'
+import { openResetOf, resetNeedsGoogle } from '@/server/mfa/reset'
 import { canReset } from '@/server/mfa/reset-notices'
 import ResetPage, { metadata } from './page'
 
@@ -28,6 +28,7 @@ vi.mock('@/server/mfa/reset', () => ({
   RESET_WAIT_HOURS: 72,
   isReady: ({ readyAt }: { readonly readyAt: Date }) => readyAt <= new Date(),
   openResetOf: vi.fn(),
+  resetNeedsGoogle: vi.fn(),
 }))
 vi.mock('@/server/mfa/reset-emails', () => ({
   when: (at: Date, zone: string) => `${at.toISOString()} in ${zone}`,
@@ -50,6 +51,7 @@ const reset = (readyAt: string): NonNullable<Awaited<ReturnType<typeof openReset
 beforeEach(() => {
   vi.mocked(openSession).mockResolvedValue(OWING)
   vi.mocked(canReset).mockReturnValue(true)
+  vi.mocked(resetNeedsGoogle).mockResolvedValue(false)
   vi.mocked(openResetOf).mockResolvedValue(null)
 })
 
@@ -68,6 +70,12 @@ describe('ResetPage', () => {
     await expect(ResetPage()).rejects.toThrow(new Error('redirect /login/verify'))
   })
 
+  it('goes back there when Google has to vouch for them first', async () => {
+    vi.mocked(resetNeedsGoogle).mockResolvedValue(true)
+    await expect(ResetPage()).rejects.toThrow(new Error('redirect /login/verify'))
+    expect(resetNeedsGoogle).toHaveBeenCalledWith(OWING.session)
+  })
+
   it('says what a reset does before it starts', async () => {
     const { container } = render(await ResetPage())
     expect(screen.getByRole('heading', { name: 'Reset your second step' })).toBeInTheDocument()
@@ -80,6 +88,7 @@ describe('ResetPage', () => {
     vi.mocked(openResetOf).mockResolvedValue(reset('2199-01-01T00:00:00Z'))
     const { container } = render(await ResetPage())
     expect(screen.getByText(/2199-01-01T00:00:00.000Z in Europe\/Paris/)).toBeInTheDocument()
+    expect(screen.getByText(/Sign in and choose "Finish your reset"/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Go back' })).toHaveAttribute('href', '/login/verify')
     expect(screen.getByText(/sign in with them, and the reset is cancelled\./)).toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()

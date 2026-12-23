@@ -2,7 +2,8 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { openSession } from '@/auth'
-import { GoogleAgain, UseAnotherAccount } from '@/components/login/sign-in-again'
+import { EmailSignIn } from '@/components/login/email-sign-in'
+import { GoogleAgain, GoogleFirst, UseAnotherAccount } from '@/components/login/sign-in-again'
 import { StepPage } from '@/components/login/step-page'
 import { VerifyStep } from '@/components/login/verify-step'
 import {
@@ -13,10 +14,11 @@ import {
   withoutConfirmed,
 } from '@/lib/login-callback'
 import { Button } from '@/lib/ui'
+import { signsInByEmailOnly } from '@/server/auth/google-account'
 import { provenAt } from '@/server/mfa/actor'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
-import { isReady, openResetOf } from '@/server/mfa/reset'
+import { isReady, openResetOf, resetNeedsGoogle } from '@/server/mfa/reset'
 import { canReset } from '@/server/mfa/reset-notices'
 import { isFresh } from '@/server/mfa/state'
 
@@ -57,10 +59,13 @@ export default async function VerifyPage({
     listPasskeys(session.user.id),
     authenticatorSince(session.user.id),
   ])
-  const lostDevice = pending && canReset(session) ? await lostDeviceLabel(session.user.id) : null
   const hasPasskey = passkeys.length > 0
   const hasAuthenticator = authenticator !== null
   const hasSecondStep = hasPasskey || hasAuthenticator
+  const mayReset = pending && canReset(session)
+  const googleFirst = mayReset && (await resetNeedsGoogle(session))
+  const lostDevice = mayReset && !googleFirst ? await lostDeviceLabel(session.user.id) : null
+  const emailAgain = !hasSecondStep && (await signsInByEmailOnly(session.user.id))
 
   return (
     <StepPage
@@ -74,16 +79,18 @@ export default async function VerifyPage({
     >
       {hasSecondStep ? (
         <VerifyStep target={target} hasPasskey={hasPasskey} hasAuthenticator={hasAuthenticator} />
+      ) : emailAgain ? (
+        <EmailSignIn target={target} email={session.user.email} />
       ) : (
         <GoogleAgain target={target} />
       )}
-      {pending ? (
-        lostDevice !== null && (
-          <Button asChild variant="link" className="min-h-11 w-full">
-            <Link href={RESET_PATH}>{lostDevice}</Link>
-          </Button>
-        )
-      ) : (
+      {googleFirst && <GoogleFirst target={target} why="Need to reset your second step?" />}
+      {lostDevice !== null && (
+        <Button asChild variant="link" className="min-h-11 w-full">
+          <Link href={RESET_PATH}>{lostDevice}</Link>
+        </Button>
+      )}
+      {!pending && (
         <Button asChild variant="outline" className="min-h-11 w-full">
           <Link href={withoutConfirmed(target)}>Not now</Link>
         </Button>

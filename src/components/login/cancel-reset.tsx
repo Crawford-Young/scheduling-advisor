@@ -21,7 +21,7 @@ export function CancelReset(): React.JSX.Element {
       <div className="flex w-full flex-col gap-4">
         <p id={outcomeId} className="text-foreground text-sm leading-relaxed">
           The reset is cancelled. Nothing about your account has changed. If you did not ask for it,
-          change the password of the Google account you use with Cybond.
+          change the password of the Google account or email inbox you sign in with.
         </p>
         <Button asChild variant="outline" className="min-h-11 w-full">
           <a href={DEFAULT_LOGIN_REDIRECT} ref={focusOnMount} aria-describedby={outcomeId}>

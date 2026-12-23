@@ -55,6 +55,7 @@ vi.mock('@/server/mfa/reset', () => ({
   openResetOf: vi.fn(),
   prepareReset: vi.fn(),
   readyAfter: (start: Date) => start,
+  resetNeedsGoogle: vi.fn(),
   startReset: vi.fn(),
 }))
 vi.mock('@/server/mfa/reset-notices', () => ({
@@ -75,6 +76,7 @@ const SESSION = {
   startedAt: new Date(),
   mfaPassedAt: null,
   emailPassedAt: null,
+  byEmailCode: false,
   user: { id: 'ada', ...TO, emailVerified: true },
 }
 const HOUR = 3_600_000
@@ -416,5 +418,30 @@ describe('cancelling with the emailed link', () => {
   it('stops at the limit', async () => {
     vi.mocked(cancelLinkLimit).mockResolvedValue('limited')
     await expect(cancelResetByLink('secret')).resolves.toEqual(TOO_MANY)
+  })
+})
+
+describe('a session an emailed code opened, on an account that signs in with Google', () => {
+  const GOOGLE_FIRST = { error: 'Sign in with Google to do this.' }
+
+  beforeEach(() => {
+    vi.mocked(notices.canReset).mockReturnValue(true)
+    vi.mocked(resets.openResetOf).mockResolvedValue(null)
+    vi.mocked(resets.resetNeedsGoogle).mockResolvedValue(true)
+  })
+
+  it.each([
+    ['ask for the code that starts a reset', () => emailResetCode(), {}],
+    ['start one', () => beginReset('123456'), {}],
+    ['finish one', () => completeReset('123456'), {}],
+    ['ask for the code of the set-up page', () => emailSetUpCode(), { mustSetUp: true }],
+    ['pass the set-up page', () => proveSetUpEmail('123456'), { mustSetUp: true }],
+  ])('cannot %s, and uses up no try or email', async (_label, act, over) => {
+    read(over)
+    expect(await act()).toEqual(GOOGLE_FIRST)
+    expect(resets.resetNeedsGoogle).toHaveBeenCalledExactlyOnceWith(SESSION)
+    for (const untouched of [codeLimit, emailLimit, issueEmailCode, checkEmailCode]) {
+      expect(untouched).not.toHaveBeenCalled()
+    }
   })
 })

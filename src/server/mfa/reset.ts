@@ -11,6 +11,8 @@ import {
   recoveryCodes,
   users,
 } from '@/db/schema'
+import { signsInWithGoogle } from '@/server/auth/google-account'
+import type { OpenSession } from '@/server/auth/session'
 import {
   forgetConnectionsSql,
   forgottenSql,
@@ -44,6 +46,19 @@ export interface Reset {
   /** From here on it is as if it had never started. */
   readonly lapsesAt: Date
   readonly deviceCancelAllowed: boolean
+}
+
+/**
+ * Whether Google has to vouch for a person before a reset goes on. An emailed
+ * code proves the mailbox, and so does the code a reset asks for: together they
+ * would let the mailbox alone take a second step away. An account with no
+ * Google sign-in has nothing more to ask for.
+ */
+export async function resetNeedsGoogle({
+  user,
+  byEmailCode,
+}: Pick<OpenSession, 'user' | 'byEmailCode'>): Promise<boolean> {
+  return byEmailCode && (await signsInWithGoogle(user.id))
 }
 
 const hours = (n: number): SQL => sql`make_interval(hours => ${n}::int)`

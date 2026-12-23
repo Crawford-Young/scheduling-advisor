@@ -84,8 +84,8 @@ export function RecoveryCodesDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Save your recovery codes</AlertDialogTitle>
           <AlertDialogDescription>
-            If you lose your device, sign in with Google and use one of these instead of your
-            passkey or app. Each works once. You will not see them again.
+            If you lose your device, sign in and use one of these instead of your passkey or app.
+            Each works once. You will not see them again.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul

@@ -46,6 +46,7 @@ vi.mock('@/auth', () => {
     openPasskeySession: vi.fn(),
     signInWithGoogle: vi.fn(),
     signOut: vi.fn(),
+    startGoogleLink: vi.fn(),
   }
 })
 vi.mock('@/db', () => ({
@@ -60,9 +61,12 @@ vi.mock('@/db', () => ({
   ),
 }))
 
-/** Nobody is signed in: the passkey, or the secret from an email, says whose it is. */
+/** Nobody is signed in: the passkey, or the secret or code from an email, says whose it is. */
 const BEFORE_A_SESSION: readonly string[] = [
   'mfa-reset.ts cancelResetByLink',
+  'sign-in-email.ts askForSignInCode',
+  'sign-in-email.ts sendSignInCodeAgain',
+  'sign-in-email.ts signInWithEmailedCode',
   'sign-in-mfa.ts askForPasskey',
   'sign-in-mfa.ts signInWithPasskey',
 ]

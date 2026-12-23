@@ -20,6 +20,7 @@ describe('auth_sessions', () => {
 
   it('keeps no address of the visitor, and only a coarse name for their browser', () => {
     expect(config.columns.map(({ name }) => name).sort()).toEqual([
+      'by_email_code',
       'created_at',
       'device_label',
       'email_passed_at',

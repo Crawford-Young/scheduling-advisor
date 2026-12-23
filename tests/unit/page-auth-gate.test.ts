@@ -20,6 +20,7 @@ const OPEN: Readonly<Record<string, string>> = {
   '/': 'the public home page; it sends a signed-in visitor on',
   '/login': 'signing in',
   '/login/cancel-reset': 'the emailed link says whose reset it is; it shows nothing',
+  '/login/code': 'typing an emailed code; it shows only the address this browser asked with',
   '/login/reset': 'losing the second step; only a session that still owes it gets past',
   '/login/setup': 'setting one up again; only a session told to gets past',
   '/login/verify': 'the second step; it shows nothing about the account',

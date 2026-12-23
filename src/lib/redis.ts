@@ -206,6 +206,7 @@ const RECOVERY_TRIES_PER_ACCOUNT = 300
 const EMAIL_CODE_TRIES_PER_ACCOUNT = 10
 const EMAILS_PER_ACCOUNT = 5
 const EMAILS_PER_IP = 10
+const SIGN_IN_EMAILS_PER_DAY = 80
 
 /** Authenticator codes, per account: six digits can be guessed, so few tries. */
 export const mfaAccountRatelimit = new Ratelimit({
@@ -236,7 +237,7 @@ export const mfaIpRatelimit = new Ratelimit({
   analytics: false,
 })
 
-/** Emailed codes typed in, per account. Each code also has five tries of its own. */
+/** Emailed codes typed in, per session, or per code when it is to sign in with. Each code also has five tries of its own. */
 export const emailCodeRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(EMAIL_CODE_TRIES_PER_ACCOUNT, '15 m'),
@@ -244,7 +245,7 @@ export const emailCodeRatelimit = new Ratelimit({
   analytics: false,
 })
 
-/** Codes sent by email, per account. */
+/** Codes sent by email, per account, or per address when they are to sign in with. */
 export const emailAccountRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(EMAILS_PER_ACCOUNT, '1 h'),
@@ -258,6 +259,14 @@ export const emailIpRatelimit = new Ratelimit({
   limiter: Ratelimit.slidingWindow(EMAILS_PER_IP, '1 h'),
   prefix: 'ratelimit:email-ip',
   // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
+})
+
+/** Codes to sign in with, everyone's together: the rest of a day's emails are kept for the others. */
+export const signInEmailDayRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(SIGN_IN_EMAILS_PER_DAY, '1 d'),
+  prefix: 'ratelimit:sign-in-email-day',
   analytics: false,
 })
 

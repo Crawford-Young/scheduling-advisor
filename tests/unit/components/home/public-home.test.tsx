@@ -115,7 +115,7 @@ describe('PublicHome', () => {
 
   it('links to sign in, privacy and terms', () => {
     renderHome()
-    expect(screen.getByRole('link', { name: /sign in/i })).toHaveAttribute('href', '/login')
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login')
     expect(screen.getByRole('link', { name: /privacy/i })).toHaveAttribute('href', '/privacy')
     expect(screen.getByRole('link', { name: /terms/i })).toHaveAttribute('href', '/terms')
   })

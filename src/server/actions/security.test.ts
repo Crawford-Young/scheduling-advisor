@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { startGoogleLink } from '@/auth'
+import { googleSignInState, unlinkGoogleAccount } from '@/server/auth/google-link'
 import { revalidatePath } from 'next/cache'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { auth, signOut } from '@/auth'
@@ -23,10 +25,12 @@ import {
   deletePasskey,
   endDevice,
   endEveryDevice,
+  linkGoogle,
   makeRecoveryCodes,
   markCodesSaved,
   startAddingAuthenticator,
   startAddingPasskey,
+  unlinkGoogle,
 } from './security'
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -35,7 +39,11 @@ vi.mock('next/headers', () => ({
     async () => new Headers({ 'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Firefox/140.0' }),
   ),
 }))
-vi.mock('@/auth', () => ({ auth: vi.fn(), signOut: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn(), signOut: vi.fn(), startGoogleLink: vi.fn() }))
+vi.mock('@/server/auth/google-link', () => ({
+  googleSignInState: vi.fn(),
+  unlinkGoogleAccount: vi.fn(),
+}))
 vi.mock('@/server/mfa/actor', () => ({ securityActor: vi.fn(), settingUpActor: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({
   confirmAuthenticator: vi.fn(),
@@ -85,6 +93,8 @@ describe('every change to how the account is signed in to', () => {
     ['addAuthenticator', () => addAuthenticator('123456'), settingUpActor],
     ['deleteAuthenticator', () => deleteAuthenticator(), securityActor],
     ['makeRecoveryCodes', () => makeRecoveryCodes(), securityActor],
+    ['linkGoogle', () => linkGoogle(), securityActor],
+    ['unlinkGoogle', () => unlinkGoogle(), securityActor],
   ] as const
 
   it.each(changes)(
@@ -105,6 +115,8 @@ describe('every change to how the account is signed in to', () => {
         confirmAuthenticator,
         removeAuthenticator,
         replaceRecoveryCodes,
+        startGoogleLink,
+        unlinkGoogleAccount,
       ]) {
         expect(write).not.toHaveBeenCalled()
       }
@@ -224,5 +236,35 @@ describe('signed-in devices', () => {
     await endEveryDevice()
     expect(signOutEverywhere).not.toHaveBeenCalled()
     expect(signOut).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Google as a sign-in', () => {
+  beforeEach(() => {
+    vi.mocked(securityActor).mockResolvedValue({ user: { id: 'ada' } } as never)
+  })
+
+  it('leaves for Google, to come back to this page', async () => {
+    vi.mocked(googleSignInState).mockResolvedValue({ linked: false, held: null })
+    await linkGoogle()
+    expect(googleSignInState).toHaveBeenCalledExactlyOnceWith('ada')
+    expect(startGoogleLink).toHaveBeenCalledExactlyOnceWith(PAGE)
+  })
+
+  it('takes only one', async () => {
+    vi.mocked(startGoogleLink).mockClear()
+    vi.mocked(googleSignInState).mockResolvedValue({ linked: true, held: null })
+    expect(await linkGoogle()).toEqual({ error: 'You already sign in with Google.' })
+    expect(startGoogleLink).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [null, { unlinked: true }],
+    ['email', { error: 'You need Google to sign in. You could not sign in with a code by email.' }],
+    ['calendar', { error: 'Disconnect Google Calendar first.' }],
+  ] as const)('unlinks, or says why not: %s', async (refusal, answer) => {
+    vi.mocked(unlinkGoogleAccount).mockResolvedValue(refusal)
+    expect(await unlinkGoogle()).toEqual(answer)
+    expect(unlinkGoogleAccount).toHaveBeenLastCalledWith('ada')
   })
 })

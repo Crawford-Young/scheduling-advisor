@@ -5,21 +5,16 @@ import { axeViolations } from '../support/axe'
 import { deleteUser, googleSignInsOf, openSessionsOf, userIdByEmail } from '../support/database'
 import {
   E2E_TIMEZONE,
-  FAKE_GOOGLE_API_ROOT,
   SESSION_COOKIE,
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
-import {
-  FAKE_GOOGLE_ACCOUNT_COOKIE,
-  FAKE_GOOGLE_UNVERIFIED_MARK,
-  fakeGoogleEmailOf,
-} from '../support/fake-google.mjs'
+import { FAKE_GOOGLE_UNVERIFIED_MARK, fakeGoogleEmailOf } from '../support/fake-google.mjs'
+import { useGoogleAccount, visitFakeGoogle } from '../support/google-consent'
 
 // cybond-specs#63: the whole trip through the login page's button. The browser's
 // visit to Google's consent page goes to the fake Google, and so does the
 // server's exchange of the code (support/neon-fetch-redirect.mjs); the rest is real.
-const GOOGLE_CONSENT = 'https://accounts.google.com/o/oauth2/v2/auth**'
 const THEMES = ['light', 'dark'] as const
 const SETTLE_TIMEOUT_MS = 15_000
 const TEST_TIMEOUT_MS = 120_000
@@ -34,17 +29,11 @@ const test = base.extend<{ readonly mark: string; readonly account: string }>({
     async ({ context, mark }, use, testInfo) => {
       testInfo.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
       const account = `e2e-${mark}-${randomUUID()}`
-      await context.addCookies([
-        { name: FAKE_GOOGLE_ACCOUNT_COOKIE, value: account, url: FAKE_GOOGLE_API_ROOT },
-      ])
+      await useGoogleAccount(context, account)
       await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
         INTRO_STORAGE_KEY,
       ] as const)
-      await context.route(GOOGLE_CONSENT, (route) => {
-        const consent = new URL('authorize', FAKE_GOOGLE_API_ROOT)
-        consent.search = new URL(route.request().url()).search
-        return route.fulfill({ status: 302, headers: { location: consent.href } })
-      })
+      await visitFakeGoogle(context)
       await use(account)
       const userId = await userIdByEmail(fakeGoogleEmailOf(account))
       if (userId !== null) await deleteUser(userId)
@@ -108,9 +97,7 @@ test('signing in with a second Google account while signed in opens its own acco
   if (first === null) throw new Error('no account was made')
 
   const secondAccount = `${account}-second`
-  await context.addCookies([
-    { name: FAKE_GOOGLE_ACCOUNT_COOKIE, value: secondAccount, url: FAKE_GOOGLE_API_ROOT },
-  ])
+  await useGoogleAccount(context, secondAccount)
   await page.goto('/login?callbackUrl=%2Fme')
   await continueWithGoogle(page)
   await expect(page).toHaveURL(/\/me$/, { timeout: SETTLE_TIMEOUT_MS })

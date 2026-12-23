@@ -104,6 +104,7 @@ describe('a new person', () => {
       startedAt: row?.createdAt,
       mfaPassedAt: null,
       emailPassedAt: null,
+      byEmailCode: false,
       user: {
         id: user?.id,
         name: 'Ada Example',
@@ -130,6 +131,7 @@ describe('a new person', () => {
     const [session] = await readSessions()
     expect(Object.keys(session ?? {}).sort()).toEqual(
       [
+        'byEmailCode',
         'createdAt',
         'deviceLabel',
         'emailPassedAt',
