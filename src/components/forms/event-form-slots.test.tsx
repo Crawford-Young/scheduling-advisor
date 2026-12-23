@@ -141,6 +141,20 @@ describe('EventFormDialog: several times a day (cybond-specs#58)', () => {
     expect(dayVariants).toEqual([{ weekday: MON, title: 'Legs' }])
   })
 
+  it('keeps the weekday fields of the times that stay when another is removed', async () => {
+    const user = userEvent.setup()
+    const kept = { weekday: MON, slot: 4, title: 'Short' }
+    const onSubmit = open({
+      slots: [EVENING, MONDAY_NIGHT],
+      dayVariants: [{ weekday: MON, slot: 2, title: 'Long stretch' }, kept],
+    })
+    await user.click(screen.getByRole('button', { name: 'Remove time 2' }))
+    await user.click(saveButton())
+    const { slots, dayVariants } = onSubmit.mock.calls[0]![0]
+    expect(slots).toEqual([MONDAY_NIGHT])
+    expect(dayVariants).toEqual([kept])
+  })
+
   it('edits one time of a weekday without touching the other', async () => {
     const user = userEvent.setup()
     const legs = { weekday: MON, title: 'Legs' }

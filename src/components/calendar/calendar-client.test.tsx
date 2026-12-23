@@ -4173,7 +4173,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   it('keeps the two choices when the series has no variants', async () => {
     const user = userEvent.setup()
-    renderSeries(WITHOUT_VARIANTS)
+    renderSeries(WITHOUT_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     await screen.findByText(
