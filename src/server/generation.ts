@@ -11,6 +11,7 @@
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, isNotNull, lt, or } from 'drizzle-orm'
+import { dropMarks } from '@/lib/edited-marks'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { hasCheckIn } from '@/server/check-in-kept'
@@ -279,11 +280,12 @@ function planFromRows(
   // pre-migration value stamps [] and is reported once.
   // Each variant's own list the same way, once per variant (cybond-specs#46);
   // a variant without one takes the series' list.
-  const details = parseStoredDetails(series.details, 'series')
+  // No mark goes along: a new session is nobody's own edit yet.
+  const details = dropMarks(parseStoredDetails(series.details, 'series'))
   const dayVariants = series.dayVariants.map((variant) =>
     variant.details === undefined
       ? variant
-      : { ...variant, details: parseStoredDetails(variant.details, 'series') },
+      : { ...variant, details: dropMarks(parseStoredDetails(variant.details, 'series')) },
   )
   const seeds = generateSeriesSeeds({
     series: { ...series, details, dayVariants },

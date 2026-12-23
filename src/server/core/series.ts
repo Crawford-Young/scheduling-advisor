@@ -8,6 +8,7 @@ import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
+import { dropMarks, markEdited } from '@/lib/edited-marks'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
@@ -20,9 +21,10 @@ import {
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { NOT_FOUND } from '@/lib/refusals'
+import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
   MINUTES_PER_HOUR,
@@ -313,6 +315,45 @@ function variantsOnRuleDays(
 ): DayVariant[] {
   const days = ruleDaysOf(freq, weekdays)
   return variants.filter((variant) => days.includes(variant.weekday))
+}
+
+/** The variant with its own list, when it has one, put through `change`. */
+function withVariantDetails(
+  variant: DayVariant,
+  change: (details: readonly DetailBlock[]) => DetailBlock[],
+): DayVariant {
+  return variant.details === undefined ? variant : { ...variant, details: change(variant.details) }
+}
+
+interface SentPlans {
+  readonly details?: DetailBlock[] | undefined
+  readonly dayVariants?: SentDayVariant[] | undefined
+}
+
+interface MarkedPlans {
+  readonly details?: DetailBlock[] | undefined
+  readonly dayVariants?: DayVariant[] | undefined
+}
+
+/**
+ * The plans a save sends, with every item a person changed marked
+ * (src/lib/edited-marks.ts). A weekday's list is compared with the one its
+ * sessions follow now: its own stored one, else the series'. A weekday sent
+ * with `keepDetails` takes its stored list, or none, whatever it sends.
+ */
+function markedPlans({ details, dayVariants }: SentPlans, current: SeriesRow): MarkedPlans {
+  const against = (stored: unknown) => (sent: readonly DetailBlock[]) =>
+    markEdited(sent, parseStoredDetails(stored, 'series'))
+  const ownPlanOf = (weekday: number): DetailBlock[] | undefined =>
+    current.dayVariants.find((own) => own.weekday === weekday)?.details
+  return {
+    details: details && against(current.details)(details),
+    dayVariants: dayVariants?.map(({ keepDetails, details: sent, ...rest }) => {
+      const own = ownPlanOf(rest.weekday)
+      const kept = keepDetails ? own : sent && against(own ?? current.details)(sent)
+      return kept === undefined ? rest : { ...rest, details: kept }
+    }),
+  }
 }
 
 /**
@@ -687,7 +728,7 @@ async function newSeriesRow(
     fixed: data.fixed ?? false,
     remindMinutesBefore: data.remindMinutesBefore ?? null,
     usesGear: false,
-    details: data.details ?? [],
+    details: dropMarks(data.details ?? []),
     freq: data.freq,
     weekdays: data.weekdays ?? null,
     dayOfMonth: data.dayOfMonth ?? null,
@@ -702,7 +743,7 @@ async function newSeriesRow(
     generatedThrough,
     importOffsetMin: 0,
     // Generation reads each weekday's overrides (cybond-specs#46).
-    dayVariants: data.dayVariants ?? [],
+    dayVariants: (data.dayVariants ?? []).map((variant) => withVariantDetails(variant, dropMarks)),
     mergedIntoId: null,
   }
 }
@@ -1216,6 +1257,9 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // keeps both, and validation refuses it.
   const setsDayOfMonth = fields.dayOfMonth !== undefined
   const setsNthWeekday = fields.nthOrdinal !== undefined || fields.nthWeekday !== undefined
+  // Marked before anything is compared with the stored row, or a save that
+  // changes no plan would read as one that does.
+  const sentPlans = markedPlans(fields, current)
   const merged = {
     title: fields.title !== undefined ? fields.title : current.title,
     description: fields.description !== undefined ? fields.description : current.description,
@@ -1235,7 +1279,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       fields.remindMinutesBefore !== undefined
         ? fields.remindMinutesBefore
         : current.remindMinutesBefore,
-    ...(fields.details !== undefined ? { details: fields.details } : {}),
+    ...(sentPlans.details !== undefined ? { details: sentPlans.details } : {}),
     freq: fields.freq !== undefined ? fields.freq : current.freq,
     weekdays:
       fields.weekdays !== undefined
@@ -1280,7 +1324,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         fields.freq ?? current.freq,
         fields.weekdays ?? (freqChanging ? undefined : (current.weekdays ?? undefined)),
       ),
-      fields.dayVariants,
+      sentPlans.dayVariants,
     ),
   }
 

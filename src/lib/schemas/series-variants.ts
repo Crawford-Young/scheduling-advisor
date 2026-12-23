@@ -29,6 +29,34 @@ export const dayVariantSchema = z.strictObject({
 export type DayVariant = z.infer<typeof dayVariantSchema>
 
 /**
+ * A weekday as an update of the series sends it. `keepDetails` leaves that
+ * weekday's stored details as they are, whatever `details` says: a page opened
+ * earlier holds old ones, and a check-in may have moved the plan in them since.
+ * Without it an absent `details` clears them. Never stored.
+ */
+export const sentDayVariantSchema = dayVariantSchema.extend({
+  keepDetails: z.literal(true).optional(),
+})
+export type SentDayVariant = z.infer<typeof sentDayVariantSchema>
+
+/** Refuses two variants of one weekday, and variants out of weekday order. */
+function refineWeekdayOrder(variants: readonly DayVariant[], ctx: z.RefinementCtx): void {
+  variants.forEach(({ weekday }, index) => {
+    const previous = variants[index - 1]?.weekday
+    if (previous === undefined) return
+    if (weekday === previous) {
+      ctx.addIssue({ code: 'custom', message: 'Each weekday takes one variant', path: [index] })
+    } else if (weekday < previous) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Day variants go in weekday order, Sunday first',
+        path: [index],
+      })
+    }
+  })
+}
+
+/**
  * A series' variants: at most one per weekday, in weekday order (Sunday
  * first), so one stored list has one spelling and a lookup by weekday is
  * unambiguous.
@@ -36,19 +64,10 @@ export type DayVariant = z.infer<typeof dayVariantSchema>
 export const dayVariantsSchema = z
   .array(dayVariantSchema)
   .max(MAX_DAY_VARIANTS)
-  .superRefine((variants, ctx) => {
-    variants.forEach(({ weekday }, index) => {
-      const previous = variants[index - 1]?.weekday
-      if (previous === undefined) return
-      if (weekday === previous) {
-        ctx.addIssue({ code: 'custom', message: 'Each weekday takes one variant', path: [index] })
-      } else if (weekday < previous) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Day variants go in weekday order, Sunday first',
-          path: [index],
-        })
-      }
-    })
-  })
+  .superRefine(refineWeekdayOrder)
+/** The same list as an update sends it (`sentDayVariantSchema`). */
+export const sentDayVariantsSchema = z
+  .array(sentDayVariantSchema)
+  .max(MAX_DAY_VARIANTS)
+  .superRefine(refineWeekdayOrder)
 export type DayVariants = z.infer<typeof dayVariantsSchema>

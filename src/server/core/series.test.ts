@@ -1187,6 +1187,29 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the stored details of a weekday sent with keepDetails, never the key itself', async () => {
+    const details = [{ id: 'n1', kind: 'note', text: 'Chalk', shared: false }]
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs', details }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [
+        { weekday: 1, title: 'Hills', details: [], keepDetails: true },
+        { weekday: 3, title: 'Arms', keepDetails: true },
+      ],
+    })
+
+    expect(result).toHaveProperty('data')
+    const set = mockUpdateSet.mock.calls[0]![0] as { readonly dayVariants: unknown }
+    expect(set.dayVariants).toStrictEqual([
+      { weekday: 1, title: 'Hills', details },
+      { weekday: 3, title: 'Arms' },
+    ])
+  })
+
   it('one weekday’s new time rebuilds that weekday alone, in the series’ zone', async () => {
     const mark = new Date('2026-02-01T00:00:00.000Z')
     mockSelectLimit.mockResolvedValueOnce([

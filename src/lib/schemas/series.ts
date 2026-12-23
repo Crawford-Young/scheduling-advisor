@@ -16,6 +16,7 @@ import {
   MIN_START_MINUTES,
   MIN_WEEKDAY,
   dayVariantsSchema,
+  sentDayVariantsSchema,
 } from '@/lib/schemas/series-variants'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
@@ -236,9 +237,11 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // against the full createSeriesSchema, so the per-freq rules apply post-merge.
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
 // starts without it, and it is written only when sent.
-export const updateSeriesSchema = seriesBaseShape
-  .partial()
-  .extend({ id: z.uuid(), usesGear: z.boolean().optional() })
+export const updateSeriesSchema = seriesBaseShape.partial().extend({
+  id: z.uuid(),
+  usesGear: z.boolean().optional(),
+  dayVariants: sentDayVariantsSchema.optional(),
+})
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's

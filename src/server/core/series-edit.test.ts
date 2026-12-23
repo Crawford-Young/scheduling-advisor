@@ -138,6 +138,36 @@ describe('updateSeriesOccurrencesFor', () => {
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
   })
 
+  it('scopes every read and write of a details edit to the given user', async () => {
+    const details = [{ id: 'n', kind: 'note', text: 'Bring water', shared: false }]
+    mockSelectLimit
+      .mockResolvedValueOnce([
+        {
+          seriesId: SERIES_ID,
+          startAt: new Date('2026-01-05T14:00:00.000Z'),
+          endAt: new Date('2026-01-05T15:00:00.000Z'),
+          allDay: false,
+          fixed: false,
+          details,
+        },
+      ])
+      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [], details }])
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+
+    await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: { details: [{ ...details[0], text: 'Bring a towel' }] },
+    })
+
+    const wheres = [...mockSelectWhere.mock.calls, ...mockUpdateWhere.mock.calls].map(([w]) =>
+      JSON.stringify(w),
+    )
+    expect(mockUpdateWhere).toHaveBeenCalledTimes(2)
+    for (const where of wheres) {
+      expect(where).toMatch(/"col":"(events|eventSeries)\.userId","val":"user-b"/)
+    }
+  })
+
   it('answers Not found for an event the user does not own, and writes nothing', async () => {
     mockSelectLimit.mockResolvedValueOnce([])
 

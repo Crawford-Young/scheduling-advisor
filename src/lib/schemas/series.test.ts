@@ -753,6 +753,18 @@ describe('series schemas — dayVariants', () => {
     const id = crypto.randomUUID()
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 2 }] }).success).toBe(true)
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 9 }] }).success).toBe(false)
+    const twice = [{ weekday: 2 }, { weekday: 2 }]
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: twice }).success).toBe(false)
+  })
+
+  it('takes keepDetails on an update alone: it is an instruction, never stored', () => {
+    const id = '00000000-0000-4000-8000-000000000001'
+    const kept = { weekday: 1, title: 'Legs', keepDetails: true }
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [kept] }).success).toBe(true)
+    const off = { ...kept, keepDetails: false }
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [off] }).success).toBe(false)
+    const create = { ...base, freq: 'weekly', weekdays: [1], dayVariants: [kept] }
+    expect(createSeriesSchema.safeParse(create).success).toBe(false)
   })
 })
 

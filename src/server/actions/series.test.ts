@@ -446,6 +446,28 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ details: [] }))
   })
 
+  it('drops marks sent on plan items, in the base plan and in a weekday’s own', async () => {
+    const item = { id: 'sq', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [] }
+    const block = (stored: unknown) => ({
+      id: 'x1',
+      kind: 'exercise',
+      shared: false,
+      plan: { routes: [{ id: 'main', name: 'Main', items: [stored] }] },
+    })
+    const sent = [block({ ...item, edited: true })]
+
+    const result = await createSeries({
+      ...VALID_WEEKLY_CREATE,
+      details: sent,
+      dayVariants: [{ weekday: 1, details: sent }],
+    })
+
+    expect(result).not.toHaveProperty('error')
+    const row = mockInsertValues.mock.calls[0]![0] as Record<string, unknown>
+    expect(row.details).toStrictEqual([block(item)])
+    expect(row.dayVariants).toStrictEqual([{ weekday: 1, details: [block(item)] }])
+  })
+
   it('rejects an invalid details list and does not insert', async () => {
     const result = await createSeries({
       ...VALID_WEEKLY_CREATE,
@@ -1185,6 +1207,91 @@ describe('updateSeries', () => {
     const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
     expect(written).toMatchObject({ title: 'Renamed' })
     expect(written).not.toHaveProperty('details')
+  })
+
+  describe('and the mark on an item a person set', () => {
+    // A save refused before its read leaves its queued row for the next test.
+    afterEach(() => {
+      mockSelectLimit.mockReset()
+    })
+
+    const plank = (holdSec: number) => ({
+      id: 'plank',
+      name: 'Plank',
+      dose: { kind: 'hold', holds: 3, holdSec },
+      cues: [],
+    })
+    const marked = (holdSec: number) => ({ ...plank(holdSec), edited: true })
+    const planOf = (item: unknown) => [
+      {
+        id: 'ex',
+        kind: 'exercise',
+        shared: false,
+        plan: { routes: [{ id: 'main', name: 'Main', items: [item] }] },
+      },
+    ]
+
+    async function save(
+      stored: Record<string, unknown>,
+      sent: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(stored)])
+      const result = await updateSeries({ id: VALID_ID, ...sent })
+      expect(result).not.toHaveProperty('error')
+      return mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    }
+
+    it('marks a changed item of the base plan', async () => {
+      const written = await save({ details: planOf(plank(30)) }, { details: planOf(plank(45)) })
+
+      expect(written.details).toStrictEqual(planOf(marked(45)))
+    })
+
+    it('drops a sent mark and keeps a stored one when the item is the same', async () => {
+      const dropped = await save({ details: planOf(plank(30)) }, { details: planOf(marked(30)) })
+      expect(dropped.details).toStrictEqual(planOf(plank(30)))
+
+      mockUpdateSet.mockClear()
+      const kept = await save({ details: planOf(marked(30)) }, { details: planOf(plank(30)) })
+      expect(kept.details).toStrictEqual(planOf(marked(30)))
+    })
+
+    it('compares a weekday’s plan with its own stored one, and leaves the unsent weekday', async () => {
+      const wednesday = { weekday: 3, details: planOf(marked(20)) }
+      const written = await save(
+        {
+          details: planOf(plank(45)),
+          dayVariants: [{ weekday: 1, details: planOf(plank(30)) }, wednesday],
+        },
+        { dayVariants: [{ weekday: 1, details: planOf(plank(45)) }] },
+      )
+
+      expect(written.dayVariants).toStrictEqual([
+        { weekday: 1, details: planOf(marked(45)) },
+        wednesday,
+      ])
+    })
+
+    it.each([
+      ['no variant', []],
+      ['a variant without a plan of its own', [{ weekday: 1, title: 'Core' }]],
+    ])('compares the plan of a weekday with %s with the base plan', async (_name, dayVariants) => {
+      const stored = { details: planOf(plank(30)), dayVariants }
+
+      const same = await save(stored, { dayVariants: [{ weekday: 1, details: planOf(plank(30)) }] })
+      expect(same.dayVariants).toStrictEqual([
+        expect.objectContaining({ weekday: 1, details: planOf(plank(30)) }),
+      ])
+      expect(JSON.stringify(same.dayVariants)).not.toContain('edited')
+
+      mockUpdateSet.mockClear()
+      const changed = await save(stored, {
+        dayVariants: [{ weekday: 1, details: planOf(plank(45)) }],
+      })
+      expect(changed.dayVariants).toStrictEqual([
+        expect.objectContaining({ weekday: 1, details: planOf(marked(45)) }),
+      ])
+    })
   })
 
   it('saves an untouched edit of a series whose stored details are invalid', async () => {
