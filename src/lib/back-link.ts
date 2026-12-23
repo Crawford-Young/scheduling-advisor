@@ -13,6 +13,7 @@ export interface BackTarget {
 export const BACK_TO_ME: BackTarget = { href: '/me', label: 'Me' }
 export const BACK_TO_CALENDAR: BackTarget = { href: '/calendar', label: 'Calendar' }
 export const BACK_TO_CHECK_IN: BackTarget = { href: '/check-in', label: 'Daily check-in' }
+export const BACK_TO_SETTINGS: BackTarget = { href: '/settings#security', label: 'Settings' }
 
 const ORIGINS: ReadonlyMap<string, BackTarget> = new Map([
   ['me', BACK_TO_ME],

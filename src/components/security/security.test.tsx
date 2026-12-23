@@ -1,0 +1,268 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { noticeActionError } from '@/lib/action-error-notice'
+import { makePasskey } from '@/lib/passkey-browser'
+import { toast } from '@/lib/ui'
+import {
+  addAuthenticator,
+  addPasskey,
+  deleteAuthenticator,
+  deletePasskey,
+  endDevice,
+  endEveryDevice,
+  makeRecoveryCodes,
+  startAddingAuthenticator,
+  startAddingPasskey,
+} from '@/server/actions/security'
+import { AuthenticatorSetup } from './authenticator-setup'
+import { DeviceList } from './device-list'
+import { PasskeyList } from './passkey-list'
+import { RecoveryCodes } from './recovery-codes'
+
+vi.mock('@/lib/action-error-notice', () => ({ noticeActionError: vi.fn(() => false) }))
+vi.mock('@/lib/passkey-browser', () => ({ makePasskey: vi.fn() }))
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { success: vi.fn(), error: vi.fn() },
+}))
+vi.mock('@/server/actions/security', () => ({
+  addAuthenticator: vi.fn(),
+  addPasskey: vi.fn(),
+  deleteAuthenticator: vi.fn(),
+  deletePasskey: vi.fn(),
+  endDevice: vi.fn(),
+  endEveryDevice: vi.fn(),
+  makeRecoveryCodes: vi.fn(),
+  startAddingAuthenticator: vi.fn(),
+  startAddingPasskey: vi.fn(),
+}))
+
+const CODES = ['AAAA-BBBB', 'CCCC-DDDD']
+const REMOVAL = 'What removing it means.'
+const PASSKEY = { id: 'p1', name: 'Chrome on Mac', detail: 'Added Dec 1, 2026' }
+const CONFIRM = { confirm: '/login/verify?callbackUrl=%2Fsettings%2Fsecurity' }
+const assign = vi.fn()
+const button = (name: string | RegExp): HTMLElement => screen.getByRole('button', { name })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubGlobal('location', { ...window.location, assign })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+/** Presses a button that asks first, checks what it says, and goes ahead. */
+async function pressAndConfirm(name: string, says: string): Promise<void> {
+  const user = userEvent.setup()
+  await user.click(button(name))
+  const dialog = screen.getByRole('alertdialog')
+  expect(dialog).toHaveAccessibleDescription(says)
+  await user.click(within(dialog).getAllByRole('button')[1]!)
+}
+
+describe('PasskeyList', () => {
+  const options = { challenge: 'abc' } as never
+
+  beforeEach(() => {
+    vi.mocked(startAddingPasskey).mockResolvedValue({ options })
+    vi.mocked(makePasskey).mockResolvedValue({ answer: { id: 'a' } as never })
+    vi.mocked(addPasskey).mockResolvedValue({ recoveryCodes: null })
+  })
+
+  it('lists what there is, with nothing to list at first', async () => {
+    const { container, rerender } = render(<PasskeyList passkeys={[]} removal={REMOVAL} />)
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+    rerender(<PasskeyList passkeys={[PASSKEY]} removal={REMOVAL} />)
+    expect(screen.getByRole('listitem')).toHaveTextContent('Chrome on MacAdded Dec 1, 2026')
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('adds the one the device made', async () => {
+    render(<PasskeyList passkeys={[]} removal={REMOVAL} />)
+    await userEvent.setup().click(button('Add a passkey'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Passkey added.'))
+    expect(makePasskey).toHaveBeenCalledWith(options)
+    expect(addPasskey).toHaveBeenCalledWith({ id: 'a' })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('shows the first recovery codes until the person says they are saved', async () => {
+    const user = userEvent.setup()
+    vi.mocked(addPasskey).mockResolvedValue({ recoveryCodes: CODES })
+    render(<PasskeyList passkeys={[]} removal={REMOVAL} />)
+    await user.click(button('Add a passkey'))
+    const list = await screen.findByRole('list', { name: 'Recovery codes' })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(CODES)
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    await user.click(button('I saved them'))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('goes to confirm who this is when the server wants that first', async () => {
+    vi.mocked(startAddingPasskey).mockResolvedValue(CONFIRM)
+    render(<PasskeyList passkeys={[]} removal={REMOVAL} />)
+    await userEvent.setup().click(button('Add a passkey'))
+    await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(CONFIRM.confirm))
+    expect(makePasskey).not.toHaveBeenCalled()
+  })
+
+  it('says why when the device makes none', async () => {
+    vi.mocked(makePasskey).mockResolvedValue({ error: 'Not today.' })
+    render(<PasskeyList passkeys={[]} removal={REMOVAL} />)
+    await userEvent.setup().click(button('Add a passkey'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Not today.'))
+    expect(addPasskey).not.toHaveBeenCalled()
+  })
+
+  it('says something of its own when the call fails, unless a notice already did', async () => {
+    const user = userEvent.setup()
+    vi.mocked(startAddingPasskey).mockRejectedValue(new Error('internal detail'))
+    render(<PasskeyList passkeys={[]} removal={REMOVAL} />)
+    vi.mocked(noticeActionError).mockReturnValueOnce(true)
+    await user.click(button('Add a passkey'))
+    await waitFor(() => expect(noticeActionError).toHaveBeenCalledOnce())
+    expect(toast.error).not.toHaveBeenCalled()
+    await user.click(button('Add a passkey'))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith('Something went wrong. Try again.'),
+    )
+  })
+
+  it('removes one, after saying what that means', async () => {
+    vi.mocked(deletePasskey).mockResolvedValue({ removed: true })
+    render(<PasskeyList passkeys={[PASSKEY]} removal={REMOVAL} />)
+    await pressAndConfirm('Remove passkey Chrome on Mac', REMOVAL)
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Passkey removed.'))
+    expect(deletePasskey).toHaveBeenCalledExactlyOnceWith('p1')
+  })
+})
+
+describe('AuthenticatorSetup', () => {
+  const setup = { secret: 'ABCDEFGHIJ', qr: { size: 21, path: 'M0 0h1v1h-1z' } }
+  const FIELD = 'Code from the app'
+
+  beforeEach(() => {
+    vi.mocked(startAddingAuthenticator).mockResolvedValue(setup)
+  })
+
+  async function open(): Promise<ReturnType<typeof userEvent.setup>> {
+    const user = userEvent.setup()
+    render(<AuthenticatorSetup detail={null} removal={REMOVAL} />)
+    await user.click(button('Set up an app'))
+    await screen.findByRole('dialog')
+    return user
+  }
+
+  it('shows the key to scan or type, with room around the code', async () => {
+    await open()
+    const image = screen.getByRole('img', { name: 'QR code for your authenticator app' })
+    expect(image).toHaveAttribute('viewBox', '-4 -4 29 29')
+    expect(image.querySelector('path')).toHaveAttribute('d', setup.qr.path)
+    expect(screen.getByText('ABCD EFGH IJ')).toBeInTheDocument()
+    expect(await axe(screen.getByRole('dialog'))).toHaveNoViolations()
+  })
+
+  it('turns on once a code from the app works', async () => {
+    vi.mocked(addAuthenticator)
+      .mockResolvedValueOnce({ error: 'Wrong code.' })
+      .mockResolvedValueOnce({ recoveryCodes: CODES })
+    const user = await open()
+    await user.type(screen.getByLabelText(FIELD), '000000{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Wrong code.')
+    expect(screen.getByLabelText(FIELD)).toHaveAccessibleDescription('Wrong code.')
+    expect(toast.error).not.toHaveBeenCalled()
+    await user.clear(screen.getByLabelText(FIELD))
+    await user.type(screen.getByLabelText(FIELD), '123456')
+    await user.click(button('Turn on'))
+    expect(await screen.findByRole('list', { name: 'Recovery codes' })).toBeInTheDocument()
+    expect(addAuthenticator).toHaveBeenLastCalledWith('123456')
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    await user.click(button('I saved them'))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('can be left without turning anything on', async () => {
+    const user = await open()
+    await user.click(button('Cancel'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(button('Set up an app'))
+    await screen.findByRole('dialog')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(addAuthenticator).not.toHaveBeenCalled()
+  })
+
+  it('moves to another app, or goes', async () => {
+    vi.mocked(deleteAuthenticator).mockResolvedValue({ removed: true })
+    const { container } = render(<AuthenticatorSetup detail="Set up Dec 1" removal={REMOVAL} />)
+    expect(screen.getByText('Set up Dec 1')).toBeInTheDocument()
+    expect(button('Move to another app')).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+    await pressAndConfirm('Remove authenticator app', REMOVAL)
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Authenticator app removed.'))
+  })
+})
+
+describe('RecoveryCodes', () => {
+  it('says how many are left', () => {
+    const { rerender } = render(<RecoveryCodes left={1} />)
+    expect(screen.getByText('1 code left')).toBeInTheDocument()
+    rerender(<RecoveryCodes left={0} />)
+    expect(screen.getByText('0 codes left')).toBeInTheDocument()
+  })
+
+  it('makes new ones, which can be copied', async () => {
+    const user = userEvent.setup()
+    vi.mocked(makeRecoveryCodes).mockResolvedValue({ recoveryCodes: CODES })
+    render(<RecoveryCodes left={3} />)
+    await pressAndConfirm('Make new codes', 'The codes you have now stop working.')
+    const dialog = await screen.findByRole('alertdialog', { name: 'Save your recovery codes' })
+    expect(await axe(dialog)).toHaveNoViolations()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce()
+    await user.click(button('Copy codes'))
+    expect(writeText).toHaveBeenCalledWith('AAAA-BBBB\nCCCC-DDDD')
+    expect(toast.success).toHaveBeenCalledWith('Recovery codes copied.')
+    writeText.mockRejectedValueOnce(new Error('refused'))
+    await user.click(button('Copy codes'))
+    expect(toast.error).toHaveBeenCalledWith('Could not copy. Write the codes down instead.')
+    await user.click(button('I saved them'))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+})
+
+describe('DeviceList', () => {
+  const devices = [
+    { id: 's1', name: 'Chrome on Mac', detail: 'Signed in Dec 2', current: true },
+    { id: 's2', name: 'Safari on iPhone', detail: 'Signed in Dec 1', current: false },
+  ]
+
+  it('signs out any device but the one in hand', async () => {
+    vi.mocked(endDevice).mockResolvedValue({ ended: true })
+    const { container } = render(<DeviceList devices={devices} />)
+    expect(await axe(container)).toHaveNoViolations()
+    const [here] = screen.getAllByRole('listitem')
+    expect(here).toHaveTextContent('This device · Signed in Dec 2')
+    expect(within(here!).queryByRole('button')).not.toBeInTheDocument()
+    await userEvent.setup().click(button('Sign out Safari on iPhone, Signed in Dec 1'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Signed out.'))
+    expect(endDevice).toHaveBeenCalledExactlyOnceWith('s2')
+  })
+
+  it('signs out everywhere, after asking', async () => {
+    render(<DeviceList devices={devices} />)
+    await pressAndConfirm(
+      'Sign out everywhere',
+      'Every device is signed out, this one too. Your calendars and apps stay connected.',
+    )
+    await waitFor(() => expect(endEveryDevice).toHaveBeenCalledOnce())
+  })
+})

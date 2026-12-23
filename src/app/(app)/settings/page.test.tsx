@@ -342,7 +342,14 @@ describe('SettingsPage', () => {
 
   it('titles each section one level under the page heading', async () => {
     await renderPage()
-    for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps', 'My templates']) {
+    for (const name of [
+      'Profile',
+      'Calendar',
+      'Integrations',
+      'Connected apps',
+      'My templates',
+      'Security',
+    ]) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }
   })

@@ -4,7 +4,7 @@ import { redirectToLoginAt } from '@/server/login-redirect'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
-import { LayoutTemplate } from 'lucide-react'
+import { LayoutTemplate, ShieldCheck } from 'lucide-react'
 import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
 import { GoogleImportSection } from './google-import-section'
@@ -120,6 +120,19 @@ export default async function SettingsPage({
                 href="/templates"
                 icon={<LayoutTemplate className="h-4 w-4" />}
                 label="Templates"
+              />
+            </ul>
+          </SettingsSection>
+          <SettingsSection
+            id="security"
+            title="Security"
+            description="How you sign in, and where you are signed in."
+          >
+            <ul>
+              <ListRowLink
+                href="/settings/security"
+                icon={<ShieldCheck className="h-4 w-4" />}
+                label="Passkeys, authenticator app and devices"
               />
             </ul>
           </SettingsSection>
