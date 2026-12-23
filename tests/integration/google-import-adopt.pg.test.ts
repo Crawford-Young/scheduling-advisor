@@ -864,8 +864,18 @@ describe('an RDATE series whose calendar is deselected moves to another calendar
 
     // The same row, rewritten from this calendar's copy: no second one beside it.
     expect((await rowsAt(slots.rdate)).map((row) => row.id)).toEqual([rdateRow!.id])
-    // The series is rewritten from the moved master: its loose rows may be
-    // generated again, but at the same starts, one row each.
+    // Its row holds that copy already, so the run counts no change.
+    const [run] = await db
+      .select({ summary: googleImportCalendars.lastSummary })
+      .from(googleImportCalendars)
+      .where(
+        and(
+          eq(googleImportCalendars.userId, OWNER),
+          eq(googleImportCalendars.calendarId, OTHER_CALENDAR),
+        ),
+      )
+    expect(run!.summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+    // The series moves whole (#909): the same starts, one row each.
     const startsOf = (rows: { startAt: Date | null }[]) =>
       rows.map((row) => row.startAt!.getTime()).sort((a, b) => a - b)
     expect(startsOf(await ownRows())).toEqual(startsOf(before))

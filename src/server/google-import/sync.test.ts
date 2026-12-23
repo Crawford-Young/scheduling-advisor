@@ -1473,7 +1473,7 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", "events"\."title", "events"\."description", "events"\."location" from /,
     )
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toEqual({
@@ -4117,7 +4117,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
     // and user_id, and both stamps come back (#901).
     const [targets] = callsMatching(DONOR_TARGET_READ)
     expect(shape(targets!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", "events"\."title", "events"\."description", "events"\."location" from /,
     )
     expect(shape(targets!.sql)).toContain(
       'where ("google_event_links"."user_id" = ? and "google_event_links"."id" in (?))',

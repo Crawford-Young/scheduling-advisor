@@ -1190,6 +1190,9 @@ async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
       eventUpdatedAt: events.updatedAt,
       linkUpdatedAt: googleEventLinks.updatedAt,
       linkReleasedAt: googleEventLinks.releasedAt,
+      title: events.title,
+      description: events.description,
+      location: events.location,
     })
     .from(googleEventLinks)
     .innerJoin(

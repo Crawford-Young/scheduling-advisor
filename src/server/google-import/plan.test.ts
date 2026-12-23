@@ -4571,6 +4571,55 @@ describe('planSync: RDATE occurrences (#756)', () => {
     })
   })
 
+  describe('a donated RDATE series Google left on its schedule (#909)', () => {
+    /** The move of the imported series, renamed in Cybond, each RDATE row read with `text`. */
+    const move = (text: Partial<TargetEvent> = {}, item: GoogleEvent = WEEKEND) => {
+      const base = imported({
+        events: MORNINGS.map((at, i) => [
+          `m${i + 2}`,
+          event(`m${i + 2}`, {
+            seriesId: 'sw',
+            startAt: at,
+            endAt: new Date(at.getTime() + HALF_HOUR_MS),
+            ...text,
+          }),
+        ]),
+      })
+      return planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          fullList: true,
+          items: [item],
+          donors: donorsOf(base),
+          events: base.events,
+          series: map([['sw', { ...base.series.get('sw')!, title: 'Stretch (mine)' }]]),
+        }),
+      )
+    }
+    const GOOGLE_TEXT = {
+      title: 'Stretch',
+      description: 'Mat by the window',
+      location: 'Living room',
+    }
+
+    it('counts no RDATE row the rewrite leaves as it was', () => {
+      expect(move(GOOGLE_TEXT).summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+    })
+
+    it.each<[string, Partial<TargetEvent>]>([
+      ['title', { title: 'Stretch, old' }],
+      ['description', { description: null }],
+      ['location', { location: 'Garage' }],
+      ['start', { startAt: nov(9, 14) }],
+      ['end', { endAt: nov(9, 15) }],
+      ['all-day flag', { allDay: true }],
+    ])('counts each RDATE row whose %s it changes', (_, differs) => {
+      const p = move({ ...GOOGLE_TEXT, ...differs })
+      expect(p.summary).toMatchObject({ updated: MORNINGS.length })
+    })
+  })
+
   it('a delta takes no donated RDATE-instant row as the master’s: it may be an exception', () => {
     // A delta lists what changed: an unlisted donor at an RDATE instant may be
     // Google's exception of it, so its row is left and its slot held; a later

@@ -151,6 +151,10 @@ export interface TargetEvent {
    * donor's target and its series' occurrences (#901).
    */
   readonly checkedIn?: boolean
+  /** The row's text, read only for a link's own target (`holdsFields`). */
+  readonly title?: string
+  readonly description?: string | null
+  readonly location?: string | null
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -788,6 +792,15 @@ const SCHEDULE_COLUMNS = [
 
 const sameInstant = (a: Date | null, b: Date | null): boolean => a?.getTime() === b?.getTime()
 
+/** Whether a row already holds what a rewrite would write; false when its text was not read. */
+const holdsFields = (row: TargetEvent, fields: EventFields): boolean =>
+  row.title === fields.title &&
+  row.description === fields.description &&
+  row.location === fields.location &&
+  row.allDay === fields.allDay &&
+  sameInstant(row.startAt, fields.startAt ?? null) &&
+  sameInstant(row.endAt, fields.endAt ?? null)
+
 /** A list as an order-free key: the same members (null for none) read the same. */
 const listKey = (list: readonly unknown[] | null): string =>
   JSON.stringify(list === null ? null : [...list].sort())
@@ -1341,7 +1354,8 @@ export function planSync(input: SyncState): SyncPlan {
       return false
     }
     plan.eventUpdates.push({ id: event.id, fields: { ...fields } })
-    counts.updated++
+    // An RDATE row is rewritten with its master, changed or not: only a change counts.
+    if (etag !== RDATE_ETAG || !holdsFields(event, fields)) counts.updated++
     write(linkWrite(link, {}, etag))
     return true
   }
