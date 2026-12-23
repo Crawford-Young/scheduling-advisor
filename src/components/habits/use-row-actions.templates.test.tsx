@@ -3,7 +3,6 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventTemplatesProvider } from '@/components/events/event-templates-context'
-import type { EventTemplate } from '@/lib/event-templates'
 import { useEventActions, type EventActionsRow } from './use-row-actions'
 
 vi.mock('next/navigation', async (importOriginal) => ({
@@ -15,7 +14,7 @@ vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn(), deleteSeries:
 
 const saveEventAsTemplate = vi.fn()
 
-const LEG_DAY: EventTemplate = {
+const LEG_DAY = {
   id: 'tpl-1',
   name: 'Leg day',
   title: 'Legs',
