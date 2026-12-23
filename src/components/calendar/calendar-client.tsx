@@ -39,6 +39,7 @@ import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
 import { useReturnFocus } from '@/lib/use-return-focus'
+import type { AsleepRowsByWidth } from '@/lib/calendar-asleep-rows'
 import {
   anchorFromGridStart,
   gridStart,
@@ -270,6 +271,8 @@ interface CalendarClientProps {
   readonly sleepHour: number
   /** Per-day awake windows in fractional hours, Sun-first (7 entries). */
   readonly dayWindows: readonly DayWindow[]
+  /** The "N while asleep" rows the skeleton holds a place for (`asleepRowsByWidth`, built server-side). */
+  readonly asleepRows?: AsleepRowsByWidth
   /** Render event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h: boolean
   /** Account default (`calendarPrefs.defaultVisibility`) — seeds the "New event" dialog's Visibility select. */
@@ -403,6 +406,7 @@ export function CalendarClient({
   wakeHour,
   sleepHour,
   dayWindows,
+  asleepRows,
   use24h,
   defaultVisibility,
   shareDetailsByDefault = false,
@@ -1267,6 +1271,7 @@ export function CalendarClient({
           hourCount={hourCount}
           sleepEnabled={sleepEnabled}
           dayWindows={dayWindows}
+          asleepRows={asleepRows}
         />
       )}
 

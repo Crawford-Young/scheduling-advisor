@@ -1,4 +1,6 @@
 import * as React from 'react'
+import type { AsleepRowsByWidth } from '@/lib/calendar-asleep-rows'
+import { windowHours } from '@/lib/calendar-windows'
 import { Skeleton, type WeekCalendarViewProps } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 
@@ -18,6 +20,8 @@ type SkeletonShapeProp =
 export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {
   /** No library nav row: the app's own header (`CalendarNavigator`) drives the range. */
   readonly hideNav?: boolean
+  /** The "N while asleep" rows the calendar will open with (`asleepRowsByWidth`); none when absent. */
+  readonly asleepRows?: AsleepRowsByWidth
 }
 
 /**
@@ -32,11 +36,41 @@ function effectiveHourCount({
 }: WeekCalendarSkeletonProps): number {
   if (sleepEnabled) return HOURS_PER_DAY
   if (dayWindows?.length === DAYS_PER_WEEK) {
-    const wake = Math.min(...dayWindows.map((w) => w.wake))
-    const sleep = Math.max(...dayWindows.map((w) => w.sleep))
-    return Math.ceil(sleep) - Math.floor(wake)
+    const { from, to } = windowHours(dayWindows)
+    return to - from
   }
   return hourCount
+}
+
+/**
+ * The place of one "N while asleep" row (#819), in the library's own box: 2 px
+ * around a marker 24 px tall, 44 px on a touch screen, and a border under the
+ * row over the grid. Only the server's width-blind render draws it, so a row
+ * one width opens without is hidden there by CSS.
+ */
+function AsleepRowSkeleton({
+  side,
+  rows,
+}: {
+  readonly side: 'before' | 'after'
+  readonly rows: AsleepRowsByWidth | undefined
+}): React.JSX.Element | null {
+  const phone = rows?.phone[side] === true
+  const desktop = rows?.desktop[side] === true
+  if (!phone && !desktop) return null
+  return (
+    <div
+      data-asleep-row={side}
+      className={cn(
+        'shrink-0 p-0.5',
+        side === 'before' && 'border-b',
+        !phone && 'max-md:hidden',
+        !desktop && 'md:hidden',
+      )}
+    >
+      <Skeleton className="h-6 w-full [@media(pointer:coarse)]:h-11" />
+    </div>
+  )
 }
 
 /**
@@ -74,6 +108,7 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
           <Skeleton className="h-full w-full" />
         </div>
       )}
+      <AsleepRowSkeleton side="before" rows={props.asleepRows} />
       <div
         data-testid="week-calendar-skeleton-grid"
         className="shrink-0 p-2"
@@ -81,6 +116,7 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
       >
         <Skeleton className="h-full w-full" />
       </div>
+      <AsleepRowSkeleton side="after" rows={props.asleepRows} />
     </div>
   )
 }
