@@ -142,7 +142,7 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
   }) => {
     nav.props = props
     // The header's one row (#803): the sleeping-hours switch and the page's
-    // Add menu, both handed in as props.
+    // New menu, both handed in as props.
     return (
       <div data-testid="navigator">
         <button type="button" onClick={props.onCreate}>
@@ -1250,7 +1250,7 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(within(cue).queryByRole('link')).not.toBeInTheDocument()
   })
 
-  it('keeps the week grid and the Add menu alongside the cue', () => {
+  it('keeps the week grid and the New menu alongside the cue', () => {
     renderWith([])
     expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New' })).toBeInTheDocument()
@@ -2510,12 +2510,12 @@ describe('CalendarClient — selection toolbar', () => {
   })
 })
 
-// ── header Add menu ─────────────────────────────────────────────────────────
+// ── header New menu ─────────────────────────────────────────────────────────
 
-describe('CalendarClient — header Add menu', () => {
+describe('CalendarClient — header New menu', () => {
   beforeEach(resetMocks)
 
-  it('folds New event and New habit into one 44px Add menu', async () => {
+  it('folds New event and New habit into one 44px New menu', async () => {
     const user = userEvent.setup()
     renderClient()
     const add = screen.getByRole('button', { name: 'New' })
@@ -2530,9 +2530,9 @@ describe('CalendarClient — header Add menu', () => {
     expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
   })
 
-  // #803: the navigator's one-row header ends with the Add menu at every
+  // #803: the navigator's one-row header ends with the New menu at every
   // width, so the page draws no toolbar of its own.
-  it('hands the navigator its one Add menu and draws no toolbar of its own', () => {
+  it('hands the navigator its one New menu and draws no toolbar of its own', () => {
     renderClient()
     const adds = screen.getAllByRole('button', { name: 'New' })
 
@@ -2542,9 +2542,9 @@ describe('CalendarClient — header Add menu', () => {
   })
 })
 
-// ── Add menu: Event ─────────────────────────────────────────────────────────
+// ── New menu: Event ─────────────────────────────────────────────────────────
 
-describe('CalendarClient — Add menu Event', () => {
+describe('CalendarClient — New menu Event', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
@@ -2657,9 +2657,9 @@ describe('CalendarClient — Add menu Event', () => {
   })
 })
 
-// ── Add menu: Event — Repeat on… (cybond-specs#19) ──────────────────────────
+// ── New menu: Event — Repeat on… (cybond-specs#19) ──────────────────────────
 
-describe('CalendarClient — Add menu Event Repeat on', () => {
+describe('CalendarClient — New menu Event Repeat on', () => {
   beforeEach(resetMocks)
 
   function repeatOnInput(day: number): Record<string, unknown> {
@@ -2725,9 +2725,9 @@ describe('CalendarClient — Add menu Event Repeat on', () => {
   })
 })
 
-// ── Add menu: Event — recurrence routing (A7) ───────────────────────────────
+// ── New menu: Event — recurrence routing (A7) ───────────────────────────────
 
-describe('CalendarClient — Add menu Event recurrence routing', () => {
+describe('CalendarClient — New menu Event recurrence routing', () => {
   beforeEach(resetMocks)
 
   it('routes a recurring submit to createSeries with derived local minutes/duration and a local end-of-day until', async () => {
@@ -2869,11 +2869,11 @@ describe('CalendarClient — duplicate event', () => {
   })
 })
 
-// ── Add menu: Habit ─────────────────────────────────────────────────────────
+// ── New menu: Habit ─────────────────────────────────────────────────────────
 // resyncToken: every New habit submit goes through refreshAndResync(), so the
 // assertion is the token bump after the refresh, never the events prop.
 
-describe('CalendarClient — Add menu focus', () => {
+describe('CalendarClient — New menu focus', () => {
   beforeEach(resetMocks)
 
   // The menu item that opened the dialog is gone when it closes, and the
@@ -2905,7 +2905,7 @@ describe('CalendarClient — Add menu focus', () => {
   })
 })
 
-describe('CalendarClient — Add menu Habit', () => {
+describe('CalendarClient — New menu Habit', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
@@ -4732,7 +4732,7 @@ describe('CalendarClient — a save from an older build', () => {
     ['repeated events', createEventsMock, 'event-form-save-repeat-on', STUB_REPEAT_ON_VALUES],
     ['a series', createSeriesMock, 'event-form-save-recurring', STUB_RECURRING_VALUES],
   ])(
-    'shows only the update notice when the Add menu creates %s, and keeps what was typed',
+    'shows only the update notice when the New menu creates %s, and keeps what was typed',
     async (_, mock, save, typed) => {
       mock.mockRejectedValueOnce(staleBuild())
       const user = userEvent.setup()

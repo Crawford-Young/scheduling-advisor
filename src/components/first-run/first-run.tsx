@@ -17,7 +17,11 @@ import { setCalendarWindow } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
 import { FIRST_RUN_STEP_COUNT, isAwakeWindowValid } from '@/lib/first-run'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
-import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
+import {
+  isUsernameFieldError,
+  mapUsernameError,
+  USERNAME_ERROR_FALLBACK,
+} from '@/lib/username-errors'
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -151,7 +155,10 @@ export function FirstRun({
         const result = await setUsername(username).catch(noticeElse(null))
         if (result === NOTICED) return
         if (result === null) return fail(USERNAME_ERROR_FALLBACK)
-        if ('error' in result) return fail(mapUsernameError(result.error), 'username')
+        if ('error' in result) {
+          const field = isUsernameFieldError(result.error) ? 'username' : null
+          return fail(mapUsernameError(result.error), field)
+        }
         setSavedUsername(username)
         setRenamed(true)
       }

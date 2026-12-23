@@ -20,8 +20,8 @@ const ICON_CLASS = 'h-4 w-4'
 const FRIENDS_SEE_HEADING_ID = 'me-friends-see'
 
 /**
- * The phone tab bar's Me tab (cybond-specs#17): the member's profile card,
- * "What friends see" (the two sharing defaults and the friend counts), "My
+ * The phone tab bar's Me tab (cybond-specs#17): the member's profile card
+ * with the friend counts, "What friends see" (the two sharing defaults), "My
  * gear" (owner-only, docs/agents/gear.md), then the Account list and Sign out.
  * Identity comes only from `auth()` here.
  */

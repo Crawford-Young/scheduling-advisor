@@ -22,9 +22,10 @@ export type Quote = RealQuote | JokeLine
 
 /**
  * The longest a line may be as shown (`quoteLabel`: text, em dash and author), so it wraps to
- * at most two lines in the quote line on a 375 px phone. Measured in Chromium at 12/16 px over
- * 343 px of text in the app's own font stack (`system-ui`, Inter in the Linux test container): the
- * shortest label that needed a third line was 119 characters, the longest that fit in two 114.
+ * at most two lines in 375 px. The quote line shows from md up only, so this leaves room to
+ * spare. Measured in Chromium at 12/16 px over 343 px of text in the app's own font stack
+ * (`system-ui`, Inter in the Linux test container): the shortest label that needed a third line
+ * was 119 characters, the longest that fit in two 114.
  * Character count only approximates width, so `tests/e2e/signed-in/topbar-quote.spec.ts`
  * measures the real wrap of every line too.
  */

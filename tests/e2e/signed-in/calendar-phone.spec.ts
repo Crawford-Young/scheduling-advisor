@@ -6,7 +6,7 @@ import { seedCalendarWeekChips, seededEventStart } from '../support/database'
 import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
 // The calendar's Day / 3 days / Week / Month views (cybond-specs#18), the
-// phone's one-row header and the one "+" Add menu (company-ops#31 track 1b).
+// phone's one-row header and the one "+" New menu (company-ops#31 track 1b).
 // Happy-dom has no layout, media queries, contrast or touch, so widths, tap
 // targets, axe, the title's date picker and the library's swipe are measured here.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
@@ -1002,43 +1002,41 @@ test.describe('at 800px', () => {
     const box = await viewRegion(page, 'week').boundingBox()
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_WEEK_GRID_PX)
   })
-
-  // The longest range crosses a year: it must stay readable beside 44 px steps.
-  for (const width of PHONE_WIDTHS) {
-    test(`at ${width}px the cross-year 3-day title takes two lines inside 44px`, async ({
-      page,
-    }) => {
-      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      await page.setViewportSize({ width, height: PHONE_VIEWPORT.height })
-      await openView(page, '3day', { date: LONGEST_TITLE_DATE })
-
-      const title = titleButton(page)
-      const box = await boxOf(title, 'the title')
-      expect(Math.round(box.height), 'title height').toBe(MIN_TAP_TARGET_PX)
-      const text = await title.evaluate((el) => {
-        const range = document.createRange()
-        range.selectNodeContents(el)
-        // One rect per fragment: count the distinct line tops.
-        const tops = [...range.getClientRects()]
-          .filter((rect) => rect.width > 0 && rect.height < el.clientHeight)
-          .map((rect) => Math.round(rect.top))
-        return {
-          lines: new Set(tops).size,
-          spill: [el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth],
-        }
-      })
-      expect(text.lines, 'title lines').toBeLessThanOrEqual(TITLE_MAX_LINES)
-      expect(text.spill, 'title text spill').toEqual([0, 0])
-
-      for (const name of ['Previous 3 days', 'Next 3 days', 'Today', 'New']) {
-        await expectTapTarget(page.getByRole('button', { name, exact: true }), name)
-      }
-      const group = await boxOf(page.getByRole('group', { name: 'Move the date' }), 'the steps')
-      expect(Math.round(group.height), 'step control height').toBe(MIN_TAP_TARGET_PX)
-      await expectNoSidewaysOverflow(page)
-    })
-  }
 })
+
+// The longest range crosses a year: it must stay readable beside 44 px steps.
+for (const width of PHONE_WIDTHS) {
+  test(`at ${width}px the cross-year 3-day title takes two lines inside 44px`, async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize({ width, height: PHONE_VIEWPORT.height })
+    await openView(page, '3day', { date: LONGEST_TITLE_DATE })
+
+    const title = titleButton(page)
+    const box = await boxOf(title, 'the title')
+    expect(Math.round(box.height), 'title height').toBe(MIN_TAP_TARGET_PX)
+    const text = await title.evaluate((el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      // One rect per fragment: count the distinct line tops.
+      const tops = [...range.getClientRects()]
+        .filter((rect) => rect.width > 0 && rect.height < el.clientHeight)
+        .map((rect) => Math.round(rect.top))
+      return {
+        lines: new Set(tops).size,
+        spill: [el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth],
+      }
+    })
+    expect(text.lines, 'title lines').toBeLessThanOrEqual(TITLE_MAX_LINES)
+    expect(text.spill, 'title text spill').toEqual([0, 0])
+
+    for (const name of ['Previous 3 days', 'Next 3 days', 'Today', 'New']) {
+      await expectTapTarget(page.getByRole('button', { name, exact: true }), name)
+    }
+    const group = await boxOf(page.getByRole('group', { name: 'Move the date' }), 'the steps')
+    expect(Math.round(group.height), 'step control height').toBe(MIN_TAP_TARGET_PX)
+    await expectNoSidewaysOverflow(page)
+  })
+}
 
 // From md the app sidebar is expanded beside the calendar, so the header has
 // far less room than the viewport suggests (cybond-specs#18 review: the title

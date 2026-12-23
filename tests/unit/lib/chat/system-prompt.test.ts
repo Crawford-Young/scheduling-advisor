@@ -187,14 +187,14 @@ describe('buildSystemPrompt', () => {
     expect(sys).toContain('A one-off event can be tracked too')
   })
 
-  // The calendar's Edit dialog hides the tracking fields; only its Add menu's
+  // The calendar's Edit dialog hides the tracking fields; only its New menu's
   // "Habit" entry creates a tracked series, so Cy must not claim tracking can
   // be switched on "from the calendar".
-  it('says tracking is switched on from the Events page and created via the Add menu Habit', () => {
+  it('says tracking is switched on from the Events page and created via the New menu Habit', () => {
     const sys = buildSystemPrompt()
     expect(sys).not.toMatch(/switch tracking on from the calendar/i)
     expect(sys).toMatch(/switch tracking on[^.]*from the Events page/i)
-    expect(sys).toMatch(/calendar's \*\*Add\*\* menu[^.]*\*\*Habit\*\*/)
+    expect(sys).toMatch(/calendar's \*\*New\*\* menu[^.]*\*\*Habit\*\*/)
   })
 
   // cybond-specs#39 slice 4: Cy proposes a measure entry; the person's confirm

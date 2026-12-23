@@ -473,6 +473,20 @@ describe('FirstRun step card and field errors', () => {
     expectUnmarked(screen.getByLabelText('Name'), screen.getByLabelText('Username'))
   })
 
+  it.each([
+    ['Too many requests', 'Too many attempts — wait a moment and try again.'],
+    ['Unauthorized', 'Could not save username — try again.'],
+  ])('marks no field when the username save returns %s', async (error, message) => {
+    setUsernameMock.mockResolvedValue({ error })
+    const { user } = renderFirstRun()
+    const username = screen.getByLabelText('Username')
+    await user.type(username, 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(username).not.toHaveAttribute('aria-invalid')
+    expect(username).not.toHaveAccessibleDescription(new RegExp(message))
+  })
+
   it('ties a username error to its field, keeping the help text', async () => {
     setUsernameMock.mockResolvedValueOnce({ error: 'Username unavailable' })
     const { user } = renderFirstRun()

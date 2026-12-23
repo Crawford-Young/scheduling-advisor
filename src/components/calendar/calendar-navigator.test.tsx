@@ -571,7 +571,7 @@ describe('CalendarNavigator — header', () => {
 
 // Owner ruling (cybond-specs#18): below md the header is ONE row: the steps
 // and Today, the title, a view menu (which also holds the sleeping-hours
-// switch) and the Add menu the page hands over.
+// switch) and the New menu the page hands over.
 describe('CalendarNavigator — phone header', () => {
   beforeEach(() => stubPhone(true))
 
