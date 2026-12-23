@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
@@ -442,7 +442,7 @@ describe('ChatPopup', () => {
         'h-8',
         'w-8',
         'pointer-coarse:size-11',
-        ...HIT_AREA_CLASS.split(' '),
+        ...HIT_AREA_44_CLASS.split(' '),
       )
     })
 
@@ -465,7 +465,7 @@ describe('ChatPopup', () => {
         'h-8',
         'w-8',
         'max-md:size-11',
-        ...HIT_AREA_CLASS.split(' '),
+        ...HIT_AREA_44_CLASS.split(' '),
       )
     })
 

@@ -1447,14 +1447,8 @@ export function EventFormDialog({
             )}
 
             {freq === 'weekly' && (
-              // 32px pills with a 44px hit area: gap-3 lets the overhangs meet.
-              // -mr-1 finds the 296px row its last 3px at a 375px screen. Narrower
-              // screens take gap-2 and a 40px hit area: one row down to 350px, then it wraps.
-              <div
-                className="-mr-1 flex flex-wrap gap-3 max-[374px]:gap-2"
-                role="group"
-                aria-label="Repeat days"
-              >
+              // 32px pills with a 40px hit area: gap-2 lets the overhangs meet.
+              <div className="flex gap-2" role="group" aria-label="Repeat days">
                 {WEEKDAYS.map((day) => (
                   <button
                     key={day}
@@ -1466,7 +1460,6 @@ export function EventFormDialog({
                     className={cn(
                       'focus-visible:ring-ring h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
                       HIT_AREA_CLASS,
-                      'max-[374px]:after:size-10',
                       weekdays.includes(day)
                         ? 'bg-primary text-primary-foreground'
                         : 'border-input bg-background text-muted-foreground hover:text-foreground border',

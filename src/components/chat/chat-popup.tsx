@@ -19,7 +19,7 @@ import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import { ChatPopupSkeleton } from '@/components/chat/chat-popup-skeleton'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { useFabPosition } from '@/components/chat/use-fab-position'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
 import { writePendingProposals } from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
@@ -46,7 +46,10 @@ const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const PANEL_ID = 'cy-chat-panel'
 // A 32px header icon button with a 44px tap area from md up, so the title
 // keeps the room; a full 44px box below md and on a touch screen (a tablet).
-const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11 pointer-coarse:size-11', HIT_AREA_CLASS)
+const HEADER_ICON_BUTTON_CLASS = cn(
+  'h-8 w-8 max-md:size-11 pointer-coarse:size-11',
+  HIT_AREA_44_CLASS,
+)
 const NEW_CHAT_LABEL = 'New chat'
 const EXPAND_LABEL = 'Expand to full chat'
 // The library's own name for ChatPanel's Close button.
@@ -64,7 +67,7 @@ const PANEL_HEADER_CLASS = cn(
   'md:not-pointer-coarse:[&>div:first-child>div:last-child]:gap-2.5',
 )
 // Close's library hover is the bar's own fill, so it takes the hover of the
-// buttons beside it, and the same tap area (HIT_AREA_CLASS, spelled per child).
+// buttons beside it, and the same tap area (HIT_AREA_44_CLASS, spelled per child).
 const PANEL_CLOSE_CLASS = cn(
   '[&>div:first-child>div:last-child>button:last-child]:hover:bg-accent',
   '[&>div:first-child>div:last-child>button:last-child]:hover:text-accent-foreground',
