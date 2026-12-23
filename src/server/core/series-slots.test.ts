@@ -35,7 +35,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import { SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { NOT_ON_SERIES_DAY } from '@/lib/schemas/event-bulk'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { updateSeriesFor } from '@/server/core/series'
@@ -253,6 +253,46 @@ describe('updateSeriesFor on a series with several times a day', () => {
     })
     expect(isImportedSeries).toHaveBeenCalledWith(USER, SERIES)
     expect(writes()).toEqual([])
+  })
+
+  it.each([
+    ['a time moved', [{ ...evening, startMinutes: TEN }]],
+    ['a time added', []],
+    ['a time removed', [evening, { slot: 2, startMinutes: TEN, durationMin: LENGTH }]],
+    ['a time limited to some weekdays', [{ ...evening, weekdays: [MONDAY] }]],
+  ])('refuses times edited from a list older than %s, writing nothing', async (_, expected) => {
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      title: 'Renamed',
+      slots: [{ ...evening, title: 'Late' }],
+      expectedSlots: expected,
+    })
+
+    expect(result).toEqual({ error: SERIES_TIMES_CHANGED })
+    expect(writes()).toEqual([])
+  })
+
+  it('takes the same times with their keys in another order and an absent field sent undefined', async () => {
+    const { title, durationMin, startMinutes, slot } = evening
+
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [],
+      expectedSlots: [{ weekdays: undefined, title, durationMin, startMinutes, slot }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(writtenJson('slots')).toEqual([])
+  })
+
+  it('does not compare the times on a save that sends none', async () => {
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      title: 'Renamed',
+      expectedSlots: [],
+    })
+
+    expect(result).toHaveProperty('data')
   })
 })
 

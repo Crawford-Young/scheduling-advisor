@@ -32,7 +32,7 @@ import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { SERIES_SLOT_CLASH_ERROR, type SeriesFreq } from '@/lib/schemas/series'
-import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import { SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { variantAt } from '@/lib/series-slots'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -716,6 +716,7 @@ function seriesSaveRefusal(error: unknown): string {
   if (error === SERIES_FIXED) return SERIES_FIXED
   // Extra times (cybond-specs#58): a series from Google, or two that start together.
   if (error === SERIES_SLOTS_IMPORTED) return SERIES_SLOTS_IMPORTED
+  if (error === SERIES_TIMES_CHANGED) return SERIES_TIMES_CHANGED
   if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
@@ -744,7 +745,8 @@ export function useSeriesActions({
   // "Per day" as seeded, taken with the seed: a save sends only the weekdays
   // the person changed, never another weekday's variant from before (#932).
   const [seededVariants, setSeededVariants] = useState(() => series.dayVariants)
-  // The extra times as seeded: an edit of them is sent as one list (cybond-specs#58).
+  // The extra times as seeded: an edit of them is sent as one list, with this one
+  // beside it, so a list changed elsewhere since is never overwritten (cybond-specs#58).
   const [seededSlots, setSeededSlots] = useState(() => series.slots)
   // The weekly target as the dialog showed it when it opened (#944).
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
@@ -848,11 +850,13 @@ export function useSeriesActions({
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
         // The weekdays "Per day" changed alone: absent keeps the stored list.
         ...(dayVariants.length > 0 ? { dayVariants } : {}),
-        ...(values.slots !== undefined ? { slots: values.slots } : {}),
+        ...(values.slots !== undefined ? { slots: values.slots, expectedSlots: seededSlots } : {}),
       }).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
         toast.error(seriesSaveRefusal(result.error))
+        // Reopening seeds the dialog from the row, so the row must be the latest.
+        if (result.error === SERIES_TIMES_CHANGED) router.refresh()
         return
       }
       setEditOpen(false)

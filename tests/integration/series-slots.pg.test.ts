@@ -23,7 +23,7 @@ import {
   users,
 } from '@/db/schema'
 import { localWeekday, zonedWallClock } from '@/lib/series-generation'
-import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import { SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
@@ -329,6 +329,21 @@ describe('saving extra times on a series', () => {
     expect(await save(id, { title: 'Renamed' })).toEqual({})
   })
 
+  it('takes a time on a series Google no longer writes', async () => {
+    const id = await seedSeries()
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CAL,
+      googleEventId: 'g-58-released',
+      kind: 'series',
+      state: 'detached',
+      etag: '"1"',
+      seriesId: id,
+    })
+    expect(await save(id, { slots: [evening] })).toEqual({})
+    expect(await storedSeries(id)).toMatchObject({ slots: [evening] })
+  })
+
   it('makes both times of a day on a series created with two', async () => {
     const created = await createSeriesFor(OWNER, {
       title: 'Stretch',
@@ -442,5 +457,55 @@ describe('editing one event of a series with two times a day', () => {
 
     expect(result).toEqual({ error: SERIES_SLOT_CLASH_ERROR })
     expect(shape(await rowsOf(id))).toEqual(before)
+  })
+})
+
+describe('an edit opened before the times changed elsewhere', () => {
+  const noon = { slot: 2, startMinutes: NOON, durationMin: LENGTH }
+
+  it('is refused when another session moved a time, and leaves the move', async () => {
+    const id = await seedSeries()
+    await save(id, { slots: [evening] })
+    const movedEvening = { ...evening, startMinutes: SIX_PM + LENGTH }
+    expect(await save(id, { slots: [movedEvening], expectedSlots: [evening] })).toEqual({})
+    const rows = await rowsOf(id)
+
+    const late = await save(id, {
+      title: 'Renamed',
+      slots: [{ ...evening, title: 'Night' }],
+      expectedSlots: [evening],
+    })
+
+    expect(late).toEqual({ error: SERIES_TIMES_CHANGED })
+    expect(await storedSeries(id)).toMatchObject({ slots: [movedEvening] })
+    expect(await rowsOf(id)).toEqual(rows)
+  })
+
+  it('is refused when another tab added a time under the number it would take', async () => {
+    const id = await seedSeries()
+    await save(id, { slots: [evening] })
+    expect(await save(id, { slots: [evening, noon], expectedSlots: [evening] })).toEqual({})
+    const rows = await rowsOf(id)
+
+    // This tab saw the evening alone, so its own new time is numbered 2 as well.
+    const late = await save(id, {
+      slots: [evening, { ...noon, startMinutes: NOON + LENGTH }],
+      expectedSlots: [evening],
+    })
+
+    expect(late).toEqual({ error: SERIES_TIMES_CHANGED })
+    expect(await storedSeries(id)).toMatchObject({ slots: [evening, noon] })
+    expect(await rowsOf(id)).toEqual(rows)
+  })
+
+  it('is saved when the times still are as it opened', async () => {
+    const id = await seedSeries()
+    const wednesdays = { ...evening, weekdays: [WEDNESDAY] }
+    await save(id, { slots: [wednesdays] })
+    // Postgres hands a jsonb object back with its keys in its own order.
+    const { weekdays, title, durationMin, startMinutes, slot } = wednesdays
+    const reordered = { weekdays, title, durationMin, startMinutes, slot }
+    expect(await save(id, { slots: [], expectedSlots: [reordered] })).toEqual({})
+    expect(await storedSeries(id)).toMatchObject({ slots: [] })
   })
 })

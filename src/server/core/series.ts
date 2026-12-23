@@ -19,7 +19,12 @@ import {
   type CreateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { NOT_FOUND, SERIES_MERGED, SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import {
+  NOT_FOUND,
+  SERIES_MERGED,
+  SERIES_SLOTS_IMPORTED,
+  SERIES_TIMES_CHANGED,
+} from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
@@ -388,6 +393,22 @@ function mergedTimes(
     return variant.slot === undefined || (slot !== undefined && slotRunsOn(slot, variant.weekday))
   })
   return { slots, dayVariants: mergeSentVariants(stored, sent.dayVariants) }
+}
+
+/** Each time's fields in one order, an absent one undefined, so two lists compare by value. */
+function comparableSlots(slots: readonly SeriesSlot[]): unknown {
+  return slots.map((entry) => [
+    entry.slot,
+    entry.startMinutes,
+    entry.durationMin,
+    entry.title,
+    entry.weekdays,
+  ])
+}
+
+/** Whether two lists of extra times are the same, however their keys are ordered or left out. */
+function sameSlots(a: readonly SeriesSlot[], b: readonly SeriesSlot[]): boolean {
+  return isDeepStrictEqual(comparableSlots(a), comparableSlots(b))
 }
 
 /**
@@ -1323,7 +1344,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, usesGear, ...fields } = parsed.data
+  const { id, usesGear, expectedSlots, ...fields } = parsed.data
 
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
@@ -1333,6 +1354,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
 
   if (fields.slots?.length && (await isImportedSeries(userId, id))) {
     return { error: SERIES_SLOTS_IMPORTED }
+  }
+  // The times were edited from a list that changed since (cybond-specs#58):
+  // saved, they would undo that change, and a new time could take a number now
+  // held. A change after this read is refused by the write itself (`ruleAsRead`).
+  if (fields.slots && expectedSlots && !sameSlots(current.slots, expectedSlots)) {
+    return { error: SERIES_TIMES_CHANGED }
   }
 
   // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a

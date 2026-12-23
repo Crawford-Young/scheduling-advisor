@@ -12,7 +12,7 @@ import {
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
+import { SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -1794,7 +1794,22 @@ describe('useSeriesActions', () => {
     expect(screen.getByTestId('evt-slots')).toHaveTextContent(JSON.stringify(STORED_SLOTS))
     await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
-    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ slots: EDITED_SLOTS })
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      slots: EDITED_SLOTS,
+      // As the dialog opened, never as refreshed since: the server compares them.
+      expectedSlots: STORED_SLOTS,
+    })
+  })
+
+  it('says the times changed elsewhere, and loads them for the next open', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: SERIES_TIMES_CHANGED })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_TIMES_CHANGED))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(refreshMock).toHaveBeenCalledTimes(1)
   })
 
   it('leaves the extra times out of a save that does not report them', async () => {
@@ -1804,6 +1819,7 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
     expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('slots')
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('expectedSlots')
   })
 
   it.each([

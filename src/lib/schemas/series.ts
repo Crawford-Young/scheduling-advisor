@@ -268,10 +268,14 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // Partial base + id — the action merges onto the fetched row and revalidates
 // against the full createSeriesSchema, so the per-freq rules apply post-merge.
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
-// starts without it, and it is written only when sent.
-export const updateSeriesSchema = seriesBaseShape
-  .partial()
-  .extend({ id: z.uuid(), usesGear: z.boolean().optional() })
+// starts without it, and it is written only when sent. `expectedSlots` is the
+// list an edit of `slots` was made from, only compared, never written: the
+// save is refused when the stored one differs (cybond-specs#58).
+export const updateSeriesSchema = seriesBaseShape.partial().extend({
+  id: z.uuid(),
+  usesGear: z.boolean().optional(),
+  expectedSlots: seriesSlotsSchema.optional(),
+})
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's
