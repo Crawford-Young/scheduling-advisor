@@ -3,9 +3,10 @@
 # nothing is installed in the repo. Usage:
 #   SPIKE_DIR=/path/to/scratch-package E2E_PG_URL=postgresql://postgres@127.0.0.1:<port>/<name-with-e2e> \
 #     spikes/better-auth-driver/run.sh
-# DRIVER_CHECK_DRIVER=pool runs the same flows on Better Auth's own Pool;
-# DRIVER_CHECK_FILE=pool-transaction.test.mjs runs the forced-failure, dropped
-# connection and latency checks.
+# DRIVER_CHECK_DRIVER=pool runs the same flows on Better Auth's own neon-serverless
+# Pool, DRIVER_CHECK_DRIVER=pg on a node-postgres Pool with attachDatabasePool;
+# DRIVER_CHECK_FILE=pool-transaction.test.mjs runs the forced-failure, linking
+# retry, dropped connection and latency checks (DRIVER_CHECK_POOL=pg|neon).
 # The scratch package needs package.json from this folder installed (npm install).
 # E2E_PG_URL must pass tests/e2e/support/disposable-database.mjs: it is wiped.
 set -euo pipefail

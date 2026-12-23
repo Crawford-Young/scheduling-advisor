@@ -2,11 +2,12 @@
   "name": "better-auth-driver-check",
   "private": true,
   "type": "module",
-  "description": "Spike: Better Auth on drizzle neon-http, and on its own neon-serverless Pool. Install in a scratch copy, never in the repo (see run.sh).",
+  "description": "Spike: Better Auth on drizzle neon-http, and on its own Pool (neon-serverless, or node-postgres with attachDatabasePool). Install in a scratch copy, never in the repo (see run.sh).",
   "dependencies": {
     "@better-auth/drizzle-adapter": "1.7.31",
     "@better-auth/passkey": "1.7.31",
     "@neondatabase/serverless": "1.2.2",
+    "@vercel/functions": "4.0.7",
     "better-auth": "1.7.31",
     "drizzle-orm": "0.45.4",
     "nid-webauthn-emulator": "0.2.18",

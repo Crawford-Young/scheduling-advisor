@@ -8,6 +8,10 @@
 // instead (pool-db.mjs: neon-serverless Pool, adapter `transaction: true`)
 // through the local WebSocket proxy. The checks' own reads and the migration
 // stay on neon-http, as the rest of the app would. Results: results-pool.json.
+//
+// DRIVER_CHECK_DRIVER=pg does the same on node-postgres: pg-auth-db.mjs, the
+// module-scope `pg` Pool under `drizzle-orm/node-postgres` with Vercel's
+// attachDatabasePool, straight to the local database. Results: results-pg.json.
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
@@ -21,22 +25,33 @@ import { createDb, driverLog, since, snapshot } from './neon-db.mjs'
 import { configureLocalWebSocket, createPoolDb, placeholderConnectionString } from './pool-db.mjs'
 import { startWsProxy } from './ws-proxy.mjs'
 
-const POOL_MODE = process.env.DRIVER_CHECK_DRIVER === 'pool'
+const NEON_POOL_MODE = process.env.DRIVER_CHECK_DRIVER === 'pool'
+const PG_POOL_MODE = process.env.DRIVER_CHECK_DRIVER === 'pg'
+const POOL_MODE = NEON_POOL_MODE || PG_POOL_MODE
 // DRIVER_CHECK_TRANSACTION=true runs every flow on neon-http with the adapter's
 // `transaction: true`: the control that shows which flows reach db.transaction.
 const TRANSACTION_MODE = POOL_MODE || process.env.DRIVER_CHECK_TRANSACTION === 'true'
 const RESULTS = new URL(
-  POOL_MODE
-    ? './results-pool.json'
-    : TRANSACTION_MODE
-      ? './results-transaction.json'
-      : './results.json',
+  PG_POOL_MODE
+    ? './results-pg.json'
+    : NEON_POOL_MODE
+      ? './results-pool.json'
+      : TRANSACTION_MODE
+        ? './results-transaction.json'
+        : './results.json',
   import.meta.url,
 )
 const WS_PROXY_PORT = Number(process.env.E2E_WS_PROXY_PORT)
-const MODE_LABEL = POOL_MODE
-  ? 'its own neon-serverless Pool, transaction: true'
-  : `drizzle neon-http (${TRANSACTION_MODE ? 'transaction: true' : 'default adapter options'})`
+const MODE_LABEL = PG_POOL_MODE
+  ? 'its own node-postgres Pool with attachDatabasePool, transaction: true'
+  : NEON_POOL_MODE
+    ? 'its own neon-serverless Pool, transaction: true'
+    : `drizzle neon-http (${TRANSACTION_MODE ? 'transaction: true' : 'default adapter options'})`
+// Session-level state a transaction-mode pooler (Neon's pooled address) cannot
+// carry from one transaction to the next: SET/RESET, LISTEN/NOTIFY, named
+// prepared statements, DISCARD, session advisory locks and set_config.
+const SESSION_LEVEL_SQL =
+  /^\s*(set|reset|listen|unlisten|notify|discard|prepare|deallocate)\b|pg_(try_)?advisory|set_config/i
 
 const ALICE = 'alice@example.test'
 const BOB = 'bob@example.test'
@@ -54,6 +69,8 @@ let sql
 let authDb
 let wsProxy
 let pool
+/** pg mode: every statement text the pooled clients sent, below drizzle's logger. */
+let wireStatements = null
 
 /** Runs one flow, recording whether it passed and what it asked of the driver. */
 async function flow(name, body) {
@@ -78,7 +95,13 @@ before(async () => {
   ;({ db, sql } = createDb(schema))
   await migrate(sql)
   authDb = db
-  if (POOL_MODE) {
+  if (PG_POOL_MODE) {
+    const authPool = await import('./pg-auth-db.mjs')
+    authDb = authPool.db
+    pool = authPool.pool
+    wireStatements = authPool.instrumentation.wireStatements
+  }
+  if (NEON_POOL_MODE) {
     wsProxy = await startWsProxy({ port: WS_PROXY_PORT, pgUrl: process.env.E2E_PG_URL })
     configureLocalWebSocket({ wsProxyPort: WS_PROXY_PORT })
     ;({ db: authDb, pool } = createPoolDb({
@@ -96,6 +119,7 @@ after(async () => {
       {
         results,
         driverLog: { ...driverLog, statements: driverLog.statements.length },
+        wireStatements: wireStatements?.length ?? null,
         wsProxy: wsProxy?.stats ?? null,
       },
       null,
@@ -201,6 +225,16 @@ describe(`Better Auth on ${MODE_LABEL}`, () => {
       assert.equal((await sessionUser(fresh))?.email, ALICE)
       const [row] = await sql.query('SELECT counter FROM passkey')
       assert.ok(row.counter > 0, 'sign counter persisted')
+    })
+  })
+
+  test('update-user changes the name, and the session sees it', async () => {
+    await flow('update-user', async () => {
+      const updated = await alice().post('/update-user', { name: 'Alice Updated' })
+      assert.equal(updated.status, OK, JSON.stringify(updated.json))
+      assert.equal((await userRow(ALICE)).name, 'Alice Updated')
+      const session = await alice().get('/get-session')
+      assert.equal(session.json?.user?.name, 'Alice Updated')
     })
   })
 
@@ -361,6 +395,16 @@ describe(`Better Auth on ${MODE_LABEL}`, () => {
       assert.equal(r.transactionStatements, 0, `${r.flow}: BEGIN/COMMIT statement`)
       assert.equal(r.rowLocks, 0, `${r.flow}: SELECT ... FOR UPDATE`)
     }
+  })
+
+  test('no flow sent session-level SQL (SET, LISTEN, prepared statements, advisory locks)', () => {
+    const sent = [...driverLog.statements, ...(wireStatements ?? [])]
+    assert.ok(driverLog.statements.length > 0, 'statements were logged')
+    if (PG_POOL_MODE) assert.ok(wireStatements.length > 0, 'pooled client statements were seen')
+    assert.deepEqual(
+      sent.filter((statement) => SESSION_LEVEL_SQL.test(statement)),
+      [],
+    )
   })
 })
 

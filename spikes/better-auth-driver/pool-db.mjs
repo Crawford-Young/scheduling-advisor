@@ -8,15 +8,9 @@
 // Neon none of these neonConfig settings would be set.
 import { Pool, neonConfig } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-serverless'
-import { driverLog, logStatement, record } from './neon-db.mjs'
+import { logStatement } from './neon-db.mjs'
+import { POOL_SETTINGS, handlePoolErrors, instrumentPool, spyTransactions } from './pool-common.mjs'
 import { PLACEHOLDER_HOST } from './ws-proxy.mjs'
-
-/** Kept small: per instance, so each warm instance holds at most this many connections. */
-export const POOL_MAX = 3
-const IDLE_TIMEOUT_MS = 10_000
-const CONNECTION_TIMEOUT_MS = 5_000
-/** Lets the drop check find this pool's backends in pg_stat_activity. */
-export const POOL_APPLICATION_NAME = 'bauth-pool'
 
 /**
  * @param {object} args
@@ -37,41 +31,24 @@ export function placeholderConnectionString(pgUrl) {
 }
 
 /**
- * One Pool and its drizzle instance. The pool's `error` event is always handled:
- * pg-pool emits it when an IDLE client's connection dies (a terminated backend,
- * a dropped socket), and an unhandled `error` event throws and ends the process.
- * pg-pool has already removed that client, so the next checkout opens a new one.
+ * One Pool and its drizzle instance, with both error listeners
+ * (pool-common.mjs handlePoolErrors: idle clients and checked-out ones).
  *
  * @param {object} args
  * @param {Record<string, unknown>} args.schema
  * @param {string} args.connectionString
- * @param {boolean} [args.observe] log statements and spy on db.transaction (off for latency)
+ * @param {boolean} [args.observe] log statements, spy and instrument (off for latency)
  * @param {(error: Error) => void} [args.onPoolError] stands in for the app's logger
  */
 export function createPoolDb({ schema, connectionString, observe = true, onPoolError }) {
-  const pool = new Pool({
-    connectionString,
-    max: POOL_MAX,
-    idleTimeoutMillis: IDLE_TIMEOUT_MS,
-    connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
-    application_name: POOL_APPLICATION_NAME,
-  })
-  const poolErrors = []
-  pool.on('error', (error) => {
-    poolErrors.push({ message: error.message, code: error.code ?? null })
-    onPoolError?.(error)
-  })
+  const pool = new Pool({ connectionString, ...POOL_SETTINGS })
+  const { poolErrors, clientErrors } = handlePoolErrors(pool, onPoolError)
+  const instrumentation = observe ? instrumentPool(pool) : null
   const db = drizzle({
     client: pool,
     schema,
     ...(observe ? { logger: { logQuery: logStatement } } : {}),
   })
-  if (observe) {
-    const realTransaction = db.transaction.bind(db)
-    db.transaction = (...args) => {
-      record(driverLog.dbTransaction, new Error('db.transaction'))
-      return realTransaction(...args)
-    }
-  }
-  return { db, pool, poolErrors }
+  if (observe) spyTransactions(db)
+  return { db, pool, poolErrors, clientErrors, instrumentation }
 }

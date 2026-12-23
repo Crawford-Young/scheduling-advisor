@@ -5,6 +5,10 @@
 // flow fails right after its first write. The observer also tracks BEGIN ...
 // COMMIT/ROLLBACK, so a check can prove where the fault fired: inside a
 // transaction, and after that transaction's first write.
+//
+// `armDrop` is the same trigger without the throw: it marks a drop as requested
+// and lets the statement go on to the client, where pool-guard.mjs kills the
+// client's backend before sending it (a dropped connection mid-transaction).
 const WRITE_SQL = /^\s*(insert|update|delete)\b/i
 const BEGIN_SQL = /^\s*begin\b/i
 const END_SQL = /^\s*(commit|rollback)\b/i
@@ -20,6 +24,10 @@ const state = {
   /** Writes since the current BEGIN, or null outside a transaction. */
   transactionWrites: null,
   fired: null,
+  /** 'throw' (armFault) or 'drop' (armDrop). */
+  mode: 'throw',
+  /** Set when an armed drop fires; taken by the client about to send the statement. */
+  dropRequested: false,
 }
 
 function shorten(query) {
@@ -31,6 +39,21 @@ export function armFault(after) {
   state.after = after
   state.afterSeen = false
   state.fired = null
+  state.mode = 'throw'
+  state.dropRequested = false
+}
+
+/** Like armFault, but the trigger requests a dropped connection instead of throwing. */
+export function armDrop(after) {
+  armFault(after)
+  state.mode = 'drop'
+}
+
+/** Whether a drop was requested for the statement now being sent, and clears it. */
+export function takeDropRequest() {
+  const requested = state.dropRequested
+  state.dropRequested = false
+  return requested
 }
 
 /** What the last armed fault did (null if it never fired), and disarms it. */
@@ -38,6 +61,7 @@ export function takeFault() {
   const { fired } = state
   state.after = null
   state.fired = null
+  state.dropRequested = false
   return fired
 }
 
@@ -58,6 +82,10 @@ export function observeStatement(query) {
       earlierWritesInTransaction: (state.transactionWrites ?? []).map(shorten),
     }
     state.after = null
+    if (state.mode === 'drop') {
+      state.dropRequested = true
+      return
+    }
     throw new Error(INJECTED_FAULT)
   }
   if (state.after?.test(query)) state.afterSeen = true
