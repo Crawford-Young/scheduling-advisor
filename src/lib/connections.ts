@@ -59,14 +59,23 @@ export function outlookConnectValue(reason: OutlookConnectRefusal): string {
   return `${OUTLOOK_VALUE_PREFIX}${reason}`
 }
 
-const NOTICES: ReadonlyMap<string, string> = new Map([
-  ...Object.entries(CONNECT_NOTICES),
+const GOOGLE_NOTICES: ReadonlyMap<string, string> = new Map(Object.entries(CONNECT_NOTICES))
+const ALL_NOTICES: ReadonlyMap<string, string> = new Map([
+  ...GOOGLE_NOTICES,
   ...Object.entries(OUTLOOK_NOTICES).map(
     ([reason, words]) => [`${OUTLOOK_VALUE_PREFIX}${reason}`, words] as const,
   ),
 ])
 
-/** The words for a `?connect=` value, or null for anything not on the list. */
-export function connectNotice(value: string | readonly string[] | undefined): string | null {
-  return typeof value === 'string' ? (NOTICES.get(value) ?? null) : null
+/**
+ * The words for a `?connect=` value, or null for anything not on the list.
+ * Anyone can write such a link, so while Outlook is not offered its values are
+ * not on the list either.
+ */
+export function connectNotice(
+  value: string | readonly string[] | undefined,
+  { outlookOffered }: { readonly outlookOffered: boolean },
+): string | null {
+  if (typeof value !== 'string') return null
+  return (outlookOffered ? ALL_NOTICES : GOOGLE_NOTICES).get(value) ?? null
 }

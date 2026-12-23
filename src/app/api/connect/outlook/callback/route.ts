@@ -19,7 +19,7 @@ import { connectRefusalOf, exchangeCode, type ConnectResult } from '@/server/out
 // GET /api/connect/outlook/callback (cybond-specs#62): where Microsoft sends the
 // browser back after a calendar consent, under the rules of Google's callback:
 // the answer counts only against the signed cookie the same person's connect
-// wrote, which every redirect from here clears. It connects a calendar and never
+// wrote, which every answer from here clears. It connects a calendar and never
 // signs anyone in. While Outlook is off there is nothing here.
 
 const PROVIDER = 'outlook'
@@ -29,24 +29,28 @@ const HTTP_UNAUTHORIZED = 401
 const HTTP_NOT_FOUND = 404
 const HTTP_SEE_OTHER = 303
 
-/** Absolute on our own origin, so a path can never name another host. */
-function backTo(path: string): NextResponse {
-  const response = NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL), HTTP_SEE_OTHER)
+/** Every answer goes out through here: the cookie was for this one request. */
+function cleared(response: NextResponse): NextResponse {
   response.cookies.set(COOKIE, '', { ...CONNECT_COOKIE_OPTIONS, maxAge: 0 })
   response.headers.set('Cache-Control', 'no-store')
   return response
 }
+
+/** Absolute on our own origin, so a path can never name another host. */
+const backTo = (path: string): NextResponse =>
+  cleared(NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL), HTTP_SEE_OTHER))
+
+const error = (message: string, status: number): NextResponse =>
+  cleared(NextResponse.json({ error: message }, { status }))
 
 const refuse = (reason: OutlookConnectRefusal): NextResponse =>
   backTo(`/settings?${CONNECT_PARAM}=${outlookConnectValue(reason)}#integrations`)
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const userId = (await auth())?.user?.id
-  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED })
+  if (!userId) return error('Unauthorized', HTTP_UNAUTHORIZED)
   const credentials = outlookCredentials()
-  if (credentials === null) {
-    return NextResponse.json({ error: 'Not found' }, { status: HTTP_NOT_FOUND })
-  }
+  if (credentials === null) return error('Not found', HTTP_NOT_FOUND)
   if ((await checkRateLimit(userId)) === 'limited') return refuse('failed')
 
   const now = new Date()

@@ -149,7 +149,7 @@ export default async function SettingsPage({
           </SettingsSection>
           <IntegrationsSection
             status={google.status}
-            notice={connectNotice(params.connect)}
+            notice={connectNotice(params.connect, { outlookOffered: outlook !== null })}
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
             hasImportedCalendars={google.hasImportedCalendars}

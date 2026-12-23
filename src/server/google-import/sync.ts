@@ -175,7 +175,7 @@ export type SyncOutcome =
 /** A stage name for `last_error`: where the run stopped, never what it read. */
 type Stage = 'list' | 'resync' | 'read' | 'expand' | 'plan' | 'generate' | 'write'
 
-/** The provider listed nothing for a calendar whose imported events still stand. */
+/** Outlook listed nothing for a calendar whose imported events still stand. */
 class EmptyListError extends Error {
   override readonly name = 'EmptyList'
 }
@@ -1940,7 +1940,9 @@ async function run(
   // A broken read can answer as an empty calendar, and would take every imported
   // event away: the first such list fails the run, and only one right after it
   // that is empty too is believed. Any other outcome in between starts over.
+  // Outlook only: Google's empty list is believed at once, as it always was.
   if (
+    providerOf(calendarId) === 'outlook' &&
     fullList &&
     listedChanges.items.length === 0 &&
     claimed.lastError !== EMPTY_LIST_ERROR &&

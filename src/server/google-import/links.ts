@@ -19,8 +19,10 @@ const masterLinks = alias(googleEventLinks, 'master_links')
 /**
  * The events and series of `userId` that an import link points at. It returns
  * the person's own row ids, each series' `fixed`, whether an event is followed
- * and whether the link is an Outlook one only: never a Google id, a calendar id or an etag. Each target is joined on
- * `id` AND `user_id`, so a link can never surface another person's row.
+ * and whether the link is an Outlook one: never a Google id, a calendar id or an
+ * etag. Each target is joined on `id` AND `user_id`, so a link can never surface
+ * another person's row. No row is linked twice (`google_event_links_event_id_unique`,
+ * `google_event_links_series_master_unique`), so each has one provider.
  *
  * Events: only pending ones that start strictly after `now`, the only ones the
  * sync rewrites (#452). One is followed (`eventIds`) when its link is `active`
@@ -98,9 +100,10 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
 
 /**
  * Which of `seriesIds` an import link names (cybond-specs#57), each with whose
- * calendar the link is to: a link
- * to the series itself or to one of its events, of any kind or state, since
- * the import owns a linked series' rule and its rows. A merge refuses such a
+ * calendar the link is to: a link to the series itself or to one of its events,
+ * of any kind or state, since the import owns a linked series' rule and its
+ * rows. When one provider links the series and the other one of its events, the
+ * answer is Google, whatever order they are read in. A merge refuses such a
  * series. `userId`'s own links only, each event joined on `id` AND
  * `user_id`; it returns the asked series ids alone. One statement.
  */
@@ -133,7 +136,8 @@ export async function googleLinkedSeries(
   const linked = new Map<string, CalendarProvider>()
   for (const { linkSeriesId, eventSeriesId, fromOutlook } of rows) {
     for (const id of [linkSeriesId, eventSeriesId]) {
-      if (id !== null && asked.has(id)) linked.set(id, fromOutlook ? 'outlook' : 'google')
+      if (id === null || !asked.has(id)) continue
+      linked.set(id, fromOutlook ? (linked.get(id) ?? 'outlook') : 'google')
     }
   }
   return linked

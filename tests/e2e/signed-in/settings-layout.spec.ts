@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { integrationRow } from '../support/integrations'
 import { settle } from '../support/settle'
 
 // Settings at phone width (company-ops#31 layout track): flat sections of
@@ -31,10 +32,11 @@ const EPSILON_PX = 1
 // empty line. Headroom of about 4%.
 // Time zone row joined Calendar (#362), measured 2026-12-10 at 375x812 with My templates:
 // 2.65 screens (2.55 without it), +~60px for one row with a description line. Headroom of about 4%.
-// Outlook Calendar joined Integrations (cybond-specs#62; only where Outlook is on, as it is against
-// the fake Microsoft), measured 2026-12-23 at 375x812: 2.84 screens (2.73 without it), +74px for
-// one row with a two-line description. Headroom of about 4%.
-const MAX_SCREENS = 2.95
+const MAX_SCREENS = 2.75
+// Outlook Calendar joined Integrations only where Outlook is on, as it is against the fake
+// Microsoft (cybond-specs#62), measured 2026-12-23 at 375x812: 2.84 screens (2.73 without it),
+// +74px for one row with a two-line description. Headroom of about 4%.
+const MAX_SCREENS_WITH_OUTLOOK = 2.95
 
 test.use({ viewport: PHONE_VIEWPORT })
 
@@ -65,20 +67,31 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
 })
 
-test('the pristine page fits in about a screen and a half, with no save bar', async ({ page }) => {
+/**
+ * How many screens the page takes. A screen is the scroller plus the quote line
+ * above it (cybond-specs#35), which shortens the scroller, not the page.
+ */
+function screens(page: Page): Promise<number> {
+  return page.locator('main').evaluate((main) => {
+    const quoteLine = document.querySelector('[data-quote-line]')
+    const screen = main.clientHeight + (quoteLine?.getBoundingClientRect().height ?? 0)
+    return main.scrollHeight / screen
+  })
+}
+
+test('the pristine page fits its bound, with and without the Outlook row, with no save bar', async ({
+  page,
+}) => {
   await expect(saveBar(page)).toHaveCount(0)
   // Polled: the sections' reveal starts translated, which adds scrollable
-  // overflow until it settles. A screen is the scroller plus the quote line
-  // above it (cybond-specs#35), which shortens the scroller, not the page.
-  await expect
-    .poll(() =>
-      page.locator('main').evaluate((main) => {
-        const quoteLine = document.querySelector('[data-quote-line]')
-        const screen = main.clientHeight + (quoteLine?.getBoundingClientRect().height ?? 0)
-        return main.scrollHeight / screen
-      }),
-    )
-    .toBeLessThanOrEqual(MAX_SCREENS)
+  // overflow until it settles.
+  const outlook = integrationRow(page.locator('#integrations'), 'Outlook Calendar')
+  await expect(outlook).toHaveCount(1)
+  await expect.poll(() => screens(page)).toBeLessThanOrEqual(MAX_SCREENS_WITH_OUTLOOK)
+  // Off, as shipped, the page is the same without that one row, so the bound it
+  // shipped with still holds.
+  await outlook.evaluate((row) => row.remove())
+  await expect.poll(() => screens(page)).toBeLessThanOrEqual(MAX_SCREENS)
 })
 
 test('Add a day, Clear and Clear all are at least 44px touch targets both ways', async ({

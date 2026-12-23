@@ -129,6 +129,40 @@ describe('importedTargets: owner-only', () => {
     expect(await googleLinkedSeries(OWNER, [series])).toEqual(new Map([[series, 'outlook']]))
   })
 
+  it('answers Google for a series one provider links and the other links an event of', async () => {
+    const outlookCalendar = storedCalendarId('outlook', CAL)
+    await db.insert(googleImportCalendars).values({
+      userId: OWNER,
+      calendarId: outlookCalendar,
+      summary: 'Office',
+      accessRole: 'owner',
+      selected: true,
+    })
+    const outlookFirst = await newSeries()
+    const googleFirst = await newSeries()
+    const inOutlookFirst = await newEvent({ seriesId: outlookFirst })
+    const inGoogleFirst = await newEvent({ seriesId: googleFirst })
+    await link(
+      { googleEventId: 'a', kind: 'series', seriesId: outlookFirst },
+      OWNER,
+      outlookCalendar,
+    )
+    await link({ googleEventId: 'a', kind: 'event', eventId: inOutlookFirst })
+    await link({ googleEventId: 'b', kind: 'series', seriesId: googleFirst })
+    await link(
+      { googleEventId: 'b', kind: 'event', eventId: inGoogleFirst },
+      OWNER,
+      outlookCalendar,
+    )
+
+    expect(await googleLinkedSeries(OWNER, [outlookFirst, googleFirst])).toEqual(
+      new Map([
+        [outlookFirst, 'google'],
+        [googleFirst, 'google'],
+      ]),
+    )
+  })
+
   it('names only the rows of the person asked for', async () => {
     const mine = await newEvent()
     const mySeries = await newSeries()

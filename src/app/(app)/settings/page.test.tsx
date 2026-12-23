@@ -207,9 +207,10 @@ describe('SettingsPage', () => {
     })
 
     it('is nowhere on the page, and nothing of it is read, while it is not offered', async () => {
-      await renderPage()
+      await renderPage({}, { connect: 'outlook-cancelled' })
       expect(outlookMock).toHaveBeenCalledExactlyOnceWith('user-1')
-      expect(document.body.textContent).not.toMatch(/outlook/i)
+      expect(document.body.textContent).not.toMatch(/outlook|microsoft/i)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       expect(listOutlookMock).not.toHaveBeenCalled()
       expect(hasSelectedOutlookMock).not.toHaveBeenCalled()
     })
@@ -233,6 +234,12 @@ describe('SettingsPage', () => {
       expect(
         await screen.findByRole('alertdialog', { name: 'Stop the Outlook Calendar import?' }),
       ).toBeInTheDocument()
+    })
+
+    it('says why a connect to it did not work', async () => {
+      outlookMock.mockResolvedValueOnce('not_connected')
+      await renderPage({}, { connect: 'outlook-cancelled' })
+      expect(screen.getByRole('alert')).toHaveTextContent('You cancelled at Microsoft')
     })
 
     it("lists the session user's Outlook calendars, with no permission left to allow", async () => {

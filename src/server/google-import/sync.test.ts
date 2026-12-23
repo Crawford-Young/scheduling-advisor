@@ -62,6 +62,7 @@ vi.mock('@/db', async () => {
 import { getTableColumns } from 'drizzle-orm'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { eventSeries } from '@/db/schema'
+import { storedCalendarId } from '@/lib/calendar-provider'
 import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
@@ -73,6 +74,7 @@ import { logger } from '@/lib/logger'
 import { occurrenceAt, planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
 import { readerFor } from '@/server/google-import/reader'
+import { outlookReader } from '@/server/outlook/reader'
 import {
   ADOPT_ROWS_PER_READ,
   ADOPT_SETTLE_MS,
@@ -985,8 +987,9 @@ describe('the 410 resync', () => {
   })
 })
 
-describe('an empty full list (cybond-specs#62)', () => {
+describe('an empty full list from Outlook (cybond-specs#62)', () => {
   const EMPTY = 'list:EmptyList'
+  const OUTLOOK_CAL = storedCalendarId('outlook', 'work')
   const FULL: Claimed = { ...LATER_RUN, syncToken: null }
   /** A linked one-off starting at `start`, as the link read and the target read answer it. */
   const standing = (start: string): Pick<Scenario, 'links' | 'targets'> => ({
@@ -1009,10 +1012,24 @@ describe('an empty full list (cybond-specs#62)', () => {
   })
   const UPCOMING = standing('2026-01-07 20:30:00+00')
 
+  beforeEach(() => {
+    vi.mocked(outlookReader).mockReturnValue({
+      listCalendars: async () => [],
+      listEvents: async () => ({ kind: 'events', events: [], nextSyncToken: null }),
+      listEventsByUid: async () => [],
+      getEvent: async () => null,
+      listInstances: async () => [],
+      confirmAbsent: async ({ held }) => held.map(({ id }) => ({ id, status: 'cancelled' })),
+    })
+  })
+
   it('is an error the first time while imported events stand, and writes nothing', async () => {
     play({ claimed: FULL, ...UPCOMING })
 
-    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'failed', error: EMPTY })
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: EMPTY,
+    })
     const [write] = callsMatching(/^update "google_import_calendars" set "last_error" = /)
     expect(write!.params[0]).toBe(EMPTY)
     expect(batchCalls()).toEqual([])
@@ -1021,7 +1038,7 @@ describe('an empty full list (cybond-specs#62)', () => {
   it('is believed when the run right after it finds the same', async () => {
     play({ claimed: { ...FULL, lastError: EMPTY }, ...UPCOMING })
 
-    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toMatchObject({
       kind: 'synced',
       summary: { removed: 1 },
     })
@@ -1030,20 +1047,28 @@ describe('an empty full list (cybond-specs#62)', () => {
   it('starts over after another failure in between', async () => {
     play({ claimed: { ...FULL, lastError: 'list:GaxiosError' }, ...UPCOMING })
 
-    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'failed', error: EMPTY })
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: EMPTY,
+    })
   })
 
   it('is believed at once when no standing event would have been listed', async () => {
     play({ claimed: FULL, ...standing('2025-11-01 20:30:00+00') })
-    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toMatchObject({ kind: 'synced' })
 
     play({ claimed: FULL })
-    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toMatchObject({ kind: 'synced' })
   })
 
-  it('is no error as a list of changes', async () => {
-    play(UPCOMING)
+  it('is believed at once from Google, as a full list or as one of changes', async () => {
+    play({ claimed: FULL, ...UPCOMING })
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { removed: 1 },
+    })
 
+    play(UPCOMING)
     expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
   })
 })

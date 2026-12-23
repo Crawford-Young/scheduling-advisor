@@ -75,13 +75,17 @@ function call({
   )
 }
 
+function expectCleared(response: Response): void {
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(response.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0`))
+}
+
 function expectRefused(response: Response, reason: string): void {
   expect(response.status).toBe(303)
   expect(response.headers.get('location')).toBe(
     `${ORIGIN}/settings?connect=outlook-${reason}#integrations`,
   )
-  expect(response.headers.get('cache-control')).toBe('no-store')
-  expect(response.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0`))
+  expectCleared(response)
 }
 
 beforeEach(() => {
@@ -99,8 +103,7 @@ describe('GET /api/connect/outlook/callback', () => {
     const response = await call({ ticket, query: { code: 'the-code' } })
     expect(response.status).toBe(303)
     expect(response.headers.get('location')).toBe(`${ORIGIN}/calendar?view=day`)
-    expect(response.headers.get('cache-control')).toBe('no-store')
-    expect(response.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0`))
+    expectCleared(response)
     expect(mocks.exchange).toHaveBeenCalledWith({
       credentials,
       code: 'the-code',
@@ -123,6 +126,7 @@ describe('GET /api/connect/outlook/callback', () => {
     mocks.auth.mockResolvedValue(null)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(401)
+    expectCleared(response)
     expect(mocks.checkRateLimit).not.toHaveBeenCalled()
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
@@ -131,6 +135,7 @@ describe('GET /api/connect/outlook/callback', () => {
     mocks.credentials.mockReturnValue(null)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(404)
+    expectCleared(response)
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
