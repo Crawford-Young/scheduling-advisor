@@ -5,9 +5,18 @@ const mockEnv = vi.hoisted(() => ({
   AUTH_SECRET: 'a-test-secret-of-at-least-32-characters',
   AUTH_GOOGLE_ID: 'client-id',
   NEXT_PUBLIC_APP_URL: 'https://app.example.test',
-  GOOGLE_CALENDAR_OWN_CONNECT: undefined as 'true' | 'false' | undefined,
 }))
 vi.mock('@/env', () => ({ env: mockEnv }))
+const mockSwitch = vi.hoisted(() => ({ on: false }))
+vi.mock('@/server/connections/own-connect', async (importOriginal) => {
+  // Loaded, so the module counts as covered.
+  await importOriginal()
+  return {
+    get GOOGLE_OWN_CONNECT() {
+      return mockSwitch.on
+    },
+  }
+})
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockSignIn = vi.hoisted(() => vi.fn())
 vi.mock('@/auth', () => ({ auth: mockAuth, signIn: mockSignIn }))
@@ -62,7 +71,7 @@ describe('google-calendar actions', () => {
     mockDisconnectLimit.mockResolvedValue({ success: true })
     mockGetConnection.mockResolvedValue(null)
     mockDelete.mockResolvedValue([])
-    mockEnv.GOOGLE_CALENDAR_OWN_CONNECT = undefined
+    mockSwitch.on = false
     mockFetch.mockResolvedValue({ ok: true })
     mockDisconnectImport.mockResolvedValue(undefined)
   })
@@ -212,9 +221,9 @@ describe('google-calendar actions', () => {
     expect(mockSignIn.mock.calls[0]![2]).toMatchObject({ scope: CALENDAR_IMPORT_CONNECT_SCOPE })
   })
 
-  describe('the connect that is not a sign-in (GOOGLE_CALENDAR_OWN_CONNECT)', () => {
+  describe('the connect that is not a sign-in (GOOGLE_OWN_CONNECT)', () => {
     beforeEach(() => {
-      mockEnv.GOOGLE_CALENDAR_OWN_CONNECT = 'true'
+      mockSwitch.on = true
       mockRedirect.mockImplementation(() => {
         throw new Error('NEXT_REDIRECT')
       })
@@ -246,11 +255,30 @@ describe('google-calendar actions', () => {
       expect(url.href).not.toContain(ticket!.verifier)
     })
 
-    it('keeps the old connect while the switch is false', async () => {
-      mockEnv.GOOGLE_CALENDAR_OWN_CONNECT = 'false'
+    it('keeps the old connect while the switch is off', async () => {
+      mockSwitch.on = false
       await connectGoogleCalendar('/settings')
       expect(mockSignIn).toHaveBeenCalledOnce()
       expect(mockSetCookie).not.toHaveBeenCalled()
+    })
+
+    it('is what the e2e fake Google gets, whatever the switch says', async () => {
+      mockSwitch.on = false
+      vi.stubEnv('E2E_GOOGLE_API_ROOT', 'http://127.0.0.1:4794/')
+      await expect(connectGoogleCalendar('/settings')).rejects.toThrow('NEXT_REDIRECT')
+      expect(mockRedirect.mock.lastCall![0]).toMatch(/^http:\/\/127\.0\.0\.1:4794\/authorize\?/)
+      expect(mockSignIn).not.toHaveBeenCalled()
+      vi.unstubAllEnvs()
+    })
+
+    it('leaves the switch in charge in production', async () => {
+      mockSwitch.on = false
+      vi.stubEnv('NODE_ENV', 'production')
+      vi.stubEnv('E2E_GOOGLE_API_ROOT', 'http://127.0.0.1:4794/')
+      await connectGoogleCalendar('/settings')
+      expect(mockSignIn).toHaveBeenCalledOnce()
+      expect(mockRedirect).not.toHaveBeenCalled()
+      vi.unstubAllEnvs()
     })
   })
 

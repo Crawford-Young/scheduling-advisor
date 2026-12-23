@@ -25,9 +25,10 @@ import {
   sealConnect,
 } from '@/server/connections/connect-cookie'
 import { googleConnectUrl } from '@/server/connections/google-oauth'
+import { GOOGLE_OWN_CONNECT } from '@/server/connections/own-connect'
 import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
-import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
+import { googleApiRootOverride, googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
 // `redirectTo` is the client's value, so only its type is checked here; which
@@ -61,7 +62,8 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   // Reconnecting asks again for the import access they already gave, so the import resumes.
   const held = await getConnection(session.user.id, PROVIDER)
   const wanted = hasImportScopes(held?.scopes) ? CALENDAR_IMPORT_CONNECT_SCOPE : scope
-  if (env.GOOGLE_CALENDAR_OWN_CONNECT === 'true') {
+  // The e2e fake Google has a consent page and no Auth.js sign-in.
+  if (GOOGLE_OWN_CONNECT || googleApiRootOverride() !== null) {
     return startConnect(session.user.id, returnTo, wanted)
   }
   await signIn(

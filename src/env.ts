@@ -37,9 +37,6 @@ export const env = createEnv({
     // Outlook calendar import (cybond-specs#62). Optional: with either unset it is off.
     OUTLOOK_CLIENT_ID: z.string().optional(),
     OUTLOOK_CLIENT_SECRET: z.string().optional(),
-    // `true`: connecting Google Calendar uses its own consent (cybond-specs#63). Its
-    // callback address must be registered with Google first, so it is off until then.
-    GOOGLE_CALENDAR_OWN_CONNECT: z.enum(['true', 'false']).optional(),
     // Set by Vercel; attached to feedback reports as the build SHA.
     VERCEL_GIT_COMMIT_SHA: z.string().optional(),
   },
@@ -81,7 +78,6 @@ export const env = createEnv({
     FEEDBACK_ADMIN_EMAILS: process.env.FEEDBACK_ADMIN_EMAILS,
     OUTLOOK_CLIENT_ID: process.env.OUTLOOK_CLIENT_ID,
     OUTLOOK_CLIENT_SECRET: process.env.OUTLOOK_CLIENT_SECRET,
-    GOOGLE_CALENDAR_OWN_CONNECT: process.env.GOOGLE_CALENDAR_OWN_CONNECT,
     VERCEL_GIT_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA,
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,

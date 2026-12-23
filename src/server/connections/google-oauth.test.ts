@@ -1,19 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/env', () => ({
-  env: {
-    AUTH_GOOGLE_ID: 'client-id',
-    AUTH_GOOGLE_SECRET: 'client-secret',
-    NEXT_PUBLIC_APP_URL: 'https://app.example.test',
-  },
+const mockEnv = vi.hoisted(() => ({
+  AUTH_GOOGLE_ID: 'client-id',
+  AUTH_GOOGLE_SECRET: 'client-secret',
+  NEXT_PUBLIC_APP_URL: 'https://app.example.test',
 }))
+vi.mock('@/env', () => ({ env: mockEnv }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 
 import { createHash } from 'node:crypto'
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { newConnectTicket } from './connect-cookie'
-import { exchangeGoogleCode, googleConnectUrl } from './google-oauth'
+import { exchangeGoogleCode, googleConnectUrl, googleRedirectUri } from './google-oauth'
 
 const REDIRECT_URI = 'https://app.example.test/api/connect/google/callback'
 const NOW = new Date('2027-01-04T12:00:00Z')
@@ -54,6 +53,25 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
+})
+
+// Compared with the address in Google's settings before GOOGLE_OWN_CONNECT is turned on.
+describe('googleRedirectUri', () => {
+  afterEach(() => {
+    mockEnv.NEXT_PUBLIC_APP_URL = 'https://app.example.test'
+  })
+
+  it.each([
+    ['https://app.example.test', REDIRECT_URI],
+    ['https://app.example.test/', REDIRECT_URI],
+    ['https://app.example.test/some/path?x=1', REDIRECT_URI],
+    ['http://localhost:3000', 'http://localhost:3000/api/connect/google/callback'],
+  ])('is the callback on the origin of %s, and what Google is sent', (appUrl, expected) => {
+    mockEnv.NEXT_PUBLIC_APP_URL = appUrl
+    expect(googleRedirectUri()).toBe(expected)
+    const sent = new URL(googleConnectUrl(ticket, CALENDAR_CONNECT_SCOPE))
+    expect(sent.searchParams.get('redirect_uri')).toBe(expected)
+  })
 })
 
 describe('googleConnectUrl', () => {
