@@ -370,7 +370,11 @@ describe('ChatSurface card lines against the real useChat', () => {
   // #897: the page that sent a turn its deadline cut says what a reload says.
   it('shows a turn its deadline cut as the cut-off row, and Retry resends it', async () => {
     render(
-      <ChatSurface conversation={{ id: 'conv-1' }} initialMessages={[]} initialTokenBalance={50} />,
+      <ChatSurface
+        conversation={{ id: 'conv-1', title: null }}
+        initialMessages={[]}
+        initialTokenBalance={50}
+      />,
     )
     await type('Hello')
     await endTurn(0, 'cut')
@@ -379,7 +383,7 @@ describe('ChatSurface card lines against the real useChat', () => {
     expect(screen.getAllByRole('status').map((node) => node.textContent)).toContain(
       'Cy was cut off.',
     )
-    await act(async () => fireEvent.click(retryButton()))
+    await act(async () => fireEvent.click(retryButton()!))
     await settle()
     expect(sent()).toEqual(['Hello', 'Hello'])
     expect(screen.queryByText('Cy was cut off.')).not.toBeInTheDocument()
