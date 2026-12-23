@@ -41,7 +41,7 @@ import {
 } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
-import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { createTurnTally, STOPPED_EARLY_METADATA, stepsEnding } from '@/lib/chat/turn-ending'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
@@ -767,6 +767,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   const tally = createTurnTally()
   let sawError = false
   let stoppedEarly = false
+  let deadlineCut = false
   const finishedUnanswered = (finishReason: string): boolean =>
     finishReason !== REFUSED_FINISH_REASON &&
     finishReason !== FAILED_FINISH_REASON &&
@@ -801,6 +802,11 @@ export async function POST(req: NextRequest): Promise<Response> {
         stoppedEarly = tally.ending() === 'stopped-early'
       } else if (part.type === 'abort') {
         await turnEndedOrWaitOver()
+        // useChat reads nothing after an error part, and the SDK sends a
+        // part's metadata after the part, so the cut-off metadata rides on a
+        // raw part, which sends nothing itself (#897).
+        deadlineCut = true
+        controller.enqueue({ type: 'raw', rawValue: null })
         controller.enqueue({ type: 'error', error: new Error('chat turn deadline passed') })
       } else if (part.type === 'error') {
         sawError = true
@@ -813,8 +819,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     stream: toUIMessageStream({
       stream: result.stream.pipeThrough(new TransformStream<StreamPart, StreamPart>(toClient)),
       // cybond-specs#60: a turn that wrote and then stopped early says so.
-      messageMetadata: ({ part }) =>
-        part.type === 'finish' && stoppedEarly ? STOPPED_EARLY_METADATA : undefined,
+      // One its deadline cut says that, for the page that sent it (#897).
+      messageMetadata: ({ part }) => {
+        if (part.type === 'raw' && deadlineCut) return CUT_OFF_METADATA
+        return part.type === 'finish' && stoppedEarly ? STOPPED_EARLY_METADATA : undefined
+      },
       // The error is logged here by name only, through the guard (#524); the
       // browser gets only a fixed plain line.
       onError: (error) => {

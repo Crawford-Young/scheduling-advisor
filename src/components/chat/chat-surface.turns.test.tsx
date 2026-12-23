@@ -37,7 +37,7 @@ vi.mock('@/server/actions/conversations', () => ({ setConversationTitle: vi.fn(a
 const reportErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
-type Ending = 'ok' | 'refused' | 'failed'
+type Ending = 'ok' | 'refused' | 'failed' | 'cut'
 
 interface Turn {
   readonly content: string
@@ -90,8 +90,12 @@ function stubRoute(): void {
       end: (ending = 'ok') => {
         locked = false
         if (cancelled) return
-        if (ending === 'failed') send({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
-        else {
+        if (ending === 'cut') {
+          send({ type: 'message-metadata', messageMetadata: { cutOff: true } })
+        }
+        if (ending === 'failed' || ending === 'cut') {
+          send({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
+        } else {
           send({ type: 'finish', finishReason: ending === 'ok' ? 'stop' : 'content-filter' })
         }
         controller.close()
@@ -361,6 +365,27 @@ describe('ChatSurface card lines against the real useChat', () => {
     await endTurn(0, 'failed')
     expect(sent()).toEqual(['Hello'])
     expect(retryButton()).toBeInTheDocument()
+  })
+
+  // #897: the page that sent a turn its deadline cut says what a reload says.
+  it('shows a turn its deadline cut as the cut-off row, and Retry resends it', async () => {
+    render(
+      <ChatSurface conversation={{ id: 'conv-1' }} initialMessages={[]} initialTokenBalance={50} />,
+    )
+    await type('Hello')
+    await endTurn(0, 'cut')
+    expect(screen.queryByText(/couldn.t respond/i)).not.toBeInTheDocument()
+    expect(screen.getAllByText('Cy was cut off.').length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('status').map((node) => node.textContent)).toContain(
+      'Cy was cut off.',
+    )
+    await act(async () => fireEvent.click(retryButton()))
+    await settle()
+    expect(sent()).toEqual(['Hello', 'Hello'])
+    expect(screen.queryByText('Cy was cut off.')).not.toBeInTheDocument()
+    await endTurn(1, 'failed')
+    expect(screen.getByText(/couldn.t respond/i)).toBeInTheDocument()
+    expect(screen.queryByText('Cy was cut off.')).not.toBeInTheDocument()
   })
 
   it('says a held line is waiting while a turn that did not end well holds it', async () => {
