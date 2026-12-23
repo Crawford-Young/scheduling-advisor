@@ -1013,7 +1013,19 @@ describe('buildChatTools (habits model)', () => {
       expect(mockSelect).not.toHaveBeenCalled()
     })
 
-    it.each(['2026-02-30', '2026-02-29', '2026-04-31', '2026-13-01', '2026-00-10'])(
+    it.each([
+      '2026-02-30',
+      '2026-02-29',
+      '2026-04-31',
+      '2026-13-01',
+      '2026-00-10',
+      '2026-02-30T00:00:00Z',
+      '2026-02-30T00:00:00-05:00',
+      '2026-2-30',
+      '2026/02/30',
+      'Feb 30, 2026',
+      '2026-06-07T99:00:00Z',
+    ])(
       'refuses an impossible date %s instead of rolling it over, without reading',
       async (weekStart) => {
         const result = await execute(

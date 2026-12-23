@@ -198,24 +198,25 @@ function cardForModel(output: unknown, ref: string): JSONValue {
 }
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
-const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(T.+)?$/
 
 /**
  * The viewer-zone week holding `weekStart`: a bare `YYYY-MM-DD` is a day on
- * the viewer's own calendar, anything else an instant. Null when it is neither,
- * including a day that does not exist (2026-02-30), which would otherwise roll over.
+ * the viewer's own calendar, one with a time after it an instant. Null for any
+ * other form, and for a day that does not exist (2026-02-30), which `Date`
+ * would otherwise roll over.
  */
 function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
-  const date = DATE_ONLY.exec(weekStart)
-  if (date !== null) {
-    const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
-    const probe = new Date(Date.UTC(day.year, day.month, day.day))
-    const exists =
-      probe.getUTCFullYear() === day.year &&
-      probe.getUTCMonth() === day.month &&
-      probe.getUTCDate() === day.day
-    return exists ? zonedWeekBoundsForDay(timeZone, day) : null
-  }
+  const date = ISO_DATE.exec(weekStart)
+  if (date === null) return null
+  const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
+  const probe = new Date(Date.UTC(day.year, day.month, day.day))
+  const exists =
+    probe.getUTCFullYear() === day.year &&
+    probe.getUTCMonth() === day.month &&
+    probe.getUTCDate() === day.day
+  if (!exists) return null
+  if (date[4] === undefined) return zonedWeekBoundsForDay(timeZone, day)
   const instant = new Date(weekStart)
   return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)
 }
