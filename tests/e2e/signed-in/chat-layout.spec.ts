@@ -145,9 +145,13 @@ test.describe('desktop', () => {
     await openChat(page)
     await expect(page.getByText('Schedule preview')).toHaveCount(0)
     await expect(page.getByRole('combobox', { name: 'Model' })).toBeVisible()
-    const main = (await page.locator('main').boundingBox())?.width ?? 0
-    const chat = (await composer(page).boundingBox())?.width ?? 0
-    expect(chat).toBeGreaterThan(main * MIN_CHAT_SHARE_WITHOUT_SCHEDULE)
+    // The server's HTML gives the chat its 60% share; it widens once the page's
+    // scripts run, so one early measurement can catch the narrow one.
+    await expect(async () => {
+      const main = (await page.locator('main').boundingBox())?.width ?? 0
+      const chat = (await composer(page).boundingBox())?.width ?? 0
+      expect(chat).toBeGreaterThan(main * MIN_CHAT_SHARE_WITHOUT_SCHEDULE)
+    }).toPass({ timeout: SETTLE_TIMEOUT_MS })
   })
 
   test('the schedule column opens near 40% once Cy shows a week', async ({ page }) => {
