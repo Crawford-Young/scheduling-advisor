@@ -5130,6 +5130,20 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expect(seeds).not.toContain(feb(11).getTime())
       expect(seeds).toContain(feb(12).getTime())
     })
+
+    it('holds the original slot of a detached instance row, and of no active one (#898)', () => {
+      const stored = afterAdoption()
+      const later = new Map([
+        ...stored.links,
+        ['tw_moved', inst('tw_moved', feb(18), 'e_ex', { state: 'detached' })],
+        ['tw_active', inst('tw_active', feb(23), 'e_exheld')],
+      ])
+      const changed = { ...TWICE, etag: '"t2"', summary: 'Renamed' }
+      const p = planSync(state({ firstSync: false, items: [changed], ...stored, links: later }))
+      const held = p.generations[0]!.skipStartAtMs
+      expect(held.has(feb(18).getTime())).toBe(true)
+      expect(held.has(feb(23).getTime())).toBe(false)
+    })
   })
 
   describe('a slot whose row the person deleted (#765)', () => {

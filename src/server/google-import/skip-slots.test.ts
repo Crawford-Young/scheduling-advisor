@@ -336,6 +336,7 @@ describe('importedSkipSlots', () => {
   it('leaves out the RDATE link of a calendar deselected with its rows kept (#756)', async () => {
     // A deselect releases the link (`detached`, etag 'deselected'); its series and rows stay,
     // so the sweep still reads it, by its slot alone: never by its state or its etag.
+    // Only an `instance` child's state is read (#898).
     mockWhere.mockResolvedValueOnce([
       row({
         seriesId: 's1',
@@ -348,7 +349,10 @@ describe('importedSkipSlots', () => {
     const slots = await importedSkipSlots('user-1')
     expect(slots.get('s1')).toEqual(new Set())
     const on = (mockLeftJoin.mock.calls[0] as unknown as [unknown, SQL])[1]
-    expect(rendered(on)).not.toMatch(/etag|state/)
+    expect(rendered(on)).toMatch(
+      /and \("child"\."kind" in \(\$1, \$2\) or \("child"\."kind" = \$3 and "child"\."state" = \$4\)\)\)$/,
+    )
+    expect(rendered(on)).not.toMatch(/etag/)
   })
 
   it("reads the user's series masters joined to their series and children, once", async () => {

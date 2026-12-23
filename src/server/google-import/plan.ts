@@ -1397,11 +1397,16 @@ export function planSync(input: SyncState): SyncPlan {
    * The original slots of a master's listed children and of its stored
    * `override` and `cancelled` links, the import's own RDATE links only with
    * `withRdates`, and the slots its adopted `instance` rows hold (`heldSlots`).
+   * A detached `instance` link holds its slot on every later run too: its row
+   * is the person's, wherever they moved it, and stands in for the slot (#898).
    */
   const instanceSlots = (masterId: string, withRdates: boolean): Set<number> => {
     const slots = new Set<number>(heldSlots.get(masterId))
     for (const link of state.links.values()) {
-      const slotKind = link.kind === 'override' || link.kind === 'cancelled'
+      const slotKind =
+        link.kind === 'override' ||
+        link.kind === 'cancelled' ||
+        (link.kind === 'instance' && link.state === 'detached')
       if (!slotKind || link.recurringEventId !== masterId || !link.originalStartAt) continue
       if (withRdates || !isRdateLink(link)) slots.add(link.originalStartAt.getTime())
     }

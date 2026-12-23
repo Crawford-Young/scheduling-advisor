@@ -426,11 +426,6 @@ describe('an off-rule row the person moved onto a rule slot (#904)', () => {
     return row!.id
   }
 
-  /** The owner's rows that start at `at`. */
-  async function startingAt(at: Date) {
-    return (await ownRows()).filter((r) => r.startAt!.getTime() === at.getTime())
-  }
-
   it('stays theirs, its link detached, and the new series puts no twin beside it', async () => {
     // A week before its old slot, on a Monday the rule holds.
     const onRule = later(next, 3 * MS_PER_WEEK)
@@ -438,8 +433,8 @@ describe('an off-rule row the person moved onto a rule slot (#904)', () => {
 
     const rows = await ownRows()
     expect(rows.find((r) => r.id === id)).toMatchObject({ seriesId: null, startAt: onRule })
-    expect(await startingAt(onRule)).toHaveLength(1)
-    expect(await startingAt(excluded)).toEqual([])
+    expect(await rowsAt(onRule)).toHaveLength(1)
+    expect(await rowsAt(excluded)).toEqual([])
     const starts = rows.map((r) => r.startAt!.getTime())
     expect(new Set(starts).size).toBe(starts.length)
     expect((await ownLinks()).find((l) => l.googleEventId === offRuleId)).toMatchObject({
@@ -464,9 +459,9 @@ describe('an off-rule row the person moved onto a rule slot (#904)', () => {
 
     const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
     expect(series!.weekdays).toEqual([MONDAY, WEDNESDAY])
-    expect(await startingAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
+    expect(await rowsAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
     // The rebuild did run: the new Wednesday after the row has its occurrence.
-    expect(await startingAt(later(onRule, 2 * MS_PER_DAY))).toHaveLength(1)
+    expect(await rowsAt(later(onRule, 2 * MS_PER_DAY))).toHaveLength(1)
   })
 
   it('gets no twin when the person edits the rule in Cybond', async () => {
@@ -477,23 +472,23 @@ describe('an off-rule row the person moved onto a rule slot (#904)', () => {
     const edited = await updateSeriesFor(OWNER, { id: series!.id, weekdays: [MONDAY, WEDNESDAY] })
 
     expect(edited).toHaveProperty('data')
-    expect(await startingAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
-    expect(await startingAt(later(onRule, 2 * MS_PER_DAY))).toHaveLength(1)
+    expect(await rowsAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
+    expect(await rowsAt(later(onRule, 2 * MS_PER_DAY))).toHaveLength(1)
   })
 
   it('gets no twin from a later sweep past the import’s window', async () => {
     const onRule = later(next, BEYOND_WEEKS * MS_PER_WEEK)
     const id = await adoptWithKeptRow(onRule)
     // The import's window stops before the row's Monday.
-    expect(await startingAt(later(onRule, -MS_PER_WEEK))).toHaveLength(0)
+    expect(await rowsAt(later(onRule, -MS_PER_WEEK))).toHaveLength(0)
 
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + SWEEP_WEEKS_LATER * MS_PER_WEEK })
     await generateEvents(OWNER)
     vi.useRealTimers()
 
     // The sweep reached the row's week: the Monday before it has its occurrence.
-    expect(await startingAt(later(onRule, -MS_PER_WEEK))).toHaveLength(1)
-    expect(await startingAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
+    expect(await rowsAt(later(onRule, -MS_PER_WEEK))).toHaveLength(1)
+    expect(await rowsAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
   })
 })
 
@@ -543,17 +538,12 @@ describe('a slot whose row the person deleted, once its fallback master maps (#7
     await sync([master, movedChild], 'token-765-full')
   }
 
-  /** The owner's rows that start at `at`. */
-  async function startingAt(at: Date) {
-    return (await ownRows()).filter((r) => r.startAt!.getTime() === at.getTime())
-  }
-
   it('keeps each deleted slot as a suppressed override, and the series fills none', async () => {
     await adoptWithDeletedSlots()
 
     const linkOf = new Map((await ownLinks()).map((link) => [link.googleEventId, link]))
     for (const at of [marked, unmarked]) {
-      expect(await startingAt(at)).toEqual([])
+      expect(await rowsAt(at)).toEqual([])
       expect(linkOf.get(`${MASTER}_${icalUtc(at)}`)).toMatchObject({
         kind: 'override',
         state: 'suppressed',
@@ -582,12 +572,12 @@ describe('a slot whose row the person deleted, once its fallback master maps (#7
 
     const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
     expect(series!.weekdays).toEqual([MONDAY, WEDNESDAY])
-    expect(await startingAt(marked)).toEqual([])
-    expect(await startingAt(unmarked)).toEqual([])
+    expect(await rowsAt(marked)).toEqual([])
+    expect(await rowsAt(unmarked)).toEqual([])
     // The rebuild did run: the new Wednesday after a deleted Monday has its
     // occurrence, and so does the Monday Google dropped, which nobody deleted.
-    expect(await startingAt(later(marked, 2 * MS_PER_DAY))).toHaveLength(1)
-    expect(await startingAt(dropped)).toHaveLength(1)
+    expect(await rowsAt(later(marked, 2 * MS_PER_DAY))).toHaveLength(1)
+    expect(await rowsAt(dropped)).toHaveLength(1)
   })
 
   it('leaves them empty when the person edits the rule in Cybond', async () => {
@@ -597,9 +587,9 @@ describe('a slot whose row the person deleted, once its fallback master maps (#7
     const edited = await updateSeriesFor(OWNER, { id: series!.id, weekdays: [MONDAY, WEDNESDAY] })
 
     expect(edited).toHaveProperty('data')
-    expect(await startingAt(marked)).toEqual([])
-    expect(await startingAt(unmarked)).toEqual([])
-    expect(await startingAt(later(marked, 2 * MS_PER_DAY))).toHaveLength(1)
+    expect(await rowsAt(marked)).toEqual([])
+    expect(await rowsAt(unmarked)).toEqual([])
+    expect(await rowsAt(later(marked, 2 * MS_PER_DAY))).toHaveLength(1)
   })
 })
 
@@ -723,6 +713,100 @@ async function rowById(id: string) {
 async function rowsAt(at: Date) {
   return (await ownRows()).filter((row) => row.startAt?.getTime() === at.getTime())
 }
+
+describe('a detached instance row the person moved off its slot', () => {
+  /** Weeks past `next` of a row beyond the import's window, inside a later sweep's. */
+  const BEYOND_WEEKS = 10
+  /** How long after the import the sweep runs. */
+  const SWEEP_WEEKS_LATER = 4
+  const WEDNESDAY = 3
+
+  /**
+   * The older run's fallback rows, plus one the person fixed and moved off
+   * `original` and whose link a Google edit detached; then the run that adopts.
+   */
+  async function adoptWithMovedDetached(original: Date): Promise<string> {
+    await seedFallback()
+    const stamp = new Date(Date.now() - SEEDED_AGO_MS)
+    const [row] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        title: 'Team sync',
+        startAt: later(original, MOVE_MS),
+        endAt: later(original, MOVE_MS + DURATION_MS),
+        fixed: true,
+        createdAt: stamp,
+      })
+      .returning({ id: events.id })
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CALENDAR,
+      googleEventId: `${MASTER}_${icalUtc(original)}`,
+      kind: 'instance',
+      state: 'detached',
+      eventId: row!.id,
+      recurringEventId: MASTER,
+      originalStartAt: original,
+      etag: '"i1"',
+      icalUid: UID,
+      createdAt: stamp,
+      updatedAt: stamp,
+    })
+    await sync([master, movedChild], 'token-898-full')
+    expect(await rowsAt(original)).toEqual([])
+    return row!.id
+  }
+
+  const wednesdays: GoogleEvent = {
+    ...master,
+    etag: '"m3"',
+    recurrence: master.recurrence!.map((line) =>
+      line.startsWith('RRULE:') ? 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE' : line,
+    ),
+  }
+
+  for (const deleted of [false, true]) {
+    const what = deleted ? 'deleted after the adoption' : 'still standing'
+    it(`keeps its old slot empty when Google's rule change rebuilds the series, the row ${what}`, async () => {
+      const original = later(next, 3 * MS_PER_WEEK)
+      const id = await adoptWithMovedDetached(original)
+      if (deleted) await db.delete(events).where(eq(events.id, id))
+
+      await sync([wednesdays], 'token-898-delta')
+
+      expect(await rowsAt(original)).toEqual([])
+      expect(await rowsAt(later(original, MOVE_MS))).toHaveLength(deleted ? 0 : 1)
+      // The rebuild did run: the Wednesday of that week has its occurrence.
+      expect(await rowsAt(later(original, 2 * MS_PER_DAY))).toHaveLength(1)
+    })
+  }
+
+  it('keeps its old slot empty when the person edits the rule in Cybond', async () => {
+    const original = later(next, 3 * MS_PER_WEEK)
+    await adoptWithMovedDetached(original)
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+
+    const edited = await updateSeriesFor(OWNER, { id: series!.id, weekdays: [MONDAY, WEDNESDAY] })
+
+    expect(edited).toHaveProperty('data')
+    expect(await rowsAt(original)).toEqual([])
+    expect(await rowsAt(later(original, 2 * MS_PER_DAY))).toHaveLength(1)
+  })
+
+  it('keeps its old slot empty in a later sweep past the import’s window', async () => {
+    const original = later(next, BEYOND_WEEKS * MS_PER_WEEK)
+    await adoptWithMovedDetached(original)
+
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + SWEEP_WEEKS_LATER * MS_PER_WEEK })
+    await generateEvents(OWNER)
+    vi.useRealTimers()
+
+    // The sweep reached the row's week: the Monday before it has its occurrence.
+    expect(await rowsAt(later(original, -MS_PER_WEEK))).toHaveLength(1)
+    expect(await rowsAt(original)).toEqual([])
+  })
+})
 
 describe('the adoption UPDATE holds against a change after the state read (#756)', () => {
   it("never takes another person's row, a row linked only from another calendar, or one in a series", async () => {

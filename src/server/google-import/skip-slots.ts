@@ -1,7 +1,7 @@
 // Google Calendar import (cybond-specs#44): the slots an imported series must
 // never generate into. A plain server-only module, never 'use server' and never
 // client-reachable: it takes the caller's `userId`. Model: docs/agents/google-import.md.
-import { and, eq, exists, gt, inArray, notExists, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, notExists, or, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
@@ -17,7 +17,7 @@ const DEFAULT_SERIES_TIME_ZONE = 'UTC'
 
 /**
  * One master link joined to its series and to one of its `override` or
- * `cancelled` children (or none).
+ * `cancelled` children, or a detached `instance` one (or none).
  */
 export interface SkipSlotRow extends MovedSeries {
   readonly seriesId: string
@@ -97,11 +97,12 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
 /**
  * Every imported series of `userId` with the slots Google does not hold: the
  * master's EXDATEs and the original slots of its cancelled and overridden
- * instances (an override's event stands in for its slot), each on Google's
+ * instances (an override's event stands in for its slot, as does the row a
+ * detached `instance` link kept through an adoption, #898), each on Google's
  * rule time (an RDATE occurrence's slot is not one, `foldSkipSlots`), moved by the
  * series' `importOffsetMin` (`foldSkipSlots`). A detached master keeps only
  * the original slots of its children whose row still stands (#482,
- * `foldSkipSlots`); only the master's state is read, never a child's. One
+ * `foldSkipSlots`); of the children only an `instance` one's state is read. One
  * query for the whole sweep, keyed by series id; a series with no master link
  * is absent.
  */
@@ -135,7 +136,10 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
         eq(child.userId, googleEventLinks.userId),
         eq(child.calendarId, googleEventLinks.calendarId),
         eq(child.recurringEventId, googleEventLinks.googleEventId),
-        inArray(child.kind, ['override', 'cancelled']),
+        or(
+          inArray(child.kind, ['override', 'cancelled']),
+          and(eq(child.kind, 'instance'), eq(child.state, 'detached')),
+        ),
       ),
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
