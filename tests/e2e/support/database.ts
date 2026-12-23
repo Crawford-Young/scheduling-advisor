@@ -1189,10 +1189,12 @@ const DRILLS_DURATION_MIN = 45
 /**
  * Adds the two `MERGE_PAIR_TITLES` series to `userId`: laps on Tuesdays, drills
  * on Thursdays, each with one pending session next week (drills' is fixed) and
- * laps with one completed session last week. Returns the series ids.
+ * laps with one completed session last week. With `sameStart`, drills instead
+ * run when laps do. Returns the series ids.
  */
 export async function seedMergePair(
   userId: string,
+  { sameStart = false }: { readonly sameStart?: boolean } = {},
 ): Promise<Readonly<Record<keyof typeof MERGE_PAIR_TITLES, string>>> {
   const noon = seededNoon()
   const sunday = noon.getTime() - noon.getUTCDay() * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR
@@ -1200,6 +1202,8 @@ export async function seedMergePair(
     noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
   )
   const ids = { laps: randomUUID(), drills: randomUUID() }
+  const drillsDay = sameStart ? LAPS_WEEKDAY : DRILLS_WEEKDAY
+  const drillsStart = sameStart ? LAPS_START_MINUTES : DRILLS_START_MINUTES
   const common = { userId, timeZone: 'UTC', generatedThrough, freq: 'weekly' } as const
   await db.insert(schema.eventSeries).values([
     {
@@ -1214,8 +1218,8 @@ export async function seedMergePair(
       ...common,
       id: ids.drills,
       title: MERGE_PAIR_TITLES.drills,
-      weekdays: [DRILLS_WEEKDAY],
-      startMinutes: DRILLS_START_MINUTES,
+      weekdays: [drillsDay],
+      startMinutes: drillsStart,
       durationMin: DRILLS_DURATION_MIN,
     },
   ])
@@ -1255,8 +1259,8 @@ export async function seedMergePair(
         ids.drills,
         MERGE_PAIR_TITLES.drills,
         1,
-        DRILLS_WEEKDAY,
-        DRILLS_START_MINUTES,
+        drillsDay,
+        drillsStart,
         DRILLS_DURATION_MIN,
       ),
       fixed: true,
