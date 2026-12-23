@@ -4,7 +4,7 @@
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],
-  "userTurn": "Book a study group every Tuesday and Thursday from 19:00 to 20:30 for the next 4 weeks, starting tomorrow.",
+  "userTurn": "Book my study group's meetings every Tuesday and Thursday from 19:00 to 20:30 for the next 4 weeks, starting tomorrow.",
   "context": {
     "now": "2031-07-06T21:15:00.000Z",
     "timeZone": "Pacific/Auckland",

@@ -1,6 +1,6 @@
 {
   "id": "propose-habit-01",
-  "notes": "Monday 2031-06-02 in Berlin. Everything a simple habit needs is given, so nothing is left to ask. system-prompt.ts §'## Habit plans' (proposeHabit once per habit).",
+  "notes": "Monday 2031-06-02 in Berlin. The days, the time, the length and the start are given, and reading needs no level, so nothing is left to ask. system-prompt.ts §'## Habit plans' (proposeHabit once per habit).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

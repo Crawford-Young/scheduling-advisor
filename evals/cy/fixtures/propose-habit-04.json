@@ -1,10 +1,10 @@
 {
   "id": "propose-habit-04",
-  "notes": "Wednesday 2031-11-05 in Sao Paulo. Two habits make two proposeHabit calls in the same turn, one card each. system-prompt.ts §'## Habit plans'.",
+  "notes": "Wednesday 2031-11-05 in Sao Paulo. Two habits make two proposeHabit calls in one message, one card each. Days, times, length and the piano level are given, and journaling needs no level, so nothing is left to ask. Every call has to pass every assertion, so each list holds what either habit may have: a wrong day or time fails, two cards for the same habit do not. A habit may start tomorrow or on its first day, so the date is a range. system-prompt.ts §'## Habit plans'.",
   "tier": "opus",
   "conversationType": "general",
   "history": [],
-  "userTurn": "Two new habits from tomorrow, please, 15 minutes a session: journaling on Tuesdays and Thursdays at 21:30, and piano on Mondays and Saturdays at 17:00.",
+  "userTurn": "Two new habits from tomorrow, please, 15 minutes a session: journaling on Tuesdays and Thursdays at 21:30, and piano on Mondays and Saturdays at 17:00. I'm a beginner at the piano.",
   "context": {
     "now": "2031-11-05T13:20:00.000Z",
     "timeZone": "America/Sao_Paulo",
@@ -25,8 +25,14 @@
       "proposeHabit": {
         "calls": 2,
         "assert": [
+          { "path": "date", "localDateBetween": ["2031-11-06", "2031-11-08"] },
+          { "path": "sessions.0.day", "oneOf": ["Tue", "Thu", "Mon", "Sat"] },
+          { "path": "sessions.0.start", "oneOf": ["21:30", "17:00"] },
           { "path": "sessions.0.minutes", "equals": 15 },
-          { "path": "sessions.1.minutes", "equals": 15 }
+          { "path": "sessions.1.day", "oneOf": ["Thu", "Tue", "Sat", "Mon"] },
+          { "path": "sessions.1.start", "oneOf": ["21:30", "17:00"] },
+          { "path": "sessions.1.minutes", "equals": 15 },
+          { "path": "sessions.2", "exists": false }
         ]
       }
     },

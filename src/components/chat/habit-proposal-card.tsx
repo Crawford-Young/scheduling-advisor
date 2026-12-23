@@ -121,25 +121,32 @@ function planGroups(sessions: HabitProposal['sessions']): readonly PlanGroup[] {
   return [...groups.values()]
 }
 
-function PlanDisclosure({ days, plan }: PlanGroup): React.JSX.Element {
+interface PlanDisclosureProps extends PlanGroup {
+  readonly habitTitle: string
+}
+
+function PlanDisclosure({ habitTitle, days, plan }: PlanDisclosureProps): React.JSX.Element {
   const [open, setOpen] = React.useState(false)
+  const regionId = React.useId()
+  const label = `Show plan: ${formatWeekdays(days)}`
   return (
     <div>
       <Button
         variant="ghost"
         size="sm"
+        // Starts with the visible text, so voice control still matches it.
+        aria-label={`${label}, ${habitTitle}`}
         aria-expanded={open}
+        aria-controls={regionId}
         onClick={() => setOpen(!open)}
-        className="h-auto max-w-full justify-start text-left whitespace-normal"
+        className="h-auto min-h-6 max-w-full justify-start text-left whitespace-normal"
       >
         <ChevronDown aria-hidden="true" className={cn('h-4 w-4 shrink-0', open && 'rotate-180')} />
-        {`Show plan: ${formatWeekdays(days)}`}
+        {label}
       </Button>
-      {open && (
-        <div className="mt-2">
-          <ReadOnlyPlan plan={plan} />
-        </div>
-      )}
+      <div id={regionId} hidden={!open} className="mt-2">
+        {open && <ReadOnlyPlan plan={plan} />}
+      </div>
     </div>
   )
 }
@@ -215,7 +222,7 @@ export function HabitProposalCard({
       {plans.length > 0 && (
         <div className="mt-2 space-y-1">
           {plans.map((group) => (
-            <PlanDisclosure key={group.days[0]} {...group} />
+            <PlanDisclosure key={group.days[0]} habitTitle={proposal.title} {...group} />
           ))}
         </div>
       )}

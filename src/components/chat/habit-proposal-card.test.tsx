@@ -186,6 +186,29 @@ describe('habit proposal card: the plan', () => {
     )
   })
 
+  it('names the habit after the visible text, and points at what it opens', async () => {
+    const user = userEvent.setup()
+    draw()
+    const toggle = screen.getByRole('button', { name: 'Show plan: Wed, Strength basics' })
+    const region = document.getElementById(toggle.getAttribute('aria-controls') ?? '')
+    expect(region).not.toBeNull()
+    expect(region).not.toBeVisible()
+    await user.click(toggle)
+    expect(region).toBeVisible()
+    expect(within(region!).getByText('Incline push-up')).toBeInTheDocument()
+    const regions = screen
+      .getAllByRole('button', { name: /show plan/i })
+      .map((button) => button.getAttribute('aria-controls'))
+    expect(new Set(regions).size).toBe(regions.length)
+  })
+
+  it('is tall enough to hit with a mouse', () => {
+    draw()
+    for (const toggle of screen.getAllByRole('button', { name: /show plan/i })) {
+      expect(toggle).toHaveClass('min-h-6')
+    }
+  })
+
   it('offers no plan for a habit without exercises', async () => {
     draw({ ...HABIT, sessions: [MON, { ...WED, details: [NOTE] }] })
     await screen.findByRole('button', CONFIRM)

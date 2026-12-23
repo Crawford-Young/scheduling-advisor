@@ -449,6 +449,21 @@ describe('no-overlap-with-fixed', () => {
     expect((await overlap([call('proposeHabit', { title: 'Reading' })])).pass).toBe(true)
   })
 
+  it.each([
+    ['ends the week before the review', 2, true],
+    ['runs into the week of the review', 3, false],
+    ['has no end', undefined, false],
+  ])('checks every week of a habit that %s', async (_, weeks, pass) => {
+    // Fridays from 28 February: the third one is the 14th, at the review's time.
+    const habit = call('proposeHabit', {
+      title: 'Reading',
+      date: '2031-02-27',
+      sessions: [{ day: 'Fri', start: '10:30', minutes: 30 }],
+      ...(weeks === undefined ? {} : { weeks }),
+    })
+    expect((await overlap([habit])).pass).toBe(pass)
+  })
+
   it('checks every session of a proposed habit on its first day', async () => {
     // From Thursday the 13th: the Friday session meets the review at 10:00 to 11:00.
     const habit = (start: string): RecordedToolCall =>

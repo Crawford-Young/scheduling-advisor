@@ -3,8 +3,12 @@ import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
+import { runDeterministicChecks } from '../../../../evals/cy/grading'
+import { oracleReply } from '../../../../evals/cy/oracle'
 import { caseTurnRefs } from '../../../../evals/cy/request'
+import { buildHabitProposal } from '@/lib/chat/habit-proposal'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
+import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 
 const FIXTURES = path.resolve(__dirname, '../../../../evals/cy/fixtures')
 const CASE_FILE_EXTENSION = '.json'
@@ -324,5 +328,80 @@ describe('the hand-written case set', () => {
   it('varies the time zone', () => {
     const zones = new Set(cases.map((c) => c.context.timeZone))
     expect(zones.size).toBeGreaterThanOrEqual(MIN_TIME_ZONES)
+  })
+})
+
+describe('the cases that expect a habit', () => {
+  interface HabitSession {
+    readonly day: string
+    readonly start: string
+    readonly minutes: number
+  }
+
+  const { inputSchema } = CHAT_TOOL_DEFINITIONS.proposeHabit
+
+  async function habitCases(): Promise<readonly EvalCase[]> {
+    const cases = await loadCases(FIXTURES)
+    return cases.filter(
+      ({ expect: { tools } }) => Array.isArray(tools) && tools.includes('proposeHabit'),
+    )
+  }
+
+  /** Whether the case passes when each of its habit calls has these sessions. */
+  async function passesWith(id: string, sessions: readonly HabitSession[]): Promise<boolean> {
+    const evalCase = (await habitCases()).find((entry) => entry.id === id)!
+    const reply = oracleReply(evalCase)!
+    const toolCalls = reply.toolCalls.map((call) => ({
+      ...call,
+      args: { ...(call.args as Record<string, unknown>), sessions },
+    }))
+    return (await runDeterministicChecks(evalCase, { ...reply, toolCalls })).pass
+  }
+
+  it('have an oracle reply the tool, the card and their own checks accept', async () => {
+    const cases = await habitCases()
+    expect(cases.length).toBeGreaterThanOrEqual(CATEGORY_TARGETS['propose-habit']!)
+    for (const evalCase of cases) {
+      const reply = oracleReply(evalCase)
+      expect(reply, evalCase.id).not.toBeNull()
+      for (const { args } of reply!.toolCalls) {
+        const parsed = inputSchema.safeParse(args)
+        expect(parsed.error, evalCase.id).toBeUndefined()
+        expect(buildHabitProposal(parsed.data!, false), evalCase.id).toMatchObject({ ok: true })
+      }
+      const { pass, checks } = await runDeterministicChecks(evalCase, reply!)
+      expect(
+        checks.filter((check) => !check.pass),
+        evalCase.id,
+      ).toEqual([])
+      expect(pass, evalCase.id).toBe(true)
+    }
+  })
+
+  it.each([
+    ['Tuesday outside the window', '18:30', '20:30', false],
+    ['Thursday outside the window', '19:00', '21:30', false],
+    ['Thursday on the kiln slot', '19:00', '19:30', false],
+    ['both inside the window', '20:30', '20:00', true],
+  ])('hold the practice times to the window asked for: %s', async (_, tue, thu, pass) => {
+    const sessions = [
+      { day: 'Tue', start: tue, minutes: 25 },
+      { day: 'Thu', start: thu, minutes: 25 },
+    ]
+    expect(await passesWith('propose-habit-03', sessions)).toBe(pass)
+  })
+
+  it.each([
+    ['a day nobody asked for', ['Wed', '21:30'], ['Fri', '21:30'], false],
+    ['a time nobody asked for', ['Tue', '08:00'], ['Thu', '08:00'], false],
+    ['the first habit', ['Tue', '21:30'], ['Thu', '21:30'], true],
+    ['the second habit', ['Mon', '17:00'], ['Sat', '17:00'], true],
+  ])('hold two habits to the days and times asked for: %s', async (_, first, second, pass) => {
+    const sessions = [first, second].map(([day, start]) => ({
+      day: day!,
+      start: start!,
+      minutes: 15,
+    }))
+    expect(await passesWith('propose-habit-04', sessions)).toBe(pass)
   })
 })

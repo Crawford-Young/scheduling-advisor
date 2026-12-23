@@ -378,24 +378,37 @@ function changeSlotsOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] 
 }
 
 /**
- * A slot per session of a proposed habit, on its first day: the first such
- * weekday from the habit's `date` on.
+ * The slots of every session of a proposed habit: its first such weekday from
+ * the habit's `date` on, then each week up to its `weeks`. Weeks past the last
+ * fixed event of the case are left out, so a habit without an end has an end here.
  */
 function habitSlotsOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] {
   if (!isRecord(call.args) || !Array.isArray(call.args.sessions)) return []
-  const { date, sessions } = call.args
-  const { timeZone } = evalCase.context
-  return sessions.map((session): AskedSlot => {
-    if (!isRecord(session)) return { slot: undefined, target: undefined }
+  const { date, sessions, weeks } = call.args
+  const { timeZone, events } = evalCase.context
+  const lastWeek = typeof weeks === 'number' ? weeks : Infinity
+  const lastFixedEnd = Math.max(
+    ...events.map((event) => (event.fixed ? (eventInterval(event, timeZone)?.end ?? 0) : 0)),
+  )
+  return sessions.flatMap((session): AskedSlot[] => {
+    if (!isRecord(session)) return [{ slot: undefined, target: undefined }]
     const from = readTemporal(localDateTime(date, session.start), timeZone)?.wall
     const weekday = WEEKDAY_ORDER.indexOf(session.day as DayOfWeek)
     if (from === undefined || weekday < 0 || typeof session.minutes !== 'number') {
-      return { slot: undefined, target: undefined }
+      return [{ slot: undefined, target: undefined }]
     }
     const days =
       (weekday - new Date(from).getUTCDay() + WEEKDAY_ORDER.length) % WEEKDAY_ORDER.length
-    const start = from + days * MS_PER_DAY
-    return { slot: readable(start, start + session.minutes * MS_PER_MINUTE), target: undefined }
+    const first = from + days * MS_PER_DAY
+    const length = session.minutes * MS_PER_MINUTE
+    // The first week always counts, so a slot that cannot be read still fails.
+    const slots: AskedSlot[] = [{ slot: readable(first, first + length), target: undefined }]
+    for (let week = 1; week < lastWeek; week++) {
+      const start = first + week * WEEKDAY_ORDER.length * MS_PER_DAY
+      if (start >= lastFixedEnd) break
+      slots.push({ slot: readable(start, start + length), target: undefined })
+    }
+    return slots
   })
 }
 
@@ -409,10 +422,9 @@ const MANY_SLOT_READERS: Readonly<Record<string, typeof slotOf>> = {
  * `expect.noOverlapWithFixed`: no slot a call proposes or writes may overlap a
  * fixed event of the context, on half-open intervals (touching is not
  * overlapping). The first occurrence of a recurring proposal is the slot, a
- * proposeHabit call has one per session, and a proposeChanges call has a slot
- * per event it moves. The
- * event a call moves is not compared with itself: moving a fixed event is the
- * `fixed-events` check's failure.
+ * proposeHabit call has one per session and week it runs, and a proposeChanges
+ * call has a slot per event it moves. The event a call moves is not compared
+ * with itself: moving a fixed event is the `fixed-events` check's failure.
  */
 export function checkNoOverlapWithFixed(
   evalCase: EvalCase,
