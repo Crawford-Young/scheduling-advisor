@@ -1,12 +1,21 @@
+import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { and, eq, gt, ne, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { dropMarks, markEdited, sameContent } from '@/lib/edited-marks'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import { NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
 import { logger } from '@/lib/logger'
+import {
+  MAX_DETAIL_BLOCKS,
+  MAX_DETAILS_CHARS,
+  findExerciseBlock,
+  parseStoredDetails,
+  type DetailBlock,
+} from '@/lib/schemas/detail-blocks'
 import {
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
@@ -162,23 +171,110 @@ function ownLength(zone: string, ruleMinutes: number | SQL, ruleSeconds: number 
   return sql`(CASE WHEN ${events.endAt} = ${generatedEnd} THEN ${ruleSeconds} WHEN ${wall} > 0 THEN ${wall} ELSE extract(epoch from (${events.endAt} - ${events.startAt})) END)::float8`
 }
 
+// `value` as a bound jsonb.
+function jsonbSql(value: unknown): SQL {
+  return sql`${JSON.stringify(value)}::jsonb`
+}
+
+// Whether the sent list leaves the edited session's plan as it is stored: the
+// same exercise block (key order and marks ignored), or none in either.
+function planUntouched(sent: readonly DetailBlock[], stored: readonly DetailBlock[]): boolean {
+  return sameContent(findExerciseBlock(dropMarks(sent)), findExerciseBlock(dropMarks(stored)))
+}
+
+// `sent` with the exercise block the row holds in `column`, if any, in place of
+// its own (at the end when it has none). Read from the row as the UPDATE finds
+// it, so a plan a check-in moved on since is kept too. The jsonpath is lax: a
+// value that is no list has no block, never an error. A block whose id another
+// sent block has takes a new one, and a row whose plan would not fit beside the
+// sent blocks keeps the list it has: either merged list would read as invalid,
+// so as empty, plan included. The length test counts bytes of Postgres's
+// spaced-out text, never less than the characters the schema's cap counts.
+function withOwnPlan(column: Column, sent: readonly DetailBlock[]): SQL {
+  const others = sent.filter((block) => block.kind !== 'exercise')
+  const planAt = sent.findIndex((block) => block.kind === 'exercise')
+  const place = planAt === -1 ? others.length : planAt
+  const room =
+    others.length < MAX_DETAIL_BLOCKS
+      ? MAX_DETAILS_CHARS - JSON.stringify([...others, 0]).length
+      : 0
+  return sql`(SELECT CASE WHEN octet_length(plan::text) > ${room}::int THEN ${column}
+    ELSE ${jsonbSql(others.slice(0, place))}
+      || CASE WHEN plan IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(plan) END
+      || ${jsonbSql(others.slice(place))}
+  END FROM (
+    SELECT CASE WHEN ${jsonbSql(others.map((block) => block.id))} @> (own -> 'id')
+      THEN jsonb_set(own, '{id}', ${jsonbSql(randomUUID())}) ELSE own END AS plan
+    FROM (
+      SELECT jsonb_path_query_first(${column}, '$[*] ? (@.kind == "exercise")') AS own
+    ) AS stored
+  ) AS kept)`
+}
+
+// `withOwnPlan` on the occurrences. The edited row, while it holds the list
+// `stored` that was read, takes the sent one itself, its marks as they were
+// (`own`): its plan is the same, and one whose stored list cannot be read
+// becomes readable again.
+function occurrenceDetails(
+  eventId: string,
+  stored: unknown,
+  sent: readonly DetailBlock[],
+  own: readonly DetailBlock[],
+): SQL {
+  const asRead = sql`${eq(events.id, eventId)} AND ${events.details} = ${jsonbSql(stored)}`
+  return sql`CASE WHEN ${asRead} THEN ${jsonbSql(own)} ELSE ${withOwnPlan(events.details, sent)} END`
+}
+
+interface SentLists {
+  readonly occurrences: SQL | DetailBlock[]
+  readonly series: SQL | DetailBlock[]
+}
+
+// What "All in series" writes of a sent details list. A plan the person left as
+// it is stays each row's own; one they changed goes to every session as sent,
+// and the series alone marks what is new in it.
+function sentLists(
+  eventId: string,
+  sent: readonly DetailBlock[] | undefined,
+  editedDetails: unknown,
+  seriesDetails: unknown,
+): SentLists | undefined {
+  if (sent === undefined) return undefined
+  const stored = parseStoredDetails(editedDetails, 'event')
+  if (planUntouched(sent, stored)) {
+    return {
+      occurrences: occurrenceDetails(eventId, editedDetails, sent, markEdited(sent, stored)),
+      series: withOwnPlan(eventSeries.details, sent),
+    }
+  }
+  return {
+    occurrences: dropMarks(sent),
+    series: markEdited(sent, parseStoredDetails(seriesDetails, 'series')),
+  }
+}
+
 // `fields` as the occurrences take them (cybond-specs#46): on a weekday whose
 // variant names its own title, description or details, the row keeps its own.
+// `details` is the list each row takes, when one was sent.
 const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
 
 function occurrenceFill(
   fields: SeriesOccurrenceFields,
   zone: string,
   variants: readonly DayVariant[],
+  details: SQL | DetailBlock[] | undefined,
 ): PgUpdateSetSource<typeof events> {
-  const fill: PgUpdateSetSource<typeof events> = { ...fields }
+  const fill: PgUpdateSetSource<typeof events> = {
+    ...fields,
+    ...(details === undefined ? {} : { details }),
+  }
   for (const key of VARIANT_FILL_KEYS) {
-    const value = fields[key]
+    const value = fill[key]
     const kept = variants.flatMap((variant) =>
       variant[key] === undefined ? [] : [sql` WHEN ${variant.weekday}::int THEN ${events[key]}`],
     )
     if (value === undefined || kept.length === 0) continue
-    const given = key === 'details' ? sql`${JSON.stringify(value)}::jsonb` : sql`${value}`
+    const given = Array.isArray(value) ? jsonbSql(value) : sql`${value}`
     const whens = kept.reduce((all, when) => sql`${all}${when}`)
     fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${whens} ELSE ${given} END`
   }
@@ -366,7 +462,9 @@ function revalidateCalendar(): void {
  * length, so an end a spring-forward gap stored at the gap's end follows the
  * rule) and keeps the rule's and every variant's length; a LENGTH CHANGE gives
  * every row and the rule the edited row's new wall-clock length. `fields` are
- * written as given, to those rows and to the series row, and a time change
+ * written as given, to those rows and to the series row, except that a details
+ * list whose exercise plan is the edited row's stored one (`planUntouched`)
+ * leaves the series and every row their own plan (`withOwnPlan`), and a time change
  * moves the series' rule the same way (`shiftSeriesRule`), so occurrences
  * generated later match, and its `startsAt` and `generatedThrough` by the same
  * wall-clock shift, so no slot between the new time and the old mark is lost
@@ -416,6 +514,7 @@ export async function updateSeriesOccurrencesFor(
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      details: events.details,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -439,6 +538,7 @@ export async function updateSeriesOccurrencesFor(
       until: eventSeries.until,
       dayVariants: eventSeries.dayVariants,
       fixed: eventSeries.fixed,
+      details: eventSeries.details,
       mergedIntoId: eventSeries.mergedIntoId,
     })
     .from(eventSeries)
@@ -657,12 +757,22 @@ export async function updateSeriesOccurrencesFor(
     writable = and(targets, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
     seriesWritable = and(seriesWhere, eq(eventSeries.fixed, false), noFixedOccurrence)
   }
+  const lists = sentLists(eventId, fields.details, edited.details, series.details)
   const occurrences = db
     .update(events)
-    .set({ ...occurrenceFill(fields, zone, variants), ...time, ...rearm, updatedAt: now })
+    .set({
+      ...occurrenceFill(fields, zone, variants, lists?.occurrences),
+      ...time,
+      ...rearm,
+      updatedAt: now,
+    })
     .where(writable)
     .returning({ id: events.id })
-  const seriesValues = { ...fields, ...rule }
+  const seriesValues = {
+    ...fields,
+    ...(lists === undefined ? {} : { details: lists.series }),
+    ...rule,
+  }
   let updated: { id: string }[]
   let seriesWritten = true
   try {

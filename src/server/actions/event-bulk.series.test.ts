@@ -53,9 +53,11 @@ vi.mock('@/db/schema', () => ({
     allDay: 'events.allDay',
     remindMinutesBefore: 'events.remindMinutesBefore',
     reminderSentAt: 'events.reminderSentAt',
+    details: 'events.details',
   },
   eventSeries: {
     _: 'eventSeries',
+    details: 'eventSeries.details',
     id: 'eventSeries.id',
     userId: 'eventSeries.userId',
     freq: 'eventSeries.freq',
@@ -1052,18 +1054,40 @@ describe('updateSeriesOccurrences — fields', () => {
       locationVisible: true,
       descriptionVisible: false,
       fixed: true,
-      details: [{ kind: 'note', id: 'n1', text: 'Bring water', shared: false }],
+      details: [{ id: 'n1', kind: 'note', text: 'Bring water', shared: false }],
     }
     const result = await updateSeriesOccurrences({ eventId: EVENT, fields })
     expect(result).toEqual({ data: { count: 2 } })
 
     expect(mockUpdate).toHaveBeenCalledTimes(2)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ _: 'events' }))
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(1, { ...fields, updatedAt: NOW })
+    // The session's plan was not touched (it has none, and none is sent): the edited
+    // row takes the list as sent, every other row and the series take it around
+    // their own plan (tests/integration/series-edit-keeps-plan.pg.test.ts).
+    const sentList = { op: 'sql', text: '?::jsonb', values: [JSON.stringify(fields.details)] }
+    const aroundOwnPlan = (column: string): unknown =>
+      expect.objectContaining({
+        op: 'sql',
+        text: expect.stringContaining('jsonb_path_query_first(?'),
+        values: expect.arrayContaining([column, sentList]),
+      })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(1, {
+      ...fields,
+      details: {
+        op: 'sql',
+        text: 'CASE WHEN ? THEN ? ELSE ? END',
+        values: [expect.anything(), sentList, aroundOwnPlan('events.details')],
+      },
+      updatedAt: NOW,
+    })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     // The series' fill fields follow, so occurrences generated later match.
     expect(mockUpdate).toHaveBeenNthCalledWith(2, expect.objectContaining({ _: 'eventSeries' }))
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { ...fields, updatedAt: SERIES_STAMP })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      ...fields,
+      details: aroundOwnPlan('eventSeries.details'),
+      updatedAt: SERIES_STAMP,
+    })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [

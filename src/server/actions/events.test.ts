@@ -803,6 +803,67 @@ describe('updateEvent', () => {
       expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details: DETAILS }))
     })
 
+    describe('and the mark on an item set by hand', () => {
+      const SERIES_ID = '880e8400-e29b-41d4-a716-446655440003'
+      const plank = (holdSec: number) => ({
+        id: 'plank',
+        name: 'Plank',
+        dose: { kind: 'hold', holds: 3, holdSec },
+        cues: [],
+      })
+      const planOf = (...items: readonly unknown[]) => [
+        {
+          id: 'ex',
+          kind: 'exercise',
+          shared: false,
+          plan: { routes: [{ id: 'main', name: 'Main', items }] },
+        },
+      ]
+      const marked = (holdSec: number) => ({ ...plank(holdSec), edited: true })
+
+      async function save(
+        row: { readonly seriesId: string | null; readonly details: unknown },
+        details: unknown,
+      ): Promise<unknown> {
+        mockSelectLimit.mockResolvedValueOnce([eventRow(row)])
+        const result = await updateEvent({ id: VALID_ID, details })
+        expect(result).not.toHaveProperty('error')
+        return (mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>).details
+      }
+
+      it('marks a changed item of a session in a series', async () => {
+        const written = await save({ seriesId: SERIES_ID, details: planOf(plank(30)) }, [
+          ...planOf(plank(45)),
+        ])
+
+        expect(written).toStrictEqual(planOf(marked(45)))
+      })
+
+      it('keeps the stored mark and drops a sent one when the item is the same', async () => {
+        const kept = await save(
+          { seriesId: SERIES_ID, details: planOf(marked(30)) },
+          planOf(plank(30)),
+        )
+        expect(kept).toStrictEqual(planOf(marked(30)))
+
+        mockUpdateSet.mockClear()
+        const dropped = await save(
+          { seriesId: SERIES_ID, details: planOf(plank(30)) },
+          planOf(marked(30)),
+        )
+        expect(dropped).toStrictEqual(planOf(plank(30)))
+      })
+
+      it('never marks an event outside a series, whatever is stored or sent', async () => {
+        const written = await save(
+          { seriesId: null, details: planOf(marked(30)) },
+          planOf(marked(45)),
+        )
+
+        expect(written).toStrictEqual(planOf(plank(45)))
+      })
+    })
+
     it('clears the list when given an empty one', async () => {
       await updateEvent({ id: VALID_ID, details: [] })
 
