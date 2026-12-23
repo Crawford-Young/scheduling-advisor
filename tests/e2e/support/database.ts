@@ -2150,9 +2150,12 @@ export interface StoredEventTemplate {
   readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
+  readonly needs: readonly string[]
 }
 
-export type EventTemplateSeed = Omit<StoredEventTemplate, 'id'>
+/** `needs` may be left out: the column then takes its default. */
+export type EventTemplateSeed = Omit<StoredEventTemplate, 'id' | 'needs'> &
+  Partial<Pick<StoredEventTemplate, 'needs'>>
 
 /** Seeds one event, with its details, for `userId`; returns its id. */
 export async function seedTemplateSourceEvent(
@@ -2205,6 +2208,7 @@ export async function templatesOf(userId: string): Promise<StoredEventTemplate[]
       allDay: schema.eventTemplates.allDay,
       color: schema.eventTemplates.color,
       details: schema.eventTemplates.details,
+      needs: schema.eventTemplates.needs,
     })
     .from(schema.eventTemplates)
     .where(eq(schema.eventTemplates.userId, userId))

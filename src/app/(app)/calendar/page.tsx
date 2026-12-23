@@ -11,6 +11,7 @@ import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
+import { getMyGear } from '@/server/queries/gear'
 import { getSeriesForUser } from '@/server/queries/series'
 import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
@@ -34,6 +35,7 @@ import { parseViewParam } from '@/lib/calendar-view'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
 import { buildSeriesLinks } from '@/lib/series-pattern-words'
+import { menuTemplate, type MenuTemplate } from '@/lib/event-templates'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
@@ -46,6 +48,28 @@ const MINUTES_PER_HOUR = 60
  * that deadline. A literal, since Next reads it statically.
  */
 export const maxDuration = 60
+
+/** The names of the session user's gear. A failed read marks no template. */
+async function ownGearNames(): Promise<string[]> {
+  try {
+    const { sections, other } = await getMyGear()
+    return [...sections.flatMap((section) => section.items), ...other].map((item) => item.name)
+  } catch (error) {
+    logger.error({ error }, 'calendar gear read failed')
+    return []
+  }
+}
+
+/**
+ * My templates as the event dialogs' menu gets them: each with only the gear it
+ * is missing. The gear is read only when some template needs any.
+ */
+async function readMenuTemplates(): Promise<MenuTemplate[]> {
+  const templates = await getMyTemplates()
+  const gearNeeded = templates.some(({ needs }) => needs.length > 0)
+  const ownedNames = gearNeeded ? await ownGearNames() : []
+  return templates.map((template) => menuTemplate(template, ownedNames))
+}
 
 /**
  * The evening card is optional: a failed day read drops the card, never the page.
@@ -169,7 +193,7 @@ export default async function CalendarPage({
     await Promise.all([
       getUserEvents(),
       readPromptDay({ userId, timeZone }),
-      getMyTemplates(),
+      readMenuTemplates(),
       importedTargets(userId, now),
       importedColors(userId),
       getSeriesForUser(userId),

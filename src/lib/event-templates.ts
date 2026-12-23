@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { DraftDetailBlock } from '@/lib/detail-templates'
+import { gearKey, gearNameSchema, normaliseGearName, unmetNeeds } from '@/lib/gear'
 import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import { MAX_COLOR_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 
@@ -13,6 +14,8 @@ export const MAX_TEMPLATE_NAME_LENGTH = 60
 export const MAX_TEMPLATE_TITLE_LENGTH = MAX_TITLE_LENGTH
 /** Most templates one person can keep. Enforced in the insert, not the table. */
 export const MAX_TEMPLATES = 50
+/** Most pieces of gear one template can need. Enforced by the schema, not the table. */
+export const MAX_TEMPLATE_NEEDS = 10
 /** Longest kept duration: one day (the dialog's single date field holds no more). */
 export const MAX_TEMPLATE_DURATION_MINUTES = 24 * 60
 /** Duration an all-day template keeps: the whole day. */
@@ -35,6 +38,7 @@ export const TEMPLATE_TITLE_EMPTY_ERROR = 'Enter a title'
 export const TEMPLATE_TITLE_TOO_LONG_ERROR = `Keep the title to ${MAX_TEMPLATE_TITLE_LENGTH} characters or fewer`
 export const TEMPLATE_DURATION_ERROR = `Enter a length from 1 to ${MAX_TEMPLATE_DURATION_MINUTES} minutes`
 export const TEMPLATE_DETAILS_ERROR = "These details can't be kept in a template"
+export const TEMPLATE_NEEDS_CAP_ERROR = `List up to ${MAX_TEMPLATE_NEEDS} pieces of gear`
 export const TEMPLATE_ALL_DAY_DURATION_ERROR = 'An all-day template lasts the whole day'
 
 /** A saved template as the owner's own reads and the dialog see it. */
@@ -47,6 +51,14 @@ export interface EventTemplate {
   readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
+  /** Names of the gear it needs, cleaned as gear names are and unique by gear key. */
+  readonly needs: readonly string[]
+}
+
+/** A template as the event dialogs' menu gets it: what is missing, never the whole list. */
+export interface MenuTemplate extends Omit<EventTemplate, 'needs'> {
+  /** Gear it needs that the person doesn't list. Left out when there is none. */
+  readonly missingGear?: readonly string[]
 }
 
 export type TemplateErrorCode =
@@ -116,6 +128,21 @@ const templateDetailsSchema = z.unknown().transform((stored, ctx): DetailBlock[]
   return details
 })
 
+/** The names in order, the first of any that share a gear key. */
+function uniqueNeeds(names: readonly string[]): string[] {
+  const byKey = new Map<string, string>()
+  for (const name of names) {
+    const key = gearKey(name)
+    if (!byKey.has(key)) byKey.set(key, name)
+  }
+  return [...byKey.values()]
+}
+
+const templateNeedsSchema = z
+  .array(gearNameSchema)
+  .max(MAX_TEMPLATE_NEEDS, TEMPLATE_NEEDS_CAP_ERROR)
+  .transform((names) => uniqueNeeds(names.map(({ name }) => name)))
+
 const templateFieldsSchema = z.strictObject({
   name: templateNameSchema,
   title: templateTitleSchema,
@@ -141,14 +168,18 @@ function allDayIsWholeDay(
 }
 
 /** A template written whole from the Templates page. Colour: the event colour rule. */
-export const createTemplateSchema = templateFieldsSchema.superRefine(allDayIsWholeDay)
+export const createTemplateSchema = templateFieldsSchema
+  .extend({ needs: templateNeedsSchema.default([]) })
+  .superRefine(allDayIsWholeDay)
 
 /**
  * Every field of one template, replaced whole. Strict, as `createTemplateSchema` is;
  * extended from the unrefined fields, since zod 4 refuses to extend a refined object.
+ * `needs` alone may be left out (a page loaded before it existed sends none): the
+ * stored list is then kept.
  */
 export const updateTemplateSchema = templateFieldsSchema
-  .extend({ id: z.guid() })
+  .extend({ id: z.guid(), needs: templateNeedsSchema.optional() })
   .superRefine(allDayIsWholeDay)
 
 /** Whole minutes from start to end, capped at a day; the default when either is missing or out of order. */
@@ -200,6 +231,74 @@ export function templateDetails(stored: unknown): DetailBlock[] | null {
   })
   const parsed = detailBlocksSchema.safeParse(kept)
   return parsed.success ? parsed.data : null
+}
+
+/**
+ * Stored `needs` as a list of clean gear names: each re-checked on every read, so
+ * one that is not a gear name is dropped, never shown or passed on.
+ */
+export function templateNeeds(stored: unknown): string[] {
+  if (!Array.isArray(stored)) return []
+  const names = stored.flatMap((entry: unknown) => {
+    const cleaned = typeof entry === 'string' ? normaliseGearName(entry) : null
+    return cleaned === null ? [] : [cleaned.name]
+  })
+  return uniqueNeeds(names).slice(0, MAX_TEMPLATE_NEEDS)
+}
+
+interface NeedsList {
+  readonly needs: readonly string[]
+}
+
+interface NeedsError {
+  readonly error: string
+}
+
+/**
+ * `needs` with one more name, or why it can't be added. A name already listed
+ * changes nothing, and one that is the same gear as an `offered` name takes that name.
+ */
+export function addTemplateNeed(
+  needs: readonly string[],
+  raw: string,
+  offered: readonly string[] = [],
+): NeedsList | NeedsError {
+  const parsed = gearNameSchema.safeParse(raw)
+  if (!parsed.success) return { error: z.flattenError(parsed.error).formErrors.join('. ') }
+  const { name, nameKey } = parsed.data
+  const known = offered.find((offer) => gearKey(offer) === nameKey)
+  const next = uniqueNeeds([...needs, known ?? name])
+  return next.length > MAX_TEMPLATE_NEEDS ? { error: TEMPLATE_NEEDS_CAP_ERROR } : { needs: next }
+}
+
+/** The names the dialog offers: what the template already needs, then the rest of what is owned. */
+export function offeredGear(needs: readonly string[], ownedNames: readonly string[]): string[] {
+  return uniqueNeeds([...needs, ...ownedNames])
+}
+
+/** The marker on a template whose gear is missing. */
+export function needsMarker(missing: readonly string[]): string {
+  return `Needs: ${missing.join(', ')}`
+}
+
+/**
+ * What of `needs` the person doesn't list among their gear (`ownedNames`). Empty
+ * while they list none: not having filled the list in is not the same as missing.
+ */
+export function missingGear(
+  needs: readonly string[] | undefined,
+  ownedNames: readonly string[],
+): string[] {
+  return ownedNames.length === 0 ? [] : unmetNeeds(needs, ownedNames.map(gearKey))
+}
+
+/** One template for the event dialogs' menu, with what is missing from `ownedNames`. */
+export function menuTemplate(
+  { needs, ...template }: EventTemplate,
+  ownedNames: readonly string[],
+): MenuTemplate {
+  const missing = missingGear(needs, ownedNames)
+  return missing.length === 0 ? template : { ...template, missingGear: missing }
 }
 
 function newId(): string {

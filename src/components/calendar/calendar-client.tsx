@@ -81,7 +81,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
-import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
@@ -299,7 +299,7 @@ interface CalendarClientProps {
    */
   readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /**
    * The `saveEventAsTemplate` server action, handed down by the page (never
    * imported here). Bound to the edited event's id; omitted, the edit dialog

@@ -19,6 +19,8 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
   toast: { error: toastError },
 }))
 
+const GEAR_NAME_REFUSAL =
+  "Use letters, numbers, spaces and - ' & + . / ( ), starting with a letter or number"
 const LEG_ID = '0b000000-0000-4000-8000-00000000000b'
 const LEG_DAY: EventTemplate = {
   id: LEG_ID,
@@ -28,6 +30,7 @@ const LEG_DAY: EventTemplate = {
   allDay: false,
   color: 'blue',
   details: [{ id: 'note-1', kind: 'note', text: 'Warm up first', shared: false }],
+  needs: ['Bench'],
 }
 
 const saveMock = vi.fn<(fields: unknown) => Promise<SaveTemplateResult>>()
@@ -42,6 +45,7 @@ function dialogElement(template: EventTemplate | null, open = true): React.JSX.E
       template={template}
       onSave={saveMock}
       onSaved={savedMock}
+      ownedGear={['Bench', 'Yoga mat']}
     />
   )
 }
@@ -188,6 +192,41 @@ describe('TemplateFormDialog (#828)', () => {
     await save(user)
 
     expect(saveMock.mock.calls[0]![0]).toMatchObject({ allDay: false, durationMinutes: 60 })
+  })
+
+  it('sends the gear chosen, and a name still typed when it is saved', async () => {
+    const user = userEvent.setup()
+    saveMock.mockResolvedValue({ data: LEG_DAY })
+    renderDialog(LEG_DAY)
+    expect(within(dialog()).getByRole('button', { name: 'Bench' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await user.click(within(dialog()).getByRole('button', { name: 'Yoga mat' }))
+    await user.type(field('Gear needed'), ' Foam  roller ')
+    await save(user)
+    expect(saveMock).toHaveBeenCalledWith(
+      expect.objectContaining({ needs: ['Bench', 'Yoga mat', 'Foam roller'] }),
+    )
+  })
+
+  it('refuses a typed gear name at its field, and sends nothing', async () => {
+    const user = userEvent.setup()
+    renderDialog(LEG_DAY)
+    await user.type(field('Gear needed'), '<b>')
+    await save(user)
+    expect(field('Gear needed')).toHaveAccessibleDescription(GEAR_NAME_REFUSAL)
+    expect(field('Gear needed')).toHaveFocus()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('shows the gear refusal beside the others, focusing the first field', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.type(field('Gear needed'), '<b>')
+    await save(user)
+    expect(field('Gear needed')).toBeInvalid()
+    expect(field('Name')).toHaveFocus()
   })
 
   it('sends a picked colour by its name', async () => {

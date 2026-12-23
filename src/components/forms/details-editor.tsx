@@ -29,7 +29,7 @@ import {
   type NoteBlock,
 } from '@/lib/schemas/detail-blocks'
 import { DETAIL_TEMPLATES } from '@/lib/detail-templates'
-import { freshTemplateBlocks, type EventTemplate } from '@/lib/event-templates'
+import { freshTemplateBlocks, needsMarker, type MenuTemplate } from '@/lib/event-templates'
 import {
   detailBlockNames,
   newChecklistBlock,
@@ -74,9 +74,9 @@ export interface DetailsEditorProps {
   /** Id of the dialog's one "sharing does not apply" hint, or null while it applies. */
   readonly sharingHintId?: string | null
   /** The person's own templates (cybond-specs#31), listed above the built-in four. */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /** Called with a picked template of mine, after its blocks are appended, so the dialog fills the rest. */
-  readonly onApplyTemplate?: (template: EventTemplate) => void
+  readonly onApplyTemplate?: (template: MenuTemplate) => void
 }
 
 type MoveDirection = 'up' | 'down'
@@ -514,7 +514,17 @@ export function DetailsEditor({
                           onApplyTemplate?.(template)
                         }}
                       >
-                        {template.name}
+                        {template.missingGear === undefined ? (
+                          template.name
+                        ) : (
+                          <span className="flex max-w-64 flex-col">
+                            {/* The space parts the two lines in the item's name. */}
+                            <span>{template.name} </span>
+                            <span className="text-xs break-words">
+                              {needsMarker(template.missingGear)}
+                            </span>
+                          </span>
+                        )}
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuGroup>

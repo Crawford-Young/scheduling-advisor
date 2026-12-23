@@ -148,7 +148,8 @@ export function normaliseGearName(raw: string): NormalisedGearName | null {
   return 'error' in cleaned ? null : cleaned
 }
 
-const gearNameSchema = z
+/** One item name at the boundary: its cleaned name and key out, a readable error otherwise. */
+export const gearNameSchema = z
   .string()
   .max(MAX_RAW_GEAR_NAME_LENGTH, GEAR_NAME_TOO_LONG_ERROR)
   .transform((raw, context) => {

@@ -63,6 +63,18 @@ const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
     imports: ['src/lib/gear.ts', 'src/server/queries/gear.ts'],
     namesTable: false,
   },
+  // The Templates page: hands the names down to be offered and compared with each template's needs.
+  'src/app/(app)/templates/page.tsx': {
+    imports: ['src/server/queries/gear.ts'],
+    namesTable: false,
+  },
+  // The calendar page: compares on the server and passes on only what a template is missing.
+  'src/app/(app)/calendar/page.tsx': {
+    imports: ['src/server/queries/gear.ts'],
+    namesTable: false,
+  },
+  // Cleans a template's needs and compares them with names it is handed: the pure lib only.
+  'src/lib/event-templates.ts': { imports: ['src/lib/gear.ts'], namesTable: false },
   // Matches a habit's needs against gear keys it is handed: the pure lib only.
   'src/lib/goals/compose.ts': { imports: ['src/lib/gear.ts'], namesTable: false },
   // Cy's one reader: the session-bound query in, a summary string out.

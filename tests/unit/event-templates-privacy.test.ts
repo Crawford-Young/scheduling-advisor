@@ -28,11 +28,12 @@ import {
 // reader (the store, Cy reading and applying them in cybond-specs#45) edits the
 // list on purpose, in the change that adds it.
 
-/** The modules that hold templates: the rules, the read, Cy's read, the writes and the three views. */
+/** The modules that hold templates: the rules, the read, Cy's read, the writes and the four views. */
 const TEMPLATE_MODULES = [
   'src/components/forms/save-as-template.tsx',
   'src/components/templates/template-form-dialog.tsx',
   'src/components/templates/template-list.tsx',
+  'src/components/templates/template-needs-field.tsx',
   'src/lib/event-templates.ts',
   'src/server/actions/event-templates.ts',
   'src/server/queries/cy-templates.ts',
@@ -52,11 +53,15 @@ const QUERIES = 'src/server/queries/event-templates.ts'
 const SAVE_AS_TEMPLATE = 'src/components/forms/save-as-template.tsx'
 const TEMPLATE_DIALOG = 'src/components/templates/template-form-dialog.tsx'
 const TEMPLATE_LIST = 'src/components/templates/template-list.tsx'
+const NEEDS_FIELD = 'src/components/templates/template-needs-field.tsx'
 const CY_TEMPLATES = 'src/server/queries/cy-templates.ts'
 
 const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
-  // Reads the owner's list and hands the save action down as a prop.
-  'src/app/(app)/calendar/page.tsx': { imports: [ACTIONS, QUERIES], namesTable: false },
+  // Reads the owner's list, shapes it for the menu and hands the save action down as a prop.
+  'src/app/(app)/calendar/page.tsx': {
+    imports: [LIB, ACTIONS, QUERIES].sort(),
+    namesTable: false,
+  },
   // The Templates page (#828): reads the owner's list and hands the four actions down as props.
   // Settings is not listed: it only links here, so a template read there is refused.
   'src/app/(app)/templates/page.tsx': {
@@ -74,7 +79,8 @@ const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
   'src/components/forms/event-form-templates.test.tsx': { imports: [LIB], namesTable: false },
   [SAVE_AS_TEMPLATE]: { imports: [LIB], namesTable: false },
   // Client views: the rules and types only; the actions arrive as props, never imported.
-  [TEMPLATE_DIALOG]: { imports: [LIB], namesTable: false },
+  [TEMPLATE_DIALOG]: { imports: [NEEDS_FIELD, LIB].sort(), namesTable: false },
+  [NEEDS_FIELD]: { imports: [LIB], namesTable: false },
   [TEMPLATE_LIST]: { imports: [TEMPLATE_DIALOG, LIB].sort(), namesTable: false },
   // Defines the table; its CHECKs are built from the lib's constants.
   'src/db/schema.ts': { imports: [LIB], namesTable: true },

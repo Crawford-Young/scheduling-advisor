@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
-import { MAX_TEMPLATE_NAME_LENGTH, type EventTemplate } from '@/lib/event-templates'
+import { MAX_TEMPLATE_NAME_LENGTH, type MenuTemplate } from '@/lib/event-templates'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 // The error Next's client throws when the server does not know the action id.
@@ -49,7 +49,7 @@ const TIMED = {
   endAt: '2025-06-15T10:00:00.000Z',
 }
 const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Warm up first', shared: false }
-const MINE: EventTemplate = {
+const MINE: MenuTemplate = {
   id: 'tpl-1',
   name: 'Leg day',
   title: 'Gym',
@@ -59,7 +59,7 @@ const MINE: EventTemplate = {
   details: [NOTE],
 }
 // Saved from an all-day event (#368): it stays all-day, a whole day long.
-const REST_DAY: EventTemplate = {
+const REST_DAY: MenuTemplate = {
   id: 'tpl-2',
   name: 'Rest day',
   title: 'Rest',

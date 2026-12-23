@@ -44,6 +44,7 @@ vi.mock('@/db/schema', () => ({
     allDay: 'eventTemplates.allDay',
     color: 'eventTemplates.color',
     details: 'eventTemplates.details',
+    needs: 'eventTemplates.needs',
     updatedAt: 'eventTemplates.updatedAt',
   },
   events: {
@@ -84,6 +85,7 @@ import {
   MAX_TEMPLATE_TITLE_LENGTH,
   TEMPLATE_CAP_ERROR,
   TEMPLATE_DETAILS_ERROR,
+  TEMPLATE_NEEDS_CAP_ERROR,
 } from '@/lib/event-templates'
 import {
   createTemplate,
@@ -93,6 +95,8 @@ import {
   updateTemplate,
 } from './event-templates'
 
+const GEAR_NAME_REFUSAL =
+  "Use letters, numbers, spaces and - ' & + . / ( ), starting with a letter or number"
 const USER_ID = 'user-1'
 const EVENT_ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
 const TEMPLATE_ID = '6c1d2f0e-7a55-4b57-9d63-0d3c2a6f1e22'
@@ -121,6 +125,7 @@ const SAVED = {
   allDay: false,
   color: 'green',
   details: [NOTE],
+  needs: ['Bench'],
 }
 
 const TEMPLATE_INPUT = {
@@ -130,6 +135,7 @@ const TEMPLATE_INPUT = {
   allDay: false,
   color: 'green',
   details: [NOTE, EXERCISE],
+  needs: [' Yoga   mat ', 'Bench', 'yoga mat'],
 }
 const ACTIONS = [
   'saveEventAsTemplate',
@@ -287,6 +293,7 @@ describe('saveEventAsTemplate', () => {
       'allDay',
       'color',
       'details',
+      'needs',
       'createdAt',
       'updatedAt',
     ])
@@ -300,6 +307,8 @@ describe('saveEventAsTemplate', () => {
     expect(built.fields.color?.values).toEqual(['green'])
     // The exercise block is dropped; only the note is kept.
     expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
+    // An event says nothing about gear, so a template saved from one needs none.
+    expect(built.fields.needs).toMatchObject({ values: ['[]'], alias: 'needs' })
     expectTemplatesRevalidated()
   })
 
@@ -485,6 +494,7 @@ describe('createTemplate', () => {
       'allDay',
       'color',
       'details',
+      'needs',
       'createdAt',
       'updatedAt',
     ])
@@ -495,6 +505,11 @@ describe('createTemplate', () => {
     expect(built.fields.allDay).toMatchObject({ values: [false], alias: 'all_day' })
     expect(built.fields.color?.values).toEqual(['green'])
     expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
+    expect(built.fields.needs).toMatchObject({
+      text: '?::jsonb',
+      values: [JSON.stringify(['Yoga mat', 'Bench'])],
+      alias: 'needs',
+    })
     expectTemplatesRevalidated()
   })
 
@@ -527,6 +542,15 @@ describe('createTemplate', () => {
   it('refuses an input with an extra key such as a user id', async () => {
     const result = await createTemplate({ ...TEMPLATE_INPUT, userId: 'other' })
     expect(result).toMatchObject({ code: 'invalid' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses more needs than the cap with a readable error, without a write', async () => {
+    const needs = Array.from({ length: 11 }, (_, index) => `Item ${index + 1}`)
+    expect(await createTemplate({ ...TEMPLATE_INPUT, needs })).toEqual({
+      error: TEMPLATE_NEEDS_CAP_ERROR,
+      code: 'invalid',
+    })
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
@@ -570,6 +594,7 @@ describe('updateTemplate', () => {
       'allDay',
       'color',
       'details',
+      'needs',
       'updatedAt',
     ])
     expect(set).toMatchObject({
@@ -579,6 +604,7 @@ describe('updateTemplate', () => {
       allDay: false,
       color: null,
       details: [NOTE],
+      needs: ['Yoga mat', 'Bench'],
     })
     expect(set.updatedAt).toMatchObject({ op: 'sql', text: 'now()' })
     expect(mockUpdateWhere).toHaveBeenCalledWith({
@@ -596,8 +622,27 @@ describe('updateTemplate', () => {
       allDay: eventTemplates.allDay,
       color: eventTemplates.color,
       details: eventTemplates.details,
+      needs: eventTemplates.needs,
     })
     expectTemplatesRevalidated()
+  })
+
+  it('keeps the stored needs when the input leaves them out', async () => {
+    // As a page loaded before the field existed sends it.
+    const input = Object.entries(TEMPLATE_INPUT).filter(([key]) => key !== 'needs')
+    await updateTemplate({ ...Object.fromEntries(input), id: TEMPLATE_ID })
+    expect(mockUpdateSet.mock.calls[0]?.[0]).not.toHaveProperty('needs')
+  })
+
+  it('empties the stored needs when the input empties them', async () => {
+    await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, needs: [] })
+    expect(mockUpdateSet.mock.calls[0]?.[0]).toMatchObject({ needs: [] })
+  })
+
+  it('refuses a name that is not a gear name with a readable error, without a write', async () => {
+    const result = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, needs: ['<b>'] })
+    expect(result).toEqual({ error: GEAR_NAME_REFUSAL, code: 'invalid' })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('writes the all-day flag it is given (#368)', async () => {

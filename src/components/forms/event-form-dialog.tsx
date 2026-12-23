@@ -40,7 +40,7 @@ import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
-import { templateEndTime, type EventTemplate, type SaveTemplateResult } from '@/lib/event-templates'
+import { templateEndTime, type MenuTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
@@ -284,7 +284,7 @@ export interface EventFormDialogProps {
    * four in "Add from template". Picking one fills title, duration, color and
    * fresh-id blocks; nothing is written until Save.
    */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /**
    * Saves the STORED event as a template under the given name ("Save as
    * template", edit mode only); the caller binds the event id. Omit it for an
@@ -870,7 +870,7 @@ export function EventFormDialog({
   }
 
   /** A picked template of mine: its blocks were appended by the editor; fill the rest. */
-  function applyTemplate(template: EventTemplate): void {
+  function applyTemplate(template: MenuTemplate): void {
     setTitle(template.title)
     setColor((template.color as CalendarEventColor | null) ?? DEFAULT_COLOR)
     // An all-day template makes the event all-day (#368), unless Fixed is on: Fixed
