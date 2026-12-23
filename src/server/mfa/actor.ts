@@ -34,9 +34,18 @@ export async function securityActor(
 }
 
 /**
+ * What a session that a reset left with nothing but the set-up page still has
+ * to prove before it may add a second step: a recent sign-in, then the
+ * account's email. Null when nothing is left.
+ */
+export function setUpOwes({ startedAt, emailPassedAt }: OpenSession): 'sign-in' | 'email' | null {
+  if (!isFresh(emailPassedAt ?? startedAt)) return 'sign-in'
+  return emailPassedAt === null ? 'email' : null
+}
+
+/**
  * The same, for adding a way of signing in: also open to a session that a reset
- * left with nothing but the set-up page. That one signs in again when it is
- * too old, since there is no second step to pass.
+ * left with nothing but the set-up page, once it has nothing left to prove there.
  */
 export async function settingUpActor(
   returnTo: string,
@@ -44,7 +53,7 @@ export async function settingUpActor(
   const { session, mustSetUp } = await openSession()
   if (session === null || !mustSetUp) return securityActor(returnTo)
   if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
-  return isFresh(session.startedAt) ? session : { confirm: SET_UP_PATH }
+  return setUpOwes(session) === null ? session : { confirm: SET_UP_PATH }
 }
 
 /**

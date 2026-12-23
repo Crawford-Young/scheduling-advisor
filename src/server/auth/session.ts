@@ -26,4 +26,6 @@ export interface OpenSession {
   readonly startedAt: Date
   /** When this session last passed the second step, or null if it never did. */
   readonly mfaPassedAt: Date | null
+  /** When it last proved it reads the account's email, asked only after a reset. */
+  readonly emailPassedAt: Date | null
 }

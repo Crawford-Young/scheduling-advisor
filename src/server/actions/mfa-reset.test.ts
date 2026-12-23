@@ -9,13 +9,16 @@ import { checkEmailCode, issueEmailCode } from '@/server/mfa/email-code'
 import { cancelLinkLimit, codeLimit, emailLimit } from '@/server/mfa/limits'
 import * as resets from '@/server/mfa/reset'
 import * as notices from '@/server/mfa/reset-notices'
+import { passEmail } from '@/server/mfa/statements'
 import {
   beginReset,
   cancelMyReset,
   cancelResetByLink,
   completeReset,
   emailResetCode,
+  emailSetUpCode,
   fetchMyReset,
+  proveSetUpEmail,
 } from './mfa-reset'
 
 const { later, error } = vi.hoisted(() => ({
@@ -31,7 +34,12 @@ vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
 vi.mock('@/lib/logger', () => ({ logger: { error } }))
 vi.mock('@/server/connections/forget', () => ({ revokeForgotten: vi.fn() }))
 vi.mock('@/server/google-import/manage', () => ({ disconnectImport: vi.fn() }))
-vi.mock('@/server/mfa/actor', () => ({ securityActor: vi.fn() }))
+vi.mock('@/db', () => ({ db: {} }))
+vi.mock('@/server/mfa/actor', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/mfa/actor')>()),
+  securityActor: vi.fn(),
+}))
+vi.mock('@/server/mfa/statements', () => ({ passEmail: vi.fn() }))
 vi.mock('@/server/mfa/email-code', () => ({ checkEmailCode: vi.fn(), issueEmailCode: vi.fn() }))
 vi.mock('@/server/mfa/limits', () => ({
   cancelLinkLimit: vi.fn(),
@@ -66,6 +74,7 @@ const SESSION = {
   id: 's1',
   startedAt: new Date(),
   mfaPassedAt: null,
+  emailPassedAt: null,
   user: { id: 'ada', ...TO, emailVerified: true },
 }
 const HOUR = 3_600_000
@@ -200,6 +209,47 @@ describe.each([
     expect(checkEmailCode).toHaveBeenCalledOnce()
     expect(resets.prepareReset).not.toHaveBeenCalled()
     expect(resets.finishReset).not.toHaveBeenCalled()
+  })
+})
+
+describe('the email asked for after a reset', () => {
+  beforeEach(() => read({ mustSetUp: true }))
+
+  it.each([
+    ['nobody signed in', { session: null, pending: false, mustSetUp: false }],
+    ['someone with a second step to pass', { mustSetUp: false }],
+    ['someone who signed in a while ago', { session: { ...SESSION, startedAt: new Date(0) } }],
+    ['someone who proved it already', { session: { ...SESSION, emailPassedAt: new Date() } }],
+  ])('is not asked of %s', async (_who, over) => {
+    read({ mustSetUp: true, ...over })
+    await expect(emailSetUpCode()).resolves.toEqual(SIGNED_OUT)
+    await expect(proveSetUpEmail('123456')).resolves.toEqual(SIGNED_OUT)
+    expect(codeLimit).not.toHaveBeenCalled()
+    expect(issueEmailCode).not.toHaveBeenCalled()
+  })
+
+  it('is asked with a code of its own', async () => {
+    await expect(emailSetUpCode()).resolves.toEqual({ done: true })
+    const asked = { userId: 'ada', sessionId: 's1', purpose: 'set-up' }
+    expect(issueEmailCode).toHaveBeenCalledExactlyOnceWith(asked)
+    vi.mocked(passEmail).mockResolvedValue(true)
+    await expect(proveSetUpEmail('123456')).resolves.toEqual({ done: true })
+    expect(checkEmailCode).toHaveBeenCalledExactlyOnceWith(asked, '123456')
+    expect(passEmail).toHaveBeenCalledExactlyOnceWith(SPENT, 's1')
+  })
+
+  it('is not asked when it cannot be sent', async () => {
+    vi.mocked(notices.canReset).mockReturnValue(false)
+    await expect(emailSetUpCode()).resolves.toEqual(NOT_SENT)
+    expect(emailLimit).not.toHaveBeenCalled()
+  })
+
+  it('is not proved by a code that is wrong or already spent', async () => {
+    vi.mocked(checkEmailCode).mockResolvedValue(null)
+    await expect(proveSetUpEmail('000000')).resolves.toEqual(WRONG)
+    vi.mocked(checkEmailCode).mockResolvedValue(SPENT)
+    vi.mocked(passEmail).mockResolvedValue(false)
+    await expect(proveSetUpEmail('123456')).resolves.toEqual(WRONG)
   })
 })
 

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession, type OpenRead } from '@/auth'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import type { OpenSession } from '@/server/auth/session'
-import { mustConfirm, securityActor, settingUpActor } from './actor'
+import { mustConfirm, securityActor, settingUpActor, setUpOwes } from './actor'
 import { FRESH_MS } from './state'
 
 vi.mock('@/auth', () => ({ openSession: vi.fn() }))
@@ -19,6 +19,7 @@ function session(over: Partial<OpenSession> = {}): OpenSession {
     id: 's1',
     startedAt: ago(RECENT),
     mfaPassedAt: null,
+    emailPassedAt: null,
     user: {
       id: 'u1',
       name: null,
@@ -101,7 +102,8 @@ describe('settingUpActor', () => {
   const PAGE = '/settings/security'
 
   it('lets in someone who has only a second step left to set up', async () => {
-    read({ pending: true, mustSetUp: true })
+    const proved = session({ startedAt: ago(STALE), emailPassedAt: ago(RECENT) })
+    read({ pending: true, mustSetUp: true, session: proved })
     await expect(settingUpActor(PAGE)).resolves.toMatchObject({ id: 's1' })
   })
 
@@ -112,8 +114,13 @@ describe('settingUpActor', () => {
     await expect(settingUpActor(PAGE)).resolves.toEqual({ error: 'Unauthorized' })
   })
 
-  it('still wants a recent sign-in', async () => {
-    read({ pending: true, mustSetUp: true, session: session({ startedAt: ago(STALE) }) })
-    await expect(settingUpActor(PAGE)).resolves.toHaveProperty('confirm')
+  it.each([
+    ['an old sign-in', { startedAt: ago(STALE) }, 'sign-in'],
+    ['an email not proved yet', {}, 'email'],
+    ['an email proved a while ago', { emailPassedAt: ago(STALE) }, 'sign-in'],
+  ])('sends %s back to the set-up page', async (_name, over, owes) => {
+    read({ pending: true, mustSetUp: true, session: session(over) })
+    await expect(settingUpActor(PAGE)).resolves.toEqual({ confirm: '/login/setup' })
+    expect(setUpOwes(session(over))).toBe(owes)
   })
 })

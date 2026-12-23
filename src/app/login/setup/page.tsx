@@ -1,16 +1,16 @@
 import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import { openSession } from '@/auth'
+import { SetUpEmail } from '@/components/login/set-up-email'
 import { GoogleAgain, UseAnotherAccount } from '@/components/login/sign-in-again'
 import { StepPage } from '@/components/login/step-page'
 import { AuthenticatorSetup } from '@/components/security/authenticator-setup'
 import { PasskeyList } from '@/components/security/passkey-list'
 import { loginCallbackTarget, loginPath, verifyPath } from '@/lib/login-callback'
 import { Button } from '@/lib/ui'
-import { provenAt } from '@/server/mfa/actor'
+import { setUpOwes } from '@/server/mfa/actor'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
-import { isFresh } from '@/server/mfa/state'
 
 export const metadata: Metadata = {
   title: 'Set up your second step | Cybond',
@@ -33,13 +33,18 @@ export default async function SetUpPage({
   const { session, pending, mustSetUp } = await openSession()
   if (session === null) redirect(loginPath(target))
   if (pending && !mustSetUp) redirect(verifyPath(target))
-  if (mustSetUp && !isFresh(provenAt(session))) {
+  const owes = mustSetUp ? setUpOwes(session) : null
+  if (owes !== null) {
     return (
       <StepPage
         title="Set up your second step"
-        intro={`Signed in as ${session.user.email}. It has been a while, so sign in once more first.`}
+        intro={
+          owes === 'email'
+            ? `Signed in as ${session.user.email}. Your old second step was reset, so first we email a code to that address.`
+            : `Signed in as ${session.user.email}. It has been a while, so sign in once more first.`
+        }
       >
-        <GoogleAgain target={target} />
+        {owes === 'email' ? <SetUpEmail target={target} /> : <GoogleAgain target={target} />}
         <UseAnotherAccount />
       </StepPage>
     )

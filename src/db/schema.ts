@@ -138,6 +138,9 @@ export const authSessions = pgTable(
     // When this session last passed the second step (src/server/mfa/). Null =
     // never; a person with a second step set up then gets nothing from it.
     mfaPassedAt: timestamp('mfa_passed_at', { withTimezone: true, mode: 'date' }),
+    // When this session last proved it reads the account's email. Only asked
+    // after a reset, before a new second step can be set up (docs/agents/mfa.md).
+    emailPassedAt: timestamp('email_passed_at', { withTimezone: true, mode: 'date' }),
     // "Chrome on Windows": what the owner's device list calls it. Never the
     // browser's own long description of itself.
     deviceLabel: text('device_label'),
@@ -232,7 +235,7 @@ export const emailCodes = pgTable(
     sessionId: text('session_id')
       .notNull()
       .references(() => authSessions.id, { onDelete: 'cascade' }),
-    purpose: text('purpose', { enum: ['reset-start', 'reset-finish'] }).notNull(),
+    purpose: text('purpose', { enum: ['reset-start', 'reset-finish', 'set-up'] }).notNull(),
     codeHash: text('code_hash').notNull(),
     triesLeft: smallint('tries_left').notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
@@ -240,7 +243,10 @@ export const emailCodes = pgTable(
   (t) => [
     uniqueIndex('email_codes_session_purpose_unq').on(t.sessionId, t.purpose),
     index('email_codes_user_id_idx').on(t.userId),
-    check('email_codes_purpose_known', sql`${t.purpose} IN ('reset-start', 'reset-finish')`),
+    check(
+      'email_codes_purpose_known',
+      sql`${t.purpose} IN ('reset-start', 'reset-finish', 'set-up')`,
+    ),
   ],
 )
 

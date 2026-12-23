@@ -6,7 +6,7 @@ CREATE TABLE "email_codes" (
 	"code_hash" text NOT NULL,
 	"tries_left" smallint NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
-	CONSTRAINT "email_codes_purpose_known" CHECK ("email_codes"."purpose" IN ('reset-start', 'reset-finish'))
+	CONSTRAINT "email_codes_purpose_known" CHECK ("email_codes"."purpose" IN ('reset-start', 'reset-finish', 'set-up'))
 );
 --> statement-breakpoint
 CREATE TABLE "mfa_resets" (
@@ -23,6 +23,7 @@ CREATE TABLE "mfa_resets" (
 	CONSTRAINT "mfa_resets_closed_has_outcome" CHECK (("mfa_resets"."closed_at" IS NULL) = ("mfa_resets"."outcome" IS NULL))
 );
 --> statement-breakpoint
+ALTER TABLE "auth_sessions" ADD COLUMN "email_passed_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "users" ADD COLUMN "must_set_up_mfa" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "email_codes" ADD CONSTRAINT "email_codes_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "email_codes" ADD CONSTRAINT "email_codes_session_id_auth_sessions_id_fk" FOREIGN KEY ("session_id") REFERENCES "public"."auth_sessions"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

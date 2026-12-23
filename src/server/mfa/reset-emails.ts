@@ -51,6 +51,7 @@ const text = (...paragraphs: readonly string[]): string => [...paragraphs, SIGN_
 const CODE_FOR: Readonly<Record<EmailCodePurpose, string>> = {
   'reset-start': 'start resetting the second step of your Cybond account',
   'reset-finish': 'finish resetting the second step of your Cybond account',
+  'set-up': 'set up a new second step for your Cybond account',
 }
 
 export function codeEmail(to: string, purpose: EmailCodePurpose, { id, code }: IssuedCode): Email {

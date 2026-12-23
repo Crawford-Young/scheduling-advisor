@@ -103,6 +103,7 @@ describe('a new person', () => {
       id: row?.id,
       startedAt: row?.createdAt,
       mfaPassedAt: null,
+      emailPassedAt: null,
       user: {
         id: user?.id,
         name: 'Ada Example',
@@ -131,6 +132,7 @@ describe('a new person', () => {
       [
         'createdAt',
         'deviceLabel',
+        'emailPassedAt',
         'expiresAt',
         'id',
         'mfaPassedAt',

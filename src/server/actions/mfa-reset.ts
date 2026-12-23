@@ -8,7 +8,7 @@ import { UNAVAILABLE_MESSAGE, type RateLimitOutcome } from '@/lib/rate-limit-gua
 import type { OpenSession } from '@/server/auth/session'
 import { revokeForgotten } from '@/server/connections/forget'
 import { disconnectImport } from '@/server/google-import/manage'
-import { securityActor, type ConfirmFirst, type Refusal } from '@/server/mfa/actor'
+import { securityActor, setUpOwes, type ConfirmFirst, type Refusal } from '@/server/mfa/actor'
 import { checkEmailCode, issueEmailCode, type EmailCodePurpose } from '@/server/mfa/email-code'
 import { cancelLinkLimit, codeLimit, emailLimit } from '@/server/mfa/limits'
 import {
@@ -31,7 +31,7 @@ import {
   readyAfter,
   startReset,
 } from '@/server/mfa/reset'
-import type { Accepting } from '@/server/mfa/statements'
+import { passEmail, type Accepting } from '@/server/mfa/statements'
 import { randomToken } from '@/server/oauth/crypto'
 import { headers } from 'next/headers'
 import { after } from 'next/server'
@@ -86,15 +86,26 @@ const typedSchema = z.string().max(MAX_LENGTH)
 export async function emailResetCode(): Promise<Done | Failed> {
   const session = await owingSession()
   if (session === null) return SIGNED_OUT
-  const { user } = session
   if (!canReset(session)) return NOT_SENT
-  const reset = await openResetOf(user.id)
+  const reset = await openResetOf(session.user.id)
   if (reset !== null && !isReady(reset)) return WAITING
-  const limit = await emailLimit(user.id)
-  if (limit !== 'ok') return REFUSED[limit]
-  const purpose: EmailCodePurpose = reset === null ? 'reset-start' : 'reset-finish'
-  const issued = await issueEmailCode({ userId: user.id, sessionId: session.id, purpose })
-  return (await sendCode(user.email, purpose, issued)) ? DONE : NOT_SENT
+  return mailCode(session, reset === null ? 'reset-start' : 'reset-finish')
+}
+
+/** Emails the code that the set-up page asks for after a reset. */
+export async function emailSetUpCode(): Promise<Done | Failed> {
+  const session = await settingUpSession()
+  if (session === null) return SIGNED_OUT
+  return canReset(session) ? mailCode(session, 'set-up') : NOT_SENT
+}
+
+/** Takes that code: from here on this session may add a second step. */
+export async function proveSetUpEmail(code: unknown): Promise<Done | Failed> {
+  const session = await settingUpSession()
+  if (session === null) return SIGNED_OUT
+  const spent = await typedCode(session, 'set-up', code)
+  if ('error' in spent) return spent
+  return (await passEmail(spent.accepting, session.id)) ? DONE : WRONG_CODE
 }
 
 /** Starts the wait, once its warning is on its way. Without one, no reset starts. */
@@ -190,6 +201,22 @@ export async function cancelResetByLink(token: unknown): Promise<Done | Failed> 
 async function owingSession(): Promise<OpenSession | null> {
   const { session, pending, mustSetUp } = await openSession()
   return pending && !mustSetUp ? session : null
+}
+
+/** This browser's session, if a reset left it nothing but a second step to set up, and it is recent. */
+async function settingUpSession(): Promise<OpenSession | null> {
+  const { session, mustSetUp } = await openSession()
+  return session !== null && mustSetUp && setUpOwes(session) === 'email' ? session : null
+}
+
+async function mailCode(
+  { id: sessionId, user }: OpenSession,
+  purpose: EmailCodePurpose,
+): Promise<Done | Failed> {
+  const limit = await emailLimit(user.id)
+  if (limit !== 'ok') return REFUSED[limit]
+  const issued = await issueEmailCode({ userId: user.id, sessionId, purpose })
+  return (await sendCode(user.email, purpose, issued)) ? DONE : NOT_SENT
 }
 
 interface Typed {

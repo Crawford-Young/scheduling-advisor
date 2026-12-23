@@ -66,6 +66,16 @@ async function typeEmailedCode(page: Page, userId: string): Promise<void> {
   await field.fill(/\b\d{6}\b/.exec(await newest(userId, CODE_SUBJECT))?.[0] ?? '')
 }
 
+/** The set-up page after a reset: the account's email first. */
+async function answerSetUpCode(page: Page, userId: string): Promise<void> {
+  await typeEmailedCode(page, userId)
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByRole('button', { name: 'Add a passkey' })).toBeVisible({
+    timeout: SETTLE_TIMEOUT_MS,
+  })
+  await page.waitForLoadState('networkidle')
+}
+
 async function startReset(page: Page, userId: string): Promise<void> {
   await openReset(page, userId)
   await typeEmailedCode(page, userId)
@@ -102,6 +112,8 @@ test('a lost second step is reset after the wait, and a new one set up', async (
   await expect(page).toHaveURL('/login/setup?callbackUrl=%2Fgoals')
   expect((await page.request.post('/api/chat', { data: {} })).status()).toBe(401)
   await page.waitForLoadState('networkidle')
+  await expect(page.getByRole('button', { name: 'Add a passkey' })).toHaveCount(0)
+  await answerSetUpCode(page, userId)
   await setUpAuthenticator(page)
   await codesSaved(page)
   await page.getByRole('link', { name: 'Continue' }).click()
@@ -220,6 +232,8 @@ for (const theme of THEMES) {
     await signIn(lost, userId)
     await lost.goto('/login/setup')
     await lost.waitForLoadState('networkidle')
+    await check(lost, 'setup-email')
+    await answerSetUpCode(lost, userId)
     await check(lost, 'setup')
     await setUpAuthenticator(lost)
     await codesSaved(lost)

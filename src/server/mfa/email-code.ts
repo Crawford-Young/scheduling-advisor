@@ -10,7 +10,7 @@ import type { Accepting } from './statements'
 // server-only module. It is good once, for ten minutes and five tries, and only
 // in the session that asked and for what it asked.
 
-export type EmailCodePurpose = 'reset-start' | 'reset-finish'
+export type EmailCodePurpose = 'reset-start' | 'reset-finish' | 'set-up'
 
 export const EMAIL_CODE_MINUTES = 10
 const MINUTE_MS = 60_000

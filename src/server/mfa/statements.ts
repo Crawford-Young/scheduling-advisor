@@ -17,17 +17,35 @@ export const bare = (column: PgColumn): SQL => sql`${sql.identifier(column.name)
 /** A write that returns `user_id` for the one row it accepted, or nothing. */
 export type Accepting = SQLWrapper
 
-/** SQL: this session still stands, and passed its second step or its owner has none to pass. */
+/**
+ * SQL: this session still stands, and passed its second step or its owner has
+ * none to pass. Where a reset took it away, the session has to have proved that
+ * it reads the account's email too: the sign-in alone is not enough to say whose
+ * new second step this is.
+ */
 const mayAddSql = (userId: string, sessionId: string): SQL => sql`exists (
   select 1 from ${authSessions}
   where ${authSessions.id} = ${sessionId} and ${authSessions.userId} = ${userId}
-    and (${authSessions.mfaPassedAt} is not null or not (${hasSecondStepSql(userId)})))`
+    and (${authSessions.mfaPassedAt} is not null or (
+      not (${hasSecondStepSql(userId)}) and (${authSessions.emailPassedAt} is not null
+        or not exists (select 1 from ${users} where ${users.id} = ${userId} and ${users.mustSetUpMfa})))))`
 
 /** Marks this session's second step as passed, only if `accepting` accepted something of its owner's. */
-export async function passSession(accepting: Accepting, sessionId: string): Promise<boolean> {
+export const passSession = (accepting: Accepting, sessionId: string): Promise<boolean> =>
+  markSession(authSessions.mfaPassedAt, accepting, sessionId)
+
+/** The same for the account's email, asked after a reset. It opens nothing but the set-up page. */
+export const passEmail = (accepting: Accepting, sessionId: string): Promise<boolean> =>
+  markSession(authSessions.emailPassedAt, accepting, sessionId)
+
+async function markSession(
+  mark: PgColumn,
+  accepting: Accepting,
+  sessionId: string,
+): Promise<boolean> {
   const { rowCount } = await db.execute(sql`
     with accepted as ${accepting}
-    update ${authSessions} set ${bare(authSessions.mfaPassedAt)} = now() from accepted
+    update ${authSessions} set ${bare(mark)} = now() from accepted
     where ${authSessions.id} = ${sessionId} and ${authSessions.userId} = accepted.user_id`)
   return rowCount === 1
 }

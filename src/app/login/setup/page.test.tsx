@@ -8,6 +8,7 @@ import SetUpPage, { metadata } from './page'
 
 vi.mock('@/auth', () => ({ openSession: vi.fn(), signInWithGoogle: vi.fn(), signOut: vi.fn() }))
 vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
   redirect: (url: string) => {
     throw new Error(`redirect ${url}`)
   },
@@ -17,6 +18,7 @@ vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
 vi.mock('@/server/actions/security', () => ({}))
+vi.mock('@/server/actions/mfa-reset', () => ({ emailSetUpCode: vi.fn(), proveSetUpEmail: vi.fn() }))
 
 const LONG_AGO = new Date('2026-01-01T00:00:00Z')
 
@@ -24,12 +26,13 @@ interface Owes {
   readonly pending: boolean
   readonly mustSetUp: boolean
   readonly startedAt?: Date
+  readonly emailPassedAt?: Date | null
 }
 
-function reads({ pending, mustSetUp, startedAt = new Date() }: Owes): void {
+function reads({ pending, mustSetUp, startedAt = new Date(), emailPassedAt = null }: Owes): void {
   const user = { id: 'u1', email: 'ada@example.com' }
   vi.mocked(openSession).mockResolvedValue({
-    session: { id: 's1', startedAt, mfaPassedAt: null, user },
+    session: { id: 's1', startedAt, mfaPassedAt: null, emailPassedAt, user },
     pending,
     mustSetUp,
   } as Awaited<ReturnType<typeof openSession>>)
@@ -39,9 +42,10 @@ const page = (callbackUrl?: string): Promise<React.JSX.Element> =>
   SetUpPage({ searchParams: Promise.resolve({ callbackUrl }) })
 
 beforeEach(() => {
+  vi.clearAllMocks()
   vi.mocked(listPasskeys).mockResolvedValue([])
   vi.mocked(authenticatorSince).mockResolvedValue(null)
-  reads({ pending: true, mustSetUp: true })
+  reads({ pending: true, mustSetUp: true, emailPassedAt: new Date() })
 })
 
 describe('SetUpPage', () => {
@@ -60,7 +64,18 @@ describe('SetUpPage', () => {
     await expect(page('/goals')).rejects.toThrow('redirect /goals')
   })
 
-  it('offers a passkey and an app right after signing in', async () => {
+  it('asks for a code from the account email before anything can be added', async () => {
+    reads({ pending: true, mustSetUp: true })
+    const { container } = render(await page('/goals'))
+    expect(screen.getByRole('button', { name: 'Email me a code' })).toBeEnabled()
+    expect(screen.getByText(/we email a code to that address/)).toHaveTextContent('ada@example.com')
+    expect(screen.queryByRole('button', { name: 'Add a passkey' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Set up an app' })).not.toBeInTheDocument()
+    expect(listPasskeys).not.toHaveBeenCalled()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('offers a passkey and an app once the email is proved', async () => {
     const { container } = render(await page('/goals'))
     expect(screen.getByRole('button', { name: 'Add a passkey' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Set up an app' })).toBeEnabled()

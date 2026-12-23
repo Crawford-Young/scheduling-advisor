@@ -15,6 +15,7 @@ describe('the code', () => {
   it.each([
     ['reset-start', 'start resetting'],
     ['reset-finish', 'finish resetting'],
+    ['set-up', 'set up a new second step'],
   ] as const)('says what it is for: %s', (purpose, words) => {
     const email = codeEmail(TO, purpose, { id: 'c1', code: '012345' })
     expect(email).toMatchObject({ to: TO, idempotencyKey: 'code-c1' })

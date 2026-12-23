@@ -39,7 +39,7 @@ import {
   startReset,
   type FinishedReset,
 } from '@/server/mfa/reset'
-import { addSecondStep, bare, replaceRecoveryCodes } from '@/server/mfa/statements'
+import { addSecondStep, bare, passEmail, replaceRecoveryCodes } from '@/server/mfa/statements'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, recordSql, restoreFetch } from './support/race'
 
@@ -546,12 +546,18 @@ describe('finishing a reset', () => {
     expect(await mustSetUp()).toBe(true)
   })
 
-  it('is over once a new second step is set up', async () => {
+  it('is over once a new second step is set up, by whoever reads the account email', async () => {
     await begin()
     await hoursPass(WAIT_HOURS)
     await finish()
     const expiresAt = new Date(Date.now() + HOUR_MS)
     await db.insert(authSessions).values({ id: HERE, token: 'again', userId: ADA, expiresAt })
+    // The sign-in alone cannot say whose second step it would be.
+    expect(await addPasskeyFrom(HERE)).toBeNull()
+    const asked = { userId: ADA, sessionId: HERE, purpose: 'set-up' } as const
+    expect(await passEmail(await rightCode(asked), BOBS)).toBe(false)
+    expect(await addPasskeyFrom(HERE)).toBeNull()
+    expect(await passEmail(await rightCode(asked), HERE)).toBe(true)
     expect((await addPasskeyFrom(HERE))!.recoveryCodes).toHaveLength(10)
     expect(await mustSetUp()).toBe(false)
   })

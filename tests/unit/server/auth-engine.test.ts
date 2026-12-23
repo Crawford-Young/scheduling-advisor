@@ -65,6 +65,7 @@ describe('a new person', () => {
     expect(session).toEqual({
       id: expect.any(String),
       mfaPassedAt: null,
+      emailPassedAt: null,
       startedAt: expect.any(Date),
       user: {
         id,

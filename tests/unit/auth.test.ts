@@ -44,7 +44,13 @@ import {
 
 const SESSION = { user: { id: 'user-1' } }
 const PASSKEY_OWNER = { userId: 'user-1', passkeyId: 'passkey-1' }
-const OPEN = { ...SESSION, id: 'session-1', startedAt: new Date(0), mfaPassedAt: null }
+const OPEN = {
+  ...SESSION,
+  id: 'session-1',
+  startedAt: new Date(0),
+  mfaPassedAt: null,
+  emailPassedAt: null,
+}
 
 beforeEach(() => {
   for (const mock of [...Object.values(engine), jar.set, redirect]) mock.mockReset()

@@ -22,6 +22,7 @@ describe('auth_sessions', () => {
     expect(config.columns.map(({ name }) => name).sort()).toEqual([
       'created_at',
       'device_label',
+      'email_passed_at',
       'expires_at',
       'id',
       'mfa_passed_at',

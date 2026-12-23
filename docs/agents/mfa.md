@@ -34,7 +34,7 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 - **Finishing** needs a new emailed code once the wait is over, and is possible for 7 days. After that the reset has lapsed. Nothing runs on a timer: the times are read when somebody comes back.
 - **`finishReset` is one statement**, all or nothing: the code is spent, every passkey, app and recovery code goes, every session and notification subscription ends, every calendar connection and connected app goes, and `users.must_set_up_mfa` is set. Sign-ins, events, goals and history stay. The grants at Google are revoked afterwards, in the background, with the tokens the statement answered.
 - **Nothing on its way in survives it.** The statement that adds a second step needs its session to still stand. Connecting a calendar, approving an app and turning on notifications each write first and then ask `stillSignedIn()` (`src/auth.ts`), and take back what they wrote when the answer is no. A new action that leaves something behind for later access does the same.
-- **After it, only `/login/setup` opens.** `must_set_up_mfa` makes every session of that person pending until a passkey or a confirmed app exists, and the statement that adds one clears it. `openSession().mustSetUp` says so.
+- **After it, only `/login/setup` opens.** `must_set_up_mfa` makes every session of that person pending until a passkey or a confirmed app exists, and the statement that adds one clears it. `openSession().mustSetUp` says so. The page first asks for a code emailed to the account address: the Google sign-in alone cannot say whose new second step it is. `proveSetUpEmail` spends the code and marks `auth_sessions.email_passed_at` in one statement, and that mark opens nothing but this page. `settingUpActor` and the statement that adds the step (`mayAddSql`) both want it, so with email off nobody gets past the page.
 
 **Cancelling:**
 
@@ -51,7 +51,7 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 ## Screens
 
 - `/login/verify` (`src/app/login/verify/page.tsx`, `src/components/login/verify-step.tsx`) serves both the second step of signing in and a confirmation. Someone with no second step is asked to sign in with Google again; the engine ends the session it replaces, once the new one is open. "Not now" leads back, unmarked.
-- `/login/reset`, `/login/cancel-reset` and `/login/setup` share `StepPage`. `ResetStep` draws the whole page, because its heading changes once the reset is finished. The first and last redirect whoever they are not for.
+- `/login/reset`, `/login/cancel-reset` and `/login/setup` share `StepPage`. `EmailedCode` asks for the emailed code on the first and the last. `ResetStep` draws the whole page, because its heading changes once the reset is finished. The first and last redirect whoever they are not for.
 - Settings → Security (`src/app/(app)/settings/security/page.tsx`, `src/components/security/`). Every change but "Sign out everywhere" (a plain form) goes through `useSecurityChange`, which follows `confirm`, shows `error`, and hands a failed call to `noticeActionError`. Recovery codes stay on screen until "I saved them": Escape and a press outside are ignored and leaving the page asks first, because they cannot be shown again. Focus starts on "Copy codes", so a second Enter cannot close them. After a change, focus goes to the section's own button (`anchor`).
 - `useLeaving` keeps buttons off from the press until the next page shows, and turns them on again when Back restores the page.
 - "Sign out everywhere" ends this session too. A device that still has to pass the second step says so in the list. Device names come from `src/lib/device-label.ts` and are a browser and a system, never a full user agent or an address.
@@ -66,7 +66,7 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 
 Migration 0067 adds the four tables and two nullable columns. All the writes that must not race are single statements or one `db.batch` in `statements.ts`; there are no transactions on `neon-http`. Rolling the code back is safe on the migrated database, but **the older code does not ask for a second step**, so an account that turned one on is guarded by its Google sign-in alone until the code is back.
 
-Migration 0068 adds `email_codes`, `mfa_resets` and `users.must_set_up_mfa`. Older code ignores that flag, so someone who has just finished a reset gets in with the Google sign-in alone while the code is rolled back.
+Migration 0068 adds `email_codes`, `mfa_resets`, `users.must_set_up_mfa` and `auth_sessions.email_passed_at`. Older code ignores that flag, so someone who has just finished a reset gets in with the Google sign-in alone while the code is rolled back.
 
 ## Tests
 

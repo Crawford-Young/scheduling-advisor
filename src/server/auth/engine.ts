@@ -132,6 +132,7 @@ function buildEngine(pool: Pool, log: Logger) {
       cookieCache: { enabled: false },
       additionalFields: {
         mfaPassedAt: { type: 'date', required: false, input: false },
+        emailPassedAt: { type: 'date', required: false, input: false },
         deviceLabel: { type: 'string', required: false, input: false },
       },
     },
@@ -220,9 +221,15 @@ export function createAuthEngine(pool: Pool, log: Logger): AuthEngine {
         image: image ?? null,
         plan: (plan ?? null) as SessionUser['plan'],
       }
-      const { id: sessionId, createdAt: startedAt, mfaPassedAt } = response.session
+      const { id: sessionId, createdAt: startedAt, mfaPassedAt, emailPassedAt } = response.session
       return {
-        session: { id: sessionId, user, startedAt, mfaPassedAt: mfaPassedAt ?? null },
+        session: {
+          id: sessionId,
+          user,
+          startedAt,
+          mfaPassedAt: mfaPassedAt ?? null,
+          emailPassedAt: emailPassedAt ?? null,
+        },
         setCookies,
       }
     },
