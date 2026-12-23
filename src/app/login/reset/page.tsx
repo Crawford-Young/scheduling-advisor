@@ -16,7 +16,14 @@ export const metadata: Metadata = {
 }
 
 const WHAT_GOES =
-  'It removes your passkeys, authenticator app and recovery codes, signs every device out, and disconnects your calendars and connected apps. Your events, goals and history stay.'
+  'It removes your passkeys, authenticator app and recovery codes, signs every device out, turns off notifications, and disconnects your calendars and connected apps. Your events, goals and history stay.'
+
+const FOUND_IT =
+  'If you find your device or your codes first, sign in with them, and the reset is cancelled.'
+
+/** After three cancels from devices (docs/agents/mfa.md), signing in cancels nothing. */
+const FOUND_IT_LOCKED =
+  'If you find your device or your codes first, cancel the reset with the link in the email we sent you. Signing in does not cancel this one.'
 
 /**
  * For someone who lost their second step and their recovery codes
@@ -36,6 +43,7 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
   if (reset === null) {
     return (
       <ResetStep
+        key="start"
         ready={false}
         title="Reset your second step"
         intro={`Start with a code we send to ${email}. Then there is a ${RESET_WAIT_HOURS}-hour wait, and we tell all your devices, so nobody else can do this without you knowing. ${WHAT_GOES}`}
@@ -45,6 +53,7 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
   if (isReady(reset)) {
     return (
       <ResetStep
+        key="finish"
         ready
         title="Finish your reset"
         intro={`The wait is over. Finish by ${when(reset.lapsesAt, timeZone)} with a code we send to ${email}. ${WHAT_GOES}`}
@@ -54,7 +63,7 @@ export default async function ResetPage(): Promise<React.JSX.Element> {
   return (
     <StepPage
       title="Your reset has started"
-      intro={`Come back on ${when(reset.readyAt, timeZone)}. Sign in with Google and open this page again. You then have ${RESET_FINISH_DAYS} days to finish. If you find your device or your codes first, sign in with them, and the reset is cancelled.`}
+      intro={`Come back on ${when(reset.readyAt, timeZone)}. Sign in with Google and choose "Finish your reset". You then have ${RESET_FINISH_DAYS} days. ${reset.deviceCancelAllowed ? FOUND_IT : FOUND_IT_LOCKED}`}
     >
       <Button asChild variant="outline" className="min-h-11 w-full">
         <Link href={VERIFY_PATH}>Go back</Link>

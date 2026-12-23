@@ -103,11 +103,11 @@ export function finishedEmail(to: string, id: string): Email {
   }
 }
 
-/** The same news on a phone: whichever device sees it first can cancel. */
-export function resetPush({ readyAt }: Reset, timeZone: string): PushWords {
+/** The same news on a phone: whichever device sees it first can cancel, unless only the email still can. */
+export function resetPush({ readyAt, deviceCancelAllowed }: Reset, timeZone: string): PushWords {
   return {
     title: 'Your second step is being reset',
-    body: `Not you? Open Cybond and cancel before ${when(readyAt, timeZone)}.`,
+    body: `Not you? ${deviceCancelAllowed ? 'Open Cybond and cancel' : 'Cancel with the link we emailed you'} before ${when(readyAt, timeZone)}.`,
     url: '/settings/security',
   }
 }

@@ -32,7 +32,7 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 - **Codes** (`email-code.ts`, table `email_codes`): six digits, ten minutes, five tries, good once, and only in the session that asked and for the purpose it asked for (starting or finishing). Stored as an HMAC under a key from `AUTH_SECRET`, because every six-digit code can be tried against a plain hash.
 - **No warning, no reset.** `prepareReset` writes the row down not started, the warning email is sent, and only when the provider has taken it does `startReset` begin the 72 hours. Otherwise the row is dropped. Signed-in devices see `ResetNotice` in the app layout and get a push.
 - **Finishing** needs a new emailed code once the wait is over, and is possible for 7 days. After that the reset has lapsed. Nothing runs on a timer: the times are read when somebody comes back.
-- **`finishReset` is one statement**, all or nothing: the code is spent, every passkey, app and recovery code goes, every session ends, every calendar connection and connected app goes, and `users.must_set_up_mfa` is set. Sign-ins, events, goals and history stay. The grants at Google are revoked afterwards, in the background, with the tokens the statement answered.
+- **`finishReset` is one statement**, all or nothing: the code is spent, every passkey, app and recovery code goes, every session and notification subscription ends, every calendar connection and connected app goes, and `users.must_set_up_mfa` is set. Sign-ins, events, goals and history stay. The grants at Google are revoked afterwards, in the background, with the tokens the statement answered.
 - **After it, only `/login/setup` opens.** `must_set_up_mfa` makes every session of that person pending until a passkey or a confirmed app exists, and the statement that adds one clears it. `openSession().mustSetUp` says so.
 
 **Cancelling:**
@@ -41,7 +41,7 @@ Read the core in `AGENTS.md` first, then `docs/agents/auth-and-google.md` for th
 - **A signed-in device** can cancel if it passed its second step in the last 15 minutes, else it is sent to confirm first.
 - **Passing the second step at sign-in cancels too:** whoever did has not lost it. It counts as that device cancelling. A confirmation (`/login/verify` for someone already in) does not cancel.
 - **Every cancel is emailed** to the account's address, and names the device.
-- **Three cancels from devices lock devices out**, so that a stolen signed-in device cannot stop its owner for ever. They are counted over the 10 days before a reset opens, which is the longest a reset can live (72 hours and 7 days), and the answer is fixed on the row when it opens (`device_cancel_allowed`). While it is false only the emailed link cancels, passing the second step does not, and the notice says so.
+- **Three cancels from devices lock devices out**, so that a stolen signed-in device cannot stop its owner for ever. They are counted over the 10 days before a reset opens, which is the longest a reset can live (72 hours and 7 days), and the answer is fixed on the row when it opens (`device_cancel_allowed`). While it is false only the emailed link cancels, passing the second step does not, and the notice, the push and `/login/reset` say so.
 
 ## Limits
 

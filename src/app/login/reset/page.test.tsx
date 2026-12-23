@@ -39,11 +39,14 @@ vi.mock('@/server/mfa/reset-notices', () => ({
 
 type Read = Awaited<ReturnType<typeof openSession>>
 const OWING = { session: { id: 's1', user: { id: 'u1' } }, pending: true, mustSetUp: false } as Read
-const reset = (readyAt: string): NonNullable<Awaited<ReturnType<typeof openResetOf>>> => ({
+const reset = (
+  readyAt: string,
+  deviceCancelAllowed = true,
+): NonNullable<Awaited<ReturnType<typeof openResetOf>>> => ({
   id: 'r1',
   readyAt: new Date(readyAt),
   lapsesAt: new Date('2199-01-08T00:00:00Z'),
-  deviceCancelAllowed: true,
+  deviceCancelAllowed,
 })
 
 beforeEach(() => {
@@ -80,8 +83,18 @@ describe('ResetPage', () => {
     const { container } = render(await ResetPage())
     expect(screen.getByText(/2199-01-01T00:00:00.000Z in Europe\/Paris/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Go back' })).toHaveAttribute('href', '/login/verify')
+    expect(screen.getByText(/sign in with them, and the reset is cancelled\./)).toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('does not promise that signing in cancels it once only the email can', async () => {
+    vi.mocked(openResetOf).mockResolvedValue(reset('2199-01-01T00:00:00Z', false))
+    render(await ResetPage())
+    expect(
+      screen.getByText(/link in the email we sent you\. Signing in does not cancel this one\./),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/and the reset is cancelled/)).not.toBeInTheDocument()
   })
 
   it('finishes it once the wait is over', async () => {

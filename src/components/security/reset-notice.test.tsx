@@ -71,6 +71,18 @@ describe('ResetNotice', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
+  it('says why it could not be cancelled, and looks again', async () => {
+    vi.mocked(cancelMyReset).mockResolvedValue({ error: 'That reset is already over.' })
+    show()
+    await screen.findByRole('alert')
+    vi.mocked(fetchMyReset).mockResolvedValue(null)
+    cancelButton().focus()
+    fireEvent.click(cancelButton())
+    await waitFor(() => expect(screen.queryByRole('region')).not.toBeInTheDocument())
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('That reset is already over.')
+    expect(screen.getByRole('main')).toHaveFocus()
+  })
+
   it('goes to confirm who they are when that was a while ago', async () => {
     vi.mocked(cancelMyReset).mockResolvedValue({ confirm: '/login/verify' })
     show()

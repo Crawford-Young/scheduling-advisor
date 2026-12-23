@@ -44,9 +44,12 @@ describe('the warning', () => {
     const reset = { id: 'r1', readyAt: READY, lapsesAt: READY, deviceCancelAllowed: true }
     expect(resetPush(reset, 'UTC')).toEqual({
       title: 'Your second step is being reset',
-      body: expect.stringContaining('December 26'),
+      body: expect.stringMatching(/Open Cybond and cancel before .*December 26/),
       url: '/settings/security',
     })
+    expect(resetPush({ ...reset, deviceCancelAllowed: false }, 'UTC').body).toContain(
+      'Cancel with the link we emailed you before',
+    )
   })
 })
 

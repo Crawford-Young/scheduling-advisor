@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { openSession, signInWithGoogle, signOut } from '@/auth'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
+import { openResetOf } from '@/server/mfa/reset'
 import { canReset } from '@/server/mfa/reset-notices'
 import VerifyPage, { metadata } from './page'
 
@@ -18,6 +19,10 @@ vi.mock('@/components/login/verify-step', () => ({
 }))
 vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
 vi.mock('@/db', () => ({ db: {} }))
+vi.mock('@/server/mfa/reset', () => ({
+  isReady: ({ readyAt }: { readonly readyAt: Date }) => readyAt <= new Date(),
+  openResetOf: vi.fn(),
+}))
 vi.mock('@/server/mfa/reset-notices', () => ({ canReset: vi.fn() }))
 vi.mock('@/server/mfa/authenticator', () => ({ authenticatorSince: vi.fn() }))
 vi.mock('@/server/mfa/passkeys', () => ({ listPasskeys: vi.fn() }))
@@ -41,6 +46,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(listPasskeys).mockResolvedValue([])
   vi.mocked(authenticatorSince).mockResolvedValue(null)
+  vi.mocked(openResetOf).mockResolvedValue(null)
   reads({})
 })
 
@@ -77,6 +83,17 @@ describe('VerifyPage', () => {
     expect(screen.queryByRole('link', lost)).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['2199-01-01', 'Your reset has started'],
+    ['2020-01-01', 'Finish your reset'],
+  ])('says where a reset stands: ready %s', async (readyAt, name) => {
+    vi.mocked(canReset).mockReturnValue(true)
+    vi.mocked(openResetOf).mockResolvedValue({ readyAt: new Date(readyAt) } as never)
+    reads({ pending: true })
+    render(await page())
+    expect(screen.getByRole('link', { name })).toHaveAttribute('href', '/login/reset')
+  })
+
   it('passes on whoever proved themselves a moment ago', async () => {
     reads({ startedAt: NOW })
     await expect(page('/goals')).rejects.toThrow('redirect /goals')
@@ -101,7 +118,9 @@ describe('VerifyPage', () => {
     vi.mocked(listPasskeys).mockResolvedValue([{ id: 'p' } as never])
     render(await page('/settings?tab=a&confirmed=1'))
     expect(screen.getByRole('status')).toHaveTextContent('"hasPasskey":true')
-    expect(screen.getByText(/You are changing how your account is opened/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/What you are about to do affects how your account is protected/),
+    ).toBeInTheDocument()
     // Leaving confirms nothing, so the way back is not marked as if it had.
     expect(screen.getByRole('link', { name: 'Not now' })).toHaveAttribute('href', '/settings?tab=a')
   })

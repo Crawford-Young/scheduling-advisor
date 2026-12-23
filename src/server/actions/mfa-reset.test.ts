@@ -316,8 +316,17 @@ describe('cancelling from a device', () => {
     })
   })
 
+  it('says when there is nothing left to cancel', async () => {
+    vi.mocked(resets.cancelFromDevice).mockResolvedValue(null)
+    vi.mocked(resets.openResetOf).mockResolvedValue(null)
+    await expect(cancelMyReset()).resolves.toEqual({
+      error: 'That reset is already over: it was cancelled, finished or ran out.',
+    })
+  })
+
   it('points to the email when it cannot be done here', async () => {
     vi.mocked(resets.cancelFromDevice).mockResolvedValue(null)
+    vi.mocked(resets.openResetOf).mockResolvedValue({ id: 'r1' } as never)
     await expect(cancelMyReset()).resolves.toEqual({
       error: 'It could not be cancelled from here. Use the link in the email we sent you.',
     })
@@ -341,6 +350,14 @@ describe('cancelling with the emailed link', () => {
     await expect(cancelResetByLink('secret')).resolves.toEqual(DEAD)
     await expect(cancelResetByLink(7)).resolves.toEqual(DEAD)
     expect(resets.cancelWithToken).toHaveBeenCalledOnce()
+  })
+
+  it('does not call a link dead when its secret went missing', async () => {
+    await expect(cancelResetByLink('')).resolves.toEqual({
+      error:
+        'Part of this link is missing, so nothing was cancelled. Copy the whole link from the email.',
+    })
+    expect(resets.cancelWithToken).not.toHaveBeenCalled()
   })
 
   it('stops at the limit', async () => {

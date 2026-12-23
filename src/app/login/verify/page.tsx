@@ -16,6 +16,7 @@ import { Button } from '@/lib/ui'
 import { provenAt } from '@/server/mfa/actor'
 import { authenticatorSince } from '@/server/mfa/authenticator'
 import { listPasskeys } from '@/server/mfa/passkeys'
+import { isReady, openResetOf } from '@/server/mfa/reset'
 import { canReset } from '@/server/mfa/reset-notices'
 import { isFresh } from '@/server/mfa/state'
 
@@ -25,7 +26,14 @@ export const metadata: Metadata = {
 }
 
 const STEP_UP =
-  'You are changing how your account is opened or what it is connected to, and it has been a while since you signed in.'
+  'What you are about to do affects how your account is protected, and it has been a while since you signed in.'
+
+/** Where a reset stands, so someone who comes back to finish one finds it. */
+async function lostDeviceLabel(userId: string): Promise<string> {
+  const reset = await openResetOf(userId)
+  if (reset === null) return 'Lost your device and your codes?'
+  return isReady(reset) ? 'Finish your reset' : 'Your reset has started'
+}
 
 interface VerifyPageProps {
   readonly searchParams: Promise<Record<string, string | string[] | undefined>>
@@ -49,6 +57,7 @@ export default async function VerifyPage({
     listPasskeys(session.user.id),
     authenticatorSince(session.user.id),
   ])
+  const lostDevice = pending && canReset(session) ? await lostDeviceLabel(session.user.id) : null
   const hasPasskey = passkeys.length > 0
   const hasAuthenticator = authenticator !== null
   const hasSecondStep = hasPasskey || hasAuthenticator
@@ -69,9 +78,9 @@ export default async function VerifyPage({
         <GoogleAgain target={target} />
       )}
       {pending ? (
-        canReset(session) && (
+        lostDevice !== null && (
           <Button asChild variant="link" className="min-h-11 w-full">
-            <Link href={RESET_PATH}>Lost your device and your codes?</Link>
+            <Link href={RESET_PATH}>{lostDevice}</Link>
           </Button>
         )
       ) : (

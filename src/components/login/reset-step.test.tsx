@@ -12,6 +12,9 @@ vi.mock('@/server/actions/mfa-reset', () => ({
 const { leaveFor } = vi.hoisted(() => ({ leaveFor: vi.fn() }))
 vi.mock('@/lib/use-leaving', () => ({ useLeaving: () => ({ leaving: false, leaveFor }) }))
 
+const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }))
+
 const WORDS = { title: 'Reset it', intro: 'What it does.' }
 
 const press = (name: string): boolean => fireEvent.click(screen.getByRole('button', { name }))
@@ -41,6 +44,7 @@ describe('ResetStep', () => {
     await waitFor(() => expect(leaveFor).toHaveBeenCalledExactlyOnceWith('/login/reset'))
     expect(beginReset).toHaveBeenCalledExactlyOnceWith('123456')
     expect(completeReset).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
   })
 
   it('stays put when the code could not be sent', async () => {
@@ -59,11 +63,19 @@ describe('ResetStep', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('That code did not work.')
     expect(field()).toHaveAccessibleDescription('That code did not work.')
     expect(field()).toHaveAttribute('aria-invalid', 'true')
+    // The reset may have moved on in another tab.
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
     fireEvent.change(field(), { target: { value: '1' } })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     press('Send another code')
     await waitFor(() => expect(field()).toHaveValue(''))
     expect(emailResetCode).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('status')).toHaveTextContent('We sent a new code.')
+    expect(field()).toHaveFocus()
+    fireEvent.change(field(), { target: { value: '000000' } })
+    press('Start the reset')
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
     expect(leaveFor).not.toHaveBeenCalled()
   })
 
@@ -72,15 +84,17 @@ describe('ResetStep', () => {
     const { container } = render(<ResetStep ready {...WORDS} />)
     await askAndType('654321')
     press('Finish the reset')
-    expect(await screen.findByRole('status')).toHaveTextContent('Every device is signed out.')
-    expect(
-      screen.getByRole('heading', { name: 'Your second step was removed' }),
-    ).toBeInTheDocument()
+    const again = await screen.findByRole('link', { name: 'Sign in again' })
+    expect(again).toHaveFocus()
+    expect(again).toHaveAccessibleDescription(
+      /second step was removed\. Every device is signed out/,
+    )
+    expect(screen.getByRole('heading', { name: 'Reset finished' })).toBeInTheDocument()
     expect(screen.queryByText('What it does.')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Go back' })).not.toBeInTheDocument()
     expect(completeReset).toHaveBeenCalledExactlyOnceWith('654321')
     expect(beginReset).not.toHaveBeenCalled()
-    expect(screen.getByRole('link', { name: 'Sign in again' })).toHaveAttribute('href', '/login')
+    expect(again).toHaveAttribute('href', '/login')
     expect(await axe(container)).toHaveNoViolations()
   })
 
@@ -92,5 +106,6 @@ describe('ResetStep', () => {
       'href',
       '/login',
     )
+    expect(refresh).not.toHaveBeenCalled()
   })
 })

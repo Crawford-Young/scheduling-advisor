@@ -61,6 +61,16 @@ const NOT_SENT: Failed = { error: 'The email could not be sent. Try again in a f
 const WRONG_CODE: Failed = {
   error: 'That code did not work. Type the newest one, or ask for another.',
 }
+const LINK_ONLY: Failed = {
+  error: 'It could not be cancelled from here. Use the link in the email we sent you.',
+}
+const ALREADY_OVER: Failed = {
+  error: 'That reset is already over: it was cancelled, finished or ran out.',
+}
+const CUT_SHORT: Failed = {
+  error:
+    'Part of this link is missing, so nothing was cancelled. Copy the whole link from the email.',
+}
 const REFUSED: Readonly<Record<Exclude<RateLimitOutcome, 'ok'>, Failed>> = {
   limited: { error: 'Too many tries. Wait a while and try again.' },
   unavailable: { error: UNAVAILABLE_MESSAGE },
@@ -149,9 +159,7 @@ export async function cancelMyReset(): Promise<Done | Refusal | ConfirmFirst> {
   if (!('user' in actor)) return actor
   const { id: userId } = actor.user
   const cancelled = await cancelFromDevice(userId, actor.id)
-  if (cancelled === null) {
-    return { error: 'It could not be cancelled from here. Use the link in the email we sent you.' }
-  }
+  if (cancelled === null) return (await openResetOf(userId)) === null ? ALREADY_OVER : LINK_ONLY
   const device = deviceLabel((await headers()).get('user-agent'))
   inBackground(userId, () => tellCancelled(userId, cancelled, { device }))
   return DONE
@@ -162,6 +170,7 @@ export async function cancelResetByLink(token: unknown): Promise<Done | Failed> 
   const limit = await cancelLinkLimit()
   if (limit !== 'ok') return REFUSED[limit]
   const typed = typedSchema.safeParse(token)
+  if (typed.data === '') return CUT_SHORT
   const cancelled = typed.success ? await cancelWithToken(typed.data) : null
   if (cancelled === null) {
     return { error: 'This link no longer works. The reset was cancelled, finished or ran out.' }

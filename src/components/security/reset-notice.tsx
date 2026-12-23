@@ -27,16 +27,19 @@ const at = (instant: string): string =>
  */
 export function ResetNotice(): React.JSX.Element | null {
   const [reset, setReset] = useState<Reset | null>(null)
-  const { busy, change } = useSecurityChange()
+  const { busy, change, anchor } = useSecurityChange()
   const latestRequest = useRef(0)
   const lastStarted = useRef(0)
+  const section = useRef<HTMLElement>(null)
 
   const refresh = useCallback((): void => {
     const request = ++latestRequest.current
     lastStarted.current = Date.now()
     // After a failure, what is on screen stays: a failed read is no sign that it ended.
     fetchMyReset().then((next) => {
-      if (request === latestRequest.current) setReset(next)
+      if (request !== latestRequest.current) return
+      if (next === null && section.current?.contains(document.activeElement)) focusMain()
+      setReset(next)
     }, noticeActionError)
   }, [])
 
@@ -55,13 +58,21 @@ export function ResetNotice(): React.JSX.Element | null {
   }, [refresh])
 
   function cancel(): void {
-    change(cancelMyReset, () => {
-      // An answer still on its way was read before this.
-      latestRequest.current += 1
-      setReset(null)
-      focusMain()
-      toast.success('The reset is cancelled.')
-    })
+    change(
+      cancelMyReset,
+      () => {
+        // An answer still on its way was read before this.
+        latestRequest.current += 1
+        setReset(null)
+        focusMain()
+        toast.success('The reset is cancelled.')
+      },
+      (error) => {
+        toast.error(error)
+        // It may be over, or no longer be this device's to cancel.
+        refresh()
+      },
+    )
   }
 
   if (reset === null) return null
@@ -69,6 +80,7 @@ export function ResetNotice(): React.JSX.Element | null {
 
   return (
     <section
+      ref={section}
       aria-label="Security warning"
       className="border-border bg-muted flex shrink-0 flex-col gap-2 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
     >
@@ -83,6 +95,7 @@ export function ResetNotice(): React.JSX.Element | null {
       </p>
       {reset.cancelHere && (
         <Button
+          ref={anchor}
           type="button"
           variant="outline"
           className="min-h-11 shrink-0"

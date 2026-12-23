@@ -148,10 +148,10 @@ test('the emailed link cancels it without signing in, on a press', async ({ page
   await page.goto(link)
   await page.waitForLoadState('networkidle')
   await page.getByRole('button', { name: 'Cancel the reset' }).click()
-  await expect(page.getByRole('main').getByRole('status')).toContainText(
-    'The reset is cancelled.',
-    { timeout: SETTLE_TIMEOUT_MS },
-  )
+  await expect(page.getByRole('main').getByText('The reset is cancelled.')).toBeVisible({
+    timeout: SETTLE_TIMEOUT_MS,
+  })
+  await expect(page.getByRole('link', { name: 'Open Cybond' })).toBeFocused()
   expect(await newest(userId, CANCELLED_SUBJECT)).toContain('with the link we emailed you')
   expect(await endResetWait(userId)).toBe(0)
 })

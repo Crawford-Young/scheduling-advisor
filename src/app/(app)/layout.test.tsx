@@ -55,7 +55,9 @@ vi.mock('@/components/chat/chat-popup', () => ({
 }))
 vi.mock('@/components/feedback/feedback-slot', () => ({ FeedbackSlot: () => null }))
 vi.mock('@/components/reminders/session-reminders', () => ({ SessionReminders: () => null }))
-vi.mock('@/components/security/reset-notice', () => ({ ResetNotice: () => null }))
+vi.mock('@/components/security/reset-notice', () => ({
+  ResetNotice: () => <div data-testid="reset-notice" />,
+}))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
 const storedZoneMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/queries/user-time-zone', () => ({
@@ -149,6 +151,13 @@ describe('AppLayout installable app (cybond-specs#5)', () => {
   it('hands the bootstrap the current VAPID public key, to renew a rotated subscription', async () => {
     await renderLayout()
     expect(screen.getByTestId('pwa-bootstrap')).toHaveAttribute('data-vapid-public-key', 'BAEC_v8')
+  })
+})
+
+describe('AppLayout security', () => {
+  it('has the notice of a running reset on every page', async () => {
+    await renderLayout()
+    expect(screen.getByTestId('reset-notice')).toBeInTheDocument()
   })
 })
 
@@ -330,7 +339,10 @@ describe('AppLayout topbar and shell', () => {
     const line = screen.getByRole('banner').nextElementSibling as HTMLElement
     expect(line).toHaveAttribute('data-quote-line')
     expect(within(line).getByRole('button', { name: /\(Next quote\)$/ })).toBeInTheDocument()
-    expect(line.nextElementSibling).toBe(screen.getByRole('main'))
+    // Between them only the notice of a running reset, which draws nothing without one.
+    const notice = screen.getByTestId('reset-notice')
+    expect(line.nextElementSibling).toBe(notice)
+    expect(notice.nextElementSibling).toBe(screen.getByRole('main'))
   })
 
   it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {
