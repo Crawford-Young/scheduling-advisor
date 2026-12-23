@@ -1344,6 +1344,35 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     expect(sentContext()).toContain(NOTE)
   })
 
+  it('a follow-up refused before it was stored, after an answered question, is no such Retry', async () => {
+    const id = randomUUID()
+    model.plan = [ANSWERED, step(['proposeEvent', SWIM])]
+    await send(QUESTION, 'submit-message', randomUUID())
+    save(SWIM)
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect((await send('another swim', 'submit-message', id)).status).toBe(429)
+
+    expect(outputs(await send('another swim', 'regenerate-message', id))).toEqual([SWIM])
+    expect(sentContext()).toBe('test-context-block')
+  })
+
+  it('cut again after its card: nothing is charged, and the next Retry draws the card again', async () => {
+    const id = randomUUID()
+    const both = [
+      ['proposeEvent', SWIM],
+      ['proposeEvent', LUNCH],
+    ] as const
+    model.plan = [cutAfter(['proposeEvent', SWIM]), step(...both), ABORTED, step(...both), ANSWERED]
+    await send(QUESTION, 'submit-message', id)
+    save(SWIM)
+
+    expect(outputs(await send(QUESTION, 'regenerate-message', id))).toEqual([DONE, LUNCH])
+    expect(charges).not.toHaveBeenCalled()
+
+    expect(outputs(await send(QUESTION, 'regenerate-message', id))).toEqual([DONE, LUNCH])
+    expect(charges).toHaveBeenCalledOnce()
+  })
+
   it('a Retry that asks for a different write draws its card', async () => {
     const id = randomUUID()
     const later = { ...SWIM, start: '09:00', end: '10:00' }

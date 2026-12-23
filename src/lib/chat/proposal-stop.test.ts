@@ -62,6 +62,14 @@ describe('stopAfterProposal', () => {
     expect(stopAfterProposal(stepsEnding({ toolName: 'proposeChanges', output: none }))).toBe(false)
   })
 
+  it('goes on when a change card left out an event already moved to another time', () => {
+    const changes = { cards: [{ action: 'Delete Kite repair' }], notes: [] }
+    const drawn = (leftOut: object) =>
+      stepsEnding({ toolName: 'proposeChanges', output: { ...changes, leftOut } })
+    expect(stopAfterProposal(drawn({ done: ['e1'], moved: ['e2'] }))).toBe(false)
+    expect(stopAfterProposal(drawn({ done: ['e1'], fixed: ['e2'] }))).toBe(true)
+  })
+
   it('stops after a step that drew a measure card', () => {
     expect(
       stopAfterProposal(stepsEnding({ toolName: 'proposeMeasureEntry', output: MEASURE })),

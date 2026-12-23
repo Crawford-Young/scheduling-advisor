@@ -308,7 +308,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     // A Retry of a message refused before it was stored, sent past a question
     // whose reply was cut off. Read before this turn's own row is stored.
     const resentPastQuestion =
-      trigger === 'regenerate-message' && resent === 'unstored' && (await endsOnQuestion())
+      !pastUnanswered &&
+      trigger === 'regenerate-message' &&
+      resent === 'unstored' &&
+      (await endsOnQuestion())
     if (
       resent === 'unstored' &&
       !(await storeUserTurn(conversationId, lastMessage.content, lastMessage.id))

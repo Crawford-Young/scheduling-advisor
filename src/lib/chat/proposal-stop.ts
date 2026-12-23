@@ -16,8 +16,9 @@ import { changeProposalSummaries } from '@/lib/chat/change-proposal'
 // card. The turn stops only when the step drew a card AND no tool in that step
 // answered an error or a refusal (a sibling proposeMeasureEntry `{ error }`, an
 // updateEvent/deleteEvent refusal, a tool that threw): then the model gets its
-// next step to explain. An already-done answer on a Retry keeps the turn going
-// too, so the model can say what it left out, or propose it another way. Every
+// next step to explain. An already-done answer on a Retry, or an event it left
+// out as moved to another time, keeps the turn going too, so the model can say
+// what it left out, or propose it another way. Every
 // tool call in the stopping step still runs and streams, so two proposals in
 // one step both show.
 
@@ -57,11 +58,22 @@ function stepFailed({ toolResults, content }: StoppingStep): boolean {
   )
 }
 
+/** The `proposeChanges` output that left out an event already moved to another time. */
+const movedLeftOutSchema = z.object({
+  leftOut: z.object({ moved: z.array(z.string()).nonempty() }),
+})
+
+/** Whether the model still has something to say or propose beside the step's cards (a Retry only). */
+function leftSomethingOut({ toolResults }: StoppingStep): boolean {
+  return toolResults.some(
+    ({ output }) => isAlreadyDone(output) || movedLeftOutSchema.safeParse(output).success,
+  )
+}
+
 /** `streamText` stop condition: true once the latest step drew a proposal card and nothing failed. */
 export const stopAfterProposal: StopCondition<ToolSet> = ({ steps }) => {
   const last = steps.at(-1)
-  if (last === undefined || !drewCard(last) || stepFailed(last)) return false
-  return !last.toolResults.some(({ output }) => isAlreadyDone(output))
+  return last !== undefined && drewCard(last) && !stepFailed(last) && !leftSomethingOut(last)
 }
 
 /** The fields of a `proposeEvent` output its card names. */
@@ -106,8 +118,8 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
  * nothing), so a typed answer to the card ("make it 10") would reach the model
  * without the proposal, and a reload would show nothing where the card was.
  * The lines follow the order the cards show. A step in which a tool
- * failed names none. Only a Retry's turn goes on past a card it names: when an
- * already-done answer sat beside it.
+ * failed names none. Only a Retry's turn goes on past a card it names
+ * (`leftSomethingOut`).
  */
 export function proposalTrace(steps: readonly ProposalStep[]): string {
   return steps

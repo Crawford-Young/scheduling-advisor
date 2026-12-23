@@ -177,7 +177,7 @@ export function savedEntry(
   if (used >= logged) return null
   answered.set(key, used + 1)
   return alreadyDone(
-    `Already logged: ${contextData(amount)} for ${contextData(measureName)} on ${date}. Propose another like it only if the person asked for more of them than are logged.`,
+    `Already logged: ${contextData(amount)} for ${contextData(measureName)} on ${date}. Propose another like it only if the person asked for more of them than are logged or already on a card in this reply.`,
   )
 }
 

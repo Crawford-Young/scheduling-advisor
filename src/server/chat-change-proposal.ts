@@ -48,6 +48,8 @@ interface Named {
 }
 
 const NO_CHANGE_LEFT = 'No change left to propose.'
+// A move left out as `moved` is still to be made, so the text must not say none is left.
+const NO_CARD_DRAWN = 'No card drawn.'
 const COUNTED_REASONS = [
   'done',
   'moved',
@@ -191,7 +193,7 @@ export async function proposeChatChanges(
     ),
   ]
   if (cards.length === 0) {
-    const text = [NO_CHANGE_LEFT, ...notes].join(' ')
+    const text = [leftOut.moved.length > 0 ? NO_CARD_DRAWN : NO_CHANGE_LEFT, ...notes].join(' ')
     const done = new Set([...leftOut.done, ...leftOut.gone])
     const allDone = items.every(({ ref }) => done.has(ref))
     if (options.retry === undefined || !allDone) return { error: text }

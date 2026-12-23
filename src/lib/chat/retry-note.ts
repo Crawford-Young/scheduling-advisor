@@ -92,7 +92,7 @@ export function formatRetryNote(input: RetryNoteInput): string {
   return [
     'This is a second try at the newest message: the first reply to it was cut off.',
     ...changedSection(input),
-    'Propose only what is missing from what the newest message asks for. If nothing is missing, say what is done.',
+    'Propose only what is missing from what the newest message asks for, each change once: a card already in this reply waits for the person. If nothing is missing, say what is done.',
     'An event the person asked to remove that is not listed anywhere may already be gone.',
   ].join('\n')
 }

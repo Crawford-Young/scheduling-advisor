@@ -568,7 +568,9 @@ describe('proposeChanges on a Retry', () => {
       const output = await onRetry('proposeChanges', moveTo('13:00'))
 
       expect(output).toEqual({ error: expect.stringMatching(/1 event .*another time/) })
-      expect((output as { error: string }).error).not.toContain('already made')
+      const { error } = output as { error: string }
+      expect(error).not.toContain('already made')
+      expect(error).not.toContain('No change left')
     })
 
     it('partial: beside a change still to make, its card names it as left out', async () => {
