@@ -96,7 +96,7 @@ export function ipBucket(raw: string): string {
  * address at all every such caller shares the `unknown` bucket. IPv6 callers
  * are keyed by their /64 (see `ipBucket`).
  */
-export function clientIp(req: Request): string {
+export function clientIp(req: Pick<Request, 'headers'>): string {
   if (process.env.VERCEL === '1') {
     const vercel = req.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()
     if (vercel) return ipBucket(vercel)

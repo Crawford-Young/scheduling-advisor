@@ -1,0 +1,43 @@
+import { openSession } from '@/auth'
+import { verifyPath } from '@/lib/login-callback'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
+import type { OpenSession } from '@/server/auth/session'
+import { isFresh } from './state'
+
+// Who may change the account itself (docs/agents/mfa.md). A plain server-only
+// module, never `'use server'`: the session comes only from `openSession`.
+
+export interface Refusal {
+  readonly error: string
+}
+
+/** The person has to prove who they are again first, on the page at this address. */
+export interface ConfirmFirst {
+  readonly confirm: string
+}
+
+/** Someone with no second step proved who they are when they signed in. */
+export const provenAt = (session: OpenSession): Date => session.mfaPassedAt ?? session.startedAt
+
+/**
+ * The session, if it may add or take away a way of signing in right now: one
+ * that passed its second step in the last few minutes. `returnTo` is the page
+ * the confirmation leads back to.
+ */
+export async function securityActor(
+  returnTo: string,
+): Promise<OpenSession | Refusal | ConfirmFirst> {
+  const { session, pending } = await openSession()
+  if (session === null || pending) return { error: 'Unauthorized' }
+  if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
+  return isFresh(provenAt(session)) ? session : { confirm: verifyPath(returnTo) }
+}
+
+/**
+ * Whether this person must pass their second step again before connecting a
+ * calendar or an outside app. Never asked of someone who has none.
+ */
+export async function mustConfirm(): Promise<boolean> {
+  const { session } = await openSession()
+  return session !== null && session.mfaPassedAt !== null && !isFresh(session.mfaPassedAt)
+}

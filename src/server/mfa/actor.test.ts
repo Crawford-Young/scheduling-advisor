@@ -1,0 +1,88 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { openSession, type OpenRead } from '@/auth'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
+import type { OpenSession } from '@/server/auth/session'
+import { mustConfirm, securityActor } from './actor'
+import { FRESH_MS } from './state'
+
+vi.mock('@/auth', () => ({ openSession: vi.fn() }))
+vi.mock('@/db', () => ({ db: {} }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
+
+const ago = (ms: number): Date => new Date(Date.now() - ms)
+const STALE = FRESH_MS + 1000
+const RECENT = 1000
+
+function session(over: Partial<OpenSession> = {}): OpenSession {
+  return {
+    id: 's1',
+    startedAt: ago(RECENT),
+    mfaPassedAt: null,
+    user: {
+      id: 'u1',
+      name: null,
+      email: 'a@example.com',
+      emailVerified: true,
+      image: null,
+      plan: null,
+    },
+    ...over,
+  }
+}
+
+const read = (over: Partial<OpenRead>): void => {
+  vi.mocked(openSession).mockResolvedValue({ session: session(), pending: false, ...over })
+}
+
+beforeEach(() => {
+  vi.mocked(checkRateLimit).mockReset().mockResolvedValue('ok')
+  read({})
+})
+
+describe('securityActor', () => {
+  it('is nobody when signed out, or with the second step still to pass', async () => {
+    read({ session: null })
+    await expect(securityActor('/settings/security')).resolves.toEqual({ error: 'Unauthorized' })
+    read({ pending: true })
+    await expect(securityActor('/settings/security')).resolves.toEqual({ error: 'Unauthorized' })
+    expect(checkRateLimit).not.toHaveBeenCalled()
+  })
+
+  it('stops at the shared limit', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue('limited')
+    await expect(securityActor('/settings/security')).resolves.toEqual({
+      error: 'Too many requests',
+    })
+  })
+
+  it('lets a fresh sign-in through when there is no second step', async () => {
+    await expect(securityActor('/settings/security')).resolves.toMatchObject({ id: 's1' })
+  })
+
+  it('goes by the second step, not the sign-in, once there is one', async () => {
+    read({ session: session({ startedAt: ago(STALE), mfaPassedAt: ago(RECENT) }) })
+    await expect(securityActor('/settings/security')).resolves.toMatchObject({ id: 's1' })
+    read({ session: session({ mfaPassedAt: ago(STALE) }) })
+    await expect(securityActor('/settings/security')).resolves.toEqual({
+      confirm: '/login/verify?callbackUrl=%2Fsettings%2Fsecurity',
+    })
+  })
+
+  it('asks an old sign-in with no second step to confirm too', async () => {
+    read({ session: session({ startedAt: ago(STALE) }) })
+    await expect(securityActor('/settings/security')).resolves.toHaveProperty('confirm')
+  })
+})
+
+describe('mustConfirm', () => {
+  it.each([
+    ['nobody', null, false],
+    ['no second step, however old the sign-in', session({ startedAt: ago(STALE) }), false],
+    ['a second step just passed', session({ mfaPassedAt: ago(RECENT) }), false],
+    ['a second step passed a while ago', session({ mfaPassedAt: ago(STALE) }), true],
+  ])('%s', async (_name, value, expected) => {
+    read({ session: value })
+    await expect(mustConfirm()).resolves.toBe(expected)
+  })
+})

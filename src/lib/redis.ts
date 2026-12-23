@@ -196,3 +196,35 @@ export const clientErrorsRatelimit = new Ratelimit({
   // Off: the identifier carries a client IP, kept out of Upstash analytics.
   analytics: false,
 })
+
+// The second step (docs/agents/mfa.md). Which of these refuse when the limiter
+// is down is decided with their callers (src/server/mfa/limits.ts).
+
+const MFA_TRIES_PER_ACCOUNT = 5
+const MFA_TRIES_PER_IP = 30
+
+/** Typed codes, per account; authenticator and recovery codes count apart. */
+export const mfaAccountRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(MFA_TRIES_PER_ACCOUNT, '15 m'),
+  prefix: 'ratelimit:mfa-account',
+  analytics: false,
+})
+
+/** Typed codes from one IP, whichever account. */
+export const mfaIpRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(MFA_TRIES_PER_IP, '15 m'),
+  prefix: 'ratelimit:mfa-ip',
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
+})
+
+/** Passkey requests and answers, per IP: each writes or ends a stored challenge. */
+export const passkeyRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(30, '1 m'),
+  prefix: 'ratelimit:passkey',
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
+})

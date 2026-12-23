@@ -1,0 +1,136 @@
+'use server'
+
+import { auth, signOut } from '@/auth'
+import { deviceLabel } from '@/lib/device-label'
+import { passkeyRegistrationSchema } from '@/lib/schemas/passkey'
+import {
+  confirmAuthenticator,
+  removeAuthenticator,
+  startAuthenticator,
+  type AuthenticatorSetup,
+} from '@/server/mfa/authenticator'
+import { securityActor, type ConfirmFirst, type Refusal } from '@/server/mfa/actor'
+import { signOutDevice, signOutEverywhere } from '@/server/mfa/devices'
+import {
+  finishPasskeyRegistration,
+  removePasskey,
+  startPasskeyRegistration,
+} from '@/server/mfa/passkeys'
+import { replaceRecoveryCodes, type Added } from '@/server/mfa/statements'
+import { sessionUserId } from '@/server/session-user'
+import type { PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/server'
+import { revalidatePath } from 'next/cache'
+import { headers } from 'next/headers'
+import { z } from 'zod'
+
+// Settings → Security (docs/agents/mfa.md). Whatever changes how the account
+// is signed in to asks `securityActor`, which also wants a recent proof of who
+// this is. Signing a device out needs none: it only ever takes access away.
+
+const PAGE = '/settings/security'
+const MAX_CODE_LENGTH = 64
+
+type Answer<T> = T | Refusal | ConfirmFirst
+
+const idSchema = z.string().min(1).max(255)
+const codeSchema = z.string().max(MAX_CODE_LENGTH)
+
+export async function startAddingPasskey(): Promise<
+  Answer<{ readonly options: PublicKeyCredentialCreationOptionsJSON }>
+> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  const options = await startPasskeyRegistration(actor.user.id, actor.user.email)
+  return options === null
+    ? { error: 'You have as many passkeys as you can. Remove one first.' }
+    : { options }
+}
+
+export async function addPasskey(answer: unknown): Promise<Answer<Added>> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  const parsed = passkeyRegistrationSchema.safeParse(answer)
+  const added = parsed.success
+    ? await finishPasskeyRegistration(
+        actor.user.id,
+        actor.id,
+        parsed.data,
+        deviceLabel((await headers()).get('user-agent')),
+      )
+    : null
+  if (added === null) return { error: 'That passkey was not added. Try again.' }
+  revalidatePath(PAGE)
+  return added
+}
+
+export async function deletePasskey(
+  passkeyId: unknown,
+): Promise<Answer<{ readonly removed: true }>> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  const id = z.uuid().safeParse(passkeyId)
+  if (!id.success) return { error: 'Invalid passkey' }
+  await removePasskey(actor.user.id, id.data)
+  revalidatePath(PAGE)
+  return { removed: true }
+}
+
+export async function startAddingAuthenticator(): Promise<Answer<AuthenticatorSetup>> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  return startAuthenticator(actor.user.id, actor.user.email)
+}
+
+export async function addAuthenticator(code: unknown): Promise<Answer<Added>> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  const typed = codeSchema.safeParse(code)
+  const added = typed.success
+    ? await confirmAuthenticator(actor.user.id, actor.id, typed.data)
+    : null
+  if (added === null) {
+    return { error: 'That code did not work. Type the newest one from the app.' }
+  }
+  revalidatePath(PAGE)
+  return added
+}
+
+export async function deleteAuthenticator(): Promise<Answer<{ readonly removed: true }>> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  await removeAuthenticator(actor.user.id)
+  revalidatePath(PAGE)
+  return { removed: true }
+}
+
+/** Ten new recovery codes. Every earlier one stops working. */
+export async function makeRecoveryCodes(): Promise<
+  Answer<{ readonly recoveryCodes: readonly string[] }>
+> {
+  const actor = await securityActor(PAGE)
+  if (!('user' in actor)) return actor
+  const recoveryCodes = await replaceRecoveryCodes(actor.user.id)
+  if (recoveryCodes === null) {
+    return { error: 'Add a passkey or an authenticator app first.' }
+  }
+  revalidatePath(PAGE)
+  return { recoveryCodes }
+}
+
+/** Signs one of this person's devices out, wherever it is. */
+export async function endDevice(sessionId: unknown): Promise<Refusal | { readonly ended: true }> {
+  const userId = await sessionUserId()
+  if (typeof userId !== 'string') return userId
+  const id = idSchema.safeParse(sessionId)
+  if (!id.success) return { error: 'Invalid device' }
+  await signOutDevice(userId, id.data)
+  revalidatePath(PAGE)
+  return { ended: true }
+}
+
+/** Signs every device out, this one too, then shows the sign-in page. */
+export async function endEveryDevice(): Promise<never> {
+  const session = await auth()
+  if (session !== null) await signOutEverywhere(session.user.id)
+  return signOut()
+}

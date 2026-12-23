@@ -12,6 +12,8 @@ import { ROOT, TEST_FILE, allFiles, descendants, parse } from './support/source-
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   'src/app/login/page.tsx': ['openSession'],
   'src/app/page.tsx': ['openSession'],
+  'src/server/actions/sign-in-mfa.ts': ['openPasskeySession', 'openSession'],
+  'src/server/mfa/actor.ts': ['openSession'],
 }
 
 const GUARDED = ['openPasskeySession', 'openSession'] as const

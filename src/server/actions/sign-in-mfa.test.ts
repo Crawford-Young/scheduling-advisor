@@ -1,0 +1,160 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { openPasskeySession, openSession } from '@/auth'
+import { acceptAuthenticatorCode } from '@/server/mfa/authenticator'
+import { codeLimit, passkeyLimit } from '@/server/mfa/limits'
+import {
+  finishPasskeyCheck,
+  finishPasskeySignIn,
+  startPasskeyCheck,
+  startPasskeySignIn,
+} from '@/server/mfa/passkeys'
+import { spendRecoveryCode } from '@/server/mfa/statements'
+import {
+  askForMyPasskey,
+  askForPasskey,
+  passWithCode,
+  passWithPasskey,
+  passWithRecoveryCode,
+  signInWithPasskey,
+} from './sign-in-mfa'
+
+vi.mock('@/auth', () => ({ openSession: vi.fn(), openPasskeySession: vi.fn() }))
+vi.mock('@/lib/redis', () => ({ ratelimit: {} }))
+vi.mock('@/server/mfa/authenticator', () => ({ acceptAuthenticatorCode: vi.fn() }))
+vi.mock('@/server/mfa/limits', () => ({ codeLimit: vi.fn(), passkeyLimit: vi.fn() }))
+vi.mock('@/server/mfa/passkeys', () => ({
+  finishPasskeyCheck: vi.fn(),
+  finishPasskeySignIn: vi.fn(),
+  startPasskeyCheck: vi.fn(),
+  startPasskeySignIn: vi.fn(),
+}))
+vi.mock('@/server/mfa/statements', () => ({ spendRecoveryCode: vi.fn() }))
+
+const OPTIONS = { challenge: 'abc' }
+const ANSWER = {
+  id: 'YWJj',
+  rawId: 'YWJj',
+  type: 'public-key',
+  clientExtensionResults: {},
+  response: { clientDataJSON: 'YQ', authenticatorData: 'Yg', signature: 'Yw' },
+}
+const TOO_MANY = { error: 'Too many tries. Wait a few minutes and try again.' }
+const DOWN = { error: 'Service unavailable, try again' }
+const SIGNED_OUT = { error: 'Your sign-in ended. Sign in again.' }
+
+const signedOut = (): void => {
+  vi.mocked(openSession).mockResolvedValue({ session: null, pending: false })
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  // The second step is still to pass: exactly who these actions are for.
+  vi.mocked(openSession).mockResolvedValue({
+    session: { id: 's1', user: { id: 'u1' } },
+    pending: true,
+  } as Awaited<ReturnType<typeof openSession>>)
+  vi.mocked(passkeyLimit).mockResolvedValue('ok')
+  vi.mocked(codeLimit).mockResolvedValue('ok')
+  vi.mocked(startPasskeySignIn).mockResolvedValue(OPTIONS)
+  vi.mocked(startPasskeyCheck).mockResolvedValue(OPTIONS)
+})
+
+describe('signing in with a passkey', () => {
+  it('asks for any passkey, then signs in the owner of the one that answered', async () => {
+    signedOut()
+    await expect(askForPasskey()).resolves.toEqual({ options: OPTIONS })
+    vi.mocked(finishPasskeySignIn).mockResolvedValue('u7')
+    await expect(signInWithPasskey(ANSWER)).resolves.toEqual({ passed: true })
+    expect(openPasskeySession).toHaveBeenCalledExactlyOnceWith('u7')
+  })
+
+  it('opens nothing for a refused or malformed answer', async () => {
+    vi.mocked(finishPasskeySignIn).mockResolvedValue(null)
+    const refused = { error: 'That passkey did not work. Try again.' }
+    await expect(signInWithPasskey(ANSWER)).resolves.toEqual(refused)
+    vi.mocked(finishPasskeySignIn).mockClear()
+    await expect(signInWithPasskey({ id: 1 })).resolves.toEqual(refused)
+    expect(finishPasskeySignIn).not.toHaveBeenCalled()
+    expect(openPasskeySession).not.toHaveBeenCalled()
+  })
+
+  it('stops at the limit before it does anything', async () => {
+    vi.mocked(passkeyLimit).mockResolvedValue('limited')
+    await expect(askForPasskey()).resolves.toEqual(TOO_MANY)
+    await expect(signInWithPasskey(ANSWER)).resolves.toEqual(TOO_MANY)
+    expect(startPasskeySignIn).not.toHaveBeenCalled()
+    expect(finishPasskeySignIn).not.toHaveBeenCalled()
+  })
+})
+
+describe('passing the second step with a passkey', () => {
+  it('asks for one of their own and passes this session', async () => {
+    await expect(askForMyPasskey()).resolves.toEqual({ options: OPTIONS })
+    expect(startPasskeyCheck).toHaveBeenCalledExactlyOnceWith('u1')
+    vi.mocked(finishPasskeyCheck).mockResolvedValue(true)
+    await expect(passWithPasskey(ANSWER)).resolves.toEqual({ passed: true })
+    expect(finishPasskeyCheck).toHaveBeenCalledExactlyOnceWith('u1', 's1', ANSWER)
+  })
+
+  it('refuses when they have none, or the answer is wrong or malformed', async () => {
+    const refused = { error: 'That passkey did not work. Try again.' }
+    vi.mocked(startPasskeyCheck).mockResolvedValue(null)
+    await expect(askForMyPasskey()).resolves.toEqual(refused)
+    vi.mocked(finishPasskeyCheck).mockResolvedValue(false)
+    await expect(passWithPasskey(ANSWER)).resolves.toEqual(refused)
+    await expect(passWithPasskey('nope')).resolves.toEqual(refused)
+    expect(finishPasskeyCheck).toHaveBeenCalledTimes(1)
+  })
+
+  it('needs an open session, and stops at the limit', async () => {
+    vi.mocked(passkeyLimit).mockResolvedValue('limited')
+    await expect(askForMyPasskey()).resolves.toEqual(TOO_MANY)
+    await expect(passWithPasskey(ANSWER)).resolves.toEqual(TOO_MANY)
+    signedOut()
+    await expect(askForMyPasskey()).resolves.toEqual(SIGNED_OUT)
+    await expect(passWithPasskey(ANSWER)).resolves.toEqual(SIGNED_OUT)
+    expect(finishPasskeyCheck).not.toHaveBeenCalled()
+  })
+})
+
+describe.each([
+  {
+    kind: 'authenticator' as const,
+    pass: passWithCode,
+    accept: vi.mocked(acceptAuthenticatorCode),
+    refused: { error: 'That code did not work. Type the newest one from the app.' },
+  },
+  {
+    kind: 'recovery' as const,
+    pass: passWithRecoveryCode,
+    accept: vi.mocked(spendRecoveryCode),
+    refused: { error: 'That recovery code did not work. Each one works once.' },
+  },
+])('passing the second step with a typed $kind code', ({ kind, pass, accept, refused }) => {
+  it('passes this session', async () => {
+    accept.mockResolvedValue(true)
+    await expect(pass('123456')).resolves.toEqual({ passed: true })
+    expect(codeLimit).toHaveBeenCalledExactlyOnceWith(kind, 'u1')
+    expect(accept).toHaveBeenCalledExactlyOnceWith('u1', 's1', '123456')
+  })
+
+  it('refuses a wrong one, and one that is not a short text, each costing a try', async () => {
+    accept.mockResolvedValue(false)
+    await expect(pass('000000')).resolves.toEqual(refused)
+    await expect(pass(123456)).resolves.toEqual(refused)
+    await expect(pass('1'.repeat(65))).resolves.toEqual(refused)
+    expect(accept).toHaveBeenCalledTimes(1)
+    expect(codeLimit).toHaveBeenCalledTimes(3)
+  })
+
+  it('checks no code past the limit, with the limiter down, or signed out', async () => {
+    vi.mocked(codeLimit).mockResolvedValueOnce('limited')
+    await expect(pass('123456')).resolves.toEqual(TOO_MANY)
+    vi.mocked(codeLimit).mockResolvedValueOnce('unavailable')
+    await expect(pass('123456')).resolves.toEqual(DOWN)
+    signedOut()
+    await expect(pass('123456')).resolves.toEqual(SIGNED_OUT)
+    expect(accept).not.toHaveBeenCalled()
+  })
+})
