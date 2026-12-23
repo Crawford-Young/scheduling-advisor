@@ -497,7 +497,7 @@ export function ChatSurface({
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
     unsentRef.current = null
-    const turn = async (): Promise<void> => {
+    const answerAgain = async (): Promise<void> => {
       if (savesRef.current.size > 0) {
         setRetryHeld(true)
         while (savesRef.current.size > 0) await Promise.allSettled(savesRef.current)
@@ -507,7 +507,7 @@ export function ChatSurface({
       }
       await regenerate()
     }
-    void runTurn(turn, true).catch(reportError)
+    void runTurn(answerAgain, true).catch(reportError)
   }, [regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
