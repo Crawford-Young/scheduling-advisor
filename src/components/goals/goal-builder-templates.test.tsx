@@ -134,11 +134,11 @@ describe('GoalBuilder: starting from templates', () => {
     const user = setup()
     const blank = startFrom().getByRole('button', { name: 'Start blank' })
     const marathon = startFrom().getByRole('button', { name: 'Marathon' })
-    expect(blank).toHaveClass('bg-accent-subtle', 'border-accent')
+    expect(blank).toHaveClass('bg-accent-subtle', 'border-accent-text')
     expect(marathon).not.toHaveClass('bg-accent-subtle')
     expect(marathon).not.toHaveClass('hover:bg-accent')
     await pick(user, 'Marathon')
-    expect(marathon).toHaveClass('bg-accent-subtle', 'border-accent')
+    expect(marathon).toHaveClass('bg-accent-subtle', 'border-accent-text')
     expect(blank).not.toHaveClass('bg-accent-subtle')
   })
 

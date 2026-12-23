@@ -132,7 +132,7 @@ export function AddFriendDialog({
         />
         <div className="min-h-24 space-y-1">
           {isSearching && <p className="text-muted-foreground text-sm">Searching…</p>}
-          {showEmpty && <EmptyPanel icon={SearchX} title="No people found." className="py-5" />}
+          {showEmpty && <EmptyPanel icon={SearchX} title="No people found." className="py-4" />}
           {!isSearching &&
             visibleResults.map((user) => (
               <ResultRow

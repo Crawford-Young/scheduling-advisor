@@ -387,23 +387,28 @@ describe('EventCard — one entry at every width (#802)', () => {
     expect(screen.getAllByRole('button', { name: 'Edit event: Dentist' })).toHaveLength(1)
   })
 
+  it('fills the progress track with a step that shows on a card in both themes', () => {
+    renderCard(seriesTableRow())
+    expect(screen.getByRole('progressbar')).toHaveClass('bg-border')
+  })
+
   it.each([
     ['a series', seriesTableRow()],
     ['a one-off', eventTableRow()],
-  ])('lays %s out as one row from sm: title, timing, progress, switch, actions', (_, row) => {
+  ])('lays %s out as one row from lg: title, timing, progress, switch, actions', (_, row) => {
     renderCard(row)
-    expect(card()).toHaveClass('grid', 'sm:items-center')
+    expect(card()).toHaveClass('grid', 'lg:items-center')
     const title = within(card()).getByRole('heading').closest('[data-part]')
     const timing = card().querySelector('[data-part="meta"]')
     const progress = card().querySelector('[data-part="tracking"]')
     const toggle = screen.getByRole('switch').closest('[data-part]')
     const actions = card().querySelector('[data-part="actions"]')
-    expect(title).toHaveClass('sm:col-start-1', 'sm:row-start-1')
-    expect(timing).toHaveClass('sm:col-start-2', 'sm:row-start-1')
-    expect(progress).toHaveClass('sm:col-start-3', 'sm:row-start-1')
-    expect(toggle).toHaveClass('sm:col-start-4', 'sm:row-start-1')
+    expect(title).toHaveClass('lg:col-start-1', 'lg:row-start-1')
+    expect(timing).toHaveClass('lg:col-start-2', 'lg:row-start-1')
+    expect(progress).toHaveClass('lg:col-start-3', 'lg:row-start-1')
+    expect(toggle).toHaveClass('lg:col-start-4', 'lg:row-start-1')
     // A fixed actions column, so two and three buttons line up across rows.
-    expect(actions).toHaveClass('sm:col-start-5', 'sm:row-start-1', 'sm:w-33')
+    expect(actions).toHaveClass('lg:col-start-5', 'lg:row-start-1', 'lg:w-33')
   })
 })
 

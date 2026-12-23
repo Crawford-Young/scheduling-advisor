@@ -183,7 +183,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                   {row.title ?? UNTITLED}
                 </Link>
               </TableCell>
-              <TableCell className={cn(CELL, 'font-mono whitespace-nowrap tabular-nums')}>
+              <TableCell className={cn(CELL, 'whitespace-nowrap tabular-nums sm:font-mono')}>
                 {formatDate(row.updatedAt)}
               </TableCell>
               {/* w-full + max-w-0: Preview takes the free width and truncates in it. */}

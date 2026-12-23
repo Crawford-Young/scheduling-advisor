@@ -134,7 +134,8 @@ describe('EventsList — groups', () => {
   it('draws each group as a card', () => {
     render(<EventsList {...props()} />)
     for (const heading of screen.getAllByRole('heading', { level: 2 })) {
-      expect(heading.closest('section')).toHaveClass('bg-card', 'rounded-xl', 'border')
+      expect(heading.closest('section')).toHaveClass('bg-card', 'rounded-xl', 'border', 'shadow')
+      expect(within(heading).getByRole('button')).toHaveClass('dark:hover:bg-border')
     }
   })
 
@@ -335,7 +336,9 @@ describe('EventsList — Past', () => {
     expect(announced()).toEqual(['Loading past events…'])
     // Placeholder rows stand in for the entries, beside the sr-only sentence.
     const status = screen.getByText('Loading past events…').parentElement
-    expect(status?.querySelectorAll('div').length).toBeGreaterThan(1)
+    const rows = [...(status?.querySelectorAll('div') ?? [])]
+    expect(rows.length).toBeGreaterThan(1)
+    for (const row of rows) expect(row).toHaveClass('h-14', 'bg-border')
   })
 })
 

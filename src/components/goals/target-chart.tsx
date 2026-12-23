@@ -303,7 +303,7 @@ function ChartTable({ label, chart }: TargetChartProps): React.JSX.Element {
   const cell = 'px-2 py-1 text-left'
   return (
     <div className="overflow-x-auto">
-      <table className="w-full font-mono text-sm tabular-nums">
+      <table className="w-full text-sm tabular-nums">
         <caption className="sr-only">{label}</caption>
         <thead>
           <tr className="border-b">
@@ -323,8 +323,8 @@ function ChartTable({ label, chart }: TargetChartProps): React.JSX.Element {
         <tbody>
           {chart.points.map((p, i) => (
             <tr key={`${p.start}-${i}`} className="border-b last:border-0">
-              <td className={cell}>{p.label}</td>
-              <td className={cell}>{p.value}</td>
+              <td className={cn(cell, 'font-mono')}>{p.label}</td>
+              <td className={cn(cell, 'font-mono')}>{p.value}</td>
               {judged && <td className={cell}>{resultText(chart, p)}</td>}
             </tr>
           ))}

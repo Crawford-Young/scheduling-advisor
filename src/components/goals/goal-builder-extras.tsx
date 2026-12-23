@@ -26,7 +26,7 @@ interface TemplatePickerProps {
 // The outline variant's solid hover would make an unpicked pill look picked.
 const PILL_CLASS = 'hover:bg-surface-raised hover:text-foreground'
 const PICKED_CLASS =
-  'bg-accent-subtle text-accent-text border-accent hover:bg-accent-subtle hover:text-accent-text hover:border-accent-text'
+  'bg-accent-subtle text-accent-text border-accent-text hover:bg-accent-subtle hover:text-accent-text hover:border-accent-text'
 
 /** Templates as toggle buttons: any number combine; "Start blank" clears the form. */
 export function TemplatePicker({

@@ -93,7 +93,8 @@ export function TemplateList({
   const attempt = React.useRef(0)
   const rootRef = React.useRef<HTMLDivElement>(null)
   // Focus to land once the list has re-rendered: a template id's Rename button, or the empty
-  // panel's wrapper. Every change that sets it also changes state, so the effect after that render runs it.
+  // panel's wrapper. Every change that sets it also changes state, so the effect after that
+  // render runs it.
   const focusTarget = React.useRef<string | null>(null)
 
   React.useEffect(() => {

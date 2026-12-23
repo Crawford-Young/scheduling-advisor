@@ -6,6 +6,11 @@
 /* Import component library design tokens (CSS variables for colors, radius, etc.) */
 @import '@crawfordyoung/ui/styles.css';
 
+/* The library names a generic mono stack; layout.tsx loads Geist Mono. */
+@theme inline {
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
 /* Route + reveal view transitions — motion.md §3/§5. Library styles.css sets
    the 600ms hero default for the splash morph; routes override to base. */
 @supports (view-transition-name: none) {

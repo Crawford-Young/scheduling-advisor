@@ -75,10 +75,10 @@ function CardShell({
   return (
     // The first entry drops its top padding: the group heading's 44px toggle
     // leaves the same 12px under its label (cybond-specs#53).
-    <li className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] sm:items-center sm:gap-x-4">
+    <li className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] lg:items-center lg:gap-x-4">
       <div
         data-part="title"
-        className="col-start-1 row-start-1 min-w-0 sm:col-start-1 sm:row-start-1"
+        className="col-start-1 row-start-1 min-w-0 lg:col-start-1 lg:row-start-1"
       >
         <div className="flex min-w-0 items-center gap-2">
           <ColorDot color={color} />
@@ -87,24 +87,24 @@ function CardShell({
         </div>
         {below}
       </div>
-      <div data-part="switch" className="col-start-2 row-start-1 sm:col-start-4 sm:row-start-1">
+      <div data-part="switch" className="col-start-2 row-start-1 lg:col-start-4 lg:row-start-1">
         {trackSwitch}
       </div>
       <div
         data-part="meta"
-        className="col-span-2 col-start-1 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2 sm:row-start-1"
+        className="col-span-2 col-start-1 row-start-2 min-w-0 lg:col-span-1 lg:col-start-2 lg:row-start-1"
       >
         {meta}
       </div>
       <div
         data-part="tracking"
-        className="col-start-1 row-start-3 min-w-0 sm:col-start-3 sm:row-start-1"
+        className="col-start-1 row-start-3 min-w-0 lg:col-start-3 lg:row-start-1"
       >
         {tracking}
       </div>
       <div
         data-part="actions"
-        className="col-start-2 row-start-3 shrink-0 sm:col-start-5 sm:row-start-1 sm:w-33"
+        className="col-start-2 row-start-3 shrink-0 lg:col-start-5 lg:row-start-1 lg:w-33"
       >
         {actions}
       </div>
@@ -128,7 +128,7 @@ function SeriesEventsToggle({ title, regionId, slot }: SeriesEventsToggleProps):
       // Spelled out: a list of series would otherwise read "Events" many times over.
       aria-label={`Events, ${title}`}
       onClick={slot.onToggle}
-      className="hover:bg-surface-raised focus-visible:ring-ring -mx-2 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm focus-visible:ring-2 focus-visible:outline-none"
+      className="hover:bg-border/60 dark:hover:bg-border focus-visible:ring-ring -mx-2 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm focus-visible:ring-2 focus-visible:outline-none"
     >
       <ChevronDown
         className={cn('size-4 transition-transform', !slot.open && '-rotate-90')}
@@ -194,7 +194,7 @@ function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.J
           )}
         </>
       }
-      tracking={<SeriesTracking row={row} tracked={entry.tracked} className="max-w-48 sm:w-32" />}
+      tracking={<SeriesTracking row={row} tracked={entry.tracked} className="max-w-48 lg:w-32" />}
       actions={<SeriesActions title={series.title} entry={entry} className="shrink-0" />}
       expansion={seriesEvents && <SeriesEventsRegion regionId={regionId} slot={seriesEvents} />}
     />

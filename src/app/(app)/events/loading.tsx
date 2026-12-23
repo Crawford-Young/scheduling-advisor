@@ -48,16 +48,16 @@ export default function EventsLoading(): React.JSX.Element {
                       <div
                         key={entry}
                         data-skeleton="entry"
-                        className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] sm:gap-x-4"
+                        className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] lg:gap-x-4"
                       >
                         <div className="flex min-h-11 min-w-0 items-center gap-2">
                           <Skeleton className="size-3 shrink-0 rounded-full" />
                           <Skeleton className="h-4 flex-1" />
                         </div>
-                        <Skeleton className="h-6 w-11 rounded-full sm:col-start-4 sm:row-start-1" />
-                        <Skeleton className="col-span-2 h-4 w-3/4 sm:col-span-1 sm:col-start-2 sm:row-start-1" />
-                        <Skeleton className="h-2 w-full max-w-48 sm:col-start-3 sm:row-start-1" />
-                        <Skeleton className="h-8 w-24 sm:col-start-5 sm:row-start-1" />
+                        <Skeleton className="h-6 w-11 rounded-full lg:col-start-4 lg:row-start-1" />
+                        <Skeleton className="col-span-2 h-4 w-3/4 lg:col-span-1 lg:col-start-2 lg:row-start-1" />
+                        <Skeleton className="h-2 w-full max-w-48 lg:col-start-3 lg:row-start-1" />
+                        <Skeleton className="h-8 w-24 lg:col-start-5 lg:row-start-1" />
                       </div>
                     ))}
                   </div>
