@@ -986,8 +986,10 @@ test('merges two series after a preview, rolls their past up, and undoes from th
   await expect(week).toHaveCount(2)
   await expect(week.nth(0)).toContainText(`Tuesday: ${MERGE_PAIR_TITLES.laps}`)
   await expect(week.nth(1)).toContainText(`Thursday: ${MERGE_PAIR_TITLES.drills}`)
-  await expect(dialog).toContainText('2 upcoming events move to the merged series.')
-  await expect(dialog).toContainText('1 fixed event moves with them. Merging confirms its move.')
+  await expect(dialog).toContainText('2 upcoming sessions move to the merged series.')
+  await expect(dialog).toContainText(
+    '1 of the moving sessions is fixed. Merging confirms its move.',
+  )
   await expect(dialog).toContainText(
     'Tracking, fixed and gear are each on for the whole merged series',
   )

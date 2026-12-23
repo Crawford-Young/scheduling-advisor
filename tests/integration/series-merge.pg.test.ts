@@ -12,7 +12,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import {
@@ -73,6 +73,9 @@ interface SeedOptions {
   readonly userId?: string
   readonly fixed?: boolean
   readonly sharing?: SeedSharing
+  readonly place?: string
+  readonly color?: string
+  readonly remindMinutesBefore?: number
   /** When the series starts, if not now. */
   readonly anchorStartAt?: Date
 }
@@ -129,6 +132,11 @@ async function seedSeries(title: string, options: SeedOptions): Promise<string> 
       ...options.sharing,
       location: 'North hall',
       description: 'Bring a towel',
+    }),
+    ...(options.place !== undefined && { location: options.place }),
+    ...(options.color !== undefined && { color: options.color }),
+    ...(options.remindMinutesBefore !== undefined && {
+      remindMinutesBefore: options.remindMinutesBefore,
     }),
     ...(options.anchorStartAt && { anchorStartAt: options.anchorStartAt }),
   })
@@ -231,6 +239,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
         moving: pushRows.length + pullRows.length,
         fixedMoving: pushRows.length,
         refusals: [],
+        replaced: { places: [], reminders: [] },
         sharing: {
           visibility: 'private',
           locationVisible: false,
@@ -402,6 +411,89 @@ describe('mergeSeriesFor on Postgres (cybond-specs#57)', () => {
     expect(inserted).toHaveLength(behind.length)
     expect(inserted.every((record) => record.from === pull)).toBe(true)
     expect(await generateEvents(OWNER)).toBe(0)
+  })
+})
+
+describe('the place, colour and reminder a merge replaces on Postgres (cybond-specs#57)', () => {
+  const REMIND_MIN = 10
+  const OTHER_REMIND_MIN = 60
+
+  /** The place, colour and reminder of each of the series' sessions, by title. */
+  async function settingsOf(seriesId: string): Promise<Map<string, unknown[]>> {
+    const rows = await db
+      .select({
+        title: events.title,
+        location: events.location,
+        color: events.color,
+        remindMinutesBefore: events.remindMinutesBefore,
+      })
+      .from(events)
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+    const byTitle = new Map<string, unknown[]>()
+    for (const { title, ...settings } of rows) {
+      const known = byTitle.get(title) ?? []
+      const seen = known.some((value) => JSON.stringify(value) === JSON.stringify(settings))
+      byTitle.set(title, seen ? known : [...known, settings])
+    }
+    return byTitle
+  }
+
+  it('leaves planned and caught-up sessions their own, and gives later ones the base’s', async () => {
+    const push = await seedSeries('Push day', {
+      weekdays: [MONDAY],
+      place: 'North hall',
+      color: 'blue',
+      remindMinutesBefore: REMIND_MIN,
+    })
+    const pull = await seedSeries('Pull day', {
+      weekdays: [TUESDAY],
+      place: 'Pool',
+      color: 'green',
+      remindMinutesBefore: OTHER_REMIND_MIN,
+    })
+    const legs = await seedSeries('Leg day', { weekdays: [FRIDAY], place: 'North hall' })
+    const cut = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
+    await db.delete(events).where(and(eq(events.seriesId, pull), gt(events.startAt, cut)))
+    await db.update(eventSeries).set({ generatedThrough: cut }).where(eq(eventSeries.id, pull))
+
+    const preview = await previewSeriesMergeFor(OWNER, { seriesIds: [legs, pull, push] })
+    expect(preview).toMatchObject({
+      data: {
+        baseTitle: 'Push day',
+        replaced: { places: ['Pull day'], reminders: ['Pull day', 'Leg day'] },
+      },
+    })
+
+    const { id, mergeId } = await merged([legs, pull, push])
+
+    const base = { location: 'North hall', color: 'blue', remindMinutesBefore: REMIND_MIN }
+    const pullOwn = { location: 'Pool', color: 'green', remindMinutesBefore: OTHER_REMIND_MIN }
+    const legsOwn = { location: 'North hall', color: null, remindMinutesBefore: null }
+    expect(await seriesRow(id)).toMatchObject(base)
+    const inserted = await db
+      .select({ eventId: seriesMergeEvents.eventId })
+      .from(seriesMergeEvents)
+      .where(and(eq(seriesMergeEvents.mergeId, mergeId), eq(seriesMergeEvents.kind, 'inserted')))
+    expect(inserted.length).toBeGreaterThan(0)
+    expect(await settingsOf(id)).toEqual(
+      new Map([
+        ['Push day', [base]],
+        ['Pull day', [pullOwn]],
+        ['Leg day', [legsOwn]],
+      ]),
+    )
+
+    // The weeks past the cut again, as the merged series makes its later ones.
+    await db.delete(events).where(eq(events.seriesId, id))
+    await db.update(eventSeries).set({ generatedThrough: cut }).where(eq(eventSeries.id, id))
+    expect(await generateEvents(OWNER)).toBeGreaterThan(0)
+    expect(await settingsOf(id)).toEqual(
+      new Map([
+        ['Push day', [base]],
+        ['Pull day', [base]],
+        ['Leg day', [base]],
+      ]),
+    )
   })
 })
 

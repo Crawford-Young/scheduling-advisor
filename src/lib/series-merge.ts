@@ -215,6 +215,32 @@ export function inWeekOrder<S extends MergeSourceRow>(sources: readonly S[]): S[
   return [...sources].sort((a, b) => firstDay(a) - firstDay(b))
 }
 
+/** The titles of the series whose own setting gives way to the base's, in week order. */
+export interface ReplacedSettings {
+  readonly places: readonly string[]
+  readonly reminders: readonly string[]
+}
+
+/**
+ * Which of `sources`, in week order (`inWeekOrder`), have a place or a
+ * reminder other than the base's (the first one's), which the merged series
+ * takes. A blank place is no place; a null reminder is none, and 0 is one at
+ * the start.
+ */
+export function replacedByBase(
+  sources: readonly Pick<MergeSourceRow, 'title' | 'location' | 'remindMinutesBefore'>[],
+): ReplacedSettings {
+  const base = sources[0]!
+  const placeOf = ({ location }: Pick<MergeSourceRow, 'location'>): string => location?.trim() ?? ''
+  const titles = (rows: typeof sources): string[] => rows.map((row) => row.title)
+  return {
+    places: titles(sources.filter((row) => placeOf(row) !== placeOf(base))),
+    reminders: titles(
+      sources.filter((row) => row.remindMinutesBefore !== base.remindMinutesBefore),
+    ),
+  }
+}
+
 /** A series as `mergeRoots` reads it: the series it was merged into, if any. */
 export interface MergeLink {
   readonly id: string

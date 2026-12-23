@@ -1,7 +1,7 @@
 'use client'
 // Merging series on the Events page (cybond-specs#57): "Merge series" picks two
 // or more series, previews the merged week (its name, each day, the upcoming
-// events that move and how many of them are fixed, or why the merge is
+// sessions that move and how many of them are fixed, or why the merge is
 // refused), then merges with an Undo in its toast. A merged series keeps an
 // "Undo merge" button on its row while its merge can still be undone; that one
 // asks first, as it can come long after the merge. Focus never falls to the
@@ -37,7 +37,13 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { MAX_MERGE_SOURCES, MIN_MERGE_SOURCES, type MergedSharing } from '@/lib/series-merge'
+import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
+import {
+  MAX_MERGE_SOURCES,
+  MIN_MERGE_SOURCES,
+  type MergedSharing,
+  type ReplacedSettings,
+} from '@/lib/series-merge'
 import { weekdayName } from '@/lib/series-pattern-words'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
@@ -65,17 +71,35 @@ const MERGE_SERIES_ATTRIBUTE = 'data-merge-series'
 const UNDO_MERGE_ATTRIBUTE = 'data-undo-merge'
 
 function movingLine(moving: number): string {
-  if (moving === 0) return 'No upcoming events move.'
+  const stay = 'Sessions already done or checked in stay.'
+  if (moving === 0) return `No upcoming sessions move. ${stay}`
   return moving === 1
-    ? '1 upcoming event moves to the merged series.'
-    : `${moving} upcoming events move to the merged series.`
+    ? `1 upcoming session moves to the merged series. ${stay}`
+    : `${moving} upcoming sessions move to the merged series. ${stay}`
 }
 
 function fixedLine(fixed: number): string {
-  if (fixed === 0) return 'No fixed events move.'
+  if (fixed === 0) return 'No fixed sessions move.'
   return fixed === 1
-    ? '1 fixed event moves with them. Merging confirms its move.'
-    : `${fixed} fixed events move with them. Merging confirms their move.`
+    ? '1 of the moving sessions is fixed. Merging confirms its move.'
+    : `${fixed} of the moving sessions are fixed. Merging confirms their move.`
+}
+
+/** Titles as a sentence names them: “A”, “B” and “C”. */
+function titleList(titles: readonly string[]): string {
+  const quoted = titles.map((title) => `“${title}”`)
+  const last = quoted.pop()!
+  return quoted.length === 0 ? last : `${quoted.join(', ')} and ${last}`
+}
+
+/** Which series' place or reminder the base's replaces, or null when none is. */
+function replacedLine({ places, reminders }: ReplacedSettings): string | null {
+  const parts = [
+    ...(places.length > 0 ? [`place on ${titleList(places)}`] : []),
+    ...(reminders.length > 0 ? [`reminder on ${titleList(reminders)}`] : []),
+  ]
+  if (parts.length === 0) return null
+  return `The ${parts.join(' and the ')} ${parts.length === 1 ? 'is' : 'are'} replaced for new sessions.`
 }
 
 function sharingLine(sharing: MergedSharing): string {
@@ -236,6 +260,7 @@ interface PreviewStepProps {
 function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React.JSX.Element {
   const nameId = React.useId()
   const weekId = React.useId()
+  const replaced = replacedLine(preview.replaced)
   return (
     <div className="space-y-4 text-sm">
       <div className="space-y-1">
@@ -262,12 +287,14 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
       <div className="space-y-1">
         <p>{movingLine(preview.moving)}</p>
         <p>{fixedLine(preview.fixedMoving)}</p>
-        <p>Past events and check-ins stay where they are and count toward the merged series.</p>
+        <p>Past sessions and check-ins stay where they are and count toward the merged series.</p>
         <p>{`Colour, place and reminder come from “${preview.baseTitle}”.`}</p>
+        {replaced !== null && <p>{replaced}</p>}
         <p>
           Tracking, fixed and gear are each on for the whole merged series if any of these series
-          has it. If any has a weekly target, the targets add up, and a series without one adds its
-          number of days. Events already planned keep their own tracking and fixed settings.
+          has it. If any has a weekly target, the targets add up (to at most {MAX_WEEKLY_TARGET}),
+          and a series without one adds its number of days. Sessions already planned keep their own
+          colour, place and reminder, and their own tracking and fixed settings.
         </p>
         <p>{sharingLine(preview.sharing)}</p>
       </div>

@@ -38,9 +38,11 @@ import {
   mergeRefusals,
   planMergeUndo,
   planSeriesMerge,
+  replacedByBase,
   suggestedMergeName,
   type MergeDay,
   type MergedSharing,
+  type ReplacedSettings,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
@@ -108,6 +110,8 @@ export interface SeriesMergePreview {
   readonly name: string
   /** The source whose time, length, colour, place and reminder the merge keeps. */
   readonly baseTitle: string
+  /** The sources whose place or reminder is not the base's, which later sessions take. */
+  readonly replaced: ReplacedSettings
   readonly days: readonly MergeDay[]
   /** Who sees the merged series' events: the strictest source's sharing. */
   readonly sharing: MergedSharing
@@ -269,6 +273,7 @@ export async function previewSeriesMergeFor(
     data: {
       name,
       baseTitle: sources[0]!.title,
+      replaced: replacedByBase(sources),
       days,
       sharing,
       moving: counted!.moving,

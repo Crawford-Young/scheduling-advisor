@@ -5,6 +5,7 @@ import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import { toast } from '@/lib/ui'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
@@ -65,6 +66,7 @@ const PREVIEW: SeriesMergePreview = {
   moving: 3,
   fixedMoving: 1,
   refusals: [],
+  replaced: { places: [], reminders: [] },
   sharing: {
     visibility: 'private',
     locationVisible: false,
@@ -190,7 +192,7 @@ describe('MergeSeriesButton', () => {
     expect(screen.getByRole('checkbox', { name: 'Habit 8' })).toBeEnabled()
   })
 
-  it('previews the name, the merged week and the events that move', async () => {
+  it('previews the name, the merged week and the sessions that move', async () => {
     const user = renderButton()
     const name = await preview(user)
     expect(name).toHaveValue('Gym')
@@ -200,27 +202,71 @@ describe('MergeSeriesButton', () => {
         .getAllByRole('listitem')
         .map((item) => item.textContent),
     ).toEqual(['Monday: Gym push, 6:00 PM · 60m', 'Wednesday: Gym pull, 7:30 AM · 45m'])
-    expect(screen.getByText('3 upcoming events move to the merged series.')).toBeInTheDocument()
     expect(
-      screen.getByText('1 fixed event moves with them. Merging confirms its move.'),
+      screen.getByText(
+        '3 upcoming sessions move to the merged series. Sessions already done or checked in stay.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('1 of the moving sessions is fixed. Merging confirms its move.'),
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        'Past events and check-ins stay where they are and count toward the merged series.',
+        'Past sessions and check-ins stay where they are and count toward the merged series.',
       ),
     ).toBeInTheDocument()
     expect(screen.getByText('Colour, place and reminder come from “Gym push”.')).toBeInTheDocument()
     expect(
       screen.getByText(
         'Tracking, fixed and gear are each on for the whole merged series if any of these series ' +
-          'has it. If any has a weekly target, the targets add up, and a series without one adds ' +
-          'its number of days. Events already planned keep their own tracking and fixed settings.',
+          `has it. If any has a weekly target, the targets add up (to at most ${MAX_WEEKLY_TARGET}), ` +
+          'and a series without one adds its number of days. Sessions already planned keep their ' +
+          'own colour, place and reminder, and their own tracking and fixed settings.',
       ),
     ).toBeInTheDocument()
     expect(
       screen.getByText(`Sharing for upcoming sessions: Private, as in each series. ${KEEPS}`),
     ).toBeInTheDocument()
+    expect(screen.queryByText(/ replaced\.$/)).toBeNull()
+    expect(screen.queryByText(/\bevents?\b/i)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    {
+      places: ['Pull day'],
+      reminders: ['Pull day', 'Leg day'],
+      line: 'The place on “Pull day” and the reminder on “Pull day” and “Leg day” are replaced for new sessions.',
+    },
+    {
+      places: ['Pull day'],
+      reminders: [],
+      line: 'The place on “Pull day” is replaced for new sessions.',
+    },
+    {
+      places: ['Pull day', 'Leg day'],
+      reminders: [],
+      line: 'The place on “Pull day” and “Leg day” is replaced for new sessions.',
+    },
+    {
+      places: [],
+      reminders: ['Leg day'],
+      line: 'The reminder on “Leg day” is replaced for new sessions.',
+    },
+    {
+      places: [],
+      reminders: ['Pull day', 'Leg day', 'Swim'],
+      line: 'The reminder on “Pull day”, “Leg day” and “Swim” is replaced for new sessions.',
+    },
+  ])('names what the first series replaces: $line', async ({ places, reminders, line }) => {
+    vi.mocked(previewSeriesMerge).mockResolvedValue({
+      data: { ...PREVIEW, replaced: { places, reminders } },
+    })
+    const user = renderButton()
+    await preview(user)
+    const base = screen.getByText('Colour, place and reminder come from “Gym push”.')
+    expect(base.nextElementSibling).toHaveTextContent(line)
+    expect(screen.getByText(line)).toBeInTheDocument()
   })
 
   it('says plainly what the merged series shares when the series differ', async () => {
@@ -299,18 +345,24 @@ describe('MergeSeriesButton', () => {
     })
     const user = renderButton(CANDIDATES, true)
     await preview(user)
-    expect(screen.getByText('No upcoming events move.')).toBeInTheDocument()
-    expect(screen.getByText('No fixed events move.')).toBeInTheDocument()
+    expect(
+      screen.getByText('No upcoming sessions move. Sessions already done or checked in stay.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('No fixed sessions move.')).toBeInTheDocument()
     expect(screen.getByText('Monday: Gym push, 18:00 · 60m')).toBeInTheDocument()
   })
 
-  it('counts one upcoming event and several fixed ones in their own words', async () => {
+  it('counts one upcoming session and several fixed ones in their own words', async () => {
     vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
       data: { ...PREVIEW, moving: 1, fixedMoving: 0 },
     })
     const user = renderButton()
     await preview(user)
-    expect(screen.getByText('1 upcoming event moves to the merged series.')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        '1 upcoming session moves to the merged series. Sessions already done or checked in stay.',
+      ),
+    ).toBeInTheDocument()
 
     vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
       data: { ...PREVIEW, moving: 4, fixedMoving: 2 },
@@ -318,7 +370,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Back' }))
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
-      await screen.findByText('2 fixed events move with them. Merging confirms their move.'),
+      await screen.findByText('2 of the moving sessions are fixed. Merging confirms their move.'),
     ).toBeInTheDocument()
   })
 

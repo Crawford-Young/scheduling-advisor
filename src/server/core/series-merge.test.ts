@@ -213,6 +213,29 @@ describe('previewSeriesMergeFor', () => {
     })
   })
 
+  it('names the series whose place or reminder the first in the week replaces', async () => {
+    proxy.respond = ({ sql }) => {
+      if (sql.includes('from "event_series"')) {
+        // Read out of week order: the base is still Monday's.
+        return seriesRows([
+          pull({ location: 'Pool', remindMinutesBefore: 0 }),
+          push({ location: 'Hall gym' }),
+        ])
+      }
+      if (sql.startsWith('select count(*)')) return [[0, 0]]
+      return []
+    }
+
+    const result = await previewSeriesMergeFor(USER, { seriesIds: [PUSH, PULL] })
+
+    expect(result).toMatchObject({
+      data: {
+        baseTitle: 'Gym - push',
+        replaced: { places: ['Gym - pull'], reminders: ['Gym - pull'] },
+      },
+    })
+  })
+
   it('answers Not found when a series is missing or someone else’s', async () => {
     proxy.respond = () => seriesRows([push()])
 

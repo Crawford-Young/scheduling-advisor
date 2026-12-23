@@ -5,6 +5,7 @@ import {
   mergedTargetMatches,
   planMergeUndo,
   planSeriesMerge,
+  replacedByBase,
   suggestedMergeName,
   type MergeSourceRow,
 } from './series-merge'
@@ -482,6 +483,66 @@ describe('planSeriesMerge sharing: the strictest source wins', () => {
       descriptionVisible: true,
       mixed: false,
     })
+  })
+})
+
+describe('replacedByBase', () => {
+  const none = { places: [], reminders: [] }
+  const legs = source({ id: LEGS, title: 'Leg day', weekdays: [FRIDAY] })
+
+  it('names nothing when every place and reminder is the base’s', () => {
+    expect(replacedByBase([push, pull, legs])).toEqual(none)
+  })
+
+  it('names, in week order, each series whose place or reminder is not the base’s', () => {
+    expect(
+      replacedByBase([
+        push,
+        { ...pull, location: 'Pool', remindMinutesBefore: 60 },
+        { ...legs, remindMinutesBefore: 30 },
+      ]),
+    ).toEqual({ places: ['Gym - pull'], reminders: ['Gym - pull', 'Leg day'] })
+  })
+
+  it('compares with the base, not with each other', () => {
+    expect(
+      replacedByBase([
+        push,
+        { ...pull, location: 'Pool', remindMinutesBefore: 60 },
+        { ...legs, location: 'Pool', remindMinutesBefore: 60 },
+      ]),
+    ).toEqual({ places: ['Gym - pull', 'Leg day'], reminders: ['Gym - pull', 'Leg day'] })
+  })
+
+  it('counts a blank place as no place, on either side', () => {
+    expect(
+      replacedByBase([
+        { ...push, location: null },
+        { ...pull, location: '' },
+        { ...legs, location: '  ' },
+      ]),
+    ).toEqual(none)
+    expect(
+      replacedByBase([
+        { ...push, location: ' ' },
+        { ...pull, location: null },
+      ]),
+    ).toEqual(none)
+    expect(replacedByBase([{ ...push, location: '' }, pull]).places).toEqual(['Gym - pull'])
+    expect(replacedByBase([push, { ...pull, location: null }]).places).toEqual(['Gym - pull'])
+  })
+
+  it('tells no reminder from one at the start', () => {
+    const off = { ...push, remindMinutesBefore: null }
+    const atStart = { ...pull, remindMinutesBefore: 0 }
+    expect(replacedByBase([off, atStart]).reminders).toEqual(['Gym - pull'])
+    expect(
+      replacedByBase([
+        { ...push, remindMinutesBefore: 0 },
+        { ...pull, remindMinutesBefore: null },
+      ]).reminders,
+    ).toEqual(['Gym - pull'])
+    expect(replacedByBase([off, { ...pull, remindMinutesBefore: null }]).reminders).toEqual([])
   })
 })
 
