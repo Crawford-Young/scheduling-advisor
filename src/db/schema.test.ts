@@ -253,6 +253,26 @@ describe('series day variants and merges', () => {
     expect(checks).toContain('event_series_day_variants_array')
   })
 
+  it('eventSeries carries a non-null slots list defaulting to empty, checked as an array', () => {
+    expect(eventSeries.slots.name).toBe('slots')
+    expect(eventSeries.slots.notNull).toBe(true)
+    expect(eventSeries.slots.default).toEqual([])
+    const check = getTableConfig(eventSeries).checks.find(
+      (c) => c.name === 'event_series_slots_array',
+    )
+    expect(new PgDialect().sqlToQuery(check!.value)).toEqual({
+      sql: `jsonb_typeof("event_series"."slots") = 'array'`,
+      params: [],
+    })
+  })
+
+  it('events carry the slot they came from, 0 unless another is named', () => {
+    expect(events.seriesSlot.name).toBe('series_slot')
+    expect(events.seriesSlot.getSQLType()).toBe('smallint')
+    expect(events.seriesSlot.notNull).toBe(true)
+    expect(events.seriesSlot.default).toBe(0)
+  })
+
   it('eventSeries points mergedIntoId at another series, unlinked when that one goes', () => {
     expect(eventSeries.mergedIntoId.name).toBe('merged_into_id')
     expect(eventSeries.mergedIntoId.notNull).toBe(false)
