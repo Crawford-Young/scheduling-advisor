@@ -1122,10 +1122,15 @@ describe('repeat / recurrence', () => {
     const group = screen.getByRole('group', { name: 'Repeat days' })
     // 32px pills with a 44px hit area, 12px apart so the overhangs never overlap.
     // The row is 296px: it reaches 4px into the padding to stay one row at 375px.
-    // Below 375px there is no room for that: 8px keeps the week on one row at 360px.
+    // Below 375px, 8px apart with a 40px hit area keeps the week on one row at 360px.
     expect(group).toHaveClass('gap-3', 'max-[374px]:gap-2', 'flex-wrap', '-mr-1')
     for (const pill of within(group).getAllByRole('button')) {
-      expect(pill).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+      expect(pill).toHaveClass(
+        'h-8',
+        'w-8',
+        'max-[374px]:after:size-10',
+        ...HIT_AREA_CLASS.split(' '),
+      )
     }
     expect(within(group).getByRole('button', { name: 'Wednesday' })).toHaveAttribute(
       'aria-pressed',
