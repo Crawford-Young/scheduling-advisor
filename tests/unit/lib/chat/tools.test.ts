@@ -2367,6 +2367,12 @@ describe('buildChatTools (habits model)', () => {
       ).resolves.toEqual(gapError)
     })
 
+    it.each(['UTC', ZONE])('draws the card for 23:00 to 24:00 in %s', async (zone) => {
+      const all = buildChatTools('u1', zone, REQUEST_STARTED_MS, refs, CONFIRM)
+      const late = { ...inGap, start: '23:00', end: '24:00' }
+      await expect(execute(all, 'proposeEvent', late)).resolves.toEqual(late)
+    })
+
     it('refuses before reading a template', async () => {
       vi.mocked(applyCyTemplate).mockReset()
       const all = buildChatTools('u1', ZONE, REQUEST_STARTED_MS, refs, CONFIRM)
@@ -2592,6 +2598,33 @@ describe('buildChatTools (habits model)', () => {
           message: `${date} is not a day on the calendar. Pick a date that exists.`,
         }),
       ])
+    })
+
+    it('accepts an end of 24:00, the next midnight', () => {
+      expect(schema.safeParse({ ...valid, start: '23:00', end: '24:00' }).success).toBe(true)
+    })
+
+    it.each([
+      ['start', '24:00'],
+      ['start', '25:00'],
+      ['start', '09:60'],
+      ['end', '24:01'],
+      ['end', '25:00'],
+      ['end', '09:60'],
+    ])('rejects the %s time %s with a plain message', (field, time) => {
+      const parsed = schema.safeParse({ ...valid, [field]: time })
+      // A bad start also trips `end > start`, so only the clock refusal is asserted.
+      expect(parsed.error?.issues).toContainEqual(
+        expect.objectContaining({
+          path: [field],
+          message: `${time} is not a time of day. Use 00:00 to 23:59, or end "24:00" for midnight.`,
+        }),
+      )
+    })
+
+    it('tells the model how to end at midnight', () => {
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
+      expect(all.proposeEvent.description).toContain('ends at midnight uses end "24:00"')
     })
 
     it('rejects a malformed start time', () => {

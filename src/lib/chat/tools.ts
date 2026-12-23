@@ -31,7 +31,12 @@ import {
 export { CHAT_TOOL_NAMES, type ChatToolName }
 import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
-import { isCalendarDate, skippedProposalTime, skippedTimeMessage } from '@/lib/chat/proposal-date'
+import {
+  dayParts,
+  isCalendarDate,
+  skippedProposalTime,
+  skippedTimeMessage,
+} from '@/lib/chat/proposal-date'
 import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/context-format'
 import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
@@ -199,7 +204,6 @@ function cardForModel(output: unknown, ref: string): JSONValue {
 }
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
-const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
 
 /**
  * The viewer-zone week holding `weekStart`: a bare `YYYY-MM-DD` is a day on
@@ -207,11 +211,9 @@ const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
  * including a day that does not exist (2026-02-30), which would otherwise roll over.
  */
 function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
-  const date = DATE_ONLY.exec(weekStart)
-  if (date !== null) {
-    if (!isCalendarDate(weekStart)) return null
-    const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
-    return zonedWeekBoundsForDay(timeZone, day)
+  const day = dayParts(weekStart)
+  if (day !== null) {
+    return isCalendarDate(weekStart) ? zonedWeekBoundsForDay(timeZone, day) : null
   }
   const instant = new Date(weekStart)
   return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)

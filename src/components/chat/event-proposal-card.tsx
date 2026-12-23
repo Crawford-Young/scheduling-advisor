@@ -284,6 +284,7 @@ export function EventProposalCard({
   // A one-off time the spring change skips in this browser's zone: no create can succeed.
   const [skippedTime, setSkippedTime] = React.useState<string | null>(null)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
+  const denyRef = React.useRef<HTMLButtonElement>(null)
   // Every line this card sends names the proposal (cybond-specs#52).
   const summary = eventCardSummary({ title, date, start, end, recurring: Boolean(recurrence) })
 
@@ -411,6 +412,11 @@ export function EventProposalCard({
     if (overlapDismissed) confirmRef.current?.focus()
   }, [overlapDismissed])
 
+  // A skipped time unmounts the Confirm button just pressed; hand focus to Deny.
+  React.useEffect(() => {
+    if (skippedTime !== null) denyRef.current?.focus()
+  }, [skippedTime])
+
   return (
     <Card className="shadow-sm">
       <CardContent className="pt-4">
@@ -443,6 +449,7 @@ export function EventProposalCard({
                 </Button>
               )}
               <Button
+                ref={denyRef}
                 variant="ghost"
                 size="icon"
                 aria-label={`Deny: ${title}`}

@@ -2,7 +2,7 @@ import { jsonSchema } from 'ai'
 import { z } from 'zod'
 import { proposeMeasureEntryInputSchema } from '@/lib/chat/measure-proposal'
 import { MAX_PROPOSED_CHANGES, proposedRefCount } from '@/lib/chat/change-proposal'
-import { isCalendarDate } from '@/lib/chat/proposal-date'
+import { badTimeMessage, isCalendarDate, isEndTime, isStartTime } from '@/lib/chat/proposal-date'
 
 /**
  * Pure chat tool definitions: each tool's name, description and input schema,
@@ -264,7 +264,7 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   proposeEvent: {
     description:
-      'Propose a calendar event for user approval. ALWAYS use this for calendar events instead of proposeAction/createEvent. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
+      'Propose a calendar event for user approval. ALWAYS use this for calendar events instead of proposeAction/createEvent. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. An event that ends at midnight uses end "24:00". To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
     inputSchema: z
       .object({
         title: z.string().min(1),
@@ -276,8 +276,14 @@ export const CHAT_TOOL_DEFINITIONS = {
             error: (issue) =>
               `${String(issue.input)} is not a day on the calendar. Pick a date that exists.`,
           }),
-        start: z.string().regex(/^\d{2}:\d{2}$/),
-        end: z.string().regex(/^\d{2}:\d{2}$/),
+        start: z
+          .string()
+          .regex(/^\d{2}:\d{2}$/)
+          .refine(isStartTime, { error: (issue) => badTimeMessage(String(issue.input)) }),
+        end: z
+          .string()
+          .regex(/^\d{2}:\d{2}$/)
+          .refine(isEndTime, { error: (issue) => badTimeMessage(String(issue.input)) }),
         description: z.string().optional(),
         recurrence: z.enum(['daily', 'weekly', 'monthly']).optional(),
         recurrenceDays: z

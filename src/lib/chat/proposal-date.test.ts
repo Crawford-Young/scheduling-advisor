@@ -83,6 +83,18 @@ describe('skippedProposalTime (America/New_York, clocks spring forward 2027-03-1
   })
 })
 
+describe('skippedProposalTime with a time outside the 00:00 to 23:59 clock', () => {
+  const proposal = { date: '2027-03-15', start: '23:00', end: '24:00' }
+
+  it.each(['UTC', 'America/New_York'])('reads an end of 24:00 as next midnight (%s)', (zone) => {
+    expect(skippedProposalTime(zone, proposal)).toBeNull()
+  })
+
+  it.each(['09:60', '25:00'])('never calls %s a clock change', (end) => {
+    expect(skippedProposalTime('UTC', { ...proposal, start: '09:00', end })).toBeNull()
+  })
+})
+
 describe('skippedTimeMessage', () => {
   it('names the time, the day and the zone, and asks for another time', () => {
     expect(skippedTimeMessage('02:30', '2027-03-14', 'America/New_York')).toBe(
