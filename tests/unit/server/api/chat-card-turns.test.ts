@@ -971,6 +971,8 @@ describe('POST /api/chat: a turn whose last step was cut short (cybond-specs#60)
     ],
     'Here is your week.',
   )
+  // Cy writes only for a [CONFIRM] line (cybond-specs#52), so the write cases send one.
+  const CONFIRM_DELETE = '[CONFIRM] Delete the standup · 2027-01-05'
   const DELETE = toolStep([
     {
       id: 'c3',
@@ -1028,13 +1030,13 @@ describe('POST /api/chat: a turn whose last step was cut short (cybond-specs#60)
 
   it('a cut step after a calendar write stays answered and charged, and says Cy stopped early', async () => {
     model.plan = [DELETE, CAPPED]
-    const answer = await send(PLAN_WEEK)
+    const answer = await send(CONFIRM_DELETE)
     expect(deleteChatEvent).toHaveBeenCalledOnce()
     expect(chunkTypes(answer.body)).not.toContain('error')
     expect(finishChunk(answer.body)?.messageMetadata).toEqual({ stoppedEarly: true })
     expect(charges).toHaveBeenCalledExactlyOnceWith('u1', 2 * STEP_CHARGE)
     expect(stored()).toEqual([
-      { role: 'user', content: PLAN_WEEK },
+      { role: 'user', content: CONFIRM_DELETE },
       { role: 'assistant', content: '' },
     ])
   })
@@ -1042,12 +1044,13 @@ describe('POST /api/chat: a turn whose last step was cut short (cybond-specs#60)
   it('a write the tool refused wrote nothing, so a cut step after it fails the turn', async () => {
     vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error: 'Not found' })
     model.plan = [DELETE, BLANK]
-    const answer = await send(PLAN_WEEK)
+    const answer = await send(CONFIRM_DELETE)
+    expect(deleteChatEvent).toHaveBeenCalledOnce()
     expect(answer.body).toContain(
       JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
     )
     expect(charges).not.toHaveBeenCalled()
-    expect(stored()).toEqual([{ role: 'user', content: PLAN_WEEK }])
+    expect(stored()).toEqual([{ role: 'user', content: CONFIRM_DELETE }])
   })
 
   it('a cut step after a drawn card stays answered, with no note', async () => {

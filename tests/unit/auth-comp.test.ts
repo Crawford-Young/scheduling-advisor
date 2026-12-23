@@ -2,13 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 
-// The comp for listed emails, run from Auth.js callbacks.signIn (src/auth.ts).
-// Auth.js runs that callback BEFORE a new user row exists, so the comp lands
-// on a later sign-in, after events.createUser may already have credited a
-// signup deal: the comp must not hinge on a zero balance.
+// The comp for listed emails, run from Auth.js callbacks.signIn and
+// events.createUser (src/auth.ts). callbacks.signIn runs BEFORE a new user row
+// exists, so createUser grants it to a new account, after any signup deal, and
+// signIn covers accounts listed later: the comp must not hinge on a zero
+// balance, and a database error in it must never abort the sign-in.
 
 const db = vi.hoisted(() => {
-  const selectResults: unknown[][] = []
+  // An Error in the queue makes that select reject.
+  const selectResults: (unknown[] | Error)[] = []
   const selectFrom = vi.fn()
   const selectWhere = vi.fn()
   const updateSet = vi.fn()
@@ -22,7 +24,13 @@ const db = vi.hoisted(() => {
       return {
         where: (cond: unknown) => {
           selectWhere(cond)
-          return { limit: async () => selectResults.shift() ?? [] }
+          return {
+            limit: async () => {
+              const next = selectResults.shift() ?? []
+              if (next instanceof Error) throw next
+              return next
+            },
+          }
         },
       }
     },
@@ -56,8 +64,10 @@ const db = vi.hoisted(() => {
 })
 
 vi.mock('@/db', () => ({ db: db.client }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 
 import { tokenLedger, users } from '@/db/schema'
+import { reportError } from '@/lib/report-error'
 import {
   COMP_GRANT_TOKENS,
   compLedgerId,
@@ -147,5 +157,38 @@ describe('grantCompIfListed', () => {
 
     expect(db.updateSet).toHaveBeenCalledWith({ plan: 'comped' })
     expect(db.client.insert).not.toHaveBeenCalled()
+  })
+
+  const failure = new Error('db down')
+  const ACCOUNT = [{ id: 'user-1' }]
+
+  it.each([
+    ['the account lookup', () => db.selectResults.push(failure)],
+    [
+      'the plan update',
+      () => {
+        db.selectResults.push(ACCOUNT)
+        db.updateWhere.mockImplementationOnce(() => {
+          throw failure
+        })
+      },
+    ],
+    ['the monthly_grant lookup', () => db.selectResults.push(ACCOUNT, failure)],
+    [
+      'the credit insert',
+      () => {
+        db.selectResults.push(ACCOUNT, [])
+        db.onConflictDoNothing.mockImplementationOnce(() => {
+          throw failure
+        })
+      },
+    ],
+  ])('reports a database error in %s and resolves, so sign-in goes on', async (_, arrange) => {
+    arrange()
+
+    await expect(grantCompIfListed('maya@example.com', LISTED)).resolves.toBeUndefined()
+
+    // The error alone: no email or id added beside it.
+    expect(vi.mocked(reportError).mock.calls).toEqual([[failure]])
   })
 })

@@ -159,7 +159,7 @@ import { getTokenBalance, storeChargedReply, type ChargedReply } from '@/server/
 import { CHAT_ROUTE_MAX_DURATION_S, CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 import { buildChatTools } from '@/lib/chat/tools'
 import { ratelimit } from '@/lib/redis'
-import { streamText } from 'ai'
+import { asSchema, streamText } from 'ai'
 import { logger } from '@/lib/logger'
 import { POST, maxDuration } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
@@ -348,8 +348,8 @@ describe('POST /api/chat', () => {
     ])
     // No system message leaks into the conversation turns.
     expect((args.messages as Array<{ role: string }>).some((m) => m.role === 'system')).toBe(false)
-    // Advisor drops the direct event-create pair (createEvent/createEvents) — 14 registry tools − 2.
-    expect(Object.keys(args.tools!)).toHaveLength(12)
+    // Advisor drops the direct event-create pair (createEvent/createEvents) — 15 registry tools − 2.
+    expect(Object.keys(args.tools!)).toHaveLength(13)
     expect(Object.keys(args.tools!)).toContain('getGoals')
     expect(Object.keys(args.tools!)).toContain('getTemplates')
     expect(Object.keys(args.tools!)).toContain('proposeMeasureEntry')
@@ -520,7 +520,109 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       expect.any(Number),
       expect.any(Object),
+      { legacyConfirm: false, confirmed: [] },
     )
+  })
+
+  // cybond-specs#52: Cy's updateEvent and deleteEvent run only in a request
+  // whose latest user turn is an older card's [CONFIRM] line; the route reads
+  // that from the turn it stores and hands the tools the fact, not a new tool list.
+  describe('tells the tools whether the latest user turn is a [CONFIRM] line', () => {
+    // A question left unanswered, so a record-only line still reaches the model.
+    const UNANSWERED = [{ role: 'user', content: 'Plan my week' }]
+
+    it.each([
+      { turn: 'a typed message', sent: ['Delete my standup'], confirm: false },
+      { turn: "an older card's [CONFIRM] line", sent: ['[CONFIRM] Delete Standup'], confirm: true },
+      { turn: 'a [CONFIRMED] line', sent: ['[CONFIRMED] Delete Standup'], confirm: false },
+      { turn: 'a bare [DENY]', sent: ['[DENY]'], confirm: false },
+      { turn: 'a named [DENY]', sent: ['[DENY] Delete Standup'], confirm: false },
+      {
+        turn: 'a reasoned [DENY]',
+        sent: ['[DENY] Delete Standup reason: keep it'],
+        confirm: false,
+      },
+      {
+        turn: 'a typed turn after a [CONFIRM] line',
+        sent: ['[CONFIRM] Delete Standup', 'Actually, wait'],
+        confirm: false,
+      },
+      {
+        turn: 'a [CONFIRM] line after a typed turn',
+        sent: ['Actually, wait', '[CONFIRM] Delete Standup'],
+        confirm: true,
+      },
+    ])('$turn: legacyConfirm $confirm', async ({ sent, confirm }) => {
+      mockAuthed()
+      mockHistory.mockResolvedValue(UNANSWERED)
+      onTestFinished(() => {
+        mockHistory.mockResolvedValue([])
+      })
+      await POST(
+        makeRequest({
+          messages: sent.map((content) => ({ role: 'user', content })),
+          conversationId: CONVO_ID,
+        }),
+      )
+      expect(streamText).toHaveBeenCalledTimes(1)
+      expect(buildChatTools).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(buildChatTools).mock.calls[0]![4]).toMatchObject({ legacyConfirm: confirm })
+    })
+
+    it('sends the model the same tools either way, so the cached prefix holds', async () => {
+      const sentTools = async (content: string): Promise<string> => {
+        vi.mocked(streamText).mockClear()
+        mockAuthed()
+        await POST(makeRequest({ messages: [{ role: 'user', content }], conversationId: CONVO_ID }))
+        const { tools } = vi.mocked(streamText).mock.calls[0]![0]
+        // Each tool as the SDK sends it: name, description and the input's JSON Schema.
+        const sent = await Promise.all(
+          Object.entries(tools!).map(async ([name, tool]) => [
+            name,
+            tool.description,
+            await asSchema(tool.inputSchema).jsonSchema,
+          ]),
+        )
+        return JSON.stringify(sent)
+      }
+      const typed = await sentTools('Delete my standup')
+      // The schemas really are compared: updateEvent's target fields are in them.
+      expect(typed).toContain('"expectedTitle"')
+      expect(typed).toBe(await sentTools('[CONFIRM] Delete Standup'))
+    })
+  })
+
+  // Review of #1097: proposeChanges leaves out a move a confirmed card in this
+  // chat already made, so the tools get each card summary the replayed user
+  // rows confirm, a "Confirm all" row's each, and never a reply's words.
+  it("hands the tools the card summaries the history's [CONFIRMED] user rows name", async () => {
+    mockAuthed()
+    mockHistory.mockResolvedValueOnce([
+      { role: 'user', content: 'Push my swims back' },
+      { role: 'assistant', content: '[CONFIRMED] Move Reply · 2027-01-04 · 07:00–08:00' },
+      { role: 'user', content: '[CONFIRMED] Move Swim · 2027-01-04 · 07:00–08:00' },
+      {
+        role: 'user',
+        content:
+          '[CONFIRMED] Move Swim · 2027-01-05 · 07:00–08:00\n[CONFIRMED] Delete Swim · 2027-01-06 · 06:30–07:30',
+      },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '[CONFIRMED] Move Swim · 2027-01-07 · 07:00' }],
+      },
+    ])
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'continue' }], conversationId: CONVO_ID }),
+    )
+    expect(vi.mocked(buildChatTools).mock.calls[0]![4]).toEqual({
+      legacyConfirm: false,
+      confirmed: [
+        'Move Swim · 2027-01-04 · 07:00–08:00',
+        'Move Swim · 2027-01-05 · 07:00–08:00',
+        'Delete Swim · 2027-01-06 · 06:30–07:30',
+        'Move Swim · 2027-01-07 · 07:00',
+      ],
+    })
   })
 
   // cybond-specs#52: the refs the context block names are the ones the tools
@@ -563,6 +665,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       REQUEST_START,
       expect.any(Object),
+      { legacyConfirm: false, confirmed: [] },
     )
   })
 
