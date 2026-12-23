@@ -188,6 +188,22 @@ describe('GET /api/connect/outlook/callback', () => {
     expect(mocks.saveConnection).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [
+      'reading the session',
+      () => mocks.auth.mockRejectedValue(new Error('no database')),
+      undefined,
+    ],
+    ['the save', () => mocks.saveConnection.mockRejectedValue(new Error('no database')), 'user-1'],
+  ])('says failed and clears the cookie when %s throws', async (_case, breakIt, userId) => {
+    breakIt()
+    expectRefused(await call({ ticket: newTicket(), query: { code: 'the-code' } }), 'failed')
+    expect(mocks.logError).toHaveBeenCalledExactlyOnceWith(
+      { userId, errorName: 'Error' },
+      'Outlook connect failed',
+    )
+  })
+
   it('refuses another account than the one connected', async () => {
     mocks.saveConnection.mockResolvedValue(false)
     expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'other-account')

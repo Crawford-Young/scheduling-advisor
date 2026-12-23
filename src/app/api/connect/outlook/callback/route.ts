@@ -14,7 +14,7 @@ import {
 } from '@/server/connections/connect-cookie'
 import { saveConnection } from '@/server/connections/store'
 import { OUTLOOK_SCOPES, outlookCredentials } from '@/server/outlook/config'
-import { connectRefusalOf, exchangeCode, type ConnectResult } from '@/server/outlook/oauth'
+import { connectRefusalOf, exchangeCode } from '@/server/outlook/oauth'
 
 // GET /api/connect/outlook/callback (cybond-specs#62): where Microsoft sends the
 // browser back after a calendar consent, under the rules of Google's callback:
@@ -46,9 +46,23 @@ const error = (message: string, status: number): NextResponse =>
 const refuse = (reason: OutlookConnectRefusal): NextResponse =>
   backTo(`/settings?${CONNECT_PARAM}=${outlookConnectValue(reason)}#integrations`)
 
+/** Anything that throws answers as a failed connect, so the cookie goes then too. */
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const userId = (await auth())?.user?.id
-  if (!userId) return error('Unauthorized', HTTP_UNAUTHORIZED)
+  let userId: string | undefined
+  try {
+    userId = (await auth())?.user?.id
+    if (!userId) return error('Unauthorized', HTTP_UNAUTHORIZED)
+    return await connect(request, userId)
+  } catch (err) {
+    logger.error(
+      { userId, errorName: errorName(err), ...outlookErrorFields(err) },
+      'Outlook connect failed',
+    )
+    return refuse('failed')
+  }
+}
+
+async function connect(request: NextRequest, userId: string): Promise<NextResponse> {
   const credentials = outlookCredentials()
   if (credentials === null) return error('Not found', HTTP_NOT_FOUND)
   if ((await checkRateLimit(userId)) === 'limited') return refuse('failed')
@@ -68,16 +82,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return refuse(connectRefusalOf(params.get('error') ?? '', params.get('error_description')))
   }
 
-  let result: ConnectResult
-  try {
-    result = await exchangeCode({ credentials, code, ticket, now })
-  } catch (err) {
-    logger.error(
-      { userId, errorName: errorName(err), ...outlookErrorFields(err) },
-      'Outlook connect failed',
-    )
-    return refuse('failed')
-  }
+  const result = await exchangeCode({ credentials, code, ticket, now })
   if (result.kind === 'refused') return refuse(result.reason)
   // Imported calendars belong to the connected account, so another one never takes its place.
   const saved = await saveConnection(
