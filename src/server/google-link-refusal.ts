@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { cookies } from 'next/headers'
+
+import { LOGIN_PATH, loginPath } from '@/lib/login-callback'
 
 // One Google account per person at sign-in (docs/agents/auth-and-google.md).
 // The adapter's `linkAccount` (src/server/auth-adapter.ts) keeps a second
@@ -12,9 +15,12 @@ export type GoogleRefusal = 'sign-in' | 'connect'
 
 /** Where each refusal lands: /login shows the matching message (src/app/login/page.tsx). */
 export const GOOGLE_REFUSAL_LANDING: Readonly<Record<GoogleRefusal, string>> = {
-  'sign-in': '/login',
-  connect: '/login?google=connect',
+  'sign-in': LOGIN_PATH,
+  connect: `${LOGIN_PATH}?google=connect`,
 }
+
+/** Where the calendar connect lives: a cancelled connect goes back there, as does Continue after a refused one. */
+export const GOOGLE_CONNECT_HOME = '/settings'
 
 /** Auth.js's own sign-in checks (state, PKCE) last 15 minutes; so does this. */
 const CONNECT_COOKIE_SECONDS = 900
@@ -35,7 +41,31 @@ export const GOOGLE_CONNECT_COOKIE = {
   maxAge: CONNECT_COOKIE_SECONDS,
 } as const
 
-const CLEAR_CONNECT_COOKIE = `${GOOGLE_CONNECT_COOKIE.name}=; Path=${GOOGLE_CONNECT_COOKIE.path}; Max-Age=0; HttpOnly; Secure; SameSite=Lax`
+/** The connect cookie with its value gone and its life over: every other attribute is the set one's. */
+const CLEARED_CONNECT_COOKIE = { ...GOOGLE_CONNECT_COOKIE, value: '', maxAge: 0 } as const
+
+const SAME_SITE_ATTRIBUTE = { lax: 'Lax', strict: 'Strict', none: 'None' } as const
+
+/** `CLEARED_CONNECT_COOKIE` as a Set-Cookie header value. */
+const CLEAR_CONNECT_HEADER = [
+  `${CLEARED_CONNECT_COOKIE.name}=${CLEARED_CONNECT_COOKIE.value}`,
+  `Path=${CLEARED_CONNECT_COOKIE.path}`,
+  `Max-Age=${CLEARED_CONNECT_COOKIE.maxAge}`,
+  CLEARED_CONNECT_COOKIE.httpOnly && 'HttpOnly',
+  CLEARED_CONNECT_COOKIE.secure && 'Secure',
+  `SameSite=${SAME_SITE_ATTRIBUTE[CLEARED_CONNECT_COOKIE.sameSite]}`,
+]
+  .filter(Boolean)
+  .join('; ')
+
+/**
+ * Auth.js's callback-url cookie (@auth/core `defaultCookies`, `__Secure-`
+ * prefixed over https): the absolute URL the sign-in was to land on.
+ */
+const AUTH_CALLBACK_URL_COOKIES = ['__Secure-authjs.callback-url', 'authjs.callback-url'] as const
+
+/** What Google answers on its callback when the person cancels on its screen. */
+const GOOGLE_CANCEL = 'access_denied'
 
 /** Thrown by the adapter when a person already has another Google account. */
 export class OneGoogleAccountError extends Error {
@@ -56,9 +86,34 @@ const notes = new AsyncLocalStorage<RefusalNote>()
 /** A refusal always redirects, whatever Auth.js answered. */
 const FOUND = 302
 
-function cameFromConnect(request: Request): boolean {
-  const cookies = (request.headers.get('cookie') ?? '').split(';')
-  return cookies.some((cookie) => cookie.trim().startsWith(`${GOOGLE_CONNECT_COOKIE.name}=`))
+/** The raw value of the request's cookie `name`, if it came along. */
+function requestCookie(request: Request, name: string): string | undefined {
+  const pairs = (request.headers.get('cookie') ?? '').split(';').map((pair) => pair.trim())
+  const prefix = `${name}=`
+  return pairs.find((pair) => pair.startsWith(prefix))?.slice(prefix.length)
+}
+
+/**
+ * Where a refused sign-in was to land, as /login's address carrying it back:
+ * only a page /login would honour (`loginPath`) on the origin the person is
+ * sent to, so this is no open redirect; anything else is the bare /login.
+ */
+function signInLanding(request: Request, origin: string): string {
+  const raw = AUTH_CALLBACK_URL_COOKIES.map((name) => requestCookie(request, name)).find(Boolean)
+  if (!raw) return LOGIN_PATH
+  let target: URL
+  try {
+    target = new URL(decodeURIComponent(raw), origin)
+  } catch {
+    return LOGIN_PATH
+  }
+  if (target.origin !== origin) return LOGIN_PATH
+  return loginPath(`${target.pathname}${target.search}`)
+}
+
+/** Whether Auth.js answered with its own error, which it sends to the sign-in page (`pages.signIn`). */
+function isSignInError(location: URL): boolean {
+  return location.pathname === LOGIN_PATH && location.searchParams.has('error')
 }
 
 /**
@@ -73,29 +128,73 @@ export function refuseGoogleLink(): OneGoogleAccountError {
 }
 
 /**
- * Wraps an Auth.js route handler: a refused link redirects to its landing on
- * the origin Auth.js redirected to, with every header (its cookies) kept. The
- * connect cookie is cleared whenever it came along.
+ * Where the person goes instead of Auth.js's answer, or none to keep it. A
+ * refused link lands on its message, a sign-in's carrying where it was to
+ * land. From a connect, Auth.js's own error (its OAuthAccountNotLinked for a
+ * Google account that is another person's, or Google's) lands on the connect
+ * message too, never the sign-in page's "Sign out first", which would sign in
+ * to that other person; a cancel on Google's screen (Auth.js 0.41.3 answers
+ * it as OAuthCallbackError) is no refusal and goes back to the connect.
+ */
+function landingFor(
+  request: Request,
+  location: URL,
+  note: RefusalNote,
+  connect: boolean,
+): string | null {
+  if (note.refused) {
+    return note.way === 'connect'
+      ? GOOGLE_REFUSAL_LANDING.connect
+      : signInLanding(request, location.origin)
+  }
+  if (!connect || !isSignInError(location)) return null
+  const cancelled = new URL(request.url).searchParams.get('error') === GOOGLE_CANCEL
+  return cancelled ? GOOGLE_CONNECT_HOME : GOOGLE_REFUSAL_LANDING.connect
+}
+
+/** Runs the handler with the request's note; a connect that throws still has its cookie cleared. */
+async function run<R extends Request>(
+  handler: (request: R) => Promise<Response>,
+  request: R,
+  note: RefusalNote,
+): Promise<Response> {
+  try {
+    return await notes.run(note, () => handler(request))
+  } catch (error) {
+    // No response to carry the clear, so it goes through Next's cookie store.
+    // Next 16 sends the store with a thrown redirect; its 500 for any other
+    // error drops it, and the cookie's own 15 minutes are then the backstop.
+    if (note.way === 'connect') (await cookies()).set(CLEARED_CONNECT_COOKIE)
+    throw error
+  }
+}
+
+/**
+ * Wraps an Auth.js route handler: a refused link, and an error or cancel on
+ * a connect, redirect to their landing (`landingFor`) on the origin Auth.js
+ * redirected to, with every header (its cookies) kept. The connect cookie is
+ * cleared whenever it came along, a throw included.
  */
 export function withGoogleRefusal<R extends Request>(
   handler: (request: R) => Promise<Response>,
 ): (request: R) => Promise<Response> {
   return async (request) => {
-    const connect = cameFromConnect(request)
+    const connect = requestCookie(request, GOOGLE_CONNECT_COOKIE.name) !== undefined
     const note: RefusalNote = { way: connect ? 'connect' : 'sign-in', refused: false }
-    const response = await notes.run(note, () => handler(request))
-    if (!connect && !note.refused) return response
+    const response = await run(handler, request, note)
+    const location = new URL(response.headers.get('location') ?? request.url, request.url)
+    const landing = landingFor(request, location, note, connect)
+    if (!connect && !landing) return response
     const headers = new Headers(response.headers)
-    if (connect) headers.append('set-cookie', CLEAR_CONNECT_COOKIE)
-    if (!note.refused) {
+    if (connect) headers.append('set-cookie', CLEAR_CONNECT_HEADER)
+    if (!landing) {
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
         headers,
       })
     }
-    const base = response.headers.get('location') ?? request.url
-    headers.set('location', new URL(GOOGLE_REFUSAL_LANDING[note.way], base).href)
+    headers.set('location', new URL(landing, location).href)
     return new Response(null, { status: FOUND, headers })
   }
 }

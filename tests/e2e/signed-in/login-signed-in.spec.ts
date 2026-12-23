@@ -7,11 +7,16 @@ import { expect, test } from '../support/signed-in'
 // Google button, at phone width and with no axe violations in either theme;
 // after a refused calendar connect it says only to connect the sign-in account.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
+const WIDE_PHONE_VIEWPORT = { width: 390, height: 844 }
 const THEMES = ['light', 'dark'] as const
 const SETTLE_TIMEOUT_MS = 10_000
 /** Both signed-in states: the plain one and the one after a refused calendar connect. */
 const LOGIN_URLS = ['/login', '/login?google=connect'] as const
-const SIGNED_IN_AS = `You're signed in as ${SEEDED_USER.name}. Sign out first to use another Google account.`
+const signedInAs = (name: string): string =>
+  `You're signed in as ${name}. Sign out first to use another Google account.`
+const SIGNED_IN_AS = signedInAs(SEEDED_USER.name)
+/** A Google name can be one word this long. */
+const LONGEST_ONE_WORD_NAME = 'M'.repeat(50)
 
 test('/login signed in offers Continue to the page it was sent from, and no Google button', async ({
   page,
@@ -27,6 +32,27 @@ test('/login signed in offers Continue to the page it was sent from, and no Goog
 
   await continueLink.click()
   await expect(page).toHaveURL(/\/events$/)
+})
+
+test('/login signed in breaks a one-word 50-character name at 390px', async ({ page }) => {
+  await page.setViewportSize(WIDE_PHONE_VIEWPORT)
+  await page.goto('/login')
+  const line = page.getByText(SIGNED_IN_AS)
+  await expect(line).toBeVisible()
+
+  // The shared seeded person keeps their short name: the served line gets the long one.
+  await line.evaluate((element, text) => {
+    element.textContent = text
+  }, signedInAs(LONGEST_ONE_WORD_NAME))
+
+  const longLine = page.getByText(signedInAs(LONGEST_ONE_WORD_NAME))
+  const widths = await longLine.evaluate((element) => ({
+    content: element.scrollWidth,
+    box: element.clientWidth,
+    page: document.documentElement.scrollWidth,
+  }))
+  expect(widths.content).toBeLessThanOrEqual(widths.box)
+  expect(widths.page).toBeLessThanOrEqual(WIDE_PHONE_VIEWPORT.width)
 })
 
 test('/login after a refused calendar connect says only to connect the sign-in account', async ({

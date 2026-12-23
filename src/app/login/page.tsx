@@ -9,6 +9,7 @@ import { loginCallbackTarget } from '@/lib/login-callback'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 import { Button, MagneticButton } from '@/lib/ui'
 import { ensureDefaultUsername } from '@/server/default-username'
+import { GOOGLE_CONNECT_HOME } from '@/server/google-link-refusal'
 
 export const metadata: Metadata = publicPageMetadata({
   path: '/login',
@@ -40,13 +41,14 @@ interface LoginPageProps {
 }
 
 /**
- * What to call someone already signed in: their display name, else their
- * username, never their email. None when the session has no person behind it.
+ * What to call someone already signed in: their display name, trimmed, else
+ * (when it is empty or only spaces) their username, never their email. None
+ * when the session has no person behind it.
  */
 async function signedInName(): Promise<string | null> {
   const user = (await auth())?.user
   if (!user?.id) return null
-  return user.name || (await ensureDefaultUsername(user.id))
+  return user.name?.trim() || (await ensureDefaultUsername(user.id))
 }
 
 interface SignedInProps {
@@ -54,9 +56,6 @@ interface SignedInProps {
   readonly callbackUrl: string
   readonly connectRefused: boolean
 }
-
-/** Where the calendar connect lives, so Continue after a refused connect goes back there. */
-const CONNECT_HOME = '/settings'
 
 /**
  * One Google account per person at sign-in (docs/agents/auth-and-google.md):
@@ -73,13 +72,13 @@ function SignedIn({ name, callbackUrl, connectRefused }: SignedInProps): React.J
           Connect the Google account you sign in with.
         </p>
       ) : (
-        <p className="text-muted-foreground text-sm leading-relaxed">
+        <p className="text-muted-foreground w-full text-sm leading-relaxed wrap-break-word">
           {`You're signed in as ${name}. Sign out first to use another Google account.`}
         </p>
       )}
       {/* Never buttonVariants() here: the ui barrel is a client module. */}
       <Button asChild size="lg" className="w-full">
-        <Link href={connectRefused ? CONNECT_HOME : callbackUrl}>Continue</Link>
+        <Link href={connectRefused ? GOOGLE_CONNECT_HOME : callbackUrl}>Continue</Link>
       </Button>
       <form
         className="w-full"

@@ -210,6 +210,31 @@ describe('LoginPage for someone signed in', () => {
     expect(ensureDefaultUsername).toHaveBeenCalledWith(USER_ID)
   })
 
+  it('names the person by username when the display name is only spaces', async () => {
+    signedIn({ name: '   ', email: 'maya@example.test' })
+    vi.mocked(ensureDefaultUsername).mockResolvedValue('maya_4821')
+    const { container } = render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('maya_4821'))).toBeInTheDocument()
+    expect(container.textContent).not.toContain('maya@example.test')
+  })
+
+  it('trims the display name', async () => {
+    signedIn({ name: '  Maya Lin \t' })
+    render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('Maya Lin'))).toBeInTheDocument()
+    expect(ensureDefaultUsername).not.toHaveBeenCalled()
+  })
+
+  // A name can be one 50-character word; at phone width it must wrap, not
+  // overflow. A centred flex item sizes to its longest word, so the line takes
+  // the column's width for the break to happen (the browser check is in
+  // tests/e2e/signed-in/login-signed-in.spec.ts).
+  it('breaks a name too long for the line', async () => {
+    signedIn({ name: 'M'.repeat(50) })
+    render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('M'.repeat(50)))).toHaveClass('w-full', 'wrap-break-word')
+  })
+
   it('offers Google again when the session has no person behind it', async () => {
     signedIn({ name: null })
     vi.mocked(ensureDefaultUsername).mockResolvedValue(null)

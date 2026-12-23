@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // One Google account per person at sign-in (docs/agents/auth-and-google.md):
 // when the adapter keeps a second Google account off a person, Auth.js answers
@@ -8,8 +8,14 @@ import { describe, expect, it, vi } from 'vitest'
 // decided by the way in the app started, a sign-in or a calendar connect (the
 // connect action's cookie), never by the scopes Google sends back.
 
+// A throw has no response to carry the clear, so the wrapper clears the
+// connect cookie through Next's cookie store, which Next sends with what it answers.
+const mockCookieSet = vi.fn()
+vi.mock('next/headers', () => ({ cookies: async () => ({ set: mockCookieSet }) }))
+
 import {
   GOOGLE_CONNECT_COOKIE,
+  GOOGLE_CONNECT_HOME,
   GOOGLE_REFUSAL_LANDING,
   OneGoogleAccountError,
   refuseGoogleLink,
@@ -24,10 +30,25 @@ const STATE_CLEARED = 'authjs.state=; Max-Age=0; Path=/'
 const PKCE_CLEARED = 'authjs.pkce.code_verifier=; Max-Age=0; Path=/'
 const CONNECT_CLEARED = `${GOOGLE_CONNECT_COOKIE.name}=; Path=${GOOGLE_CONNECT_COOKIE.path}; Max-Age=0; HttpOnly; Secure; SameSite=Lax`
 
+/** Auth.js's own redirect for an error it raised itself, to the sign-in page (`pages.signIn`). */
+const SIGN_IN_ERROR = (type: string): string => `${ORIGIN}/login?error=${type}`
+
+interface CallbackOptions {
+  /** Google's own answer instead of a code, e.g. `access_denied` for a cancel. */
+  readonly googleError?: string
+  /** Auth.js's callback-url cookie: where the sign-in was to land. */
+  readonly callbackUrl?: readonly [name: string, value: string]
+}
+
 /** Google's callback, carrying the connect action's cookie when the person came from a connect. */
-function callback(connect = false): Request {
-  const cookie = ['authjs.state=s', ...(connect ? [`${GOOGLE_CONNECT_COOKIE.name}=1`] : [])]
-  return new Request(`${ORIGIN}/api/auth/callback/google?code=c&state=s`, {
+function callback(connect = false, { googleError, callbackUrl }: CallbackOptions = {}): Request {
+  const cookie = [
+    'authjs.state=s',
+    ...(connect ? [`${GOOGLE_CONNECT_COOKIE.name}=1`] : []),
+    ...(callbackUrl ? [`${callbackUrl[0]}=${callbackUrl[1]}`] : []),
+  ]
+  const query = googleError ? `error=${googleError}&state=s` : 'code=c&state=s'
+  return new Request(`${ORIGIN}/api/auth/callback/google?${query}`, {
     headers: { cookie: cookie.join('; ') },
   })
 }
@@ -49,6 +70,10 @@ function refusing(seen: OneGoogleAccountError[] = []): () => Promise<Response> {
 }
 
 describe('withGoogleRefusal', () => {
+  beforeEach(() => {
+    mockCookieSet.mockReset()
+  })
+
   it('passes the handler’s own response through when nothing was refused', async () => {
     const response = authRedirect(`${ORIGIN}/calendar`)
     const handler = vi.fn(async () => response)
@@ -130,6 +155,130 @@ describe('withGoogleRefusal', () => {
     release()
     expect((await refused).headers.get('location')).toBe(`${ORIGIN}/login?google=connect`)
     expect(seen.map((error) => error.refusal)).toEqual(['connect'])
+  })
+
+  // Auth.js refuses a Google account that already belongs to another person
+  // itself (OAuthAccountNotLinked), before the adapter runs; from a connect,
+  // the sign-in page's "Sign out first" advice would sign in to that person.
+  it('sends a connect that Auth.js refused itself to the connect message', async () => {
+    const handler = async (): Promise<Response> =>
+      authRedirect(SIGN_IN_ERROR('OAuthAccountNotLinked'))
+
+    const response = await withGoogleRefusal(handler)(callback(true))
+
+    expect(response.status).toBe(FOUND)
+    expect(response.headers.get('location')).toBe(`${ORIGIN}${GOOGLE_REFUSAL_LANDING.connect}`)
+    expect(response.headers.getSetCookie()).toEqual([STATE_CLEARED, PKCE_CLEARED, CONNECT_CLEARED])
+  })
+
+  it('sends a connect that failed at Google for any other reason to the connect message', async () => {
+    const handler = async (): Promise<Response> => authRedirect(SIGN_IN_ERROR('OAuthCallbackError'))
+
+    const response = await withGoogleRefusal(handler)(
+      callback(true, { googleError: 'server_error' }),
+    )
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}${GOOGLE_REFUSAL_LANDING.connect}`)
+    expect(response.headers.getSetCookie()).toEqual([STATE_CLEARED, PKCE_CLEARED, CONNECT_CLEARED])
+  })
+
+  // Cancel on Google's screen comes back as `error=access_denied`, which
+  // Auth.js 0.41.3 turns into OAuthCallbackError: nothing was refused.
+  it('sends a connect cancelled on Google’s screen straight back to Settings', async () => {
+    const handler = async (): Promise<Response> => authRedirect(SIGN_IN_ERROR('OAuthCallbackError'))
+
+    const response = await withGoogleRefusal(handler)(
+      callback(true, { googleError: 'access_denied' }),
+    )
+
+    expect(GOOGLE_CONNECT_HOME).toBe('/settings')
+    expect(response.status).toBe(FOUND)
+    expect(response.headers.get('location')).toBe(`${ORIGIN}${GOOGLE_CONNECT_HOME}`)
+    expect(response.headers.getSetCookie()).toEqual([STATE_CLEARED, PKCE_CLEARED, CONNECT_CLEARED])
+  })
+
+  it('leaves a sign-in’s own error redirect alone', async () => {
+    const response = authRedirect(SIGN_IN_ERROR('OAuthAccountNotLinked'))
+
+    expect(await withGoogleRefusal(async () => response)(callback())).toBe(response)
+  })
+
+  it('leaves a cancelled sign-in’s error redirect alone', async () => {
+    const response = authRedirect(SIGN_IN_ERROR('OAuthCallbackError'))
+
+    const request = callback(false, { googleError: 'access_denied' })
+    expect(await withGoogleRefusal(async () => response)(request)).toBe(response)
+  })
+
+  it('keeps a connect’s redirect to a page that is not the sign-in page’s error', async () => {
+    const handler = async (): Promise<Response> => authRedirect(`${ORIGIN}/login?next=1`)
+
+    const response = await withGoogleRefusal(handler)(callback(true))
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/login?next=1`)
+  })
+
+  // Where the sign-in was to land is in Auth.js's callback-url cookie, an
+  // absolute URL; it comes back as /login's callbackUrl only when that page
+  // would honour it (`loginPath`), so the refusal is no open redirect.
+  it.each([
+    ['__Secure-authjs.callback-url', `${ORIGIN}/events`, '/login?callbackUrl=%2Fevents'],
+    [
+      'authjs.callback-url',
+      `${ORIGIN}/calendar?view=week`,
+      '/login?callbackUrl=%2Fcalendar%3Fview%3Dweek',
+    ],
+    ['__Secure-authjs.callback-url', 'https://evil.example/events', '/login'],
+    ['__Secure-authjs.callback-url', `${ORIGIN}/api/auth/signout`, '/login'],
+    ['__Secure-authjs.callback-url', `${ORIGIN}/`, '/login'],
+    ['__Secure-authjs.callback-url', '%E0%A4%A', '/login'],
+    ['x-authjs.callback-url', `${ORIGIN}/events`, '/login'],
+  ])('sends a refused sign-in whose %s cookie is %s to %s', async (name, value, landing) => {
+    const cookieValue = value.startsWith('%') ? value : encodeURIComponent(value)
+
+    const response = await withGoogleRefusal(refusing())(
+      callback(false, { callbackUrl: [name, cookieValue] }),
+    )
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}${landing}`)
+  })
+
+  it('sends a refused sign-in that came with no cookies at all to the bare /login', async () => {
+    const request = new Request(`${ORIGIN}/api/auth/callback/google?code=c&state=s`)
+
+    const response = await withGoogleRefusal(refusing())(request)
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/login`)
+  })
+
+  it('sends a refused connect to the connect message whatever the callback-url cookie says', async () => {
+    const response = await withGoogleRefusal(refusing())(
+      callback(true, {
+        callbackUrl: ['__Secure-authjs.callback-url', encodeURIComponent(`${ORIGIN}/events`)],
+      }),
+    )
+
+    expect(response.headers.get('location')).toBe(`${ORIGIN}${GOOGLE_REFUSAL_LANDING.connect}`)
+  })
+
+  it('clears the connect cookie when the handler throws, and throws on', async () => {
+    const failure = new Error('handler failed')
+    const handler = async (): Promise<Response> => {
+      throw failure
+    }
+
+    await expect(withGoogleRefusal(handler)(callback(true))).rejects.toBe(failure)
+    expect(mockCookieSet).toHaveBeenCalledWith({ ...GOOGLE_CONNECT_COOKIE, value: '', maxAge: 0 })
+  })
+
+  it('leaves the cookie store alone when a sign-in’s handler throws', async () => {
+    const failure = new Error('handler failed')
+    const handler = async (): Promise<Response> => {
+      throw failure
+    }
+
+    await expect(withGoogleRefusal(handler)(callback())).rejects.toBe(failure)
+    expect(mockCookieSet).not.toHaveBeenCalled()
   })
 })
 
