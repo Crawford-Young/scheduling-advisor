@@ -10,11 +10,11 @@ import type { EventProposal } from '@/components/chat/tool-result-renderer'
 // deliberately never stored: dangling tool_use blocks 400 the Anthropic API), so
 // without it an unresolved card is lost when the popup closes or expands to
 // /chat. The popup keeps a card here as it opens, /chat draws what is kept for
-// its conversation on every visit, and a card leaves only when it is decided or
-// its reply is dropped for a retry. An event card leaves as its Confirm is sent
-// (`takePendingProposal`).
-const STORAGE_KEY_PREFIX = 'chat-pending-proposals:'
-const HABITS_KEY_PREFIX = 'chat-pending-habits:'
+// its conversation on every visit, and a card leaves only when it is decided,
+// its reply is dropped for a retry or the user signs out (`clearKeptChat`). An
+// event card leaves as its Confirm is sent (`takePendingProposal`).
+export const PENDING_PROPOSALS_KEY_PREFIX = 'chat-pending-proposals:'
+export const PENDING_HABITS_KEY_PREFIX = 'chat-pending-habits:'
 
 // Mirrors the EventProposal shape (tool-result-renderer). Zod-validated on read
 // per the system-boundary rule — sessionStorage is untrusted input.
@@ -71,11 +71,11 @@ function writeStored(key: string, cards: readonly PendingCard[]): void {
 }
 
 function eventsKey(conversationId: string): string {
-  return `${STORAGE_KEY_PREFIX}${conversationId}`
+  return `${PENDING_PROPOSALS_KEY_PREFIX}${conversationId}`
 }
 
 function habitsKey(conversationId: string): string {
-  return `${HABITS_KEY_PREFIX}${conversationId}`
+  return `${PENDING_HABITS_KEY_PREFIX}${conversationId}`
 }
 
 /** Everything in `cards` but `toolCallId`. */

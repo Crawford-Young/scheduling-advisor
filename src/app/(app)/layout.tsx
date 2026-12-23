@@ -3,6 +3,7 @@ import { headers } from 'next/headers'
 import { PATHNAME_HEADER } from '@/lib/login-callback'
 import { redirectToLoginAt } from '@/server/login-redirect'
 import { AppShell, Avatar, AvatarFallback, AvatarImage } from '@/lib/ui'
+import { SignOutButton } from '@/components/layout/sign-out-button'
 import { ActiveSidebarItem } from '@/components/layout/active-sidebar-item'
 import { ResponsiveSidebar } from '@/components/layout/responsive-sidebar'
 import { NavProgressProvider } from '@/components/layout/nav-progress'
@@ -104,13 +105,12 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
         await signOut({ redirectTo: '/login' })
       }}
     >
-      <button
-        type="submit"
+      <SignOutButton
         aria-label="Sign out"
         className="text-muted-foreground hover:text-foreground hover:bg-muted flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors"
       >
         <LogOut className="h-4 w-4" aria-hidden="true" />
-      </button>
+      </SignOutButton>
     </form>
   )
 

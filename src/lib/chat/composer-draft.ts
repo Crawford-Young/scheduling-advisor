@@ -5,13 +5,13 @@ import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 // ("Reload to see the reply" after a 409 or a lost connection, whose failed
 // send handed its text back to the composer). One-shot, per conversation, in
 // sessionStorage, so it stays in this tab. Client-only; read after mount.
-const STORAGE_KEY_PREFIX = 'chat-composer-draft:'
+export const COMPOSER_DRAFT_KEY_PREFIX = 'chat-composer-draft:'
 
 // sessionStorage is untrusted input: only a text a send could carry comes back.
 const draftSchema = z.string().trim().min(1).max(MAX_CHAT_MESSAGE_LENGTH)
 
 function storageKey(conversationId: string): string {
-  return `${STORAGE_KEY_PREFIX}${conversationId}`
+  return `${COMPOSER_DRAFT_KEY_PREFIX}${conversationId}`
 }
 
 /**

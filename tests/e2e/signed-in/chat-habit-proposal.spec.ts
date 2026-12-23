@@ -5,6 +5,7 @@ import {
   type HabitProposal,
   type HabitProposalInput,
 } from '@/lib/chat/habit-proposal'
+import { PENDING_HABITS_KEY_PREFIX } from '@/lib/chat/pending-proposals'
 import { findExerciseBlock } from '@/lib/schemas/detail-blocks'
 import { SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { axeViolations } from '../support/axe'
@@ -390,6 +391,24 @@ test.describe('Cy proposes a habit', () => {
     await expect(confirmButton(page)).toHaveCount(0)
     await expect(denyButton(page)).toHaveCount(0)
     expect(await habitsOfUser(owner.id)).toHaveLength(1)
+  })
+
+  test('signing out from the sidebar clears an undecided card from this tab', async ({
+    page,
+    owner,
+  }) => {
+    await proposeInPopup(page)
+    const keptKeys = (): Promise<string[]> =>
+      page.evaluate(() =>
+        Object.keys(window.sessionStorage).filter((key) => key.startsWith('chat-')),
+      )
+    expect(await keptKeys()).toEqual([`${PENDING_HABITS_KEY_PREFIX}${owner.conversationId}`])
+    await page
+      .getByRole('complementary', { name: 'Main sidebar' })
+      .getByRole('button', { name: 'Sign out' })
+      .click()
+    await page.waitForURL('**/login')
+    expect(await keptKeys()).toEqual([])
   })
 
   test('Cancel gives Deny the focus back; Deny with a reason sends it and writes nothing', async ({

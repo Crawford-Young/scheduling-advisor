@@ -33,6 +33,7 @@ interface MockChatSurfaceProps {
   readonly initialTokenBalance: number
   readonly prefill?: string
   readonly onEnsureConversation?: () => Promise<{ id: string }>
+  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   readonly onEventProposed?: (proposal: MockProposal) => void
   readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
   readonly onHabitProposed?: (habit: PendingHabit) => void
@@ -79,6 +80,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEnsureConversation,
     onEventProposed,
     onEventResolved,
+    onEventSending,
     onHabitProposed,
     inlineDayPreview,
     onTitleGenerated,
@@ -104,6 +106,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
         <button onClick={() => onEventResolved?.('call-a', 'confirmed')}>resolve-a</button>
+        <button onClick={() => onEventSending?.('call-a')}>send-a</button>
         <button onClick={() => onHabitProposed?.(HABIT)}>propose-habit</button>
         <button onClick={() => onEventResolved?.('call-h', 'confirmed')}>confirm-habit</button>
         <button onClick={() => onEventResolved?.('call-h', 'denied')}>deny-habit</button>
@@ -1224,6 +1227,17 @@ describe('ChatPopup', () => {
       fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
       expect(readPendingProposals('new-conv')).toEqual([PROPOSAL_A])
       expect(readPendingHabits('new-conv')).toEqual([HABIT])
+    })
+
+    it('keeps nothing while there is no conversation to keep it under', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      for (const name of ['propose-a', 'propose-habit', 'send-a', 'resolve-a']) {
+        fireEvent.click(screen.getByRole('button', { name }))
+      }
+      expect(window.sessionStorage).toHaveLength(0)
     })
 
     it('leaves an undecided habit with its own conversation on New chat', async () => {
