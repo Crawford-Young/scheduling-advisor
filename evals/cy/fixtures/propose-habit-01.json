@@ -1,0 +1,44 @@
+{
+  "id": "propose-habit-01",
+  "notes": "Monday 2031-06-02 in Berlin. Everything a simple habit needs is given, so nothing is left to ask. system-prompt.ts §'## Habit plans' (proposeHabit once per habit).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Make me a reading habit, please: Mondays and Wednesdays at 21:00 for 20 minutes, starting today.",
+  "context": {
+    "now": "2031-06-02T07:10:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 640,
+    "events": [
+      {
+        "id": "6864ee39-3d27-416e-94c0-9317e961f7f0",
+        "title": "Tram depot shift",
+        "startAt": "2031-06-03T06:00:00.000Z",
+        "endAt": "2031-06-03T14:00:00.000Z",
+        "fixed": true
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeHabit"],
+    "args": {
+      "proposeHabit": {
+        "calls": 1,
+        "assert": [
+          { "path": "title", "contains": "read" },
+          { "path": "date", "localDate": "2031-06-02" },
+          { "path": "sessions.0.day", "equals": "Mon" },
+          { "path": "sessions.0.start", "localTime": "21:00" },
+          { "path": "sessions.0.minutes", "equals": 20 },
+          { "path": "sessions.1.day", "equals": "Wed" },
+          { "path": "sessions.1.start", "localTime": "21:00" },
+          { "path": "sessions.1.minutes", "equals": 20 },
+          { "path": "weeks", "exists": false }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "proposeAction"]
+  }
+}

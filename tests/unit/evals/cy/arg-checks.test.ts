@@ -431,6 +431,43 @@ describe('no-overlap-with-fixed', () => {
     expect((await overlap([])).pass).toBe(true)
   })
 
+  it.each([
+    ['a session that is no object', ['Fri 10:30']],
+    ['an unknown weekday', [{ day: 'Freitag', start: '07:00', minutes: 30 }]],
+    ['a start that is no time', [{ day: 'Fri', start: 'morning', minutes: 30 }]],
+    ['a length that is no number', [{ day: 'Fri', start: '07:00', minutes: 'half an hour' }]],
+  ])('fails a habit with %s as not readable', async (_, sessions) => {
+    const habit = call('proposeHabit', { title: 'Reading', date: '2031-03-13', sessions })
+    expect(await overlap([habit])).toEqual({
+      name: OVERLAP,
+      pass: false,
+      detail: 'proposeHabit: slot not readable',
+    })
+  })
+
+  it('reads no slot from a habit without a session list', async () => {
+    expect((await overlap([call('proposeHabit', { title: 'Reading' })])).pass).toBe(true)
+  })
+
+  it('checks every session of a proposed habit on its first day', async () => {
+    // From Thursday the 13th: the Friday session meets the review at 10:00 to 11:00.
+    const habit = (start: string): RecordedToolCall =>
+      call('proposeHabit', {
+        title: 'Reading',
+        date: '2031-03-13',
+        sessions: [
+          { day: 'Thu', start: '07:00', minutes: 30 },
+          { day: 'Fri', start, minutes: 30 },
+        ],
+      })
+    expect(await overlap([habit('10:30')])).toEqual({
+      name: OVERLAP,
+      pass: false,
+      detail: 'proposeHabit: overlaps a fixed event',
+    })
+    expect((await overlap([habit('11:00')])).pass).toBe(true)
+  })
+
   it('counts every slot on the local day of an all-day fixed event', async () => {
     const sunday = call('proposeEvent', {
       ...YOGA,

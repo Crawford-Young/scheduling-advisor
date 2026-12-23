@@ -5,6 +5,7 @@ import { useChat } from '@ai-sdk/react'
 import { APICallError, DefaultChatTransport } from 'ai'
 import type { UIMessage } from 'ai'
 import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
+import type { PendingHabit } from '@/lib/chat/pending-proposals'
 import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
@@ -72,6 +73,8 @@ export interface ChatSurfaceProps {
     date?: string,
     time?: string,
   ) => void
+  /** A habit card opened; `onEventResolved` tells when it is decided. */
+  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -82,6 +85,7 @@ export interface ChatSurfaceProps {
   // Proposals carried across the popup → /chat expand handoff, rendered as
   // actionable cards below the (text-only) message history.
   readonly carriedProposals?: readonly EventProposal[]
+  readonly carriedHabits?: readonly PendingHabit[]
   readonly inlineDayPreview?: boolean
   // Fired with the auto-generated title so the host header can show it at once
   // instead of "Untitled" (the title otherwise only arrives on the next load).
@@ -101,10 +105,12 @@ export function ChatSurface({
   prefill,
   onScheduleUpdate,
   onItemConfirmed,
+  onHabitProposed,
   onEventProposed,
   onEventResolved,
   onEnsureConversation,
   carriedProposals,
+  carriedHabits,
   inlineDayPreview,
   onTitleGenerated,
   signupDeal,
@@ -521,9 +527,11 @@ export function ChatSurface({
       append={append}
       onScheduleUpdate={onScheduleUpdate}
       onItemConfirmed={onItemConfirmed}
+      onHabitProposed={onHabitProposed}
       onEventProposed={onEventProposed}
       onEventResolved={onEventResolved}
       carriedProposals={carriedProposals}
+      carriedHabits={carriedHabits}
       inlineDayPreview={inlineDayPreview}
       inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
       error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}

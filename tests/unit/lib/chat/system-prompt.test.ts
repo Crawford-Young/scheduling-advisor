@@ -231,9 +231,11 @@ describe('buildSystemPrompt', () => {
       expect(sys).toMatch(/error[^.]*no card was shown/i)
     })
 
-    it('suggests habits for a goal as text, with at most one recurring proposeEvent on request', () => {
+    it('suggests habits for a goal as text, and proposes one with proposeHabit on request', () => {
       expect(sys).toMatch(/suggest[^.]*habits[^.]*as text/i)
-      expect(sys).toMatch(/one recurring `proposeEvent`/i)
+      const goals = sys.split('\n').find((line) => /suggest[^.]*habits[^.]*as text/i.test(line))
+      expect(goals).toContain('`proposeHabit`')
+      expect(goals).not.toContain('`proposeEvent`')
       expect(sys).toMatch(/link it to the goal from the goal's page/i)
     })
 
@@ -278,6 +280,72 @@ describe('buildSystemPrompt', () => {
 
     it('says Cy cannot create, edit or delete templates', () => {
       expect(sys).toMatch(/cannot create, edit or delete templates/i)
+    })
+  })
+
+  // Cy proposes a whole habit in one call. These hold the rules, not their wording.
+  describe('habit plans', () => {
+    const sys = buildSystemPrompt()
+    const plans = sys.split('## Habit plans')[1]?.split(/\n## /)[0] ?? ''
+
+    it('has one section for them, and no longer says a habit cannot be created', () => {
+      expect(sys.split('## Habit plans')).toHaveLength(2)
+      expect(sys).not.toMatch(/cannot create a habit/i)
+    })
+
+    it('lists proposeHabit among the propose tools and keeps proposeEvent for other events', () => {
+      const contracts = sys.split('**Propose tools**')[1]?.split('\n**')[0] ?? ''
+      expect(contracts).toContain('`proposeHabit')
+      expect(contracts).toContain('`proposeEvent')
+    })
+
+    it('asks once, briefly, for what is missing: level, days, length and physical limits', () => {
+      expect(plans).toMatch(/\bone\b[^.]*\b(message|question)/i)
+      for (const topic of [/level|now/i, /days/i, /how long|minutes/i, /injur/i, /equipment/i]) {
+        expect(plans).toMatch(topic)
+      }
+      expect(plans).toMatch(/gentle|easy/i)
+    })
+
+    it('proposes once per habit in the same turn, around fixed events, with an easy first week', () => {
+      expect(plans).toMatch(/`proposeHabit`[^.]*(once|one call)[^.]*habit/i)
+      expect(plans).toMatch(/same turn/i)
+      expect(plans).toMatch(/fixed/i)
+      expect(plans).toMatch(/first week/i)
+    })
+
+    it('works around an injury, never diagnoses, and sends lasting pain to a professional', () => {
+      expect(plans).toMatch(/swap|leave out/i)
+      expect(plans).toMatch(/(never|not) diagnos/i)
+      expect(plans).toMatch(/pain[^.]*(stop|professional)/i)
+      expect(plans).toMatch(/professional/i)
+    })
+
+    it('offers switch-ups without guilt, and proposes the picked one as an event', () => {
+      expect(plans).toMatch(/switch/i)
+      expect(plans).toMatch(/guilt/i)
+      expect(plans).toContain('`proposeEvent`')
+      expect(plans).toContain('`proposeAction`')
+    })
+
+    it('treats the plan as it stands now as the plan, hand changes included', () => {
+      expect(plans).toMatch(/now/i)
+      expect(plans).toMatch(/never[^.]*(put|restor|bring|go)[^.]*(back|old)/i)
+    })
+
+    it('never proposes a habit the person already has', () => {
+      expect(plans).toMatch(
+        /(never|not)[^.]*`proposeHabit`[^.]*already|already[^.]*`proposeHabit`/i,
+      )
+    })
+
+    it('knows a confirmed habit exists, and revises a denied one with proposeHabit', () => {
+      const confirmation = sys
+        .split('\n')
+        .filter((line) => /\[CONFIRMED\]|\[DENY\]/.test(line))
+        .join('\n')
+      expect(confirmation).toMatch(/habit[^.]*(already )?exists|exists[^.]*habit/i)
+      expect(confirmation).toMatch(/`proposeHabit`[^.]*again|again[^.]*`proposeHabit`/i)
     })
   })
 })

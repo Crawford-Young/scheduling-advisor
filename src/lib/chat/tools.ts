@@ -18,6 +18,7 @@ import {
   type ChatTargetRow,
 } from '@/server/chat-action-writes'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
+import { buildHabitProposal, habitProposalSummaryForModel } from '@/lib/chat/habit-proposal'
 import { cleanModelDetails } from '@/lib/chat/model-details'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { syncAfterRead } from '@/server/google-import/on-read'
@@ -462,6 +463,22 @@ export function buildChatTools(
       toModelOutput: ({ output }) => ({
         type: 'json',
         value: slimProposalForModel(output),
+      }),
+    }),
+    proposeHabit: tool({
+      ...CHAT_TOOL_DEFINITIONS.proposeHabit,
+      // Writes nothing: the card creates the tracked series only when the user approves.
+      execute: async (input) => {
+        const hasBlocks = Boolean(input.exercises?.length || input.details?.length)
+        const built = buildHabitProposal(input, await sharedDefaultFor(userId, hasBlocks))
+        return built.ok ? built.proposal : { error: built.error }
+      },
+      // The card gets every plan; the model just wrote them, so it reads a summary.
+      toModelOutput: ({ output }) => ({
+        type: 'json',
+        value: isToolError(output)
+          ? { error: output.error }
+          : { ...habitProposalSummaryForModel(output) },
       }),
     }),
     proposeMeasureEntry: tool({

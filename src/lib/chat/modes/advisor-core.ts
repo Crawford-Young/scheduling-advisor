@@ -20,8 +20,8 @@ export const ADVISOR_MAX_STEPS = 5
 // updateEvent/deleteEvent for the [CONFIRM] line an older action card sends: they
 // write only when the request's latest user turn is that line, and refuse
 // otherwise (tools.ts, `ChatToolTurn`); a proposeAction card makes its own change
-// (cybond-specs#52). They stay listed so the cached tools never change. There is no
-// habit create tool: habits arrive through proposeEvent (habits slice 8).
+// (cybond-specs#52). They stay listed so the cached tools never change. No tool
+// creates a habit: proposeHabit writes nothing, and its card creates the series.
 // getGoals is read-only and session-bound (cybond-specs#39 slice 4);
 // proposeMeasureEntry writes nothing: its card logs the entry on the person's confirm.
 // getTemplates is read-only and session-bound too (cybond-specs#45).
@@ -36,6 +36,7 @@ export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'proposeAction',
   'proposeChanges',
   'proposeEvent',
+  'proposeHabit',
   'proposeMeasureEntry',
   'updateEvent',
   'deleteEvent',

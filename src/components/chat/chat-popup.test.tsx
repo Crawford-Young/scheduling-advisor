@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
+import { readPendingHabits, type PendingHabit } from '@/lib/chat/pending-proposals'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
@@ -30,6 +31,7 @@ interface MockChatSurfaceProps {
   readonly onEnsureConversation?: () => Promise<{ id: string }>
   readonly onEventProposed?: (proposal: MockProposal) => void
   readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
+  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly inlineDayPreview?: boolean
   readonly onTitleGenerated?: (title: string) => void
   readonly signupDeal?: { readonly label: string; readonly tokens: number } | null
@@ -51,6 +53,17 @@ const PROPOSAL_B: MockProposal = {
   end: '09:15',
 }
 
+const HABIT: PendingHabit = {
+  toolCallId: 'call-h',
+  seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+  proposal: {
+    title: 'Evening reading',
+    date: '2026-01-05',
+    weeklyTarget: 1,
+    sessions: [{ day: 'Mon', date: '2026-01-05', start: '21:00', end: '21:20', minutes: 20 }],
+  },
+}
+
 let chatSurfaceMountCount = 0
 
 vi.mock('@/components/chat/chat-surface', () => ({
@@ -62,6 +75,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEnsureConversation,
     onEventProposed,
     onEventResolved,
+    onHabitProposed,
     inlineDayPreview,
     onTitleGenerated,
     signupDeal,
@@ -86,6 +100,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
         <button onClick={() => onEventResolved?.('call-a', 'confirmed')}>resolve-a</button>
+        <button onClick={() => onHabitProposed?.(HABIT)}>propose-habit</button>
+        <button onClick={() => onEventResolved?.('call-h', 'confirmed')}>confirm-habit</button>
+        <button onClick={() => onEventResolved?.('call-h', 'denied')}>deny-habit</button>
         <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
         {prefill === 'decoy' && <textarea aria-label="Not the composer" />}
@@ -1154,6 +1171,32 @@ describe('ChatPopup', () => {
         expect(pushMock).toHaveBeenCalled()
       })
       expect(window.sessionStorage.getItem(KEY_CONV_1)).toBeNull()
+    })
+
+    it('carries an undecided habit with its series id', async () => {
+      await openWithConversation()
+      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
+      await waitFor(() => expect(pushMock).toHaveBeenCalled())
+      expect(readPendingHabits('conv-1')).toEqual([HABIT])
+    })
+
+    it.each(['confirm-habit', 'deny-habit'])('does not carry a habit after %s', async (answer) => {
+      await openWithConversation()
+      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
+      fireEvent.click(screen.getByRole('button', { name: answer }))
+      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
+      await waitFor(() => expect(pushMock).toHaveBeenCalled())
+      expect(readPendingHabits('conv-1')).toEqual([])
+    })
+
+    it('forgets an undecided habit on New chat', async () => {
+      await openWithConversation()
+      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
+      await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/chat/new-conv'))
+      expect(readPendingHabits('new-conv')).toEqual([])
     })
 
     it('clears the pending set on New chat, so a later expand writes nothing', async () => {

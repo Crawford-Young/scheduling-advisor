@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({
@@ -17,7 +17,7 @@ vi.mock('@/db', () => {
 
 import { auth } from '@/auth'
 import { ratelimit } from '@/lib/redis'
-import { getEventsForDay } from './day-events'
+import { getEventsForDay, getEventsForWeek } from './day-events'
 
 // The browser's local June 2 in Chicago (CDT, UTC-5): a UTC-day filter on
 // "2026-06-02" would read 00:00Z–24:00Z and miss everything after 19:00 local.
@@ -31,6 +31,80 @@ function renderedWhere(): { readonly sql: string; readonly params: readonly unkn
   const condition = whereMock.mock.calls[0]![0]
   return new PgDialect().sqlToQuery(condition)
 }
+
+// The first week of a habit proposal: the day read's rules over a longer range.
+describe('getEventsForWeek', () => {
+  const WEEK = { dayStart: CHICAGO_JUNE_2.dayStart, dayEnd: '2026-06-09T05:00:00.000Z' } as const
+  const EIGHT_DAYS = { ...WEEK, dayEnd: '2026-06-10T05:00:00.000Z' }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    selectRows = []
+    vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: true } as never)
+  })
+  // A one-time answer a failing test left unused must not reach the next one.
+  afterEach(() => {
+    vi.mocked(auth).mockReset()
+    vi.mocked(ratelimit.limit).mockReset()
+  })
+
+  it('answers nothing to a signed-out caller, without the limiter or the DB', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getEventsForWeek(WEEK)).toEqual([])
+    expect(ratelimit.limit).not.toHaveBeenCalled()
+    expect(whereMock).not.toHaveBeenCalled()
+  })
+
+  it('answers nothing when the session user is over the rate limit', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect(await getEventsForWeek(WEEK)).toEqual([])
+    expect(ratelimit.limit).toHaveBeenCalledWith('u1')
+    expect(whereMock).not.toHaveBeenCalled()
+  })
+
+  it('reads up to eight days and nothing longer', async () => {
+    await getEventsForWeek(EIGHT_DAYS)
+    expect(whereMock).toHaveBeenCalledTimes(1)
+    expect(await getEventsForWeek({ ...WEEK, dayEnd: '2026-06-10T05:00:00.001Z' })).toEqual([])
+    expect(await getEventsForWeek({ ...WEEK, dayEnd: '2026-07-02T05:00:00.000Z' })).toEqual([])
+    expect(whereMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers nothing for a range that is reversed or no range', async () => {
+    expect(await getEventsForWeek({ dayStart: WEEK.dayEnd, dayEnd: WEEK.dayStart })).toEqual([])
+    expect(await getEventsForWeek({ dayStart: '2026-06-02', dayEnd: '2026-06-09' })).toEqual([])
+    expect(await getEventsForWeek('2026-06-02' as never)).toEqual([])
+    expect(whereMock).not.toHaveBeenCalled()
+  })
+
+  it("selects only the caller's events that overlap the range", async () => {
+    await getEventsForWeek(WEEK)
+    const { sql, params } = renderedWhere()
+    expect(sql).toBe(
+      '("events"."user_id" = $1 and "events"."start_at" < $2 and ("events"."end_at" > $3 or "events"."start_at" >= $4))',
+    )
+    expect(params).toEqual(['u1', WEEK.dayEnd, WEEK.dayStart, WEEK.dayStart])
+  })
+
+  it('answers the fields the card reads, and no more of the row', async () => {
+    const startAt = new Date('2026-06-05T14:00:00.000Z')
+    const endAt = new Date('2026-06-05T15:00:00.000Z')
+    selectRows = [
+      { id: 'w', title: 'Work', startAt, endAt, fixed: true, allDay: false, description: 'x' },
+    ]
+    expect(await getEventsForWeek(WEEK)).toEqual([
+      {
+        id: 'w',
+        title: 'Work',
+        start: startAt.toISOString(),
+        end: endAt.toISOString(),
+        fixed: true,
+        allDay: false,
+      },
+    ])
+  })
+})
 
 describe('getEventsForDay', () => {
   beforeEach(() => {

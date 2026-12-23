@@ -174,16 +174,140 @@ describe('buildChatTools (habits model)', () => {
     mockLimit.mockResolvedValue([STORED_TARGET])
   })
 
-  it('exposes exactly the 15 tools, getHabits, getGoals, getTemplates, proposeMeasureEntry and proposeChanges included and no habit create tool', () => {
+  it('exposes exactly the 16 tools, getHabits, getGoals, getTemplates, proposeMeasureEntry, proposeChanges and proposeHabit included and no habit create tool', () => {
     expect(
       Object.keys(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)).sort(),
     ).toEqual([...CHAT_TOOL_NAMES].sort())
-    expect(CHAT_TOOL_NAMES).toHaveLength(15)
+    expect(CHAT_TOOL_NAMES).toHaveLength(16)
     expect(CHAT_TOOL_NAMES).toContain('proposeChanges')
+    expect(CHAT_TOOL_NAMES).toContain('proposeHabit')
     expect(CHAT_TOOL_NAMES).toContain('getHabits')
     expect(CHAT_TOOL_NAMES).toContain('getGoals')
     expect(CHAT_TOOL_NAMES).toContain('getTemplates')
     expect(CHAT_TOOL_NAMES).toContain('proposeMeasureEntry')
+  })
+
+  // Cy proposes a whole habit in one call and writes nothing; the person's
+  // Confirm on the card creates the tracked series.
+  describe('proposeHabit', () => {
+    const SETS = { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 60 }
+    const SQUAT = { id: 'sq', name: 'Goblet squat', dose: SETS, cues: ['Heels down'] }
+    const MONDAY = { day: 'Mon', start: '18:00', minutes: 30, exercises: ['sq'] }
+    const WEDNESDAY = { day: 'Wed', start: '18:30', minutes: 45, exercises: ['sq'] }
+    const HABIT = {
+      title: 'Strength basics',
+      date: '2026-01-05',
+      sessions: [MONDAY, WEDNESDAY],
+      exercises: [SQUAT],
+    }
+
+    function tools(): ChatToolSet {
+      return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
+    }
+    function accepts(input: unknown): boolean {
+      return (tools().proposeHabit.inputSchema as z.ZodType).safeParse(input).success
+    }
+
+    it('answers the whole habit, each session with its first day and its plan', async () => {
+      const result = await execute(tools(), 'proposeHabit', HABIT)
+      expect(result).toMatchObject({
+        title: 'Strength basics',
+        date: '2026-01-05',
+        weeklyTarget: 2,
+        sessions: [
+          { day: 'Mon', date: '2026-01-05', start: '18:00', end: '18:30' },
+          { day: 'Wed', date: '2026-01-07', start: '18:30', end: '19:15' },
+        ],
+      })
+      expect(JSON.stringify(result)).toContain('Goblet squat')
+    })
+
+    it('writes nothing', async () => {
+      await execute(tools(), 'proposeHabit', HABIT)
+      expect(createEvent).not.toHaveBeenCalled()
+      expect(createEvents).not.toHaveBeenCalled()
+      expect(updateChatEvent).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])("gives the blocks the caller's share default (%s)", async (shared) => {
+      vi.mocked(getSharingDefaults).mockResolvedValue({
+        visibility: 'private',
+        shareDetails: shared,
+      })
+      const result = await execute(tools(), 'proposeHabit', HABIT)
+      expect(getSharingDefaults).toHaveBeenCalledWith('u1')
+      expect(result).toMatchObject({
+        sessions: [
+          { details: [{ kind: 'exercise', shared }] },
+          { details: [{ kind: 'exercise', shared }] },
+        ],
+      })
+    })
+
+    it('answers a plain error, and no proposal, for a habit it cannot build', async () => {
+      const result = await execute(tools(), 'proposeHabit', {
+        ...HABIT,
+        sessions: [MONDAY, { ...WEDNESDAY, day: 'Mon' }],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/Mon/) })
+    })
+
+    it('tells the model what was proposed without the plan itself', async () => {
+      const { proposeHabit } = tools()
+      const output = await execute(tools(), 'proposeHabit', HABIT)
+      const sent = await proposeHabit.toModelOutput?.({
+        toolCallId: 'c1',
+        input: HABIT as never,
+        output: output as never,
+      })
+      const text = JSON.stringify(sent)
+      expect(text).toContain('Strength basics')
+      expect(text).toContain('Goblet squat')
+      expect(text).not.toMatch(/routes|repsMin|Heels down/)
+    })
+
+    it('tells the model a refusal in full', async () => {
+      const error = { error: 'Two sessions on Mon.' }
+      const sent = await tools().proposeHabit.toModelOutput?.({
+        toolCallId: 'c1',
+        input: HABIT as never,
+        output: error as never,
+      })
+      expect(sent).toEqual({ type: 'json', value: error })
+    })
+
+    it('takes a plain habit, and one with everything set', () => {
+      expect(accepts({ title: 'Read', date: '2026-01-05', sessions: [MONDAY] })).toBe(true)
+      expect(
+        accepts({
+          ...HABIT,
+          description: 'Easy start',
+          weeklyTarget: 2,
+          weeks: 8,
+          details: [{ id: 'n', kind: 'note', text: 'Bring water' }],
+          sessions: [{ ...MONDAY, title: 'Lower body' }],
+        }),
+      ).toBe(true)
+    })
+
+    it.each([
+      ['no title', { title: '' }],
+      ['no session', { sessions: [] }],
+      ['eight sessions', { sessions: Array.from({ length: 8 }, () => MONDAY) }],
+      ['a weekday it does not know', { sessions: [{ ...MONDAY, day: 'Monday' }] }],
+      ['a session of no length', { sessions: [{ ...MONDAY, minutes: 0 }] }],
+      ['one week', { weeks: 1 }],
+      ['over a year', { weeks: 53 }],
+      ['a target of none', { weeklyTarget: 0 }],
+      ['a target over the series limit', { weeklyTarget: 51 }],
+      [
+        'thirteen exercises',
+        { exercises: Array.from({ length: 13 }, (_, n) => ({ ...SQUAT, id: `x${n}` })) },
+      ],
+    ])('does not take %s', (_, change) => {
+      expect(accepts(HABIT)).toBe(true)
+      expect(accepts({ ...HABIT, ...change })).toBe(false)
+    })
   })
 
   // cybond-specs#39 slice 4: Cy proposes a measure entry and writes nothing;

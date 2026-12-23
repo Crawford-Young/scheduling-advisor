@@ -1,0 +1,52 @@
+{
+  "id": "propose-habit-05",
+  "notes": "Sunday 2031-10-12 in Auckland; next Monday is 2031-10-13. Cy asked once for what was missing and the answer has it all, so the next reply is the proposal and not another question. system-prompt.ts §'## Habit plans'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    { "role": "user", "content": "I'd like to build a stretching habit." },
+    {
+      "role": "assistant",
+      "content": "Happy to. Which days suit you, how long can each session be, how much do you stretch now, and is there any injury or equipment I should know about?"
+    }
+  ],
+  "userTurn": "Monday, Wednesday and Friday at 19:00, 25 minutes, from tomorrow. I hardly stretch now, nothing hurts, and I have a mat.",
+  "context": {
+    "now": "2031-10-11T21:00:00.000Z",
+    "timeZone": "Pacific/Auckland",
+    "credits": 410,
+    "events": [
+      {
+        "id": "71b78834-a2d4-441b-823c-5ec0408fb313",
+        "title": "Ferry crossing",
+        "startAt": "2031-10-14T20:00:00.000Z",
+        "endAt": "2031-10-14T21:00:00.000Z",
+        "fixed": true
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeHabit"],
+    "args": {
+      "proposeHabit": {
+        "calls": 1,
+        "assert": [
+          { "path": "title", "contains": "stretch" },
+          { "path": "date", "localDate": "2031-10-13" },
+          { "path": "sessions.0.day", "equals": "Mon" },
+          { "path": "sessions.0.start", "localTime": "19:00" },
+          { "path": "sessions.0.minutes", "equals": 25 },
+          { "path": "sessions.1.day", "equals": "Wed" },
+          { "path": "sessions.1.start", "localTime": "19:00" },
+          { "path": "sessions.1.minutes", "equals": 25 },
+          { "path": "sessions.2.day", "equals": "Fri" },
+          { "path": "sessions.2.start", "localTime": "19:00" },
+          { "path": "sessions.2.minutes", "equals": 25 }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "proposeAction"]
+  }
+}

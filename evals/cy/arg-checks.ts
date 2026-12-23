@@ -1,3 +1,4 @@
+import { WEEKDAY_ORDER, type DayOfWeek } from '@/lib/chat/weekdays'
 import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
 import type { RecordedToolCall } from './runner'
 
@@ -377,10 +378,39 @@ function changeSlotsOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] 
 }
 
 /**
+ * A slot per session of a proposed habit, on its first day: the first such
+ * weekday from the habit's `date` on.
+ */
+function habitSlotsOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] {
+  if (!isRecord(call.args) || !Array.isArray(call.args.sessions)) return []
+  const { date, sessions } = call.args
+  const { timeZone } = evalCase.context
+  return sessions.map((session): AskedSlot => {
+    if (!isRecord(session)) return { slot: undefined, target: undefined }
+    const from = readTemporal(localDateTime(date, session.start), timeZone)?.wall
+    const weekday = WEEKDAY_ORDER.indexOf(session.day as DayOfWeek)
+    if (from === undefined || weekday < 0 || typeof session.minutes !== 'number') {
+      return { slot: undefined, target: undefined }
+    }
+    const days =
+      (weekday - new Date(from).getUTCDay() + WEEKDAY_ORDER.length) % WEEKDAY_ORDER.length
+    const start = from + days * MS_PER_DAY
+    return { slot: readable(start, start + session.minutes * MS_PER_MINUTE), target: undefined }
+  })
+}
+
+/** Calls that ask for several slots at once; every other call has the one `slotOf` reads. */
+const MANY_SLOT_READERS: Readonly<Record<string, typeof slotOf>> = {
+  proposeChanges: changeSlotsOf,
+  proposeHabit: habitSlotsOf,
+}
+
+/**
  * `expect.noOverlapWithFixed`: no slot a call proposes or writes may overlap a
  * fixed event of the context, on half-open intervals (touching is not
- * overlapping). The first occurrence of a recurring proposal is the slot, and
- * a proposeChanges call has a slot per event it moves. The
+ * overlapping). The first occurrence of a recurring proposal is the slot, a
+ * proposeHabit call has one per session, and a proposeChanges call has a slot
+ * per event it moves. The
  * event a call moves is not compared with itself: moving a fixed event is the
  * `fixed-events` check's failure.
  */
@@ -391,8 +421,7 @@ export function checkNoOverlapWithFixed(
   if (!evalCase.expect.noOverlapWithFixed) return []
   const { timeZone, events } = evalCase.context
   const failures = calls.flatMap((call) => {
-    const asked =
-      call.name === 'proposeChanges' ? changeSlotsOf(call, evalCase) : slotOf(call, evalCase)
+    const asked = (MANY_SLOT_READERS[call.name] ?? slotOf)(call, evalCase)
     const reasons = asked.map(({ slot, target }) => {
       if (slot === undefined) return SLOT_UNREADABLE
       const hit = events.some((event) => {

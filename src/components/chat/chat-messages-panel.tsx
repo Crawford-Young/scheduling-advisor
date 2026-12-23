@@ -6,7 +6,12 @@ import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { ArrowDown, Send } from 'lucide-react'
 import { ActionCardBatch } from '@/components/chat/action-card-batch'
-import { ProposeEventResult, ToolResultRenderer } from '@/components/chat/tool-result-renderer'
+import {
+  ProposeEventResult,
+  ProposeHabitResult,
+  ToolResultRenderer,
+} from '@/components/chat/tool-result-renderer'
+import type { PendingHabit } from '@/lib/chat/pending-proposals'
 import type {
   AppEvent,
   CreatedEvent,
@@ -246,6 +251,7 @@ export interface ChatMessagesPanelProps {
     date?: string,
     time?: string,
   ) => void
+  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -255,6 +261,7 @@ export interface ChatMessagesPanelProps {
   // Proposals carried across the popup → /chat expand handoff. Re-rendered here as
   // fully-actionable ✓/✗ cards outside the message loop (history is text-only).
   readonly carriedProposals?: readonly EventProposal[]
+  readonly carriedHabits?: readonly PendingHabit[]
   readonly inlineDayPreview?: boolean
   readonly inputReplacement?: React.ReactNode
   readonly error?: Error
@@ -278,9 +285,11 @@ export function ChatMessagesPanel({
   append,
   onScheduleUpdate,
   onItemConfirmed,
+  onHabitProposed,
   onEventProposed,
   onEventResolved,
   carriedProposals,
+  carriedHabits,
   inlineDayPreview,
   inputReplacement,
   error,
@@ -463,6 +472,7 @@ export function ChatMessagesPanel({
                           append={append}
                           onScheduleUpdate={onScheduleUpdate}
                           onItemConfirmed={onItemConfirmed}
+                          onHabitProposed={onHabitProposed}
                           onEventProposed={onEventProposed}
                           onEventResolved={onEventResolved}
                           inlineDayPreview={inlineDayPreview}
@@ -497,6 +507,19 @@ export function ChatMessagesPanel({
                   onEventProposed={onEventProposed}
                   onEventResolved={onEventResolved}
                   inlineDayPreview={inlineDayPreview}
+                />
+              </div>
+            </div>
+          ))}
+          {carriedHabits?.map((habit) => (
+            <div key={habit.toolCallId} className="flex justify-start gap-2">
+              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+              <div className="max-w-[85%] min-w-0">
+                <ProposeHabitResult
+                  {...habit}
+                  append={append}
+                  onHabitProposed={onHabitProposed}
+                  onEventResolved={onEventResolved}
                 />
               </div>
             </div>

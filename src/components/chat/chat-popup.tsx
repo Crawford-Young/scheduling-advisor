@@ -20,7 +20,11 @@ import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
-import { writePendingProposals } from '@/lib/chat/pending-proposals'
+import {
+  writePendingHabits,
+  writePendingProposals,
+  type PendingHabit,
+} from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import {
@@ -80,6 +84,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // Unresolved proposals keyed by toolCallId — a ref (no re-render needed; read
   // only at expand time to hand off to /chat via sessionStorage).
   const pendingProposalsRef = React.useRef<Map<string, EventProposal>>(new Map())
+  const pendingHabitsRef = React.useRef<Map<string, PendingHabit>>(new Map())
   const { fabStyle, panelStyle, handlers: fabHandlers, consumeDrag } = useFabPosition()
   const fabWrapperRef = React.useRef<HTMLDivElement>(null)
   const wasOpenRef = React.useRef(false)
@@ -282,6 +287,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     setPrefill(undefined)
     // A New chat abandons any pending proposal from the prior conversation.
     pendingProposalsRef.current = new Map()
+    pendingHabitsRef.current = new Map()
     setSurfaceKey((key) => key + 1)
   }
 
@@ -290,8 +296,13 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     // Hand the still-unresolved proposals off to /chat before navigating; the
     // reloaded conversation is text-only, so /chat re-renders these as cards.
     writePendingProposals(id, [...pendingProposalsRef.current.values()])
+    writePendingHabits(id, [...pendingHabitsRef.current.values()])
     setIsOpen(false)
     router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
+  }
+
+  function handleHabitProposed(habit: PendingHabit): void {
+    pendingHabitsRef.current.set(habit.toolCallId, habit)
   }
 
   function handleEventProposed(proposal: EventProposal): void {
@@ -300,6 +311,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
 
   function handleEventResolved(toolCallId: string): void {
     pendingProposalsRef.current.delete(toolCallId)
+    pendingHabitsRef.current.delete(toolCallId)
   }
 
   function handleModelChange(tier: ModelTier): void {
@@ -422,6 +434,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
           initialTokenBalance={tokenBalance}
           prefill={prefill}
           onEnsureConversation={ensureConversation}
+          onHabitProposed={handleHabitProposed}
           onEventProposed={handleEventProposed}
           onEventResolved={handleEventResolved}
           onTitleGenerated={handleTitleGenerated}

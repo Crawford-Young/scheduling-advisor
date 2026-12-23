@@ -1,0 +1,53 @@
+{
+  "id": "propose-habit-06",
+  "notes": "Thursday 2032-01-15 in New York; next Monday is 2032-01-19. The declined card was Mon, Wed and Fri; the reason asks for two days, so the revision is a new proposeHabit call. system-prompt.ts §'## Habit plans'.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Set up a sketching habit: Monday, Wednesday and Friday at 20:00 for 30 minutes, from next Monday."
+    },
+    {
+      "role": "assistant",
+      "content": "Proposed: Sketching — habit from 2032-01-19, Mon 20:00–20:30, Wed 20:00–20:30, Fri 20:00–20:30"
+    }
+  ],
+  "userTurn": "[DENY] Sketching — habit from 2032-01-19, Mon 20:00–20:30, Wed 20:00–20:30, Fri 20:00–20:30 reason: Three days is too many, drop the Wednesday",
+  "context": {
+    "now": "2032-01-15T18:00:00.000Z",
+    "timeZone": "America/New_York",
+    "credits": 770,
+    "events": [
+      {
+        "id": "409bc92d-f06f-45b7-a905-fb0ea96fd3bd",
+        "title": "Library desk",
+        "startAt": "2032-01-16T15:00:00.000Z",
+        "endAt": "2032-01-16T19:00:00.000Z",
+        "fixed": true
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeHabit"],
+    "args": {
+      "proposeHabit": {
+        "calls": 1,
+        "assert": [
+          { "path": "title", "contains": "sketch" },
+          { "path": "date", "localDate": "2032-01-19" },
+          { "path": "sessions.0.day", "equals": "Mon" },
+          { "path": "sessions.0.start", "localTime": "20:00" },
+          { "path": "sessions.0.minutes", "equals": 30 },
+          { "path": "sessions.1.day", "equals": "Fri" },
+          { "path": "sessions.1.start", "localTime": "20:00" },
+          { "path": "sessions.1.minutes", "equals": 30 },
+          { "path": "sessions.2", "exists": false }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "proposeAction"]
+  }
+}

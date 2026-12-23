@@ -10,7 +10,12 @@ import type { AppEvent, EventProposal, CreatedEvent } from '@/components/chat/to
 import type { ConversationRow, ConversationTitle } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { setConversationModel } from '@/server/actions/conversations'
-import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-proposals'
+import {
+  clearPendingProposals,
+  readPendingHabits,
+  readPendingProposals,
+  type PendingHabit,
+} from '@/lib/chat/pending-proposals'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { Sheet, SheetContent, SheetTitle, type CalendarEvent } from '@/lib/ui'
@@ -155,6 +160,7 @@ export function FullPageChatLayout({
   // (never a useState initializer — reading sessionStorage during render diverges
   // from SSR and triggers a hydration mismatch, the fab-hydration trap). The ref
   // guard keeps StrictMode's dev double-invoke from dropping the carried set.
+  const [carriedHabits, setCarriedHabits] = React.useState<readonly PendingHabit[]>([])
   const [carriedProposals, setCarriedProposals] = React.useState<readonly EventProposal[]>([])
   const hydratedRef = React.useRef(false)
 
@@ -162,6 +168,7 @@ export function FullPageChatLayout({
     if (hydratedRef.current) return
     hydratedRef.current = true
     const carried = readPendingProposals(conversationId)
+    const habits = readPendingHabits(conversationId)
     // Deliberate post-mount browser read (sessionStorage). Reading during render
     // would diverge from the server render (window undefined there) and trigger a
     // hydration mismatch that drops the carried proposals — the fab-hydration
@@ -169,6 +176,7 @@ export function FullPageChatLayout({
     // set-state-in-effect guidance is waived here.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (carried.length) setCarriedProposals(carried)
+    if (habits.length) setCarriedHabits(habits)
     clearPendingProposals(conversationId)
   }, [conversationId])
 
@@ -309,6 +317,7 @@ export function FullPageChatLayout({
                 onEventProposed={handleEventProposed}
                 onEventResolved={handleEventResolved}
                 carriedProposals={carriedProposals}
+                carriedHabits={carriedHabits}
                 inlineDayPreview={isPhone}
                 onTitleGenerated={setTitle}
                 signupDeal={signupDeal}

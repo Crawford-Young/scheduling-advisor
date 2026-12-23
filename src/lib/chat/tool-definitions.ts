@@ -1,7 +1,16 @@
 import { jsonSchema } from 'ai'
 import { z } from 'zod'
+import {
+  MAX_HABIT_EXERCISES,
+  MAX_HABIT_SESSIONS,
+  MAX_HABIT_WEEKS,
+  MIN_HABIT_WEEKS,
+} from '@/lib/chat/habit-proposal'
 import { proposeMeasureEntryInputSchema } from '@/lib/chat/measure-proposal'
 import { MAX_PROPOSED_CHANGES, proposedRefCount } from '@/lib/chat/change-proposal'
+import { dayOfWeekSchema } from '@/lib/chat/weekdays'
+import { MAX_DESCRIPTION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { weeklyTargetSchema } from '@/lib/schemas/tracking'
 
 /**
  * Pure chat tool definitions: each tool's name, description and input schema,
@@ -21,6 +30,7 @@ export const CHAT_TOOL_NAMES = [
   'proposeAction',
   'proposeChanges',
   'proposeEvent',
+  'proposeHabit',
   'proposeMeasureEntry',
   'showWeekCalendar',
   'showScheduleSuggestion',
@@ -124,6 +134,40 @@ function changeCount(changes: object | undefined): number {
     : Object.values(changes).filter((value) => value !== undefined).length
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+const CLOCK_TIME = /^\d{2}:\d{2}$/
+
+// Loose on purpose: `buildHabitProposal` checks what these patterns let through
+// and answers in words, where a schema error only reaches the model as a dump.
+const habitSessionInputSchema = z.object({
+  day: dayOfWeekSchema,
+  start: z.string().regex(CLOCK_TIME),
+  minutes: z.number().int().positive(),
+  title: z
+    .string()
+    .min(1)
+    .max(MAX_TITLE_LENGTH)
+    .optional()
+    .describe("Only when this day's session has its own name"),
+  exercises: z
+    .array(z.string())
+    .optional()
+    .describe('Ids from `exercises`, in the order they are done'),
+})
+
+const habitExercisesInputSchema = z
+  .array(
+    z.looseObject({
+      id: z.string(),
+      name: z.string(),
+      dose: z.looseObject({ kind: z.enum(['sets', 'hold', 'duration', 'intervals', 'circuit']) }),
+    }),
+  )
+  .max(MAX_HABIT_EXERCISES)
+  .describe(
+    'Every exercise once: {id, name, dose, cues?: [short texts], variant?: text, diagram?}, no other keys. dose is one of: {kind: "sets", sets, repsMin, repsMax, restSec, weight?: text}; {kind: "hold", holds, holdSec, restSec?}; {kind: "duration", minutes, effort?: text}; {kind: "intervals", rounds, workSec, restSec, workEffort?, restEffort?}; {kind: "circuit", rounds, restSec?, parts: [{id, name, dose (not a circuit), cues?}]}. Any dose may add perSide: true. diagram is optional, only where a picture helps: {alt, shapes} in a fixed 100x100 box, at most about 8 shapes: line or arrow {kind, x1, y1, x2, y2}, circle {kind, cx, cy, r}, ellipse {kind, cx, cy, rx, ry}, rect {kind, x, y, width, height}, polyline {kind, points: [[x, y]]}, label {kind, x, y, text} (at most 3, 24 characters); emphasis: true marks the moving part.',
+  )
+
 export const CHAT_TOOL_DEFINITIONS = {
   getWeekSchedule: {
     description:
@@ -134,7 +178,7 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   getHabits: {
     description:
-      "Get this user's habits — each is a tracked repeating series — with its pattern, weekly target, sessions completed this week and next session. There is no tool to create a habit; propose the sessions with proposeEvent.",
+      "Get this user's habits — each is a tracked repeating series — with its pattern, weekly target, sessions completed this week and next session. To add a habit, use proposeHabit; never for one listed here.",
     inputSchema: z.object({}),
   },
   getGoals: {
@@ -282,6 +326,32 @@ export const CHAT_TOOL_DEFINITIONS = {
           .describe("The id of one of the user's own templates, from getTemplates"),
       })
       .refine((v) => v.end > v.start, { message: 'end must be after start' }),
+  },
+  proposeHabit: {
+    description:
+      'Propose one new weekly habit for user approval: its sessions and the plan of each, in ONE call. Renders one card; the tracked series is created only after the user approves. One call per habit: for several habits make several calls in the same turn. A habit has at most one session a day; a second session that day is a second habit. Write each exercise once in `exercises` and name it by id in every session that uses it. Never for a habit the user already has. An error means no card was shown: fix what it says and call again.',
+    inputSchema: z.object({
+      title: z.string().min(1).max(MAX_TITLE_LENGTH),
+      description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
+      date: z.string().regex(ISO_DATE).describe('The first day the habit runs from, YYYY-MM-DD'),
+      weeklyTarget: weeklyTargetSchema
+        .optional()
+        .describe('Sessions a week to aim for; leave it out for all of them'),
+      weeks: z
+        .number()
+        .int()
+        .min(MIN_HABIT_WEEKS)
+        .max(MAX_HABIT_WEEKS)
+        .optional()
+        .describe('How many weeks it runs; leave it out to keep it going'),
+      sessions: z.array(habitSessionInputSchema).min(1).max(MAX_HABIT_SESSIONS),
+      exercises: habitExercisesInputSchema.optional(),
+      details: detailsInputSchema
+        .optional()
+        .describe(
+          'Blocks added to every session, shaped as `details` on createEvent; no exercise block here.',
+        ),
+    }),
   },
   createEvent: {
     description: `Create a single standalone event on the calendar.${DETAILS_RULE}`,

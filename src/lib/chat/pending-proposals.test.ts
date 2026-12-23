@@ -3,6 +3,9 @@ import {
   writePendingProposals,
   readPendingProposals,
   clearPendingProposals,
+  readPendingHabits,
+  writePendingHabits,
+  type PendingHabit,
 } from './pending-proposals'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 
@@ -135,5 +138,67 @@ describe('pending-proposals', () => {
       writePendingProposals(CONVERSATION_A, [singleProposal])
       expect(readPendingProposals(CONVERSATION_B)).toEqual([])
     })
+  })
+})
+
+// An undecided habit card crosses to /chat the same way, with the id its series
+// will be made under: a second Confirm of the same habit then creates nothing new.
+describe('pending habits', () => {
+  const HABIT: PendingHabit = {
+    toolCallId: 'call-h',
+    seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+    proposal: {
+      title: 'Evening reading',
+      date: '2026-01-05',
+      weeks: 8,
+      weeklyTarget: 1,
+      sessions: [
+        {
+          day: 'Mon',
+          date: '2026-01-05',
+          start: '21:00',
+          end: '21:20',
+          minutes: 20,
+          details: [{ id: 'block-1', kind: 'note', text: 'Bring tea', shared: false }],
+        },
+      ],
+    },
+  }
+  const KEY = 'chat-pending-habits:conv-a'
+
+  beforeEach(() => window.sessionStorage.clear())
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('carries the proposal and its series id, for that conversation only', () => {
+    writePendingHabits(CONVERSATION_A, [HABIT])
+    expect(readPendingHabits(CONVERSATION_A)).toEqual([HABIT])
+    expect(readPendingHabits(CONVERSATION_B)).toEqual([])
+    expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+  })
+
+  it('writes nothing when no habit is pending', () => {
+    writePendingHabits(CONVERSATION_A, [])
+    expect(window.sessionStorage.getItem(KEY)).toBeNull()
+  })
+
+  it.each([
+    ['malformed JSON', '{not json'],
+    ['a proposal that is not one', JSON.stringify([{ ...HABIT, proposal: { title: 'x' } }])],
+    ['a series id that is no uuid', JSON.stringify([{ ...HABIT, seriesId: 'mine' }])],
+  ])('reads %s as nothing', (_, stored) => {
+    window.sessionStorage.setItem(KEY, stored)
+    expect(readPendingHabits(CONVERSATION_A)).toEqual([])
+  })
+
+  it('is cleared with the events, so it comes back once', () => {
+    writePendingHabits(CONVERSATION_A, [HABIT])
+    clearPendingProposals(CONVERSATION_A)
+    expect(readPendingHabits(CONVERSATION_A)).toEqual([])
+  })
+
+  it('does nothing under SSR', () => {
+    vi.stubGlobal('window', undefined)
+    expect(() => writePendingHabits(CONVERSATION_A, [HABIT])).not.toThrow()
+    expect(readPendingHabits(CONVERSATION_A)).toEqual([])
   })
 })

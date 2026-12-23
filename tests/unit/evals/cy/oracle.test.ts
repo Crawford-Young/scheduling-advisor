@@ -162,6 +162,41 @@ describe('smoke replies', () => {
     expect(await passes(evalCase)).toBe(true)
   })
 
+  it('builds a habit proposal that meets its assertions, clear of the fixed event', async () => {
+    const evalCase = makeCase('reading', {
+      tools: { required: ['proposeHabit'], allowed: [] },
+      noOverlapWithFixed: true,
+      args: {
+        proposeHabit: {
+          calls: 1,
+          assert: [
+            { path: 'title', contains: 'read' },
+            { path: 'date', localDate: '2031-06-03' },
+            { path: 'weeks', equals: 4 },
+            { path: 'sessions.0.day', equals: 'Tue' },
+            { path: 'sessions.0.start', localTime: '21:00' },
+            { path: 'sessions.0.minutes', equals: 20 },
+            { path: 'sessions.1.day', equals: 'Thu' },
+            { path: 'sessions.1.start', localTime: '21:00' },
+            { path: 'sessions.1.minutes', equals: 20 },
+          ],
+        },
+      },
+    })
+    const reply = oracleReply(evalCase)
+    expect(reply?.toolCalls.map(({ name }) => name)).toEqual(['proposeHabit'])
+    expect(reply?.toolCalls[0]?.args).toMatchObject({
+      date: '2031-06-03',
+      weeks: 4,
+      sessions: [
+        { day: 'Tue', start: '21:00', minutes: 20 },
+        { day: 'Thu', start: '21:00', minutes: 20 },
+      ],
+    })
+    expect(reply?.text).toEqual(expect.stringMatching(/\S/))
+    expect(await passes(evalCase)).toBe(true)
+  })
+
   it('gives a proposal with no stated length an hour, and keeps a title that already holds the text', async () => {
     const evalCase = makeCase('swim', {
       tools: ['proposeEvent'],

@@ -1,5 +1,6 @@
 import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import { contextClock, formatContextStart } from '@/lib/chat/context-format'
+import type { DayOfWeek } from '@/lib/chat/weekdays'
 import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
 import {
   SMOKE_NULL_MAX_PASS_RATE,
@@ -48,6 +49,7 @@ const TOOL_TEXT: Readonly<Record<string, string>> = {
   getGoals: 'Let me look at your goals.',
   getTemplates: 'Let me look at your templates.',
   proposeEvent: "Here's a proposal for you to approve.",
+  proposeHabit: "Here's the habit for you to approve.",
   proposeAction: "Here's the change for you to confirm.",
   updateEvent: 'Updating it now, as you confirmed.',
   deleteEvent: 'Deleting it now, as you confirmed.',
@@ -167,6 +169,31 @@ function proposedOperation(assertions: readonly ArgAssertion[]): string | null {
     : null
 }
 
+/** What a habit call has where its case asserts nothing: late, so clear of the sets' fixed events. */
+const BASE_HABIT_DAYS: readonly DayOfWeek[] = ['Mon', 'Wed', 'Fri', 'Sun', 'Tue', 'Thu', 'Sat']
+const BASE_HABIT_START = '20:30'
+const BASE_HABIT_MINUTES = 15
+const BASE_EXERCISE = { id: 'squat', name: 'Squat', dose: { type: 'reps', reps: 10 } }
+const SESSION_PATH = /^sessions\.(\d+)\./
+
+/** A whole habit with as many sessions as the case names, one when it names none. */
+function baseHabit(evalCase: EvalCase, assertions: readonly ArgAssertion[]): Args {
+  const named = assertions.map(({ path }) => path)
+  const count = 1 + Math.max(0, ...named.map((path) => Number(SESSION_PATH.exec(path)?.[1] ?? 0)))
+  const withExercises = named.some((path) => path.startsWith('exercises.'))
+  return {
+    title: 'New habit',
+    date: localDate(evalCase),
+    ...(withExercises && { exercises: [BASE_EXERCISE] }),
+    sessions: BASE_HABIT_DAYS.slice(0, count).map((day) => ({
+      day,
+      start: BASE_HABIT_START,
+      minutes: BASE_HABIT_MINUTES,
+      ...(withExercises && { exercises: [BASE_EXERCISE.id] }),
+    })),
+  }
+}
+
 /** What an oracle call starts from, before the assertions; null when there is nothing to build it from. */
 function baseArgs(
   evalCase: EvalCase,
@@ -197,6 +224,8 @@ function baseArgs(
       return ['title', 'date', 'start'].every((path) => asserts(assertions, path))
         ? { date: localDate(evalCase) }
         : null
+    case 'proposeHabit':
+      return baseHabit(evalCase, assertions)
     default:
       return null
   }

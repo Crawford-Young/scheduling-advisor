@@ -76,6 +76,7 @@ vi.mock('@/lib/action-error-notice', async (importOriginal) => ({
   noticeActionError: vi.fn(),
 }))
 const noticeActionErrorMock = vi.mocked(noticeActionError)
+vi.mock('@/components/chat/habit-proposal-card', () => ({ HabitProposalCard: () => null }))
 vi.mock('@/components/chat/measure-proposal-card', () => ({
   MeasureProposalCard: ({
     proposal,

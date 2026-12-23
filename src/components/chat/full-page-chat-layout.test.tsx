@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, fireEvent, act, within } from '@testing-library/react'
+import { render, screen, fireEvent, act, within, type RenderResult } from '@testing-library/react'
 import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
@@ -9,6 +9,7 @@ import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent, EventProposal, CreatedEvent } from './tool-result-renderer'
 import type { ScheduleState } from './schedule-panel'
 import type { ModelTier } from '@/lib/chat/model-tiers'
+import { writePendingHabits, type PendingHabit } from '@/lib/chat/pending-proposals'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 
 const pushMock = vi.fn()
@@ -80,6 +81,7 @@ let capturedOnEventProposed: ((proposal: EventProposal) => void) | undefined
 let capturedOnEventResolved:
   | ((toolCallId: string, outcome: 'confirmed' | 'denied', created?: CreatedEvent) => void)
   | undefined
+let capturedCarriedHabits: readonly PendingHabit[] | undefined
 let capturedCarriedProposals: readonly EventProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
 let capturedOnEnsureConversation: (() => Promise<{ id: string }>) | undefined
@@ -96,6 +98,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEventProposed,
     onEventResolved,
     carriedProposals,
+    carriedHabits,
     inlineDayPreview,
     onTitleGenerated,
     onEnsureConversation,
@@ -120,6 +123,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
       created?: CreatedEvent,
     ) => void
     carriedProposals?: readonly EventProposal[]
+    carriedHabits?: readonly PendingHabit[]
     inlineDayPreview?: boolean
     onTitleGenerated?: (title: string) => void
     onEnsureConversation?: () => Promise<{ id: string }>
@@ -140,6 +144,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     capturedOnEventProposed = onEventProposed
     capturedOnEventResolved = onEventResolved
     capturedCarriedProposals = carriedProposals
+    capturedCarriedHabits = carriedHabits
     return (
       <div
         data-testid="chat-surface"
@@ -261,8 +266,8 @@ describe('FullPageChatLayout', () => {
 
   afterEach(() => vi.restoreAllMocks())
 
-  function renderLayout(): void {
-    render(
+  function renderLayout(): RenderResult {
+    return render(
       <FullPageChatLayout
         conversation={conversation}
         initialMessages={initialMessages}
@@ -332,6 +337,25 @@ describe('FullPageChatLayout', () => {
       renderLayout()
       expect(capturedCarriedProposals).toEqual([carried])
       expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-carried-count', '1')
+    })
+
+    it('hands a carried habit to the left panel once, with its series id', () => {
+      const habit: PendingHabit = {
+        toolCallId: 'call-h',
+        seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+        proposal: {
+          title: 'Evening reading',
+          date: '2026-01-05',
+          weeklyTarget: 1,
+          sessions: [{ day: 'Mon', date: '2026-01-05', start: '21:00', end: '21:20', minutes: 20 }],
+        },
+      }
+      writePendingHabits('conv-1', [habit])
+      const first = renderLayout()
+      expect(capturedCarriedHabits).toEqual([habit])
+      first.unmount()
+      renderLayout()
+      expect(capturedCarriedHabits).toEqual([])
     })
 
     it('clears the sessionStorage key once hydrated (one-shot handoff)', () => {
