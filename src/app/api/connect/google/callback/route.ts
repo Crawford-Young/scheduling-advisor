@@ -15,8 +15,8 @@ import { getConnection, saveConnection } from '@/server/connections/store'
 // GET /api/connect/google/callback (cybond-specs#63): where Google sends the
 // browser back after a calendar consent. The answer counts only against the
 // signed cookie the same person's connect wrote, which every redirect from here
-// clears. A signed-out caller gets the API's usual 401. It connects a calendar
-// and never signs anyone in.
+// clears, as does the API's usual 401 for a signed-out caller. It connects a
+// calendar and never signs anyone in.
 
 const PROVIDER = 'google'
 const COOKIE = connectCookieName(PROVIDER)
@@ -24,20 +24,24 @@ const MS_PER_SECOND = 1000
 const HTTP_UNAUTHORIZED = 401
 const HTTP_SEE_OTHER = 303
 
-/** Absolute on our own origin, so a path can never name another host. */
-function backTo(path: string): NextResponse {
-  const response = NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL), HTTP_SEE_OTHER)
+function cleared(response: NextResponse): NextResponse {
   response.cookies.set(COOKIE, '', { ...CONNECT_COOKIE_OPTIONS, maxAge: 0 })
   response.headers.set('Cache-Control', 'no-store')
   return response
 }
+
+/** Absolute on our own origin, so a path can never name another host. */
+const backTo = (path: string): NextResponse =>
+  cleared(NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL), HTTP_SEE_OTHER))
 
 const refuse = (reason: GoogleConnectRefusal): NextResponse =>
   backTo(`/settings?${CONNECT_PARAM}=${reason}#integrations`)
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const userId = (await auth())?.user?.id
-  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED })
+  if (!userId) {
+    return cleared(NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED }))
+  }
   if ((await checkRateLimit(userId)) === 'limited') return refuse('failed')
 
   const now = new Date()

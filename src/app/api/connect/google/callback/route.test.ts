@@ -108,6 +108,8 @@ describe('GET /api/connect/google/callback', () => {
     mocks.auth.mockResolvedValue(null)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(401)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0`))
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
