@@ -134,6 +134,7 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
     durationMin: 30,
     timeZone: ZONE,
     dayVariants: [],
+    slots: [],
     generatedThrough: '2026-02-28 00:00:00+00',
     createdAt: STAMP,
     updatedAt: STAMP,
@@ -156,7 +157,13 @@ function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = []
     if (sql.startsWith('select') && sql.includes('"all_day"')) return upcoming
     if (sql.startsWith('select') && sql.includes('from "events"')) {
       if (event === null) return []
-      const row = { seriesId: SERIES, startAt: MONDAY_START, endAt: MONDAY_END, fixed: false }
+      const row = {
+        seriesId: SERIES,
+        startAt: MONDAY_START,
+        endAt: MONDAY_END,
+        fixed: false,
+        seriesSlot: 0,
+      }
       const merged = { ...row, ...event }
       return [[merged.seriesId, merged.startAt, merged.endAt, merged.fixed]]
     }

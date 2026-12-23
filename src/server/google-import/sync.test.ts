@@ -3168,7 +3168,7 @@ describe('the batch', () => {
     ' and "event_series"."nth_weekday" is null and "event_series"."month" is null' +
     ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?' +
     ' and "event_series"."time_zone" is null and "event_series"."until" is null' +
-    ' and "event_series"."day_variants" = ?))'
+    ' and "event_series"."day_variants" = ? and "event_series"."slots" = ?))'
   /** The batch's last statement: each updated series still standing was written by it (#401 m5). */
   const SERIES_HELD =
     'select ln(("event_series".xmin = pg_current_xact_id()::xid)::int) from "event_series"' +
@@ -3963,7 +3963,7 @@ describe('the batch', () => {
 
     const [update] = callsMatching(/^update "event_series"/)
     expect(shape(update!.sql)).toContain(
-      ' and "event_series"."until" = ? and "event_series"."day_variants" = ?))',
+      ' and "event_series"."until" = ? and "event_series"."day_variants" = ? and "event_series"."slots" = ?))',
     )
     expect(update!.params.slice(-2)).toEqual([
       MARK.toISOString(),

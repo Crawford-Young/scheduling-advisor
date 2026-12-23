@@ -117,6 +117,7 @@ function sourceRow(overrides: Row = {}): Row {
     createdAt: STAMP,
     updatedAt: STAMP,
     dayVariants: [],
+    slots: [],
     mergedIntoId: null,
     ...overrides,
   }

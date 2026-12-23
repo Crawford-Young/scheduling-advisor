@@ -95,10 +95,17 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/db/schema', () => ({
+  googleEventLinks: {
+    userId: 'googleEventLinks.userId',
+    eventId: 'googleEventLinks.eventId',
+    seriesId: 'googleEventLinks.seriesId',
+    kind: 'googleEventLinks.kind',
+  },
   events: {
     id: 'events.id',
     userId: 'events.userId',
     seriesId: 'events.seriesId',
+    seriesSlot: 'events.seriesSlot',
     status: 'events.status',
     startAt: 'events.startAt',
     endAt: 'events.endAt',
@@ -122,6 +129,7 @@ vi.mock('@/db/schema', () => ({
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
+    slots: 'eventSeries.slots',
     mergedIntoId: 'eventSeries.mergedIntoId',
   },
 }))
@@ -228,6 +236,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     description: null,
     location: null,
     dayVariants: [],
+    slots: [],
     color: null,
     visibility: 'private',
     locationVisible: false,

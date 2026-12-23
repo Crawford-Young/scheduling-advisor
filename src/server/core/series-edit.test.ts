@@ -30,10 +30,17 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate, batch: mockBatch } }))
 vi.mock('@/db/schema', () => ({
+  googleEventLinks: {
+    userId: 'googleEventLinks.userId',
+    eventId: 'googleEventLinks.eventId',
+    seriesId: 'googleEventLinks.seriesId',
+    kind: 'googleEventLinks.kind',
+  },
   events: {
     id: 'events.id',
     userId: 'events.userId',
     seriesId: 'events.seriesId',
+    seriesSlot: 'events.seriesSlot',
     status: 'events.status',
     startAt: 'events.startAt',
     fixed: 'events.fixed',
@@ -53,6 +60,7 @@ vi.mock('@/db/schema', () => ({
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
+    slots: 'eventSeries.slots',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -110,7 +118,7 @@ describe('updateSeriesOccurrencesFor', () => {
           fixed: false,
         },
       ])
-      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [] }])
+      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [] }])
     mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }, { id: 'later' }])
 
     const result = await updateSeriesOccurrencesFor(USER_B, {
@@ -164,7 +172,13 @@ describe('updateSeriesOccurrencesFor', () => {
         },
       ])
       .mockResolvedValueOnce([
-        { freq: 'weekly', timeZone: 'UTC', dayVariants: [], mergedIntoId: 'merged-series' },
+        {
+          freq: 'weekly',
+          timeZone: 'UTC',
+          dayVariants: [],
+          slots: [],
+          mergedIntoId: 'merged-series',
+        },
       ])
 
     const result = await updateSeriesOccurrencesFor(USER_B, {
@@ -278,6 +292,7 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
         timeZone: 'UTC',
         until: null,
         dayVariants: [],
+        slots: [],
       },
     ])
   }

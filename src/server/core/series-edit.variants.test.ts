@@ -24,10 +24,17 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate, batch: mockBatch } }))
 vi.mock('@/db/schema', () => ({
+  googleEventLinks: {
+    userId: 'googleEventLinks.userId',
+    eventId: 'googleEventLinks.eventId',
+    seriesId: 'googleEventLinks.seriesId',
+    kind: 'googleEventLinks.kind',
+  },
   events: {
     id: 'events.id',
     userId: 'events.userId',
     seriesId: 'events.seriesId',
+    seriesSlot: 'events.seriesSlot',
     status: 'events.status',
     startAt: 'events.startAt',
     endAt: 'events.endAt',

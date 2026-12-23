@@ -117,6 +117,7 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
     startMinutes: 540,
     durationMin: 30,
     dayVariants: [],
+    slots: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,
