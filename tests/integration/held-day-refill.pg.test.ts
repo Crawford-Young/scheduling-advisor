@@ -554,6 +554,20 @@ describe('deleting a selection', () => {
     expect(await startsOn(live, 9)).toEqual(iso(at(9, NOON)))
   })
 
+  it('counts a row of the series’ own that starts or ends as the day opens', async () => {
+    const { live, ended } = await importMeeting(OWNER, { startMinutes: 0 })
+    const ids: string[] = []
+    for (const n of [3, 6]) ids.push(await newRow(ended, at(n, 8)))
+    await generateEvents(OWNER)
+    await newRow(live, at(3, 0))
+    await newRow(live, at(5, 1), { allDay: true, endAt: at(6, 0) })
+
+    expect(await deleteEvents({ ids, allowFixed: true })).toEqual({ data: { count: ids.length } })
+
+    expect(await startsOn(live, 3)).toEqual(iso(at(3, 0)))
+    expect(await startsOn(live, 6)).toEqual([])
+  })
+
   it('leaves everything as it was without the confirmation', async () => {
     const { ended } = await importMeeting(OWNER)
     const ids = [await newRow(ended, at(3, 9))]
