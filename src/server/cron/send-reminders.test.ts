@@ -328,7 +328,7 @@ describe("the run's time", () => {
   })
 
   it('leaves the route room for the last send, the note and two tries at the release', () => {
-    const RELEASE_MS = 1500
+    const RELEASE_MS = 5000
     expect(maxDuration * 1000).toBeGreaterThanOrEqual(
       SEND_BUDGET_MS +
         SEND_TIMEOUT_MS +
