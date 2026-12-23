@@ -35,7 +35,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
+import { SERIES_CHANGED, SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { NOT_ON_SERIES_DAY } from '@/lib/schemas/event-bulk'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { updateSeriesFor } from '@/server/core/series'
@@ -333,11 +333,12 @@ describe('updateSeriesFor on a series with several times a day', () => {
       { slots: [{ ...evening, title: 'Late' }], expectedSlots: [evening] },
       SERIES_TIMES_CHANGED,
     ],
-    ['the own start moved, no times sent', { startMinutes: TEN }, OCCURRENCES_UPDATE_ERROR],
+    ['the own start moved, no times sent', { startMinutes: TEN }, SERIES_CHANGED],
+    ['the weekdays alone changed, no times sent', { weekdays: [MONDAY] }, SERIES_CHANGED],
     [
       'a day variant renamed, no times sent',
       { dayVariants: [{ weekday: MONDAY, title: 'Legs' }] },
-      OCCURRENCES_UPDATE_ERROR,
+      SERIES_CHANGED,
     ],
   ])('answers a rule changed between the read and the write: %s', async (_, fields, error) => {
     refusesHeld('22012')

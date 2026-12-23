@@ -12,7 +12,7 @@ import {
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
+import { SERIES_CHANGED, SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -1808,6 +1808,17 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_TIMES_CHANGED))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(refreshMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the series changed elsewhere when no times were sent, and loads it for the next open', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: SERIES_CHANGED })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_CHANGED))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(refreshMock).toHaveBeenCalledTimes(1)
   })

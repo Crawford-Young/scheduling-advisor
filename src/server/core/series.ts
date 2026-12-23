@@ -21,6 +21,7 @@ import {
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import {
   NOT_FOUND,
+  SERIES_CHANGED,
   SERIES_MERGED,
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
@@ -142,8 +143,8 @@ interface CarriedChange {
  * `trackedCarry`) and the variants' weekday fills read in `zone` (#887).
  */
 interface OccurrenceChange extends CarriedChange {
-  /** Whether the save sent the series' extra times: which refusal a changed rule answers. */
-  readonly timesSent: boolean
+  /** What the save answers when the rule changed between its read and its write. */
+  readonly onRuleChanged: string
   readonly tracked?: boolean
   readonly fills: SaveFills
   readonly zone: string
@@ -298,12 +299,17 @@ export function seriesWriteFailure(err: unknown): SeriesWriteFailure {
 }
 
 /**
- * What a series save that wrote nothing answers. One that sent the extra times
- * and lost to a rule changed since its read says so, as the compare before the
- * write does (cybond-specs#58): saved again, its list would be refused anyway.
+ * What a series save that wrote nothing answers: `onRuleChanged` when it lost
+ * to a rule changed since its read, else to save again. `ruleAsRead` compares
+ * every rule column, so the change may be to the weekdays, the end or a
+ * variant and not the times. A whole-series save asks for a reopen
+ * (cybond-specs#58): the dialog that sent it still holds the old rule, and
+ * sent again, a part both edits changed would go over the other one's. Only a
+ * list of times sent again is sure to be refused, and only when the times are
+ * what changed (`expectedSlots`).
  */
-function refusedSave({ ruleChanged }: SeriesWriteFailure, timesSent: boolean): string {
-  return ruleChanged && timesSent ? SERIES_TIMES_CHANGED : OCCURRENCES_UPDATE_ERROR
+function refusedSave({ ruleChanged }: SeriesWriteFailure, onRuleChanged: string): string {
+  return ruleChanged ? onRuleChanged : OCCURRENCES_UPDATE_ERROR
 }
 
 /** This series' row when it is fixed itself: the subquery of an EXISTS or NOT EXISTS. */
@@ -1089,7 +1095,7 @@ async function editRule(
   now: Date,
   day: ScopedEdit | undefined,
   fills: SaveFills,
-  timesSent = false,
+  onRuleChanged: string,
 ): Promise<SeriesResult> {
   const seriesId = current.id
   // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
@@ -1279,7 +1285,7 @@ async function editRule(
   } catch (err) {
     const failure = seriesWriteFailure(err)
     logger.error({ userId, seriesId, ...failure }, 'Series rule edit failed')
-    return { error: refusedSave(failure, timesSent) }
+    return { error: refusedSave(failure, onRuleChanged) }
   }
 }
 
@@ -1346,7 +1352,7 @@ async function carryToOccurrences(
   } catch (err) {
     const failure = seriesWriteFailure(err)
     logger.error({ userId, seriesId, ...failure }, 'Series occurrences update failed')
-    return { error: refusedSave(failure, change.timesSent) }
+    return { error: refusedSave(failure, change.onRuleChanged) }
   }
 }
 
@@ -1369,11 +1375,13 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // The times were edited from a list that changed since (cybond-specs#58):
   // saved, they would undo that change, and a new time could take a number now
   // held. A change after this read is refused by the write itself (`ruleAsRead`),
-  // with the same answer. The schema takes no `slots` without `expectedSlots`.
+  // with the same answer, or `SERIES_CHANGED` for a save that sent no times.
+  // The schema takes no `slots` without `expectedSlots`.
   const timesSent = fields.slots !== undefined
   if (timesSent && !(expectedSlots && sameSlots(current.slots, expectedSlots))) {
     return { error: SERIES_TIMES_CHANGED }
   }
+  const onRuleChanged = timesSent ? SERIES_TIMES_CHANGED : SERIES_CHANGED
 
   // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
   // partial payload can enforce
@@ -1579,7 +1587,16 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       slots: merged.slots,
     }
     const values = { ...fillValues, ...ruleValues }
-    const edited = await editRule(userId, current, values, editWindow, now, scope, fills, timesSent)
+    const edited = await editRule(
+      userId,
+      current,
+      values,
+      editWindow,
+      now,
+      scope,
+      fills,
+      onRuleChanged,
+    )
     if ('error' in edited) return edited
     updated = edited.data
   } else {
@@ -1607,7 +1624,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         tracked: trackedChanged ? merged.tracked : undefined,
         fills,
         zone: current.timeZone ?? DEFAULT_TIME_ZONE,
-        timesSent,
+        onRuleChanged,
       })
       if ('error' in carriedSave) return carriedSave
       updated = carriedSave.data
@@ -1639,7 +1656,8 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
  * The rows the rebuild keeps on that weekday (fixed on their own, linked,
  * checked in) keep their time, as on any rule edit, and take `fill` in the
  * same batch. The caller decides the fixed rules (a fixed series rebuilds its
- * fixed rows too); revalidation is the caller's.
+ * fixed rows too); revalidation is the caller's. A rule changed since the read
+ * asks for another save, which reads the rule again.
  */
 export async function rebuildSeriesWeekday(
   userId: string,
@@ -1654,7 +1672,7 @@ export async function rebuildSeriesWeekday(
   const values = { dayVariants: [...change.dayVariants] }
   const fills = { days: [change], base: [], daysFillCheckedIn: true }
   const scope = { ...change, slots: [change.slot] }
-  return editRule(userId, current, values, editWindow, now, scope, fills)
+  return editRule(userId, current, values, editWindow, now, scope, fills, OCCURRENCES_UPDATE_ERROR)
 }
 
 /**

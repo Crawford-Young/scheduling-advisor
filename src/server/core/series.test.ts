@@ -153,7 +153,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { SERIES_MERGED } from '@/lib/refusals'
+import { SERIES_CHANGED, SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { localDayKeys } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
@@ -885,7 +885,7 @@ describe('updateSeriesFor', () => {
     })
   })
 
-  it('answers a rule changed since the read as the retry error, logged as such (#851)', async () => {
+  it('answers a rule changed since the read as a changed series, logged as such (#851)', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockBatch.mockRejectedValueOnce(
       new DrizzleQueryError(
@@ -897,7 +897,7 @@ describe('updateSeriesFor', () => {
 
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
-    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
       'Series rule edit failed',
@@ -3010,7 +3010,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
   })
 
-  it('answers a rule changed since the read as the retry error, logged as such', async () => {
+  it('answers a rule changed since the read as a changed series, logged as such', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockBatch.mockRejectedValueOnce(
       new DrizzleQueryError(
@@ -3022,7 +3022,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
 
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Renamed' })
 
-    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
       'Series occurrences update failed',

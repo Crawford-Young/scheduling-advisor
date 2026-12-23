@@ -16,6 +16,8 @@ export const SERIES_MERGED =
 /** Google Calendar gives a repeating event one time a day, so a series it keeps takes no other. */
 export const SERIES_SLOTS_IMPORTED =
   'This series comes from Google Calendar, which gives a repeating event one time a day. Add the other time as its own series.'
+/** An edit that sent no extra times lost to another change of the series' rule (cybond-specs#58). */
+export const SERIES_CHANGED = 'This series changed since you opened it; reopen to see the latest.'
 /** An edit of a series' extra times opened before they changed elsewhere (cybond-specs#58). */
 export const SERIES_TIMES_CHANGED =
   'This series changed since you opened it; reopen to see the latest times.'

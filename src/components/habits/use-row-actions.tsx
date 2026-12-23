@@ -32,7 +32,7 @@ import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { SERIES_SLOT_CLASH_ERROR, type SeriesFreq } from '@/lib/schemas/series'
-import { SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
+import { SERIES_CHANGED, SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { variantAt } from '@/lib/series-slots'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -710,13 +710,18 @@ function refusedSlotClash(error: unknown): boolean {
   return Array.isArray(fieldErrors?.slots) && fieldErrors.slots.includes(SERIES_SLOT_CLASH_ERROR)
 }
 
+/** Whether the server refused a save because the series changed since the dialog opened. */
+function refusedAsChanged(error: unknown): error is string {
+  return error === SERIES_TIMES_CHANGED || error === SERIES_CHANGED
+}
+
 /** The toast for a refused series save. */
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
   if (error === SERIES_FIXED) return SERIES_FIXED
   // Extra times (cybond-specs#58): a series from Google, or two that start together.
   if (error === SERIES_SLOTS_IMPORTED) return SERIES_SLOTS_IMPORTED
-  if (error === SERIES_TIMES_CHANGED) return SERIES_TIMES_CHANGED
+  if (refusedAsChanged(error)) return error
   if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
@@ -856,7 +861,7 @@ export function useSeriesActions({
       if ('error' in result) {
         toast.error(seriesSaveRefusal(result.error))
         // Reopening seeds the dialog from the row, so the row must be the latest.
-        if (result.error === SERIES_TIMES_CHANGED) router.refresh()
+        if (refusedAsChanged(result.error)) router.refresh()
         return
       }
       setEditOpen(false)

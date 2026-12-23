@@ -16,6 +16,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -38,7 +39,7 @@ const UNTIL_DAYS_AHEAD = 60
 const REMIND_LEAD = 10
 /** Every series writer's first write: the series row, at the head of its batch. */
 const SERIES_ROW_UPDATE = 'update "event_series"'
-/** A rule edit's failure (`editRule`), the text the Events page shows. */
+/** An "Every <Weekday>" time change's failure (`rebuildSeriesWeekday`): its retry reads the rule again. */
 const RULE_EDIT_FAILED = "Couldn't update this series' upcoming events. Save again to retry."
 
 beforeAll(async () => {
@@ -237,6 +238,21 @@ describe('"Every <Weekday>" (`updateSeriesDayFor`) against another weekday’s e
 })
 
 describe('a rule edit (`editRule`, through `updateSeriesFor`) against a weekday’s edit', () => {
+  // A retry from the same open dialog would send its weekdays over these ones,
+  // so the refusal asks for a reopen, never for another save (cybond-specs#58).
+  it('refuses a weekdays edit whose weekdays changed since its read, and says to reopen', async () => {
+    const id = await seedSeries([MONDAY])
+    const other = landsFirst(() => updateSeriesFor(OWNER, { id, weekdays: [WEDNESDAY] }))
+
+    const result = await updateSeriesFor(OWNER, { id, weekdays: [MONDAY, WEDNESDAY] })
+
+    expect(other()).toBe(true)
+    expect(result).toEqual({ error: SERIES_CHANGED })
+    expect((await seriesOf(id)).weekdays).toEqual([WEDNESDAY])
+    expect(await upcomingOf(id, MONDAY)).toEqual([])
+    expect((await upcomingOf(id, WEDNESDAY)).length).toBeGreaterThan(0)
+  })
+
   it('refuses a rule edit whose variants changed since its read, and rebuilds nothing', async () => {
     const id = await seedSeries([MONDAY, WEDNESDAY])
     const before = (await upcomingOf(id)).map((row) => row.id)
@@ -255,7 +271,7 @@ describe('a rule edit (`editRule`, through `updateSeriesFor`) against a weekday�
     expect(stored.dayVariants).toEqual([{ weekday: WEDNESDAY, title: 'Arm day' }])
     expect(stored.startMinutes).toBe(START_HOUR * MINUTES_PER_HOUR)
     expect((await upcomingOf(id)).map((row) => row.id)).toEqual(before)
-    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    expect(result).toEqual({ error: SERIES_CHANGED })
   })
 
   it('applies a rule edit when a sweep’s mark-only claim landed first: the mark is no rule', async () => {
@@ -367,7 +383,7 @@ describe('a save that changes no rule (`updateSeriesFor`) against a rule write (
     const result = await updateSeriesFor(OWNER, { id, title: 'Renamed' })
 
     expect(other()).toBe(true)
-    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     const stored = await seriesOf(id)
     expect(stored.title).toBe('Gym')
     expect(stored.startMinutes).toBe(MOVED_HOUR * MINUTES_PER_HOUR)
@@ -387,7 +403,7 @@ describe('a save that changes no rule (`updateSeriesFor`) against a rule write (
     const result = await updateSeriesFor(OWNER, { id, title: 'Renamed' })
 
     expect(other()).toBe(true)
-    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     const stored = await seriesOf(id)
     expect(stored.title).toBe('Gym')
     expect(stored.dayVariants).toEqual([{ weekday: WEDNESDAY, title: 'Arm day' }])
@@ -406,7 +422,7 @@ describe('a save that changes no rule (`updateSeriesFor`) against a rule write (
     const result = await updateSeriesFor(OWNER, { id, dayVariants: MONDAY_DETAILS })
 
     expect(other()).toBe(true)
-    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     const stored = await seriesOf(id)
     expect(stored.startMinutes).toBe(MOVED_HOUR * MINUTES_PER_HOUR)
     expect(stored.dayVariants).toEqual([])
@@ -473,7 +489,7 @@ describe('a save that changes the Repeat end alone (`updateSeriesFor`) after a r
     const refused = await updateSeriesFor(OWNER, { id, until })
 
     expect(other()).toBe(true)
-    expect(refused).toEqual({ error: RULE_EDIT_FAILED })
+    expect(refused).toEqual({ error: SERIES_CHANGED })
     expect((await seriesOf(id)).until).toBeNull()
     expect(await updateSeriesFor(OWNER, { id, until })).toHaveProperty('data')
     await expectNewerRuleEnding(id, until)
