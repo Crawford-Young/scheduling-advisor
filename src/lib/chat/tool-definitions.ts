@@ -165,7 +165,7 @@ const habitExercisesInputSchema = z
   )
   .max(MAX_HABIT_EXERCISES)
   .describe(
-    'Every exercise once: {id, name, dose, cues?: [short texts], variant?: text, diagram?}, no other keys. dose is one of: {kind: "sets", sets, repsMin, repsMax, restSec, weight?: text}; {kind: "hold", holds, holdSec, restSec?}; {kind: "duration", minutes, effort?: text}; {kind: "intervals", rounds, workSec, restSec, workEffort?, restEffort?}; {kind: "circuit", rounds, restSec?, parts: [{id, name, dose (not a circuit), cues?}]}. Any dose may add perSide: true. diagram is optional, only where a picture helps: {alt, shapes} in a fixed 100x100 box, at most about 8 shapes: line or arrow {kind, x1, y1, x2, y2}, circle {kind, cx, cy, r}, ellipse {kind, cx, cy, rx, ry}, rect {kind, x, y, width, height}, polyline {kind, points: [[x, y]]}, label {kind, x, y, text} (at most 3, 24 characters); emphasis: true marks the moving part.',
+    'Every exercise once: {id, name, dose, cues?: [short texts], variant?: text, diagram?}, no other keys. dose is one of: {kind: "sets", sets, repsMin, repsMax, restSec, weight?: text}; {kind: "hold", holds, holdSec, restSec?}; {kind: "duration", minutes, effort?: text}; {kind: "intervals", rounds, workSec, restSec, workEffort?, restEffort?}; {kind: "circuit", rounds, restSec?, parts: [{id, name, dose (not a circuit), cues?}]}. Any dose may add perSide: true. diagram is optional, only where the movement is hard to describe: {alt, shapes} in a fixed 100x100 box, at most about 8 shapes: line or arrow {kind, x1, y1, x2, y2}, circle {kind, cx, cy, r}, ellipse {kind, cx, cy, rx, ry}, rect {kind, x, y, width, height}, polyline {kind, points: [[x, y]]}, label {kind, x, y, text} (at most 3, 24 characters); emphasis: true marks the moving part.',
   )
 
 export const CHAT_TOOL_DEFINITIONS = {
@@ -307,7 +307,7 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   proposeEvent: {
     description:
-      'Propose a calendar event for user approval. ALWAYS use this for calendar events instead of proposeAction/createEvent. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
+      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction/createEvent. For a new habit (something to build or keep up regularly) use proposeHabit instead. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
     inputSchema: z
       .object({
         title: z.string().min(1),
@@ -329,7 +329,7 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   proposeHabit: {
     description:
-      'Propose one new weekly habit for user approval: its sessions and the plan of each, in ONE call. Renders one card; the tracked series is created only after the user approves. One call per habit: for several habits make several calls in the same turn. A habit has at most one session a day; a second session that day is a second habit. Write each exercise once in `exercises` and name it by id in every session that uses it. Never for a habit the user already has. An error means no card was shown: fix what it says and call again.',
+      'Propose one new weekly habit for user approval: its sessions and the plan of each, in ONE call. Renders one card; the tracked series is created only after the user approves. One call per habit: for several habits make all the calls together in one message. A habit has at most one session a day; a second session that day is a second habit. Write each exercise once in `exercises` and name it by id in every session that uses it. Never for a habit the user already has. An error means no card was shown: fix what it says and call again.',
     inputSchema: z.object({
       title: z.string().min(1).max(MAX_TITLE_LENGTH),
       description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),

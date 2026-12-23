@@ -4,7 +4,7 @@
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],
-  "userTurn": "Starting tomorrow, block 'Language study' daily 07:30 to 08:00 for 10 days.",
+  "userTurn": "Starting tomorrow, just block time on my calendar for 'Language study', daily 07:30 to 08:00 for 10 days.",
   "context": {
     "now": "2031-12-31T14:20:00.000Z",
     "timeZone": "Asia/Tokyo",

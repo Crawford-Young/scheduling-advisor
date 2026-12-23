@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import { z } from 'zod'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
+import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 
 describe('buildSystemPrompt', () => {
   it('is stable — contains no dates (prompt-caching requirement)', () => {
@@ -53,7 +55,7 @@ describe('buildSystemPrompt', () => {
   it('has a change to several events proposed once per event, all in one turn', () => {
     const sys = buildSystemPrompt()
     expect(sys).toMatch(
-      /`proposeAction` — the ONLY way[^\n]*several events[^\n]*once per event[^\n]*same turn/,
+      /`proposeAction` — the ONLY way[^\n]*several events[^\n]*once per event[^\n]*same turn[^\n]*one message/,
     )
   })
 
@@ -299,17 +301,73 @@ describe('buildSystemPrompt', () => {
       expect(contracts).toContain('`proposeEvent')
     })
 
-    it('asks once, briefly, for what is missing: level, days, length and physical limits', () => {
-      expect(plans).toMatch(/\bone\b[^.]*\b(message|question)/i)
-      for (const topic of [/level|now/i, /days/i, /how long|minutes/i, /injur/i, /equipment/i]) {
+    it('chooses by what is asked: a habit to keep up, or a one-off or set commitment', () => {
+      const rule = sys.split('## Confirmation rule')[1]?.split(/\n## /)[0] ?? ''
+      const habitRule = /\bhabit\b[^.]*\bregular[^.]*`proposeHabit`/i.exec(rule)?.[0] ?? ''
+      for (const example of [/training/i, /practice/i, /reading/i, /walk/i]) {
+        expect(habitRule).toMatch(example)
+      }
+      const eventRule = /\bevent\b[^.]*\bone-off\b[^.]*`proposeEvent`/i.exec(rule)?.[0] ?? ''
+      for (const example of [/class/i, /meeting/i, /appointment/i, /shift/i, /repeat/i]) {
+        expect(eventRule).toMatch(example)
+      }
+      expect(rule).toMatch(/\bjust\b[^.]*\b(calendar event|block)\b[^.]*`proposeEvent`/i)
+    })
+
+    it('never says one thing about calendar events and another about habits', () => {
+      expect(sys).not.toMatch(/calendar events[^.\n]*always call `proposeEvent`/i)
+      expect(sys).not.toMatch(/new habit: call `proposeHabit`, never/i)
+      const eventLine = sys.split('\n').find((line) => line.startsWith('- `proposeEvent(')) ?? ''
+      expect(eventLine).toMatch(/recurring/)
+      expect(eventLine).not.toMatch(/gym|training|practice|walk/i)
+    })
+
+    it('asks once, briefly, only for what is missing: days, time, length, physical limits', () => {
+      expect(plans).toMatch(/\bone\b[^.]*\bmessage\b[^.]*\bonly\b[^.]*do not know/i)
+      for (const topic of [/which days/i, /time of day/i, /how long/i, /injur/i, /equipment/i]) {
         expect(plans).toMatch(topic)
       }
       expect(plans).toMatch(/gentle|easy/i)
     })
 
-    it('proposes once per habit in the same turn, around fixed events, with an easy first week', () => {
+    it('asks their level only where the answer changes the plan', () => {
+      const levelRule = plans.split(/(?<=[.!?])\s/).find((line) => /\blevel\b/i.test(line)) ?? ''
+      expect(levelRule).toMatch(/\bonly\b/i)
+      expect(levelRule).toMatch(/training/i)
+      expect(levelRule).toMatch(/skill/i)
+      expect(levelRule).toMatch(/\bnot\b[^.]*(reading|journal)/i)
+    })
+
+    // proposal-stop.ts ends the turn after the first step that drew a card.
+    it('makes every call of a plan or a switch-up in one message', () => {
+      const lines = plans.split('\n')
+      const perHabit = lines.find((line) => /once per habit/i.test(line)) ?? ''
+      expect(perHabit).toMatch(/`proposeHabit`[^.]*\bone message\b/i)
+      const switchUp = lines.find((line) => /switch-up/i.test(line)) ?? ''
+      expect(switchUp).toMatch(/`proposeEvent`[^.]*`proposeAction`[^.]*\b(one|same) message\b/i)
+      expect(CHAT_TOOL_DEFINITIONS.proposeHabit.description).toMatch(
+        /several habits[^.]*\bone message\b/i,
+      )
+    })
+
+    // A long plan with a picture per exercise can hit the output cap.
+    it('keeps diagrams for movements that are hard to describe', () => {
+      const line = sys.split('\n').find((text) => text.startsWith('- `proposeHabit(')) ?? ''
+      expect(line).toMatch(/diagram only[^.]*hard to describe/i)
+      const { exercises } = CHAT_TOOL_DEFINITIONS.proposeHabit.inputSchema.shape
+      expect(JSON.stringify(z.toJSONSchema(exercises, { io: 'input' }))).toMatch(
+        /diagram[^.]*only[^.]*hard to describe/i,
+      )
+    })
+
+    it('sends new habits from the proposeEvent tool to proposeHabit', () => {
+      const { description } = CHAT_TOOL_DEFINITIONS.proposeEvent
+      expect(description).toMatch(/new habit[^.]*`?proposeHabit/i)
+      expect(description).not.toMatch(/always use this for calendar events/i)
+    })
+
+    it('proposes once per habit, around fixed events, with an easy first week', () => {
       expect(plans).toMatch(/`proposeHabit`[^.]*(once|one call)[^.]*habit/i)
-      expect(plans).toMatch(/same turn/i)
       expect(plans).toMatch(/fixed/i)
       expect(plans).toMatch(/first week/i)
     })

@@ -173,7 +173,11 @@ function proposedOperation(assertions: readonly ArgAssertion[]): string | null {
 const BASE_HABIT_DAYS: readonly DayOfWeek[] = ['Mon', 'Wed', 'Fri', 'Sun', 'Tue', 'Thu', 'Sat']
 const BASE_HABIT_START = '20:30'
 const BASE_HABIT_MINUTES = 15
-const BASE_EXERCISE = { id: 'squat', name: 'Squat', dose: { type: 'reps', reps: 10 } }
+const BASE_EXERCISE = {
+  id: 'squat',
+  name: 'Squat',
+  dose: { kind: 'sets', sets: 1, repsMin: 10, repsMax: 10, restSec: 60 },
+}
 const SESSION_PATH = /^sessions\.(\d+)\./
 
 /** A whole habit with as many sessions as the case names, one when it names none. */

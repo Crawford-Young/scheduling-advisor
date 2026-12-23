@@ -7,7 +7,7 @@
     { "role": "user", "content": "I'd like to build a stretching habit." },
     {
       "role": "assistant",
-      "content": "Happy to. Which days suit you, how long can each session be, how much do you stretch now, and is there any injury or equipment I should know about?"
+      "content": "Happy to. Which days and what time of day suit you, how long can each session be, how much do you stretch now, and is there any injury or equipment I should know about?"
     }
   ],
   "userTurn": "Monday, Wednesday and Friday at 19:00, 25 minutes, from tomorrow. I hardly stretch now, nothing hurts, and I have a mat.",

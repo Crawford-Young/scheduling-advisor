@@ -1,10 +1,10 @@
 {
   "id": "propose-habit-03",
-  "notes": "Tuesday 2031-09-09 in Tokyo. The Thursday kiln slot is fixed from 19:00 to 20:00, so the evening session that day has to sit before or after it; the time is left to Cy and only the overlap is checked. system-prompt.ts §'## Habit plans' (never overlap a fixed event).",
+  "notes": "Tuesday 2031-09-09 in Tokyo. Days, length, window and level are given, so nothing is left to ask. The times are left to Cy, on the hour or half hour, so the asserted lists are every start whose 25 minutes fit in 19:00 to 21:30. The Thursday kiln slot is fixed from 19:00 to 20:00, so that day starts at 20:00 or later. system-prompt.ts §'## Habit plans' (never overlap a fixed event).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],
-  "userTurn": "Start a language practice habit for me from today: Tuesdays and Thursdays, 25 minutes, some time between 19:00 and 21:30. Pick times that fit.",
+  "userTurn": "Start a language practice habit for me from today: Tuesdays and Thursdays, 25 minutes, some time between 19:00 and 21:30, on the hour or half hour. I'm a beginner in Spanish. Pick times that fit.",
   "context": {
     "now": "2031-09-09T01:00:00.000Z",
     "timeZone": "Asia/Tokyo",
@@ -30,8 +30,13 @@
         "assert": [
           { "path": "date", "localDate": "2031-09-09" },
           { "path": "sessions.0.day", "equals": "Tue" },
+          {
+            "path": "sessions.0.start",
+            "oneOf": ["19:00", "19:30", "20:00", "20:30", "21:00"]
+          },
           { "path": "sessions.0.minutes", "equals": 25 },
           { "path": "sessions.1.day", "equals": "Thu" },
+          { "path": "sessions.1.start", "oneOf": ["20:00", "20:30", "21:00"] },
           { "path": "sessions.1.minutes", "equals": 25 }
         ]
       }
