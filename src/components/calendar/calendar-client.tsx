@@ -46,6 +46,7 @@ import {
   VIEW_DAYS,
   type CalendarView,
 } from '@/lib/calendar-view'
+import { changedSharing } from '@/lib/changed-sharing'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -63,7 +64,7 @@ import { createDaySeries, createSeries } from '@/server/actions/series'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
-import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
+import { seriesScopeEdit, type EditSeed, type SeriesScopeEdit } from '@/lib/series-scope-edit'
 import { importNoteApplies } from '@/lib/google-import'
 import { loosensSharing } from '@/lib/sharing-strictness'
 import {
@@ -224,19 +225,22 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
   }
 }
 
+/** What a save measures an edit against: `EditSeed`, and the detail blocks. */
+interface OpeningSeed extends EditSeed {
+  readonly details: readonly DetailBlock[]
+}
+
 // Seeds the app-owned EventFormDialog from the library event the popover's Edit
-// action delivered (start/end are already real UTC instants). `visibility`, the
-// Shared flags and `details` are NOT part of the library's CalendarEvent
-// contract, so the caller looks the row up in the app's own persisted `events`
-// state and passes it in. An event not in that state yet (optimistic create)
-// seeds `[]` and no flags (the dialog falls back to shareDetailsByDefault, as
-// the server did on create); the dialog sends `details` only when the list
-// changed, so an untouched save writes none. Fixed is the value recorded when
-// the dialog opened (`seededFixed`), not the live row's (#945).
+// action delivered (start/end are already real UTC instants). What is NOT part of
+// the library's CalendarEvent contract comes from the row in the app's own
+// persisted `events` state, which the caller looks up and passes in. Fixed, the
+// level, the Shared switches and `details` are the values recorded when the
+// dialog opened (`seed`), not the live row's (#945); the dialog sends `details`
+// only when the list changed, so an untouched save writes none.
 function toEventFormValues(
   e: LibraryCalendarEvent,
   persisted: AppCalendarEvent | undefined,
-  seededFixed: boolean,
+  seed: OpeningSeed,
 ): EventFormValues {
   return {
     title: e.title,
@@ -246,11 +250,7 @@ function toEventFormValues(
     color: e.color ?? null,
     location: e.location ?? null,
     description: e.description ?? null,
-    visibility: persisted?.visibility,
-    locationVisible: persisted?.locationVisible,
-    descriptionVisible: persisted?.descriptionVisible,
-    fixed: seededFixed,
-    details: persisted?.details ?? [],
+    ...seed,
     tracked: persisted?.tracked,
     remindMinutesBefore: persisted?.remindMinutesBefore,
   }
@@ -425,10 +425,11 @@ export function CalendarClient({
   // drag-create popover lives in the library. null = no dialog open.
   const [deleteTarget, setDeleteTarget] = useState<LibraryCalendarEvent | null>(null)
   const [editTarget, setEditTarget] = useState<LibraryCalendarEvent | null>(null)
-  // The stored row's Fixed as the edit dialog opened with it: a save sends
-  // `fixed` only when the person changed it, so a stale `fixed: false` never
-  // lifts updateEvent's fixed guard on an event fixed since then (#945).
-  const [editSeededFixed, setEditSeededFixed] = useState(false)
+  // The stored row's Fixed, level, Shared switches and detail blocks as the edit
+  // dialog opened with them: a save sends only the ones the person changed, so a stale
+  // `fixed: false` never lifts updateEvent's fixed guard on an event fixed since
+  // then (#945), and sharing saved elsewhere since then stands.
+  const [editSeed, setEditSeed] = useState<OpeningSeed>(() => openingSeed(undefined))
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
@@ -553,6 +554,19 @@ export function CalendarClient({
     )
   }
 
+  // What the edit dialog opens with. Sharing the row does not hold (a chip still
+  // saving has no row here yet) is the account's defaults, as the server used on
+  // create.
+  function openingSeed(persisted: AppCalendarEvent | undefined): OpeningSeed {
+    return {
+      fixed: persisted?.fixed ?? false,
+      visibility: persisted?.visibility ?? defaultVisibility,
+      locationVisible: persisted?.locationVisible ?? shareDetailsByDefault,
+      descriptionVisible: persisted?.descriptionVisible ?? shareDetailsByDefault,
+      details: persisted?.details ?? [],
+    }
+  }
+
   // The library popover's Edit action fires onEventEdit; the app opens its own
   // EventFormDialog seeded from the event. An event carrying `recurrenceDays`
   // is the library's Shift-press "recurrence select" (cybond-specs#26), which
@@ -565,7 +579,7 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
-    setEditSeededFixed(events.find((e) => e.id === libEvent.id)?.fixed ?? false)
+    setEditSeed(openingSeed(events.find((e) => e.id === libEvent.id)))
     setEditDraft(null)
     setEditTarget(libEvent)
   }
@@ -670,20 +684,22 @@ export function CalendarClient({
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
-    const seededFixed = editSeededFixed
+    const seed = editSeed
     const persisted = events.find((e) => e.id === target.id)
     const keepDraft = (): void => {
       editSavedRef.current = false
       // The save's close already handed focus back to the opener and forgot it:
       // remember it again, so closing the kept draft returns there too.
       rememberEditOpener()
-      setEditDraft({ ...toEventFormValues(target, persisted, seededFixed), ...values })
+      // Its own opening again, whatever dialog has opened since: what the person
+      // changed is still a change on the next try.
+      setEditSeed(seed)
+      setEditDraft({ ...toEventFormValues(target, persisted, seed), ...values })
       setEditTarget(target)
     }
-    const seriesEdit =
-      persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seededFixed)
+    const seriesEdit = persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seed)
     if (persisted === undefined || seriesEdit === null) {
-      saveEdit(target, values, seededFixed, persisted, keepDraft)
+      saveEdit(target, values, seed, persisted, keepDraft)
       return
     }
     const weekday = variantWeekday(target.id, persisted.start, (zone) =>
@@ -708,7 +724,7 @@ export function CalendarClient({
         else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
           toast.error(TIME_GAP_ERROR)
           resyncNow()
-        } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted, keepDraft)
+        } else if (scope === 'one') saveEdit(target, values, seed, persisted, keepDraft)
         else if (scope === 'day') {
           // No allDay: the weekday's write keeps the timed row timed.
           const { startAt, endAt, wallClockSlot, fields } = seriesEdit
@@ -733,15 +749,15 @@ export function CalendarClient({
       })
   }
 
-  // The single-event save: one updateEvent call. `seededFixed` is the stored
-  // row's flag as the dialog opened with it, not the library's optimistic
-  // event nor the row as it stands now (#945). `persisted` is the stored row
-  // the time is compared with (#139): not the dialog's seed, which the
-  // library's inline popover edit may already have moved.
+  // The single-event save: one updateEvent call. `seed` is the stored row's
+  // Fixed and sharing as the dialog opened with them, not the library's
+  // optimistic event nor the row as it stands now (#945). `persisted` is the
+  // stored row the time is compared with (#139): not the dialog's seed, which
+  // the library's inline popover edit may already have moved.
   function saveEdit(
     target: LibraryCalendarEvent,
     values: EventFormValues,
-    seededFixed: boolean,
+    seed: OpeningSeed,
     persisted: (StoredTime & { readonly title: string }) | undefined,
     keepDraft: () => void,
   ): void {
@@ -753,21 +769,15 @@ export function CalendarClient({
         ...(values.title === persisted?.title ? {} : { title: values.title }),
         // No time while the event stays fixed as the dialog showed it (its time
         // read-only), nor while it reads as stored; the new time otherwise.
-        ...editTimeFields(values, seededFixed, persisted),
+        ...editTimeFields(values, seed.fixed, persisted),
         color: values.color ?? null,
-        visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
-        ...(values.locationVisible !== undefined
-          ? { locationVisible: values.locationVisible }
-          : {}),
-        ...(values.descriptionVisible !== undefined
-          ? { descriptionVisible: values.descriptionVisible }
-          : {}),
+        ...changedSharing(values, seed),
         // Turning Fixed off and moving the event saves both in this ONE call,
         // so updateEvent's fixed guard accepts the time change. A Fixed left as
         // seeded is not sent, so a lock set since the dialog opened stands.
-        ...(values.fixed !== undefined && values.fixed !== seededFixed
+        ...(values.fixed !== undefined && values.fixed !== seed.fixed
           ? { fixed: values.fixed }
           : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
@@ -1221,10 +1231,11 @@ export function CalendarClient({
       ? undefined
       : (name: string): Promise<SaveTemplateResult> =>
           saveEventAsTemplate({ eventId: editedEvent.id, name })
-  // What the edit dialog compares with: the event as stored, even under a kept
-  // draft (#49), so a resubmitted draft still sends its details and Fixed.
+  // What the edit dialog compares with: the stored event and what the dialog
+  // opened with, even under a kept draft (#49), so a resubmitted draft still
+  // sends its details and Fixed.
   const editBaseline =
-    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeededFixed)
+    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
 
   return (
     <>
@@ -1282,6 +1293,9 @@ export function CalendarClient({
 
       {editTarget !== null && (
         <EventFormDialog
+          // A kept draft can take the place of another event's open dialog, whose
+          // fields must not carry over to it.
+          key={editTarget.id}
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}

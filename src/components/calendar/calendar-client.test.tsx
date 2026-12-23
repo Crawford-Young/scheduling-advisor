@@ -1641,7 +1641,6 @@ describe('CalendarClient — edit persistence', () => {
         endAt: '2026-01-06T10:30:00.000Z',
         allDay: false,
         color: 'violet',
-        visibility: 'public',
         location: 'Office',
         description: 'notes',
         locationVisible: false,
@@ -3487,6 +3486,308 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
       'data-series-link',
       'null',
     )
+  })
+})
+
+// The level and the two Shared switches: a save sends each only when the person
+// changed it from what the dialog opened with. The row can be refreshed under
+// the open dialog, and what was saved elsewhere since stands.
+describe('CalendarClient — the sharing an edit sends', () => {
+  beforeEach(resetMocks)
+
+  type ClientEvents = React.ComponentProps<typeof CalendarClient>['events']
+  type Shared = Pick<MockEventFormValues, 'visibility' | 'locationVisible' | 'descriptionVisible'>
+
+  const EDIT_QUESTION = 'Save the changes to only this "Test event"'
+  const LINE = 'Sessions that are more private stay that way.'
+  /** evt-1's own sharing, as its dialog opens and reports it untouched. */
+  const OPENED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: false,
+  } as const
+  /** evt-1 once every part was saved elsewhere. */
+  const RESHARED = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
+  } as const
+  const CHANGES: readonly Shared[] = [
+    { visibility: 'private' },
+    { locationVisible: false },
+    { descriptionVisible: true },
+  ]
+  const SERIES_INFO: Readonly<Record<string, SeriesPatternLink>> = {
+    'series-1': {
+      pattern: 'Every day: 1 variant',
+      href: '/events?edit=series-1',
+      hasVariants: true,
+      timeZone: 'UTC',
+      ruleDays: [0, 1, 2, 3, 4, 5, 6],
+      sharing: { ...RESHARED, details: [] },
+    },
+  }
+
+  function eventsWith(over: Partial<ClientEvents[number]>): ClientEvents {
+    return EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, ...over } : e))
+  }
+
+  function client(events: ClientEvents): React.JSX.Element {
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+        seriesInfo={SERIES_INFO}
+      />
+    )
+  }
+
+  /** What the open dialog reports: what it opened with, evt-1's stored colour, and `change`. */
+  function report(change: Partial<MockEventFormValues>): void {
+    changedValues = { ...OPENED, color: null, ...change }
+  }
+
+  /** Opens evt-1's dialog on `OPENED`, refreshes the row to `now`, and saves `change`. */
+  async function saveOver(
+    now: Partial<ClientEvents[number]>,
+    change: Partial<MockEventFormValues>,
+  ): Promise<ReturnType<typeof userEvent.setup>> {
+    report(change)
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({ ...now, ...OPENED })))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(eventsWith(now)))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+    return user
+  }
+
+  function sharingSent(): unknown {
+    const { visibility, locationVisible, descriptionVisible } = updateEventMock.mock
+      .lastCall![0] as Shared
+    return JSON.parse(JSON.stringify({ visibility, locationVisible, descriptionVisible }))
+  }
+
+  it.each([
+    ['the row as it opened', OPENED],
+    ['the row reshared since', RESHARED],
+  ])('a one-off sends none for an untouched level and switches, over %s', async (_name, now) => {
+    await saveOver(now, { title: 'Long run' })
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({ id: 'evt-1', title: 'Long run' })
+    for (const key of Object.keys(OPENED)) {
+      expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty(key)
+    }
+  })
+
+  // Each change is what the row already holds by now: it is still sent.
+  it.each(CHANGES)('a one-off sends %j alone when only that changed', async (change) => {
+    await saveOver(RESHARED, change)
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent()).toEqual(change)
+  })
+
+  it('keeps showing what it opened with after a refresh', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(eventsWith(RESHARED)))
+
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialVisibility).toBe('public')
+    expect(dialog.dataset.initialLocationVisible).toBe('true')
+    expect(dialog.dataset.initialDescriptionVisible).toBe('false')
+  })
+
+  // The dialog tells an edited list from an untouched one by the list it opened with.
+  it('compares the detail blocks with those it opened with after a refresh', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(eventsWith({ details: [] })))
+
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    const opened = EVENTS.find(({ id }) => id === 'evt-1')!.details
+    expect(opened).not.toEqual([])
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(opened)
+    expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({ details: opened })
+  })
+
+  it('opens on the current sharing, and sends none of it back', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    rerender(client(eventsWith(RESHARED)))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialVisibility).toBe('private')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent()).toEqual({})
+  })
+
+  // A chip still saving has no row here yet, and a row can come without its
+  // switches: the dialog shows the account defaults, so they are what it opened with.
+  it.each([
+    ['an event with no row yet', 'trigger-edit', [] as ClientEvents],
+    ['a row without its switches', 'trigger-edit-fixed', EVENTS as ClientEvents],
+  ])('%s is measured against the account defaults', async (_name, trigger, events) => {
+    changedValues = { visibility: 'busy', locationVisible: true, descriptionVisible: false }
+    const user = userEvent.setup()
+    render(client(events))
+    await user.click(screen.getByRole('button', { name: trigger }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialVisibility).toBe('busy')
+    expect(dialog.dataset.initialLocationVisible).toBe('true')
+    expect(dialog.dataset.initialDescriptionVisible).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-changed' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent()).toEqual({ descriptionVisible: false })
+  })
+
+  it('a kept draft still sends its change, and only that, on the second try', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    report({ visibility: 'friends' })
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialVisibility).toBe('friends')
+
+    // The same level saved elsewhere meanwhile, and both switches turned.
+    rerender(client(eventsWith({ ...RESHARED, visibility: 'friends' })))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(sharingSent()).toEqual({ visibility: 'friends' })
+  })
+
+  it('a kept draft is measured against its own opening, not another dialog opened since', async () => {
+    let refuse: (error: Error) => void = () => {}
+    updateEventMock.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)))
+    report({ descriptionVisible: true })
+    const user = userEvent.setup()
+    render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+    // evt-locked: another level, and fixed.
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    const other = await screen.findByRole('dialog', { name: 'event-form' })
+    refuse(staleBuild())
+    await waitFor(() =>
+      expect(screen.getByRole('dialog', { name: 'event-form' }).dataset.initialVisibility).toBe(
+        'public',
+      ),
+    )
+    // A dialog of its own: the other event's fields are not carried over to it.
+    expect(screen.getByRole('dialog', { name: 'event-form' })).not.toBe(other)
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({ id: 'evt-1' })
+    expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty('fixed')
+    expect(sharingSent()).toEqual({ descriptionVisible: true })
+  })
+
+  describe('on a session of a series', () => {
+    const SESSION = { ...RESHARED, seriesId: 'series-1' }
+
+    it('an untouched save asks nothing', async () => {
+      await saveOver(SESSION, {})
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(sharingSent()).toEqual({})
+    })
+
+    it('"This event" sends a new title with no sharing', async () => {
+      const user = await saveOver(SESSION, { title: 'Long run' })
+      await user.click(await screen.findByRole('button', { name: 'This event' }))
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toMatchObject({ title: 'Long run' })
+      expect(sharingSent()).toEqual({})
+    })
+
+    it('"All in series" sends a new title with no sharing', async () => {
+      const user = await saveOver(SESSION, { title: 'Long run' })
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          fields: { title: 'Long run' },
+        }),
+      )
+    })
+
+    // A weekday holds a title but no sharing, so the choice is there only when none is sent.
+    it('"Every Tuesday" is offered for a new title, and sends it with no sharing', async () => {
+      const user = await saveOver(SESSION, { title: 'Long run' })
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+      await waitFor(() =>
+        expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
+      )
+    })
+
+    it.each(CHANGES)('"All in series" sends %j alone when only that changed', async (change) => {
+      const user = await saveOver(SESSION, change)
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          fields: change,
+        }),
+      )
+    })
+
+    // The line follows what is sent: the series is stricter than the dialog
+    // opened, and a save that sends no level shares nothing more.
+    it('the question has no line about private sessions for a new title alone', async () => {
+      await saveOver(SESSION, { title: 'Long run' })
+
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(EDIT_QUESTION)
+      expect(question).not.toHaveTextContent(LINE)
+    })
+
+    it('the question has the line for a looser level the person picked', async () => {
+      await saveOver(SESSION, { visibility: 'friends' })
+
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(EDIT_QUESTION)
+      expect(question).toHaveTextContent(LINE)
+    })
+
+    it('a kept draft still sends its change to "All in series" on the second try', async () => {
+      updateSeriesOccurrencesMock.mockRejectedValueOnce(staleBuild())
+      report({ visibility: 'friends' })
+      const user = userEvent.setup()
+      const { rerender } = render(client(eventsWith({ seriesId: 'series-1' })))
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+      await findKeptDraft('edit')
+
+      rerender(client(eventsWith({ ...SESSION, visibility: 'friends' })))
+      await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+      await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesOccurrencesMock).toHaveBeenLastCalledWith({
+        eventId: 'evt-1',
+        fields: { visibility: 'friends' },
+      })
+    })
   })
 })
 
