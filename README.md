@@ -75,6 +75,20 @@ Migrations are applied by the **Run migrations** GitHub Actions workflow (`.gith
 
 A dry run that lists `0000_…` as pending against an existing database means drizzle's tracking table is missing there: do not apply. Production is migrated only through the workflow. Locally, against a development or scratch database only, `just migrate` (dry run) and `just migrate-apply` (both need Node 22.9+ for `--env-file-if-exists`; the repo pins 24.x) read `DATABASE_URL` from `.env.local`, or from the environment when it is already set there. Never type a production connection string into a shell.
 
+### Auth DB check
+
+The **Auth DB check** workflow (`.github/workflows/auth-db-check.yml`, manual only) tests a branch against a throwaway database. It checks out the branch given in **ref**, applies that branch's migrations to the test database with `main`'s `scripts/db/migrate.mjs`, then runs the branch's own `scripts/db/auth-db-check.mjs` with the connection string in `AUTH_TEST_DATABASE_URL`. A branch without that file fails with "ref has no scripts/db/auth-db-check.mjs: nothing to check". Like **Run migrations**, it refuses a dispatch from any branch but `main`, and **expect_sha** (optional) makes it fail if the branch has moved. The branch's code runs with the secret, so the secret must never point at production.
+
+One-time setup:
+
+1. In Neon, create a separate, empty project for this (not a branch of the production project) and copy its **pooled** connection string.
+2. Settings → Environments → **New environment** named `auth-test-db` (if it is already listed, GitHub created it empty and unprotected on an earlier run: open it instead) → Deployment branches and tags: **Selected branches and tags** → add `main`.
+3. In that environment, **Add environment secret** `AUTH_TEST_DATABASE_URL` holding the pooled connection string. Put it there, NOT under repository secrets, and delete any repository secret with that name: only the environment's branch rule keeps workflow files on other branches from reading it. Without it the run fails at its first step ("AUTH_TEST_DATABASE_URL is not set in the auth-test-db environment").
+
+The test database keeps whatever every tested branch applied. If a run refuses with "Not recorded as applied" or the schema has drifted from the branch, delete and recreate the Neon project's database (or the project) and update the secret if its connection string changed.
+
+Neither this workflow nor **Run migrations** uses a dependency cache: this one runs branch code in `main`'s cache scope, so a cache it wrote must never reach the job that holds the production secret.
+
 ## Scheduling a deal
 
 A deal grants a number of tokens once per account, inside a window. There is no admin page: deals are rows in the `promotions` table (migration `0035_promotions`, which must be applied first), managed with `scripts/db/promotions.mjs`. The script reads `DATABASE_URL` from the environment only and never prints it, so keep the connection string in a git-ignored env file (every `.env*` file except `.env.example` is ignored) and pass that file, never the string itself:
