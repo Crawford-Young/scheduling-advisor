@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  keptMeasuresOf,
   mergeRoots,
   mergeRefusals,
   mergedTargetMatches,
@@ -7,6 +8,7 @@ import {
   planSeriesMerge,
   replacedByBase,
   suggestedMergeName,
+  type AskedMeasure,
   type MergeSourceRow,
 } from './series-merge'
 
@@ -543,6 +545,55 @@ describe('replacedByBase', () => {
       ]).reminders,
     ).toEqual(['Gym - pull'])
     expect(replacedByBase([off, { ...pull, remindMinutesBefore: null }]).reminders).toEqual([])
+  })
+})
+
+describe('keptMeasuresOf', () => {
+  const sources = [push, pull, source({ id: LEGS, title: 'Leg day' })]
+
+  /** A goal's ask for a measure, each named by its own id. */
+  function ask(goalId: string, measureId: string, seriesId: string): AskedMeasure {
+    return { goalId, goal: `Goal ${goalId}`, measureId, measure: `Measure ${measureId}`, seriesId }
+  }
+
+  it('names nothing when no goal is asked for two different measures', () => {
+    expect(keptMeasuresOf([], sources)).toEqual([])
+    expect(
+      keptMeasuresOf([ask('a', '1', PUSH), ask('a', '1', PULL), ask('b', '2', PULL)], sources),
+    ).toEqual([])
+  })
+
+  it('names the first measure read for each goal asked for others too, and its series', () => {
+    expect(
+      keptMeasuresOf(
+        [
+          ask('b', '2', PULL),
+          ask('b', '2', PUSH),
+          ask('b', '1', LEGS),
+          ask('a', '1', PUSH),
+          ask('a', '2', PULL),
+          ask('a', '3', LEGS),
+        ],
+        sources,
+      ),
+    ).toEqual([
+      { goal: 'Goal b', measure: 'Measure 2', from: 'Gym - pull' },
+      { goal: 'Goal a', measure: 'Measure 1', from: 'Gym - push' },
+    ])
+  })
+
+  it('tells goals and measures apart by id, not by name', () => {
+    const named = { goal: 'Strength', measure: 'Reps' }
+    expect(
+      keptMeasuresOf(
+        [
+          { ...ask('a', '1', PUSH), ...named },
+          { ...ask('a', '2', PULL), ...named },
+          { ...ask('b', '3', PULL), ...named },
+        ],
+        sources,
+      ),
+    ).toEqual([{ ...named, from: 'Gym - push' }])
   })
 })
 

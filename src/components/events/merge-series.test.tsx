@@ -67,6 +67,7 @@ const PREVIEW: SeriesMergePreview = {
   fixedMoving: 1,
   refusals: [],
   replaced: { places: [], reminders: [] },
+  keptMeasures: [],
   sharing: {
     visibility: 'private',
     locationVisible: false,
@@ -267,6 +268,31 @@ describe('MergeSeriesButton', () => {
     const base = screen.getByText('Colour, place and reminder come from “Gym push”.')
     expect(base.nextElementSibling).toHaveTextContent(line)
     expect(screen.getByText(line)).toBeInTheDocument()
+  })
+
+  it.each([
+    { name: 'no line when no goal is asked two measures', keptMeasures: [], lines: [] },
+    {
+      name: 'one line for one goal',
+      keptMeasures: [{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }],
+      lines: ['“Strength” asks for “Push reps” at check-in, from “Push day”.'],
+    },
+    {
+      name: 'a line each, in the order given, for two goals of one title',
+      keptMeasures: [
+        { goal: 'Strength', measure: 'Push reps', from: 'Push day' },
+        { goal: 'Strength', measure: 'Chin-ups', from: 'Pull day' },
+      ],
+      lines: [
+        '“Strength” asks for “Push reps” at check-in, from “Push day”.',
+        '“Strength” asks for “Chin-ups” at check-in, from “Pull day”.',
+      ],
+    },
+  ])('names the measure each goal keeps: $name', async ({ keptMeasures, lines }) => {
+    vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, keptMeasures } })
+    const user = renderButton()
+    await preview(user)
+    expect(screen.queryAllByText(/ at check-in/).map((line) => line.textContent)).toEqual(lines)
   })
 
   it('says plainly what the merged series shares when the series differ', async () => {
@@ -581,7 +607,11 @@ describe('MergeSeriesButton', () => {
 
   it('has no axe violations in either theme, picking or previewing', async () => {
     vi.mocked(previewSeriesMerge).mockResolvedValue({
-      data: { ...PREVIEW, refusals: ['“Gym pull” follows Google Calendar.'] },
+      data: {
+        ...PREVIEW,
+        keptMeasures: [{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }],
+        refusals: ['“Gym pull” follows Google Calendar.'],
+      },
     })
     const user = renderButton()
     await expectNoViolationsInBothThemes()

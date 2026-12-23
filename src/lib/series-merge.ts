@@ -241,6 +241,46 @@ export function replacedByBase(
   }
 }
 
+/** One goal's ask for one measure by one source. */
+export interface AskedMeasure {
+  readonly goalId: string
+  readonly goal: string
+  readonly measureId: string
+  readonly measure: string
+  readonly seriesId: string
+}
+
+/** The measure a goal keeps where the sources ask for different ones, and the title of its source. */
+export interface KeptMeasure {
+  readonly goal: string
+  readonly measure: string
+  readonly from: string
+}
+
+/**
+ * The first measure in `asked` for each goal that is asked for two or more
+ * different ones. `asked` comes with each goal's kept ask first.
+ */
+export function keptMeasuresOf(
+  asked: readonly AskedMeasure[],
+  sources: readonly Pick<MergeSourceRow, 'id' | 'title'>[],
+): KeptMeasure[] {
+  const kept = new Map<string, AskedMeasure>()
+  const differing = new Set<string>()
+  for (const row of asked) {
+    const first = kept.get(row.goalId)
+    if (first === undefined) kept.set(row.goalId, row)
+    else if (first.measureId !== row.measureId) differing.add(row.goalId)
+  }
+  return [...kept.values()]
+    .filter(({ goalId }) => differing.has(goalId))
+    .map(({ goal, measure, seriesId }) => ({
+      goal,
+      measure,
+      from: sources.find((row) => row.id === seriesId)!.title,
+    }))
+}
+
 /** A series as `mergeRoots` reads it: the series it was merged into, if any. */
 export interface MergeLink {
   readonly id: string

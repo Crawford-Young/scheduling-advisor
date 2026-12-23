@@ -3,6 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import {
   and,
+  asc,
   count,
   eq,
   exists,
@@ -21,7 +22,9 @@ import {
   checkIns,
   events,
   eventSeries,
+  goals,
   goalSeriesLinks,
+  measures,
   seriesMergeEvents,
   seriesMerges,
 } from '@/db/schema'
@@ -34,12 +37,15 @@ import {
   MAX_MERGE_SOURCES,
   MIN_MERGE_SOURCES,
   inWeekOrder,
+  keptMeasuresOf,
   mergedTargetMatches,
   mergeRefusals,
   planMergeUndo,
   planSeriesMerge,
   replacedByBase,
   suggestedMergeName,
+  type AskedMeasure,
+  type KeptMeasure,
   type MergeDay,
   type MergedSharing,
   type ReplacedSettings,
@@ -112,6 +118,8 @@ export interface SeriesMergePreview {
   readonly baseTitle: string
   /** The sources whose place or reminder is not the base's, which later sessions take. */
   readonly replaced: ReplacedSettings
+  /** Per unarchived goal the sources ask different measures for, by goal title: the one kept. */
+  readonly keptMeasures: readonly KeptMeasure[]
   readonly days: readonly MergeDay[]
   /** Who sees the merged series' events: the strictest source's sharing. */
   readonly sharing: MergedSharing
@@ -241,10 +249,67 @@ async function refusalsOf(
   return mergeRefusals(sources, { now, googleLinked })
 }
 
+/** The parts of a read of the sources' goal links, joined to the measure each asks for. */
+interface SourceLinksRead {
+  readonly links: SQL
+  readonly ownMeasure: SQL
+  readonly keptFirst: readonly SQL[]
+}
+
+/**
+ * Which measure each goal keeps when `sourceIds`, in week order, merge: that
+ * of the first source whose link has one of the user's own. The preview and
+ * the merge both read by this: `links` are the sources' links, `ownMeasure`
+ * joins a link's measure only when it is the user's, and `keptFirst` puts the
+ * link to keep first among a goal's.
+ */
+function sourceLinksRead(userId: string, sourceIds: readonly string[]): SourceLinksRead {
+  const ids = sql.join(
+    sourceIds.map((id) => sql`${id}`),
+    sql`, `,
+  )
+  return {
+    links: and(
+      eq(goalSeriesLinks.userId, userId),
+      inArray(goalSeriesLinks.seriesId, [...sourceIds]),
+    )!,
+    ownMeasure: and(eq(measures.id, goalSeriesLinks.promptMeasureId), eq(measures.userId, userId))!,
+    keptFirst: [
+      isNull(measures.id),
+      sql`array_position(array[${ids}]::uuid[], ${goalSeriesLinks.seriesId})`,
+    ],
+  }
+}
+
+/**
+ * The measures the sources ask for, by goal title then id, the one the merge
+ * keeps first among each goal's. Archived goals are left out, because
+ * check-ins skip them; the merge still links them, as they can come back.
+ */
+function askedMeasures(userId: string, sourceIds: readonly string[]): PromiseLike<AskedMeasure[]> {
+  const { links, ownMeasure, keptFirst } = sourceLinksRead(userId, sourceIds)
+  return db
+    .select({
+      goalId: goals.id,
+      goal: goals.title,
+      measureId: measures.id,
+      measure: measures.name,
+      seriesId: goalSeriesLinks.seriesId,
+    })
+    .from(goalSeriesLinks)
+    .innerJoin(
+      goals,
+      and(eq(goals.id, goalSeriesLinks.goalId), eq(goals.userId, userId), isNull(goals.archivedAt)),
+    )
+    .innerJoin(measures, ownMeasure)
+    .where(links)
+    .orderBy(asc(goals.title), asc(goals.id), ...keptFirst)
+}
+
 /**
  * What merging `userId`'s series `seriesIds` would do, and what refuses it:
- * the suggested name, the merged week, and how many upcoming events (and how
- * many fixed ones) move. Writes nothing.
+ * the suggested name, the merged week, how many upcoming events (and how many
+ * fixed ones) move, and the measures its goals keep. Writes nothing.
  */
 export async function previewSeriesMergeFor(
   userId: string,
@@ -257,7 +322,7 @@ export async function previewSeriesMergeFor(
 
   const now = new Date()
   const sourceIds = sources.map((row) => row.id)
-  const [refusals, [counted]] = await Promise.all([
+  const [refusals, [counted], asked] = await Promise.all([
     refusalsOf(userId, sources, now),
     db
       .select({
@@ -266,6 +331,7 @@ export async function previewSeriesMergeFor(
       })
       .from(events)
       .where(movable(userId, sourceIds, now)),
+    askedMeasures(userId, sourceIds),
   ])
   const name = suggestedMergeName(sources.map((row) => row.title))
   const { days, sharing } = planSeriesMerge(sources, name)
@@ -274,6 +340,7 @@ export async function previewSeriesMergeFor(
       name,
       baseTitle: sources[0]!.title,
       replaced: replacedByBase(sources),
+      keptMeasures: keptMeasuresOf(asked, sources),
       days,
       sharing,
       moving: counted!.moving,
@@ -350,7 +417,9 @@ async function catchUp(
  *      sharing where it is stricter than their own, which the merge record
  *      keeps for Undo (`moveWithSharing`);
  *   6. the catch-up rows (`catchUp`) and their records;
- *   7. the sources' goal links copied onto the merged series.
+ *   7. the merged series linked to each goal of the sources once, with the
+ *      measure of the first source in week order that asks for one of the
+ *      user's own (`sourceLinksRead`), the links read as this statement runs.
  */
 export async function mergeSeriesFor(userId: string, input: unknown): Promise<SeriesMergeResult> {
   const parsed = mergeSchema.safeParse(input)
@@ -367,6 +436,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
   const targetId = randomUUID()
   const mergeId = randomUUID()
   const caughtUp = await catchUp(sources, now, targetId, mergeId, sharing)
+  const { links, ownMeasure, keptFirst } = sourceLinksRead(userId, sourceIds)
 
   const ended = db.$with('ended').as(
     db
@@ -427,23 +497,21 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
         .where(movable(userId, sourceIds, now)),
     ),
     ...moveWithSharing(userId, mergeId, targetId, sharing),
-    db
-      .insert(goalSeriesLinks)
-      .select(
-        db
-          .select({
-            goalId: goalSeriesLinks.goalId,
-            userId: goalSeriesLinks.userId,
-            seriesId: sql<string>`${targetId}::uuid`.as('series_id'),
-            promptMeasureId: goalSeriesLinks.promptMeasureId,
-            createdAt: sql<Date>`now()`.as('created_at'),
-          })
-          .from(goalSeriesLinks)
-          .where(
-            and(eq(goalSeriesLinks.userId, userId), inArray(goalSeriesLinks.seriesId, sourceIds)),
-          ),
-      )
-      .onConflictDoNothing(),
+    // The merged series is new in this batch and each goal comes once, so no row can conflict.
+    db.insert(goalSeriesLinks).select(
+      db
+        .selectDistinctOn([goalSeriesLinks.goalId], {
+          goalId: goalSeriesLinks.goalId,
+          userId: goalSeriesLinks.userId,
+          seriesId: sql<string>`${targetId}::uuid`.as('series_id'),
+          promptMeasureId: measures.id,
+          createdAt: sql<Date>`now()`.as('created_at'),
+        })
+        .from(goalSeriesLinks)
+        .leftJoin(measures, ownMeasure)
+        .where(links)
+        .orderBy(goalSeriesLinks.goalId, ...keptFirst),
+    ),
   ]
   if (caughtUp.rows.length > 0) {
     statements.push(

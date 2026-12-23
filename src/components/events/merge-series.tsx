@@ -290,6 +290,10 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         <p>Past sessions and check-ins stay where they are and count toward the merged series.</p>
         <p>{`Colour, place and reminder come from “${preview.baseTitle}”.`}</p>
         {replaced !== null && <p>{replaced}</p>}
+        {preview.keptMeasures.map(({ goal, measure, from }, index) => (
+          // Two goals can share a title, and the list never changes in place.
+          <p key={index}>{`“${goal}” asks for “${measure}” at check-in, from “${from}”.`}</p>
+        ))}
         <p>
           Tracking, fixed and gear are each on for the whole merged series if any of these series
           has it. If any has a weekly target, the targets add up (to at most {MAX_WEEKLY_TARGET}),

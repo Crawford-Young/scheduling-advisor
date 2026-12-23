@@ -24,6 +24,7 @@ import {
   goalSeriesLinks,
   googleEventLinks,
   googleImportCalendars,
+  measures,
   seriesMergeEvents,
   seriesMerges,
   users,
@@ -111,6 +112,7 @@ beforeEach(async () => {
     await db.delete(googleEventLinks).where(eq(googleEventLinks.userId, userId))
     await db.delete(checkIns).where(eq(checkIns.userId, userId))
     await db.delete(goals).where(eq(goals.userId, userId))
+    await db.delete(measures).where(eq(measures.userId, userId))
     await db.delete(seriesMerges).where(eq(seriesMerges.userId, userId))
     await db.delete(events).where(eq(events.userId, userId))
     await db.update(eventSeries).set({ mergedIntoId: null }).where(eq(eventSeries.userId, userId))
@@ -240,6 +242,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
         fixedMoving: pushRows.length,
         refusals: [],
         replaced: { places: [], reminders: [] },
+        keptMeasures: [],
         sharing: {
           visibility: 'private',
           locationVisible: false,
@@ -1318,6 +1321,365 @@ describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
 
     expect(await undoSeriesMergeFor(STRANGER, { mergeId })).toEqual({ error: 'Not found' })
     expect((await seriesRow(push))!.mergedIntoId).toBe(id)
+  })
+})
+
+describe('the measure a merge keeps for each goal on Postgres (cybond-specs#57)', () => {
+  // Chosen ids, so neither an index's order nor the table's own happens to be the week's.
+  const LOW = '57100000-0000-4000-8000-000000000001'
+  const MIDDLE = '57100000-0000-4000-8000-000000000002'
+  const HIGH = '57100000-0000-4000-8000-000000000003'
+  const LOW_GOAL = '57200000-0000-4000-8000-000000000001'
+  const HIGH_GOAL = '57200000-0000-4000-8000-000000000002'
+
+  /** A series under `id`, with the events its create made. */
+  async function seedSeriesAs(id: string, title: string, weekday: number): Promise<string> {
+    const made = await seedSeries(title, { weekdays: [weekday] })
+    await db.insert(eventSeries).values({ ...(await seriesRow(made))!, id })
+    await db.update(events).set({ seriesId: id }).where(eq(events.seriesId, made))
+    await db.delete(eventSeries).where(eq(eventSeries.id, made))
+    return id
+  }
+
+  /** Push on Monday, Pull on Tuesday and Legs on Friday: that is their week order. */
+  async function seedWeek(
+    ids: readonly [string, string, string] = [HIGH, MIDDLE, LOW],
+  ): Promise<{ push: string; pull: string; legs: string }> {
+    return {
+      push: await seedSeriesAs(ids[0], 'Push day', MONDAY),
+      pull: await seedSeriesAs(ids[1], 'Pull day', TUESDAY),
+      legs: await seedSeriesAs(ids[2], 'Leg day', FRIDAY),
+    }
+  }
+
+  async function seedGoal(
+    title: string,
+    { userId = OWNER, id }: { readonly userId?: string; readonly id?: string } = {},
+  ): Promise<string> {
+    const [goal] = await db
+      .insert(goals)
+      .values({ id, userId, title, kind: 'ongoing', startedOn: '2026-01-01' })
+      .returning({ id: goals.id })
+    return goal!.id
+  }
+
+  async function seedMeasure(name: string, userId = OWNER): Promise<string> {
+    const [measure] = await db
+      .insert(measures)
+      .values({ userId, name, dimension: 'count' })
+      .returning({ id: measures.id })
+    return measure!.id
+  }
+
+  /** Links one series at a time, so the rows lie in the table in the order given. */
+  async function link(
+    goalId: string,
+    links: readonly (readonly [seriesId: string, promptMeasureId: string | null])[],
+    userId = OWNER,
+  ): Promise<void> {
+    for (const [seriesId, promptMeasureId] of links) {
+      await db.insert(goalSeriesLinks).values({ goalId, userId, seriesId, promptMeasureId })
+    }
+  }
+
+  interface StoredLink {
+    readonly goal: string
+    readonly measure: string | null
+  }
+
+  /** The series' links, whoever owns them, by goal title then goal id. */
+  async function storedLinks(seriesId: string): Promise<StoredLink[]> {
+    return db
+      .select({ goal: goals.title, measure: measures.name })
+      .from(goalSeriesLinks)
+      .innerJoin(goals, eq(goals.id, goalSeriesLinks.goalId))
+      .leftJoin(measures, eq(measures.id, goalSeriesLinks.promptMeasureId))
+      .where(eq(goalSeriesLinks.seriesId, seriesId))
+      .orderBy(asc(goals.title), asc(goals.id))
+  }
+
+  /** What the preview says it keeps, then what the merge of the same series stored. */
+  async function previewedAndStored(seriesIds: string[]): Promise<{
+    previewed: unknown
+    stored: StoredLink[]
+  }> {
+    const preview = await previewSeriesMergeFor(OWNER, { seriesIds })
+    if (!('data' in preview)) throw new Error('the preview was refused')
+    const { id } = await merged(seriesIds)
+    return { previewed: preview.data.keptMeasures, stored: await storedLinks(id) }
+  }
+
+  it.each([
+    {
+      arrangement: 'linked last, with the highest id',
+      ids: [HIGH, MIDDLE, LOW] as const,
+      linkOrder: ['legs', 'pull', 'push'] as const,
+    },
+    {
+      arrangement: 'linked last, with the lowest id',
+      ids: [LOW, MIDDLE, HIGH] as const,
+      linkOrder: ['pull', 'legs', 'push'] as const,
+    },
+    {
+      arrangement: 'linked first, with the highest id',
+      ids: [HIGH, LOW, MIDDLE] as const,
+      linkOrder: ['push', 'legs', 'pull'] as const,
+    },
+  ])(
+    'stores the measure of the first series in the week when it was $arrangement',
+    async ({ ids, linkOrder }) => {
+      const week = await seedWeek(ids)
+      const strength = await seedGoal('Strength')
+      // By name, the first series' measure is neither the first nor the last.
+      const asked = {
+        push: await seedMeasure('Push reps'),
+        pull: await seedMeasure('Chin-ups'),
+        legs: await seedMeasure('Squat reps'),
+      }
+      await link(
+        strength,
+        linkOrder.map((day) => [week[day], asked[day]] as const),
+      )
+
+      const stored: StoredLink[][] = []
+      for (const sent of [
+        [week.push, week.pull, week.legs],
+        [week.legs, week.push, week.pull],
+      ]) {
+        const { id, mergeId } = await merged(sent)
+        stored.push(await storedLinks(id))
+        expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+      }
+
+      const kept = [{ goal: 'Strength', measure: 'Push reps' }]
+      expect(stored).toEqual([kept, kept])
+    },
+  )
+
+  it('stores a later series’ measure when an earlier one is linked with none', async () => {
+    // Lowest id and linked first: the link with no measure is the first one read.
+    const { push, pull, legs } = await seedWeek([LOW, HIGH, MIDDLE])
+    const strength = await seedGoal('Strength')
+    const chinUps = await seedMeasure('Chin-ups')
+    const squats = await seedMeasure('Squat reps')
+    await link(strength, [
+      [push, null],
+      [legs, squats],
+      [pull, chinUps],
+    ])
+
+    const { id } = await merged([push, pull, legs])
+
+    expect(await storedLinks(id)).toEqual([{ goal: 'Strength', measure: 'Chin-ups' }])
+  })
+
+  it('links the merged series with no measure when no series has one', async () => {
+    const { push, pull, legs } = await seedWeek()
+    const strength = await seedGoal('Strength')
+    await link(strength, [
+      [legs, null],
+      [pull, null],
+      [push, null],
+    ])
+
+    const { id } = await merged([push, pull, legs])
+
+    expect(await storedLinks(id)).toEqual([{ goal: 'Strength', measure: null }])
+  })
+
+  it('previews, goal by goal, the measure the merge then stores, and the series it is from', async () => {
+    const { push, pull, legs } = await seedWeek()
+    const strength = await seedGoal('Strength')
+    const mobility = await seedGoal('Mobility')
+    const chinUps = await seedMeasure('Chin-ups')
+    const squats = await seedMeasure('Squat reps')
+    const stretch = await seedMeasure('Stretches')
+    const hips = await seedMeasure('Hip circles')
+    await link(strength, [
+      [legs, squats],
+      [push, null],
+      [pull, chinUps],
+    ])
+    await link(mobility, [
+      [legs, hips],
+      [pull, null],
+      [push, stretch],
+    ])
+
+    const { previewed, stored } = await previewedAndStored([legs, push, pull])
+
+    expect(previewed).toEqual([
+      { goal: 'Mobility', measure: 'Stretches', from: 'Push day' },
+      { goal: 'Strength', measure: 'Chin-ups', from: 'Pull day' },
+    ])
+    expect(stored).toEqual(
+      (previewed as StoredLink[]).map(({ goal, measure }) => ({ goal, measure })),
+    )
+  })
+
+  it('previews two goals of one title in the order of their ids', async () => {
+    const { push, pull } = await seedWeek()
+    const later = await seedGoal('Strength', { id: HIGH_GOAL })
+    const earlier = await seedGoal('Strength', { id: LOW_GOAL })
+    const [pushReps, chinUps, dips, rows] = [
+      await seedMeasure('Push reps'),
+      await seedMeasure('Chin-ups'),
+      await seedMeasure('Dips'),
+      await seedMeasure('Rows'),
+    ]
+    await link(later, [
+      [pull, chinUps],
+      [push, dips],
+    ])
+    await link(earlier, [
+      [pull, rows],
+      [push, pushReps],
+    ])
+
+    const { previewed, stored } = await previewedAndStored([push, pull])
+
+    expect(previewed).toEqual([
+      { goal: 'Strength', measure: 'Push reps', from: 'Push day' },
+      { goal: 'Strength', measure: 'Dips', from: 'Push day' },
+    ])
+    expect(stored).toEqual(
+      (previewed as StoredLink[]).map(({ goal, measure }) => ({ goal, measure })),
+    )
+  })
+
+  it('previews nothing for a goal whose series ask for one measure, or for none', async () => {
+    const { push, pull, legs } = await seedWeek()
+    const same = await seedGoal('All the same')
+    const none = await seedGoal('None asked')
+    const one = await seedGoal('Only one asks')
+    const alone = await seedGoal('Only one linked')
+    const squats = await seedMeasure('Squat reps')
+    await link(same, [
+      [legs, squats],
+      [pull, squats],
+      [push, squats],
+    ])
+    await link(none, [
+      [legs, null],
+      [push, null],
+    ])
+    await link(one, [
+      [push, null],
+      [pull, null],
+      [legs, squats],
+    ])
+    await link(alone, [[pull, squats]])
+
+    const { previewed, stored } = await previewedAndStored([push, pull, legs])
+
+    expect(previewed).toEqual([])
+    expect(stored).toEqual([
+      { goal: 'All the same', measure: 'Squat reps' },
+      { goal: 'None asked', measure: null },
+      { goal: 'Only one asks', measure: 'Squat reps' },
+      { goal: 'Only one linked', measure: 'Squat reps' },
+    ])
+  })
+
+  // Check-ins skip an archived goal, but it can come back.
+  it('leaves an archived goal out of the preview, and still links it as any other', async () => {
+    const { push, pull } = await seedWeek()
+    const strength = await seedGoal('Strength')
+    const mobility = await seedGoal('Mobility')
+    const pushReps = await seedMeasure('Push reps')
+    const chinUps = await seedMeasure('Chin-ups')
+    for (const goalId of [strength, mobility]) {
+      await link(goalId, [
+        [pull, chinUps],
+        [push, pushReps],
+      ])
+    }
+    await db.update(goals).set({ archivedAt: new Date() }).where(eq(goals.id, mobility))
+
+    const { previewed, stored } = await previewedAndStored([push, pull])
+
+    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }])
+    expect(stored).toEqual([
+      { goal: 'Mobility', measure: 'Push reps' },
+      { goal: 'Strength', measure: 'Push reps' },
+    ])
+  })
+
+  it('leaves every series’ own link and measure as it was after Undo', async () => {
+    const { push, pull, legs } = await seedWeek()
+    const strength = await seedGoal('Strength')
+    const chinUps = await seedMeasure('Chin-ups')
+    const squats = await seedMeasure('Squat reps')
+    await link(strength, [
+      [legs, squats],
+      [pull, chinUps],
+      [push, null],
+    ])
+    const links = async (): Promise<(typeof goalSeriesLinks.$inferSelect)[]> =>
+      db
+        .select()
+        .from(goalSeriesLinks)
+        .where(eq(goalSeriesLinks.userId, OWNER))
+        .orderBy(asc(goalSeriesLinks.seriesId))
+    const before = await links()
+    const { id, mergeId } = await merged([push, pull, legs])
+    expect(await storedLinks(id)).toHaveLength(1)
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+
+    expect(before).toHaveLength(3)
+    expect(await links()).toEqual(before)
+  })
+
+  // A link names its own owner, and neither its series nor its measure is held
+  // to that owner by the schema, so both rows below can exist.
+  it('neither previews nor stores another person’s goal linked to these series', async () => {
+    const { push, pull } = await seedWeek()
+    const mine = await seedGoal('Strength')
+    const theirs = await seedGoal('Their goal', { userId: STRANGER })
+    await link(mine, [
+      [pull, await seedMeasure('Chin-ups')],
+      [push, await seedMeasure('Push reps')],
+    ])
+    await link(
+      theirs,
+      [
+        [pull, await seedMeasure('Their laps', STRANGER)],
+        [push, await seedMeasure('Their steps', STRANGER)],
+      ],
+      STRANGER,
+    )
+
+    const { previewed, stored } = await previewedAndStored([push, pull])
+
+    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Push reps', from: 'Push day' }])
+    expect(stored).toEqual([{ goal: 'Strength', measure: 'Push reps' }])
+  })
+
+  it('counts another person’s measure on a link as none, in the preview and the write', async () => {
+    const { push, pull, legs } = await seedWeek()
+    const strength = await seedGoal('Strength')
+    const mobility = await seedGoal('Mobility')
+    const theirs = await seedMeasure('Their steps', STRANGER)
+    const chinUps = await seedMeasure('Chin-ups')
+    const squats = await seedMeasure('Squat reps')
+    await link(strength, [
+      [push, theirs],
+      [legs, squats],
+      [pull, chinUps],
+    ])
+    await link(mobility, [
+      [push, theirs],
+      [pull, chinUps],
+    ])
+
+    const { previewed, stored } = await previewedAndStored([push, pull, legs])
+
+    expect(previewed).toEqual([{ goal: 'Strength', measure: 'Chin-ups', from: 'Pull day' }])
+    expect(stored).toEqual([
+      { goal: 'Mobility', measure: 'Chin-ups' },
+      { goal: 'Strength', measure: 'Chin-ups' },
+    ])
   })
 })
 

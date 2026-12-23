@@ -236,6 +236,27 @@ describe('previewSeriesMergeFor', () => {
     })
   })
 
+  it('reads the goals these series serve, and the measures they ask for, as the caller’s only', async () => {
+    proxy.respond = ({ sql }) => {
+      if (sql.includes('from "event_series"')) return seriesRows([pull(), push()])
+      if (sql.startsWith('select count(*)')) return [[0, 0]]
+      return []
+    }
+
+    const result = await previewSeriesMergeFor(USER, { seriesIds: [PUSH, PULL] })
+
+    // Which measure is kept is proved against Postgres.
+    expect(result).toMatchObject({ data: { keptMeasures: [] } })
+    const linkReads = proxy.calls.filter((call) => call.sql.includes('"goal_series_links"'))
+    expect(linkReads).not.toEqual([])
+    for (const table of ['goal_series_links', 'goals', 'measures']) {
+      for (const call of proxy.calls.filter(({ sql }) => sql.includes(`"${table}"`))) {
+        expect(shape(call.sql)).toContain(`"${table}"."user_id" = ?`)
+        expect(call.params).toContain(USER)
+      }
+    }
+  })
+
   it('answers Not found when a series is missing or someone else’s', async () => {
     proxy.respond = () => seriesRows([push()])
 
@@ -313,7 +334,7 @@ describe('mergeSeriesFor', () => {
     expect(move!.sql).not.toContain('"updated_at"')
     expect(move!.params).toEqual([seriesId, 'private', false, false, USER, mergeId, 'reparented'])
     expect(shape(links!.sql)).toContain(
-      'where ("goal_series_links"."user_id" = ? and "goal_series_links"."series_id" in (?, ?)) on conflict do nothing',
+      'where ("goal_series_links"."user_id" = ? and "goal_series_links"."series_id" in (?, ?))',
     )
     expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
