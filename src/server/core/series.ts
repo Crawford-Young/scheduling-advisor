@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, count, eq, exists, gt, ne, notExists, notInArray, or, sql } from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
@@ -48,6 +48,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -976,6 +977,11 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * ones. A weekday-scoped rebuild also removes the rows past
  * the series' end on every weekday (#888), as the whole rule's would: a
  * mid-day `until` can leave one there.
+ *
+ * A reminder already pushed does not go out again (cybond-specs#5): a row the
+ * DELETE would take whose start and lead time the plan repeats, and whose
+ * reminder has opened or is about to, is updated in place instead
+ * (`keepRemindedRows`), with its id and its stamp.
  */
 async function editRule(
   userId: string,
@@ -1067,6 +1073,19 @@ async function editRule(
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
+    // A row at a start and lead that stand is rewritten, not replaced, so a
+    // reminder already pushed for it does not go out again (cybond-specs#5).
+    const { kept, inserts } = await keepRemindedRows(rows, removed, now)
+    const replaced =
+      kept.length === 0
+        ? removed
+        : allOf(
+            removed,
+            notInArray(
+              events.id,
+              kept.map((row) => row.id),
+            ),
+          )
     const fill = day?.fill ?? {}
     // Past the series' end, a row kept only for its check-in leaves the series
     // (#873). The edited row is detached only after its own move, by its new start.
@@ -1091,7 +1110,15 @@ async function editRule(
       // The commit point (#851): a rule edited since `current` was read fails
       // the batch here, before any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
-      db.delete(events).where(removed),
+      db.delete(events).where(replaced),
+      // Under the DELETE's own condition: a row fixed, linked or checked in
+      // since the read stays as it is, alone on its slot.
+      ...kept.map(({ id, row }) =>
+        db
+          .update(events)
+          .set(rewrittenRow(row, now))
+          .where(allOf(eq(events.id, id), removed)),
+      ),
       // Right after the DELETE, on the rows as they stood: a carry first (the
       // `fixed` one above all) could leave the WHERE missing them. A detached
       // row is out of the series, so it takes none of the carries below.
@@ -1115,7 +1142,7 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
+      ...(inserts.length > 0 ? [db.insert(events).values(inserts)] : []),
       // The edited row moves whatever kept it from the DELETE: fixed (the
       // caller's allowFixed), linked, checked in or past (cybond-specs#46).
       ...(edited === undefined
@@ -1127,7 +1154,7 @@ async function editRule(
                 ...fill,
                 startAt: edited.startAt,
                 endAt: edited.endAt,
-                reminderSentAt: null,
+                reminderSentAt: rearmedReminderSentAt(events.startAt, edited.startAt),
                 updatedAt: now,
               })
               .where(

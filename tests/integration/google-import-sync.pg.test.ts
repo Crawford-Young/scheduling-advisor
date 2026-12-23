@@ -529,6 +529,36 @@ describe('incremental sync', () => {
     })
   }
 
+  // A change to a repeating Google event rebuilds the series' upcoming rows.
+  it('keeps the reminder of a series row Google’s rebuild plans at the same start', async () => {
+    const GYM_START = new Date('2027-01-06T12:00:00Z')
+    const LEAD = 10
+    await firstSync()
+    const { seriesId } = (await linkOf('gym0001'))!
+    const sentAt = new Date(GYM_START.getTime() - LEAD * 60_000)
+    await db
+      .update(eventSeries)
+      .set({ remindMinutesBefore: LEAD })
+      .where(eq(eventSeries.id, seriesId!))
+    const atStart = and(eq(events.seriesId, seriesId!), eq(events.startAt, GYM_START))
+    const [before] = await db
+      .update(events)
+      .set({ remindMinutesBefore: LEAD, reminderSentAt: sentAt })
+      .where(atStart)
+      .returning()
+    const gym = FIRST.find((item) => item.id === 'gym0001')!
+    const renamed = { ...gym, etag: '"renamed"', summary: 'Gym (new room)' }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([renamed], TOKEN_2))
+
+    const run = await syncGoogleCalendar(OWNER, CAL, new Date(sentAt.getTime() + 60_000))
+
+    expect(run).toMatchObject({ kind: 'synced' })
+    const after = await db.select().from(events).where(atStart)
+    expect(after.map((row) => [row.id, row.title, row.reminderSentAt])).toEqual([
+      [before!.id, 'Gym (new room)', sentAt],
+    ])
+  })
+
   // #545: a new series takes the columns' UTC default, as every other series
   // insert does, never the run's clock (NOW stands weeks from the real one).
   it('stamps a new series with the database’s clock, not the run’s', async () => {

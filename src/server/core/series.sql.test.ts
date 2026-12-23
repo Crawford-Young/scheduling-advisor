@@ -381,6 +381,44 @@ describe('the rule change is one batch (#295)', () => {
     expect(proxy.calls[5]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
   })
 
+  // A reminder already pushed for a start that stands must not go out again.
+  it('rewrites the row whose reminder may have gone out, and neither deletes nor inserts it', async () => {
+    const ROW = '22222222-2222-4222-8222-222222222222'
+    const START = '2026-01-05T09:35:00.000Z'
+    const change = ruleChangeOf({ remindMinutesBefore: 10 })
+    proxy.respond = (call) =>
+      call.sql.includes('order by "events"."reminder_sent_at"')
+        ? [[ROW, SERIES, START, 10]]
+        : change(call)
+    vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
+      rows: [
+        {
+          userId: USER,
+          seriesId: SERIES,
+          title: 'Gym',
+          startAt: new Date(START),
+          endAt: new Date('2026-01-05T10:35:00.000Z'),
+          status: 'pending',
+          remindMinutesBefore: 10,
+        },
+      ],
+      generatedThrough: PLANNED_MARK,
+    })
+
+    await updateSeriesFor(USER, { id: SERIES, durationMin: 60 })
+
+    const batch = proxy.calls.slice(proxy.calls.findIndex((call) => call.sql === BATCH) + 1)
+    const sent = batch.map((call) => shape(call.sql))
+    expect(sent.map((sql) => sql.split(' ')[0])).toEqual(['update', 'select', 'delete', 'update'])
+    expect(sent[2]).toContain('"events"."id" not in (?)')
+    expect(batch[2]!.params).toContain(ROW)
+    expect(sent[3]).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
+    expect(sent[3]).not.toContain('"reminder_sent_at"')
+    // Only a row the DELETE would have taken: one fixed or checked in since stays as it is.
+    expect(sent[3]).toContain(NO_CHECK_IN)
+    expect(batch[3]!.params).toEqual(expect.arrayContaining([ROW, '2026-01-05T10:35:00.000Z']))
+  })
+
   it('with nothing to rebuild, the batch is the series row, its commit point and the DELETE', async () => {
     proxy.respond = ruleChangeOf({})
 

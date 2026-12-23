@@ -17,6 +17,7 @@ import {
   lte,
   ne,
   notExists,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -75,6 +76,7 @@ import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { keepRemindedRows, rewrittenRow, type KeptRow } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   getGoogleEvent,
@@ -1285,6 +1287,26 @@ function batchInstant(now: Date, lease: Date, leaseMs: number): SQL {
   return sql`(${now.toISOString()}::timestamptz + (now() - ${claimed.toISOString()}::timestamptz))`
 }
 
+/** What a rebuild's clear or an end may delete, beside its owner, series and check-ins. */
+function removableRows(upcoming: SQL): SQL[] {
+  return [eq(events.status, 'pending'), upcoming, eq(events.fixed, false), notLinked()]
+}
+
+/**
+ * The plan's event inserts, less the rebuilt rows whose reminder may already
+ * have gone out: those are written over the stored row (`keepRemindedRows`).
+ */
+async function splitReminded(userId: string, plan: SyncPlan, now: Date) {
+  if (plan.seriesClears.length === 0) return { kept: [], inserts: plan.eventInserts }
+  const cleared = and(
+    eq(events.userId, userId),
+    inArray(events.seriesId, plan.seriesClears),
+    noCheckIn(),
+    ...removableRows(gt(events.startAt, now)),
+  )
+  return keepRemindedRows(plan.eventInserts, cleared, now)
+}
+
 /**
  * The run's one batch, in order. First the lease guard: the state UPDATE
  * matches only while this run still holds the lease, as a data-modifying CTE
@@ -1310,6 +1332,8 @@ function batchOf(
   leaseMs: number,
   /** Each linked series as the run read it: a series update writes only over its rule (#401 m5). */
   readSeries: ReadonlyMap<string, SeriesRule>,
+  /** The rebuilt rows written over the stored row at their start, so a reminder sent stays sent. */
+  kept: readonly KeptRow[],
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
@@ -1432,12 +1456,33 @@ function batchOf(
   const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
   const cleared =
     plan.seriesClears.length > 0 ? inArray(events.seriesId, plan.seriesClears) : undefined
-  const removable = [eq(events.status, 'pending'), upcoming, eq(events.fixed, false), notLinked()]
+  const removable = removableRows(upcoming)
+  const spared = kept.map((row) => row.id)
   if (ended !== undefined || cleared !== undefined) {
     writes.push(
       db
         .delete(events)
-        .where(and(eq(events.userId, userId), or(ended, cleared), noCheckIn(), ...removable)),
+        .where(
+          and(
+            eq(events.userId, userId),
+            or(ended, cleared),
+            noCheckIn(),
+            ...removable,
+            ...(spared.length > 0 ? [notInArray(events.id, spared)] : []),
+          ),
+        ),
+    )
+  }
+  // Under the clear's own condition: a row that started, or was fixed, linked or
+  // checked in since the read stays as it is.
+  for (const { id, row } of kept) {
+    writes.push(
+      db
+        .update(events)
+        .set(rewrittenRow(row, now))
+        .where(
+          and(eq(events.id, id), eq(events.userId, userId), cleared, noCheckIn(), ...removable),
+        ),
     )
   }
   if (ended !== undefined) {
@@ -1961,7 +2006,9 @@ async function run(
     }),
   )
   const generated = await at('generate', () => generate(planned, now))
-  const plan = await at('plan', async () => withGenerations(planned, generated))
+  const merged = await at('plan', async () => withGenerations(planned, generated))
+  const { kept, inserts } = await at('read', () => splitReminded(userId, merged, now))
+  const plan = { ...merged, eventInserts: inserts }
   // A list forced only by the backfill, the remap, a full adoption page or a
   // fallback master the delta brought back as a series keeps its prior token, so
   // the next run re-reads the delta since it: a change it holds is never lost to
@@ -1993,6 +2040,7 @@ async function run(
         },
         leaseMs,
         state.series,
+        kept,
       ),
     ),
   )

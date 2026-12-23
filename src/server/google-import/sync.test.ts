@@ -3254,6 +3254,40 @@ describe('the batch', () => {
     expect(callsMatching(/^update "events" set "series_id" = /)).toEqual([])
   })
 
+  it('a rebuild’s clear spares the row whose reminder may have gone out, and rewrites it', async () => {
+    const REMINDED = '33333333-3333-4333-8333-333333333333'
+    const START = '2026-01-06T10:00:00.000Z'
+    const base = everyWrite()
+    const planned = {
+      ...base.eventInserts[0]!,
+      seriesId: SERIES,
+      startAt: new Date(NOW.getTime() + 5 * 60_000),
+      remindMinutesBefore: 10,
+    }
+    const single = { ...base.eventInserts[0]!, startAt: new Date(START) }
+    vi.mocked(planSync).mockReturnValueOnce({ ...base, eventInserts: [planned, single] })
+    const answer = proxy.respond
+    proxy.respond = (call) =>
+      call.sql.includes('order by "events"."reminder_sent_at"')
+        ? [[REMINDED, SERIES, planned.startAt.toISOString(), 10]]
+        : answer(call)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const [clear, rewrite] = batchCalls().slice(3, 5)
+    expect(shape(clear!.sql)).toMatch(
+      /^delete from "events" .* and "events"\."id" not in \(\?\)\)$/,
+    )
+    expect(clear!.params).toContain(REMINDED)
+    expect(shape(rewrite!.sql)).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
+    expect(rewrite!.sql).not.toContain('"reminder_sent_at"')
+    expect(rewrite!.params).toContain(REMINDED)
+    const inserts = callsMatching(/^insert into "events"/)
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]!.params).toContain(START)
+    expect(inserts[0]!.params).not.toContain(planned.startAt.toISOString())
+  })
+
   it('sends no series removal when the run neither ends nor rebuilds one', async () => {
     vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesClears: [], seriesEnds: [] })
 
