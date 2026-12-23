@@ -50,8 +50,8 @@ export function lockSeriesOfEvents(userId: string, eventIds: readonly string[]):
  * lock that UPDATE takes. The UPDATE alone locks rows as its scan meets them,
  * so it and a write that keeps the order could each wait on the other.
  *
- * Id order is not enough when the UPDATE's own WHERE takes the lock. The lock
- * then takes a row's newest version, and the UPDATE goes back to the one it
+ * Id order is not enough when the UPDATE's own WHERE takes that lock. It then
+ * takes a row's newest version, and the UPDATE goes back to the one it
  * began with: two such UPDATEs can each wait on the other for the same row. A
  * statement after the lock begins with the newest version.
  */

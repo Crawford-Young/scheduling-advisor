@@ -216,18 +216,22 @@ describe('two day saves behind a third one of the same events', () => {
     expect(await saveDay(ASCENDING)).toEqual(SAVED)
     const keyShare = await holdKeyShare()
     const { refused } = holdAfter('update "events"', () => true, BOTH)
-    const third = db
-      .update(events)
-      .set({ status: 'completed' })
-      .where(eq(events.id, FIRST))
-      .then((rows) => rows)
-    await untilWaiting(0)
+    try {
+      const third = db
+        .update(events)
+        .set({ status: 'completed' })
+        .where(eq(events.id, FIRST))
+        .then((rows) => rows)
+      await untilWaiting(0)
 
-    const answers = await Promise.all([saveDay(ASCENDING, rules), saveDay(ASCENDING, rules), third])
-    await keyShare.release()
+      const saves = [saveDay(ASCENDING, rules), saveDay(ASCENDING, rules)]
+      const [answers] = await Promise.all([Promise.all(saves), third])
+      expect(answers).toEqual([SAVED, SAVED])
+    } finally {
+      await keyShare.release()
+    }
 
     expect(refused).toEqual([])
-    expect(answers.slice(0, BOTH)).toEqual([SAVED, SAVED])
     expect(await savedDay()).toEqual(dayRows(null))
   })
 })
