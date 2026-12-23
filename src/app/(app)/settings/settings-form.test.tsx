@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsForm } from './settings-form'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import * as calendarActions from '@/server/actions/calendar-prefs'
 import * as profileActions from '@/server/actions/profile'
 import * as dayRatingActions from '@/server/actions/day-ratings'
@@ -20,11 +22,12 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 
 const mockToastSuccess = vi.hoisted(() => vi.fn())
+const mockToastError = vi.hoisted(() => vi.fn())
 // StaggerReveal's motion animations reject with AbortError when happy-dom
 // cancels them after a test; the reveal is presentation only.
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
-  toast: { success: mockToastSuccess },
+  toast: { success: mockToastSuccess, error: mockToastError },
   StaggerReveal: ({
     children,
     className,
@@ -132,6 +135,7 @@ beforeEach(() => {
   vi.mocked(timeZoneActions.setTimeZone).mockReset()
   mockRefresh.mockReset()
   mockToastSuccess.mockReset()
+  mockToastError.mockReset()
 })
 
 afterEach(() => {
@@ -1166,5 +1170,47 @@ describe('accessibility', () => {
       document.documentElement.className = theme
       expect(await axe(document.body)).toHaveNoViolations()
     }
+  })
+})
+
+describe('a save refused because the session ended', () => {
+  it.each([
+    ['Name', profileActions.updateProfile],
+    ['Username', profileActions.setUsername],
+  ] as const)('shows only the signed-out notice for %s', async (label, action) => {
+    const user = userEvent.setup()
+    vi.mocked(action).mockRejectedValueOnce(new Error(SIGNED_OUT_ACTION_MESSAGE))
+    renderForm()
+    await user.type(screen.getByLabelText(label), 'x')
+    await save(user)
+    expect(mockToastError).toHaveBeenCalledWith(SIGNED_OUT_NOTICE, expect.anything())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+    // The change is kept, to save again after signing in.
+    expect(bar()).not.toBeNull()
+  })
+
+  it('shows only the notice for the time zone', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockRejectedValueOnce(
+      new Error(SIGNED_OUT_ACTION_MESSAGE),
+    )
+    renderForm()
+    await selectOption(user, 'Time zone', 'Asia/Kolkata')
+    await save(user)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+    expect(bar()).not.toBeNull()
+  })
+})
+
+describe('the time zone list', () => {
+  it('is no taller than the room the popup has, so it scrolls', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await user.click(screen.getByRole('combobox', { name: 'Time zone' }))
+    expect(await screen.findByRole('listbox')).toHaveClass(
+      'max-h-[var(--radix-select-content-available-height)]',
+    )
   })
 })

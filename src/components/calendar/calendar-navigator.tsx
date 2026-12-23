@@ -460,6 +460,7 @@ export function CalendarNavigator({
 
   const range = viewRange(view, anchor)
   const title = rangeTitle(view, anchor)
+  const narrowTitle = rangeTitle(view, anchor, true)
   const noun = STEP_NOUNS[view]
   const todayKey = weekParamFromDate(new Date())
   const markedDates = React.useMemo(
@@ -550,7 +551,14 @@ export function CalendarNavigator({
                   )}
                   aria-label={`Choose date, ${title}`}
                 >
-                  {title}
+                  {narrowTitle === title ? (
+                    title
+                  ) : (
+                    <>
+                      <span className={WIDE_ONLY}>{title}</span>
+                      <span className={NARROW_ONLY}>{narrowTitle}</span>
+                    </>
+                  )}
                 </Button>
               </PopoverTrigger>
               <PopoverContent

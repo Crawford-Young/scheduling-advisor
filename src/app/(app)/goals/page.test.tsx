@@ -168,3 +168,13 @@ describe('GoalsPage', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 })
+
+describe('GoalsPage: a long archived title', () => {
+  it('may break anywhere', async () => {
+    const word = 'w'.repeat(120)
+    getGoalsMock.mockResolvedValue(WITH_GOAL)
+    getArchivedGoalsMock.mockResolvedValue([{ id: GOAL_ID, title: word }])
+    render(await GoalsPage())
+    expect(screen.getByRole('link', { name: word })).toHaveClass('wrap-anywhere')
+  })
+})

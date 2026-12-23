@@ -17,6 +17,8 @@ interface ProfileWeekViewProps {
   readonly weekStart: string
   /** The `tz` cookie zone (the page's `getViewerTimeZone()`): the hour window for the server skeleton. */
   readonly timeZone: string
+  /** The viewer's own 24-hour time preference. */
+  readonly use24h?: boolean
 }
 
 // Never spread from `ProfileWeekEvent` — field-by-field mirrors the
@@ -57,6 +59,7 @@ export function ProfileWeekView({
   events,
   weekStart,
   timeZone,
+  use24h = false,
 }: ProfileWeekViewProps): React.JSX.Element {
   const router = useRouter()
   // Weeks the library reported through onWeekChange whose prop has not arrived yet. A weekStart
@@ -147,6 +150,7 @@ export function ProfileWeekView({
             resyncToken={weekStart}
             hourStart={hourStart}
             hourCount={hourCount}
+            use24h={use24h}
             // The library popover already shows the location and description
             // (present only when shared); this adds the shared blocks.
             renderEventPopover={(e) => {
