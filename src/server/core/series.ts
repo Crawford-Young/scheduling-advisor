@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, count, eq, exists, gt, inArray, max, ne, not, notExists, or, sql } from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
@@ -19,10 +19,10 @@ import {
   type CreateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
+import { NOT_FOUND, SERIES_MERGED, SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
   MINUTES_PER_HOUR,
@@ -36,9 +36,19 @@ import {
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import {
+  daySlots,
+  nextSlotNumber,
+  ruleWeekdays,
+  slotRunsOn,
+  slotsOnRuleDays,
+  variantAt,
+  type SlotRule,
+} from '@/lib/series-slots'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
+import { isImportedSeries } from '@/server/google-import/links'
 import {
   importedSkipSlots,
   linked,
@@ -206,6 +216,7 @@ export type SeriesRule = Pick<
   | 'timeZone'
   | 'until'
   | 'dayVariants'
+  | 'slots'
 >
 
 // Postgres' division_by_zero: `ruleWriteHeld` aborts the batch with it.
@@ -235,6 +246,7 @@ export function ruleAsRead(read: SeriesRule): SQL {
     sameAs(eventSeries.timeZone, read.timeZone),
     sameAs(eventSeries.until, read.until),
     eq(eventSeries.dayVariants, read.dayVariants),
+    eq(eventSeries.slots, read.slots),
   )
 }
 
@@ -310,41 +322,34 @@ function anchorMark(anchor: Date): Date {
   return new Date(anchor.getTime() - ANCHOR_GENERATED_THROUGH_OFFSET_MS)
 }
 
-/**
- * The stored variants a rule edit keeps (cybond-specs#46): a daily rule holds
- * every weekday's, a weekly one only its own weekdays', any other none. A
- * weekday or freq edit drops the variants of the days it removes rather than
- * refusing the save. A weekly rule with no weekdays keeps the list, so the
- * missing weekdays are what validation reports.
- */
-function variantsOnRuleDays(
-  variants: readonly DayVariant[],
-  freq: SeriesRow['freq'],
-  weekdays: readonly number[] | undefined,
-): DayVariant[] {
-  const days = ruleDaysOf(freq, weekdays)
-  return variants.filter((variant) => days.includes(variant.weekday))
+/** The slot a variant changes: the series' own unless it names another (cybond-specs#58). */
+function slotOf(variant: DayVariant): number {
+  return variant.slot ?? BASE_SLOT
+}
+
+function sameDaySlot(a: DayVariant, b: DayVariant): boolean {
+  return a.weekday === b.weekday && slotOf(a) === slotOf(b)
 }
 
 /**
- * The variants a save leaves (#932): each weekday the save names takes its
- * sent variant, or none when sent bare (the weekday alone, so its fields are
- * the series' own again); every other weekday keeps its stored one. The
- * Events row's edit dialog sends only the weekdays the person changed, so a
- * dialog opened before another weekday's variant changed puts no old one back.
+ * The variants a save leaves (#932): each weekday and slot the save names
+ * takes its sent variant, or none when sent bare (the weekday and slot alone,
+ * so its fields are the slot's own again); every other keeps its stored one.
+ * The Events row's edit dialog sends only the ones the person changed, so a
+ * dialog opened before another variant changed puts no old one back.
  */
-function mergeSentVariants(
+export function mergeSentVariants(
   stored: readonly DayVariant[],
-  sent: readonly DayVariant[] | undefined,
+  sent: readonly DayVariant[] = [],
 ): DayVariant[] {
-  if (sent === undefined) return [...stored]
-  const named = new Set(sent.map((variant) => variant.weekday))
   const ownsAField = (variant: DayVariant): boolean =>
-    Object.entries(variant).some(([key, value]) => key !== 'weekday' && value !== undefined)
+    Object.entries(variant).some(
+      ([key, value]) => key !== 'weekday' && key !== 'slot' && value !== undefined,
+    )
   return [
-    ...stored.filter((variant) => !named.has(variant.weekday)),
+    ...stored.filter((variant) => !sent.some((other) => sameDaySlot(variant, other))),
     ...sent.filter(ownsAField),
-  ].sort((a, b) => a.weekday - b.weekday)
+  ].sort((a, b) => a.weekday - b.weekday || slotOf(a) - slotOf(b))
 }
 
 /**
@@ -361,6 +366,65 @@ function ruleDaysOf(
   return weekdays ?? WEEKDAYS
 }
 
+/** A save's extra times and variants, as `mergedTimes` leaves them. */
+interface MergedTimes {
+  readonly slots: readonly SeriesSlot[]
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/**
+ * The extra times and variants a save leaves. `slots`, when sent, is the whole
+ * list; stored times and variants on a day the merged rule no longer runs, or
+ * of a time it no longer has, are dropped rather than refusing the save
+ * (cybond-specs#46, #58), and what was sent is checked as sent. A rule with no
+ * weekdays (monthly, yearly) keeps none.
+ */
+function mergedTimes(
+  current: MergedTimes,
+  sent: Partial<MergedTimes>,
+  days: readonly number[],
+): MergedTimes {
+  const slots = sent.slots ?? (days.length === 0 ? [] : slotsOnRuleDays(current.slots, days))
+  const stored = current.dayVariants.filter((variant) => {
+    if (!days.includes(variant.weekday)) return false
+    const slot = slots.find((entry) => entry.slot === variant.slot)
+    return variant.slot === undefined || (slot !== undefined && slotRunsOn(slot, variant.weekday))
+  })
+  return { slots, dayVariants: mergeSentVariants(stored, sent.dayVariants) }
+}
+
+/**
+ * The sent times with every new one numbered here, never by the client
+ * (cybond-specs#58): a number the series does not hold now may be one it gave
+ * a time since removed, whose kept rows still carry it. A new time takes the
+ * next number above every one the series holds and every one its events carry,
+ * and its sent variants follow it. Two saves that number at once cannot both
+ * land: each writes only while the times are as it read them (`ruleAsRead`).
+ */
+async function numberedTimes(
+  userId: string,
+  current: SeriesRow,
+  sent: Partial<MergedTimes>,
+): Promise<Partial<MergedTimes>> {
+  const held = new Set(current.slots.map(({ slot }) => slot))
+  const added = (sent.slots ?? []).filter(({ slot }) => !held.has(slot))
+  if (sent.slots === undefined || added.length === 0) return sent
+  const [row] = await db
+    .select({ highest: max(events.seriesSlot) })
+    .from(events)
+    .where(allOf(eq(events.seriesId, current.id), eq(events.userId, userId)))
+  const first = nextSlotNumber([...held, row?.highest ?? BASE_SLOT])
+  const numbers = new Map(added.map(({ slot }, index) => [slot, first + index]))
+  const numbered = <T extends { readonly slot?: number }>(entry: T): T =>
+    entry.slot !== undefined && numbers.has(entry.slot)
+      ? { ...entry, slot: numbers.get(entry.slot) }
+      : entry
+  return {
+    slots: sent.slots.map(numbered).sort((a, b) => a.slot - b.slot),
+    ...(sent.dayVariants && { dayVariants: sent.dayVariants.map(numbered) }),
+  }
+}
+
 /** The fill fields an "Every <Weekday>" edit gives that weekday's upcoming rows (cybond-specs#46). */
 export interface DayFill {
   readonly title?: string
@@ -374,20 +438,25 @@ export interface EditedOccurrence {
   readonly endAt: Date
 }
 
-/** One weekday and the fill its upcoming rows take (cybond-specs#46). */
-export interface WeekdayFill {
+/** One time of one weekday (cybond-specs#58): slot 0 is the series' own. */
+export interface WeekdaySlot {
   readonly weekday: number
+  readonly slot: number
+}
+
+/** One weekday's time and the fill its upcoming rows take (cybond-specs#46). */
+export interface WeekdayFill extends WeekdaySlot {
   readonly fill: DayFill
 }
 
 /**
- * The series' own new title or description (#888) and the weekdays that keep
- * their own instead: each one whose variant names that field, before or after
- * the save.
+ * The series' own new title or description (#888) and the times that keep
+ * their own instead: each weekday and slot whose variant or slot names that
+ * field, before or after the save.
  */
 interface BaseFill {
   readonly fill: DayFill
-  readonly besides: readonly number[]
+  readonly besides: readonly WeekdaySlot[]
 }
 
 /** Every fill a save writes onto the upcoming rows: by weekday, then the series' own. */
@@ -402,9 +471,18 @@ interface SaveFills {
 }
 
 /**
- * A weekday-scoped rule edit (cybond-specs#46): the weekday whose slot moved,
- * the fill its kept rows take, and the row the person edited, if any.
+ * A rule edit that rebuilds only the times it changed: `slots`, on `weekday`
+ * alone (cybond-specs#46) or, with none, on every day they run
+ * (cybond-specs#58), and the row the person edited, if any, with its fill.
  */
+interface ScopedEdit {
+  readonly weekday?: number
+  readonly slots: readonly number[]
+  readonly fill?: DayFill
+  readonly edited?: EditedOccurrence
+}
+
+/** "Every <Weekday>": one weekday's time moved, with the fill its rows take. */
 export interface DayEdit extends WeekdayFill {
   readonly edited?: EditedOccurrence
 }
@@ -419,27 +497,31 @@ interface StoredSlot {
   readonly startAt: Date | null
   readonly endAt: Date | null
   readonly allDay: boolean
+  readonly seriesSlot: number
 }
 
-interface SeriesSlot {
-  readonly startMinutes: number
-  readonly durationMin: number
-  readonly dayVariants: readonly DayVariant[]
-}
-
-/** One weekday's slot: its variant's own start and length, else the series'. */
-function slotOn(series: SeriesSlot, weekday: number): string {
-  const variant = series.dayVariants.find((v) => v.weekday === weekday)
-  return `${variant?.startMinutes ?? series.startMinutes}/${variant?.durationMin ?? series.durationMin}`
+/** One slot's start and length on one weekday, or undefined when it does not run then. */
+function timeOn(series: SlotRule, weekday: number, slot: number): string | undefined {
+  const entry = daySlots(series, weekday).find((candidate) => candidate.slot === slot)
+  return entry && `${entry.startMinutes}/${entry.durationMin}`
 }
 
 /**
- * The weekdays whose slot (start and length) differs between two versions of
- * a series with the same base rule: a variant time added, changed or removed.
- * A variant that names the base time changes nothing.
+ * Every weekday and slot whose time (start and length) differs between two
+ * versions of a series on the same days: a time added, removed, moved or put
+ * on another weekday. A variant that names its slot's own time changes nothing.
  */
-function weekdaysWithNewSlot(before: SeriesSlot, after: SeriesSlot): number[] {
-  return WEEKDAYS.filter((weekday) => slotOn(before, weekday) !== slotOn(after, weekday))
+function movedTimes(before: SlotRule, after: SlotRule): WeekdaySlot[] {
+  const slots = [BASE_SLOT, ...before.slots.map(slotNumber), ...after.slots.map(slotNumber)]
+  return ruleWeekdays(after).flatMap((weekday) =>
+    [...new Set(slots)]
+      .filter((slot) => timeOn(before, weekday, slot) !== timeOn(after, weekday, slot))
+      .map((slot) => ({ weekday, slot })),
+  )
+}
+
+function slotNumber({ slot }: SeriesSlot): number {
+  return slot
 }
 
 /** A series' own fill fields, as a save merges them (`details` only when sent). */
@@ -477,25 +559,48 @@ function seriesFillChanged(current: SeriesRow, merged: SeriesFill): boolean {
 }
 
 /**
- * Whether a save changes any variant other than `weekday`'s (cybond-specs#46):
- * a weekday-scoped rebuild plans and fills that weekday alone, so another
- * weekday's new title, description or details would never reach its rows.
+ * What a save that moved only these times rebuilds: one weekday's when they
+ * all fall on it, else, on a series with several times a day, those times on
+ * every day (cybond-specs#58). Undefined is the whole rule: a series with one
+ * time a day, or a variant outside the scope that also changed, whose new
+ * details would never reach its rows.
  */
-function otherVariantsChanged(
-  before: readonly DayVariant[],
-  after: readonly DayVariant[],
-  weekday: number,
-): boolean {
-  const others = (variants: readonly DayVariant[]): DayVariant[] =>
-    variants.filter((variant) => variant.weekday !== weekday)
-  return !isDeepStrictEqual(others(before), others(after))
+function rebuildScope(
+  before: SeriesRow,
+  after: SlotRule,
+  moved: readonly WeekdaySlot[],
+): ScopedEdit | undefined {
+  const [first] = moved
+  if (first === undefined) return undefined
+  const slots = [...new Set(moved.map(({ slot }) => slot))]
+  const oneDay = moved.every(({ weekday }) => weekday === first.weekday)
+  const ownTimeKept =
+    before.startMinutes === after.startMinutes && before.durationMin === after.durationMin
+  const severalTimes = before.slots.length > 0 || after.slots.length > 0
+  const outside = (variants: readonly TimedVariant[]): TimedVariant[] =>
+    variants.filter(
+      ({ weekday, slot = BASE_SLOT }) =>
+        !slots.includes(slot) || (oneDay && weekday !== first.weekday),
+    )
+  if (!isDeepStrictEqual(outside(before.dayVariants), outside(after.dayVariants))) return undefined
+  if (oneDay && ownTimeKept) return { weekday: first.weekday, slots }
+  return severalTimes ? { slots } : undefined
 }
+type TimedVariant = SlotRule['dayVariants'][number]
 
 /** A series' title, description and variants, as a save reads them before and after. */
 interface FillSource {
   readonly title: string
   readonly description?: string | null
   readonly dayVariants: readonly DayVariant[]
+  readonly slots: readonly SeriesSlot[]
+}
+
+/** A title or description a time names itself, by its variant or, a title, its slot. */
+function ownFill(source: FillSource, { weekday, slot }: WeekdaySlot): DayFill {
+  const variant = variantAt(source.dayVariants, weekday, slot)
+  const title = variant?.title ?? source.slots.find((entry) => entry.slot === slot)?.title
+  return { title, description: variant?.description }
 }
 
 /**
@@ -505,47 +610,53 @@ interface FillSource {
  * differs from what it showed. The series' own new title or description is
  * `baseFills`'.
  */
-function variantFill(before: FillSource, after: FillSource, weekday: number): DayFill {
-  const stored = before.dayVariants.find((variant) => variant.weekday === weekday)
-  const edited = after.dayVariants.find((variant) => variant.weekday === weekday)
-  const title = edited?.title ?? after.title
+function variantFill(before: FillSource, after: FillSource, at: WeekdaySlot): DayFill {
+  const stored = ownFill(before, at)
+  const edited = ownFill(after, at)
+  const title = edited.title ?? after.title
   const description =
-    edited?.description !== undefined ? edited.description : (after.description ?? null)
+    edited.description !== undefined ? edited.description : (after.description ?? null)
   const shownDescription =
-    stored?.description !== undefined ? stored.description : (before.description ?? null)
+    stored.description !== undefined ? stored.description : (before.description ?? null)
   return {
-    ...(edited?.title !== stored?.title && title !== (stored?.title ?? before.title)
-      ? { title }
-      : {}),
-    ...(edited?.description !== stored?.description && description !== shownDescription
+    ...(edited.title !== stored.title && title !== (stored.title ?? before.title) ? { title } : {}),
+    ...(edited.description !== stored.description && description !== shownDescription
       ? { description }
       : {}),
   }
 }
 
+/** Every weekday paired with the series' own slot and each of `slots`, Sunday first. */
+function weekdaySlots(days: readonly number[], slots: readonly SeriesSlot[]): WeekdaySlot[] {
+  const numbers = [BASE_SLOT, ...slots.map(slotNumber)]
+  return WEEKDAYS.filter((weekday) => days.includes(weekday)).flatMap((weekday) =>
+    [...new Set(numbers)].map((slot) => ({ weekday, slot })),
+  )
+}
+
 /**
- * Every weekday of the saved rule (`ruleDays`) a save gives a fill
+ * Every weekday and slot of the saved rule (`ruleDays`) a save gives a fill
  * (`variantFill`), Sunday first. A weekday the save drops from the rule takes
- * none (#888): its variant goes with it, but the rows it keeps there (fixed,
- * linked, checked in) keep the title they have.
+ * none (#888), nor does a time it drops: its variant goes with it, but the rows
+ * it keeps there (fixed, linked, checked in) keep the title they have. A time
+ * the save adds has no row to fill yet.
  */
 function variantFills(
   before: FillSource,
   after: FillSource,
   ruleDays: readonly number[],
 ): WeekdayFill[] {
-  return WEEKDAYS.filter((weekday) => ruleDays.includes(weekday)).flatMap((weekday) => {
-    const fill = variantFill(before, after, weekday)
-    return Object.keys(fill).length > 0 ? [{ weekday, fill }] : []
+  const kept = after.slots.filter(({ slot }) => before.slots.some((entry) => entry.slot === slot))
+  return weekdaySlots(ruleDays, kept).flatMap((at) => {
+    const fill = variantFill(before, after, at)
+    return Object.keys(fill).length > 0 ? [{ ...at, fill }] : []
   })
 }
 
-/** The weekdays whose variant names `key`, before or after a save. */
-function ownedDays(before: FillSource, after: FillSource, key: keyof DayFill): number[] {
-  const owns = (variants: readonly DayVariant[], weekday: number): boolean =>
-    variants.some((variant) => variant.weekday === weekday && variant[key] !== undefined)
-  return WEEKDAYS.filter(
-    (weekday) => owns(before.dayVariants, weekday) || owns(after.dayVariants, weekday),
+/** The weekdays and slots that name `key` themselves, before or after a save. */
+function ownedTimes(before: FillSource, after: FillSource, key: keyof DayFill): WeekdaySlot[] {
+  return weekdaySlots(WEEKDAYS, [...before.slots, ...after.slots]).filter(
+    (at) => ownFill(before, at)[key] !== undefined || ownFill(after, at)[key] !== undefined,
   )
 }
 
@@ -561,12 +672,12 @@ function baseFills(before: FillSource, after: FillSource): BaseFill[] {
   const title =
     after.title === before.title
       ? []
-      : [{ fill: { title: after.title }, besides: ownedDays(before, after, 'title') }]
+      : [{ fill: { title: after.title }, besides: ownedTimes(before, after, 'title') }]
   const shown = after.description ?? null
   const description =
     shown === (before.description ?? null)
       ? []
-      : [{ fill: { description: shown }, besides: ownedDays(before, after, 'description') }]
+      : [{ fill: { description: shown }, besides: ownedTimes(before, after, 'description') }]
   const [titled] = title
   const [described] = description
   if (titled && described && isDeepStrictEqual(titled.besides, described.besides)) {
@@ -577,8 +688,8 @@ function baseFills(before: FillSource, after: FillSource): BaseFill[] {
 
 /**
  * Whether `row` stands where the stored rule generates it (cybond-specs#46): a
- * timed row on one of the rule's days, at that weekday's slot (its variant's
- * start and length, else the series'), resolved as generation resolves it
+ * timed row on one of the rule's days, at the time its own slot has that
+ * weekday (its variant's start and length, else the slot's), resolved as generation resolves it
  * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
  */
 function onStoredSlot(series: SeriesRow, row: StoredSlot): boolean {
@@ -587,12 +698,12 @@ function onStoredSlot(series: SeriesRow, row: StoredSlot): boolean {
   const day = zonedWallClock(zone, row.startAt)
   const weekday = localWeekday(day.year, day.month, day.day)
   if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
-  const variant = series.dayVariants.find((v) => v.weekday === weekday)
-  const startMinutes = variant?.startMinutes ?? series.startMinutes
-  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-  const minute = startMinutes % MINUTES_PER_HOUR
+  const slot = daySlots(series, weekday).find((entry) => entry.slot === row.seriesSlot)
+  if (slot === undefined) return false
+  const hour = Math.floor(slot.startMinutes / MINUTES_PER_HOUR)
+  const minute = slot.startMinutes % MINUTES_PER_HOUR
   const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
-  const end = slotEnd(zone, day, hour, minute, variant?.durationMin ?? series.durationMin, start)
+  const end = slotEnd(zone, day, hour, minute, slot.durationMin, start)
   return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
 }
 
@@ -617,7 +728,12 @@ async function upcomingOnPattern(
       ? undefined
       : allOf(eq(events.id, edited.id), eq(events.userId, userId), eq(events.seriesId, current.id))
   const rows = await db
-    .select({ startAt: events.startAt, endAt: events.endAt, allDay: events.allDay })
+    .select({
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      seriesSlot: events.seriesSlot,
+    })
     .from(events)
     .where(editedRow === undefined ? removable : allOf(or(removable, editedRow)))
   return rows.every((row) => onStoredSlot(current, row))
@@ -628,9 +744,9 @@ export function onWeekday(zone: string, weekday: number): SQL {
   return sql`extract(dow from (${events.startAt} at time zone ${zone})) = ${weekday}`
 }
 
-/** The row's start falls on any day but `weekday` on the wall clock of `zone` (#888). */
-function offWeekday(zone: string, weekday: number): SQL {
-  return sql`extract(dow from (${events.startAt} at time zone ${zone})) <> ${weekday}`
+/** The row is for the time `slot` of a day its start falls on, on the wall clock of `zone`. */
+export function atWeekdaySlot(zone: string, { weekday, slot }: WeekdaySlot): SQL {
+  return allOf(onWeekday(zone, weekday), eq(events.seriesSlot, slot))
 }
 
 /**
@@ -647,17 +763,17 @@ function fillWrites(upcoming: SQL, zone: string, fills: SaveFills, now: Date) {
   const unchecked = fills.daysFillCheckedIn ? [] : [noCheckIn()]
   const days = fills.days
     .filter(({ fill }) => Object.keys(fill).length > 0)
-    .map(({ weekday, fill }) =>
+    .map(({ fill, ...at }) =>
       db
         .update(events)
         .set({ ...fill, updatedAt: now })
-        .where(allOf(upcoming, ...unchecked, onWeekday(zone, weekday))),
+        .where(allOf(upcoming, ...unchecked, atWeekdaySlot(zone, at))),
     )
   const base = fills.base.map(({ fill, besides }) =>
     db
       .update(events)
       .set({ ...fill, updatedAt: now })
-      .where(allOf(upcoming, noCheckIn(), ...besides.map((day) => offWeekday(zone, day)))),
+      .where(allOf(upcoming, noCheckIn(), ...besides.map((at) => not(atWeekdaySlot(zone, at))))),
   )
   return [...days, ...base]
 }
@@ -714,7 +830,7 @@ async function newSeriesRow(
     importOffsetMin: 0,
     // Generation reads each weekday's overrides (cybond-specs#46).
     dayVariants: data.dayVariants ?? [],
-    slots: [],
+    slots: data.slots ?? [],
     mergedIntoId: null,
   }
 }
@@ -942,7 +1058,7 @@ async function editRule(
   values: Partial<SeriesInsert>,
   editWindow: GenerationWindow,
   now: Date,
-  day: DayEdit | undefined,
+  day: ScopedEdit | undefined,
   fills: SaveFills,
 ): Promise<SeriesResult> {
   const seriesId = current.id
@@ -963,25 +1079,34 @@ async function editRule(
     // A weekday-scoped rebuild removes that weekday's rows alone, and every
     // weekday's past the end (#888), unless a row was moved on its own or the
     // series has no stored mark to stop at: then the whole rule is rebuilt.
+    // Only the slots it changed, in any case (cybond-specs#58): on a series with
+    // several times a day, a hand-moved row widens the scope to those slots on
+    // every day, never to the others.
     const weekday = day?.weekday
-    const dayScope =
-      weekday === undefined
-        ? []
-        : [
-            end === null
-              ? onWeekday(zone, weekday)
-              : or(onWeekday(zone, weekday), gt(events.startAt, end)),
-          ]
+    const slotRows = day && inArray(events.seriesSlot, [...day.slots])
+    const pastEnd = (rows: SQL): SQL =>
+      end === null ? rows : allOf(or(rows, gt(events.startAt, end)))
     // The edited row is moved by its own statement below, never removed.
     const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
     // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
     const unlocked = current.fixed ? [notLinked()] : [eq(events.fixed, false), notLinked()]
     const unkept = [...unlocked, noCheckIn()]
-    const scoped =
+    const oneDay =
       weekday !== undefined &&
       current.generatedThrough !== null &&
-      (await upcomingOnPattern(current, userId, allOf(upcoming, ...unkept, ...spared), edited))
-    const scope = scoped ? dayScope : []
+      (await upcomingOnPattern(
+        current,
+        userId,
+        allOf(upcoming, slotRows, ...unkept, ...spared),
+        edited,
+      ))
+    const severalTimes = current.slots.length > 0 || next.slots.length > 0
+    const scoped =
+      oneDay || (day !== undefined && severalTimes && current.generatedThrough !== null)
+    const scope =
+      !scoped || slotRows === undefined
+        ? []
+        : [pastEnd(oneDay ? allOf(onWeekday(zone, weekday), slotRows) : slotRows)]
     const removed = allOf(upcoming, ...unkept, ...scope, ...spared)
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -1013,16 +1138,19 @@ async function editRule(
       replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
       skipStartAtMs: skipSlots.get(seriesId),
       skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
-      onlyWeekday: scoped ? weekday : undefined,
+      onlyWeekday: oneDay ? weekday : undefined,
+      onlySlots: scoped ? day?.slots : undefined,
     })
     const mark = stored === null || plan.generatedThrough < stored ? plan.generatedThrough : stored
-    // The edited row stands on its day at its new time: no planned row beside it.
+    // The edited row stands on its day at its new time: no planned row of its
+    // slot beside it. An edit that names a row changes that row's slot alone.
     const rows =
       edited === undefined
         ? plan.rows
         : plan.rows.filter(
             (row) =>
               !row.startAt ||
+              day?.slots.includes(row.seriesSlot ?? BASE_SLOT) !== true ||
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
@@ -1206,6 +1334,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // cybond-specs#57: a merged-away series keeps its past; changes go to the merged series.
   if (current.mergedIntoId) return { error: SERIES_MERGED }
 
+  if (fields.slots?.length && (await isImportedSeries(userId, id))) {
+    return { error: SERIES_SLOTS_IMPORTED }
+  }
+
   // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
   // partial payload can enforce
   // field-level rules but not the per-freq cross-field invariants it can't
@@ -1231,6 +1363,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // keeps both, and validation refuses it.
   const setsDayOfMonth = fields.dayOfMonth !== undefined
   const setsNthWeekday = fields.nthOrdinal !== undefined || fields.nthWeekday !== undefined
+  const times = mergedTimes(
+    current,
+    await numberedTimes(userId, current, { slots: fields.slots, dayVariants: fields.dayVariants }),
+    ruleDaysOf(
+      fields.freq ?? current.freq,
+      fields.weekdays ?? (freqChanging ? undefined : (current.weekdays ?? undefined)),
+    ),
+  )
   const merged = {
     title: fields.title !== undefined ? fields.title : current.title,
     description: fields.description !== undefined ? fields.description : current.description,
@@ -1286,17 +1426,11 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
     timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
-    // Sent variants are merged by weekday over the stored ones (#932,
-    // `mergeSentVariants`) and checked as sent; stored ones on a day the merged
-    // rule no longer runs are dropped (cybond-specs#46, `variantsOnRuleDays`).
-    dayVariants: mergeSentVariants(
-      variantsOnRuleDays(
-        current.dayVariants,
-        fields.freq ?? current.freq,
-        fields.weekdays ?? (freqChanging ? undefined : (current.weekdays ?? undefined)),
-      ),
-      fields.dayVariants,
-    ),
+    // Sent variants are merged by weekday and slot over the stored ones (#932,
+    // `mergeSentVariants`) and checked as sent; stored times and variants the
+    // merged rule no longer runs are dropped (cybond-specs#46, `mergedTimes`).
+    slots: times.slots,
+    dayVariants: times.dayVariants,
   }
 
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
@@ -1326,22 +1460,25 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // description, which reaches its weekday's upcoming rows no check-in names
   // (#887, #903); and the series' own title or description, which reaches its
   // upcoming rows no check-in names (#888, `baseFills`).
-  const ruleChanged =
+  const daysChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
     numOrNull(merged.dayOfMonth) !== numOrNull(current.dayOfMonth) ||
     numOrNull(merged.nthOrdinal) !== numOrNull(current.nthOrdinal) ||
     numOrNull(merged.nthWeekday) !== numOrNull(current.nthWeekday) ||
     numOrNull(merged.month) !== numOrNull(current.month) ||
-    merged.startMinutes !== current.startMinutes ||
-    merged.durationMin !== current.durationMin ||
     (merged.timeZone ?? null) !== (current.timeZone ?? null) ||
     !untilEqual(merged.until, current.until)
+  const ruleChanged =
+    daysChanged ||
+    merged.startMinutes !== current.startMinutes ||
+    merged.durationMin !== current.durationMin
 
-  // A variant's own start or length is a rule change too (cybond-specs#46):
-  // the weekdays whose slot moved, with the base rule as stored.
-  const newSlotDays = ruleChanged ? [] : weekdaysWithNewSlot(current, merged)
-  const rebuild = ruleChanged || newSlotDays.length > 0
+  // A variant's or an extra time's own start or length is a rule change too
+  // (cybond-specs#46, #58): the times that moved, on the days as stored.
+  const rule: SlotRule = { ...merged, weekdays: merged.weekdays ?? null }
+  const moved = daysChanged ? [] : movedTimes(current, rule)
+  const rebuild = ruleChanged || moved.length > 0
 
   // Fixed guard (cybond-specs#9), the series twin of updateEvent's: a fixed
   // series' rule cannot change unless the SAME call clears fixed (the dialog's
@@ -1384,21 +1521,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // (#887), on the saved rule's days alone (#888); the series' own reaches the rest.
   const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays))
   const fills = { days: dayFills, base: baseFills(current, merged), daysFillCheckedIn: false }
-  const [weekday] = newSlotDays
-  const scoped =
-    weekday !== undefined &&
-    newSlotDays.length === 1 &&
-    !fixedChanged &&
-    !reminderChanged &&
-    !trackedChanged &&
-    !seriesFillChanged(current, merged) &&
-    !otherVariantsChanged(current.dayVariants, merged.dayVariants, weekday)
+  const scope =
+    fixedChanged || reminderChanged || trackedChanged || seriesFillChanged(current, merged)
+      ? undefined
+      : rebuildScope(current, rule, moved)
   let updated: SeriesRow
   if (rebuild) {
-    // Scoped, no other weekday's variant changed: `fills` names this one at most.
-    const day = scoped
-      ? { weekday, fill: dayFills.find((dayFill) => dayFill.weekday === weekday)?.fill ?? {} }
-      : undefined
     const ruleValues: Partial<SeriesInsert> = {
       freq: merged.freq,
       weekdays: merged.weekdays ?? null,
@@ -1411,9 +1539,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       timeZone: merged.timeZone ?? null,
       until: merged.until ?? null,
       dayVariants: merged.dayVariants,
+      slots: merged.slots,
     }
     const values = { ...fillValues, ...ruleValues }
-    const edited = await editRule(userId, current, values, editWindow, now, day, fills)
+    const edited = await editRule(userId, current, values, editWindow, now, scope, fills)
     if ('error' in edited) return edited
     updated = edited.data
   } else {
@@ -1421,8 +1550,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     // "All in series" move or an "Every <Weekday>" edit since then stands
     // (#922). The variants alone may change here (a title, a description or
     // details), and are written guarded (`carryToOccurrences`).
-    const variantsChanged = !isDeepStrictEqual(merged.dayVariants, current.dayVariants)
-    const values = variantsChanged ? { ...fillValues, dayVariants: merged.dayVariants } : fillValues
+    const variantsChanged =
+      !isDeepStrictEqual(merged.dayVariants, current.dayVariants) ||
+      !isDeepStrictEqual(merged.slots, current.slots)
+    const values = variantsChanged
+      ? { ...fillValues, dayVariants: merged.dayVariants, slots: merged.slots }
+      : fillValues
     if (
       fixedChanged ||
       reminderChanged ||
@@ -1482,7 +1615,8 @@ export async function rebuildSeriesWeekday(
   })
   const values = { dayVariants: [...change.dayVariants] }
   const fills = { days: [change], base: [], daysFillCheckedIn: true }
-  return editRule(userId, current, values, editWindow, now, change, fills)
+  const scope = { ...change, slots: [change.slot] }
+  return editRule(userId, current, values, editWindow, now, scope, fills)
 }
 
 /**

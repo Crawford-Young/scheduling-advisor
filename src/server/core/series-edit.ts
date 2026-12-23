@@ -740,39 +740,34 @@ function setOrDrop<K extends VariantKey>(
 }
 
 /**
- * The weekday's variant with `change` written over the stored one. A value
- * the series itself has is no variant: the key goes, so the weekday follows
- * the series again (a later rename reaches it).
+ * The variant of one weekday's time with `change` written over the stored one.
+ * A value the time itself has (its slot's, else the series') is no variant: the
+ * key goes, so the weekday follows it again (a later rename reaches it).
  */
-function editedVariant(series: SeriesRow, weekday: number, change: VariantChange): DayVariant {
+function editedVariant(
+  series: SeriesRow,
+  { weekday, slot }: WeekdaySlot,
+  change: VariantChange,
+): DayVariant {
+  const own = series.slots.find((entry) => entry.slot === slot) ?? series
   const base: Pick<DayVariant, VariantKey> = {
-    title: series.title,
+    title: own.title ?? series.title,
     description: series.description ?? null,
-    startMinutes: series.startMinutes,
-    durationMin: series.durationMin,
+    startMinutes: own.startMinutes,
+    durationMin: own.durationMin,
   }
-  const stored = series.dayVariants.find((variant) => variant.weekday === weekday)
-  const variant: DayVariant = { ...stored, weekday }
+  const variant: DayVariant = {
+    ...variantAt(series.dayVariants, weekday, slot),
+    weekday,
+    ...(slot === BASE_SLOT ? {} : { slot }),
+  }
   for (const key of VARIANT_KEYS) setOrDrop(variant, key, change[key], base[key])
   return variant
 }
 
-/** The stored list with `variant` in its weekday's place, Sunday first; one with only its weekday goes. */
+/** The stored list with `variant` in its weekday and slot's place; one that changes nothing goes. */
 function withVariant(variants: readonly DayVariant[], variant: DayVariant): DayVariant[] {
-  const others = variants.filter((stored) => stored.weekday !== variant.weekday)
-  const kept = Object.keys(variant).length > WEEKDAY_ONLY_KEYS ? [variant] : []
-  return [...others, ...kept].sort((a, b) => a.weekday - b.weekday)
-}
-
-/** Where generation puts `weekday`'s slot: its variant's own start, else the series'. */
-function slotMinutesOn(
-  series: Pick<SeriesRow, 'startMinutes' | 'dayVariants'>,
-  weekday: number,
-): number {
-  return (
-    series.dayVariants.find((variant) => variant.weekday === weekday)?.startMinutes ??
-    series.startMinutes
-  )
+  return mergeSentVariants(variants, [variant])
 }
 
 interface WallClockDay {
@@ -791,11 +786,13 @@ function wallClockDay(zone: string, instant: Date): WallClockDay {
 
 /**
  * "Every <Weekday>" (cybond-specs#46): one occurrence's edit applied to the
- * occurrences of its weekday alone, read on the wall clock of the series' zone
+ * occurrences of its weekday alone, at its own time of that day when the series
+ * has several (its `series_slot`, cybond-specs#58), read on the wall clock of the series' zone
  * (UTC when it has none), and stored as that weekday's variant so occurrences
  * generated later match. Only a weekly or daily series has a weekday of its
  * own (`SERIES_DAY_FREQ_ERROR`), and the event must stand on one of its days
- * (`NOT_ON_SERIES_DAY`).
+ * (`NOT_ON_SERIES_DAY`). A new start another time of that day already has is
+ * refused (`SERIES_SLOT_CLASH_ERROR`).
  *
  * A title or description alone is a fill: ONE `db.batch`, the series row first
  * with `SERIES_STAMP` (#446), then the edited row and the weekday's future
@@ -823,6 +820,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       startAt: events.startAt,
       endAt: events.endAt,
       fixed: events.fixed,
+      seriesSlot: events.seriesSlot,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -844,6 +842,11 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   if (series.freq === 'weekly' && !(series.weekdays ?? []).includes(weekday)) {
     return { error: NOT_ON_SERIES_DAY }
   }
+  // The edited row's own time of that day (cybond-specs#58). A row kept from a
+  // time the series no longer has that day stands for no occurrence of it.
+  const at: WeekdaySlot = { weekday, slot: edited.seriesSlot }
+  const time = daySlots(series, weekday).find(({ slot }) => slot === at.slot)
+  if (time === undefined) return { error: NOT_ON_SERIES_DAY }
 
   const fill: DayFill = {
     ...(title !== undefined ? { title } : {}),
@@ -854,7 +857,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   // A time typed in a spring-forward gap (#616), when `start` is where the
   // series' zone generates it: the typed slot itself, always a change, as
   // "All in series" reads it.
-  const slotMinutes = slotMinutesOn(series, weekday)
+  const slotMinutes = time.startMinutes
   const typedSlot =
     wallClockSlot !== undefined &&
     start !== null &&
@@ -881,28 +884,29 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
     if (allowFixed !== true && edited.fixed) return { error: FIXED_EVENT_ERROR }
     // The new length as shown in the series' zone (#393).
     const length = wallLength(zone, start, end)
-    const variant = editedVariant(series, weekday, {
+    const variant = editedVariant(series, at, {
       ...fill,
       startMinutes: typedSlot?.startMinutes ?? moved.minutes,
       durationMin: typedSlot?.durationMin ?? Math.ceil(length / SECONDS_PER_MINUTE),
     })
     const dayVariants = withVariant(series.dayVariants, variant)
+    if (slotClash({ ...series, dayVariants }) !== null) return { error: SERIES_SLOT_CLASH_ERROR }
     const rebuilt = await rebuildSeriesWeekday(userId, series, {
-      weekday,
+      ...at,
       dayVariants,
       fill,
       edited: { id: eventId, startAt: start, endAt: end },
     })
     if ('error' in rebuilt) return rebuilt
   } else {
-    const dayVariants = withVariant(series.dayVariants, editedVariant(series, weekday, fill))
+    const dayVariants = withVariant(series.dayVariants, editedVariant(series, at, fill))
     const now = new Date()
     const targets = and(
       eq(events.userId, userId),
       eq(events.seriesId, seriesId),
       or(
         eq(events.id, eventId),
-        and(eq(events.status, 'pending'), gt(events.startAt, now), onWeekday(zone, weekday)),
+        and(eq(events.status, 'pending'), gt(events.startAt, now), atWeekdaySlot(zone, at)),
       ),
     )
     try {

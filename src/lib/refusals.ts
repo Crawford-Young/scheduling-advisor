@@ -13,3 +13,6 @@ export const NO_TIME = 'This event has no time'
  */
 export const SERIES_MERGED =
   'This series was merged into another. Change the merged series instead.'
+/** Google Calendar gives a repeating event one time a day, so a series it keeps takes no other. */
+export const SERIES_SLOTS_IMPORTED =
+  'This series comes from Google Calendar, which gives a repeating event one time a day. Add the other time as its own series.'

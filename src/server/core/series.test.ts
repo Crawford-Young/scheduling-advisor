@@ -1473,6 +1473,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
     const result = await rebuildSeriesWeekday(USER_B, current, {
       weekday: 1,
+      slot: 0,
       dayVariants,
       fill: { title: 'Legs' },
     })
