@@ -15,6 +15,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { SERIES_MERGED } from '@/lib/refusals'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 
 // ── shared mock functions ──────────────────────────────────────────────────
@@ -4009,6 +4010,21 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  it('toasts the merged-series "All in series" refusal as it is', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: SERIES_MERGED })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_MERGED))
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
   it('toasts and still refreshes when an "All in series" edit fails', async () => {
     updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: 'Not found' })
     const user = userEvent.setup()
@@ -4330,6 +4346,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     SERIES_FIXED,
     FIXED_EVENT_ERROR,
     SERIES_EDIT_FAILED,
+    SERIES_MERGED,
   ])('toasts the weekday refusal "%s" as it is', async (refusal) => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: refusal })
     const user = userEvent.setup()

@@ -12,6 +12,7 @@ import {
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
+import { SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 
@@ -1791,6 +1792,18 @@ describe('useSeriesActions', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
+  it('toasts the merged-series refusal of a save as it is', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: SERIES_MERGED })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_MERGED))
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
   it('auto-opens the edit dialog when initialEditOpen is set (?edit= deep link)', () => {
     render(<SeriesHarness series={makeSeries()} initialEditOpen />)
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
@@ -1947,6 +1960,17 @@ describe('useSeriesActions', () => {
       expect(refreshMock).not.toHaveBeenCalled()
     },
   )
+
+  it('toasts the merged-series refusal of a delete as it is', async () => {
+    deleteSeriesMock.mockResolvedValueOnce({ error: SERIES_MERGED })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'delete-series' }))
+    await user.click(screen.getByRole('button', { name: 'Keep events' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_MERGED))
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
 
   it('keeps the edit dialog and shows only the update notice when an older build saves', async () => {
     updateSeriesMock.mockRejectedValueOnce(STALE())

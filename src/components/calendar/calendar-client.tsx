@@ -78,6 +78,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { SERIES_MERGED } from '@/lib/refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -96,6 +97,7 @@ const SERIES_REFUSALS: readonly string[] = [
   SERIES_VARIANT_SLOT_ERROR,
   SERIES_UPDATE_ERROR,
   SERIES_EDIT_FAILED,
+  SERIES_MERGED,
 ]
 
 /** "Every <Weekday>" refusals toasted as they are, instead of the generic failure. */
@@ -108,6 +110,7 @@ const SERIES_DAY_REFUSALS: readonly string[] = [
   SERIES_FIXED,
   FIXED_EVENT_ERROR,
   SERIES_EDIT_FAILED,
+  SERIES_MERGED,
 ]
 
 /** The fill fields a weekday's own write holds (`updateSeriesDaySchema`). */
@@ -595,10 +598,8 @@ export function CalendarClient({
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
   // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
   // server-mutating path it ends in refreshAndResync(), success or error.
-  // Four refusals say what happened instead of the generic failure: another
-  // occurrence is fixed, a monthly or yearly series would change day, the
-  // occurrences changed but the series did not, or the write failed whole
-  // (`SERIES_EDIT_FAILED`: nothing changed, save again).
+  // The refusals in `SERIES_REFUSALS` say what happened instead of the generic
+  // failure.
   function saveAllInSeries(
     input: Readonly<Record<string, unknown>>,
     failure: string,

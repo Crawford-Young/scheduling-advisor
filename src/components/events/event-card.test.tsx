@@ -5,6 +5,7 @@ import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { SERIES_MERGED } from '@/lib/refusals'
 import { toast } from '@/lib/ui'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -244,6 +245,14 @@ describe('EventCard — a series', () => {
     expect(card()).toHaveTextContent('2 of 3')
     await act(async () => resolve({ data: {} }))
     expect(refreshMock).toHaveBeenCalled()
+  })
+
+  it('says a series was merged into another when that is why the switch is refused', async () => {
+    vi.mocked(updateSeries).mockResolvedValue({ error: SERIES_MERGED } as never)
+    const user = userEvent.setup()
+    renderCard(seriesTableRow())
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+    expect(toast.error).toHaveBeenCalledWith(SERIES_MERGED)
   })
 
   it('a refused change toasts and the switch goes back', async () => {

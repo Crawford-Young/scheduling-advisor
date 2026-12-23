@@ -28,6 +28,7 @@ import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
+import { SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { SeriesFreq } from '@/lib/schemas/series'
@@ -718,6 +719,7 @@ function ConfirmDeleteSeriesDialog({
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
   if (error === SERIES_FIXED) return SERIES_FIXED
+  if (error === SERIES_MERGED) return SERIES_MERGED
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
 
@@ -864,8 +866,12 @@ export function useSeriesActions({
       if (result === NOTICED) return
       if ('error' in result) {
         // A write that threw deleted nothing (#494): say so, and to try again.
+        // A series merged away since the page loaded says where changes go.
+        const { error } = result
         toast.error(
-          result.error === SERIES_DELETE_FAILED ? SERIES_DELETE_FAILED : 'Could not delete series',
+          error === SERIES_DELETE_FAILED || error === SERIES_MERGED
+            ? error
+            : 'Could not delete series',
         )
         return
       }

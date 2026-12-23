@@ -16,6 +16,7 @@ import { FixedMark } from '@/components/common/fixed-mark'
 import { knownColor } from '@/components/templates/template-color'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { describeSeriesPattern } from '@/lib/series-pattern-words'
+import { SERIES_MERGED } from '@/lib/refusals'
 import { cn } from '@/lib/utils'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { updateEvent } from '@/server/actions/events'
@@ -94,7 +95,9 @@ function useTrackToggle(
       const result = await save(next).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
-        toast.error(`Could not update tracking for ${title}`)
+        toast.error(
+          result.error === SERIES_MERGED ? SERIES_MERGED : `Could not update tracking for ${title}`,
+        )
         return
       }
       router.refresh()
