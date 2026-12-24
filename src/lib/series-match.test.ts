@@ -151,6 +151,17 @@ describe('pairSessions', () => {
     expect(result.blocking).toBe(fixed)
   })
 
+  it('names the earliest of the Fixed sessions in the way, whichever day is planned first', () => {
+    const nine = session('monday', 9, 0, { ...stays, fixed: true })
+    const later = session('wednesday', 33, 0, { ...stays, fixed: true, day: WEDNESDAY })
+    const result = pairSessions(
+      [time(34, 0, { day: WEDNESDAY }), time(10, 0)],
+      [later, nine, session('a', 18, 1), session('b', 42, 1, { day: WEDNESDAY })],
+      true,
+    )
+    expect(result.blocking).toBe(nine)
+  })
+
   it('pairs a time whose session another took with the one that other left', () => {
     const result = pairSessions(
       [time(18, 0), time(21, 1)],
