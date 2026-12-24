@@ -1799,26 +1799,19 @@ async function editRule(
       linkedStartsAfter(userId, seriesId, now),
       importedAllDaySpans(fixedRows),
     ])
-    // The other weekdays keep their rows, so a scoped rebuild plans no further
-    // than the stored mark and never moves it past: the sweep still owes every
-    // weekday what lies beyond it, and plans this one there with the rest. One
-    // exception: a session with its own plan on the mark's own day reaches to the
-    // end of that day (`reachingOwnPlans`), and the mark follows. Only this
-    // weekday has a slot on that day, so no other weekday is owed one there.
+    // The other weekdays keep their rows, so a scoped rebuild plans through the
+    // stored mark, before the horizon or past it, and never moves it back: the
+    // sweep still owes every weekday what lies beyond it, and plans this one
+    // there with the rest. A session with its own plan on the mark's own day
+    // reaches to the end of that day (`reachingOwnPlans`), and the mark follows:
+    // only this weekday has a slot on that day, so no other weekday is owed one.
+    // A series that ends before the mark takes the generator's mark.
     const stored = scoped ? current.generatedThrough : null
     const bounded =
       stored === null
         ? editWindow
-        : {
-            from: editWindow.from,
-            to: new Date(
-              Math.min(editWindow.to.getTime(), stored.getTime() + MARK_INCLUSIVE_OFFSET_MS),
-            ),
-          }
-    const horizon =
-      stored === null
-        ? editWindow.to
-        : new Date(Math.min(editWindow.to.getTime(), stored.getTime()))
+        : { from: editWindow.from, to: new Date(stored.getTime() + MARK_INCLUSIVE_OFFSET_MS) }
+    const horizon = stored ?? editWindow.to
     const window = await reachingOwnPlans(current, removed, bounded, horizon)
     const reached = window.to > bounded.to
     const plan = await planSeriesGeneration(next, now, window, {

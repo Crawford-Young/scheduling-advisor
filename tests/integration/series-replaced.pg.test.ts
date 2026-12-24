@@ -106,6 +106,7 @@ afterEach(() => {
 async function addSeries(
   details: DetailBlock[] = exercise(SERIES_PLAN),
   dayVariants: DayVariant[] = [],
+  timeZone = 'UTC',
 ): Promise<string> {
   const [row] = await db
     .insert(eventSeries)
@@ -116,7 +117,7 @@ async function addSeries(
       weekdays: EVERY_DAY,
       startMinutes: START_MINUTES,
       durationMin: DURATION_MIN,
-      timeZone: 'UTC',
+      timeZone,
       details,
       dayVariants,
     })
@@ -807,13 +808,13 @@ describe('"Every <Weekday>" reaching past the stored mark for a session with its
     vi.useFakeTimers({ toFake: ['Date'], now })
   }
 
-  /** "Every <Weekday>" from the session a week before `last`, to 13:00 on its day. */
-  async function moveWeekdayToAfternoon(seriesId: string, last: Session) {
-    const [earlier] = await onDate(
-      seriesId,
-      dateOf(new Date(last.startAt.getTime() - 7 * MS_PER_DAY)),
-    )
-    const start = new Date(`${dateOf(earlier!.startAt!)}T${AFTERNOON_HOUR}:00:00.000Z`)
+  const daysFrom = (at: Date, days: number): string =>
+    dateOf(new Date(at.getTime() + days * MS_PER_DAY))
+
+  /** "Every <Weekday>" from the series' session on `date`, to `hour` UTC on its day. */
+  async function moveWeekdayOf(seriesId: string, date: string, hour: number) {
+    const [earlier] = await onDate(seriesId, date)
+    const start = new Date(`${date}T${hour}:00:00.000Z`)
     const saved = await updateSeriesDayFor(OWNER, {
       eventId: earlier!.id,
       startAt: start.toISOString(),
@@ -821,6 +822,10 @@ describe('"Every <Weekday>" reaching past the stored mark for a session with its
     })
     expect(saved).toHaveProperty('data')
   }
+
+  /** "Every <Weekday>" from the session a week before `last`, to 13:00 on its day. */
+  const moveWeekdayToAfternoon = (seriesId: string, last: Session) =>
+    moveWeekdayOf(seriesId, daysFrom(last.startAt, -7), AFTERNOON_HOUR)
 
   /**
    * The session on the horizon day is at 10:00 and the mark at 12:00; the save
@@ -914,6 +919,175 @@ describe('"Every <Weekday>" reaching past the stored mark for a session with its
 
     expect((await seriesRow(seriesId)).generatedThrough).toEqual(mark)
     expect(await onDate(seriesId, date)).toEqual([])
+  })
+
+  describe('and a second save after it', () => {
+    const TWO_MINUTES = 2 * MS_PER_MINUTE
+    const ANOTHER_WEEKDAY = -17
+    const SAME_WEEKDAY = -14
+
+    type Undo = 'deleted' | 'moved a week earlier'
+    const UNDONE: readonly Undo[] = ['deleted', 'moved a week earlier']
+
+    /** Takes the session the first save made off its day. */
+    async function undo(seriesId: string, date: string, how: Undo): Promise<void> {
+      const [made] = await onDate(seriesId, date)
+      if (how === 'deleted') {
+        await db.delete(events).where(eq(events.id, made!.id))
+        return
+      }
+      const earlier = daysFrom(made!.startAt!, -7)
+      const [there] = await onDate(seriesId, earlier)
+      await db.delete(events).where(eq(events.id, there!.id))
+      const start = new Date(`${earlier}T${AFTERNOON_HOUR}:00:00.000Z`)
+      const moved = await updateEventFor(OWNER, {
+        id: made!.id,
+        startAt: start.toISOString(),
+        endAt: new Date(start.getTime() + MS_PER_HOUR).toISOString(),
+      })
+      expect(moved).toHaveProperty('data')
+    }
+
+    async function startsOn(seriesId: string, date: string): Promise<string[]> {
+      return (await onDate(seriesId, date)).map((row) => row.startAt!.toISOString()).sort()
+    }
+
+    const markOf = async (seriesId: string): Promise<Date> =>
+      (await seriesRow(seriesId)).generatedThrough!
+
+    async function savedThenUndone(how: Undo) {
+      const { seriesId, date } = await savedOnTheHorizonDay({ own: true })
+      const mark = await markOf(seriesId)
+      await undo(seriesId, date, how)
+      vi.setSystemTime(new Date(Date.now() + TWO_MINUTES))
+      const at = new Date(`${date}T12:00:00.000Z`)
+      return { seriesId, date, mark, at }
+    }
+
+    const SWEEP_AFTER_MS = 8 * MS_PER_HOUR
+    const eveningSweep = () => sweepAt(new Date(Date.now() + SWEEP_AFTER_MS))
+
+    it.each(UNDONE)('on another weekday, the session stays %s', async (how) => {
+      const { seriesId, date, mark, at } = await savedThenUndone(how)
+
+      await moveWeekdayOf(seriesId, daysFrom(at, ANOTHER_WEEKDAY), AFTERNOON_HOUR + 1)
+      await eveningSweep()
+
+      expect(await startsOn(seriesId, date)).toEqual([])
+      expect(await startsOn(seriesId, daysFrom(at, -7))).toHaveLength(1)
+      expect(await markOf(seriesId)).toEqual(mark)
+    })
+
+    it.each(UNDONE.flatMap((how) => [[how, 'later', 15] as const, [how, 'earlier', 11] as const]))(
+      'on the same weekday, %s and %s, the sweep adds nothing',
+      async (how, _when, hour) => {
+        const { seriesId, date, mark, at } = await savedThenUndone(how)
+
+        await moveWeekdayOf(seriesId, daysFrom(at, SAME_WEEKDAY), hour)
+        const saved = await startsOn(seriesId, date)
+        await eveningSweep()
+
+        expect(saved).toEqual([`${date}T${hour}:00:00.000Z`])
+        expect(await startsOn(seriesId, date)).toEqual(saved)
+        expect(await markOf(seriesId)).toEqual(mark)
+      },
+    )
+
+    it('in a series that ends on that day, the session stays deleted', async () => {
+      atHourToday(12)
+      const seriesId = await addSeries()
+      const last = (await upcoming(seriesId)).at(-1)!
+      const date = dateOf(last.startAt)
+      const until = new Date(`${date}T23:00:00.000Z`)
+      expect(await save(seriesId, { until })).toHaveProperty('data')
+      const [kept] = await onDate(seriesId, date)
+      await writeByHand(kept!.id)
+      await moveWeekdayToAfternoon(seriesId, last)
+      expect(await markOf(seriesId)).toEqual(until)
+      await undo(seriesId, date, 'deleted')
+      vi.setSystemTime(new Date(Date.now() + TWO_MINUTES))
+
+      const earlier = daysFrom(last.startAt, ANOTHER_WEEKDAY)
+      await moveWeekdayOf(seriesId, earlier, AFTERNOON_HOUR + 1)
+      await eveningSweep()
+
+      expect(await startsOn(seriesId, date)).toEqual([])
+      expect(await markOf(seriesId)).toEqual(until)
+    })
+
+    it('where the clocks changed in between, the session stays deleted', async () => {
+      const zone = 'America/New_York'
+      // Noon in New York, eight weeks before 14 March 2027, the day clocks go forward.
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-01-17T17:00:00.000Z') })
+      const date = '2027-03-14'
+      const seriesId = await addSeries(exercise(SERIES_PLAN), [], zone)
+      const [last] = await onDate(seriesId, date)
+      await writeByHand(last!.id)
+      // 14:00 in New York: past the horizon, which is at 13:00 on that day.
+      await moveWeekdayOf(seriesId, '2027-03-07', 19)
+      expect(await startsOn(seriesId, date)).toEqual([`${date}T18:00:00.000Z`])
+      const endOfDay = new Date('2027-03-15T03:59:59.999Z')
+      expect(await markOf(seriesId)).toEqual(endOfDay)
+      await undo(seriesId, date, 'deleted')
+      vi.setSystemTime(new Date(Date.now() + TWO_MINUTES))
+
+      await moveWeekdayOf(seriesId, '2027-02-25', 20)
+      await sweepAt(new Date('2027-01-18T03:00:00.000Z'))
+
+      expect(await startsOn(seriesId, date)).toEqual([])
+      expect(await markOf(seriesId)).toEqual(endOfDay)
+    })
+  })
+
+  it('rebuilds the weekday at once through a mark well past the horizon', async () => {
+    atHourToday(12)
+    const seriesId = await addSeries()
+    const now = new Date()
+    await sweepAt(inDays(21))
+    vi.setSystemTime(now)
+    const mark = (await seriesRow(seriesId)).generatedThrough!
+    const before = await storedRows(seriesId)
+    const [source] = await upcoming(seriesId)
+    const weekday = source!.startAt.getUTCDay()
+
+    await moveWeekdayOf(seriesId, dateOf(source!.startAt), AFTERNOON_HOUR)
+
+    const after = await storedRows(seriesId)
+    expect(after).toHaveLength(before.length)
+    const moved = after.filter(
+      (row) => row.startAt! >= source!.startAt && row.startAt!.getUTCDay() === weekday,
+    )
+    const furthest = Math.max(...moved.map((row) => row.startAt!.getTime()))
+    expect(furthest).toBeGreaterThan(inDays(70).getTime())
+    expect(new Set(moved.map((row) => row.startAt!.getUTCHours()))).toEqual(
+      new Set([AFTERNOON_HOUR]),
+    )
+    expect((await seriesRow(seriesId)).generatedThrough).toEqual(mark)
+  })
+
+  it('writes no session and keeps a mark that is in the past', async () => {
+    atHourToday(12)
+    const seriesId = await addSeries()
+    const past = inDays(-3)
+    await db.delete(events).where(eq(events.seriesId, seriesId))
+    await db.update(eventSeries).set({ generatedThrough: past }).where(eq(eventSeries.id, seriesId))
+    const [row] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        seriesId,
+        title: TITLE,
+        startAt: new Date(`${daysFrom(new Date(), 3)}T10:00:00.000Z`),
+        endAt: new Date(`${daysFrom(new Date(), 3)}T11:00:00.000Z`),
+      })
+      .returning({ startAt: events.startAt })
+
+    await moveWeekdayOf(seriesId, dateOf(row!.startAt!), AFTERNOON_HOUR)
+
+    expect((await seriesRow(seriesId)).generatedThrough).toEqual(past)
+    expect((await storedRows(seriesId)).map((stored) => stored.startAt)).toEqual([
+      new Date(`${daysFrom(new Date(), 3)}T${AFTERNOON_HOUR}:00:00.000Z`),
+    ])
   })
 })
 
