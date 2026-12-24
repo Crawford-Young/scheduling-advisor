@@ -941,3 +941,77 @@ describe('the sweep past an RDATE on a rule day (#756)', () => {
     }
   })
 })
+
+describe('an occurrence of a series with a second time a day', () => {
+  const BASE_MINUTES = next.getUTCHours() * 60 + next.getUTCMinutes()
+  const SECOND_LATER_MIN = 60
+  const second = later(slots.plain, SECOND_LATER_MIN * 60_000)
+  const childId = `${MASTER}_${icalUtc(slots.plain)}`
+
+  /** The synced series, given a second time whose Monday has a start of its own. */
+  async function seedSecondTime(): Promise<void> {
+    await db.delete(users).where(eq(users.id, OWNER))
+    await db.insert(users).values({ id: OWNER, email: 'two@example.test', name: 'Owner' })
+    await addCalendar(CALENDAR)
+    await sync([{ ...master, recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'] }], 'two-1')
+    const [base] = await rowsAt(slots.plain)
+    const startMinutes = BASE_MINUTES + SECOND_LATER_MIN
+    const [series] = await db
+      .update(eventSeries)
+      .set({
+        slots: [{ slot: 1, startMinutes: startMinutes + 1, durationMin: 30 }],
+        dayVariants: [{ weekday: 1, slot: 1, startMinutes }],
+      })
+      .where(eq(eventSeries.id, base!.seriesId!))
+      .returning()
+    await db.insert(events).values({
+      userId: OWNER,
+      seriesId: series!.id,
+      seriesSlot: 1,
+      title: 'Second',
+      startAt: second,
+      endAt: later(second, 30 * 60_000),
+    })
+  }
+
+  it('Google cancels: the row at its own time goes, the second stays', async () => {
+    await seedSecondTime()
+
+    await sync(
+      [
+        {
+          id: childId,
+          status: 'cancelled',
+          recurringEventId: MASTER,
+          originalStartTime: utc(slots.plain),
+        },
+      ],
+      'two-2',
+    )
+
+    expect(await rowsAt(slots.plain)).toEqual([])
+    expect(await rowsAt(second)).toHaveLength(1)
+  })
+
+  it('Google moves it: that row moves, the second stays', async () => {
+    await seedSecondTime()
+    const moved = later(slots.plain, MOVE_MS)
+
+    await sync(
+      [
+        {
+          ...movedChild,
+          id: childId,
+          originalStartTime: utc(slots.plain),
+          start: utc(moved),
+          end: utc(later(moved, DURATION_MS)),
+        },
+      ],
+      'two-2',
+    )
+
+    expect(await rowsAt(slots.plain)).toEqual([])
+    expect(await rowsAt(second)).toHaveLength(1)
+    expect(await rowsAt(moved)).toHaveLength(1)
+  })
+})

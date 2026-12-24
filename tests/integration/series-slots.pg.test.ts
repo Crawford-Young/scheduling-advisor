@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Several times a day in one series, against a real Postgres (cybond-specs#58,
 // docs/agents/series-and-habits.md): `updateSeriesFor` stores the extra times,
@@ -131,6 +131,16 @@ function shape(rows: readonly Row[]): string[] {
 }
 
 const evening = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH, title: 'Evening' }
+
+/** A series at 09:00 and 18:00, and its second upcoming Monday evening event. */
+async function seedTwo(startMinutes = SIX_PM): Promise<{ id: string; edited: Row }> {
+  const id = await seedSeries()
+  expect(await save(id, { slots: [{ ...evening, startMinutes }] })).toEqual({})
+  const mondays = (await rowsOf(id)).filter(
+    (row) => row.seriesSlot === 1 && row.startAt.getUTCDay() === MONDAY,
+  )
+  return { id, edited: mondays[1]! }
+}
 
 describe('two times on one day', () => {
   const LEAD_MIN = 60
@@ -372,16 +382,6 @@ describe('saving extra times on a series', () => {
 describe('editing one event of a series with two times a day', () => {
   const MS_PER_MINUTE = 60_000
   const HOUR = 60
-
-  /** A series at 09:00 and 18:00, and its second upcoming Monday evening event. */
-  async function seedTwo(startMinutes = SIX_PM): Promise<{ id: string; edited: Row }> {
-    const id = await seedSeries()
-    expect(await save(id, { slots: [{ ...evening, startMinutes }] })).toEqual({})
-    const mondays = (await rowsOf(id)).filter(
-      (row) => row.seriesSlot === 1 && row.startAt.getUTCDay() === MONDAY,
-    )
-    return { id, edited: mondays[1]! }
-  }
 
   /** The edited event's times, its start moved by `minutes`. */
   function movedBy(row: Row, minutes: number, length = LENGTH): object {
@@ -669,5 +669,84 @@ describe('a session that moves onto a day a save rebuilds, two times a day', () 
       expect(await storedSeries(id)).toMatchObject({ slots: [evening] })
       expect((await rowsOf(id)).map((row) => row.id).sort()).toEqual(before)
     })
+  })
+})
+
+describe('a session a person made private, when a save changes the series’ times', () => {
+  const HOUR = 60
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const plain = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH }
+  /** Every session public but the first evening one, which is private. */
+  async function seedPrivateEvening(): Promise<{ id: string; at: Date }> {
+    const { id, edited } = await seedTwo()
+    await db.update(eventSeries).set({ visibility: 'public' }).where(eq(eventSeries.id, id))
+    await db.update(events).set({ visibility: 'public' }).where(eq(events.seriesId, id))
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, edited.id))
+    return { id, at: edited.startAt }
+  }
+  const privateRows = async (id: string) =>
+    db
+      .select({ id: events.id, startAt: events.startAt, seriesSlot: events.seriesSlot })
+      .from(events)
+      .where(and(eq(events.seriesId, id), eq(events.visibility, 'private')))
+
+  it('keeps it when its time is removed and added again at the same start', async () => {
+    const { id, at } = await seedPrivateEvening()
+    expect(await save(id, { slots: [{ ...plain, slot: 2 }] })).toEqual({})
+    expect(await privateRows(id)).toMatchObject([{ startAt: at, seriesSlot: 2 }])
+  })
+
+  it('keeps it when its time is removed and the series’ own moves onto its start', async () => {
+    const { id, at } = await seedPrivateEvening()
+    expect(await save(id, { slots: [], startMinutes: SIX_PM })).toEqual({})
+    expect(await privateRows(id)).toMatchObject([{ startAt: at, seriesSlot: 0 }])
+  })
+
+  it('keeps it on the same row when its reminder has opened', async () => {
+    const { id, at } = await seedPrivateEvening()
+    const lead = 60
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(+at - 30 * 60_000) })
+    await db.update(eventSeries).set({ remindMinutesBefore: lead }).where(eq(eventSeries.id, id))
+    await db.update(events).set({ remindMinutesBefore: lead }).where(eq(events.seriesId, id))
+    const [before] = await privateRows(id)
+    expect(await save(id, { slots: [{ ...plain, slot: 2 }] })).toEqual({})
+    expect(await privateRows(id)).toEqual([{ id: before!.id, startAt: at, seriesSlot: 2 }])
+  })
+
+  it('leaves the other time alone while both still exist', async () => {
+    const { id, at } = await seedPrivateEvening()
+    expect(await save(id, { startMinutes: NOON })).toEqual({})
+    expect(await privateRows(id)).toMatchObject([{ startAt: at, seriesSlot: 1 }])
+  })
+
+  it('puts a time moved onto a hand-moved session of another beside it, both kept', async () => {
+    const { id, edited } = await seedTwo()
+    // The edited Monday is filled by id; the other Monday's session is planned.
+    const mondays = (await rowsOf(id)).filter(
+      (row) => row.seriesSlot === 0 && row.startAt.getUTCDay() === MONDAY,
+    )
+    const base = mondays[0]!
+    const target = new Date(+mondays[1]!.startAt - HOUR * 60_000)
+    const baseTarget = new Date(+base.startAt - HOUR * 60_000)
+    const lead = Math.ceil((+target - Date.now()) / 60_000) + 60
+    await db.update(eventSeries).set({ remindMinutesBefore: lead }).where(eq(eventSeries.id, id))
+    await db.update(events).set({ remindMinutesBefore: lead }).where(eq(events.seriesId, id))
+    await db
+      .update(events)
+      .set({ startAt: target, endAt: new Date(+target + LENGTH * 60_000) })
+      .where(eq(events.id, edited.id))
+
+    expect(
+      await updateSeriesDayFor(OWNER, {
+        eventId: base.id,
+        startAt: baseTarget.toISOString(),
+        endAt: new Date(+baseTarget + LENGTH * 60_000).toISOString(),
+      }),
+    ).toHaveProperty('data')
+
+    const there = (await rowsOf(id)).filter((row) => +row.startAt === +target)
+    expect(there.map((row) => row.seriesSlot).sort()).toEqual([0, 1])
   })
 })

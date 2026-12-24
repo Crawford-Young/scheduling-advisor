@@ -44,7 +44,9 @@ function mayBeReminded(row: PlannedRow, now: Date): boolean {
 /**
  * Which planned rows a rebuild writes over the stored row it would have removed,
  * and which it inserts (cybond-specs#5). A series' row at the same start with the
- * same lead keeps its id, and so its `reminder_sent_at`: a reminder already
+ * same lead keeps its id: one of the same time of day (`seriesSlot`), else one of
+ * a time in `removedSlots`, which this rebuild takes away, never one of another
+ * time that stays, a session of its own (cybond-specs#58). It keeps its id, and so its `reminder_sent_at`: a reminder already
  * pushed does not go out again, its notification still opens the session, and a
  * send under way can still release its claim by id. The stamp is never read into
  * the plan, so a claim landing before the batch is kept like an earlier one.
@@ -64,6 +66,7 @@ export async function keepRemindedRows(
   rows: readonly PlannedRow[],
   among: SQL | undefined,
   now: Date,
+  removedSlots: ReadonlySet<number> = new Set(),
 ): Promise<RowSplit> {
   const starts = rows.flatMap((row) =>
     row.startAt && mayBeReminded(row, now) ? [row.startAt] : [],
@@ -74,21 +77,32 @@ export async function keepRemindedRows(
       id: events.id,
       seriesId: events.seriesId,
       startAt: events.startAt,
+      seriesSlot: events.seriesSlot,
       remindMinutesBefore: events.remindMinutesBefore,
     })
     .from(events)
     .where(and(among, inArray(events.startAt, starts)))
     // Ascending puts the nulls last, so a reminded row comes first.
     .orderBy(asc(events.reminderSentAt))
-  const idBySlot = new Map(stored.toReversed().map((row) => [slotKey(row), row.id]))
+  const taken = new Set<string>()
   const kept: KeptRow[] = []
   const inserts: PlannedRow[] = []
   for (const row of rows) {
     // A row with no lead is never matched: the calendar sync's own (an RDATE, an
     // override) carries the id its link names, so it must be inserted.
-    const id = mayBeReminded(row, now) ? idBySlot.get(slotKey(row)) : undefined
-    if (id === undefined) inserts.push(row)
-    else kept.push({ id, row })
+    const slot = row.seriesSlot ?? BASE_SLOT
+    const there = mayBeReminded(row, now)
+      ? stored.filter((old) => !taken.has(old.id) && slotKey(old) === slotKey(row))
+      : []
+    const match =
+      there.find((old) => old.seriesSlot === slot) ??
+      there.find((old) => removedSlots.has(old.seriesSlot))
+    if (match === undefined) {
+      inserts.push(row)
+      continue
+    }
+    taken.add(match.id)
+    kept.push({ id: match.id, row })
   }
   return { kept, inserts }
 }

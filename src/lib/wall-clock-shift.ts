@@ -1,5 +1,7 @@
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { OccurrenceMove } from '@/lib/series-rule-shift'
+import { variantAt } from '@/lib/series-slots'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 
 const MS_PER_SECOND = 1000
@@ -38,9 +40,15 @@ export interface MovedSeries {
   readonly importOffsetMin: number
   /**
    * The series' weekday variants (#854): a weekday with a `startMinutes` of its
-   * own generates there, so a slot moved onto it maps to that time.
+   * own generates there, so a slot moved onto it maps to that time. Google's
+   * slot is the series' own time, so a variant of another time a day never
+   * counts (cybond-specs#58).
    */
-  readonly dayVariants?: readonly { readonly weekday: number; readonly startMinutes?: number }[]
+  readonly dayVariants?: readonly {
+    readonly weekday: number
+    readonly slot?: number
+    readonly startMinutes?: number
+  }[]
 }
 
 function mod(n: number, m: number): number {
@@ -105,7 +113,7 @@ function ruleWall(timeZone: string, series: MovedSeries, slot: Date): RuleWall {
 function withVariantStart(series: MovedSeries, moved: number): number {
   const day = moved - mod(moved, MS_PER_DAY)
   const weekday = new Date(day).getUTCDay()
-  const own = series.dayVariants?.find((variant) => variant.weekday === weekday)?.startMinutes
+  const own = variantAt(series.dayVariants ?? [], weekday, BASE_SLOT)?.startMinutes
   return own === undefined ? moved : day + own * MS_PER_MINUTE
 }
 
@@ -174,8 +182,7 @@ export function seriesOccurrenceStarts(series: MovedSeries, slot: Date): Date[] 
   const day = zonedWallClock(timeZone, movedSeriesSlot(series, slot))
   const weekday = new Date(Date.UTC(day.year, day.month, day.day)).getUTCDay()
   const startMinutes =
-    series.dayVariants?.find((variant) => variant.weekday === weekday)?.startMinutes ??
-    series.startMinutes
+    variantAt(series.dayVariants ?? [], weekday, BASE_SLOT)?.startMinutes ?? series.startMinutes
   const rule = wallClockToUtc(
     timeZone,
     day.year,

@@ -1465,6 +1465,12 @@ function sharedOnAnyOf(days: readonly PlannedSharing[]): PlannedSharing {
   }
 }
 
+/** The numbers of the times a save takes away (cybond-specs#58). */
+function removedSlots(current: SeriesRow, next: SeriesRow): ReadonlySet<number> {
+  const staying = new Set(next.slots.map(({ slot }) => slot))
+  return new Set(current.slots.flatMap(({ slot }) => (staying.has(slot) ? [] : [slot])))
+}
+
 /** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday. */
 function localDayOf(zone: string | null, startAt: Date) {
   const { year, month, day } = zonedWallClock(zone ?? DEFAULT_TIME_ZONE, startAt)
@@ -1473,11 +1479,13 @@ function localDayOf(zone: string | null, startAt: Date) {
 
 /**
  * `planned`, each row holding what a person made stricter by hand
- * (`keepHandCuts`) on any of the series' rows of its slot on its day, whatever
+ * (`keepHandCuts`) on any of these rows of the series on its day, whatever
  * their status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside (a check-in, a Google link or being completed holds a row's own
- * instant alone). A day's other times are sessions of their own and take none of
- * it (cybond-specs#58). "By hand" is measured against the series as it was before
+ * instant alone): each of its slot, each at the planned row's own start, and each
+ * whose slot this save removes, so a time added again under a new number, or the
+ * series' own moved onto its start, holds it still. A day's other times are
+ * sessions of their own and give it none (cybond-specs#58). "By hand" is measured against the series as it was before
  * the save, at the row's time of its weekday. A private row a Google link names
  * hands its level on also where the series was private, for the reason
  * `openingCarry` leaves it. A save changes no zone, so days are read in the
@@ -1520,14 +1528,19 @@ async function withHandCuts(
     const before = sharingOn(current, { weekday, slot: row.seriesSlot })
     return [{ row, key, at: row.startAt.getTime(), before }]
   })
+  const removed = removedSlots(current, next)
   const read = new Set<StandingRow>()
   const days: Record<string, PlannedSharing> = {}
   const rows = planned.map((row) => {
     if (!row.startAt) return row
+    const start = row.startAt.getTime()
     const day = localDayOf(current.timeZone, row.startAt)
     const slot = row.seriesSlot ?? BASE_SLOT
-    const sameTime = standing.filter((old) => old.key === day.key && old.row.seriesSlot === slot)
-    const sharing = sameTime.reduce(
+    const heeded = standing.filter(
+      ({ key, at, row: old }) =>
+        key === day.key && (old.seriesSlot === slot || at === start || removed.has(old.seriesSlot)),
+    )
+    const sharing = heeded.reduce(
       (kept, { row: old, before }) => {
         read.add(old)
         const held = keepHandCuts({ ...old, details: storedBlockShares(old.details) }, before, kept)
@@ -1538,7 +1551,7 @@ async function withHandCuts(
       sharingOn(next, { weekday: day.weekday, slot }),
     )
     days[dayTimeKey(day.key, slot)] = plannedSharing(sharing)
-    if (sameTime.length === 0) return row
+    if (heeded.length === 0) return row
     const { visibility, locationVisible, descriptionVisible, details } = sharing
     // No mark goes along, as in generation: a rebuilt session is nobody's own edit
     // yet, and a marked dose would stand still at every check-in.
@@ -2140,7 +2153,12 @@ async function editRule(
     // reminder already pushed for it does not go out again (cybond-specs#5).
     // Split after the hand cuts, so a kept row holds them as an inserted one does.
     const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
-    const { kept, inserts } = await keepRemindedRows(plannedRows.rows, ownRows, now)
+    const { kept, inserts } = await keepRemindedRows(
+      plannedRows.rows,
+      ownRows,
+      now,
+      removedSlots(current, next),
+    )
     const replaced =
       kept.length === 0
         ? removed
