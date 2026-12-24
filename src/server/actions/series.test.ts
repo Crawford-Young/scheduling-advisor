@@ -117,6 +117,8 @@ vi.mock('@/server/generation', () => ({
 // test (src/server/core/series.test.ts) pins what an imported one gets.
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
+  importedFixedRows: vi.fn(async () => []),
+  importedAllDaySpans: vi.fn().mockResolvedValue(new Map()),
   linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
   notLinked: () => ({ op: 'notLinked' }),
   linked: () => ({ op: 'linked' }),
@@ -1065,9 +1067,8 @@ describe('updateSeries', () => {
 
       await updateSeries({ id: VALID_ID, title: 'Run' })
 
-      expect(mockUpdateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ remindMinutesBefore: 30 }),
-      )
+      // Not written: the row's own stands, an edit of it since the read included (#898).
+      expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('remindMinutesBefore')
     })
 
     it('a rule edit that also changes the lead time rebuilds occurrences and re-arms kept ones in its batch (#480)', async () => {
@@ -1207,7 +1208,8 @@ describe('updateSeries', () => {
 
     await updateSeries({ id: VALID_ID, title: 'Renamed' })
 
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: 'Renamed' }))
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('fixed')
   })
 
   it('keeps the stored tracking fields when the payload omits them', async () => {
@@ -1215,9 +1217,9 @@ describe('updateSeries', () => {
 
     await updateSeries({ id: VALID_ID, title: 'Renamed' })
 
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ tracked: true, weeklyTarget: 4 }),
-    )
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: 'Renamed' }))
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('tracked')
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('weeklyTarget')
   })
 
   it('fill-only edit (details) replaces the list, touches no events, and does not regenerate', async () => {
@@ -1330,7 +1332,8 @@ describe('updateSeries', () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow(stored)])
       const result = await updateSeries({ id: VALID_ID, ...sent })
       expect(result).not.toHaveProperty('error')
-      return mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      // The row as the save leaves it: a field it leaves unchanged is not written (#898).
+      return { ...stored, ...(mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>) }
     }
 
     it('marks a changed item of the base plan', async () => {
@@ -1509,12 +1512,12 @@ describe('updateSeries', () => {
 
     const result = await updateSeries({ id: VALID_ID, location: 'Room 2' })
 
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ location: 'Room 2', description: null, color: null }),
-    )
-    // A save that changes no rule writes no rule column, so the row's own stand (#922).
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ location: 'Room 2' }))
+    // A save that changes no rule writes no rule column, so the row's own stand
+    // (#922), and none of its other fields left as read (#898).
     const written = Object.keys(mockUpdateSet.mock.calls[0]![0] as object)
-    expect(written.filter((key) => RULE_COLUMNS.includes(key))).toEqual([])
+    const untouched = [...RULE_COLUMNS, 'title', 'description', 'color']
+    expect(written.filter((key) => untouched.includes(key))).toEqual([])
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ location: 'Room 2' }) })
@@ -1605,8 +1608,9 @@ describe('updateSeries', () => {
     const result = await updateSeries({ id: VALID_ID, freq: 'weekly', weekdays: [2, 4] })
 
     expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ visibility: 'public', freq: 'weekly', weekdays: [2, 4] }),
+      expect.objectContaining({ freq: 'weekly', weekdays: [2, 4] }),
     )
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('visibility')
     expect(mockDelete).toHaveBeenCalledWith(events)
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ visibility: 'public', freq: 'weekly' }),

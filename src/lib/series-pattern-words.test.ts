@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   buildSeriesLinks,
   describeSeriesPattern,
+  ruleDaysOf,
   seriesHref,
+  variantsOnRuleDays,
   weekdayName,
   type SeriesPatternInput,
 } from './series-pattern-words'
@@ -255,6 +257,30 @@ describe('buildSeriesLinks', () => {
 
   it('is empty for no series', () => {
     expect(buildSeriesLinks([])).toEqual({})
+  })
+})
+
+describe('ruleDaysOf', () => {
+  it.each([
+    ['daily', [MON], [SUN, MON, TUE, WED, THU, FRI, SAT]],
+    ['weekly', [FRI, MON], [FRI, MON]],
+    ['monthly', [MON], []],
+    ['none', [MON], []],
+  ] as const)('gives a %s rule its days', (freq, weekdays, days) => {
+    expect(ruleDaysOf(freq, weekdays)).toEqual(days)
+  })
+})
+
+describe('variantsOnRuleDays', () => {
+  it('keeps the variants on the days the rule runs', () => {
+    const variants = [
+      { weekday: MON, title: 'Legs' },
+      { weekday: WED, title: 'Core' },
+    ]
+
+    expect(variantsOnRuleDays(variants, 'weekly', [WED, FRI])).toEqual([variants[1]])
+    expect(variantsOnRuleDays(variants, 'daily', [])).toEqual(variants)
+    expect(variantsOnRuleDays(variants, 'yearly', [MON])).toEqual([])
   })
 })
 

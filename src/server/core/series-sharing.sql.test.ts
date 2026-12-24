@@ -25,6 +25,8 @@ vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/google-import/skip-slots', async () => {
   const { sql } = await import('drizzle-orm')
   return {
+    importedAllDaySpans: vi.fn(async () => new Map()),
+    importedFixedRows: vi.fn(async () => []),
     importedSkipSlots: vi.fn(async () => new Map()),
     linkedStartsAfter: vi.fn(async () => new Set()),
     notLinked: () => sql.raw('not linked'),

@@ -1255,6 +1255,10 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       const errorChunk = JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
       expect(body).toContain(errorChunk)
       expect(body.indexOf(errorChunk)).toBeLessThan(body.indexOf('"type":"abort"'))
+      // Ahead of the error: useChat reads nothing after one (#897).
+      const cutOffChunk = '{"type":"message-metadata","messageMetadata":{"cutOff":true}}'
+      expect(body).toContain(cutOffChunk)
+      expect(body.indexOf(cutOffChunk)).toBeLessThan(body.indexOf(errorChunk))
     })
 
     it('is bumped once: its settle bumps, the end of its generation does not', async () => {

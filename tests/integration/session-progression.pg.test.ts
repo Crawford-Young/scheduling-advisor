@@ -1146,6 +1146,15 @@ describe('a plan changed while a new time is on its way', () => {
           }),
       ],
       [
+        "a new colour, that day's plan sent as it was read, on the Events page",
+        ({ seriesId }: Seeded) =>
+          updateSeriesFor(OWNER, {
+            id: seriesId,
+            color: 'red',
+            dayVariants: [{ weekday: FRIDAY, details: own }],
+          }),
+      ],
+      [
         "that day's own plan given up on the Events page",
         ({ seriesId }: Seeded) =>
           updateSeriesFor(OWNER, { id: seriesId, dayVariants: [{ weekday: FRIDAY }] }),
