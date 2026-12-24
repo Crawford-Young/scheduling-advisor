@@ -16,7 +16,7 @@ import { rowIdOf, usePlanEditor } from './use-plan-editor'
 
 const SCOPE_LINE = 'This changes this session only.'
 const REPLACED_LINE =
-  "If you later change this series' time, days, length or end date, you'll lose what you change here."
+  "Changing this series' time, days, length or end date later can undo what you change here."
 const FULL_REASON = `A plan can have at most ${MAX_ITEMS_PER_ROUTE} exercises.`
 
 interface PlanEditorProps {
@@ -25,7 +25,7 @@ interface PlanEditorProps {
   readonly base: SessionPlan | null
   /** The route to edit; null writes a first plan. */
   readonly route: SessionRoute | null
-  /** A later change to the series' time, days, length or end date would replace this session. */
+  /** A later change to the series' time, days, length or end date can replace this session. */
   readonly replacedBySeriesEdit: boolean
   /** Called with the saved route. */
   readonly onSaved: (route: SessionRoute) => void

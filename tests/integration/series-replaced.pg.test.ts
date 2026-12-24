@@ -3,7 +3,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // The plan editor's line about its series (cybond-specs#2), against a real
 // Postgres: `replacedBySeriesEdit` is read as the session page reads it, then
 // the series really is changed, and each session's hand-written plan is looked
-// for. The two must agree for every kind of session and every kind of change.
+// for. The two must agree for every kind of session and every change made in
+// the series' own form. The calendar's changes keep some plans the line warns
+// about, which is why it says "can"; the last two tests hold which.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -24,6 +26,7 @@ import {
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { updateSeriesFor } from '@/server/core/series'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { saveSessionPlanFor } from '@/server/core/session-plan'
 import { getSessionForEvent } from '@/server/queries/sessions'
 import { resetDatabase } from '../e2e/support/database'
@@ -37,7 +40,8 @@ const MOVED_START_MINUTES = 600
 const LATER_START_MINUTES = 660
 const DURATION_MIN = 60
 const LONGER_MIN = 90
-const MS_PER_DAY = 86_400_000
+const MS_PER_HOUR = 3_600_000
+const MS_PER_DAY = 24 * MS_PER_HOUR
 const HAND_WRITTEN = 'Written by hand'
 
 function plan(name: string): SessionPlan {
@@ -104,7 +108,7 @@ async function addEvent(seriesId: string | null, startAt: Date): Promise<string>
       seriesId,
       title: 'Core session',
       startAt,
-      endAt: new Date(startAt.getTime() + DURATION_MIN * 60_000),
+      endAt: new Date(startAt.getTime() + MS_PER_HOUR),
       details: DETAILS,
     })
     .returning({ id: events.id })
@@ -224,5 +228,50 @@ describe('replacedBySeriesEdit agrees with what a series change does to a hand-w
     const id = await addEvent(null, inDays(3))
     await db.update(events).set({ startAt: null, endAt: null }).where(eq(events.id, id))
     expect(await saysReplaced(id)).toBe(false)
+  })
+})
+
+describe("a change made on the calendar, which is why the line says 'can'", () => {
+  /** Four hand-written upcoming sessions: one, the next weekday's, and theirs a week on. */
+  async function handWritten(): Promise<readonly { id: string; startAt: Date }[]> {
+    const seriesId = await addSeries()
+    const rows = await db
+      .select({ id: events.id, startAt: events.startAt })
+      .from(events)
+      .where(and(eq(events.seriesId, seriesId), gt(events.startAt, inDays(2))))
+      .orderBy(asc(events.startAt))
+    const picked = [0, 1, 7, 8].map((i) => ({ id: rows[i]!.id, startAt: rows[i]!.startAt! }))
+    for (const { id } of picked) {
+      await writeByHand(id)
+      expect(await saysReplaced(id)).toBe(true)
+    }
+    return picked
+  }
+
+  /** The first session an hour later, as a drag on the calendar sends it. */
+  function hourLater(row: { id: string; startAt: Date }): object {
+    const start = row.startAt.getTime() + MS_PER_HOUR
+    return {
+      eventId: row.id,
+      startAt: new Date(start).toISOString(),
+      endAt: new Date(start + MS_PER_HOUR).toISOString(),
+    }
+  }
+
+  const lostOf = (rows: readonly { id: string }[]): Promise<boolean[]> =>
+    Promise.all(rows.map(({ id }) => isLost(id)))
+
+  it('"All in series" moves every session and keeps their plans', async () => {
+    const rows = await handWritten()
+    const moved = await updateSeriesOccurrencesFor(OWNER, hourLater(rows[0]!))
+    expect(moved).toHaveProperty('data')
+    expect(await lostOf(rows)).toEqual([false, false, false, false])
+  })
+
+  it('"Every <Weekday>" replaces the other sessions of that weekday alone', async () => {
+    const rows = await handWritten()
+    const moved = await updateSeriesDayFor(OWNER, hourLater(rows[0]!))
+    expect(moved).toHaveProperty('data')
+    expect(await lostOf(rows)).toEqual([false, false, true, false])
   })
 })

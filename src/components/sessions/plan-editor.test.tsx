@@ -647,7 +647,7 @@ describe('plan editor: circuits', () => {
 
 describe('plan editor: a session its series can replace', () => {
   const LINE =
-    "If you later change this series' time, days, length or end date, you'll lose what you change here."
+    "Changing this series' time, days, length or end date later can undo what you change here."
 
   it.each([
     ['Edit plan', PLAN],
