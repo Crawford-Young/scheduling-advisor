@@ -475,12 +475,12 @@ interface LateSessions {
 
 /**
  * The late sessions Undo makes itself. The merged series' own upcoming rows
- * are deleted and their source generates those days again; a source that needs
- * one of them stricter than it would make it (`holdLateSlots`) gets every
- * session it lacks up to the merged series' mark here instead, and takes that
- * mark, so nothing makes them a second time. Any other source is left to its
- * own generation. `taken` has each source's starts Undo hands back to it.
- * A held row counts as edited (its stamps differ), so an Undo of an earlier
+ * are deleted and their source generates those days again; a source with one
+ * an edited session holds (`holdLateSlots`) gets every session it lacks up to
+ * the merged series' mark here instead, and takes that mark, so nothing makes
+ * them a second time. Any other source is left to its own generation. `taken`
+ * has each source's starts Undo hands back to it. A held row counts as edited
+ * (its stamps differ), its sharing changed or not, so an Undo of an earlier
  * merge holds it again.
  */
 async function lateSessionsOf(
@@ -503,23 +503,27 @@ async function lateSessionsOf(
   })
   if (!made.some((row) => row.edited)) return none
   const to = new Date(through.getTime() + INCLUSIVE_END_MS)
-  // From each source's own mark, not from now: a session made for a slot since past is at its place.
+  // From where the merged series took over, not from now: a session made for a slot since past is
+  // at its place. A source's mark can be older than the merge, which made nothing for days gone by.
+  const { mergedAt } = merge
   const plans = await Promise.all(
-    restored.map((row) =>
-      planSeriesGeneration(row, now, { from: row.generatedThrough ?? merge.mergedAt, to }),
-    ),
+    restored.map((row) => {
+      const mark = row.generatedThrough
+      const from = mark !== null && mark > mergedAt ? mark : mergedAt
+      return planSeriesGeneration(row, now, { from, to })
+    }),
   )
   const slots = plans.flatMap((plan) => plan.rows as LateRow[])
-  const upcoming = holdLateSlots(slots, made, target.timeZone)
-    .map((row, index) => ({ row, held: row !== slots[index] }))
-    .filter(({ row }) => row.startAt > now && !taken.get(row.seriesId)?.has(row.startAt.getTime()))
-  const sourceIds = new Set(upcoming.filter(({ held }) => held).map(({ row }) => row.seriesId))
+  const upcoming = holdLateSlots(slots, made, target.timeZone).filter(
+    ({ slot }) => slot.startAt > now && !taken.get(slot.seriesId)?.has(slot.startAt.getTime()),
+  )
+  const sourceIds = new Set(upcoming.filter(({ held }) => held).map(({ slot }) => slot.seriesId))
   const rows = upcoming
-    .filter(({ row }) => sourceIds.has(row.seriesId))
-    .map(({ row, held }) => ({
-      ...row,
+    .filter(({ slot }) => sourceIds.has(slot.seriesId))
+    .map(({ slot, held }) => ({
+      ...slot,
       id: randomUUID(),
-      ...(held && { createdAt: merge.mergedAt, updatedAt: now }),
+      ...(held && { createdAt: mergedAt, updatedAt: now }),
     }))
   return { rows, sourceIds }
 }

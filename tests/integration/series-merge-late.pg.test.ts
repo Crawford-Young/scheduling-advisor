@@ -472,4 +472,52 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     expect((await sessionAt(push!.seriesId, row!)).visibility).toBe('private')
     expect((await sessionAt(push!.seriesId, next!)).visibility).toBe('public')
   })
+
+  it.each<readonly [string, UpdateEventInput]>([
+    ['opened up to friends', { visibility: 'friends' }],
+    ['renamed', { title: 'Touched' }],
+    ['closed', { visibility: 'private' }],
+  ])('keeps the earlier merge’s sharing on a day %s in the later one', async (_name, values) => {
+    // The merged series is already private, so the edit makes this day no stricter than it.
+    const pull = await seed('Pull', TUESDAY, { ...SHOWN, visibility: 'private' })
+    const first = await mergePair(await seed('Push', MONDAY), pull)
+    await behind(first.target)
+    const m = await mergePair(first.target, await seed('Legs', WEDNESDAY))
+    const [row, next] = m.latePush
+    await edit(row!, values)
+
+    await undone(m)
+    expect((await sessionAt(first.target, row!)).visibility).toBe('private')
+    await undone(first)
+
+    expect((await sessionAt(first.push, row!)).visibility).toBe('private')
+    expect((await sessionAt(first.push, next!)).visibility).toBe('public')
+  })
+
+  it('leaves the other days their own when a source’s mark was older than the merge', async () => {
+    const push = await seed('Push', MONDAY)
+    const pull = await seed('Pull', TUESDAY)
+    const past = new Date(Date.now() - 20 * MS_PER_DAY)
+    for (const id of [push, pull]) {
+      await db.delete(events).where(eq(events.seriesId, id))
+      await db
+        .update(eventSeries)
+        .set({ generatedThrough: past, startsAt: past })
+        .where(eq(eventSeries.id, id))
+    }
+    const m = await mergePair(push, pull)
+    await edit(m.latePush[0]!, { visibility: 'private' })
+    await edit(m.latePush[1]!, { locationVisible: false })
+
+    await undone(m)
+
+    expect(await sessionAt(push, m.latePush[0]!)).toMatchObject({
+      ...SHOWN,
+      visibility: 'private',
+    })
+    expect(await sessionAt(push, m.latePush[1]!)).toMatchObject({
+      ...SHOWN,
+      locationVisible: false,
+    })
+  })
 })

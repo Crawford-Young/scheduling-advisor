@@ -29,6 +29,12 @@ export interface MadeSession extends SharedParts {
   readonly edited: boolean
 }
 
+/** A slot with the sharing it comes back with, and whether an edited session decided on it. */
+export interface HeldSlot<T extends LateSlot> {
+  readonly slot: T
+  readonly held: boolean
+}
+
 /** What the merged series shares, a weekday's own blocks in place of its own. */
 export interface MergedSharing extends SharedParts {
   readonly timeZone: string | null
@@ -79,28 +85,23 @@ function standsAs(row: MadeSession, slot: LateSlot): boolean {
   )
 }
 
-/** `slot` sharing no more than any of `rows` does, or `slot` itself when it already shares no more. */
-function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): T {
+/** `slot` sharing no more than any of `rows` does. */
+function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): HeldSlot<T> {
+  if (rows.length === 0) return { slot, held: false }
   const unshared = new Set(
     rows.flatMap((row) => row.details.filter((block) => !block.shared).map((block) => block.id)),
   )
-  const held = {
-    visibility: rows.reduce((level, row) => stricterOf(level, row.visibility), slot.visibility),
-    locationVisible: slot.locationVisible && rows.every((row) => row.locationVisible),
-    descriptionVisible: slot.descriptionVisible && rows.every((row) => row.descriptionVisible),
-  }
-  const same =
-    held.visibility === slot.visibility &&
-    held.locationVisible === slot.locationVisible &&
-    held.descriptionVisible === slot.descriptionVisible &&
-    !slot.details.some((block) => block.shared && unshared.has(block.id))
-  if (same) return slot
   return {
-    ...slot,
-    ...held,
-    details: slot.details.map((block) =>
-      unshared.has(block.id) ? { ...block, shared: false } : block,
-    ),
+    slot: {
+      ...slot,
+      visibility: rows.reduce((level, row) => stricterOf(level, row.visibility), slot.visibility),
+      locationVisible: slot.locationVisible && rows.every((row) => row.locationVisible),
+      descriptionVisible: slot.descriptionVisible && rows.every((row) => row.descriptionVisible),
+      details: slot.details.map((block) =>
+        unshared.has(block.id) ? { ...block, shared: false } : block,
+      ),
+    },
+    held: true,
   }
 }
 
@@ -113,13 +114,15 @@ function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): 
  *     come from it, whatever slot it stands on now, so all of them hold it.
  *     Only when the edited sessions fill the open slots one to one, each as
  *     its slot would have it, has none of them moved.
- * A slot nothing holds is returned as it is, the same object.
+ * A slot says it is held even where that changes nothing it shares: its series
+ * may be a merged one no looser than the edit, and the sources of that one,
+ * when it is undone in turn, may be looser.
  */
 export function holdLateSlots<T extends LateSlot>(
   slots: readonly T[],
   made: readonly MadeSession[],
   timeZone: string | null,
-): readonly T[] {
+): readonly HeldSlot<T>[] {
   const edited = made.filter((row) => row.edited)
   const untouched = new Set(made.flatMap((row) => (row.edited ? [] : row.startAt?.getTime())))
   const open = slots.filter((slot) => !untouched.has(slot.startAt.getTime()))

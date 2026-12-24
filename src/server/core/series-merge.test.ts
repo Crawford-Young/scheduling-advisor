@@ -74,6 +74,7 @@ const NOW = new Date('2026-03-02T12:00:00.000Z')
 const MARK = new Date('2026-04-27T12:00:00.000Z')
 const LATER = new Date('2026-09-01T00:00:00.000Z')
 const STAMP = '2026-03-01 00:00:00'
+const MERGED_AT = new Date('2026-03-01T00:00:00.000Z')
 const MONDAY = 1
 const TUESDAY = 2
 const START = 540
@@ -694,7 +695,7 @@ describe('undoSeriesMergeFor', () => {
     expect(planSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ id: PULL, mergedIntoId: null }),
       NOW,
-      { from: expect.any(Date), to: new Date(MARK.getTime() + 1) },
+      { from: MARK, to: new Date(MARK.getTime() + 1) },
     )
     const { sql, params } = written()!
     expect(sql).toContain('"events"')
@@ -707,6 +708,28 @@ describe('undoSeriesMergeFor', () => {
     expect(restores.map((call) => call.sql.includes('"generated_through"'))).toEqual([false, true])
     const statements = batched().map((call) => call.sql)
     expect(statements.indexOf(sql)).toBeGreaterThan(statements.indexOf(restores[1]!.sql))
+  })
+
+  it.each([
+    ['its own mark', MARK.toISOString(), MARK],
+    ['the merge, its mark being older', '2026-02-01T00:00:00.000Z', MERGED_AT],
+    ['the merge, without a mark', null, MERGED_AT],
+  ])('plans a source’s late sessions from %s', async (_name, generatedThrough, from) => {
+    stored({
+      target: standing,
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET }),
+        pull({ until: NOW, mergedIntoId: TARGET, generatedThrough }),
+      ],
+    })
+    madeRows(madeAt(NEXT_TUESDAY, true))
+
+    await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    expect(planSeriesGeneration).toHaveBeenCalledWith(expect.objectContaining({ id: PULL }), NOW, {
+      from,
+      to: new Date(MARK.getTime() + 1),
+    })
   })
 
   it.each([
