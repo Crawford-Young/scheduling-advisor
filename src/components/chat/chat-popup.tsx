@@ -127,7 +127,8 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // Escape; it moves no focus. The fab unmounts while the panel is open, so
   // focus goes into the panel once its content has loaded (the composer, or
   // Close when there is none: it has no tooltip to open) and back to the fab on
-  // close.
+  // close. With no composer, focus already in the panel stays: moved to Close, a
+  // second press of New chat would close the panel.
   // A remounted surface (New chat) takes focus again, so surfaceKey is a dependency.
   const isPhoneRef = React.useRef(isPhone)
   React.useEffect(() => {
@@ -138,10 +139,11 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       wasOpenRef.current = true
       if (isLoading) return
       const panel = document.getElementById(PANEL_ID)
-      const target =
-        panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ??
-        panel?.querySelector<HTMLElement>(`button[aria-label="${CLOSE_LABEL}"]`)
-      target?.focus()
+      const composer = panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`)
+      if (composer) composer.focus()
+      else if (!panel?.contains(document.activeElement)) {
+        panel?.querySelector<HTMLElement>(`button[aria-label="${CLOSE_LABEL}"]`)?.focus()
+      }
       return
     }
     if (!wasOpenRef.current) return

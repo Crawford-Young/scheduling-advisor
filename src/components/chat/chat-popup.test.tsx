@@ -1290,6 +1290,17 @@ describe('ChatPopup', () => {
       expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     })
 
+    it('leaves focus on New chat when there is no composer, so a second press closes nothing', async () => {
+      getTokenBalanceActionMock.mockResolvedValue(0)
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      const newChat = screen.getByRole('button', { name: 'New chat' })
+      newChat.focus()
+      fireEvent.click(newChat)
+      expect(newChat).toHaveFocus()
+    })
+
     it('returns focus to the fab when the panel is closed with its close button', async () => {
       render(<ChatPopup />)
       openFab()
