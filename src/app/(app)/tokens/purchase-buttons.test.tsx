@@ -44,7 +44,7 @@ describe('CheckoutButton', () => {
     expect(screen.getByRole('button', { name: /get starter/i })).toBeInTheDocument()
   })
 
-  it('is a 44px control, full width only from sm, so an offer row stays compact on phones', () => {
+  it('is a 44px control, full width only from lg, so an offer row stays compact on phones', () => {
     render(
       <CheckoutButton payload={{ type: 'subscription', tier: 'starter' }} label="Get Starter" />,
     )

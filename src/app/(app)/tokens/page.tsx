@@ -51,7 +51,7 @@ const LEDGER_TYPE_LABELS: Record<LedgerEntry['type'], string> = {
 // Dense data rows (design system: rows h-12, cells px-3); the library's
 // default is p-4.
 const ROW = 'h-12'
-// Offers: hairline-separated 48px+ rows on phones; from sm a 3-up grid of
+// Offers: hairline-separated 48px+ rows on phones; from lg a 3-up grid of
 // bordered cards (repeated comparable objects), one button each.
 const OFFER_LIST_CLASS = 'divide-border divide-y lg:grid lg:grid-cols-3 lg:gap-4 lg:divide-y-0'
 const OFFER_CLASS =

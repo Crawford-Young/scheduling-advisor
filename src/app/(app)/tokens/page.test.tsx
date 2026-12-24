@@ -424,7 +424,7 @@ describe('TokensPage', () => {
   })
 
   // Layout (track 1b area 7): the balance is a header line, not a card, and
-  // the offers are rows on phones (a 3-up grid from sm), never a card each.
+  // the offers are rows on phones (a 3-up grid from lg), never a card each.
   it('shows the balance as a header line beside its heading, not in a card', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
@@ -439,7 +439,7 @@ describe('TokensPage', () => {
   it.each([
     ['Monthly subscriptions', ['Starter', 'Growth', 'Pro']],
     ['One-time token packs', ['Small pack', 'Medium pack', 'Large pack']],
-  ])('lists the %s offers as rows that become a 3-up grid from sm', async (name, offers) => {
+  ])('lists the %s offers as rows that become a 3-up grid from lg', async (name, offers) => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     const section = screen.getByRole('region', { name })

@@ -148,7 +148,7 @@ export function CheckoutButton({ payload, label }: CheckoutButtonProps): React.J
   return (
     <>
       {/* A 44px control that hugs its label in a phone offer row and fills the
-          card from sm. */}
+          card from lg. */}
       <Button onClick={handleClick} disabled={loading} className="min-h-11 shrink-0 lg:w-full">
         {loading ? 'Redirecting…' : label}
       </Button>
