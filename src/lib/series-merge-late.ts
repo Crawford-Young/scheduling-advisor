@@ -44,10 +44,12 @@ export interface MergedSharing extends SharedParts {
   }[]
 }
 
-function localDate(
-  timeZone: string | null,
-  instant: Date,
-): { readonly key: string; readonly weekday: number } {
+interface LocalDate {
+  readonly key: string
+  readonly weekday: number
+}
+
+function localDate(timeZone: string | null, instant: Date): LocalDate {
   const { year, month, day } = zonedWallClock(timeZone ?? DEFAULT_TIME_ZONE, instant)
   return { key: `${year}-${month}-${day}`, weekday: localWeekday(year, month, day) }
 }

@@ -465,7 +465,9 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
 type MergeRow = (typeof seriesMerges)['$inferSelect']
 
 /** A row a source's plan holds, with every value generation sets on it. */
-type LateRow = EventInsert & LateSlot & { readonly seriesId: string }
+interface LateRow extends Omit<EventInsert, keyof LateSlot | 'seriesId'>, LateSlot {
+  readonly seriesId: string
+}
 
 /** What Undo writes of the late sessions: the rows, and the sources they are all of. */
 interface LateSessions {
