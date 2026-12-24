@@ -1,4 +1,5 @@
-import { test as base, expect, type Locator, type Page, type Response } from '@playwright/test'
+import type { Locator, Page, Response } from '@playwright/test'
+import { test as base, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import { coveredBy } from '../support/fab-overlap'

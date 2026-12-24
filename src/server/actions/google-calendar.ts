@@ -1,6 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { cookies } from 'next/headers'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { auth, signIn } from '@/auth'
@@ -18,6 +19,7 @@ import {
 } from '@/lib/google-calendar-scopes'
 import { disconnectImportSchema } from '@/lib/google-import'
 import { disconnectImport } from '@/server/google-import/manage'
+import { GOOGLE_CONNECT_COOKIE } from '@/server/google-link-refusal'
 import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
@@ -33,6 +35,9 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   const parsed = redirectToSchema.safeParse(redirectTo)
   if (!parsed.success) throw new Error('Invalid input')
 
+  // Names a refused link on the callback as a connect (src/server/google-link-refusal.ts).
+  const jar = await cookies()
+  jar.set(GOOGLE_CONNECT_COOKIE)
   await signIn(
     'google',
     { redirectTo: sameOriginPathOr(parsed.data, '/') },

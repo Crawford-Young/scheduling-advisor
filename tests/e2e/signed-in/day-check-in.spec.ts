@@ -1,4 +1,5 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import type { BrowserContext, Page } from '@playwright/test'
+import { test, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { axeViolations } from '../support/axe'

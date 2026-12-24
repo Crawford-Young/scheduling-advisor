@@ -12,6 +12,7 @@ import {
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
+import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 
 /**
  * "This event", "Every <Weekday>, <time>" (this one and the series' upcoming
@@ -39,6 +40,11 @@ export interface SeriesScopeContext {
    * <time>" choice.
    */
   readonly weekday?: ScopeWeekday
+  /**
+   * The save shares more than the series does now; the dialog then adds that
+   * the sessions the person made more private stay that way (`STAYS_PRIVATE_LINE`).
+   */
+  readonly loosens?: boolean
 }
 
 export interface SeriesScopeAsk {
@@ -113,7 +119,10 @@ export function useSeriesScope(): SeriesScopeAsk {
       >
         <AlertDialogHeader>
           <AlertDialogTitle>This event repeats</AlertDialogTitle>
-          <AlertDialogDescription>{asked === null ? '' : question(asked)}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {asked === null ? '' : question(asked)}
+            {asked?.loosens === true && <span className="block">{STAYS_PRIVATE_LINE}</span>}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter className={FOOTER_CLASS}>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>

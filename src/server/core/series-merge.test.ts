@@ -188,6 +188,32 @@ describe('previewSeriesMergeFor', () => {
     expect(googleLinkedSeries).toHaveBeenCalledWith(USER, [PUSH, PULL])
   })
 
+  it('tells the merged sharing: the strictest source’s, and whether the sources differ', async () => {
+    proxy.respond = ({ sql }) => {
+      if (sql.includes('from "event_series"')) {
+        return seriesRows([
+          push({ visibility: 'public', locationVisible: true, descriptionVisible: true }),
+          pull({ visibility: 'friends', locationVisible: true, descriptionVisible: false }),
+        ])
+      }
+      if (sql.startsWith('select count(*)')) return [[0, 0]]
+      return []
+    }
+
+    const result = await previewSeriesMergeFor(USER, { seriesIds: [PUSH, PULL] })
+
+    expect(result).toMatchObject({
+      data: {
+        sharing: {
+          visibility: 'friends',
+          locationVisible: true,
+          descriptionVisible: false,
+          mixed: true,
+        },
+      },
+    })
+  })
+
   it('answers Not found when a series is missing or someone else’s', async () => {
     proxy.respond = () => seriesRows([push()])
 
@@ -232,11 +258,13 @@ describe('mergeSeriesFor', () => {
       'with "ended" as (update "eve',
       'insert into "series_merges" ',
       'insert into "series_merge_ev',
+      'select "id" from "events" wh',
+      'update "series_merges" set "',
       'update "events" set "series_',
       'insert into "goal_series_lin',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
-    const [insert, guard, record, reparent, move, links] = statements
+    const [insert, guard, record, reparent, lock, keep, move, links] = statements
     expect(insert!.params).toEqual(expect.arrayContaining([seriesId, 'Gym', MARK.toISOString()]))
     expect(shape(guard!.sql)).toContain(
       `where ("event_series"."user_id" = ? and "event_series"."merged_into_id" is null and (("event_series"."id" = ? and date_trunc('milliseconds', "event_series"."updated_at") is not distinct from ?::timestamp and date_trunc('milliseconds', "event_series"."generated_through") is not distinct from ?::timestamp with time zone) or (`,
@@ -249,9 +277,19 @@ describe('mergeSeriesFor', () => {
     expect(shape(reparent!.sql)).toContain(
       `from "events" where ("events"."user_id" = ? and "events"."series_id" in (?, ?) and "events"."status" = ? and "events"."start_at" > ? and ${NO_CHECK_IN})`,
     )
-    expect(shape(move!.sql)).toContain(
-      `where ("events"."user_id" = ? and "events"."id" in (select "event_id" from "series_merge_events" where ("series_merge_events"."merge_id" = ? and "series_merge_events"."kind" = ?)))`,
+    const moved = `where ("events"."user_id" = ? and "events"."id" in (select "event_id" from "series_merge_events" where ("series_merge_events"."merge_id" = ? and "series_merge_events"."kind" = ?)))`
+    // The moved events locked, then their sharing kept, then the move with the stricter one.
+    expect(shape(lock!.sql)).toContain(`${moved} order by "events"."id" asc for update`)
+    expect(keep!.sql).toContain(`'sharingBefore', coalesce(`)
+    expect(shape(keep!.sql)).toContain(
+      'where ("series_merges"."id" = ? and "series_merges"."user_id" = ?)',
     )
+    expect(keep!.params).toEqual([USER, mergeId, 'reparented', mergeId, USER])
+    expect(shape(move!.sql)).toContain(moved)
+    expect(shape(move!.sql)).toContain('"location_visible" = "events"."location_visible" and ?')
+    expect(move!.sql).toContain(`array['public', 'friends', 'busy', 'private']`)
+    expect(move!.sql).not.toContain('"updated_at"')
+    expect(move!.params).toEqual([seriesId, 'private', false, false, USER, mergeId, 'reparented'])
     expect(shape(links!.sql)).toContain(
       'where ("goal_series_links"."user_id" = ? and "goal_series_links"."series_id" in (?, ?)) on conflict do nothing',
     )
@@ -271,6 +309,7 @@ describe('mergeSeriesFor', () => {
                 startAt: new Date(NEXT_TUESDAY),
                 endAt: new Date(NEXT_TUESDAY),
                 seriesSlot: 0,
+                visibility: 'public',
               },
             ]
           : [],
@@ -288,6 +327,9 @@ describe('mergeSeriesFor', () => {
     expect(events!.sql).toMatch(/^insert into "events"/)
     expect(events!.params).toEqual(expect.arrayContaining([USER, seriesId, 'Gym - pull']))
     expect(events!.params).not.toContain(PULL)
+    // The merged series' sharing, not the source's own.
+    expect(events!.params).toContain('private')
+    expect(events!.params).not.toContain('public')
     expect(records!.sql).toMatch(/^insert into "series_merge_events"/)
     expect(records!.params).toEqual(expect.arrayContaining([mergeId, PULL, 'inserted']))
   })
@@ -305,7 +347,8 @@ describe('mergeSeriesFor', () => {
 
     const highest = proxy.calls.find((call) => call.sql.includes('max('))
     expect(highest!.params).toEqual([USER, PUSH, PULL])
-    const [insert, , , , move] = batched()
+    const [insert] = batched()
+    const move = batched().find((call) => call.sql.includes('"series_slot" = case'))
     expect(insert!.params).toContain(
       JSON.stringify([
         {
@@ -322,7 +365,9 @@ describe('mergeSeriesFor', () => {
         'extract(dow from ("events"."start_at" at time zone ?))::int <> ?) then ?::smallint ' +
         'else "events"."series_slot" end',
     )
-    expect(move!.params.slice(1, 6)).toEqual([PULL, 0, 'UTC', TUESDAY, 5])
+    // After the merged series' id and its sharing, which every moved event is held to.
+    const at = move!.params.indexOf(PULL)
+    expect(move!.params.slice(at, at + 5)).toEqual([PULL, 0, 'UTC', TUESDAY, 5])
   })
 
   it('answers the refusals in words and writes nothing', async () => {
@@ -511,6 +556,83 @@ describe('undoSeriesMergeFor', () => {
     expect(toPull!.params).toEqual([PULL, 1, 0, USER, TARGET, MOVED])
     // Push has no extra time on the merged series.
     expect(toPush!.params).toEqual([PUSH, USER, TARGET, KEPT])
+  })
+
+  it('gives the events their recorded sharing back, and keeps on the sources what was set since', async () => {
+    stored({ merge: { sources: sources.map((source) => ({ ...source, sharingBefore: [] })) } })
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    const statements = batched()
+    const place = (needle: string): number =>
+      statements.findIndex((call) => call.sql.includes(needle))
+    const back = place(`-> 'sharingBefore'`)
+    const kept = place('update "event_series" set "visibility"')
+    const passedOn = place('update "series_merges" set "sources"')
+    // The sharing goes back while the events are still on the merged series.
+    expect(back).toBe(place('with "claimed"') + 1)
+    expect(place('update "events" set "series_id"')).toBe(back + 1)
+    expect(kept).toBe(place('update "event_series" set "until"') + sources.length)
+    const held = kept + 1
+    expect(shape(statements[held]!.sql)).toMatch(/^update "events" set "visibility" = /)
+    expect(passedOn).toBe(held + 1)
+    expect(statements[back]!.params).toEqual([MERGE, USER, USER, TARGET])
+    expect(statements[back]!.sql).not.toContain('"updated_at" =')
+    expect(statements[kept]!.params).toEqual([
+      'private',
+      false,
+      false,
+      USER,
+      PUSH,
+      PULL,
+      MERGE,
+      USER,
+    ])
+    expect(statements[passedOn]!.params).toEqual([USER, PUSH, PULL, MERGE, USER])
+    expect(statements[held]!.params).toEqual([
+      'private',
+      false,
+      false,
+      USER,
+      MERGE,
+      'reparented',
+      MERGE,
+      USER,
+    ])
+    for (const index of [kept, held, passedOn]) {
+      expect(statements[index]!.sql).toContain(`@> '[{"sharingSet": true}]'::jsonb`)
+    }
+  })
+
+  it('holds the kept events the merged series made to the source each goes back to', async () => {
+    stored({ merge: { sources: sources.map((source) => ({ ...source, sharingBefore: [] })) } })
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    const statements = batched()
+    const made = statements.findIndex((call) =>
+      /^update "events" set "visibility" .* from "event_series"/.test(call.sql),
+    )
+    const passedOn = statements.findIndex((call) =>
+      call.sql.includes('update "series_merges" set "sources"'),
+    )
+    // After the sources have their own sharing back; never the moved event, which has its own.
+    expect(made).toBe(passedOn + 1)
+    expect(statements[made]!.sql).not.toContain('"updated_at" =')
+    expect(shape(statements[made]!.sql)).toContain(
+      'where ("events"."user_id" = ? and "events"."id" in (?) and "event_series"."id" = "events"."series_id" and "event_series"."user_id" = ?)',
+    )
+    expect(statements[made]!.params).toEqual([USER, KEPT, USER])
+  })
+
+  it('holds none of them for a merge recorded without its events’ sharing', async () => {
+    stored()
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(batched().some((call) => call.sql.includes('update "events" set "visibility"'))).toBe(
+      false,
+    )
   })
 
   it('answers Not found for a merge that is not the caller’s or was undone', async () => {

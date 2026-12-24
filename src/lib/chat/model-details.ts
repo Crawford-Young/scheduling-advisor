@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { dropMarks } from '@/lib/edited-marks'
 import { reportMessage } from '@/lib/report-error'
 import { parseModelDetailBlocks, type DetailBlock } from '@/lib/schemas/detail-blocks'
 
@@ -51,6 +52,7 @@ export function cleanModelDetails(
   const parsed = parseModelDetailBlocks(withSharedDefault(raw, sharedDefault), (path) =>
     reportMessage(`Dropped an invalid diagram from model-written details at ${path}`),
   )
-  if (parsed.success) return { ok: true, details: parsed.data }
+  // A mark says a person set the item: Cy's plan never holds one.
+  if (parsed.success) return { ok: true, details: dropMarks(parsed.data) }
   return { ok: false, error: `Invalid details: ${z.prettifyError(parsed.error)}` }
 }

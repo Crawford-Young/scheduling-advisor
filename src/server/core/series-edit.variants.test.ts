@@ -16,8 +16,12 @@ const mockUpdateReturning = vi.hoisted(() => vi.fn())
 const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
+// The one select in a batch is its commit point (`ruleWriteHeld`): it answers
+// a row, as Postgres does while the series stands.
 const mockBatch = vi.hoisted(() =>
-  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+  vi.fn((queries: readonly (PromiseLike<unknown> | { readonly limit?: unknown })[]) =>
+    Promise.all(queries.map((query) => (query && 'limit' in query ? [{ held: 1 }] : query))),
+  ),
 )
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
@@ -46,6 +50,7 @@ vi.mock('@/db/schema', () => ({
     startsAt: 'eventSeries.startsAt',
     generatedThrough: 'eventSeries.generatedThrough',
     importOffsetMin: 'eventSeries.importOffsetMin',
+    details: 'eventSeries.details',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -61,6 +66,7 @@ vi.mock('drizzle-orm', () => ({
   })),
 }))
 
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -493,16 +499,111 @@ describe('updateSeriesOccurrencesFor with day variants — fields', () => {
     expect(render(set.title)).toBe(
       'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title ELSE Training END',
     )
-    expect(render(set.details)).toBe(
-      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.details ELSE []::jsonb END',
+    // Neither list has a plan, so each row takes the new list around its own plan.
+    expect(render(set.details)).toMatch(
+      /^CASE extract\(dow from \(events\.startAt AT TIME ZONE UTC\)\)::int WHEN 1::int THEN events\.details ELSE [\s\S]*jsonb_path_query_first\(events\.details,[\s\S]* END$/,
     )
     // No variant names a description: every row takes it.
     expect(set.description).toBe('Warm up first')
     expect(seriesSet()).toMatchObject({
       title: 'Training',
       description: 'Warm up first',
-      details: [],
     })
+    expect(render(seriesSet().details)).toContain('jsonb_path_query_first(eventSeries.details,')
     expect(seriesSet()).not.toHaveProperty('dayVariants')
+  })
+})
+
+// "All in series" sends the edited session's whole details list. When its
+// exercise block is the one that session has stored, the person did not touch
+// the plan: the series and each row keep their own block. What each row ends
+// up holding is proven on Postgres:
+// tests/integration/series-edit-keeps-plan.pg.test.ts.
+describe('updateSeriesOccurrencesFor and the exercise plan', () => {
+  const note = (text: string): DetailBlock => ({ id: 'n', kind: 'note', text, shared: false })
+  const plan = (holdSec: number): DetailBlock => ({
+    id: 'ex',
+    kind: 'exercise',
+    shared: false,
+    plan: {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [
+            { id: 'plank', name: 'Plank', dose: { kind: 'hold', holds: 3, holdSec }, cues: [] },
+          ],
+        },
+      ],
+    },
+  })
+  const SERIES_DETAILS = [note('Bring water'), plan(40)]
+
+  async function send(
+    stored: readonly DetailBlock[],
+    details: readonly DetailBlock[],
+  ): Promise<void> {
+    reads([], { details: SERIES_DETAILS }, { details: stored })
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      fields: { details },
+    })
+    expect(result).toEqual({ data: { count: 1 } })
+  }
+
+  it('writes the sent list as it is to no row when the plan is untouched', async () => {
+    const sent = [note('Bring a towel'), plan(30)]
+
+    await send([note('Bring water'), plan(30)], sent)
+
+    expect(occurrenceSet()).toHaveProperty('details')
+    expect(seriesSet()).toHaveProperty('details')
+    expect(occurrenceSet().details).not.toEqual(sent)
+    expect(seriesSet().details).not.toEqual(sent)
+  })
+
+  /** `plan(holdSec)` with its item marked as set by hand. */
+  const markedPlan = (holdSec: number): DetailBlock => {
+    const block = plan(holdSec)
+    if (block.kind !== 'exercise') return block
+    const routes = block.plan.routes.map((route) => ({
+      ...route,
+      items: route.items.map((item) => ({ ...item, edited: true as const })),
+    }))
+    return { ...block, plan: { routes } }
+  }
+
+  it.each([
+    ['changed', [note('Bring water'), plan(30)], [note('Bring a towel'), plan(33)]],
+    ['added', [note('Bring water')], [note('Bring a towel'), plan(33)]],
+  ])('marks the item on the series alone when the plan was %s', async (_name, stored, sent) => {
+    await send(stored, sent)
+
+    expect(occurrenceSet().details).toStrictEqual(sent)
+    expect(seriesSet().details).toStrictEqual([note('Bring a towel'), markedPlan(33)])
+  })
+
+  it('writes the sent list as it is when the plan was removed', async () => {
+    const sent = [note('Bring a towel')]
+
+    await send([note('Bring water'), plan(30)], sent)
+
+    expect(occurrenceSet().details).toEqual(sent)
+    expect(seriesSet().details).toEqual(sent)
+  })
+
+  it('compares with the plan the series holds, not with the edited session’s', async () => {
+    await send([note('Bring water'), plan(30)], SERIES_DETAILS)
+
+    expect(seriesSet().details).toStrictEqual(SERIES_DETAILS)
+  })
+
+  it('reads a plan that differs only in marks as untouched', async () => {
+    const sent = [note('Bring a towel'), plan(30)]
+
+    await send([note('Bring water'), markedPlan(30)], sent)
+
+    expect(occurrenceSet().details).not.toEqual(sent)
+    expect(seriesSet().details).not.toEqual(sent)
   })
 })

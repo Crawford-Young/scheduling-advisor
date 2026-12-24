@@ -1,22 +1,29 @@
 import { z } from 'zod'
-import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
+import {
+  detailVisibilityShape,
+  duplicateSourceShape,
+  visibilitySchema,
+} from '@/lib/schemas/visibility'
 import {
   MAX_COLOR_LENGTH,
   MAX_DESCRIPTION_LENGTH,
   MAX_LOCATION_LENGTH,
   MAX_TITLE_LENGTH,
 } from '@/lib/schemas/event'
-import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
+import { detailBlocksSchema, sharedChangedSchema } from '@/lib/schemas/detail-blocks'
 import { storableDateSchema } from '@/lib/schemas/instant'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
 import {
+  MAX_DAY_VARIANTS,
   MAX_START_MINUTES,
   MAX_WEEKDAY,
   MIN_START_MINUTES,
   MIN_WEEKDAY,
+  dayVariantSchema,
   dayVariantsSchema,
   seriesSlotsSchema,
+  sentDayVariantsSchema,
 } from '@/lib/schemas/series-variants'
 import { ruleWeekdays, slotClash, slotDays } from '@/lib/series-slots'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
@@ -272,13 +279,30 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // list an edit of `slots` was made from, only compared, never written: the
 // save is refused when the stored one differs (cybond-specs#58). It is required
 // with `slots`: they are one whole list, so an edit that cannot say what it
-// was made from could undo a change made elsewhere.
+// was made from could undo a change made elsewhere. The two `…SharedChanged`
+// name the blocks whose Shared the form changed, the own list of one time of a
+// weekday by itself (no `slot` is the series' own, as in a variant).
+// `timeZone` is no edit field, and a sent one is dropped: a save reads the
+// weekdays of past sessions in the series' zone (`sharingCarries` in
+// src/server/core/series.ts), so a new zone would move them to other weekdays.
 export const updateSeriesSchema = seriesBaseShape
+  .omit({ timeZone: true })
   .partial()
   .extend({
     id: z.uuid(),
     usesGear: z.boolean().optional(),
     expectedSlots: seriesSlotsSchema.optional(),
+    dayVariants: sentDayVariantsSchema.optional(),
+    detailsSharedChanged: sharedChangedSchema.optional(),
+    dayVariantsSharedChanged: z
+      .array(
+        z.object({
+          ...dayVariantSchema.pick({ weekday: true, slot: true }).shape,
+          ids: sharedChangedSchema,
+        }),
+      )
+      .max(MAX_DAY_VARIANTS)
+      .optional(),
   })
   .refine(({ slots, expectedSlots }) => slots === undefined || expectedSlots !== undefined, {
     message: 'Slots need the list they were edited from',
@@ -303,10 +327,14 @@ export const createDaySeriesSchema = seriesBaseShape
     location: true,
     color: true,
     visibility: true,
+    locationVisible: true,
+    descriptionVisible: true,
     startMinutes: true,
     durationMin: true,
   })
   .extend({
+    // A Duplicate laid over several days: capped at its source's sharing.
+    ...duplicateSourceShape,
     weekdays: z
       .array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY))
       .nonempty()

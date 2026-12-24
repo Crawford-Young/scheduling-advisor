@@ -11,6 +11,7 @@ import { formatTimeOfDay, slotDaysSuffix } from '@/lib/pattern-label'
 import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 import { ruleWeekdays, slotRunsOn, variantAt } from '@/lib/series-slots'
+import type { SharedParts } from '@/lib/sharing-strictness'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
 const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
@@ -110,7 +111,7 @@ export interface SeriesLinkInput extends SeriesPatternInput {
   readonly dayVariants?: readonly DayVariant[]
 }
 
-/** A series' words and the link that opens it. */
+/** A series' words, the link that opens it, and what an edit asks about it. */
 export interface SeriesPatternLink {
   readonly pattern: string
   readonly href: string
@@ -125,6 +126,12 @@ export interface SeriesPatternLink {
    * `SERIES_DAY_FREQ_ERROR`).
    */
   readonly times: readonly SeriesDayTime[]
+  /**
+   * What the series shares, its blocks by id with no content. They are the
+   * series' own, not a weekday's, as core measures an "All in series" edit
+   * against; a rule change is measured against each weekday's.
+   */
+  readonly sharing: SharedParts
 }
 
 /** A Sunday-first weekday (0-6, as `Date#getDay()` gives it) in full: "Monday". */
@@ -224,9 +231,12 @@ function dayTimes(series: SeriesLinkInput): readonly SeriesDayTime[] {
   )
 }
 
-/** Series id → its words and link, for the calendar's popover and edit dialog. */
+/**
+ * Series id → its words, link and sharing, for the calendar's popover and edit
+ * dialog. Only for the owner's own calendar: it says what the series shares.
+ */
 export function buildSeriesLinks(
-  series: readonly SeriesLinkInput[],
+  series: readonly (SeriesLinkInput & SharedParts)[],
   clock?: PatternClock,
 ): Readonly<Record<string, SeriesPatternLink>> {
   return Object.fromEntries(
@@ -238,6 +248,12 @@ export function buildSeriesLinks(
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
         timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
         times: dayTimes(s),
+        sharing: {
+          visibility: s.visibility,
+          locationVisible: s.locationVisible,
+          descriptionVisible: s.descriptionVisible,
+          details: s.details.map(({ id, shared }) => ({ id, shared })),
+        },
       },
     ]),
   )

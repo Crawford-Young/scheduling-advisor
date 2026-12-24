@@ -28,6 +28,7 @@ vi.mock('@/db', async () => {
 import {
   googleLinkedSeries,
   importedColors,
+  importedRowIds,
   importedTargets,
   isImportedSeries,
 } from '@/server/google-import/links'
@@ -233,6 +234,57 @@ describe('importedColors', () => {
 
   it('answers empty maps for a person with no import', async () => {
     expect(await importedColors(USER)).toEqual({ events: new Map(), series: new Map() })
+  })
+})
+
+// #429: every row an import link points at, so Cy's context block can leave
+// them out. Wider than importedTargets: kept, past and completed rows too.
+describe('importedRowIds', () => {
+  it("reads one person's links in one statement", async () => {
+    await importedRowIds(USER)
+    expect(proxy.calls).toHaveLength(1)
+    expect(proxy.calls[0]!.sql).toContain('from "google_event_links"')
+    expect(proxy.calls[0]!.sql).toContain('"google_event_links"."user_id" = $')
+    expect(proxy.calls[0]!.params).toContain(USER)
+  })
+
+  it('narrows by no link state or kind, and by no row status or time', async () => {
+    await importedRowIds(USER)
+    const { sql, params } = proxy.calls[0]!
+    expect(sql).not.toContain('"state"')
+    expect(sql).not.toContain('"kind"')
+    expect(sql).not.toContain('"status"')
+    expect(sql).not.toContain('"start_at"')
+    expect(params).not.toContain('active')
+  })
+
+  it('returns an event id and a series id only: no Google id, calendar or etag', async () => {
+    await importedRowIds(USER)
+    const columns = selected(proxy.calls[0]!.sql)
+    expect(columns).toMatch(/^select [^,]+, [^,]+$/)
+    expect(columns).not.toMatch(/google_event_id|calendar_id|etag|exdates|ical_uid/)
+  })
+
+  it('folds the rows into the linked events and the linked series', async () => {
+    // [event id, series id], as the statement selects them.
+    proxy.rows = [
+      [EVENT, null],
+      [KEPT_OVERRIDE, null],
+      [null, SERIES],
+      // A cancelled slot's link names its series again.
+      [null, SERIES],
+      [null, FIXED_SERIES],
+      // A suppressed link points at nothing.
+      [null, null],
+    ]
+    expect(await importedRowIds(USER)).toEqual({
+      events: new Set([EVENT, KEPT_OVERRIDE]),
+      series: new Set([SERIES, FIXED_SERIES]),
+    })
+  })
+
+  it('answers empty sets for a person with no import', async () => {
+    expect(await importedRowIds(USER)).toEqual({ events: new Set(), series: new Set() })
   })
 })
 

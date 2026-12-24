@@ -49,6 +49,42 @@ export function justBefore(statement: string, change: () => Promise<unknown>): (
   return () => ran
 }
 
+/**
+ * Plays the race between two reads sent side by side: `change` runs once, when
+ * the statement `first` picks has answered and before the one `second` picks is
+ * sent, whichever of the two left first. Answers whether the change ran.
+ */
+export function betweenReads(
+  first: (sql: string) => boolean,
+  second: (sql: string) => boolean,
+  change: () => Promise<unknown>,
+): () => boolean {
+  let ran = false
+  let release = (): void => undefined
+  const answered = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  globalThis.fetch = async (input, init) => {
+    const sent = statementsOf(init)
+    if (sent.some(first)) {
+      try {
+        return await send(input, init)
+      } finally {
+        release()
+      }
+    }
+    if (sent.some(second)) {
+      await answered
+      // Back to the plain fetch first: the change's own statements pass through.
+      globalThis.fetch = send
+      await change()
+      ran = true
+    }
+    return send(input, init)
+  }
+  return () => ran
+}
+
 /** Records the SQL of every statement sent from now on; the list fills as they go. */
 export function recordSql(): string[] {
   const sent: string[] = []

@@ -15,7 +15,6 @@ import {
   SERIES_DAYS_ERROR,
   SERIES_FIXED_ERROR,
   SERIES_PARTLY_DELETED,
-  SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -170,12 +169,6 @@ const WRITE_REFUSALS: readonly string[] = Object.freeze([
   SERIES_MERGED,
 ])
 
-/** The core sentences for a write that changed some rows and not others. Each goes out as it is. */
-const PARTIAL_WRITES: readonly string[] = Object.freeze([
-  SERIES_UPDATE_ERROR,
-  SERIES_PARTLY_DELETED,
-])
-
 type CoreResult<Data> = { data: Data } | { error: unknown }
 type CoreData<Result> = Extract<Result, { data: unknown }>['data']
 
@@ -187,9 +180,9 @@ function write<Data>(result: CoreResult<Data>): ToolReply<Data> {
     // Only a grant without the write scope is held to the rule, so the answer names that scope.
     if (result.error === COMPLETED_DIDNT_ERROR) return REOPEN_REFUSAL
     if (result.error === GOAL_DONE_CHECK_IN_ERROR) return GOAL_CHECK_IN_REFUSAL
-    // Rows did change (the occurrences, or the upcoming ones a delete took, #281), so the
-    // caller must hear it; it is still our failure.
-    if (PARTIAL_WRITES.includes(result.error)) return { outcome: 'error', message: result.error }
+    // Rows did change (the upcoming ones a delete took, #281), so the caller must hear it as
+    // it is; it is still our failure.
+    if (result.error === SERIES_PARTLY_DELETED) return { outcome: 'error', message: result.error }
   }
   return coreReply(result, WRITE_REFUSALS, WRITE_FAILED)
 }

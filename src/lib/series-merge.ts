@@ -10,6 +10,7 @@ import {
   type DayVariant,
   type SeriesSlot,
 } from '@/lib/schemas/series-variants'
+import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { weekdayName } from '@/lib/series-pattern-words'
@@ -44,6 +45,7 @@ export type MergeSourceRow = Pick<
   | 'durationMin'
   | 'timeZone'
   | 'until'
+  | 'startsAt'
   | 'dayVariants'
   | 'slots'
   | 'mergedIntoId'
@@ -104,6 +106,15 @@ export interface MergedSlot {
   readonly baseDays: readonly number[]
 }
 
+/** Who sees the merged series' events, as the merge sets it. */
+export interface MergedSharing {
+  readonly visibility: Visibility
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  /** Whether the sources differ in any of these, so the merge took the strictest. */
+  readonly mixed: boolean
+}
+
 export interface SeriesMergePlan {
   readonly target: MergedTarget
   /** By weekday, then time. */
@@ -113,6 +124,29 @@ export interface SeriesMergePlan {
   readonly baseOwners: ReadonlyMap<number, string>
   /** The source the merged series takes its own time and settings from. */
   readonly baseId: string
+  readonly sharing: MergedSharing
+}
+
+/** Least to most strict: a later one shows a friend less. */
+export const VISIBILITY_STRICTNESS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
+
+/**
+ * The merged series' sharing: the strictest source's visibility, and a place
+ * or description shown only when every source shows it, so a merge never
+ * shows a friend more of a day than its own series did.
+ */
+function mergedSharing(sources: readonly MergeSourceRow[]): MergedSharing {
+  const strictness = (row: MergeSourceRow): number => VISIBILITY_STRICTNESS.indexOf(row.visibility)
+  const visibility = VISIBILITY_STRICTNESS[Math.max(...sources.map(strictness))]!
+  const locationVisible = sources.every((row) => row.locationVisible)
+  const descriptionVisible = sources.every((row) => row.descriptionVisible)
+  const mixed = sources.some(
+    (row) =>
+      row.visibility !== visibility ||
+      row.locationVisible !== locationVisible ||
+      row.descriptionVisible !== descriptionVisible,
+  )
+  return { visibility, locationVisible, descriptionVisible, mixed }
 }
 
 /** One time of one source on one of its weekdays, its variant applied. */
@@ -299,10 +333,10 @@ export interface MergeRefusalContext {
 /**
  * Why these series cannot merge, each in a sentence for the preview; empty
  * when they can. Each source must be a weekly series on set weekdays that has
- * not ended, was not merged already and does not come from Google Calendar
- * (the import owns its rule); no two may start together on a weekday, nor need
- * more extra times than a series holds (cybond-specs#58); and they must share a
- * zone and an end, which neither a variant nor an extra time can carry.
+ * started and not ended, was not merged already and does not come from Google
+ * Calendar (the import owns its rule); no two may start together on a weekday,
+ * nor need more extra times than a series holds (cybond-specs#58); and they must
+ * share a zone and an end, which neither a variant nor an extra time can carry.
  */
 export function mergeRefusals(
   sources: readonly MergeSourceRow[],
@@ -323,6 +357,10 @@ export function mergeRefusals(
     }
     if (row.until !== null && row.until.getTime() <= now.getTime()) {
       refusals.push(`${name} has ended.`)
+    }
+    // The merged series starts now: a source's days before its own start would generate.
+    if (row.startsAt !== null && row.startsAt.getTime() > now.getTime()) {
+      refusals.push(`${name} hasn’t started yet. Merge it once it starts.`)
     }
     weekly.push(row)
   }
@@ -389,17 +427,18 @@ function sessionsOf(row: MergeSourceRow): number {
 /**
  * The merged series, named `title`, from sources `mergeRefusals` passed. Its
  * week is every source's weekdays; its base (time, length, description,
- * details, colour, place, sharing, reminder) is the first source's in week
- * order, and each source's day becomes that weekday's variant, holding only
- * what differs from the base, so each day still generates what its source
- * did. On a weekday two sources share, the first keeps that place and every
- * other time becomes an extra one (cybond-specs#58), numbered from `firstSlot`,
- * with its own title and, per weekday, a variant for what else differs. An
- * extra time always names its title, so renaming the merged series changes
- * nothing here and Undo still finds the merge as it was. It is tracked, fixed
- * or using gear when any source is; its weekly target, when any source has one,
- * adds up each source's (or its sessions a week), capped at the largest
- * allowed. Zone and end are the sources' shared ones.
+ * details, colour, place, reminder) is the first source's in week order, and
+ * each source's day becomes that weekday's variant, holding only what differs
+ * from the base, so each day still generates what its source did. Its sharing
+ * is the strictest source's (`mergedSharing`). On a weekday two sources share,
+ * the first keeps that place and every other time becomes an extra one
+ * (cybond-specs#58), numbered from `firstSlot`, with its own title and, per
+ * weekday, a variant for what else differs. An extra time always names its
+ * title, so renaming the merged series changes nothing here and Undo still
+ * finds the merge as it was. It is tracked, fixed or using gear when any source
+ * is; its weekly target, when any source has one, adds up each source's (or its
+ * sessions a week), capped at the largest allowed. Zone and end are the
+ * sources' shared ones.
  */
 export function planSeriesMerge(
   sources: readonly MergeSourceRow[],
@@ -408,6 +447,7 @@ export function planSeriesMerge(
 ): SeriesMergePlan {
   const ordered = inWeekOrder(sources)
   const base = ordered[0]!
+  const sharing = mergedSharing(ordered)
   const entries = mergeEntries(ordered)
   const slots = extraSlots(entries, firstSlot)
   const merged = entries
@@ -463,9 +503,9 @@ export function planSeriesMerge(
       description: base.description,
       location: base.location,
       color: base.color,
-      visibility: base.visibility,
-      locationVisible: base.locationVisible,
-      descriptionVisible: base.descriptionVisible,
+      visibility: sharing.visibility,
+      locationVisible: sharing.locationVisible,
+      descriptionVisible: sharing.descriptionVisible,
       tracked: ordered.some((row) => row.tracked),
       weeklyTarget,
       details: base.details,
@@ -504,6 +544,7 @@ export function planSeriesMerge(
         .map((entry) => [entry.weekday, entry.row.id]),
     ),
     baseId: base.id,
+    sharing,
   }
 }
 

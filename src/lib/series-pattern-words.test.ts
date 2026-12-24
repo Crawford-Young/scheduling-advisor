@@ -7,6 +7,7 @@ import {
   type SeriesPatternInput,
 } from './series-pattern-words'
 import type { SeriesSlot } from '@/lib/schemas/series-variants'
+import type { Sharing } from '@/lib/sharing-strictness'
 
 // cybond-specs#46 PR-A: a series' pattern in words ("Every weekday"), the line
 // the calendar popover, the edit dialog and the Events list show. Weekdays are
@@ -153,12 +154,32 @@ describe('seriesHref', () => {
   })
 })
 
+const CLOSED = {
+  visibility: 'private' as const,
+  locationVisible: false,
+  descriptionVisible: false,
+  details: [],
+}
+
 describe('buildSeriesLinks', () => {
   it('maps each series id to its words and link', () => {
     expect(
       buildSeriesLinks([
-        { ...weekly([MON, WED, FRI]), timeZone: 'Asia/Tokyo', startMinutes: NINE, id: 's-1' },
-        { ...BASE, freq: 'daily', timeZone: 'Europe/Berlin', startMinutes: NINE, id: 's-2' },
+        {
+          ...weekly([MON, WED, FRI]),
+          timeZone: 'Asia/Tokyo',
+          ...CLOSED,
+          startMinutes: NINE,
+          id: 's-1',
+        },
+        {
+          ...BASE,
+          freq: 'daily',
+          timeZone: 'Europe/Berlin',
+          ...CLOSED,
+          startMinutes: NINE,
+          id: 's-2',
+        },
       ]),
     ).toEqual({
       's-1': {
@@ -171,6 +192,7 @@ describe('buildSeriesLinks', () => {
           { weekday: WED, slot: 0, startMinutes: NINE },
           { weekday: FRI, slot: 0, startMinutes: NINE },
         ],
+        sharing: CLOSED,
       },
       's-2': {
         pattern: 'Every day',
@@ -182,15 +204,53 @@ describe('buildSeriesLinks', () => {
           slot: 0,
           startMinutes: NINE,
         })),
+        sharing: CLOSED,
       },
+    })
+  })
+
+  it('carries what the series shares, its own blocks by id with no text of theirs', () => {
+    const details: Sharing['details'] = [
+      { id: 'n1', kind: 'note', text: 'Bring chalk', shared: true },
+      { id: 'n2', kind: 'note', text: 'Water', shared: false },
+    ]
+    const links = buildSeriesLinks([
+      {
+        ...weekly([MON, TUE]),
+        dayVariants: [
+          { weekday: MON, details: [{ id: 'n9', kind: 'note', text: 'Rope', shared: true }] },
+        ],
+        visibility: 'friends',
+        locationVisible: true,
+        descriptionVisible: false,
+        details,
+        startMinutes: NINE,
+        id: 's-1',
+      },
+    ])
+
+    expect(links['s-1']!.sharing).toEqual({
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: false,
+      details: [
+        { id: 'n1', shared: true },
+        { id: 'n2', shared: false },
+      ],
     })
   })
 
   it('says whether a series has per-day variants, read from the list it already has', () => {
     expect(
       buildSeriesLinks([
-        { ...weekly([MON, TUE]), dayVariants: [{ weekday: MON }], startMinutes: NINE, id: 's-1' },
-        { ...weekly([MON, TUE]), dayVariants: [], startMinutes: NINE, id: 's-2' },
+        {
+          ...weekly([MON, TUE]),
+          dayVariants: [{ weekday: MON }],
+          ...CLOSED,
+          startMinutes: NINE,
+          id: 's-1',
+        },
+        { ...weekly([MON, TUE]), dayVariants: [], ...CLOSED, startMinutes: NINE, id: 's-2' },
       ]),
     ).toEqual({
       's-1': expect.objectContaining({ pattern: 'Mon, Tue: 1 variant', hasVariants: true }),
@@ -202,8 +262,8 @@ describe('buildSeriesLinks', () => {
   // UTC when it has none (`DEFAULT_TIME_ZONE`), never the browser's.
   it('carries the series zone, UTC when it has none', () => {
     const links = buildSeriesLinks([
-      { ...weekly([MON]), timeZone: null, startMinutes: NINE, id: 's-1' },
-      { ...weekly([MON]), startMinutes: NINE, id: 's-2' },
+      { ...weekly([MON]), timeZone: null, ...CLOSED, startMinutes: NINE, id: 's-1' },
+      { ...weekly([MON]), ...CLOSED, startMinutes: NINE, id: 's-2' },
     ])
     expect(links['s-1']!.timeZone).toBe('UTC')
     expect(links['s-2']!.timeZone).toBe('UTC')
@@ -214,10 +274,18 @@ describe('buildSeriesLinks', () => {
   // one, and none for a monthly or yearly series or a weekly one with none.
   it('lists a time for each weekday the rule generates on, none outside weekly and daily', () => {
     const links = buildSeriesLinks([
-      { ...weekly([FRI, MON]), startMinutes: NINE, id: 's-1' },
-      { ...weekly(null), startMinutes: NINE, id: 's-2' },
-      { ...BASE, freq: 'monthly', dayOfMonth: 3, startMinutes: NINE, id: 's-3' },
-      { ...BASE, freq: 'yearly', month: 3, dayOfMonth: 5, startMinutes: NINE, id: 's-4' },
+      { ...weekly([FRI, MON]), ...CLOSED, startMinutes: NINE, id: 's-1' },
+      { ...weekly(null), ...CLOSED, startMinutes: NINE, id: 's-2' },
+      { ...BASE, freq: 'monthly', dayOfMonth: 3, ...CLOSED, startMinutes: NINE, id: 's-3' },
+      {
+        ...BASE,
+        freq: 'yearly',
+        month: 3,
+        dayOfMonth: 5,
+        ...CLOSED,
+        startMinutes: NINE,
+        id: 's-4',
+      },
     ])
     expect(links['s-1']!.times.map(({ weekday }) => weekday)).toEqual([MON, FRI])
     expect(links['s-2']!.times).toEqual([])
@@ -230,6 +298,7 @@ describe('buildSeriesLinks', () => {
     const links = buildSeriesLinks([
       {
         ...weekly([MON, TUE]),
+        ...CLOSED,
         startMinutes: NINE,
         slots: [
           { slot: 2, startMinutes: 1080, durationMin: 30 },
@@ -304,7 +373,7 @@ describe('describeSeriesPattern: several times a day', () => {
   })
 
   it('writes the calendar’s links in the viewer’s clock', () => {
-    const links = buildSeriesLinks([{ ...twice, id: 's' }], { use24h: false })
+    const links = buildSeriesLinks([{ ...twice, ...CLOSED, id: 's' }], { use24h: false })
     expect(links['s']!.pattern).toBe('Mon, Wed at 9:00 AM, 12:00 PM, 6:00 PM (Mon)')
   })
 })

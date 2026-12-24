@@ -27,10 +27,13 @@ const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhereDe
 const mockBatch = vi.hoisted(() => vi.fn((statements: unknown[]) => Promise.all(statements)))
 const mockOffset = vi.hoisted(() => vi.fn().mockReturnValue({}))
 const mockFor = vi.hoisted(() => vi.fn().mockResolvedValue([{ id: 'user-123' }]))
+// pushDeviceStatus' one read: which rows it joins is the SQL's (the same pg test).
+const mockStatusRows = vi.hoisted(() => vi.fn())
 const mockSelect = vi.hoisted(() =>
   vi.fn().mockReturnValue({
     from: () => ({
       where: () => ({ for: mockFor, orderBy: () => ({ offset: mockOffset }) }),
+      leftJoin: () => ({ leftJoin: () => ({ where: mockStatusRows }) }),
     }),
   }),
 )
@@ -43,14 +46,18 @@ vi.mock('@/auth', () => ({
 vi.mock('@/db', () => ({
   db: { insert: mockInsert, delete: mockDelete, select: mockSelect, batch: mockBatch },
 }))
-vi.mock('@/db/schema', () => ({ pushSubscriptions: {}, users: {} }))
+vi.mock('@/db/schema', () => ({ calendarPrefs: {}, pushSubscriptions: {}, users: {} }))
 vi.mock('@/lib/logger', () => ({ logger }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
 
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { MAX_PUSH_DEVICES } from '@/lib/schemas/push-subscription'
 import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
-import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
+import {
+  pushDeviceStatus,
+  subscribeToPush,
+  unsubscribeFromPush,
+} from '@/server/actions/push-subscriptions'
 
 const validSub = {
   endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
@@ -61,6 +68,7 @@ const validSub = {
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(checkRateLimit).mockResolvedValue('ok')
+  mockStatusRows.mockResolvedValue([{ deviceId: 'ps-1', remindersEnabled: true }])
 })
 
 describe('subscribeToPush', () => {
@@ -165,11 +173,41 @@ describe('unsubscribeFromPush', () => {
   })
 })
 
+describe('pushDeviceStatus', () => {
+  it.each([
+    ['a saved device, reminders on', { deviceId: 'ps-1', remindersEnabled: true }, true, true],
+    ['a saved device, reminders off', { deviceId: 'ps-1', remindersEnabled: false }, true, false],
+    ['no saved row, reminders on', { deviceId: null, remindersEnabled: true }, false, true],
+    ['neither row', { deviceId: null, remindersEnabled: null }, false, false],
+  ])('answers %s with two flags and nothing else', async (_name, row, saved, remindersEnabled) => {
+    mockStatusRows.mockResolvedValue([row])
+    expect(await pushDeviceStatus(validSub.endpoint)).toEqual({ data: { saved, remindersEnabled } })
+  })
+
+  it('answers not saved for an account with no row', async () => {
+    mockStatusRows.mockResolvedValue([])
+    expect(await pushDeviceStatus(validSub.endpoint)).toEqual({
+      data: { saved: false, remindersEnabled: false },
+    })
+  })
+
+  it.each([
+    ['a malformed endpoint', 'not-a-url'],
+    ['something that is not a string', { endpoint: validSub.endpoint }],
+  ])('refuses %s without a query', async (_name, input) => {
+    const result = await pushDeviceStatus(input)
+    expect(result).toHaveProperty('error')
+    expect(result).not.toEqual({ error: 'Too many requests' })
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+})
+
 const ENDPOINT = 'https://fcm.googleapis.com/fcm/send/abc'
 
 describe.each([
   ['subscribeToPush', () => subscribeToPush(validSub)],
   ['unsubscribeFromPush', () => unsubscribeFromPush(ENDPOINT)],
+  ['pushDeviceStatus', () => pushDeviceStatus(ENDPOINT)],
 ])('%s rate limiting', (_name, call) => {
   it('refuses a signed-out caller before the limiter or any query', async () => {
     const { auth } = await import('@/auth')
@@ -188,6 +226,7 @@ describe.each([
     expect(await call()).toEqual({ error: 'Too many requests' })
     expect(mockInsert).not.toHaveBeenCalled()
     expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 
   it('refuses only a limited caller: an unreachable limiter still lets the call through', async () => {
@@ -205,5 +244,10 @@ describe('the limiter runs before the input is parsed', () => {
   it('unsubscribeFromPush answers Too many requests to a limited caller with bad input', async () => {
     vi.mocked(checkRateLimit).mockResolvedValue('limited')
     expect(await unsubscribeFromPush('not-a-url')).toEqual({ error: 'Too many requests' })
+  })
+
+  it('pushDeviceStatus answers Too many requests to a limited caller with bad input', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue('limited')
+    expect(await pushDeviceStatus('not-a-url')).toEqual({ error: 'Too many requests' })
   })
 })

@@ -11,6 +11,7 @@
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, inArray, isNotNull, lt, or } from 'drizzle-orm'
+import { dropMarks } from '@/lib/edited-marks'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { mergeRoots } from '@/lib/series-merge'
@@ -153,6 +154,13 @@ export interface GenerationOptions {
    */
   readonly skipLocalDays?: ReadonlySet<string>
   /**
+   * A Google rebuild's kept rows (`newZoneKeptSlots`, src/server/google-import/plan.ts),
+   * each holding its own time of its local day: no second occurrence of that
+   * time is made there, whatever its start, and the day's other times still are
+   * (cybond-specs#58).
+   */
+  readonly keptSlotStarts?: readonly KeptSlotStart[]
+  /**
    * A weekday-scoped rule edit (cybond-specs#46): only this weekday's days
    * (0 = Sunday, in the series' zone) are planned; the rest keep their rows.
    */
@@ -266,7 +274,7 @@ function planFromRows(
   // An all-day row with no span to hold takes its whole local day; a timed one
   // its slot of it.
   const keptStartAts: Date[] = []
-  const keptSlotStarts: KeptSlotStart[] = []
+  const keptSlotStarts: KeptSlotStart[] = [...(options.keptSlotStarts ?? [])]
   const holdDay = (row: Omit<WindowRow, 'fixed' | 'status' | 'checkedIn'>, startAt: Date): void => {
     if (row.allDay) keptStartAts.push(startAt)
     else keptSlotStarts.push(keptSlotStart(series, row, startAt))
@@ -317,11 +325,12 @@ function planFromRows(
   // pre-migration value stamps [] and is reported once.
   // Each variant's own list the same way, once per variant (cybond-specs#46);
   // a variant without one takes the series' list.
-  const details = parseStoredDetails(series.details, 'series')
+  // No mark goes along: a new session is nobody's own edit yet.
+  const details = dropMarks(parseStoredDetails(series.details, 'series'))
   const dayVariants = series.dayVariants.map((variant) =>
     variant.details === undefined
       ? variant
-      : { ...variant, details: parseStoredDetails(variant.details, 'series') },
+      : { ...variant, details: dropMarks(parseStoredDetails(variant.details, 'series')) },
   )
   const seeds = generateSeriesSeeds({
     series: { ...series, details, dayVariants },
@@ -434,8 +443,15 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
  * (cybond-specs#53): one read of the series, one of all their rows in the
  * window (after the series read, so an edit in between stamps the row the
  * guard compares), and one guarded statement of each kind for all of them.
+ *
+ * `beforeInsert` runs once before the write, and only when there are
+ * occurrences to add: a page read starts this sweep with no rate limiter in
+ * front, so its caller notes the activity here (src/lib/reminder-activity.ts).
  */
-export async function generateEvents(userId: string): Promise<number> {
+export async function generateEvents(
+  userId: string,
+  beforeInsert?: () => Promise<void>,
+): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
@@ -458,6 +474,7 @@ export async function generateEvents(userId: string): Promise<number> {
     writes.push({ series, plan })
   }
 
+  if (writes.some(({ plan }) => plan.rows.length > 0)) await beforeInsert?.()
   const results = await writeGuardedGenerations(writes)
   let total = 0
   results.forEach((written, index) => {

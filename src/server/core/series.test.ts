@@ -123,16 +123,26 @@ vi.mock('@/db/schema', () => ({
     durationMin: 'eventSeries.durationMin',
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
+    visibility: 'eventSeries.visibility',
+    locationVisible: 'eventSeries.locationVisible',
+    descriptionVisible: 'eventSeries.descriptionVisible',
+    details: 'eventSeries.details',
     dayVariants: 'eventSeries.dayVariants',
     slots: 'eventSeries.slots',
     mergedIntoId: 'eventSeries.mergedIntoId',
   },
 }))
 
+vi.mock('@/server/core/series-merge-sharing', () => ({
+  sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+}))
+
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
@@ -168,6 +178,7 @@ import {
   rebuildSeriesWeekday,
   updateSeriesFor,
 } from '@/server/core/series'
+import { resolveSharingFor } from '@/server/sharing-defaults'
 
 const USER_B = 'user-b'
 const SERIES_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -396,6 +407,27 @@ describe('createDaySeriesFor', () => {
       generatedThrough: until,
       startsAt: new Date('2026-01-05T14:00:00.000Z'),
     })
+  })
+
+  it('resolves the sharing it is given and plans the row and its events with it', async () => {
+    vi.mocked(resolveSharingFor).mockImplementationOnce(async (_userId, input) => ({
+      visibility: input.visibility ?? 'private',
+      locationVisible: input.locationVisible ?? false,
+      descriptionVisible: input.descriptionVisible ?? false,
+    }))
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    const sharing = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+
+    await createDaySeriesFor(USER_B, { ...DAY_SERIES, ...sharing })
+
+    expect(resolveSharingFor).toHaveBeenLastCalledWith(USER_B, expect.objectContaining(sharing))
+    expect(insertedSeries()).toMatchObject(sharing)
+    // The events are generated from this row.
+    expect(mockPlanSeriesGeneration).toHaveBeenLastCalledWith(
+      expect.objectContaining(sharing),
+      expect.any(Date),
+      expect.anything(),
+    )
   })
 })
 
@@ -868,6 +900,16 @@ describe('updateSeriesFor', () => {
             { op: 'eq', col: 'eventSeries.slots', val: [] },
           ],
         },
+        // The planned rows take the sharing read with it.
+        {
+          op: 'and',
+          args: [
+            { op: 'eq', col: 'eventSeries.visibility', val: 'private' },
+            { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+            { op: 'eq', col: 'eventSeries.descriptionVisible', val: false },
+            { op: 'eq', col: 'eventSeries.details', val: [] },
+          ],
+        },
       ],
     })
     // Right after the series row, before any occurrence write: the series row
@@ -1022,12 +1064,15 @@ describe('updateSeriesFor', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('refuses a raw offset sent as the new zone', async () => {
-    // Refused by the input parse, before the stored row is read.
-    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: '-0500' })
+  it('keeps the stored zone when one is sent, and rebuilds nothing for it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-    expect(result).toHaveProperty('error')
-    expect(mockUpdate).not.toHaveBeenCalled()
+    const sent = { id: SERIES_ID, title: 'Swim', timeZone: 'Asia/Tokyo' }
+    expect(await updateSeriesFor(USER_B, sent)).toHaveProperty('data')
+
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('timeZone')
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
   // #934: a monthly series stays monthly while its mode switches, so `freq` is
@@ -1245,6 +1290,29 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     // The series row and its commit point (#922): no occurrence write.
     expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
     expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the stored details of a weekday sent with keepDetails, never the key itself', async () => {
+    const details = [{ id: 'n1', kind: 'note', text: 'Chalk', shared: false }]
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs', details }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [
+        { weekday: 1, title: 'Hills', details: [], keepDetails: true },
+        { weekday: 3, title: 'Arms', keepDetails: true },
+      ],
+    })
+
+    expect(result).toHaveProperty('data')
+    const set = mockUpdateSet.mock.calls[0]![0] as { readonly dayVariants: unknown }
+    expect(set.dayVariants).toStrictEqual([
+      { weekday: 1, title: 'Hills', details },
+      { weekday: 3, title: 'Arms' },
+    ])
   })
 
   it('one weekday’s new time rebuilds that weekday alone, in the series’ zone', async () => {
@@ -2237,28 +2305,19 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     })
   })
 
-  it('keys the skipped slots by their day in the zone they stand in, not the edited one (#518)', async () => {
-    // 03:00 UTC on Mar 4 is 22:00 on Mar 3 in New York, and 12:00 on Mar 4 in Tokyo.
+  it('plans the rebuild, and keys the skipped slots by their day, in the series’ own zone (#518)', async () => {
+    // 03:00 UTC on Mar 4 is 22:00 on Mar 3 in New York.
     const slots = new Set([Date.parse('2026-03-04T03:00:00.000Z')])
     mockImportedSkipSlots.mockResolvedValueOnce(new Map([[SERIES_ID, slots]]))
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
-    const options = mockPlanSeriesGeneration.mock.calls[0]![3]
+    const [series, , , options] = mockPlanSeriesGeneration.mock.calls[0]!
+    expect(series).toMatchObject({ timeZone: 'America/New_York' })
     expect(options.skipLocalDays).toEqual(localDayKeys('America/New_York', slots))
-    expect(options.skipLocalDays).not.toEqual(localDayKeys('Asia/Tokyo', slots))
-  })
-
-  it('plans the rebuild in the edited zone (#518)', async () => {
-    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
-
-    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
-
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ timeZone: 'Asia/Tokyo' }))
-    expect(mockPlanSeriesGeneration.mock.calls[0]![0]).toMatchObject({ timeZone: 'Asia/Tokyo' })
+    expect(options.skipLocalDays).not.toEqual(localDayKeys('UTC', slots))
   })
 
   it('plans with the instants of the linked events its DELETE keeps, read for this user and series', async () => {
@@ -2730,7 +2789,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
 
     expect(result).toEqual({ data: seriesRow({ tracked: true }) })
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
@@ -2761,7 +2820,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true, tracked: true })
 
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, FUTURE_PENDING_OF_B)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(3, { tracked: true, updatedAt: expect.any(Date) })
@@ -2833,7 +2892,7 @@ describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
 
     expect(result).toEqual({ data: seriesRow({ fixed: true }) })
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
@@ -2853,7 +2912,7 @@ describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
     const result = await fixedSave()
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    // The batch's own two statements only: no third, reverting UPDATE.
+    // The batch's own two UPDATEs only: no third, reverting one.
     expect(mockUpdateSet).toHaveBeenCalledTimes(2)
     expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
@@ -2928,6 +2987,22 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
       },
     ],
   }
+  /** The same, for a write of the variants: the sharing as read too. */
+  const GUARDED_BY_SHARING_AS_READ = {
+    op: 'and',
+    args: [
+      ...GUARDED_BY_RULE_AS_READ.args,
+      {
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'eventSeries.visibility', val: 'private' },
+          { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+          { op: 'eq', col: 'eventSeries.descriptionVisible', val: false },
+          { op: 'eq', col: 'eventSeries.details', val: [] },
+        ],
+      },
+    ],
+  }
   /** The commit point's select: the series row, dividing by zero unless this transaction wrote it. */
   const HELD = {
     held: {
@@ -2961,7 +3036,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     ['fixed', { fixed: true }],
     ['reminder', { remindMinutesBefore: 30 }],
     ['tracked', { tracked: true }],
-  ])('a %s save carries with no rule column and no commit point', async (_save, change) => {
+  ])('a %s save carries with no rule column, behind the commit point', async (_save, change) => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
 
@@ -2970,8 +3045,9 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow(change) })
     expect(ruleColumnsWritten()).toEqual([])
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
-    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockSelect).toHaveBeenLastCalledWith(HELD)
+    expect(mockSelect).toHaveBeenCalledTimes(2)
   })
 
   it('a variant change is written only while the series holds the rule it read, its commit point next', async () => {
@@ -2984,7 +3060,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow() })
     expect(ruleColumnsWritten()).toEqual(['dayVariants'])
     expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining({ dayVariants }))
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_RULE_AS_READ)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_SHARING_AS_READ)
     const [sent] = mockBatch.mock.calls[0]!
     expect(sent).toHaveLength(2)
     expect(sent[1]).toBe(mockSelectWhere.mock.results[1]!.value)
@@ -3028,6 +3104,59 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
       'Series occurrences update failed',
     )
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesFor: sharing changes reach the series’ sessions', () => {
+  const SHARED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [{ id: 'n1', kind: 'note', text: 'Bring a towel', shared: true }],
+  }
+
+  it.each([
+    ['a stricter level', { visibility: 'busy' }],
+    ['the location switched off', { locationVisible: false }],
+    ['the description switched off', { descriptionVisible: false }],
+    ['a block switched off', { details: [{ ...SHARED.details[0]!, shared: false }] }],
+  ])(
+    '%s alone goes in ONE batch with the series row, which is written first',
+    async (_, change) => {
+      const updated = seriesRow({ ...SHARED, ...change })
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+      expect(mockUpdate).toHaveBeenCalledWith(events)
+    },
+  )
+
+  it('a stricter level saved with a new time is written to the sessions in the rebuild’s batch', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ ...SHARED, startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, visibility: 'busy' })
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenCalledWith(events)
+  })
+
+  it('a save that only shares more writes the series row, then its upcoming sessions once', async () => {
+    const change = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+    expect(result).toEqual({ data: seriesRow(change) })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockUpdate.mock.calls).toEqual([[eventSeries], [events]])
   })
 })
 

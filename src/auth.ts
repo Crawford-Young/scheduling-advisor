@@ -1,33 +1,23 @@
 import { cache } from 'react'
 import NextAuth from 'next-auth'
 import Google from 'next-auth/providers/google'
-import { DrizzleAdapter } from '@auth/drizzle-adapter'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { accounts, sessions, users, verificationTokens } from '@/db/schema'
+import { users } from '@/db/schema'
 import { env } from '@/env'
 import { createAuthLogger } from '@/lib/auth-logger'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
-import { encryptAccountTokenFields, syncGoogleAccount } from '@/lib/google-account-sync'
+import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { logger } from '@/lib/logger'
+import { authAdapter } from '@/server/auth-adapter'
 import { grantCompIfListed, parseCompedEmails } from '@/server/comped-accounts'
 import { assignDefaultUsername } from '@/server/default-username'
 import { grantSignupPromotions, healPromotionGrants } from '@/server/promotions'
 
 const compedEmails = parseCompedEmails(env.COMPED_EMAILS)
 
-const baseAdapter = DrizzleAdapter(db, {
-  usersTable: users,
-  accountsTable: accounts,
-  sessionsTable: sessions,
-  verificationTokensTable: verificationTokens,
-})
-
 const nextAuth = NextAuth({
-  adapter: {
-    ...baseAdapter,
-    linkAccount: (account) => baseAdapter.linkAccount!(encryptAccountTokenFields(account)),
-  },
+  adapter: authAdapter,
   providers: [
     Google({
       clientId: env.AUTH_GOOGLE_ID,
