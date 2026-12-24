@@ -18,7 +18,7 @@ import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
 import { deleteAccount } from '@/server/account-delete/delete-account'
 import { resetDatabase } from '../e2e/support/database'
-import { restoreFetch } from './support/race'
+import { restoreFetch, statementsOf } from './support/race'
 
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 /** What Google says of a token that ran out, too. */
@@ -44,7 +44,7 @@ const REDIS_ANSWERS: Readonly<Record<RedisState, (batch: Batch) => Promise<Respo
 }
 
 let revoked: string[] = []
-let googleAnswer: (token: string) => Response
+let googleAnswer: (token: string) => Response | Promise<Response>
 
 function answerWith(redis: RedisState): void {
   const send = globalThis.fetch
@@ -57,6 +57,17 @@ function answerWith(redis: RedisState): void {
     }
     if (url.hostname !== 'integration.upstash.invalid') return send(input, init)
     return REDIS_ANSWERS[redis](JSON.parse(String(init?.body)) as Batch)
+  }
+}
+
+/** Loses the connection to Postgres just as the account's own row is deleted. */
+function failTheDelete(): void {
+  const send = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    if (statementsOf(init).some((sql) => sql.includes('DELETE FROM users'))) {
+      throw new TypeError('fetch failed')
+    }
+    return send(input, init)
   }
 }
 
@@ -143,6 +154,39 @@ describe('ending what a deleted person allowed at Google', () => {
       expect(await isGone(ada)).toBe(true)
     },
   )
+
+  it('keeps the tokens and revokes nothing when the delete itself fails', async () => {
+    const ada = await seedUser()
+    await connect(ada.id, 'google-kept-connection')
+    await signIn(ada.id, 'google-kept-sign-in', { refresh: encryptToken('kept') })
+    const readTokens = async (): Promise<unknown> => [
+      await db.select().from(connections).where(eq(connections.userId, ada.id)),
+      await db.select().from(accounts).where(eq(accounts.userId, ada.id)),
+    ]
+    const before = await readTokens()
+    answerWith('up')
+    failTheDelete()
+    await expect(remove(ada)).resolves.toEqual({ status: 'not_deleted', subscriptionEnded: false })
+    expect(revoked).toEqual([])
+    restoreFetch()
+    expect(await isGone(ada)).toBe(false)
+    expect(await readTokens()).toEqual(before)
+  })
+
+  it('deletes the account and says what is left when the revoke fails after it', async () => {
+    const ada = await seedUser()
+    await connect(ada.id, 'google-unrevoked')
+    let wasGone = false
+    googleAnswer = async () => {
+      wasGone = await isGone(ada)
+      return new Response(null, { status: 503 })
+    }
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED_BUT_LISTED)
+    expect(revoked).toEqual([`calendar-${ada.id}`])
+    expect(wasGone).toBe(true)
+    expect(await isGone(ada)).toBe(true)
+  })
 
   it('leaves a Google account someone else still uses, until they are deleted too', async () => {
     const [ada, ben] = [await seedUser(), await seedUser()]
