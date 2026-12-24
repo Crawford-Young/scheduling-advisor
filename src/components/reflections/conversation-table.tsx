@@ -177,7 +177,9 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                   {row.title ?? UNTITLED}
                 </Link>
               </TableCell>
-              <TableCell className="whitespace-nowrap">{formatDate(row.updatedAt)}</TableCell>
+              <TableCell className="whitespace-nowrap tabular-nums sm:font-mono">
+                {formatDate(row.updatedAt)}
+              </TableCell>
               {/* w-full + max-w-0: Preview takes the free width and truncates in it. */}
               <TableCell className="text-muted-foreground hidden w-full max-w-0 truncate md:table-cell">
                 {row.lastMessagePreview || '—'}

@@ -2,6 +2,7 @@ import { db } from '@/db'
 import { events, users } from '@/db/schema'
 import { getFriendshipBetween } from '@/server/queries/friends'
 import { and, eq, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
+import { dropMarks } from '@/lib/edited-marks'
 import { reportMessage } from '@/lib/report-error'
 import { escapeLikePattern } from '@/lib/sql-like'
 import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -224,7 +225,8 @@ function toSharedBlock(block: DetailBlock): SharedDetailBlock | null {
 }
 
 function toSharedBlocks(blocks: readonly DetailBlock[]): SharedDetailBlock[] {
-  return blocks.flatMap((block) => {
+  // Whether a person set an item by hand is the owner's alone.
+  return dropMarks(blocks).flatMap((block) => {
     const shared = toSharedBlock(block)
     return shared === null ? [] : [shared]
   })

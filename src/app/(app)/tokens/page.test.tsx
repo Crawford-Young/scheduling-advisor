@@ -331,6 +331,9 @@ describe('TokensPage', () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByText(/no token transactions yet/i)).toBeInTheDocument()
+    expect(screen.getByText(/no token transactions yet/i).previousElementSibling?.tagName).toBe(
+      'svg',
+    )
   })
 
   it('redirects to /login when not authenticated', async () => {

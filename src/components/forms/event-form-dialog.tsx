@@ -37,6 +37,8 @@ import {
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
+import { loosensSharing } from '@/lib/sharing-strictness'
+import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
@@ -845,6 +847,16 @@ export function EventFormDialog({
   const [details, setDetails] = React.useState<readonly DetailBlock[]>(
     () => initialValues?.details ?? [],
   )
+  // Captured once, like `seeded`: a refresh behind the open form (a check-in moving the
+  // plan on) would otherwise read as an edit and send the list the form opened with.
+  const [storedDetails] = React.useState<readonly DetailBlock[]>(() => baseline?.details ?? [])
+  // The sharing the form opened with. Read by a series edit alone, which opens on the stored row.
+  const [openedSharing] = React.useState(() => ({
+    visibility,
+    locationVisible,
+    descriptionVisible,
+    details: storedDetails,
+  }))
   const [detailsError, setDetailsError] = React.useState<DetailsEditorError | null>(null)
   const errorCountRef = React.useRef(0)
 
@@ -985,6 +997,7 @@ export function EventFormDialog({
   const colorLabelId = React.useId()
   const blockedReasonId = React.useId()
   const keptFixedLineId = React.useId()
+  const staysPrivateLineId = React.useId()
   const timeErrorId = React.useId()
   const nextDayHintId = React.useId()
 
@@ -1062,6 +1075,10 @@ export function EventFormDialog({
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
   const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount) : null
+  // What the save opens on the series, "Per day" aside: it edits no block's Shared.
+  const opensSeries =
+    isSeriesEdit &&
+    loosensSharing(openedSharing, { visibility, locationVisible, descriptionVisible, details })
 
   /**
    * The listed days' edits into the full list, in weekday order: a day off the
@@ -1074,9 +1091,13 @@ export function EventFormDialog({
       ),
     )
   }
-  // The footer notes Save is described by: the kept line, then the blocking reason.
+  // The footer notes Save is described by, as they show: the two lines, then the blocking reason.
   const footerNoteIds =
-    [keptLine !== null ? keptFixedLineId : null, blockedReason !== null ? blockedReasonId : null]
+    [
+      keptLine !== null ? keptFixedLineId : null,
+      opensSeries ? staysPrivateLineId : null,
+      blockedReason !== null ? blockedReasonId : null,
+    ]
       .filter((id) => id !== null)
       .join(' ') || undefined
 
@@ -1185,9 +1206,7 @@ export function EventFormDialog({
       ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
       ...(variantsChanged ? { dayVariants: savedVariants } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
-      ...(isEdit && sameDetails(savedDetails, baseline?.details ?? [])
-        ? {}
-        : { details: savedDetails }),
+      ...(isEdit && sameDetails(savedDetails, storedDetails) ? {} : { details: savedDetails }),
     })
   }
 
@@ -1212,8 +1231,9 @@ export function EventFormDialog({
       // buttons touched on phones): the reason first, then the buttons, 12px
       // apart; on phones Save stacks over Cancel 8px apart, and from sm up the
       // reason takes the left and centres on the buttons' 40px line.
-      // A series edit adds the kept-fixed line above the reason (#285). Its
-      // status region is always mounted, empty until the count arrives, so
+      // A series edit adds the kept-fixed line (#285) and, while its fields share
+      // more than the series does, what stays private, above the reason. Their
+      // status regions are always mounted, empty until there is a line, so
       // while the notes column is empty it takes back the 12px the stacked
       // phone footer's gap would still give it.
       footer={({ formId: dialogFormId, isPending: pending, close }) => (
@@ -1226,14 +1246,14 @@ export function EventFormDialog({
               )}
             >
               {isSeriesEdit && (
-                <p
-                  id={keptFixedLineId}
-                  role="status"
-                  data-testid="kept-fixed-line"
-                  className="text-muted-foreground text-sm"
-                >
-                  {keptLine !== null && <span>{keptLine}</span>}
-                </p>
+                <div className="text-muted-foreground text-sm">
+                  <p id={keptFixedLineId} role="status" data-testid="kept-fixed-line">
+                    {keptLine !== null && <span>{keptLine}</span>}
+                  </p>
+                  <p id={staysPrivateLineId} role="status" data-testid="stays-private-line">
+                    {opensSeries && <span>{STAYS_PRIVATE_LINE}</span>}
+                  </p>
+                </div>
               )}
               {blockedReason !== null && (
                 <p id={blockedReasonId} className="text-muted-foreground text-sm">

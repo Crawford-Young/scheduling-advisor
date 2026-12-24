@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 19, 2026'
+const EFFECTIVE_DATE = 'December 22, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -156,18 +156,31 @@ export default function PrivacyPage(): React.JSX.Element {
               are stored as your own Cybond events, set to private, so friends and visitors to your
               profile do not see them unless you change an event&apos;s visibility yourself. When
               you send Cy a message, your events for the current week (title, start time, whether
-              each is fixed or completed, and a summary of any details you added) and up to 20 of
-              your repeating series (title, repeat pattern, time, length, and end date, ended ones
-              too), including any imported from Google Calendar, are sent to Anthropic, the AI
-              provider that runs Cy, so Cy can answer with your schedule in view. When Cy looks up
-              your schedule, the events it reads also include their end time, location and
-              description. If you connect an app to your Cybond account yourself, it can read,
-              change, and delete your events, imported ones included, within the permissions you
-              give it; you can see and remove those apps under Connected apps in Settings. Google
-              user data is not sold or used for advertising. Apart from Anthropic, apps you connect
-              yourself, and the providers that host Cybond&apos;s servers and database, your Google
-              Calendar data is not sent to anyone else, except to comply with the law or as part of
-              a merger or acquisition with notice to you.
+              each is fixed or completed, and a summary of any details you added), up to 20 of your
+              habits (title, repeat pattern, time, length, end date, weekly target, and how many
+              times you did it this week), and up to 20 of your other repeating series (title,
+              repeat pattern, time, length, and end date), ended ones too, are sent to Anthropic,
+              the AI provider that runs Cy, so Cy can answer with your schedule in view. Events and
+              repeating series imported from Google Calendar are left out of that. They are still
+              sent to Anthropic when Cy looks up your schedule or habits to answer you, and when you
+              send Cy a message that names them, including one Cybond writes for you, such as a
+              reflection on your day, a request for a session plan, or your answer on a card where
+              Cy suggests a change. The recent messages of a chat, yours and Cy&apos;s, are sent
+              again with each new message in it. Some imported events and repeating series can stay
+              in Cybond after their link to Google is gone. Cybond then treats them as ones you
+              added yourself, so they can be sent like the rest. This can happen when you delete an
+              imported repeating series or end it early, when you disconnect and remove imported
+              events (a repeating series keeps its own record, which can be sent with each message),
+              or when a repeating event in Google ends, stops repeating, or is changed to a
+              different kind of repeat. The same goes for any copy or template you make from an
+              imported event. When Cy looks up your schedule, the events it reads also include their
+              end time, location and description. If you connect an app to your Cybond account
+              yourself, it can read, change, and delete your events, imported ones included, within
+              the permissions you give it; you can see and remove those apps under Connected apps in
+              Settings. Google user data is not sold or used for advertising. Apart from Anthropic,
+              apps you connect yourself, and the providers that host Cybond&apos;s servers and
+              database, your Google Calendar data is not sent to anyone else, except to comply with
+              the law or as part of a merger or acquisition with notice to you.
             </li>
             <li>
               <strong className="text-foreground">Storage and protection.</strong> Cybond stores

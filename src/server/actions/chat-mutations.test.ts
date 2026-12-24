@@ -204,6 +204,24 @@ describe('createEvents (mass tool)', () => {
     expect(valuesArg[1]!.details).toEqual([])
   })
 
+  it('drops a mark sent on a plan item: these events are in no series', async () => {
+    const item = { id: 'sq', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [] }
+    const block = (stored: unknown) => ({
+      id: 'x1',
+      kind: 'exercise',
+      shared: false,
+      plan: { routes: [{ id: 'main', name: 'Main', items: [stored] }] },
+    })
+
+    const result = await createEvents({
+      events: [{ title: 'Legs', details: [block({ ...item, edited: true })] }],
+    })
+
+    expect(result).not.toHaveProperty('error')
+    const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(valuesArg[0]!.details).toStrictEqual([block(item)])
+  })
+
   it('rejects the whole batch when one details list is invalid, inserting nothing', async () => {
     const result = await createEvents({
       events: [

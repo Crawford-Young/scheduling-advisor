@@ -23,10 +23,11 @@ interface PwaBootstrapProps {
  * replaces the worker without waiting on the HTTP cache. Registering twice is
  * a no-op, so StrictMode's replayed effect is harmless.
  *
- * On every load it also renews a push subscription made under a rotated VAPID
- * key (#834), on any page, not only Settings. `deviceState` acts only where
- * notification permission is granted AND the browser already holds a push
- * subscription (the opt-in), and calls the server only when the key differs.
+ * On every load it also puts right a push subscription made under a rotated
+ * VAPID key (#834) or not saved for the signed-in person, on any page, not only
+ * Settings. `deviceState` acts, and calls the server, only where notification
+ * permission is granted AND the browser already holds a push subscription (the
+ * opt-in).
  */
 export function PwaBootstrap({ vapidPublicKey }: PwaBootstrapProps): null {
   const { deviceState } = usePushSubscription()

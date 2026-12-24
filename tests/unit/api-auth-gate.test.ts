@@ -78,6 +78,10 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     via: 'matcher',
     reason: 'Vercel Cron has no session; the route checks the CRON_SECRET bearer itself',
   },
+  '/api/cron/send-reminders': {
+    via: 'matcher',
+    reason: 'A scheduler has no session; the route checks the CRON_SECRET bearer itself',
+  },
 }
 
 const API_DIR = path.join(SRC, 'app', 'api')
