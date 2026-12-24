@@ -164,6 +164,11 @@ describe('GoalPage', () => {
     expect(getGoalMock).toHaveBeenCalledWith('nope')
   })
 
+  it('breaks a long unbroken measure name anywhere', async () => {
+    await renderPage()
+    expect(screen.getByRole('heading', { level: 2, name: 'Distance' })).toHaveClass('wrap-anywhere')
+  })
+
   it('heads the page with the goal, its derived status and a way back', async () => {
     await renderPage()
     expect(getGoalMock).toHaveBeenCalledWith(GOAL_ID)

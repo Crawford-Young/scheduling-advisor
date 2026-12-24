@@ -18,6 +18,7 @@ import { FriendGoals } from '@/components/profile/friend-goals'
 import { isFriendPreview } from '@/lib/profile-preview'
 import { StaggerReveal } from '@/lib/ui'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { resolveWeekStart } from '@/lib/calendar-week-param'
 
 interface ProfilePageProps {
@@ -83,6 +84,8 @@ export default async function ProfilePage({
     ? null
     : await getFriendshipBetween(session.user.id, identity.id)
   const { view, friendshipId } = deriveFriendshipView(friendship, session.user.id)
+  // The viewer's own clock preference, never the profile owner's.
+  const prefs = await getCalendarPrefs()
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -99,7 +102,12 @@ export default async function ProfilePage({
           />
         </StaggerReveal>
         <FriendGoals goals={sharedGoals} />
-        <ProfileWeekView events={events} weekStart={weekStart} timeZone={timeZone} />
+        <ProfileWeekView
+          events={events}
+          weekStart={weekStart}
+          timeZone={timeZone}
+          use24h={prefs?.use24h ?? false}
+        />
       </div>
     </ViewTransition>
   )

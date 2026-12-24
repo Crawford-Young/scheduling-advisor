@@ -492,6 +492,9 @@ export function CalendarNavigator({
 
   const range = viewRange(view, anchor)
   const title = rangeTitle(view, anchor)
+  const narrowTitle = rangeTitle(view, anchor, true)
+  // The button's name holds whichever title shows (WCAG 2.5.3).
+  const titleName = narrowTitle === title ? title : `${title} (${narrowTitle})`
   const noun = STEP_NOUNS[view]
   const todayKey = weekParamFromDate(new Date())
   const markedDates = React.useMemo(
@@ -580,9 +583,16 @@ export function CalendarNavigator({
                     // text-* follows, and text-base's 24px lines overflow 44px.
                     'leading-tight',
                   )}
-                  aria-label={`Choose date, ${title}`}
+                  aria-label={`Choose date, ${titleName}`}
                 >
-                  {title}
+                  {narrowTitle === title ? (
+                    title
+                  ) : (
+                    <>
+                      <span className={WIDE_ONLY}>{title}</span>
+                      <span className={NARROW_ONLY}>{narrowTitle}</span>
+                    </>
+                  )}
                 </Button>
               </PopoverTrigger>
               <PopoverContent

@@ -53,17 +53,17 @@ export function FriendRow({ user, children }: FriendRowProps): React.JSX.Element
 
   return (
     <div className="hover:bg-muted/50 relative flex items-center justify-between gap-4 rounded-md px-2 py-3 transition-colors">
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <Avatar>
           {user.image !== null && (
             <AvatarImage src={user.image} alt={displayName} data-feedback-widget="" />
           )}
           <AvatarFallback>{initials}</AvatarFallback>
         </Avatar>
-        <div>
-          <p className="text-foreground text-sm font-medium">{displayName}</p>
+        <div className="min-w-0">
+          <p className="text-foreground text-sm font-medium wrap-anywhere">{displayName}</p>
           {user.username !== null && (
-            <p className="text-muted-foreground text-sm">@{user.username}</p>
+            <p className="text-muted-foreground text-sm wrap-anywhere">@{user.username}</p>
           )}
         </div>
       </div>
@@ -75,7 +75,7 @@ export function FriendRow({ user, children }: FriendRowProps): React.JSX.Element
           <span className="sr-only">View {displayName}&apos;s profile</span>
         </Link>
       )}
-      <div className="relative z-10">{children}</div>
+      <div className="relative z-10 shrink-0">{children}</div>
     </div>
   )
 }

@@ -145,7 +145,10 @@ export function LinkedHabits({
       </p>
     )
   } else if (available.length === 0) {
-    footer = <p className="text-muted-foreground text-sm">Every habit you have is linked.</p>
+    // With no habit at all, "No habits linked yet." above says it.
+    footer = links.length > 0 && (
+      <p className="text-muted-foreground text-sm">Every habit you have is linked.</p>
+    )
   } else {
     footer = (
       <form noValidate aria-label="Link a habit" onSubmit={handleSubmit} className="space-y-4">

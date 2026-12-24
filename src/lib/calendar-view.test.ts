@@ -526,6 +526,15 @@ describe('rangeTitle', () => {
     expect(rangeTitle('week', day('2027-01-01'))).toBe('Dec 31, 2026 – Jan 6, 2027')
   })
 
+  it('shortens both years for a narrow header', () => {
+    expect(rangeTitle('week', day('2026-12-28'), true)).toBe('Dec 27, ’26 – Jan 2, ’27')
+  })
+
+  it('leaves a range inside one year as it is for a narrow header', () => {
+    expect(rangeTitle('week', day('2026-12-12'), true)).toBe('Dec 11 – 17, 2026')
+    expect(rangeTitle('day', day('2026-12-09'), true)).toBe('Wed, Dec 9, 2026')
+  })
+
   it('names the month in Month view', () => {
     expect(rangeTitle('month', day('2026-12-09'))).toBe('December 2026')
   })

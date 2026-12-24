@@ -38,9 +38,15 @@ describe('localDateKey', () => {
 })
 
 describe('checkInPromptDismissedKey', () => {
-  it('carries the local date after a fixed prefix', () => {
-    expect(checkInPromptDismissedKey('2026-12-07')).toBe(
-      `${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-07`,
+  it('names one user and one local date', () => {
+    expect(checkInPromptDismissedKey('user-a', '2026-12-07')).toBe(
+      `${CHECK_IN_PROMPT_DISMISSED_PREFIX}user-a:2026-12-07`,
+    )
+  })
+
+  it('differs between two users on the same date', () => {
+    expect(checkInPromptDismissedKey('user-a', '2026-12-07')).not.toBe(
+      checkInPromptDismissedKey('user-b', '2026-12-07'),
     )
   })
 })

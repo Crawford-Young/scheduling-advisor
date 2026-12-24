@@ -1980,3 +1980,18 @@ describe('CalendarNavigator — follows the URL', () => {
     )
   })
 })
+
+describe('CalendarNavigator: a title across New Year', () => {
+  it('shows short years where narrow, full ones where wide and in the button name', () => {
+    renderNavigator({ view: 'week', date: '2026-12-31' })
+    const button = screen.getByRole('button', { name: /^Choose date/ })
+    // The name holds whichever title shows (WCAG 2.5.3).
+    expect(button).toHaveAccessibleName(
+      'Choose date, Dec 31, 2026 – Jan 6, 2027 (Dec 31, ’26 – Jan 6, ’27)',
+    )
+    expect(within(button).getByText('Dec 31, ’26 – Jan 6, ’27')).toHaveClass('@min-[43rem]:hidden')
+    expect(within(button).getByText('Dec 31, 2026 – Jan 6, 2027')).toHaveClass(
+      '@max-[43rem]:hidden',
+    )
+  })
+})

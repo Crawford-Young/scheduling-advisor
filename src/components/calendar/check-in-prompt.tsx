@@ -61,22 +61,25 @@ function serverMinute(): null {
 }
 
 /** Whether `date` was dismissed in an earlier page load; blocked storage reads as no. */
-function storedDismissal(date: string): boolean {
+function storedDismissal(userId: string, date: string): boolean {
   try {
-    return window.localStorage.getItem(checkInPromptDismissedKey(date)) !== null
+    return window.localStorage.getItem(checkInPromptDismissedKey(userId, date)) !== null
   } catch {
     return false
   }
 }
 
-/** Stores today's dismissal and drops older days'; a refused write is ignored. */
-function storeDismissal(date: string): void {
-  const key = checkInPromptDismissedKey(date)
+/** Stores today's dismissal and drops other days'; a refused write is ignored. */
+function storeDismissal(userId: string, date: string): void {
+  const key = checkInPromptDismissedKey(userId, date)
   try {
     const stale: string[] = []
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const name = window.localStorage.key(i)
-      if (name?.startsWith(CHECK_IN_PROMPT_DISMISSED_PREFIX) && name !== key) stale.push(name)
+      // Another account's dismissal of today stays: only other days are stale.
+      if (name?.startsWith(CHECK_IN_PROMPT_DISMISSED_PREFIX) && !name.endsWith(`:${date}`)) {
+        stale.push(name)
+      }
     }
     stale.forEach((name) => window.localStorage.removeItem(name))
     window.localStorage.setItem(key, DISMISSED_VALUE)
@@ -86,6 +89,8 @@ function storeDismissal(date: string): void {
 }
 
 export interface CheckInPromptProps {
+  /** The signed-in user's id (not their email): the dismissal is theirs alone. */
+  readonly userId: string
   /** The viewer's zone, the one the day check-in itself uses (the `tz` cookie). */
   readonly timeZone: string
   /** Today's events, as the server read them. */
@@ -101,6 +106,7 @@ export interface CheckInPromptProps {
 }
 
 export function CheckInPrompt({
+  userId,
   timeZone,
   events,
   checkedIn,
@@ -122,7 +128,7 @@ export function CheckInPrompt({
   if (minute === null) return null
   const now = new Date(minute * MINUTE_MS)
   const today = localDateKey(now, timeZone)
-  const dismissed = dismissedHere === today || storedDismissal(today)
+  const dismissed = dismissedHere === today || storedDismissal(userId, today)
   if (!shouldPromptCheckIn(now, timeZone, events, checkedIn, dismissed ? today : null)) return null
 
   function dismiss(): void {
@@ -131,7 +137,7 @@ export function CheckInPrompt({
     // rendered control: focus on an unrendered one is a no-op.
     const after = sectionRef.current?.nextElementSibling?.querySelectorAll<HTMLElement>(FOCUSABLE)
     const next = Array.from(after ?? []).find(isRendered)
-    storeDismissal(today)
+    storeDismissal(userId, today)
     setDismissedHere(today)
     next?.focus()
   }
