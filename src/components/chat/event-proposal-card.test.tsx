@@ -2,6 +2,7 @@ import * as React from 'react'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { axe } from 'jest-axe'
+import { ClockSettingProvider } from './clock-setting'
 import { EventProposalCard } from './event-proposal-card'
 import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { createEvent } from '@/server/actions/events'
@@ -81,10 +82,25 @@ describe('EventProposalCard', () => {
     toastErrorMock.mockReset()
   })
 
-  it('renders the title and a deterministic time label', () => {
-    render(<EventProposalCard {...baseProps()} />)
-    expect(screen.getByText('Standup')).toBeInTheDocument()
-    expect(screen.getByText('2026-06-02 · 09:00–10:00')).toBeInTheDocument()
+  describe('the day and the times', () => {
+    // The card leaves the year out of a date in this one.
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 5, 1, 12) }))
+    afterEach(() => void vi.useRealTimers())
+
+    it('renders the title, the friendly day and the times', () => {
+      render(<EventProposalCard {...baseProps()} />)
+      expect(screen.getByText('Standup')).toBeInTheDocument()
+      expect(screen.getByText('Tue, Jun 2 · 9:00 AM – 10:00 AM')).toBeInTheDocument()
+    })
+
+    it('renders the times by the 24-hour clock for a person who set it', () => {
+      render(
+        <ClockSettingProvider use24h>
+          <EventProposalCard {...baseProps()} />
+        </ClockSettingProvider>,
+      )
+      expect(screen.getByText('Tue, Jun 2 · 09:00 – 10:00')).toBeInTheDocument()
+    })
   })
 
   it('renders a description when provided', () => {
@@ -972,6 +988,9 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
   // The tool refuses these in the viewer zone the server knows (the tz cookie);
   // a browser in another zone still never sends a create that fails every time.
   describe('a one-off time the spring change skips (2027-03-14 in New York)', () => {
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 2, 1, 12) }))
+    afterEach(() => void vi.useRealTimers())
+
     function renderSkipped(start: string, end: string) {
       const props = { ...baseProps(), date: '2027-03-14', dayRange: localDayRange('2027-03-14') }
       render(<EventProposalCard {...props} start={start} end={end} />)
@@ -989,7 +1008,7 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
     it('says the start does not exist, creates nothing and offers no Confirm or Retry', async () => {
       const props = renderSkipped('02:30', '03:30')
       expect(await screen.findByRole('alert')).toHaveTextContent(
-        "02:30 doesn't exist on 2027-03-14 because the clocks change that night. " +
+        "2:30 AM doesn't exist on Sun, Mar 14 because the clocks change that night. " +
           'Deny this and ask Cy for another time.',
       )
       expect(createEventMock).not.toHaveBeenCalled()
@@ -1019,7 +1038,7 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
 
     it('names an end in the skipped hour', async () => {
       renderSkipped('01:30', '02:30')
-      expect(await screen.findByRole('alert')).toHaveTextContent(/^02:30 doesn't exist/)
+      expect(await screen.findByRole('alert')).toHaveTextContent(/^2:30 AM doesn't exist/)
       expect(createEventMock).not.toHaveBeenCalled()
     })
 

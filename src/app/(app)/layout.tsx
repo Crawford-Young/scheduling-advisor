@@ -12,8 +12,10 @@ import { SplashProvider } from '@/components/splash/splash-provider'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
 import { SignOutForm } from '@/components/layout/sign-out-form'
 import { QuoteLine } from '@/components/layout/quote-line'
+import { ClockSettingProvider } from '@/components/chat/clock-setting'
 import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
+import { getCalendarPrefsForUser } from '@/server/queries/calendar-prefs'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
@@ -53,7 +55,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
 
   // The deal is named in the chat popup's out-of-tokens note (cybond-specs#21);
   // getActiveSignupDeal never throws.
-  const [tokenBalance, signupDeal, storedTimeZone] = await Promise.all([
+  const [tokenBalance, signupDeal, storedTimeZone, prefs] = await Promise.all([
     getTokenBalance(session.user.id),
     getActiveSignupDeal(),
     // Fails soft: without the stored zone the page renders and skips the capture.
@@ -61,7 +63,13 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       reportError(error)
       return null
     }),
+    // Fails soft too: the chat cards then write their times with AM and PM.
+    getCalendarPrefsForUser(session.user.id).catch((error: unknown) => {
+      reportError(error)
+      return null
+    }),
   ])
+  const use24h = prefs?.use24h ?? false
   // Lazy path for users created before generated usernames (cybond-specs#15):
   // a null username gets one here, on the first signed-in page they open.
   const username = await ensureDefaultUsername(session.user.id)
@@ -186,7 +194,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             data-app-content
             className={`flex-[1_0_auto] p-4 sm:p-6 ${SHELL_BOTTOM_PADDING_CLASS} md:has-[[data-no-fab]]:pb-6`}
           >
-            {children}
+            <ClockSettingProvider use24h={use24h}>{children}</ClockSettingProvider>
           </div>
         </AppShell>
         <BottomTabBar
@@ -198,7 +206,9 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
           }))}
         />
       </NavProgressProvider>
-      <ChatPopup signupDeal={signupDeal} />
+      <ClockSettingProvider use24h={use24h}>
+        <ChatPopup signupDeal={signupDeal} />
+      </ClockSettingProvider>
       {/* The one-time sharing setup step (cybond-specs#8). Public pages never
           reach this layout. */}
       <SharingSetupGate userId={session.user.id} />

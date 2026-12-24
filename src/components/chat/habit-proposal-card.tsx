@@ -3,6 +3,7 @@ import * as React from 'react'
 import { ChevronDown } from 'lucide-react'
 import { Button } from '@/lib/ui'
 import { createSeries } from '@/server/actions/series'
+import { useProposalWhen } from '@/components/chat/clock-setting'
 import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
 import {
   fixedWarning,
@@ -13,7 +14,7 @@ import {
   type SeriesSlotFields,
 } from '@/components/chat/proposal-series'
 import { useWeekEvents, type DayLookup } from '@/components/chat/use-day-events'
-import { ReadOnlyPlan } from '@/components/sessions/read-only-plan'
+import { MEDICAL_LINE, ReadOnlyPlan } from '@/components/sessions/read-only-plan'
 import { habitCardSummary } from '@/lib/chat/card-signal'
 import { localDayRange } from '@/lib/chat/day-range'
 import { summarizeDetailBlock } from '@/lib/chat/detail-summary'
@@ -25,6 +26,7 @@ import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { cn } from '@/lib/utils'
 
 const CHECKING_WEEK_TEXT = 'Checking your week…'
+const SHOW_PLAN_TEXT = 'Show plan'
 
 interface HabitDayVariant {
   readonly weekday: number
@@ -106,66 +108,58 @@ function weekWarning(sessions: HabitProposal['sessions'], lookup: DayLookup): st
   return fixedWarning([...new Map(met.map((event) => [event.title, event])).values()])
 }
 
-interface PlanGroup {
-  readonly days: readonly DayOfWeek[]
+interface PlanDisclosureProps {
+  readonly habitTitle: string
+  readonly day: DayOfWeek
   readonly plan: SessionPlan
 }
 
-/** One entry per different plan, with every day it is for. */
-function planGroups(sessions: HabitProposal['sessions']): readonly PlanGroup[] {
-  const groups = new Map<string, PlanGroup>()
-  for (const { day, details = [] } of sessions) {
-    const block = findExerciseBlock(details)
-    if (block === null) continue
-    const key = JSON.stringify(block.plan)
-    groups.set(key, { days: [...(groups.get(key)?.days ?? []), day], plan: block.plan })
-  }
-  return [...groups.values()]
-}
-
-interface PlanDisclosureProps extends PlanGroup {
-  readonly habitTitle: string
-}
-
-function PlanDisclosure({ habitTitle, days, plan }: PlanDisclosureProps): React.JSX.Element {
+function PlanDisclosure({ habitTitle, day, plan }: PlanDisclosureProps): React.JSX.Element {
   const [open, setOpen] = React.useState(false)
   const regionId = React.useId()
-  const label = `Show plan: ${formatWeekdays(days)}`
   return (
-    <div>
+    <div className="mt-0.5">
       <Button
         variant="ghost"
         size="sm"
         // Starts with the visible text, so voice control still matches it.
-        aria-label={`${label}, ${habitTitle}`}
+        aria-label={`${SHOW_PLAN_TEXT}: ${day}, ${habitTitle}`}
         aria-expanded={open}
         aria-controls={regionId}
         onClick={() => setOpen(!open)}
         // The margin takes back the padding and the icon's own, so the arrow
-        // starts level with the sessions above.
-        className="-ml-4 h-auto min-h-6 max-w-full justify-start text-left whitespace-normal"
+        // starts level with the lines above.
+        className="-ml-4 h-auto min-h-6"
       >
         <ChevronDown aria-hidden="true" className={cn('h-4 w-4 shrink-0', open && 'rotate-180')} />
-        {label}
+        {SHOW_PLAN_TEXT}
       </Button>
       <div id={regionId} hidden={!open} className="my-2">
-        {open && <ReadOnlyPlan plan={plan} />}
+        {open && <ReadOnlyPlan plan={plan} medicalLine={false} />}
       </div>
     </div>
   )
 }
 
-function SessionRow({ session }: { readonly session: HabitProposalSession }): React.JSX.Element {
+interface SessionRowProps {
+  readonly habitTitle: string
+  readonly session: HabitProposalSession
+}
+
+function SessionRow({ habitTitle, session }: SessionRowProps): React.JSX.Element {
+  const when = useProposalWhen()
   const { day, date, start, end, title, details = [] } = session
+  const exercise = findExerciseBlock(details)
   return (
     <li className="text-muted-foreground text-xs break-words">
-      <p className="text-card-foreground">{`${day} ${date} · ${start}–${end}`}</p>
+      <p className="text-card-foreground">{`${when.day(date)} · ${when.times(start, end)}`}</p>
       {title !== undefined && <p className="mt-0.5">{title}</p>}
       {details.map((block) => (
         <p key={block.id} className="mt-0.5">
           {summarizeDetailBlock(block)}
         </p>
       ))}
+      {exercise && <PlanDisclosure habitTitle={habitTitle} day={day} plan={exercise.plan} />}
     </li>
   )
 }
@@ -190,7 +184,8 @@ export function HabitProposalCard({
   const { title, description, date, weeks, weeklyTarget, sessions } = proposal
   // Sessions come in date order, so seven days from the first hold them all.
   const lookup = useWeekEvents(sessions[0]!.date)
-  const plans = planGroups(sessions)
+  const when = useProposalWhen()
+  const hasPlan = sessions.some(({ details = [] }) => findExerciseBlock(details) !== null)
   return (
     <ProposalCardShell
       title={title}
@@ -202,7 +197,7 @@ export function HabitProposalCard({
             {`Habit · ${formatWeekdays(sessions.map(({ day }) => day))} · ${weeklyTarget}\u00a0a\u00a0week`}
           </p>
           <p className="text-muted-foreground mt-0.5 text-xs">
-            {`Starts ${date}${weeks === undefined ? '' : ` · ${weeks}\u00a0weeks`}`}
+            {`Starts ${when.day(date)}${weeks === undefined ? '' : ` · ${weeks}\u00a0weeks`}`}
           </p>
           {description && (
             <p className="text-muted-foreground mt-1 text-xs break-words">{description}</p>
@@ -220,16 +215,10 @@ export function HabitProposalCard({
     >
       <ul className="space-y-2">
         {sessions.map((session) => (
-          <SessionRow key={session.day} session={session} />
+          <SessionRow key={session.day} habitTitle={title} session={session} />
         ))}
       </ul>
-      {plans.length > 0 && (
-        <div className="mt-2 space-y-1">
-          {plans.map((group) => (
-            <PlanDisclosure key={group.days[0]} habitTitle={proposal.title} {...group} />
-          ))}
-        </div>
-      )}
+      {hasPlan && <p className="text-muted-foreground mt-3 text-xs">{MEDICAL_LINE}</p>}
     </ProposalCardShell>
   )
 }

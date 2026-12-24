@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import * as React from 'react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KEPT_CHAT_PREFIXES } from '@/lib/chat/kept-chat'
+import { useProposalWhen } from '@/components/chat/clock-setting'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
 import {
   DEVICE_ENDPOINT,
@@ -64,6 +66,10 @@ vi.mock('@/components/chat/chat-popup', () => ({
     <p data-testid="chat-popup">{signupDeal ? signupDeal.label : 'no-deal'}</p>
   ),
 }))
+const prefsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/calendar-prefs', () => ({
+  getCalendarPrefsForUser: (userId: string) => prefsMock(userId),
+}))
 vi.mock('@/components/feedback/feedback-slot', () => ({ FeedbackSlot: () => null }))
 vi.mock('@/components/reminders/session-reminders', () => ({ SessionReminders: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
@@ -120,6 +126,7 @@ beforeEach(() => {
   redirectMock.mockClear()
   dealMock.mockReset().mockResolvedValue(null)
   storedZoneMock.mockReset().mockResolvedValue('UTC')
+  prefsMock.mockReset().mockResolvedValue(null)
   document.documentElement.removeAttribute('data-intro')
   localStorage.clear()
   resetResponsiveSidebarForTests()
@@ -181,6 +188,35 @@ describe('AppLayout stored time zone (#362)', () => {
     await renderLayout()
     expect(storedZoneMock).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(screen.getByTestId('time-zone-capture')).toHaveTextContent('Europe/Paris')
+  })
+})
+
+describe('AppLayout clock setting for the chat cards', () => {
+  function Times(): React.JSX.Element {
+    return <p data-testid="times">{useProposalWhen().times('18:00', '18:30')}</p>
+  }
+  const renderTimes = async (): Promise<void> => {
+    render(await AppLayout({ children: <Times /> }))
+  }
+
+  it("follows the session user's 24-hour setting", async () => {
+    prefsMock.mockResolvedValueOnce({ use24h: true })
+    await renderTimes()
+    expect(prefsMock).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(screen.getByTestId('times')).toHaveTextContent('18:00 – 18:30')
+  })
+
+  it('uses AM and PM for a person who never saved settings', async () => {
+    await renderTimes()
+    expect(screen.getByTestId('times')).toHaveTextContent('6:00 PM – 6:30 PM')
+  })
+
+  it('still renders, with AM and PM, when the setting cannot be read', async () => {
+    prefsMock.mockRejectedValueOnce(new Error('db down'))
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await renderTimes()
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'db down' }))
+    expect(screen.getByTestId('times')).toHaveTextContent('6:00 PM – 6:30 PM')
   })
 })
 

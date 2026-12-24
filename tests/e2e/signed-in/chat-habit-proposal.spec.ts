@@ -272,7 +272,9 @@ test.describe('Cy proposes a habit', () => {
     await page.setViewportSize(SHORT_WINDOW)
     await propose(page, owner, habitInput(nextMonday()))
     const wednesday = planButton(page, 'Wed')
+    // Another day's lines follow the open plan, then the card's own last one.
     const lastLine = page.getByText(MEDICAL_LINE)
+    await expect(lastLine).toHaveCount(1)
 
     await denyButton(page).focus()
     await page.keyboard.press('Tab')
@@ -283,7 +285,9 @@ test.describe('Cy proposes a habit', () => {
 
     await page.keyboard.press('Enter')
     await expect(wednesday).toHaveAttribute('aria-expanded', 'true')
-    const items = page.getByRole('list', { name: 'Plan items' })
+    const items = page.getByRole('listitem').filter({ has: wednesday }).getByRole('list', {
+      name: 'Plan items',
+    })
     await expect(items.getByRole('heading')).toHaveText(['Chair squat', 'Easy finisher'])
     await expect(items.getByText('3 sets of 5 to 8, rest 90 s')).toBeVisible()
     await expect(page.getByRole('list', { name: 'Easy finisher parts' })).toContainText(
@@ -297,7 +301,7 @@ test.describe('Cy proposes a habit', () => {
     await expect(wednesday).toBeFocused()
     await page.keyboard.press('Space')
     await expect(wednesday).toHaveAttribute('aria-expanded', 'false')
-    await expect(lastLine).toHaveCount(0)
+    await expect(items).toHaveCount(0)
   })
 
   test('warns about a fixed event in the first week and can still be added', async ({
@@ -498,7 +502,7 @@ test.describe('Cy proposes a habit', () => {
       ],
     })
     await planButton(page, 'Wed').click()
-    await expect(page.getByText(MEDICAL_LINE)).toBeVisible()
+    await expect(page.getByRole('list', { name: 'Plan items' })).toBeVisible()
 
     const sideways = await denyButton(page).evaluate((deny, lastLine) => {
       let content: HTMLElement = deny as HTMLElement
@@ -549,7 +553,7 @@ test.describe('Cy proposes a habit', () => {
         await page.setViewportSize(viewport)
         await propose(page, owner, habitInput(nextMonday()), theme)
         await planButton(page, 'Wed').click()
-        await expect(page.getByText(MEDICAL_LINE)).toBeVisible()
+        await expect(page.getByRole('list', { name: 'Plan items' })).toBeVisible()
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })

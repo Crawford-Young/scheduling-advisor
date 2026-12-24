@@ -27,6 +27,7 @@ vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: noticeSignedOutMock
 import { createEvent } from '@/server/actions/events'
 import { createSeriesSchema } from '@/lib/schemas/series'
 import type { HabitProposal } from '@/lib/chat/habit-proposal'
+import { ClockSettingProvider } from './clock-setting'
 import { ProposeHabitResult, ToolResultRenderer } from './tool-result-renderer'
 
 const DOSE = { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 60 }
@@ -84,6 +85,11 @@ function draw(result: unknown = HABIT, append = vi.fn()) {
   return { ...view, append }
 }
 
+/** The list row of the session on `day`, as the card writes the day. */
+function sessionRow(day: string): HTMLElement {
+  return screen.getByText((text) => text.startsWith(`${day} · `)).closest('li')!
+}
+
 /** Presses ✓ once the week was checked, and waits for the write to be asked for. */
 async function confirm(user = userEvent.setup()): Promise<Record<string, unknown>> {
   await user.click(await screen.findByRole('button', CONFIRM))
@@ -104,6 +110,8 @@ function fixedOn(title: string, day: number, from: number, to: number): DayEvent
 }
 
 beforeEach(() => {
+  // The card leaves the year out of a date in this one.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 2, 12) })
   vi.clearAllMocks()
   getEventsForWeekMock.mockReset().mockResolvedValue([])
   createSeriesMock.mockReset().mockResolvedValue({ data: { id: 's1', title: HABIT.title } })
@@ -111,6 +119,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   if (HOST_ZONE === undefined) delete process.env['TZ']
   else process.env['TZ'] = HOST_ZONE
 })
@@ -121,7 +130,7 @@ describe('habit proposal card: what it shows', () => {
     await screen.findByRole('button', CONFIRM)
     expect(screen.getByText('Strength basics')).toBeInTheDocument()
     expect(screen.getByText('Habit · Mon · Wed · Fri · 3 a week')).toBeInTheDocument()
-    expect(screen.getByText('Starts 2026-01-05')).toBeInTheDocument()
+    expect(screen.getByText('Starts Mon, Jan 5')).toBeInTheDocument()
   })
 
   it('shows the description and creates the habit with it', async () => {
@@ -132,7 +141,7 @@ describe('habit proposal card: what it shows', () => {
 
   it('says how many weeks it runs when it has an end', async () => {
     draw({ ...HABIT, weeks: 8 })
-    expect(await screen.findByText('Starts 2026-01-05 · 8 weeks')).toBeInTheDocument()
+    expect(await screen.findByText('Starts Mon, Jan 5 · 8 weeks')).toBeInTheDocument()
   })
 
   it('keeps a number on the same line as the word it counts', async () => {
@@ -143,16 +152,36 @@ describe('habit proposal card: what it shows', () => {
   })
 
   it('shows each session with its day, date, time, own title and block lines', async () => {
-    const { container } = draw()
+    draw()
     await screen.findByRole('button', CONFIRM)
-    for (const { date, start, end } of [MON, WED, FRI]) {
-      expect(container).toHaveTextContent(date)
-      expect(container).toHaveTextContent(`${start}–${end}`)
-    }
-    expect(container).toHaveTextContent('Upper body')
-    expect(container).toHaveTextContent('2 items · Goblet squat, Glute bridge')
-    expect(container).toHaveTextContent('2 items · Incline push-up, Band row')
-    expect(container).toHaveTextContent('Bring water')
+    expect(sessionRow('Mon, Jan 5')).toHaveTextContent('Mon, Jan 5 · 6:00 PM – 6:30 PM')
+    expect(sessionRow('Fri, Jan 9')).toHaveTextContent('Fri, Jan 9 · 6:00 PM – 6:30 PM')
+    expect(sessionRow('Mon, Jan 5')).toHaveTextContent('2 items · Goblet squat, Glute bridge')
+    const wednesday = sessionRow('Wed, Jan 7')
+    expect(wednesday).toHaveTextContent('Wed, Jan 7 · 6:30 PM – 7:15 PM')
+    expect(wednesday).toHaveTextContent('Upper body')
+    expect(wednesday).toHaveTextContent('2 items · Incline push-up, Band row')
+    expect(wednesday).toHaveTextContent('Bring water')
+  })
+
+  it('shows the times by the 24-hour clock for a person who set it', async () => {
+    render(
+      <ClockSettingProvider use24h>
+        <ToolResultRenderer
+          toolInvocation={{ toolCallId: 'c1', toolName: 'proposeHabit', result: HABIT }}
+          append={vi.fn()}
+        />
+      </ClockSettingProvider>,
+    )
+    await screen.findByRole('button', CONFIRM)
+    expect(sessionRow('Wed, Jan 7')).toHaveTextContent('Wed, Jan 7 · 18:30 – 19:15')
+  })
+
+  it('names the year of a habit that starts in another one', async () => {
+    vi.setSystemTime(new Date(2025, 11, 30, 12))
+    draw()
+    await screen.findByRole('button', CONFIRM)
+    expect(screen.getByText('Starts Mon, Jan 5, 2026')).toBeInTheDocument()
   })
 
   it('draws no card for a proposal the tool refused', () => {
@@ -163,33 +192,50 @@ describe('habit proposal card: what it shows', () => {
 })
 
 describe('habit proposal card: the plan', () => {
-  it('keeps a plan closed until asked, then shows it with the medical line', async () => {
+  it('keeps a plan closed until asked, then opens it under its own day', async () => {
     const user = userEvent.setup()
     draw()
-    const toggle = screen.getByRole('button', { name: /show plan.*wed/i })
+    const wednesday = within(sessionRow('Wed, Jan 7'))
+    const toggle = wednesday.getByRole('button', { name: /show plan/i })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('This plan is not medical advice.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Plan items' })).not.toBeInTheDocument()
 
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    const items = screen.getByRole('list', { name: 'Plan items' })
+    const items = wednesday.getByRole('list', { name: 'Plan items' })
     expect(within(items).getByText('Incline push-up')).toBeInTheDocument()
     expect(within(items).queryByText('Goblet squat')).not.toBeInTheDocument()
-    expect(screen.getByText('This plan is not medical advice.')).toBeInTheDocument()
 
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('This plan is not medical advice.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Plan items' })).not.toBeInTheDocument()
   })
 
-  it('offers identical plans once, naming every day they are for', () => {
-    draw()
-    const toggles = screen.getAllByRole('button', { name: /show plan/i })
-    expect(toggles).toHaveLength(2)
+  it('puts one toggle on every day that has a plan, after that day’s own lines', () => {
+    draw({ ...HABIT, sessions: [{ ...MON, details: [LOWER, NOTE] }, WED, HABIT.sessions[2]] })
     expect(
-      toggles.map((toggle) => toggle.getAttribute('aria-label') ?? toggle.textContent),
-    ).toEqual(
-      expect.arrayContaining([expect.stringMatching(/Mon.*Fri/), expect.stringMatching(/Wed/)]),
+      screen
+        .getAllByRole('button', { name: /show plan/i })
+        .map((toggle) => toggle.getAttribute('aria-label')),
+    ).toEqual(['Show plan: Mon, Strength basics', 'Show plan: Fri, Strength basics'])
+    const monday = sessionRow('Mon, Jan 5')
+    const toggle = within(monday).getByRole('button')
+    const note = within(monday).getByText('Bring water')
+    expect(note.compareDocumentPosition(toggle)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(within(sessionRow('Wed, Jan 7')).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('says once, at the end, that the plans are not medical advice, open or closed', async () => {
+    const user = userEvent.setup()
+    draw()
+    const line = screen.getByText('This plan is not medical advice.')
+    for (const toggle of screen.getAllByRole('button', { name: /show plan/i })) {
+      await user.click(toggle)
+    }
+    expect(screen.getAllByRole('list', { name: 'Plan items' })).toHaveLength(3)
+    expect(screen.getAllByText('This plan is not medical advice.')).toEqual([line])
+    expect(sessionRow('Fri, Jan 9').compareDocumentPosition(line)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
     )
   })
 
@@ -220,6 +266,7 @@ describe('habit proposal card: the plan', () => {
     draw({ ...HABIT, sessions: [MON, { ...WED, details: [NOTE] }] })
     await screen.findByRole('button', CONFIRM)
     expect(screen.queryByRole('button', { name: /show plan/i })).not.toBeInTheDocument()
+    expect(screen.queryByText('This plan is not medical advice.')).not.toBeInTheDocument()
   })
 })
 

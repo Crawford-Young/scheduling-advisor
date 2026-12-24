@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
+import { useProposalWhen } from '@/components/chat/clock-setting'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import type { DayLookup } from '@/components/chat/use-day-events'
 import type { DayRange } from '@/lib/chat/day-range'
@@ -209,6 +210,7 @@ export function EventProposalCard({
   dayLookup,
 }: EventProposalCardProps): React.JSX.Element {
   // Every line this card sends names the proposal (cybond-specs#52).
+  const when = useProposalWhen()
   const summary = eventCardSummary({ title, date, start, end, recurring: Boolean(recurrence) })
 
   // cybond-specs#9: warn before approval when the proposal overlaps a fixed
@@ -268,7 +270,7 @@ export function EventProposalCard({
     const skipped = skippedProposalTime(browserZone, { date, start, end, recurrence })
     return skipped === null
       ? null
-      : `${skipped} doesn't exist on ${date} because the clocks change that night. Deny this and ask Cy for another time.`
+      : `${when.time(skipped)} doesn't exist on ${when.day(date)} because the clocks change that night. Deny this and ask Cy for another time.`
   }
 
   function handleConfirmed({ id }: { readonly id: string }): void {
@@ -284,7 +286,7 @@ export function EventProposalCard({
     )
   }
 
-  const timeLabel = `${date} · ${start}–${end}`
+  const timeLabel = `${when.day(date)} · ${when.times(start, end)}`
   const recurrenceSummary = recurrence
     ? buildRecurrenceSummary(recurrence, recurrenceDays, recurrenceCount)
     : null
