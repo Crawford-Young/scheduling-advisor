@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { axe } from 'jest-axe'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { ProfileWeekView } from './profile-week-view'
 import type { ProfileWeekEvent } from '@/server/queries/profile'
 
@@ -483,5 +484,26 @@ describe('ProfileWeekView', () => {
       expect(within(popover).getByText('Room moved')).toBeInTheDocument()
       expect(within(popover).queryByText('Bring a laptop')).not.toBeInTheDocument()
     })
+  })
+})
+
+describe('ProfileWeekView accessibility', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  // jsdom-level: the popover body is the mock's, and the heights are set by hand.
+  it('has no axe violations with a scrolling shared plan in a popover', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300)
+    const event: ProfileWeekEvent = {
+      ...PUBLIC_EVENT,
+      details: [{ id: 'n1', kind: 'note', text: 'Meet at the north gate' }],
+    }
+    const { container } = render(
+      <main>
+        <ProfileWeekView events={[event]} weekStart="2026-07-19" timeZone="UTC" />
+      </main>,
+    )
+    expect(screen.getByRole('region', { name: 'Shared details' })).toHaveAttribute('tabindex', '0')
+    expect(await axe(container)).toHaveNoViolations()
   })
 })
