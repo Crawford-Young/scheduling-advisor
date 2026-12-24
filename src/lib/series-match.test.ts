@@ -214,6 +214,12 @@ describe('pairSessions', () => {
     expect(left(result)).toEqual(['open'])
   })
 
+  it('gives a time already begun the removable session of its slot when none stays', () => {
+    const result = pairSessions([time(8, 0, { past: true })], [session('open', 9, 0)], true)
+    expect(pairs(result)).toEqual(['8: open'])
+    expect(left(result)).toEqual([])
+  })
+
   it('gives no time to a session whose own was removed', () => {
     const result = pairSessions([time(9, 0)], [session('fixed', 18, 1, stays)], true)
     expect(pairs(result)).toEqual([])

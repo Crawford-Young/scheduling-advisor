@@ -100,11 +100,12 @@ function pairDay(
   }
 
   // With one time a day, a session that stays for the whole day is the day's, wherever it stands.
-  const [only] = times
+  // Every day here has a time: days are grouped from the times.
+  const only = times[0]!
   const holders = severalTimes
     ? []
     : sessions.filter(({ deletable, holdsTime }) => !deletable && holdsTime)
-  if (only !== undefined) pair(only, sessionAtStart(holders, only) ?? holders[0])
+  pair(only, sessionAtStart(holders, only) ?? holders[0])
 
   for (const time of times) {
     if (!pairs.has(time)) pair(time, sessionAtStart([...free], time))
