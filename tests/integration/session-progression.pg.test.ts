@@ -1203,7 +1203,7 @@ describe('a plan changed while a new time is on its way', () => {
       })
 
       expect(await moveSeries(seriesId)).toEqual({
-        error: expect.stringContaining('Save again to retry'),
+        error: SERIES_CHANGED,
       })
 
       expect(ran()).toBe(true)
@@ -1221,7 +1221,7 @@ describe('a plan changed while a new time is on its way', () => {
           startMinutes: 10 * 60,
           dayVariants: [{ weekday: FRIDAY, details: details({ plank: 50, alt: 45 }) }],
         }),
-      ).toEqual({ error: expect.stringContaining('Save again to retry') })
+      ).toEqual({ error: SERIES_CHANGED })
 
       expect(ran()).toBe(true)
       expect(await fridayOf(seriesId)).toEqual(stepped)

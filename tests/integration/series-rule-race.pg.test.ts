@@ -502,7 +502,7 @@ describe('a series save (`updateSeriesFor`) against another edit of the seriesâ€
       })
 
       expect(other()).toBe(true)
-      expect(result).toEqual({ error: RULE_EDIT_FAILED })
+      expect(result).toEqual({ error: SERIES_CHANGED })
       expect(await seriesOf(id)).toMatchObject({
         ...edit,
         startMinutes: START_HOUR * MINUTES_PER_HOUR,
@@ -520,7 +520,7 @@ describe('a series save (`updateSeriesFor`) against another edit of the seriesâ€
     const result = await updateSeriesFor(OWNER, { id, dayVariants: [{ weekday: MONDAY }] })
 
     expect(other()).toBe(true)
-    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     expect(await seriesOf(id)).toMatchObject({
       title: 'Renamed',
       dayVariants: [{ weekday: MONDAY, title: 'Leg day' }],

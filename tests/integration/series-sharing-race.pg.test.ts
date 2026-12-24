@@ -413,7 +413,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [OTHER, HAND], to),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
     expect(await sharesOn(seriesId, [HAND])).toEqual({ [HAND]: kept })
 
@@ -428,7 +428,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [OTHER, HAND], { visibility: 'private' }),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 
@@ -441,7 +441,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [OTHER, HAND]),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 
@@ -452,7 +452,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [HAND, FAR], { visibility: 'private' }),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 
@@ -465,7 +465,7 @@ describe('a session that moves while a rule change is on its way', () => {
       db.insert(events).values({ ...own, id: undefined, visibility: 'private' }),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 
