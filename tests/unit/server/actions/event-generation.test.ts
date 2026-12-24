@@ -8,6 +8,8 @@ vi.mock('@/server/generation', () => ({
   generateEvents: vi.fn().mockResolvedValue(0),
 }))
 
+const noteReminderActivity = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/redis', () => ({ noteReminderActivity }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 
 import { safeGenerateEvents } from '@/server/actions/event-generation'
@@ -41,12 +43,12 @@ describe('safeGenerateEvents', () => {
     expect(reportError).not.toHaveBeenCalled()
   })
 
-  it('calls generateEvents with the session-derived userId on success', async () => {
+  it('calls generateEvents with the session-derived userId, and the note to make before it inserts', async () => {
     vi.mocked(generateEvents).mockResolvedValueOnce(3)
 
     await expect(safeGenerateEvents()).resolves.toBeUndefined()
 
-    expect(generateEvents).toHaveBeenCalledWith('user-123')
+    expect(generateEvents).toHaveBeenCalledWith('user-123', noteReminderActivity)
     expect(reportError).not.toHaveBeenCalled()
   })
 

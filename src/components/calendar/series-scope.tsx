@@ -11,6 +11,8 @@ import {
   AlertDialogTitle,
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
+import { useBackCloses } from '@/lib/use-back-closes'
 
 /**
  * "This event", "Every <Weekday>" (this one and the series' upcoming events on
@@ -28,6 +30,11 @@ export interface SeriesScopeContext {
    * per-day variants; it adds the "Every <Weekday>" choice.
    */
   readonly weekday?: string
+  /**
+   * The save shares more than the series does now; the dialog then adds that
+   * the sessions the person made more private stay that way (`STAYS_PRIVATE_LINE`).
+   */
+  readonly loosens?: boolean
 }
 
 export interface SeriesScopeAsk {
@@ -80,6 +87,9 @@ export function useSeriesScope(): SeriesScopeAsk {
 
   React.useEffect(() => () => resolveRef.current?.(null), [])
 
+  // The browser's Back answers as Cancel does (#799).
+  useBackCloses(open, () => settle(null))
+
   const dialog = (
     <AlertDialog open={open} onOpenChange={(next) => !next && settle(null)}>
       <AlertDialogContent
@@ -91,7 +101,10 @@ export function useSeriesScope(): SeriesScopeAsk {
       >
         <AlertDialogHeader>
           <AlertDialogTitle>This event repeats</AlertDialogTitle>
-          <AlertDialogDescription>{asked === null ? '' : question(asked)}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {asked === null ? '' : question(asked)}
+            {asked?.loosens === true && <span className="block">{STAYS_PRIVATE_LINE}</span>}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>

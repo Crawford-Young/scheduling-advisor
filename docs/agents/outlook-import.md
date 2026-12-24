@@ -1,6 +1,6 @@
 # Outlook calendar import
 
-Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read and the mapping, as plain modules with no caller. There is no route, action, table or Settings row yet, so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "Before wiring it up" says otherwise. Retiring rows is one of the exceptions.
+Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read and the mapping, as plain modules with no caller. There is no route, action or Settings row yet, and nothing writes an `outlook` row to `connections` (`docs/agents/auth-and-google.md`), so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "Before wiring it up" says otherwise. Retiring rows is one of the exceptions.
 
 ## The pieces
 
@@ -9,10 +9,10 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 - **Scopes:** `openid email offline_access` and Graph's `Calendars.Read`. Never a write scope. `$select` is built from the schema in `src/lib/outlook-events.ts`: guests, the organizer, the full body and meeting links are never asked for, so do not add them to that schema.
 - **Server-only.** `src/server/outlook/*` returns live tokens: never `'use server'`, and only the files listed in `tests/unit/outlook-boundary.test.ts` may import it. `tests/unit/server-core-boundary.test.ts` holds `src/server/signed-ticket.ts` to the server too.
 
-## Sign-in (`oauth.ts`, `connect-cookie.ts`)
+## Sign-in (`oauth.ts`, `src/server/connections/connect-cookie.ts`)
 
 - Code flow with PKCE, outside Auth.js: connecting a calendar never signs anyone in or links a login.
-- `newConnectTicket` draws the state, nonce and verifier; `sealConnect` signs them with the user's id into the `__Host-cy_outlook` cookie (10 minutes). The callback calls `openConnect` with the id from `auth()` and must **clear the cookie on every outcome**. The cookie is signed, not encrypted: its holder can read the verifier, which is useless without the client secret. `src/server/signed-ticket.ts` is shared with the MCP consent cookie; each use has its own key label and MAC context. `connect-cookie.ts` also takes `randomToken` and `pkceChallengeOf` from `@/server/oauth/crypto`, the MCP OAuth server's module: a known coupling, so a change to either function changes this sign-in too.
+- `newConnectTicket` draws the state, nonce and verifier; `sealConnect` signs them with the user's id into the `__Host-cy_outlook` cookie (10 minutes). Google's connect flow uses the same module; a ticket for one provider never opens for the other. The callback calls `openConnect` with the id from `auth()` and must **clear the cookie on every outcome**. The cookie is signed, not encrypted: its holder can read the verifier, which is useless without the client secret. `src/server/signed-ticket.ts` is shared with the MCP consent cookie; each use has its own key label and MAC context. `connect-cookie.ts` also takes `randomToken` and `pkceChallengeOf` from `@/server/oauth/crypto`, the MCP OAuth server's module: a known coupling, so a change to either function changes this sign-in too.
 - `exchangeCode` returns `connected` or `refused` with a reason to show. `refreshTokens` returns `refreshed` or `reconnect`. A thrown `OutlookError` is our fault or Microsoft's: keep the connection and try later.
 - **Save both tokens after every refresh.** Microsoft replaces the refresh token each time. `src/server/services/impl/google-calendar.ts` saves only the access token and its expiry: do not copy that. Encrypt both with `encryptToken` before they are stored.
 - The account id is `<tid>.<sub>`. The email is for display only: it can change hands.
@@ -46,6 +46,7 @@ These are facts the wiring has to handle, each with what goes wrong if it does n
   - A fallback's moved occurrence is an `instance` link: it is right only after its instances are read again.
 - **Fallback series get no new weeks.** `fallbackExpansions` (`src/server/google-import/plan.ts`) stops before it slides any window when `fullList` is true, and Outlook lists are always full. Passing `fullList = false` is not enough by itself: the slide loop also skips every master the list holds, and a listed master with an unchanged etag is not read again either. The wiring must handle this.
 - **An occurrence deleted from a fallback series** may leave its master's etag as it was (point 12 below), and then its instances are not read again. The same change has to cover it. Where the mapping folds the deleted list into the etag, it already does.
+- **Imported rows stay out of Cy's context block (#429).** `buildContextBlock` leaves out every row with an import link ("Cy's context block" in `docs/agents/google-import.md`). An Outlook row has to carry that same link, or the block lists its text to the model.
 
 ## Unconfirmed against a real account
 
@@ -66,4 +67,4 @@ The fake server is written from Microsoft's documentation and from memory, so it
 
 ## The fake Microsoft
 
-`tests/e2e/support/fake-microsoft.mjs` serves the sign-in and Graph on one loopback root. It checks PKCE, spends each code and refresh token once, and refuses a Graph call without the `Prefer` header. `src/server/outlook/contract.test.ts` runs the real client against it over HTTP. The app reaches it through `E2E_MICROSOFT_API_ROOT`, which is ignored in production and takes only `http://127.0.0.1:<port>/`. Playwright does not start it yet: the slice that adds the Settings row does (port 4603 is free in `e2e-config.ts`).
+`tests/e2e/support/fake-microsoft.mjs` serves the sign-in and Graph on one loopback root. It checks PKCE, spends each code and refresh token once, and refuses a Graph call without the `Prefer` header. `src/server/outlook/contract.test.ts` runs the real client against it over HTTP. The app reaches it through `E2E_MICROSOFT_API_ROOT`, which is ignored in production and takes only `http://127.0.0.1:<port>/`. Playwright does not start it yet: the slice that adds the Settings row does (port 4604 is free in `e2e-config.ts`).

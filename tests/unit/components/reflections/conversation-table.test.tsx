@@ -4,6 +4,8 @@ import { ConversationTable } from '@/components/reflections/conversation-table'
 import { deleteConversation } from '@/server/actions/conversations'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
+import { CONVERSATION_DELETED_EVENT } from '@/lib/chat/conversation-deleted'
+
 const pushMock = vi.fn()
 const toastErrorMock = vi.hoisted(() => vi.fn())
 // Radix keeps a closing dialog mounted for its exit animation, so its buttons
@@ -34,6 +36,10 @@ vi.mock('@/lib/ui', async () => {
   const CloseContext = React.createContext<(open: boolean) => void>(() => undefined)
   return {
     toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
+    TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipContent: () => null,
     Badge: ({
       children,
       variant,
@@ -190,6 +196,14 @@ describe('ConversationTable', () => {
     expect(screen.getByText('Daily Check-in').closest('td')).toHaveClass('hidden', 'sm:table-cell')
   })
 
+  it('sets the date in the mono face from sm: only, so phone rows stay narrow', () => {
+    render(<ConversationTable conversations={conversations} />)
+    const cell = screen.getByRole('button', { name: 'Delete conversation: My first chat' })
+    const date = cell.closest('tr')!.querySelector('.whitespace-nowrap')
+    expect(date).toHaveClass('tabular-nums', 'sm:font-mono')
+    expect(date).not.toHaveClass('font-mono')
+  })
+
   it('uses the dense data row: px-3 cells, 48px rows (py-1 around the 40px button)', () => {
     render(<ConversationTable conversations={conversations} />)
     expect(screen.getByText('My first chat').closest('td')).toHaveClass('px-3', 'py-1')
@@ -317,6 +331,35 @@ describe('ConversationTable', () => {
       expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
     })
     expect(screen.getByText('Untitled')).toBeInTheDocument()
+  })
+
+  it('tells the page which conversation was deleted, once the delete succeeds', async () => {
+    const heard = vi.fn()
+    const listener = (event: Event): void => heard((event as CustomEvent).detail)
+    window.addEventListener(CONVERSATION_DELETED_EVENT, listener)
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => expect(heard).toHaveBeenCalledWith({ conversationId: 'conv-1' }))
+    window.removeEventListener(CONVERSATION_DELETED_EVENT, listener)
+  })
+
+  it('tells the page nothing when the delete returns an error or throws', async () => {
+    const heard = vi.fn()
+    window.addEventListener(CONVERSATION_DELETED_EVENT, heard)
+    vi.mocked(deleteConversation).mockResolvedValueOnce({ error: 'not_found' })
+    const first = render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
+    first.unmount()
+    vi.mocked(deleteConversation).mockRejectedValueOnce(new Error('Forbidden'))
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(2))
+    expect(heard).not.toHaveBeenCalled()
+    window.removeEventListener(CONVERSATION_DELETED_EVENT, heard)
   })
 
   // #898 b12: a deleted conversation leaves no composer draft key behind.

@@ -1,13 +1,16 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { settle } from '../support/settle'
 import { test, expect } from '../support/signed-in'
 
 // #129: the seeded user has no plan, so Events and Reflections end
-// with one AdSense unit and its loader; other pages carry neither. Google is
-// blocked here so the spec is hermetic: what it checks is our markup, the
-// one push per mount (dev runs StrictMode) and the unfilled collapse.
+// with one AdSense unit and its loader; other pages carry neither. The ad hosts
+// are blocked for every signed-in spec (support/test.ts), so this one is
+// hermetic: what it checks is our markup, the one push per mount (dev runs
+// StrictMode) and the unfilled collapse.
 const AD_SLOT = 'ins.adsbygoogle'
 const LOADER = 'script[src*="pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"]'
 const CYBOND_SLOT = '2520849293'
+const PHONE = { width: 375, height: 667 } as const
 // Each page's h1: once it shows, the streamed page has replaced its loading
 // state (until then the content waits in a hidden streaming container).
 const HEADINGS: Readonly<Record<string, string>> = {
@@ -21,11 +24,19 @@ async function openPage(page: Page, path: string): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: HEADINGS[path] })).toBeVisible()
 }
 
-test.beforeEach(async ({ page }) => {
-  await page.route(/googlesyndication\.com|doubleclick\.net|googletagservices\.com/, (route) =>
-    route.abort(),
-  )
-})
+// What a tap on the centre of the slot's iframe would land on.
+function hitAtFrameCentre(
+  slot: Locator,
+): Promise<{ readonly frame: boolean; readonly slot: boolean }> {
+  return slot.evaluate((ins) => {
+    const frame = ins.querySelector('iframe')!
+    // globals.css scrolls smoothly; the hit test needs the final position.
+    frame.scrollIntoView({ block: 'center', behavior: 'instant' })
+    const box = frame.getBoundingClientRect()
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+    return { frame: hit === frame, slot: hit === ins }
+  })
+}
 
 for (const path of ['/events', '/reflections']) {
   test(`${path}: a free member gets one ad unit and the loader`, async ({ page }) => {
@@ -196,12 +207,47 @@ test('a pending unit AdSense has sized but not filled shows nothing', async ({ p
   await openPage(page, '/events')
   const slot = page.locator(AD_SLOT)
   await expect(slot).toHaveCount(1)
+  // The push comes from the slot's effect: the page has hydrated.
+  await expect
+    .poll(() => page.evaluate(() => (window.adsbygoogle as unknown[] | undefined)?.length))
+    .toBe(1)
   await slot.evaluate((ins) => {
     ins.style.height = '280px'
   })
   await expect(slot).toHaveCSS('visibility', 'hidden')
+  // The iframe sets itself visible, which undoes hidden but not opacity.
+  await expect(slot).toHaveCSS('opacity', '0')
   await slot.evaluate((ins) => ins.setAttribute('data-ad-status', 'filled'))
   await expect(slot).toHaveCSS('visibility', 'visible')
+  await expect(slot).toHaveCSS('opacity', '1')
+})
+
+// The iframe AdSense drops into a pending slot sets itself visible, so the
+// invisible slot still took taps over an area that looks empty.
+test.describe('phone 375 wide', () => {
+  test.use({ viewport: PHONE })
+
+  test('a pending unit takes no taps, whatever AdSense puts inside it', async ({ page }) => {
+    await openPage(page, '/events')
+    const slot = page.locator(AD_SLOT)
+    await expect(slot).toHaveCount(1)
+    // The push comes from the slot's effect, so the page has hydrated: an
+    // iframe added earlier would be thrown away with the server's tree.
+    await expect
+      .poll(() => page.evaluate(() => (window.adsbygoogle as unknown[] | undefined)?.length))
+      .toBe(1)
+    await slot.evaluate((ins) => {
+      ins.style.height = '280px'
+      const frame = document.createElement('iframe')
+      frame.style.cssText =
+        'display: block; width: 300px; height: 280px; border: 0; visibility: visible; pointer-events: auto'
+      ins.append(frame)
+    })
+    await settle(page)
+    expect(await hitAtFrameCentre(slot)).toEqual({ frame: false, slot: false })
+    await slot.evaluate((ins) => ins.setAttribute('data-ad-status', 'filled'))
+    await expect.poll(() => hitAtFrameCentre(slot)).toEqual({ frame: true, slot: false })
+  })
 })
 
 test('an unfilled unit collapses to nothing', async ({ page }) => {

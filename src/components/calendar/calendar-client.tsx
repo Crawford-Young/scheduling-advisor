@@ -30,6 +30,7 @@ import {
   TIME_GAP_ERROR,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
@@ -39,6 +40,7 @@ import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
 import { useReturnFocus } from '@/lib/use-return-focus'
+import type { AsleepRowsByWidth } from '@/lib/calendar-asleep-rows'
 import {
   anchorFromGridStart,
   gridStart,
@@ -46,6 +48,7 @@ import {
   VIEW_DAYS,
   type CalendarView,
 } from '@/lib/calendar-view'
+import { changedDetails, changedSharing } from '@/lib/changed-sharing'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -63,8 +66,9 @@ import { createDaySeries, createSeries } from '@/server/actions/series'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
-import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
+import { seriesScopeEdit, type EditSeed, type SeriesScopeEdit } from '@/lib/series-scope-edit'
 import { importNoteApplies } from '@/lib/google-import'
+import { loosensSharing } from '@/lib/sharing-strictness'
 import {
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
@@ -72,7 +76,6 @@ import {
   SERIES_DAYS_ERROR,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
-  SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -93,7 +96,6 @@ const SERIES_REFUSALS: readonly string[] = [
   SERIES_DAYS_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
-  SERIES_UPDATE_ERROR,
   SERIES_EDIT_FAILED,
 ]
 
@@ -140,6 +142,9 @@ function fitsOneWeekday(edit: SeriesScopeEdit, row: AppCalendarEvent, zone: stri
 }
 
 // ─── Types ───────────────────────────────────────────────────────────────────
+
+/** The stored time an edit dialog opened over, in the form's own field names. */
+type OpeningTime = Pick<EventFormValues, 'startAt' | 'endAt' | 'allDay'>
 
 interface AppCalendarEvent {
   readonly id: string
@@ -224,18 +229,16 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
 }
 
 // Seeds the app-owned EventFormDialog from the library event the popover's Edit
-// action delivered (start/end are already real UTC instants). `visibility`, the
-// Shared flags and `details` are NOT part of the library's CalendarEvent
-// contract, so the caller looks the row up in the app's own persisted `events`
-// state and passes it in. An event not in that state yet (optimistic create)
-// seeds `[]` and no flags (the dialog falls back to shareDetailsByDefault, as
-// the server did on create); the dialog sends `details` only when the list
-// changed, so an untouched save writes none. Fixed is the value recorded when
-// the dialog opened (`seededFixed`), not the live row's (#945).
+// action delivered (start/end are already real UTC instants). What is NOT part of
+// the library's CalendarEvent contract comes from the row in the app's own
+// persisted `events` state, which the caller looks up and passes in. Fixed, the
+// level, the Shared switches and `details` are the values recorded when the
+// dialog opened (`seed`), not the live row's (#945); the dialog sends `details`
+// only when the list changed, so an untouched save writes none.
 function toEventFormValues(
   e: LibraryCalendarEvent,
   persisted: AppCalendarEvent | undefined,
-  seededFixed: boolean,
+  seed: EditSeed,
 ): EventFormValues {
   return {
     title: e.title,
@@ -245,14 +248,21 @@ function toEventFormValues(
     color: e.color ?? null,
     location: e.location ?? null,
     description: e.description ?? null,
-    visibility: persisted?.visibility,
-    locationVisible: persisted?.locationVisible,
-    descriptionVisible: persisted?.descriptionVisible,
-    fixed: seededFixed,
-    details: persisted?.details ?? [],
+    ...seed,
     tracked: persisted?.tracked,
     remindMinutesBefore: persisted?.remindMinutesBefore,
   }
+}
+
+/**
+ * The library's popover hands its Edit over with what was typed there, which is
+ * stored nowhere yet. True when that differs from the stored event.
+ */
+function popoverEdited(e: LibraryCalendarEvent, stored: AppCalendarEvent, seed: EditSeed): boolean {
+  const words = (event: LibraryCalendarEvent): string =>
+    JSON.stringify([event.title, event.color, event.location || null, event.description || null])
+  const retimed = editTimeFields(toEventFormValues(e, stored, seed), false, stored)
+  return words(e) !== words(toLibraryEvent(stored)) || Object.keys(retimed).length > 0
 }
 
 // ─── CalendarClient ───────────────────────────────────────────────────────────
@@ -270,6 +280,8 @@ interface CalendarClientProps {
   readonly sleepHour: number
   /** Per-day awake windows in fractional hours, Sun-first (7 entries). */
   readonly dayWindows: readonly DayWindow[]
+  /** The "N while asleep" rows the skeleton holds a place for (`asleepRowsByWidth`, built server-side). */
+  readonly asleepRows?: AsleepRowsByWidth
   /** Render event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h: boolean
   /** Account default (`calendarPrefs.defaultVisibility`) — seeds the "New event" dialog's Visibility select. */
@@ -280,7 +292,7 @@ interface CalendarClientProps {
    * dialog here.
    */
   readonly shareDetailsByDefault?: boolean
-  /** Google Calendar is already connected, so the empty cue suggests no connect. */
+  /** Google Calendar is connected, or was and needs a reconnect: the empty cue suggests no connect. */
   readonly calendarConnected?: boolean
   /**
    * Event id → one-line session-plan summary, for events whose own or series
@@ -293,9 +305,10 @@ interface CalendarClientProps {
    */
   readonly detailViews?: Readonly<Record<string, readonly DetailView[]>>
   /**
-   * Series id → the series' pattern in words and its link (`buildSeriesLinks`,
-   * built server-side from the person's own series, cybond-specs#46). Feeds the
-   * "Repeats · …" line of an occurrence's popover and edit dialog.
+   * Series id → the series' pattern in words, its link and what it shares
+   * (`buildSeriesLinks`, built server-side from the person's own series,
+   * cybond-specs#46). Feeds the "Repeats · …" line of an occurrence's popover
+   * and edit dialog, and the question an edit of one asks.
    */
   readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
@@ -306,6 +319,46 @@ interface CalendarClientProps {
    * offers no "Save as template".
    */
   readonly saveEventAsTemplate?: (input: unknown) => Promise<SaveTemplateResult>
+}
+
+/** Who may see an event, and its location and description. */
+interface EventSharing {
+  readonly visibility: Visibility
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+}
+
+/** What a copy shares when its source is unknown: private, both switches off. */
+const SHARES_NOTHING: EventSharing = {
+  visibility: 'private',
+  locationVisible: false,
+  descriptionVisible: false,
+}
+
+/**
+ * One Duplicate popover: what reopens it, the sharing its copy asks for, and
+ * the source's id, so the server caps the copy at the source's sharing now.
+ */
+interface Duplicate {
+  readonly request: CreateRequest
+  readonly sharing: EventSharing
+  readonly sourceId: string
+}
+
+interface DropDuplicateOnMoveProps {
+  readonly place: string
+  readonly drop: (none: null) => void
+}
+
+/**
+ * Drops the open Duplicate when the grid's view or date (`place`) changes: a
+ * remounted popover closes without reporting it, and its sharing must not
+ * reach a later create. The navigator moves without re-rendering this page, so
+ * the change is watched from inside its children.
+ */
+function DropDuplicateOnMove({ place, drop }: DropDuplicateOnMoveProps): null {
+  React.useEffect(() => () => drop(null), [place, drop])
+  return null
 }
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
@@ -326,6 +379,9 @@ const MONTH_FILL_CLASS = cn(
   '[&>[role=grid]>[role=row]:not(:first-child)]:grow',
   '[&>[role=grid]>[role=row]:not(:first-child)]:basis-0',
 )
+
+/** The Add menu trigger's name, and its tooltip while the word is not shown. */
+const ADD_LABEL = 'Add'
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
@@ -403,6 +459,7 @@ export function CalendarClient({
   wakeHour,
   sleepHour,
   dayWindows,
+  asleepRows,
   use24h,
   defaultVisibility,
   shareDetailsByDefault = false,
@@ -423,23 +480,32 @@ export function CalendarClient({
   // drag-create popover lives in the library. null = no dialog open.
   const [deleteTarget, setDeleteTarget] = useState<LibraryCalendarEvent | null>(null)
   const [editTarget, setEditTarget] = useState<LibraryCalendarEvent | null>(null)
-  // The stored row's Fixed as the edit dialog opened with it: a save sends
-  // `fixed` only when the person changed it, so a stale `fixed: false` never
-  // lifts updateEvent's fixed guard on an event fixed since then (#945).
-  const [editSeededFixed, setEditSeededFixed] = useState(false)
+  // The stored row's Fixed, level, Shared switches and detail blocks as the edit
+  // dialog opened with them: a save sends only the ones the person changed, so a stale
+  // `fixed: false` never lifts updateEvent's fixed guard on an event fixed since
+  // then (#945), and sharing saved elsewhere since then stands.
+  const [editSeed, setEditSeed] = useState<EditSeed>(() => openingSeed(undefined))
+  // The stored row's time as the edit dialog opened, which can differ from the
+  // one it shows: the popover's own Save may have moved that one already.
+  const [editStoredTime, setEditStoredTime] = useState<OpeningTime | null>(null)
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
+  // The edit dialog opened on something typed that is stored nowhere: that
+  // draft, or what the popover changed before it (`popoverEdited`).
+  const [editOpenedUnsaved, setEditOpenedUnsaved] = useState(false)
   // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
   const [newEventDefaults, setNewEventDefaults] = useState<Partial<EventFormValues> | null>(null)
-  // Controlled create-popover reopen (0.25.0): a non-null value re-opens the
+  // Those seeds are a draft kept from an older build's save (#49).
+  const [newEventKept, setNewEventKept] = useState(false)
+  // Controlled create-popover reopen (0.25.0): a non-null `request` re-opens the
   // library's create popover at `slot`, seeded from `draft` — the "duplicate
   // from event" flow. The library opens on the non-null transition; a
   // dismiss-without-submit fires onCreateRequestDismiss, submit flows through
   // onEventCreate.
-  const [createRequest, setCreateRequest] = useState<CreateRequest | null>(null)
+  const [duplicate, setDuplicate] = useState<Duplicate | null>(null)
   // resyncToken re-seeds WeekCalendarView from the events prop WITHOUT
   // remounting: the library applies move/resize/edit/delete optimistically and
   // never re-derives from props on its own, so router.refresh() alone cannot
@@ -551,6 +617,29 @@ export function CalendarClient({
     )
   }
 
+  // What the edit dialog opens with. Sharing the row does not hold (a chip still
+  // saving has no row here yet) is the account's defaults, as the server used on
+  // create.
+  function openingSeed(persisted: AppCalendarEvent | undefined): EditSeed {
+    return {
+      fixed: persisted?.fixed ?? false,
+      visibility: persisted?.visibility ?? defaultVisibility,
+      locationVisible: persisted?.locationVisible ?? shareDetailsByDefault,
+      descriptionVisible: persisted?.descriptionVisible ?? shareDetailsByDefault,
+      details: persisted?.details ?? [],
+    }
+  }
+
+  // A row not stored here yet has no stored time: the dialog's own stands in.
+  function openingTime(persisted: AppCalendarEvent | undefined): OpeningTime | null {
+    if (persisted === undefined) return null
+    return {
+      startAt: persisted.start,
+      endAt: persisted.end,
+      allDay: persisted.allDay ?? false,
+    }
+  }
+
   // The library popover's Edit action fires onEventEdit; the app opens its own
   // EventFormDialog seeded from the event. An event carrying `recurrenceDays`
   // is the library's Shift-press "recurrence select" (cybond-specs#26), which
@@ -563,7 +652,11 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
-    setEditSeededFixed(events.find((e) => e.id === libEvent.id)?.fixed ?? false)
+    const stored = events.find((e) => e.id === libEvent.id)
+    const seed = openingSeed(stored)
+    setEditSeed(seed)
+    setEditStoredTime(openingTime(stored))
+    setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored, seed))
     setEditDraft(null)
     setEditTarget(libEvent)
   }
@@ -594,14 +687,17 @@ export function CalendarClient({
   // Four refusals say what happened instead of the generic failure: another
   // occurrence is fixed, a monthly or yearly series would change day, the
   // occurrences changed but the series did not, or the write failed whole
-  // (`SERIES_EDIT_FAILED`: nothing changed, save again).
+  // (`SERIES_EDIT_FAILED`: nothing changed, save again). `seriesId` is the
+  // series the question was asked about: when the Undo of a merge has put the
+  // event back in another since, that same refusal says to save again.
   function saveAllInSeries(
+    seriesId: string,
     input: Readonly<Record<string, unknown>>,
     failure: string,
     keepDraft?: () => void,
   ): void {
     persist(
-      () => updateSeriesOccurrences(input),
+      () => updateSeriesOccurrences(input, seriesId),
       (result) => {
         if ('error' in result) {
           const { error } = result
@@ -663,71 +759,91 @@ export function CalendarClient({
   // "This event" would store instants up to an hour off, so it is refused like
   // a one-off's gap time (#615) and re-seeded as a Cancel is, nothing stored.
   // A save from an older build (#49) opens the dialog again over the edit as
-  // typed (`keepDraft`): what the dialog left out, it seeds as before, and the
-  // stored event stays the dialog's baseline (`editBaseline`), never the draft.
+  // typed (`keepDraft`): what the dialog left out (untouched details) it seeds
+  // from the event as stored when it opens again, which also stays the dialog's
+  // baseline (`editBaseline`), never the draft.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
-    const seededFixed = editSeededFixed
+    const seed = editSeed
     const persisted = events.find((e) => e.id === target.id)
     const keepDraft = (): void => {
       editSavedRef.current = false
       // The save's close already handed focus back to the opener and forgot it:
       // remember it again, so closing the kept draft returns there too.
       rememberEditOpener()
-      setEditDraft({ ...toEventFormValues(target, persisted, seededFixed), ...values })
+      // Its own opening again, whatever dialog has opened since: what the person
+      // changed is still a change on the next try.
+      setEditSeed(seed)
+      setEditStoredTime(openingTime(persisted))
+      setEditDraft(values)
+      setEditOpenedUnsaved(true)
       setEditTarget(target)
     }
+    const seriesId = persisted?.seriesId ?? null
     const seriesEdit =
-      persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seededFixed)
-    if (seriesEdit === null) {
-      saveEdit(target, values, seededFixed, persisted, keepDraft)
+      persisted === undefined || seriesId === null ? null : seriesScopeEdit(values, persisted, seed)
+    if (persisted === undefined || seriesId === null || seriesEdit === null) {
+      saveEdit(target, values, seed, persisted, keepDraft)
       return
     }
-    const weekday = variantWeekday(target.id, persisted!.start, (zone) =>
-      fitsOneWeekday(seriesEdit, persisted!, zone),
+    const weekday = variantWeekday(target.id, persisted.start, (zone) =>
+      fitsOneWeekday(seriesEdit, persisted, zone),
     )
     // The library asked "Edit anyway?" before opening a locked event.
     const allowFixed = target.locked === true ? { allowFixed: true } : {}
-    void seriesScope.ask({ title: target.title, action: 'edit', weekday }).then((scope) => {
-      if (scope === null) resyncNow()
-      else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
-        toast.error(TIME_GAP_ERROR)
-        resyncNow()
-      } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted, keepDraft)
-      else if (scope === 'day') {
-        // No allDay: the weekday's write keeps the timed row timed.
-        const { startAt, endAt, wallClockSlot, fields } = seriesEdit
-        saveSeriesDay(
-          { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
-          EDIT_FAILED,
-          keepDraft,
-        )
-      } else {
-        const { fields, ...time } = seriesEdit
-        saveAllInSeries(
-          {
-            eventId: target.id,
-            ...time,
-            ...(Object.keys(fields).length > 0 ? { fields } : {}),
-            ...allowFixed,
-          },
-          EDIT_FAILED,
-          keepDraft,
-        )
-      }
-    })
+    // Against the series' sharing, as core measures it, never the edited row's:
+    // that one can be looser or stricter by hand. Without a link, the row's own
+    // is the nearest there is.
+    const sharing = seriesLinkByEvent.get(target.id)?.sharing ?? {
+      visibility: persisted.visibility,
+      locationVisible: persisted.locationVisible ?? false,
+      descriptionVisible: persisted.descriptionVisible ?? false,
+      details: persisted.details ?? [],
+    }
+    const loosens = loosensSharing(sharing, seriesEdit.fields)
+    void seriesScope
+      .ask({ title: target.title, action: 'edit', weekday, loosens })
+      .then((scope) => {
+        if (scope === null) resyncNow()
+        else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
+          toast.error(TIME_GAP_ERROR)
+          resyncNow()
+        } else if (scope === 'one') saveEdit(target, values, seed, persisted, keepDraft)
+        else if (scope === 'day') {
+          // No allDay: the weekday's write keeps the timed row timed.
+          const { startAt, endAt, wallClockSlot, fields } = seriesEdit
+          saveSeriesDay(
+            { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
+            EDIT_FAILED,
+            keepDraft,
+          )
+        } else {
+          const { fields, ...time } = seriesEdit
+          saveAllInSeries(
+            seriesId,
+            {
+              eventId: target.id,
+              ...time,
+              ...(Object.keys(fields).length > 0 ? { fields } : {}),
+              ...allowFixed,
+            },
+            EDIT_FAILED,
+            keepDraft,
+          )
+        }
+      })
   }
 
-  // The single-event save: one updateEvent call. `seededFixed` is the stored
-  // row's flag as the dialog opened with it, not the library's optimistic
-  // event nor the row as it stands now (#945). `persisted` is the stored row
-  // the time is compared with (#139): not the dialog's seed, which the
-  // library's inline popover edit may already have moved.
+  // The single-event save: one updateEvent call. `seed` is the stored row's
+  // Fixed and sharing as the dialog opened with them, not the library's
+  // optimistic event nor the row as it stands now (#945). `persisted` is the
+  // stored row the time is compared with (#139): not the dialog's seed, which
+  // the library's inline popover edit may already have moved.
   function saveEdit(
     target: LibraryCalendarEvent,
     values: EventFormValues,
-    seededFixed: boolean,
+    seed: EditSeed,
     persisted: (StoredTime & { readonly title: string }) | undefined,
     keepDraft: () => void,
   ): void {
@@ -739,25 +855,19 @@ export function CalendarClient({
         ...(values.title === persisted?.title ? {} : { title: values.title }),
         // No time while the event stays fixed as the dialog showed it (its time
         // read-only), nor while it reads as stored; the new time otherwise.
-        ...editTimeFields(values, seededFixed, persisted),
+        ...editTimeFields(values, seed.fixed, persisted),
         color: values.color ?? null,
-        visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
-        ...(values.locationVisible !== undefined
-          ? { locationVisible: values.locationVisible }
-          : {}),
-        ...(values.descriptionVisible !== undefined
-          ? { descriptionVisible: values.descriptionVisible }
-          : {}),
+        ...changedSharing(values, seed),
         // Turning Fixed off and moving the event saves both in this ONE call,
         // so updateEvent's fixed guard accepts the time change. A Fixed left as
         // seeded is not sent, so a lock set since the dialog opened stands.
-        ...(values.fixed !== undefined && values.fixed !== seededFixed
+        ...(values.fixed !== undefined && values.fixed !== seed.fixed
           ? { fixed: values.fixed }
           : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
-        ...(values.details !== undefined ? { details: values.details } : {}),
+        ...changedDetails(values.details, seed.details),
         // Present only while the dialog showed Remind me; absent leaves it stored.
         ...(values.remindMinutesBefore !== undefined
           ? { remindMinutesBefore: values.remindMinutesBefore }
@@ -851,6 +961,7 @@ export function CalendarClient({
       saveMoves()
       return
     }
+    const { seriesId } = persisted
     const weekday = variantWeekday(persisted.id, persisted.start, (zone) =>
       dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
     )
@@ -864,6 +975,7 @@ export function CalendarClient({
         )
       else
         saveAllInSeries(
+          seriesId,
           { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
           MOVE_FAILED,
         )
@@ -907,11 +1019,19 @@ export function CalendarClient({
   // activity picker is wired, so every row is plain: a one-off is untracked,
   // and the day series is tracked, as every new series is by default (#798).
   // Each carries the account default visibility like the "New event" dialog's
-  // seeded Visibility select. resyncToken: refreshAndResync() once per batch, so the
-  // library's N optimistic chips re-seed from the fresh rows (the series'
-  // generated occurrences, or the one-offs).
+  // seeded Visibility select, or a Duplicate's source sharing (private with
+  // both switches off for a source not in `events`) and the source's id: the
+  // server caps the copy at the source's current sharing. resyncToken:
+  // refreshAndResync() once per batch, so the library's N optimistic chips
+  // re-seed from the fresh rows (the series' generated occurrences, or the
+  // one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
     const rule = deriveDaySeries(payloads)
+    const sharing =
+      duplicate === null
+        ? { visibility: defaultVisibility }
+        : { ...duplicate.sharing, duplicateOf: duplicate.sourceId }
+    setDuplicate(null)
     if (rule) {
       const first = payloads[0]!
       persist(
@@ -921,7 +1041,7 @@ export function CalendarClient({
             color: first.color ?? null,
             location: first.location ?? null,
             description: first.description ?? null,
-            visibility: defaultVisibility,
+            ...sharing,
             ...rule,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
@@ -940,7 +1060,7 @@ export function CalendarClient({
       color: payload.color ?? null,
       location: payload.location ?? null,
       description: payload.description ?? null,
-      visibility: defaultVisibility,
+      ...sharing,
     }))
     createOneOffs(inputs)
   })
@@ -956,8 +1076,10 @@ export function CalendarClient({
     const returnFocus = dialogReturnFocus.current
     const keepDraft = (): void => {
       dialogReturnFocus.current = returnFocus
+      setNewEventKept(true)
       setNewEventDefaults(values)
     }
+    setNewEventKept(false)
     setNewEventDefaults(null)
     if (values.recurrence) {
       persist(
@@ -981,13 +1103,18 @@ export function CalendarClient({
     setNewEventDefaults(newEventValues())
   }
 
-  // The Add trigger that opened the menu (two mount on a phone, one hidden),
-  // and the one a dialog opened from that menu hands focus back to on close:
-  // its menu item is gone by then and the dialog has no trigger of its own.
+  // The Add trigger that opened the menu, and the one a dialog opened from that
+  // menu hands focus back to on close: its menu item is gone by then and the
+  // dialog has no trigger of its own.
   const addTrigger = React.useRef<HTMLElement | null>(null)
   const dialogReturnFocus = React.useRef<HTMLElement | null>(null)
   function rememberAddTrigger(event: React.SyntheticEvent<HTMLElement>): void {
     addTrigger.current = event.currentTarget
+  }
+  // The hidden word is `display: none`, so it has no width.
+  const addWordRef = React.useRef<HTMLSpanElement>(null)
+  function isAddWordShown(): boolean {
+    return (addWordRef.current?.offsetWidth ?? 0) > 0
   }
   function openFromAddMenu(values: Partial<EventFormValues>): void {
     dialogReturnFocus.current = addTrigger.current
@@ -1000,30 +1127,48 @@ export function CalendarClient({
   }, [newEventDefaults])
 
   function handleNewEventOpenChange(open: boolean): void {
-    if (!open) setNewEventDefaults(null)
+    if (open) return
+    setNewEventKept(false)
+    setNewEventDefaults(null)
   }
 
   // A createRequest-opened (Duplicate) popover dismissed WITHOUT submit: clear
-  // the request and resync. The submit path resyncs via onEventCreate instead,
+  // the duplicate and resync. The submit path resyncs via onEventCreate instead,
   // so this fires only on a genuine dismiss (no double-refresh).
   function handleCreateRequestDismiss(): void {
-    setCreateRequest(null)
+    setDuplicate(null)
     refreshAndResync()
   }
 
   // The popover's "Duplicate" action fires with the source event; reopen the
-  // create popover at the same bounds, seeding its fields via `draft`. Pure
-  // state (no server write) — persistence happens only if the user submits,
-  // through onEventCreate.
+  // create popover at the same bounds, seeding its fields via `draft`. The
+  // popover shows no sharing, so the source's is held here for that create.
+  // Pure state (no server write) — persistence happens only if the user submits,
+  // through onEventCreate. A source not in `events` (one just created, whose
+  // stored row has not landed here yet) has no known sharing: its copy goes
+  // out private with both switches off. Either way the server caps the copy
+  // at the source's current sharing (src/server/duplicate-sharing.ts).
   function handleEventDuplicate(libEvent: LibraryCalendarEvent): void {
-    setCreateRequest({
-      slot: { start: libEvent.start, end: libEvent.end },
-      draft: {
-        title: libEvent.title,
-        color: libEvent.color,
-        location: libEvent.location,
-        description: libEvent.description,
+    const source = events.find((e) => e.id === libEvent.id)
+    setDuplicate({
+      request: {
+        slot: { start: libEvent.start, end: libEvent.end },
+        draft: {
+          title: libEvent.title,
+          color: libEvent.color,
+          location: libEvent.location,
+          description: libEvent.description,
+        },
       },
+      sharing:
+        source === undefined
+          ? SHARES_NOTHING
+          : {
+              visibility: source.visibility,
+              locationVisible: source.locationVisible ?? false,
+              descriptionVisible: source.descriptionVisible ?? false,
+            },
+      sourceId: libEvent.id,
     })
   }
 
@@ -1046,6 +1191,18 @@ export function CalendarClient({
   // and shares the height between its week rows. Each row keeps the library's
   // own min height, so a short viewport (a phone) scrolls instead of squeezing.
   function renderView(nav: CalendarNav): React.ReactNode {
+    return (
+      <>
+        <DropDuplicateOnMove
+          place={`${nav.view}|${nav.anchor.toDateString()}`}
+          drop={setDuplicate}
+        />
+        {renderGrid(nav)}
+      </>
+    )
+  }
+
+  function renderGrid(nav: CalendarNav): React.ReactNode {
     const cell = nav.picked === null ? null : pickedCell(nav.view, nav.anchor, nav.picked)
     if (nav.view === 'month') {
       return (
@@ -1118,7 +1275,7 @@ export function CalendarClient({
                 onChanged={refreshAndResync}
               />
             )}
-            createRequest={createRequest}
+            createRequest={duplicate?.request}
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
             hourCount={hourCount}
@@ -1175,18 +1332,25 @@ export function CalendarClient({
   // (axe aria-hidden-focus).
   const addMenu = (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          size="icon"
-          className="h-11 w-11 shrink-0"
-          aria-label="Add"
-          onPointerDown={rememberAddTrigger}
-          onKeyDown={rememberAddTrigger}
-        >
-          <Plus className="size-5" aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
+      <IconTooltip label={ADD_LABEL} isRedundant={isAddWordShown}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="icon"
+            // The word joins the icon once the header has room (53rem, the
+            // navigator's widest tier); the name is that word at every width.
+            className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
+            aria-label={ADD_LABEL}
+            onPointerDown={rememberAddTrigger}
+            onKeyDown={rememberAddTrigger}
+          >
+            <Plus className="size-5" aria-hidden="true" />
+            <span ref={addWordRef} className="@max-[53rem]:hidden">
+              {ADD_LABEL}
+            </span>
+          </Button>
+        </DropdownMenuTrigger>
+      </IconTooltip>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
           Event
@@ -1207,10 +1371,13 @@ export function CalendarClient({
       ? undefined
       : (name: string): Promise<SaveTemplateResult> =>
           saveEventAsTemplate({ eventId: editedEvent.id, name })
-  // What the edit dialog compares with: the event as stored, even under a kept
-  // draft (#49), so a resubmitted draft still sends its details and Fixed.
-  const editBaseline =
-    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeededFixed)
+  const editOpening =
+    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
+  // What the edit dialog compares with: the stored event and what the dialog
+  // opened with, even under a kept draft (#49), so a resubmitted draft still
+  // sends its details and Fixed. The time is the stored one, so the dialog holds
+  // a move made in the popover to its rules.
+  const editBaseline = editOpening && { ...editOpening, ...editStoredTime }
 
   return (
     <>
@@ -1263,16 +1430,21 @@ export function CalendarClient({
           hourCount={hourCount}
           sleepEnabled={sleepEnabled}
           dayWindows={dayWindows}
+          asleepRows={asleepRows}
         />
       )}
 
       {editTarget !== null && (
         <EventFormDialog
+          // A kept draft can take the place of another event's open dialog, whose
+          // fields must not carry over to it.
+          key={editTarget.id}
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={editDraft ?? editBaseline}
+          initialValues={{ ...editOpening, ...editDraft }}
           baselineValues={editBaseline}
+          openedUnsaved={editOpenedUnsaved}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}
@@ -1298,6 +1470,7 @@ export function CalendarClient({
           mode="create"
           onOpenChange={handleNewEventOpenChange}
           initialValues={newEventDefaults}
+          openedUnsaved={newEventKept}
           onSubmit={handleNewEventSubmit}
           isPending={isPending}
           use24h={use24h}

@@ -90,6 +90,7 @@ export const seriesOccurrenceFieldsSchema = updateEventSchema
     descriptionVisible: true,
     fixed: true,
     details: true,
+    detailsSharedChanged: true,
     remindMinutesBefore: true,
   })
   .strict()
@@ -135,11 +136,22 @@ export const updateSeriesOccurrencesSchema = z
       new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
     { message: 'endAt must be after startAt', path: ['endAt'] },
   )
-  .refine((u) => u.startAt !== undefined || Object.keys(u.fields ?? {}).length > 0, {
-    message: 'Nothing to change',
-  })
+  // `detailsSharedChanged` names blocks in `details`; it changes nothing alone.
+  .refine(
+    (u) =>
+      u.startAt !== undefined ||
+      Object.keys(u.fields ?? {}).some((key) => key !== 'detailsSharedChanged'),
+    { message: 'Nothing to change' },
+  )
 
 export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSchema>
+
+/**
+ * The series the page showed the edited event in (cybond-specs#57), sent beside
+ * "All in series" and only compared with the stored one. A tab from before it
+ * existed sends none.
+ */
+export const shownSeriesIdSchema = z.uuid().optional()
 
 /**
  * "Every <Weekday>" (cybond-specs#46): one occurrence's title, description
@@ -213,6 +225,10 @@ export const SERIES_VARIANT_SLOT_ERROR =
 /** "All in series" write batch threw: neither the series row nor its occurrences changed. */
 export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."
 
+/** A series save's write threw, or lost to a session changed meanwhile: nothing was written. */
+export const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
+
 /** A series delete's write threw (a deadlock with an import sync, say): nothing was deleted. */
 export const SERIES_DELETE_FAILED = "Couldn't delete this series. Try again."
 
@@ -222,7 +238,3 @@ export const SERIES_DELETE_FAILED = "Couldn't delete this series. Try again."
  */
 export const SERIES_PARTLY_DELETED =
   "This series' upcoming events were deleted, but the series was kept because one of its events is fixed."
-
-/** "All in series" changed the occurrences, but the series row's write failed. */
-export const SERIES_UPDATE_ERROR =
-  "Upcoming events changed, but the series couldn't be updated — events added later may not match"

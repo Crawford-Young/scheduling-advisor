@@ -15,6 +15,8 @@ interface Call {
 
 /** Where a batch begins in the recorded calls. */
 const BATCH = vi.hoisted(() => '-- batch')
+/** What every batch begins with. */
+const PERSON_LOCK = 'select "id" from "users" where "users"."id" = $1 for no key update'
 
 const proxy = vi.hoisted(() => ({
   calls: [] as Call[],
@@ -145,10 +147,13 @@ function callsMatching(pattern: RegExp): Call[] {
   return proxy.calls.filter((call) => pattern.test(call.sql))
 }
 
-/** The calls from the batch mark on. */
+/** The batch's calls after its first, the person's lock. */
 function batchCalls(): Call[] {
   const start = proxy.calls.findIndex((call) => call.sql === BATCH)
-  return start === -1 ? [] : proxy.calls.slice(start + 1)
+  if (start === -1) return []
+  const [lock, ...rest] = proxy.calls.slice(start + 1)
+  expect(lock).toEqual({ sql: PERSON_LOCK, params: [USER] })
+  return rest
 }
 
 /** The claimed row: token, first sync, zone, colour, last sync, in the claim's RETURNING order. */
@@ -501,7 +506,7 @@ describe('the lease', () => {
     expect(logged()).not.toContain(CAL)
   })
 
-  it('opens the batch with the lease guard: a lost lease divides by zero and nothing applies', async () => {
+  it('guards every write of the batch with the lease: a lost lease divides by zero and nothing applies', async () => {
     play({
       fail: {
         on: GUARD,
@@ -549,7 +554,7 @@ describe('the lease', () => {
     expect(guard!.params).toEqual(
       expect.arrayContaining([NEW_TOKEN, USER, CAL, LEASE.toISOString(), true]),
     )
-    // The guard's error stopped the batch: its first statement was the last sent in it.
+    // The guard's error stopped the batch: nothing after it was sent.
     expect(
       batchCalls().filter((call) => !/^update "google_import_calendars"/.test(call.sql)),
     ).toEqual([guard])
@@ -1177,9 +1182,10 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const [occurrences] = callsMatching(OCCURRENCE_READ)
-    // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771).
+    // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771); and each
+    // row's own sharing, the floor of the row a rebuild writes on its day.
     expect(shape(occurrences!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "visibility", "location_visible", "description_visible", "details" from "events" /,
     )
     expect(shape(occurrences!.sql)).toMatch(
       /where \("events"\."user_id" = \? and "events"\."series_id" in \(\?\) and "events"\."start_at" >= \?\)$/,
@@ -1473,7 +1479,7 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
     )
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toEqual({
@@ -1749,11 +1755,15 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
         [OTHER, 'gone', null, UID],
       ],
       keptRows: [
-        [ENDED_SERIES, null, '2026-01-08 14:00:00+00'],
+        [ENDED_SERIES, null, '2026-01-08 14:00:00+00', true],
         // Checked in, so the end made it a one-off: its check-in still names the series.
-        [null, ENDED_SERIES, '2026-01-12 14:00:00+00'],
+        [null, ENDED_SERIES, '2026-01-12 14:00:00+00', false],
         // Checked in under it, but in another series now: that series' row.
-        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00'],
+        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00', true],
+        // All-day, fixed: two hold their spans, the one not fixed only its instant.
+        [ENDED_SERIES, null, '2026-01-20 05:00:00+00', true, '2026-01-22 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-25 05:00:00+00', true, '2026-01-26 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-27 05:00:00+00', false, '2026-01-28 04:59:00+00', true],
       ],
       keptOverrides: [
         [UID, OTHER, 'gym', '2026-01-09 14:00:00+00'],
@@ -1780,13 +1790,15 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
     const [rows] = callsMatching(KEPT_ROW_READ)
     // Any status, upcoming: in the series still, or a one-off its check-in ties to it.
     expect(shape(rows!.sql)).toBe(
-      'select "events"."series_id", "check_ins"."series_id", "events"."start_at" from "events"' +
+      'select "events"."series_id", "check_ins"."series_id", "events"."start_at", "events"."fixed", "events"."end_at", "events"."all_day" from "events"' +
         ' left join "check_ins" on ("check_ins"."event_id" = "events"."id"' +
         ' and "check_ins"."user_id" = "events"."user_id")' +
-        ' where ("events"."user_id" = ? and "events"."start_at" > ?' +
+        ' where ("events"."user_id" = ?' +
+        ' and ("events"."start_at" > ? or ("events"."all_day" = ? and "events"."end_at" > ?))' +
         ' and ("events"."series_id" in (?) or "check_ins"."series_id" in (?)))',
     )
-    expect(rows!.params).toEqual([USER, NOW.toISOString(), ENDED_SERIES, ENDED_SERIES])
+    const now = NOW.toISOString()
+    expect(rows!.params).toEqual([USER, now, true, now, ENDED_SERIES, ENDED_SERIES])
     const [overrides] = callsMatching(KEPT_OVERRIDE_READ)
     // Owning as `readCopies` reads it: unreleased, of any owning state.
     expect(shape(overrides!.sql)).toBe(
@@ -1805,8 +1817,28 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
           new Set([
             at('2026-01-08T14:00:00Z'),
             at('2026-01-12T14:00:00Z'),
+            at('2026-01-20T05:00:00Z'),
+            at('2026-01-25T05:00:00Z'),
+            at('2026-01-27T05:00:00Z'),
             at('2026-01-09T14:00:00Z'),
           ]),
+        ],
+      ]),
+    )
+    // Only a fixed one holds more: its whole day or, all-day, its span (#898).
+    expect(planned().releasedFixed).toEqual(new Map([[UID, new Set([at('2026-01-08T14:00:00Z')])]]))
+    const span = (startAt: string, endAt: string) => ({
+      startAt: new Date(startAt),
+      endAt: new Date(endAt),
+    })
+    expect(planned().releasedSpans).toEqual(
+      new Map([
+        [
+          UID,
+          [
+            span('2026-01-20T05:00:00Z', '2026-01-22T04:59:00Z'),
+            span('2026-01-25T05:00:00Z', '2026-01-26T04:59:00Z'),
+          ],
         ],
       ]),
     )
@@ -3254,6 +3286,42 @@ describe('the batch', () => {
     expect(callsMatching(/^update "events" set "series_id" = /)).toEqual([])
   })
 
+  it('a rebuild’s clear spares the row whose reminder may have gone out, and rewrites it', async () => {
+    const REMINDED = '33333333-3333-4333-8333-333333333333'
+    const START = '2026-01-06T10:00:00.000Z'
+    const base = everyWrite()
+    const planned = {
+      ...base.eventInserts[0]!,
+      seriesId: SERIES,
+      startAt: new Date(NOW.getTime() + 5 * 60_000),
+      remindMinutesBefore: 10,
+    }
+    const single = { ...base.eventInserts[0]!, startAt: new Date(START) }
+    vi.mocked(planSync).mockReturnValueOnce({ ...base, eventInserts: [planned, single] })
+    const answer = proxy.respond
+    proxy.respond = (call) =>
+      call.sql.includes('order by "events"."reminder_sent_at"')
+        ? [[REMINDED, SERIES, planned.startAt.toISOString(), 10]]
+        : answer(call)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const [clear, rewrite] = batchCalls().slice(3, 5)
+    expect(shape(clear!.sql)).toMatch(
+      /^delete from "events" .* and "events"\."id" not in \(\?\)\)$/,
+    )
+    expect(clear!.params).toContain(REMINDED)
+    expect(shape(rewrite!.sql)).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
+    expect(shape(rewrite!.sql)).toContain(
+      '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
+    )
+    expect(rewrite!.params).toContain(REMINDED)
+    const inserts = callsMatching(/^insert into "events"/)
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]!.params).toContain(START)
+    expect(inserts[0]!.params).not.toContain(planned.startAt.toISOString())
+  })
+
   it('sends no series removal when the run neither ends nor rebuilds one', async () => {
     vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesClears: [], seriesEnds: [] })
 
@@ -3880,7 +3948,7 @@ describe('the batch', () => {
     expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
   })
 
-  // #407 round 4: the lease guard, the batch's first statement, passed, so the
+  // #407 round 4: the lease guard, in front of every write, passed, so the
   // batch ran within the lease; only that guard's division by zero can be read as
   // LeaseExpired. A spared row's own SQLSTATE always ends as a lost lease.
   it('never records LeaseExpired for a kind change’s spared row, even once its lease has run out', async () => {
@@ -4115,12 +4183,12 @@ describe('#377 a deselected calendar’s link moves here', () => {
     // and user_id, and both stamps come back (#901).
     const [targets] = callsMatching(DONOR_TARGET_READ)
     expect(shape(targets!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
     )
     expect(shape(targets!.sql)).toContain(
       'where ("google_event_links"."user_id" = ? and "google_event_links"."id" in (?))',
     )
-    expect(targets!.params).toEqual([USER, DONOR])
+    expect(targets!.params.slice(-2)).toEqual([USER, DONOR])
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.donors).toEqual([
       expect.objectContaining({ id: DONOR, calendarId: FROM, googleEventId: 'dentist-a' }),
@@ -4312,9 +4380,10 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(occurrences).toHaveLength(1)
     expect(occurrences[0]!.params).toEqual(expect.arrayContaining([USER, SERIES]))
     expect(occurrences[0]!.params).not.toContain('pending')
-    // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813).
+    // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813),
+    // and their sharing, so a rebuild of the moved series loosens none.
     expect(shape(occurrences[0]!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "visibility", "location_visible", "description_visible", "details" from "events" /,
     )
     expect(callsMatching(DONOR_TARGET_READ)).toEqual([])
     expect(vi.mocked(planSync).mock.calls[0]![0].series.get(SERIES)).toMatchObject({ id: SERIES })

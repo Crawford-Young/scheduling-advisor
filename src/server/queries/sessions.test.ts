@@ -27,6 +27,9 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
 }))
+vi.mock('@/server/series-replaced', () => ({
+  replacedBySeriesEdit: vi.fn(() => 'replaced-by-series-edit'),
+}))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 import { auth } from '@/auth'
@@ -60,6 +63,7 @@ function makeRow(overrides: Record<string, unknown> = {}): Record<string, unknow
     fixed: true,
     status: 'pending',
     details: [exerciseBlock(EVENT_PLAN)],
+    replacedBySeriesEdit: true,
     // A column the display shape must never carry through.
     userId: 'user-1',
     ...overrides,
@@ -102,7 +106,7 @@ describe('getSessionForEvent', () => {
     expect(mockLimit).toHaveBeenCalledWith(1)
   })
 
-  it("reads only the event's own columns: no series join, no series details", async () => {
+  it("reads the event's own columns and whether a series change replaces it, never the series' details", async () => {
     await getSessionForEvent(EVENT_ID)
 
     expect(mockSelect).toHaveBeenCalledWith({
@@ -114,6 +118,7 @@ describe('getSessionForEvent', () => {
       allDay: events.allDay,
       fixed: events.fixed,
       details: events.details,
+      replacedBySeriesEdit: 'replaced-by-series-edit',
     })
   })
 
@@ -135,6 +140,7 @@ describe('getSessionForEvent', () => {
       allDay: false,
       fixed: true,
       plan: EVENT_PLAN,
+      replacedBySeriesEdit: true,
     })
   })
 

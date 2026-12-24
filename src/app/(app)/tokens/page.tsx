@@ -21,7 +21,9 @@ import { ReceiptText } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
-import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
+import { getKnownViewerTimeZone } from '@/server/viewer-zone'
+import { PlanLine, SwitchNote } from './plan-line'
+import { BillingButton, CheckoutButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
 import { RedeemForm } from './redeem-form'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
@@ -44,16 +46,24 @@ const LEDGER_TYPE_LABELS: Record<LedgerEntry['type'], string> = {
   purchase: 'Purchase',
   usage: 'Cy chat',
   promotion: 'Promotion',
+  refund: 'Refund',
+}
+
+// By the amount's sign: a refund with nothing left to take back is a zero.
+const AMOUNT_CLASS: Readonly<Record<number, string>> = {
+  [-1]: 'text-destructive-text',
+  0: 'text-muted-foreground',
+  1: 'text-success-text',
 }
 
 // Dense data rows (design system: rows h-12, cells px-3); the library's
 // default is p-4.
 const ROW = 'h-12'
-// Offers: hairline-separated 48px+ rows on phones; from sm a 3-up grid of
+// Offers: hairline-separated 48px+ rows on phones; from lg a 3-up grid of
 // bordered cards (repeated comparable objects), one button each.
-const OFFER_LIST_CLASS = 'divide-border divide-y sm:grid sm:grid-cols-3 sm:gap-4 sm:divide-y-0'
+const OFFER_LIST_CLASS = 'divide-border divide-y lg:grid lg:grid-cols-3 lg:gap-4 lg:divide-y-0'
 const OFFER_CLASS =
-  'flex min-h-12 items-center justify-between gap-3 py-2 sm:flex-col sm:items-stretch sm:rounded-xl sm:border sm:bg-card sm:p-4'
+  'flex min-h-12 items-center justify-between gap-3 py-2 lg:flex-col lg:items-stretch lg:rounded-xl lg:border lg:bg-card lg:p-4'
 const CELL = 'px-3 py-0'
 
 interface TokensPageProps {
@@ -65,11 +75,14 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
   if (!session?.user?.id) redirectToLoginAt('/tokens')
   const { success, canceled } = await searchParams
 
-  const [balance, ledger, user] = await Promise.all([
+  const [balance, ledger, user, timeZone] = await Promise.all([
     getTokenBalance(session.user.id),
     getTokenLedger(session.user.id),
     db.query.users.findFirst({ where: eq(users.id, session.user.id) }),
+    getKnownViewerTimeZone(),
   ])
+  // Undefined without a plan and for a comp, which has no renewal.
+  const paidTier = TIERS.find(({ tier }) => tier === user?.plan)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -88,17 +101,16 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
               </h2>
               <TokenChip balance={balance} className="text-2xl" />
             </div>
-            {user?.tokenResetAt && user?.plan && (
-              <p className="text-muted-foreground text-sm">
-                Monthly tokens reset on{' '}
-                {new Date(user.tokenResetAt).toLocaleDateString(undefined, {
-                  month: 'long',
-                  day: 'numeric',
-                })}
-              </p>
+            {paidTier && (
+              <PlanLine
+                planName={paidTier.name}
+                customerId={user?.stripeCustomerId ?? null}
+                timeZone={timeZone}
+              />
             )}
             <p className="text-muted-foreground text-sm">
-              Tokens pay for chats with Cy. The rest of the app is free to use.
+              Tokens pay for chats with Cy. Letting other apps use your account needs a plan. The
+              rest is free, with ads for people without a plan.
             </p>
           </section>
 
@@ -109,11 +121,11 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
             </h2>
             <ul className={OFFER_LIST_CLASS}>
               {TIERS.map(({ tier, name, price, credits }) => {
-                const isCurrent = user?.plan === tier
+                const isCurrent = paidTier?.tier === tier
                 return (
                   <li
                     key={tier}
-                    className={cn(OFFER_CLASS, isCurrent && 'sm:ring-primary sm:ring-2')}
+                    className={cn(OFFER_CLASS, isCurrent && 'lg:ring-primary lg:ring-2')}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
@@ -128,18 +140,22 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                         {price} · {credits} tokens / month
                       </p>
                     </div>
-                    <CheckoutButton
-                      payload={{ type: 'subscription', tier }}
-                      label={isCurrent ? `Renew ${name}` : `Get ${name}`}
-                      variant={isCurrent ? 'outline' : 'default'}
-                    />
+                    {isCurrent ? (
+                      <BillingButton label={`Manage ${name}`} className="shrink-0 lg:w-full" />
+                    ) : (
+                      <CheckoutButton
+                        payload={{ type: 'subscription', tier }}
+                        label={paidTier ? `Switch to ${name}` : `Get ${name}`}
+                      />
+                    )}
                   </li>
                 )
               })}
             </ul>
-            {user?.plan && user.plan !== 'comped' && (
-              <div className="mt-4">
-                <ManageSubscriptionButton />
+            {user?.stripeCustomerId && (
+              <div className="mt-4 space-y-2">
+                <BillingButton label="Billing and receipts" />
+                {paidTier && <SwitchNote customerId={user.stripeCustomerId} />}
               </div>
             )}
           </section>
@@ -196,10 +212,10 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                           <TableCell className={CELL}>{LEDGER_TYPE_LABELS[entry.type]}</TableCell>
                           <TableCell
                             className={`${CELL} text-right font-mono tabular-nums ${
-                              entry.amount >= 0 ? 'text-success-text' : 'text-destructive-text'
+                              AMOUNT_CLASS[Math.sign(entry.amount)]
                             }`}
                           >
-                            {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                            {entry.amount > 0 ? `+${entry.amount}` : entry.amount}
                           </TableCell>
                           <TableCell
                             className={`${CELL} text-muted-foreground text-right font-mono whitespace-nowrap tabular-nums`}

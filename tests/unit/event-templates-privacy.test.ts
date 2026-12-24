@@ -62,6 +62,11 @@ const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
     imports: [LIB, ACTIONS, QUERIES].sort(),
     namesTable: false,
   },
+  // The same for the Events page, whose editor is the calendar's (#799).
+  'src/app/(app)/events/page.tsx': {
+    imports: [LIB, ACTIONS, QUERIES].sort(),
+    namesTable: false,
+  },
   // The Templates page (#828): reads the owner's list and hands the four actions down as props.
   // Settings is not listed: it only links here, so a template read there is refused.
   'src/app/(app)/templates/page.tsx': {
@@ -70,6 +75,7 @@ const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
   },
   // Types only: the list and the injected save pass through to the dialogs.
   'src/components/calendar/calendar-client.tsx': { imports: [LIB], namesTable: false },
+  'src/components/events/event-templates-context.tsx': { imports: [LIB], namesTable: false },
   'src/components/forms/details-editor.tsx': { imports: [LIB], namesTable: false },
   'src/components/forms/event-form-dialog.tsx': {
     imports: [SAVE_AS_TEMPLATE, LIB].sort(),

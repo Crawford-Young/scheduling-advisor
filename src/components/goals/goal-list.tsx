@@ -14,7 +14,7 @@ export function GoalList({ goals }: GoalListProps): React.JSX.Element {
       {goals.map((goal) => (
         <li key={goal.id} className="bg-card space-y-3 rounded-lg border p-4">
           <div className="space-y-1">
-            <h2 className="text-base font-semibold">
+            <h2 className="text-base font-semibold wrap-anywhere">
               <Link href={`/goals/${goal.id}`} className="hover:underline">
                 {goal.title}
               </Link>
@@ -25,7 +25,7 @@ export function GoalList({ goals }: GoalListProps): React.JSX.Element {
               percent={goal.progressPercent}
             />
             {goal.habits.length > 0 && (
-              <p className="text-muted-foreground text-xs">{`Habits: ${goal.habits.join(', ')}`}</p>
+              <p className="text-muted-foreground text-xs wrap-anywhere">{`Habits: ${goal.habits.join(', ')}`}</p>
             )}
           </div>
           {goal.progressPercent !== null && (
@@ -34,7 +34,7 @@ export function GoalList({ goals }: GoalListProps): React.JSX.Element {
           {goal.targets.length > 0 && (
             <ul className="text-muted-foreground space-y-1 text-sm">
               {goal.targets.map((t) => (
-                <li key={t.id}>{`${t.label}: ${t.reading}`}</li>
+                <li key={t.id} className="wrap-anywhere">{`${t.label}: ${t.reading}`}</li>
               ))}
             </ul>
           )}

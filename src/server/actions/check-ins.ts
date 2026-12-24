@@ -1,13 +1,15 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
+import { currentSeriesId, lockSeriesOfEvents } from '@/server/check-in-writes'
+import { progressUpcomingSessions, type RouteResults } from '@/server/session-progression'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import {
   checkInResultsSchema,
@@ -111,10 +113,22 @@ function resultsMismatch(route: SessionRoute, results: CheckInResults): string |
   return null
 }
 
+/** What the session's check-in holds now, on whichever route; null when there is none to read. */
+async function readPrevious(userId: string, eventId: string): Promise<RouteResults | null> {
+  const [previous] = await db
+    .select({ routeId: checkIns.routeId, results: checkIns.results })
+    .from(checkIns)
+    .where(and(eq(checkIns.eventId, eventId), eq(checkIns.userId, userId)))
+    .limit(1)
+  const results = checkInResultsSchema.safeParse(previous?.results).data
+  return previous && results ? { routeId: previous.routeId, results } : null
+}
+
 /**
  * Saves the caller's check-in for one of their own sessions: one row per event,
- * a later save updates it (createdAt kept). The event's series and start time
- * are copied onto the row so the weekly measure survives the event's deletion.
+ * a later save updates it (createdAt kept). The event's start time, and the
+ * series it is in when the row is written, are copied onto the row so the weekly
+ * measure survives the event's deletion.
  * The event becomes `completed` when any item was done or partly done, and
  * `pending` when every item was skipped.
  */
@@ -154,7 +168,6 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   const now = new Date()
   const status = results.some((r) => r.status !== 'skipped') ? 'completed' : 'pending'
   const fields = {
-    seriesId: event.seriesId,
     routeId: route.id,
     occurredAt: event.startAt,
     results,
@@ -162,18 +175,44 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
 
   // The check-in's time before this save: its goal values follow only a moved session.
   const before = await readCheckInTimes(userId, [eventId])
+  // Both reads and writes of the progression are extra to the save: a failure is logged only.
+  const { seriesId } = event
+  const logProgressionFailure = (error: unknown): void =>
+    logger.error({ eventId, seriesId, error }, 'saveCheckIn: progression failed')
+  let canProgress = seriesId !== null
+  let previous: RouteResults | null = null
+  if (canProgress) {
+    try {
+      previous = await readPrevious(userId, eventId)
+    } catch (error) {
+      logProgressionFailure(error)
+      // Without it a re-save looks like a first save, which could undo a person's edit.
+      canProgress = false
+    }
+  }
   let failed = false
   try {
-    const written = await db
-      .insert(checkIns)
-      .values({ userId, eventId, ...fields, createdAt: now, updatedAt: now })
-      .onConflictDoUpdate({
-        target: checkIns.eventId,
-        set: { ...fields, updatedAt: now },
-        // Belt and braces: the event read already proved ownership.
-        setWhere: eq(checkIns.userId, userId),
-      })
-      .returning({ id: checkIns.id })
+    // The series is locked before the insert locks the event: Undo's order.
+    const [, written] = await db.batch([
+      lockSeriesOfEvents(userId, [eventId]),
+      db
+        .insert(checkIns)
+        .values({
+          userId,
+          eventId,
+          seriesId: currentSeriesId(userId, eventId),
+          ...fields,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: checkIns.eventId,
+          set: { seriesId: sql.raw('excluded.series_id'), ...fields, updatedAt: now },
+          // Belt and braces: the event read already proved ownership.
+          setWhere: eq(checkIns.userId, userId),
+        })
+        .returning({ id: checkIns.id }),
+    ])
     if (written.length === 0) return { error: SAVE_FAILED }
 
     await db
@@ -188,6 +227,23 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   // After any attempted write: the check-in may hold the new start even when a later step failed.
   await restampCheckInEntries(userId, before)
   if (failed) return { error: SAVE_FAILED }
+  if (canProgress) {
+    try {
+      await progressUpcomingSessions({
+        userId,
+        eventId,
+        seriesId,
+        startAt: event.startAt,
+        details: event.details,
+        routeId: route.id,
+        results,
+        previous,
+        now,
+      })
+    } catch (error) {
+      logProgressionFailure(error)
+    }
+  }
   revalidatePath(`/sessions/${eventId}`)
   revalidatePath('/events')
   revalidatePath('/calendar')

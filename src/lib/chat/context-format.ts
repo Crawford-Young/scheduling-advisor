@@ -19,7 +19,7 @@ const CONTEXT_MARKER = /\s*\p{Pd}+\s*(?:current|end)\s+context\s*\p{Pd}+\s*/giu
  * around it into another), so no text can close the block early or open a
  * fake one. Ordinary text passes byte for byte.
  */
-function contextData(text: string): string {
+export function contextData(text: string): string {
   let cleaned = text.replace(LINE_BREAKS, ' ')
   for (let previous = ''; previous !== cleaned;) {
     previous = cleaned
@@ -123,6 +123,11 @@ export function formatContextHabitLine(habit: ContextHabit): string {
   return `  [${habit.ref}] ${contextData(habit.title)} — ${contextData(habit.label)} · ${fit}`
 }
 
+// `formatSeriesLabel`'s time rendering — the context block is a fixed
+// convention (not user-preference-threaded), 24h keeps it compact/unambiguous
+// for the model.
+export const SERIES_LABEL_USE_24H = true
+
 export interface ContextSeries {
   /** The series' ref for this turn, never its id. */
   readonly ref: string
@@ -143,9 +148,21 @@ export interface ContextBlockParts {
   readonly habitLines: string
   readonly eventLines: string
   readonly seriesLines: string
+  /** Whether a row the lines above would have listed was left out as a Google import (#429). */
+  readonly importedLeftOut?: boolean
 }
 
+/**
+ * #429: Cy plans the current week from this block unless it says items are left
+ * out (the system prompt and the `getWeekSchedule` description). So the line
+ * says it, names the tool and says this week too, or Cy would book over an
+ * imported event. Fixed text: it carries nothing of what was left out.
+ */
+const IMPORTED_LEFT_OUT_LINE =
+  '  Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
+
 export function renderContextBlock(parts: ContextBlockParts): string {
+  const leftOut = parts.importedLeftOut ? `\n${IMPORTED_LEFT_OUT_LINE}` : ''
   return `--- Current Context ---
 Date: ${parts.todayStr}
 Week: ${parts.weekRange}
@@ -156,7 +173,7 @@ Habits (tracked series, with this week's progress):
 ${parts.habitLines || '  (none)'}
 
 This week's events:
-${parts.eventLines || '  (none)'}
+${parts.eventLines || '  (none)'}${leftOut}
 
 Repeating series (not tracked as habits):
 ${parts.seriesLines || '  (none)'}

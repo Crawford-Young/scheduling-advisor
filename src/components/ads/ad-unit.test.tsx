@@ -84,6 +84,29 @@ describe('AdUnit', () => {
     )
   })
 
+  it('shows nothing AdSense puts inside before it is filled, however that styles itself', () => {
+    const { container } = render(<AdUnit slot="2520849293" />)
+    // The iframe sets itself visible; it cannot undo its parent's opacity.
+    expect(adSlot(container).className.split(/\s+/)).toContain(
+      'not-data-[ad-status=filled]:opacity-0',
+    )
+  })
+
+  it('takes no taps until AdSense marks it filled', () => {
+    const { container } = render(<AdUnit slot="2520849293" />)
+    expect(adSlot(container).className.split(/\s+/)).toContain(
+      'not-data-[ad-status=filled]:pointer-events-none',
+    )
+  })
+
+  it('takes no taps on anything AdSense puts inside before it is filled', () => {
+    const { container } = render(<AdUnit slot="2520849293" />)
+    // The iframe carries its own inline styles, which only `!` beats.
+    expect(adSlot(container).className.split(/\s+/)).toContain(
+      'not-data-[ad-status=filled]:**:pointer-events-none!',
+    )
+  })
+
   it('takes no space until AdSense fills it: the section gap comes with the ad', () => {
     const { container } = render(<AdUnit slot="2520849293" />)
     const classes = adSlot(container).className.split(/\s+/)

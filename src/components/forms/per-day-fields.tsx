@@ -8,15 +8,15 @@
 import { useId } from 'react'
 import { Button, Input, Label, NumberInput, TimeInput } from '@/lib/ui'
 import type { DayVariant } from '@/lib/schemas/series-variants'
-import type { SeriesFreq } from '@/lib/schemas/series'
-import { weekdayName } from '@/lib/series-pattern-words'
+import { EVERY_DAY, weekdayName } from '@/lib/series-pattern-words'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+
+// The dialog reads a rule's days here; core reads the same ones for a save.
+export { ruleDaysOf, variantsOnRuleDays } from '@/lib/series-pattern-words'
 
 /** A day's own length runs from one minute to a whole day, as the series' does. */
 const MIN_LENGTH_MIN = 1
 const MAX_LENGTH_MIN = 24 * 60
-/** Every weekday, Sunday first (`Date#getDay()`). */
-const EVERY_WEEKDAY: readonly number[] = [0, 1, 2, 3, 4, 5, 6]
 
 /** The message under a day's length that is not a whole number of minutes in range (#888). */
 export const DAY_LENGTH_ERROR = `Length must be a whole number of minutes from ${MIN_LENGTH_MIN} to ${MAX_LENGTH_MIN}.`
@@ -41,25 +41,6 @@ export interface PerDayFieldsProps {
   readonly timeDisabled: boolean
   readonly timeDescribedBy?: string
   readonly use24h: boolean
-}
-
-/** The weekdays a rule runs on: every one when daily, its picked days when weekly, else none. */
-export function ruleDaysOf(
-  freq: SeriesFreq | 'none',
-  weekdays: readonly number[],
-): readonly number[] {
-  if (freq === 'daily') return EVERY_WEEKDAY
-  return freq === 'weekly' ? weekdays : []
-}
-
-/** The variants a series with this rule keeps: daily keeps all, weekly its picked days. */
-export function variantsOnRuleDays(
-  variants: readonly DayVariant[],
-  freq: SeriesFreq | 'none',
-  weekdays: readonly number[],
-): readonly DayVariant[] {
-  const days = ruleDaysOf(freq, weekdays)
-  return variants.filter((v) => days.includes(v.weekday))
 }
 
 /** Each day's start and length put back as `seeded` had them; titles stay as edited. */
@@ -210,7 +191,7 @@ export function PerDayFields({
 }: PerDayFieldsProps): React.JSX.Element {
   const headingId = useId()
   const addId = useId()
-  const addable = EVERY_WEEKDAY.filter(
+  const addable = EVERY_DAY.filter(
     (weekday) => ruleDays.includes(weekday) && !variants.some((v) => v.weekday === weekday),
   )
   function add(weekday: number): void {

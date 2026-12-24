@@ -55,6 +55,7 @@ const INVALID_DETAILS: TemplateFailure = {
   code: 'invalid',
 }
 const CALENDAR_PATH = '/calendar'
+const EVENTS_PATH = '/events'
 const TEMPLATES_PATH = '/templates'
 const SAVE_FAILED: TemplateFailure = { error: 'Failed to save template', code: 'failed' }
 // What a template write answers with: the row as the owner's reads see it.
@@ -86,6 +87,7 @@ function invalid(error: z.ZodError): TemplateFailure {
 // The pages that read templates (/settings only links to /templates).
 function revalidateTemplates(): void {
   revalidatePath(CALENDAR_PATH)
+  revalidatePath(EVENTS_PATH)
   revalidatePath(TEMPLATES_PATH)
 }
 

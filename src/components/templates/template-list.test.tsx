@@ -94,7 +94,7 @@ afterEach(() => {
 describe('TemplateList', () => {
   it('says how to make one when there are no templates', () => {
     renderList([])
-    expect(within(list()).getByText('No templates yet')).toBeInTheDocument()
+    expect(within(list()).getByText('No templates yet.')).toBeInTheDocument()
     expect(
       within(list()).getByText('Choose New template, or Save as template on an event.'),
     ).toBeInTheDocument()
@@ -109,7 +109,7 @@ describe('TemplateList', () => {
     expect(items[0]).toHaveTextContent('Legs · 1 h 30 min')
     expect(items[1]).toHaveTextContent('Reading')
     expect(items[1]).toHaveTextContent('Read · 30 min')
-    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+    expect(within(list()).queryByText(/No templates yet\./)).toBeNull()
   })
 
   describe('the gear marker', () => {
@@ -384,7 +384,7 @@ describe('TemplateList', () => {
     )
 
     await waitFor(() =>
-      expect(screen.getByText('No templates yet').closest('[data-focus-key]')).toHaveFocus(),
+      expect(screen.getByText('No templates yet.').closest('[data-focus-key]')).toHaveFocus(),
     )
   })
 
@@ -470,7 +470,7 @@ describe('TemplateList', () => {
     await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
 
     await waitFor(() => expect(within(list()).getAllByRole('listitem')).toHaveLength(1))
-    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+    expect(within(list()).queryByText(/No templates yet\./)).toBeNull()
   })
 
   it('Edit opens the dialog filled in, updates that template on save and shows it', async () => {
@@ -561,5 +561,14 @@ describe('TemplateList', () => {
     renderList()
     await user.click(screen.getByRole('button', { name: 'New template' }))
     expect(await axe(formDialog())).toHaveNoViolations()
+  })
+})
+
+describe('TemplateList: one long unbroken word', () => {
+  it('may break the name and the line under it anywhere', () => {
+    const word = 'w'.repeat(80)
+    renderList([{ ...TEMPLATES[0]!, name: word, title: word }])
+    expect(screen.getByText(word)).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(new RegExp(`^${word} · `))).toHaveClass('wrap-anywhere')
   })
 })

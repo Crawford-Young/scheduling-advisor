@@ -7,6 +7,7 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, Pencil, Trash2 } from 'lucide-react'
 import { Badge, Button, Progress, Switch, eventColorVariants, toast } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import {
   useEventActions,
   useSeriesActions,
@@ -174,7 +175,7 @@ export function useOneOffEntry(
     updateEvent({ id: event.id, tracked: next }),
   )
   const { completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
-    useEventActions({ event, use24h, shareDetailsByDefault })
+    useEventActions({ event, tracked, use24h, shareDetailsByDefault })
   return {
     tracked,
     toggleTracked,
@@ -222,7 +223,7 @@ export function SeriesPatternLine({
         type="button"
         onClick={entry.openEdit}
         aria-label={`${entry.pattern}: ${title}`}
-        className="cursor-pointer underline underline-offset-4"
+        className="focus-visible:ring-ring cursor-pointer rounded-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
       >
         {entry.pattern}
       </button>
@@ -328,6 +329,8 @@ export function SeriesProgress({
         <>
           <span className="text-xs tabular-nums">{`${completed} of ${target}`}</span>
           <Progress
+            // The default track is the card's own colour in dark.
+            className="bg-border"
             value={fitPercent(completed, target)}
             aria-label={`${title}: ${completed} of ${target} sessions this week`}
           />
@@ -378,24 +381,34 @@ export function OneOffTracking({ tracked, isCompleted }: OneOffTrackingProps): R
 }
 
 interface IconActionProps {
+  /** The verb alone, for the tooltip. */
+  readonly tooltip: string
   readonly label: string
   readonly onClick: () => void
   readonly disabled?: boolean
   readonly children: React.ReactNode
 }
 
-function IconAction({ label, onClick, disabled, children }: IconActionProps): React.JSX.Element {
+function IconAction({
+  tooltip,
+  label,
+  onClick,
+  disabled,
+  children,
+}: IconActionProps): React.JSX.Element {
   return (
-    <Button
-      variant="ghost"
-      size="icon"
-      className={ROW_ACTION_CLASS}
-      aria-label={label}
-      onClick={onClick}
-      disabled={disabled}
-    >
-      {children}
-    </Button>
+    <IconTooltip label={tooltip}>
+      <Button
+        variant="ghost"
+        size="icon"
+        className={ROW_ACTION_CLASS}
+        aria-label={label}
+        onClick={onClick}
+        disabled={disabled}
+      >
+        {children}
+      </Button>
+    </IconTooltip>
   )
 }
 
@@ -412,10 +425,11 @@ export function SeriesActions({
 }: ActionsProps & { readonly entry: SeriesEntry }): React.JSX.Element {
   return (
     <div className={cn('flex justify-end', className)}>
-      <IconAction label={`Edit series: ${title}`} onClick={entry.openEdit}>
+      <IconAction tooltip="Edit" label={`Edit series: ${title}`} onClick={entry.openEdit}>
         <Pencil className="h-4 w-4" aria-hidden />
       </IconAction>
       <IconAction
+        tooltip="Delete"
         label={`Delete series: ${title}`}
         onClick={entry.openDelete}
         disabled={entry.isPending}
@@ -436,16 +450,18 @@ export function OneOffActions({
   return (
     <div className={cn('flex justify-end', className)}>
       <IconAction
+        tooltip={entry.completeLabel}
         label={`${entry.completeLabel}: ${title}`}
         onClick={entry.handleComplete}
         disabled={entry.isPending}
       >
         <Check className="h-4 w-4" aria-hidden />
       </IconAction>
-      <IconAction label={`Edit event: ${title}`} onClick={entry.openEdit}>
+      <IconAction tooltip="Edit" label={`Edit event: ${title}`} onClick={entry.openEdit}>
         <Pencil className="h-4 w-4" aria-hidden />
       </IconAction>
       <IconAction
+        tooltip="Delete"
         label={`Delete event: ${title}`}
         onClick={entry.openDelete}
         disabled={entry.isPending}

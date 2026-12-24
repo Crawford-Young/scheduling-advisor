@@ -301,6 +301,19 @@ export function menuTemplate(
   return missing.length === 0 ? template : { ...template, missingGear: missing }
 }
 
+/**
+ * The templates as the event dialogs' menu gets them. The gear names are read
+ * only when some template needs any.
+ */
+export async function menuTemplates(
+  templates: readonly EventTemplate[],
+  readOwnedNames: () => Promise<readonly string[]>,
+): Promise<MenuTemplate[]> {
+  const gearNeeded = templates.some(({ needs }) => needs.length > 0)
+  const ownedNames = gearNeeded ? await readOwnedNames() : []
+  return templates.map((template) => menuTemplate(template, ownedNames))
+}
+
 function newId(): string {
   return crypto.randomUUID()
 }

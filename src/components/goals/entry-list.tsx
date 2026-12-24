@@ -25,6 +25,7 @@ import {
   DialogTitle,
   toast,
 } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { MeasureLogForm, type LoggedMeasure } from './measure-log-form'
 import { noticeActionError } from '@/lib/action-error-notice'
 
@@ -106,7 +107,7 @@ export function EntryList({
         {entries.map((entry) => (
           <li key={entry.id} className="flex items-center gap-3 px-3 py-2 text-sm tabular-nums">
             <div className="min-w-0 flex-1">
-              <p>
+              <p className="font-mono">
                 <span className="font-medium">{entry.amount}</span>
                 <span className="text-muted-foreground">{` · ${entry.dateLabel}`}</span>
               </p>
@@ -114,24 +115,28 @@ export function EntryList({
                 <p className="text-muted-foreground truncate">{entry.note}</p>
               )}
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`Edit ${describeEntry(entry)}`}
-              onClick={() => openEdit(entry)}
-            >
-              <Pencil aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`Delete ${describeEntry(entry)}`}
-              onClick={() => openDelete(entry)}
-            >
-              <Trash2 aria-hidden="true" />
-            </Button>
+            <IconTooltip label="Edit">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Edit ${describeEntry(entry)}`}
+                onClick={() => openEdit(entry)}
+              >
+                <Pencil aria-hidden="true" />
+              </Button>
+            </IconTooltip>
+            <IconTooltip label="Delete">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Delete ${describeEntry(entry)}`}
+                onClick={() => openDelete(entry)}
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            </IconTooltip>
           </li>
         ))}
       </ul>

@@ -145,7 +145,7 @@ export function CalendarSection({
                 {/* An unset zone is read as UTC, and shown so. */}
                 <SelectValue placeholder={DEFAULT_USER_TIME_ZONE} />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="max-h-[var(--radix-select-content-available-height)]">
                 {timeZoneOptions.map((zone) => (
                   <SelectItem key={zone} value={zone}>
                     {zoneLabel(zone)}

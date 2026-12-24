@@ -73,6 +73,11 @@ const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
     imports: ['src/server/queries/gear.ts'],
     namesTable: false,
   },
+  // The Events page: the same, for the editor its rows open.
+  'src/app/(app)/events/page.tsx': {
+    imports: ['src/server/queries/gear.ts'],
+    namesTable: false,
+  },
   // Cleans a template's needs and compares them with names it is handed: the pure lib only.
   'src/lib/event-templates.ts': { imports: ['src/lib/gear.ts'], namesTable: false },
   // Matches a habit's needs against gear keys it is handed: the pure lib only.
@@ -564,12 +569,15 @@ describe('gear privacy: the schema names the table only where it declares it', (
 })
 
 describe('gear privacy: a page that needs names reads names', () => {
-  it.each(['goals/new', 'templates', 'calendar'])('/%s imports the names read alone', (route) => {
-    const source = read(`src/app/(app)/${route}/page.tsx`)
-    // Without the `@/`, so a relative path to the same module is read too.
-    const imports = source.split('\n').filter((line) => line.includes('server/queries/gear'))
-    expect(imports).toEqual(["import { getMyGearNames } from '@/server/queries/gear'"])
-  })
+  it.each(['goals/new', 'templates', 'calendar', 'events'])(
+    '/%s imports the names read alone',
+    (route) => {
+      const source = read(`src/app/(app)/${route}/page.tsx`)
+      // Without the `@/`, so a relative path to the same module is read too.
+      const imports = source.split('\n').filter((line) => line.includes('server/queries/gear'))
+      expect(imports).toEqual(["import { getMyGearNames } from '@/server/queries/gear'"])
+    },
+  )
 })
 
 describe('gear privacy: no gear server module takes a user id', () => {

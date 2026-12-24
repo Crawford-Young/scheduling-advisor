@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 
 /** Native selects in the Input's shape: reliable on phones and in tests. */
 export const SELECT_CLASS =
-  'border-input bg-background ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none'
+  'border-input bg-background ring-offset-background focus-visible:ring-ring flex h-11 w-full rounded border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none'
 
 export interface FieldAria {
   readonly id: string

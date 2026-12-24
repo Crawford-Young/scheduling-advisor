@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   buildSeriesLinks,
   describeSeriesPattern,
+  ruleDaysOf,
   seriesHref,
+  variantsOnRuleDays,
   weekdayName,
   type SeriesPatternInput,
 } from './series-pattern-words'
+import type { Sharing } from '@/lib/sharing-strictness'
 
 // cybond-specs#46 PR-A: a series' pattern in words ("Every weekday"), the line
 // the calendar popover, the edit dialog and the Events list show. Weekdays are
@@ -150,11 +153,18 @@ describe('seriesHref', () => {
 })
 
 describe('buildSeriesLinks', () => {
+  const CLOSED = {
+    visibility: 'private' as const,
+    locationVisible: false,
+    descriptionVisible: false,
+    details: [],
+  }
+
   it('maps each series id to its words and link', () => {
     expect(
       buildSeriesLinks([
-        { ...weekly([MON, WED, FRI]), timeZone: 'Asia/Tokyo', id: 's-1' },
-        { ...BASE, freq: 'daily', timeZone: 'Europe/Berlin', id: 's-2' },
+        { ...weekly([MON, WED, FRI]), timeZone: 'Asia/Tokyo', ...CLOSED, id: 's-1' },
+        { ...BASE, freq: 'daily', timeZone: 'Europe/Berlin', ...CLOSED, id: 's-2' },
       ]),
     ).toEqual({
       's-1': {
@@ -163,6 +173,7 @@ describe('buildSeriesLinks', () => {
         hasVariants: false,
         timeZone: 'Asia/Tokyo',
         ruleDays: [MON, WED, FRI],
+        sharing: CLOSED,
       },
       's-2': {
         pattern: 'Every day',
@@ -170,15 +181,46 @@ describe('buildSeriesLinks', () => {
         hasVariants: false,
         timeZone: 'Europe/Berlin',
         ruleDays: [SUN, MON, TUE, WED, THU, FRI, SAT],
+        sharing: CLOSED,
       },
+    })
+  })
+
+  it('carries what the series shares, its own blocks by id with no text of theirs', () => {
+    const details: Sharing['details'] = [
+      { id: 'n1', kind: 'note', text: 'Bring chalk', shared: true },
+      { id: 'n2', kind: 'note', text: 'Water', shared: false },
+    ]
+    const links = buildSeriesLinks([
+      {
+        ...weekly([MON, TUE]),
+        dayVariants: [
+          { weekday: MON, details: [{ id: 'n9', kind: 'note', text: 'Rope', shared: true }] },
+        ],
+        visibility: 'friends',
+        locationVisible: true,
+        descriptionVisible: false,
+        details,
+        id: 's-1',
+      },
+    ])
+
+    expect(links['s-1']!.sharing).toEqual({
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: false,
+      details: [
+        { id: 'n1', shared: true },
+        { id: 'n2', shared: false },
+      ],
     })
   })
 
   it('says whether a series has per-day variants, read from the list it already has', () => {
     expect(
       buildSeriesLinks([
-        { ...weekly([MON, TUE]), dayVariants: [{ weekday: MON }], id: 's-1' },
-        { ...weekly([MON, TUE]), dayVariants: [], id: 's-2' },
+        { ...weekly([MON, TUE]), dayVariants: [{ weekday: MON }], ...CLOSED, id: 's-1' },
+        { ...weekly([MON, TUE]), dayVariants: [], ...CLOSED, id: 's-2' },
       ]),
     ).toEqual({
       's-1': expect.objectContaining({ pattern: 'Mon, Tue: 1 variant', hasVariants: true }),
@@ -190,8 +232,8 @@ describe('buildSeriesLinks', () => {
   // UTC when it has none (`DEFAULT_TIME_ZONE`), never the browser's.
   it('carries the series zone, UTC when it has none', () => {
     const links = buildSeriesLinks([
-      { ...weekly([MON]), timeZone: null, id: 's-1' },
-      { ...weekly([MON]), id: 's-2' },
+      { ...weekly([MON]), timeZone: null, ...CLOSED, id: 's-1' },
+      { ...weekly([MON]), ...CLOSED, id: 's-2' },
     ])
     expect(links['s-1']!.timeZone).toBe('UTC')
     expect(links['s-2']!.timeZone).toBe('UTC')
@@ -202,10 +244,10 @@ describe('buildSeriesLinks', () => {
   // one, and none for a monthly or yearly series or a weekly one with none.
   it('lists the weekdays the rule generates on, none outside weekly and daily', () => {
     const links = buildSeriesLinks([
-      { ...weekly([FRI, MON]), id: 's-1' },
-      { ...weekly(null), id: 's-2' },
-      { ...BASE, freq: 'monthly', dayOfMonth: 3, id: 's-3' },
-      { ...BASE, freq: 'yearly', month: 3, dayOfMonth: 5, id: 's-4' },
+      { ...weekly([FRI, MON]), ...CLOSED, id: 's-1' },
+      { ...weekly(null), ...CLOSED, id: 's-2' },
+      { ...BASE, freq: 'monthly', dayOfMonth: 3, ...CLOSED, id: 's-3' },
+      { ...BASE, freq: 'yearly', month: 3, dayOfMonth: 5, ...CLOSED, id: 's-4' },
     ])
     expect(links['s-1']!.ruleDays).toEqual([FRI, MON])
     expect(links['s-2']!.ruleDays).toEqual([])
@@ -215,6 +257,30 @@ describe('buildSeriesLinks', () => {
 
   it('is empty for no series', () => {
     expect(buildSeriesLinks([])).toEqual({})
+  })
+})
+
+describe('ruleDaysOf', () => {
+  it.each([
+    ['daily', [MON], [SUN, MON, TUE, WED, THU, FRI, SAT]],
+    ['weekly', [FRI, MON], [FRI, MON]],
+    ['monthly', [MON], []],
+    ['none', [MON], []],
+  ] as const)('gives a %s rule its days', (freq, weekdays, days) => {
+    expect(ruleDaysOf(freq, weekdays)).toEqual(days)
+  })
+})
+
+describe('variantsOnRuleDays', () => {
+  it('keeps the variants on the days the rule runs', () => {
+    const variants = [
+      { weekday: MON, title: 'Legs' },
+      { weekday: WED, title: 'Core' },
+    ]
+
+    expect(variantsOnRuleDays(variants, 'weekly', [WED, FRI])).toEqual([variants[1]])
+    expect(variantsOnRuleDays(variants, 'daily', [])).toEqual(variants)
+    expect(variantsOnRuleDays(variants, 'yearly', [MON])).toEqual([])
   })
 })
 

@@ -9,7 +9,7 @@ import { getCalendarConnection } from '@/server/queries/google-calendar-connecti
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
-import { getViewerTimeZone } from '@/server/viewer-zone'
+import { getKnownViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import { getMyGearNames } from '@/server/queries/gear'
 import { getSeriesForUser } from '@/server/queries/series'
@@ -19,6 +19,7 @@ import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { importedColors, importedTargets } from '@/server/google-import/links'
 import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
+import { ReconnectNotice } from '@/components/calendar/reconnect-notice'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { logger } from '@/lib/logger'
@@ -30,12 +31,14 @@ import {
   DEFAULT_SLEEP_MINUTES,
   calendarDayWindows,
 } from '@/lib/calendar-windows'
+import { asleepRowsByWidth } from '@/lib/calendar-asleep-rows'
+import { FALLBACK_TIME_ZONE } from '@/lib/viewer-time-zone'
 import { parseWeekParam } from '@/lib/calendar-week-param'
 import { parseViewParam } from '@/lib/calendar-view'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
 import { buildSeriesLinks } from '@/lib/series-pattern-words'
-import { menuTemplate, type MenuTemplate } from '@/lib/event-templates'
+import { menuTemplates } from '@/lib/event-templates'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
@@ -57,17 +60,6 @@ async function ownGearNames(): Promise<string[]> {
     logger.error({ error }, 'calendar gear read failed')
     return []
   }
-}
-
-/**
- * My templates as the event dialogs' menu gets them: each with only the gear it
- * is missing. The gear is read only when some template needs any.
- */
-async function readMenuTemplates(): Promise<MenuTemplate[]> {
-  const templates = await getMyTemplates()
-  const gearNeeded = templates.some(({ needs }) => needs.length > 0)
-  const ownedNames = gearNeeded ? await ownGearNames() : []
-  return templates.map((template) => menuTemplate(template, ownedNames))
 }
 
 /**
@@ -137,6 +129,11 @@ export default async function CalendarPage({
     ])
     return (
       <ViewTransition enter="reveal-enter" default="none">
+        {connection === 'reconnect_needed' && (
+          <div className="mx-auto w-full max-w-md">
+            <ReconnectNotice />
+          </div>
+        )}
         <FirstRun
           profile={firstRun}
           wakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
@@ -185,20 +182,24 @@ export default async function CalendarPage({
   // Google calendar's colour (#674 C), the owner's own page only. The
   // session user's own series give each occurrence its "Repeats · …" line
   // (cybond-specs#46): only the words, the link, whether a weekday has its
-  // own fields, the series' zone and its rule days reach the client.
+  // own fields, the series' zone, its rule days and what it shares (its blocks
+  // by id, no content) reach the client.
   const now = new Date()
-  const timeZone = await getViewerTimeZone()
+  const knownTimeZone = await getKnownViewerTimeZone()
+  const timeZone = knownTimeZone ?? FALLBACK_TIME_ZONE
   const [dbEvents, promptDay, myTemplates, imported, colors, series, connection] =
     await Promise.all([
       getUserEvents(),
       readPromptDay({ userId, timeZone }),
-      readMenuTemplates(),
+      getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
       importedTargets(userId, now),
       importedColors(userId),
       getSeriesForUser(userId),
       getCalendarConnection(userId),
     ])
-  const seriesInfo = buildSeriesLinks(series)
+  const seriesInfo = buildSeriesLinks(
+    series.map((s) => ({ ...s, details: parseStoredDetails(s.details, 'series') })),
+  )
   const dayEventIds = new Set(promptDay?.reflection.events.map((e) => e.id))
   // The card's clock reads every answerable event of the day, grid or not: an
   // event with no end time (unschedulable, so absent from the grid) ends at its start.
@@ -259,6 +260,13 @@ export default async function CalendarPage({
     }
   })
 
+  // Until the browser has written the `tz` cookie the zone is a guess, and rows worked
+  // out in another zone would resize the calendar as it mounts: the skeleton gets none.
+  const asleepRows =
+    knownTimeZone === null
+      ? undefined
+      : asleepRowsByWidth({ events, view, date, dayWindows, timeZone: knownTimeZone, now })
+
   return (
     <ViewTransition enter="reveal-enter" default="none">
       {/* A column at least the scroller's height: Month grows into it
@@ -269,6 +277,7 @@ export default async function CalendarPage({
             the card but never mounts it on its own (cybond-specs#34). */}
         {promptDay !== null && (
           <CheckInPrompt
+            userId={userId}
             timeZone={timeZone}
             events={promptEvents}
             checkedIn={promptDay.checkedIn}
@@ -277,6 +286,7 @@ export default async function CalendarPage({
             note={promptDay.note}
           />
         )}
+        {connection === 'reconnect_needed' && <ReconnectNotice />}
         <CalendarClient
           view={view}
           date={date}
@@ -284,10 +294,11 @@ export default async function CalendarPage({
           wakeHour={wakeHour}
           sleepHour={sleepHour}
           dayWindows={dayWindows}
+          asleepRows={asleepRows}
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
-          calendarConnected={connection === 'connected'}
+          calendarConnected={connection !== 'not_connected'}
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
           seriesInfo={seriesInfo}

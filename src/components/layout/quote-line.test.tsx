@@ -94,6 +94,11 @@ describe('QuoteLine', () => {
     expect(random).not.toHaveBeenCalled()
   })
 
+  it('gives its row back to the page below md', () => {
+    const { container } = render(<QuoteLine />)
+    expect(container.querySelector('[data-quote-line]')).toHaveClass('max-md:hidden')
+  })
+
   it('resumes the session’s stored rotation once mounted', () => {
     render(<QuoteLine />)
     expect(shownText()).toHaveTextContent(labelAt(STORED))
@@ -157,18 +162,6 @@ describe('QuoteLine', () => {
   it('keeps the stacked sizer out of the accessibility tree', () => {
     render(<QuoteLine />)
     expect(sizer()).toHaveAttribute('aria-hidden', 'true')
-  })
-
-  it('shows on phones too: no breakpoint or container query hides it', () => {
-    const { container } = render(<QuoteLine />)
-    for (const element of [container.firstElementChild!, button()]) {
-      expect(classes(element)).not.toContain('hidden')
-      expect(
-        classes(element).some(
-          (token) => /^(sm|md|lg|@[^:]+):/.test(token) && token.endsWith('block'),
-        ),
-      ).toBe(false)
-    }
   })
 
   it('is a slim strip of its own under the top bar, ruled off from the page', () => {

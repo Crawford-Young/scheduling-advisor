@@ -18,9 +18,9 @@ export default function TokensLoading(): React.JSX.Element {
         {Array.from({ length: OFFER_SECTION_COUNT }, (_, section) => (
           <div key={section} className="space-y-2">
             <Skeleton className="h-6 w-48" />
-            <div className="space-y-2 sm:grid sm:grid-cols-3 sm:gap-4 sm:space-y-0">
+            <div className="space-y-2 lg:grid lg:grid-cols-3 lg:gap-4 lg:space-y-0">
               {Array.from({ length: OFFER_ROW_COUNT }, (_, row) => (
-                <Skeleton key={row} className="h-15 w-full sm:h-32 sm:rounded-xl" />
+                <Skeleton key={row} className="h-15 w-full lg:h-32 lg:rounded-xl" />
               ))}
             </div>
           </div>

@@ -5,7 +5,9 @@
 // event itself. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
+import type { SharedParts } from '@/lib/sharing-strictness'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
 const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
@@ -39,7 +41,7 @@ const DAYS_PER_WEEK = 7
 /** Monday to Friday, Sunday-first. */
 const WEEKDAYS: readonly number[] = [1, 2, 3, 4, 5]
 /** Every day of the week, Sunday-first: a daily series' days. */
-const EVERY_DAY: readonly number[] = [SUNDAY, ...WEEKDAYS, SATURDAY]
+export const EVERY_DAY: readonly number[] = [SUNDAY, ...WEEKDAYS, SATURDAY]
 const WEEKEND: readonly number[] = [SUNDAY, SATURDAY]
 const DAY_LIST_SEPARATOR = ', '
 
@@ -77,7 +79,7 @@ export interface SeriesPatternInput {
   readonly timeZone?: string | null
 }
 
-/** A series' words and the link that opens it. */
+/** A series' words, the link that opens it, and what an edit asks about it. */
 export interface SeriesPatternLink {
   readonly pattern: string
   readonly href: string
@@ -91,6 +93,12 @@ export interface SeriesPatternLink {
    * the rest (`NOT_ON_SERIES_DAY`, `SERIES_DAY_FREQ_ERROR`).
    */
   readonly ruleDays: readonly number[]
+  /**
+   * What the series shares, its blocks by id with no content. They are the
+   * series' own, not a weekday's, as core measures an "All in series" edit
+   * against; a rule change is measured against each weekday's.
+   */
+  readonly sharing: SharedParts
 }
 
 /** A Sunday-first weekday (0-6, as `Date#getDay()` gives it) in full: "Monday". */
@@ -162,15 +170,31 @@ export function seriesHref(seriesId: string): string {
   return `/events?edit=${encodeURIComponent(seriesId)}`
 }
 
-function ruleDays(series: SeriesPatternInput): readonly number[] {
-  if (series.freq === 'daily') return EVERY_DAY
-  if (series.freq === 'weekly') return series.weekdays ?? []
-  return []
+/** The weekdays a rule runs on: every one when daily, its own when weekly, else none. */
+export function ruleDaysOf(
+  freq: SeriesFreq | 'none',
+  weekdays: readonly number[],
+): readonly number[] {
+  if (freq === 'daily') return EVERY_DAY
+  return freq === 'weekly' ? weekdays : []
 }
 
-/** Series id → its words and link, for the calendar's popover and edit dialog. */
+/** The variants a series with this rule keeps: those on a weekday it runs on. */
+export function variantsOnRuleDays(
+  variants: readonly DayVariant[],
+  freq: SeriesFreq | 'none',
+  weekdays: readonly number[],
+): readonly DayVariant[] {
+  const days = ruleDaysOf(freq, weekdays)
+  return variants.filter((variant) => days.includes(variant.weekday))
+}
+
+/**
+ * Series id → its words, link and sharing, for the calendar's popover and edit
+ * dialog. Only for the owner's own calendar: it says what the series shares.
+ */
 export function buildSeriesLinks(
-  series: readonly (SeriesPatternInput & { readonly id: string })[],
+  series: readonly (SeriesPatternInput & SharedParts & { readonly id: string })[],
 ): Readonly<Record<string, SeriesPatternLink>> {
   return Object.fromEntries(
     series.map((s) => [
@@ -180,7 +204,13 @@ export function buildSeriesLinks(
         href: seriesHref(s.id),
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
         timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
-        ruleDays: ruleDays(s),
+        ruleDays: ruleDaysOf(s.freq, s.weekdays ?? []),
+        sharing: {
+          visibility: s.visibility,
+          locationVisible: s.locationVisible,
+          descriptionVisible: s.descriptionVisible,
+          details: s.details.map(({ id, shared }) => ({ id, shared })),
+        },
       },
     ]),
   )

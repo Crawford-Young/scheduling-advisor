@@ -4,7 +4,7 @@
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],
-  "userTurn": "Add a yoga session every Monday at 07:00 for six weeks.",
+  "userTurn": "Add my yoga class every Monday at 07:00 for six weeks.",
   "context": {
     "now": "2031-03-12T15:30:00.000Z",
     "timeZone": "UTC",

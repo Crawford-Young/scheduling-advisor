@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { events } from '@/db/schema'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
+import { replacedBySeriesEdit } from '@/server/series-replaced'
 
 // `events.id` is a Postgres uuid. `z.guid()` accepts any 8-4-4-4-12 hex id —
 // the same canonical form the column accepts — so a malformed URL segment is
@@ -22,6 +23,8 @@ export interface SessionView {
   /** Fixed (cybond-specs#9): the owner's own flag, shown as the lock in the header. */
   readonly fixed: boolean
   readonly plan: SessionPlan | null
+  /** A later change to its series' time, days, length or end date can replace this session. */
+  readonly replacedBySeriesEdit: boolean
 }
 
 /**
@@ -49,6 +52,7 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
       allDay: events.allDay,
       fixed: events.fixed,
       details: events.details,
+      replacedBySeriesEdit: replacedBySeriesEdit(new Date()),
     })
     .from(events)
     .where(and(eq(events.id, parsed.data), eq(events.userId, userId)))
@@ -64,5 +68,6 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
     allDay: row.allDay,
     fixed: row.fixed,
     plan: resolveExerciseBlock(row.details)?.plan ?? null,
+    replacedBySeriesEdit: row.replacedBySeriesEdit,
   }
 }

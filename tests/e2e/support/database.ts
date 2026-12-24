@@ -1366,6 +1366,25 @@ export async function seriesOfUser(userId: string): Promise<StoredSeries[]> {
     .where(eq(schema.eventSeries.userId, userId))
 }
 
+/** What makes a stored series a habit. */
+export interface StoredHabit {
+  readonly title: string
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
+}
+
+/** Every series `userId` owns, by its habit fields. */
+export async function habitsOfUser(userId: string): Promise<StoredHabit[]> {
+  return db
+    .select({
+      title: schema.eventSeries.title,
+      tracked: schema.eventSeries.tracked,
+      weeklyTarget: schema.eventSeries.weeklyTarget,
+    })
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.userId, userId))
+}
+
 /** The stored `tracked` flags of a series and of an event, read back for a spec. */
 export async function trackedFlags(
   seriesId: string,
@@ -2128,6 +2147,7 @@ export interface TemplateSourceEventSeed {
   readonly endAt: Date
   readonly color: string
   readonly details: readonly DetailBlock[]
+  readonly tracked?: boolean
 }
 
 /** A stored event with its details, as the templates spec reads it back. */
@@ -2549,17 +2569,26 @@ function encryptForDevServer(plain: string): string {
 }
 
 const GCM_IV_BYTES = 12
-/** The seeded access token stays fresh for the whole spec, so it is never refreshed. */
 const GOOGLE_TOKEN_TTL_SECONDS = 24 * 60 * 60
 
 /**
  * A fresh user (finished first run, answered sharing step) whose Google
- * account row holds encrypted placeholder tokens, a future expiry and the
+ * account row holds encrypted placeholder tokens, an expiry and the
  * import connect's scopes (insert plus both read scopes), so Settings shows the
  * import picker and every Google call goes to the fake Google. Delete it with
- * `deleteUser` (accounts and every import row cascade).
+ * `deleteUser` (accounts and every import row cascade). The grant is in the
+ * `accounts` row alone, as every calendar that a sign-in connected is. With
+ * `expired`, the first call to Google has to refresh the access token.
  */
-export async function seedGoogleImportUser(): Promise<string> {
+export async function seedGoogleImportUser({
+  scope = CALENDAR_IMPORT_CONNECT_SCOPE,
+  refreshToken = 'e2e-fake-refresh-token',
+  expired = false,
+}: {
+  readonly scope?: string
+  readonly refreshToken?: string | null
+  readonly expired?: boolean
+} = {}): Promise<string> {
   const id = `e2e-gimport-${randomUUID()}`
   const now = new Date()
   await db.insert(schema.users).values({
@@ -2574,14 +2603,112 @@ export async function seedGoogleImportUser(): Promise<string> {
     userId: id,
     type: 'oauth',
     provider: 'google',
-    providerAccountId: `google-${id}`,
+    providerAccountId: googleAccountOf(id),
     access_token: encryptForDevServer('e2e-fake-access-token'),
-    refresh_token: encryptForDevServer('e2e-fake-refresh-token'),
-    expires_at: Math.floor(now.getTime() / 1000) + GOOGLE_TOKEN_TTL_SECONDS,
+    refresh_token: refreshToken === null ? null : encryptForDevServer(refreshToken),
+    expires_at: Math.floor(now.getTime() / 1000) + (expired ? -1 : 1) * GOOGLE_TOKEN_TTL_SECONDS,
     token_type: 'Bearer',
-    scope: CALENDAR_IMPORT_CONNECT_SCOPE,
+    scope,
   })
   return id
+}
+
+/** The Google account id a seeded import user signs in with. */
+export const googleAccountOf = (userId: string): string => `google-${userId}`
+
+/** `userId`'s Google connection as stored, or null. */
+export async function googleConnectionOf(
+  userId: string,
+): Promise<{ readonly providerAccountId: string; readonly status: string } | null> {
+  const [row] = await db
+    .select({
+      providerAccountId: schema.connections.providerAccountId,
+      status: schema.connections.status,
+    })
+    .from(schema.connections)
+    .where(and(eq(schema.connections.userId, userId), eq(schema.connections.provider, 'google')))
+  return row ?? null
+}
+
+/** The Google accounts `userId` signs in with. */
+export async function googleSignInsOf(userId: string): Promise<readonly string[]> {
+  const rows = await db
+    .select({ providerAccountId: schema.accounts.providerAccountId })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.provider, 'google')))
+  return rows.map(({ providerAccountId }) => providerAccountId)
+}
+
+/** Whether `userId`'s Google sign-in still holds a calendar's refresh token. */
+export async function signInHoldsCalendar(userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ refreshToken: schema.accounts.refresh_token })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.provider, 'google')))
+  return rows.some(({ refreshToken }) => refreshToken !== null)
+}
+
+interface DeletableUserSeed {
+  readonly plan: OAuthUserPlan
+  readonly stripeCustomerId?: string
+  /** Adds the credits `grantCredits` gives. */
+  readonly credits?: boolean
+  /** Links Google Calendar with this refresh token. */
+  readonly googleRefreshToken?: string
+}
+
+/**
+ * A person of their own for a spec that deletes the account, past the first
+ * run. `deleteUser` afterwards is harmless when the spec already deleted them.
+ */
+export async function seedDeletableUser({
+  plan,
+  stripeCustomerId,
+  credits = false,
+  googleRefreshToken,
+}: DeletableUserSeed): Promise<{ readonly id: string; readonly username: string }> {
+  const id = randomUUID()
+  const username = `leaving_${id.slice(0, 8)}`
+  const now = new Date()
+  await db.insert(schema.users).values({
+    id,
+    email: `e2e-leaving-${id}@example.test`,
+    name: 'E2E Leaving',
+    username,
+    plan,
+    stripeCustomerId,
+    firstRunDoneAt: now,
+  })
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: now })
+  if (credits) await grantCredits(id)
+  if (googleRefreshToken !== undefined) {
+    await db.insert(schema.accounts).values({
+      userId: id,
+      type: 'oauth',
+      provider: 'google',
+      providerAccountId: `google-${id}`,
+      access_token: encryptForDevServer('e2e-fake-access-token'),
+      refresh_token: encryptForDevServer(googleRefreshToken),
+      expires_at: Math.floor(now.getTime() / 1000) + GOOGLE_TOKEN_TTL_SECONDS,
+      token_type: 'Bearer',
+      scope: CALENDAR_IMPORT_CONNECT_SCOPE,
+    })
+  }
+  return { id, username }
+}
+
+/** Whether the account is still there. */
+export async function userExists(userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .where(eq(schema.users.id, userId))
+  return rows.length > 0
+}
+
+/** Changes a username behind an open page, as a rename in another tab would. */
+export async function renameUser(userId: string, username: string): Promise<void> {
+  await db.update(schema.users).set({ username }).where(eq(schema.users.id, userId))
 }
 
 /** When one of `userId`'s import calendars last synced, or null when it never has. */

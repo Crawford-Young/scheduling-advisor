@@ -9,7 +9,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
 const mockInsertValues = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockInsertReturning }),
+  vi.fn().mockReturnValue({
+    returning: mockInsertReturning,
+    onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+  }),
 )
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 
@@ -33,6 +36,12 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 // The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
+vi.mock('@/server/google-import/skip-slots', () => ({
+  notLinked: () => ({ op: 'notLinked' }),
+}))
+vi.mock('@/server/core/series-merge-sharing', () => ({
+  sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: {
@@ -46,6 +55,7 @@ vi.mock('@/db', () => ({
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', seriesId: 'events.seriesId' },
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId' },
+  checkIns: { eventId: 'checkIns.eventId' },
   calendarPrefs: {
     userId: 'calendarPrefs.userId',
     defaultVisibility: 'calendarPrefs.defaultVisibility',
@@ -56,6 +66,8 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
     op: 'sql',
     text: strings.join('?'),
@@ -82,7 +94,10 @@ beforeEach(() => {
   mockSelectWhere.mockReturnValue({ limit: mockSelectLimit })
   mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
   mockSelect.mockReturnValue({ from: mockSelectFrom })
-  mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
+  mockInsertValues.mockReturnValue({
+    returning: mockInsertReturning,
+    onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+  })
   mockInsert.mockReturnValue({ values: mockInsertValues })
   mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
   mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
@@ -146,7 +161,10 @@ describe('createEvent — sharing defaults', () => {
       descriptionVisible: true,
     })
     vi.clearAllMocks()
-    mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
+    mockInsertValues.mockReturnValue({
+      returning: mockInsertReturning,
+      onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+    })
     mockInsert.mockReturnValue({ values: mockInsertValues })
     prefs('friends', false)
     await createEvent({ title: 'Lunch', locationVisible: true })
@@ -235,7 +253,7 @@ describe('createEvents (Cy bulk) — same fallbacks as createEvent', () => {
   })
 })
 
-describe('updateSeries — location/description visibility are fill-only', () => {
+describe('updateSeries — location/description visibility rebuild nothing', () => {
   it('writes the flags without deleting events or regenerating', async () => {
     const current = {
       id: SERIES_ID,
@@ -265,6 +283,7 @@ describe('updateSeries — location/description visibility are fill-only', () =>
     }
     mockSelectLimit.mockResolvedValue([current])
     mockUpdateReturning.mockResolvedValue([{ ...current, locationVisible: true }])
+    mockBatch.mockResolvedValueOnce([[{ ...current, locationVisible: true }]])
 
     await updateSeries({ id: SERIES_ID, locationVisible: true, descriptionVisible: true })
 
@@ -276,6 +295,10 @@ describe('updateSeries — location/description visibility are fill-only', () =>
     )
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
-    expect(mockBatch).not.toHaveBeenCalled()
+    // The series row, its commit point, the upcoming sessions it opens and its
+    // merge's mark (cybond-specs#57).
+    const mark = { op: 'mark', userId: 'user-123', seriesId: SERIES_ID }
+    const write = expect.not.objectContaining({ op: 'mark' })
+    expect(mockBatch.mock.calls).toEqual([[[write, write, write, mark]]])
   })
 })

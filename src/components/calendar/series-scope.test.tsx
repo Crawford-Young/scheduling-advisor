@@ -84,6 +84,23 @@ describe('useSeriesScope', () => {
     await waitFor(() => expect(results).toEqual([null]))
   })
 
+  it("the browser's Back answers as Cancel does and stays on the page (#799)", async () => {
+    const user = userEvent.setup()
+    window.history.pushState({}, '', '/before')
+    window.history.pushState({}, '', '/calendar')
+    const { results } = setup({ title: 'Run', action: 'edit' })
+    const before = window.history.length
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    await waitFor(() => expect(window.history.length).toBeGreaterThan(before))
+
+    act(() => window.history.back())
+
+    await waitFor(() => expect(results).toEqual([null]))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(window.location.pathname).toBe('/calendar')
+  })
+
   it('resolves null on Escape and keeps the key from reaching the calendar', async () => {
     const user = userEvent.setup()
     const { results } = setup({ title: 'Run', action: 'move' })
@@ -180,6 +197,44 @@ describe('useSeriesScope', () => {
     )
     await user.click(screen.getByRole('button', { name: 'All in series' }))
     await waitFor(() => expect(second).toBe('all'))
+  })
+
+  it('ends an edit that shares more with what happens to sessions made more private', async () => {
+    const user = userEvent.setup()
+    const { results } = setup({ title: 'Run', action: 'edit', loosens: true })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+
+    // The line stands on its own, so the two sentences meet as they are read out.
+    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+      /^Save the changes to only this "Run", or to this one and every upcoming one in its series\?\s*Sessions you made more private stay that way\.$/,
+    )
+    expect(screen.getByText('Sessions you made more private stay that way.')).toBeVisible()
+    expect(
+      await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
+    ).toHaveNoViolations()
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() => expect(results).toEqual(['all']))
+  })
+
+  it('says it beside the "Every <Weekday>" choice too', async () => {
+    const user = userEvent.setup()
+    setup({ title: 'Run', action: 'edit', weekday: 'Monday', loosens: true })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+
+    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+      /every upcoming one on a Monday.*Sessions you made more private stay that way\.$/,
+    )
+  })
+
+  it('says nothing about them when the edit shares no more', async () => {
+    const user = userEvent.setup()
+    setup({ title: 'Run', action: 'edit', loosens: false })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+
+    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+      'Save the changes to only this "Run", or to this one and every upcoming one in its series?',
+    )
   })
 
   it('declines a pending question when the calendar unmounts', async () => {

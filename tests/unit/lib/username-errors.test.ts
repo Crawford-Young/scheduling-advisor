@@ -1,6 +1,10 @@
 import { z } from 'zod'
 import { describe, expect, it } from 'vitest'
-import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
+import {
+  isUsernameFieldError,
+  mapUsernameError,
+  USERNAME_ERROR_FALLBACK,
+} from '@/lib/username-errors'
 import { usernameSchema } from '@/lib/schemas/username'
 
 describe('mapUsernameError', () => {
@@ -45,4 +49,21 @@ describe('mapUsernameError', () => {
   it('exposes the fallback copy for the client catch path', () => {
     expect(USERNAME_ERROR_FALLBACK).toBe('Could not save username — try again.')
   })
+})
+
+describe('isUsernameFieldError', () => {
+  it.each([
+    ['Username unavailable'],
+    ['Rename limit reached'],
+    [z.flattenError(usernameSchema.safeParse('No Spaces!').error!)],
+  ])('is true for an error about the name typed: %s', (error) => {
+    expect(isUsernameFieldError(error)).toBe(true)
+  })
+
+  it.each([['Too many requests'], ['Unauthorized'], [{ boom: true }], [null]])(
+    'is false for an error about the request or the session: %s',
+    (error) => {
+      expect(isUsernameFieldError(error)).toBe(false)
+    },
+  )
 })

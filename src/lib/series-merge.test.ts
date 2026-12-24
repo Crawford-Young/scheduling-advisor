@@ -3,9 +3,11 @@ import {
   mergeRoots,
   mergeRefusals,
   mergedTargetMatches,
+  mergeMark,
   planMergeUndo,
   planSeriesMerge,
   suggestedMergeName,
+  type MergeMarkRow,
   type MergeSourceRow,
 } from './series-merge'
 
@@ -14,6 +16,7 @@ import {
 
 const NOW = new Date('2026-03-02T12:00:00.000Z')
 const LATER = new Date('2026-06-01T00:00:00.000Z')
+const EARLIER = new Date('2026-01-05T00:00:00.000Z')
 const PUSH = 'aaaaaaaa-0000-4000-8000-000000000001'
 const PULL = 'aaaaaaaa-0000-4000-8000-000000000002'
 const LEGS = 'aaaaaaaa-0000-4000-8000-000000000003'
@@ -44,6 +47,7 @@ function source(overrides: Partial<MergeSourceRow> = {}): MergeSourceRow {
     durationMin: 45,
     timeZone: 'Europe/Berlin',
     until: null,
+    startsAt: null,
     dayVariants: [],
     mergedIntoId: null,
     ...overrides,
@@ -112,6 +116,20 @@ describe('mergeRefusals', () => {
     expect(refuse(unset)).toEqual(['“Unset” doesn’t repeat on set weekdays.'])
     expect(refuse(ended)).toEqual(['“Old” has ended.', 'The series end on different dates.'])
     expect(refuse(merged)).toEqual(['“Gone” is already merged into another series.'])
+  })
+
+  it('refuses a series that has not started yet, and takes one that has started', () => {
+    const refuse = (startsAt: Date): string[] =>
+      mergeRefusals([push, source({ id: LEGS, title: 'Swim', weekdays: [FRIDAY], startsAt })], {
+        now: NOW,
+        googleLinked: none,
+      })
+    expect(refuse(LATER)).toEqual(['“Swim” hasn’t started yet. Merge it once it starts.'])
+    expect(refuse(new Date(NOW.getTime() + 1))).toEqual([
+      '“Swim” hasn’t started yet. Merge it once it starts.',
+    ])
+    expect(refuse(NOW)).toEqual([])
+    expect(refuse(EARLIER)).toEqual([])
   })
 
   it('refuses series in different time zones or ending on different dates', () => {
@@ -242,6 +260,99 @@ describe('planSeriesMerge', () => {
   })
 })
 
+describe('planSeriesMerge sharing: the strictest source wins', () => {
+  /** Least to most strict: public < friends < busy < private. */
+  const ORDER = ['public', 'friends', 'busy', 'private'] as const
+  type Visibility = (typeof ORDER)[number]
+  const pairs = ORDER.flatMap((a, i) => ORDER.slice(i + 1).map((b) => [a, b] as const))
+
+  /** Two sources, the first on Monday (the base) and the second on Wednesday. */
+  function mergeOf(base: Partial<MergeSourceRow>, other: Partial<MergeSourceRow>) {
+    return planSeriesMerge(
+      [source(base), source({ ...other, id: PULL, title: 'Gym - pull', weekdays: [WEDNESDAY] })],
+      'Gym',
+    )
+  }
+
+  it.each(
+    pairs.flatMap(([looser, stricter]) => [
+      [looser, stricter, stricter],
+      [stricter, looser, stricter],
+    ]),
+  )('merges a %s base with a %s source as %s', (base, other, merged) => {
+    const plan = mergeOf({ visibility: base as Visibility }, { visibility: other as Visibility })
+    expect(plan.target.visibility).toBe(merged)
+    expect(plan.sharing).toEqual({
+      visibility: merged,
+      locationVisible: false,
+      descriptionVisible: false,
+      mixed: true,
+    })
+  })
+
+  it('takes the strictest of three, wherever it falls in the week', () => {
+    const legs = source({ id: LEGS, title: 'Legs', weekdays: [FRIDAY], visibility: 'busy' })
+    const { target } = planSeriesMerge(
+      [
+        legs,
+        source({ visibility: 'public' }),
+        source({ id: PULL, title: 'Gym - pull', weekdays: [WEDNESDAY], visibility: 'friends' }),
+      ],
+      'Gym',
+    )
+    expect(target.visibility).toBe('busy')
+  })
+
+  it.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false],
+    [false, false, false],
+  ])(
+    'shares the place (base %s, other %s) only when every source does: %s',
+    (base, other, merged) => {
+      const plan = mergeOf(
+        { visibility: 'public', locationVisible: base },
+        { visibility: 'public', locationVisible: other },
+      )
+      expect(plan.target.locationVisible).toBe(merged)
+      expect(plan.target.descriptionVisible).toBe(false)
+      expect(plan.sharing.mixed).toBe(base !== other)
+    },
+  )
+
+  it.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false],
+    [false, false, false],
+  ])(
+    'shares the description (base %s, other %s) only when every source does: %s',
+    (base, other, merged) => {
+      const plan = mergeOf(
+        { visibility: 'friends', descriptionVisible: base },
+        { visibility: 'friends', descriptionVisible: other },
+      )
+      expect(plan.target.descriptionVisible).toBe(merged)
+      expect(plan.target.locationVisible).toBe(false)
+      expect(plan.sharing.mixed).toBe(base !== other)
+    },
+  )
+
+  it('keeps the sharing the sources all have, and says it is not mixed', () => {
+    const plan = mergeOf(
+      { visibility: 'friends', locationVisible: true, descriptionVisible: true },
+      { visibility: 'friends', locationVisible: true, descriptionVisible: true },
+    )
+    expect(plan.sharing).toEqual({
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: true,
+      mixed: false,
+    })
+  })
+})
+
 describe('mergedTargetMatches', () => {
   const { target } = planSeriesMerge([push, pull], 'Gym')
   const row = { ...target, title: 'Renamed', until: null }
@@ -267,6 +378,23 @@ describe('mergedTargetMatches', () => {
     )
     expect(stored).not.toEqual([])
     expect(mergedTargetMatches({ ...row, dayVariants: stored }, target)).toBe(true)
+  })
+})
+
+describe('mergeMark', () => {
+  const HORIZON = new Date('2026-04-27T12:00:00.000Z')
+  const AHEAD = new Date('2026-05-20T00:00:00.000Z')
+  const row = (until: Date | null, generatedThrough: Date | null): MergeMarkRow => ({
+    until,
+    generatedThrough,
+  })
+
+  it.each([
+    ['eight weeks on, a source behind it', [row(null, NOW), row(null, null)], HORIZON],
+    ['the furthest source’s own mark', [row(null, NOW), row(null, AHEAD)], AHEAD],
+    ['the last end when each source ends before', [row(NOW, NOW), row(EARLIER, NOW)], NOW],
+  ])('is %s', (_name, rows, mark) => {
+    expect(mergeMark(rows, NOW)).toEqual(mark)
   })
 })
 

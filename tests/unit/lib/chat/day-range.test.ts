@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { MAX_DAY_RANGE_MS, dayRangeSchema, localDayRange } from '@/lib/chat/day-range'
+import {
+  MAX_DAY_RANGE_MS,
+  dayRangeSchema,
+  localDayRange,
+  localWeekRange,
+  weekRangeSchema,
+} from '@/lib/chat/day-range'
 
 // The browser's local day as two instants (cybond-specs#9). The host zone is
 // pinned per test, so the expected instants are literal UTC strings.
@@ -70,5 +76,22 @@ describe('dayRangeSchema', () => {
 
   it('rejects unknown keys', () => {
     expect(dayRangeSchema.safeParse({ ...valid, userId: 'u2' }).success).toBe(false)
+  })
+})
+
+describe('localWeekRange', () => {
+  it('spans seven local days from the given one, over a month end', () => {
+    process.env.TZ = 'America/Chicago'
+    expect(localWeekRange('2026-06-26')).toEqual({
+      dayStart: '2026-06-26T05:00:00.000Z',
+      dayEnd: '2026-07-03T05:00:00.000Z',
+    })
+  })
+
+  it('is an hour longer over the New York fall-back day, and the server still takes it', () => {
+    process.env.TZ = 'America/New_York'
+    const range = localWeekRange('2026-10-29')
+    expect(Date.parse(range.dayEnd) - Date.parse(range.dayStart)).toBe((7 * 24 + 1) * HOUR_MS)
+    expect(weekRangeSchema.safeParse(range).success).toBe(true)
   })
 })

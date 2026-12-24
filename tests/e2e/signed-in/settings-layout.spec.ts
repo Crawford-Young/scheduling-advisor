@@ -31,7 +31,9 @@ const EPSILON_PX = 1
 // empty line. Headroom of about 4%.
 // Time zone row joined Calendar (#362), measured 2026-12-10 at 375x812 with My templates:
 // 2.65 screens (2.55 without it), +~60px for one row with a description line. Headroom of about 4%.
-const MAX_SCREENS = 2.75
+// Delete account joined last, measured in CI 2026-12-24 at 375x812: 2.86 screens, for its
+// heading and one row with a description line and a 44px button. Headroom of about 4%.
+const MAX_SCREENS = 2.97
 
 test.use({ viewport: PHONE_VIEWPORT })
 
@@ -65,16 +67,9 @@ test.beforeEach(async ({ page }) => {
 test('the pristine page fits in about a screen and a half, with no save bar', async ({ page }) => {
   await expect(saveBar(page)).toHaveCount(0)
   // Polled: the sections' reveal starts translated, which adds scrollable
-  // overflow until it settles. A screen is the scroller plus the quote line
-  // above it (cybond-specs#35), which shortens the scroller, not the page.
+  // overflow until it settles.
   await expect
-    .poll(() =>
-      page.locator('main').evaluate((main) => {
-        const quoteLine = document.querySelector('[data-quote-line]')
-        const screen = main.clientHeight + (quoteLine?.getBoundingClientRect().height ?? 0)
-        return main.scrollHeight / screen
-      }),
-    )
+    .poll(() => page.locator('main').evaluate((main) => main.scrollHeight / main.clientHeight))
     .toBeLessThanOrEqual(MAX_SCREENS)
 })
 
