@@ -2,10 +2,11 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 /**
  * Keys that don't say what a block holds: ids at any depth (each write names
- * its own), whether the block is shared, and a checklist item's tick, which
- * the person may have changed since. No session plan has a `shared` or `done`.
+ * its own), whether the block is shared, a checklist item's tick, which the
+ * person may have changed since, and the `edited` mark the server puts on a plan
+ * item of a series' session. No other field of a block has one of these names.
  */
-const NOT_CONTENT: ReadonlySet<string> = new Set(['id', 'shared', 'done'])
+const NOT_CONTENT: ReadonlySet<string> = new Set(['id', 'shared', 'done', 'edited'])
 
 /** The block's content as one text, keys sorted: jsonb does not keep their order. */
 function contentKey(block: DetailBlock): string {
