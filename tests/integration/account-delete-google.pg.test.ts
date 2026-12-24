@@ -18,7 +18,7 @@ import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
 import { deleteAccount } from '@/server/account-delete/delete-account'
 import { resetDatabase } from '../e2e/support/database'
-import { restoreFetch, statementsOf } from './support/race'
+import { restoreFetch } from './support/race'
 
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 /** What Google says of a token that ran out, too. */
