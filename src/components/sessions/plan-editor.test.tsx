@@ -112,7 +112,7 @@ afterEach(() => {
   window.matchMedia = originalMatchMedia
 })
 
-function view(plan: SessionPlan | null): React.JSX.Element {
+function view(plan: SessionPlan | null, replacedBySeriesEdit?: boolean): React.JSX.Element {
   return (
     <SessionPlanView
       canCheckIn
@@ -121,6 +121,7 @@ function view(plan: SessionPlan | null): React.JSX.Element {
       startAt={START_AT}
       checkIn={null}
       plan={plan}
+      replacedBySeriesEdit={replacedBySeriesEdit}
       durationMin={45}
     />
   )
@@ -641,6 +642,34 @@ describe('plan editor: circuits', () => {
     await save(user)
 
     expect(savedItems().at(-1)!.dose).not.toHaveProperty('restSec')
+  })
+})
+
+describe('plan editor: a session its series can replace', () => {
+  const LINE =
+    "If you later change this series' time, days, length or end date, you'll lose what you change here."
+
+  it.each([
+    ['Edit plan', PLAN],
+    ['Write a plan', null],
+  ])('says under the heading what a later series change undoes: %s', async (name, plan) => {
+    const user = userEvent.setup()
+    render(view(plan, true))
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name }))
+
+    expect(screen.getByText(LINE)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name })).toHaveAccessibleDescription(LINE)
+  })
+
+  it('says nothing about a series for any other session', async () => {
+    await openEditor()
+
+    expect(screen.queryByText(/series/)).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Edit plan' })).not.toHaveAttribute(
+      'aria-describedby',
+    )
   })
 })
 
