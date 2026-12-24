@@ -15,8 +15,6 @@ import { PlanEditorRow } from './plan-editor-row'
 import { rowIdOf, usePlanEditor } from './use-plan-editor'
 
 const SCOPE_LINE = 'This changes this session only.'
-const REPLACED_LINE =
-  "Changing this series' time, days, length or end date later can undo what you change here."
 const FULL_REASON = `A plan can have at most ${MAX_ITEMS_PER_ROUTE} exercises.`
 
 interface PlanEditorProps {
@@ -25,8 +23,6 @@ interface PlanEditorProps {
   readonly base: SessionPlan | null
   /** The route to edit; null writes a first plan. */
   readonly route: SessionRoute | null
-  /** A later change to the series' time, days, length or end date can replace this session. */
-  readonly replacedBySeriesEdit: boolean
   /** Called with the saved route. */
   readonly onSaved: (route: SessionRoute) => void
   /** Called when editing ends with nothing to save. */
@@ -43,14 +39,12 @@ export function PlanEditor({
   eventId,
   base,
   route,
-  replacedBySeriesEdit,
   onSaved,
   onCancel,
   children,
 }: PlanEditorProps): React.JSX.Element {
   const baseId = useId()
   const headingId = `${baseId}-heading`
-  const replacedId = `${baseId}-replaced`
   const fullId = `${baseId}-full`
   const editor = usePlanEditor({ eventId, base, route, baseId, headingId, onSaved, onCancel })
   const { drafts, openId, error, pending } = editor
@@ -73,17 +67,10 @@ export function PlanEditor({
           <h2
             id={headingId}
             tabIndex={-1}
-            // Edit plan moves focus here, so the line is heard too.
-            aria-describedby={replacedBySeriesEdit ? replacedId : undefined}
             className="text-lg font-semibold focus-visible:outline-none"
           >
             {base === null ? 'Write a plan' : 'Edit plan'}
           </h2>
-          {replacedBySeriesEdit && (
-            <p id={replacedId} className="text-muted-foreground text-sm">
-              {REPLACED_LINE}
-            </p>
-          )}
           <ol aria-label="Exercises" className="divide-border divide-y">
             {drafts.map((draft, index) => (
               <PlanEditorRow

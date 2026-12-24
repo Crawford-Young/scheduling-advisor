@@ -21,6 +21,11 @@ const proxy = vi.hoisted(() => ({
   respond: (() => []) as (call: Call) => unknown[][],
 }))
 
+// Edited plans are read and carried in real Postgres
+// (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
+vi.mock('@/server/core/edited-plans', () => ({
+  carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
+}))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))

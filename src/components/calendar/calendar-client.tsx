@@ -36,6 +36,8 @@ import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calen
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useSeriesScope } from '@/components/calendar/series-scope'
+import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
+import { editedPlansOf } from '@/lib/edited-plans'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -537,6 +539,7 @@ export function CalendarClient({
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
   const seriesScope = useSeriesScope()
+  const editedPlans = useEditedPlansConfirm()
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
@@ -712,21 +715,33 @@ export function CalendarClient({
 
   // "Every <Weekday>" (cybond-specs#46): the edited occurrence and its series'
   // upcoming ones on that weekday in ONE updateSeriesDay call, which also
-  // writes the weekday's own title or time. Ends in refreshAndResync() too.
+  // writes the weekday's own title or time. Ends in refreshAndResync() too. One
+  // that would remove sessions with an edited plan writes nothing and names
+  // them (#1152): a yes sends it again with their ids, a no opens the form it
+  // came from over what was typed.
   function saveSeriesDay(
     input: Readonly<Record<string, unknown>>,
     failure: string,
     keepDraft?: () => void,
+    replaceEditedPlans?: readonly string[],
   ): void {
     persist(
-      () => updateSeriesDay(input),
+      () => updateSeriesDay(replaceEditedPlans ? { ...input, replaceEditedPlans } : input),
       (result) => {
-        if ('error' in result) {
-          const { error } = result
+        if (!('error' in result)) return
+        const { error } = result
+        const sessions = editedPlansOf(result)
+        if (sessions === null) {
           toast.error(
             typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error) ? error : failure,
           )
+          return
         }
+        void editedPlans.confirm(sessions).then((ok) => {
+          const ids = sessions.map(({ id }) => id)
+          if (ok) saveSeriesDay(input, failure, keepDraft, ids)
+          else keepDraft?.()
+        })
       },
       keepDraft,
     )
@@ -1500,6 +1515,7 @@ export function CalendarClient({
 
       {fixed.dialog}
       {seriesScope.dialog}
+      {editedPlans.dialog}
     </>
   )
 }

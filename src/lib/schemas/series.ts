@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { replaceEditedPlansSchema } from '@/lib/edited-plans'
 import {
   detailVisibilityShape,
   duplicateSourceShape,
@@ -270,6 +271,7 @@ export const updateSeriesSchema = seriesBaseShape
       .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
       .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
       .optional(),
+    replaceEditedPlans: replaceEditedPlansSchema,
   })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 

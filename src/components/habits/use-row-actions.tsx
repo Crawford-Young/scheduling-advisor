@@ -40,6 +40,8 @@ import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
 import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
+import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
+import { editedPlansOf } from '@/lib/edited-plans'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 
 const DELETE_EVENT_TITLE = 'Delete this event?'
@@ -816,6 +818,7 @@ export function useSeriesActions({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
+  const editedPlans = useEditedPlansConfirm()
   // Asked each time either dialog opens; zero until the answer lands (#285).
   const keptFixedCount = useKeptFixedCount(
     series.id,
@@ -893,26 +896,47 @@ export function useSeriesActions({
     const dayVariants =
       values.dayVariants === undefined ? [] : changedDayVariants(values.dayVariants, seededVariants)
 
+    editedPlans.remember()
+    saveSeries({
+      id: series.id,
+      ...changedTitle(values.title, seededTitle),
+      ...changedText(values, seededText),
+      ...rule,
+      ...changedSharing(values, seededSharing),
+      // Present only when the dialog's list changed; absent leaves it stored.
+      ...changedDetails(values.details, seededDetails),
+      ...changedSeriesFlags(values, seededFlags, seededTarget),
+      ...reminderField(values),
+      // Present only when the switch changed: a switch-only save touches no occurrence.
+      ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
+      // The weekdays "Per day" changed alone: absent keeps the stored list.
+      ...(dayVariants.length > 0 ? { dayVariants } : {}),
+      ...variantsSharedChanged(dayVariants, seededVariants, seededDetails),
+    })
+  }
+
+  // A save that would remove sessions with an edited plan writes nothing and
+  // names them (#1152): the dialog stays open behind the question, and a yes
+  // sends the same save with their ids.
+  function saveSeries(
+    input: Readonly<Record<string, unknown>>,
+    replaceEditedPlans?: readonly string[],
+  ): void {
     startTransition(async () => {
-      const result = await updateSeries({
-        id: series.id,
-        ...changedTitle(values.title, seededTitle),
-        ...changedText(values, seededText),
-        ...rule,
-        ...changedSharing(values, seededSharing),
-        // Present only when the dialog's list changed; absent leaves it stored.
-        ...changedDetails(values.details, seededDetails),
-        ...changedSeriesFlags(values, seededFlags, seededTarget),
-        ...reminderField(values),
-        // Present only when the switch changed: a switch-only save touches no occurrence.
-        ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
-        // The weekdays "Per day" changed alone: absent keeps the stored list.
-        ...(dayVariants.length > 0 ? { dayVariants } : {}),
-        ...variantsSharedChanged(dayVariants, seededVariants, seededDetails),
-      }).catch(noticeOrThrow)
+      const sent = replaceEditedPlans ? { ...input, replaceEditedPlans } : input
+      const result = await updateSeries(sent).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
-        toast.error(seriesSaveRefusal(result.error))
+        const sessions = editedPlansOf(result)
+        if (sessions === null) toast.error(seriesSaveRefusal(result.error))
+        else
+          void editedPlans.confirm(sessions).then((ok) => {
+            if (ok)
+              saveSeries(
+                input,
+                sessions.map(({ id }) => id),
+              )
+          })
         return
       }
       setEditOpen(false)
@@ -967,6 +991,7 @@ export function useSeriesActions({
           }}
         />
       )}
+      {editedPlans.dialog}
       <ConfirmDeleteSeriesDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}

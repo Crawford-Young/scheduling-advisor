@@ -1,0 +1,24 @@
+import { describe, expect, it } from 'vitest'
+import { EDITED_PLANS_ERROR, editedPlansOf, replaceEditedPlansSchema } from './edited-plans'
+
+const ID = '00000000-0000-4000-8000-000000000001'
+
+describe('replaceEditedPlansSchema', () => {
+  it('takes a list of ids or nothing', () => {
+    expect(replaceEditedPlansSchema.parse(undefined)).toBeUndefined()
+    expect(replaceEditedPlansSchema.parse([ID])).toEqual([ID])
+  })
+
+  it('refuses a value that is no id, and a list past the bound', () => {
+    expect(replaceEditedPlansSchema.safeParse(['one']).success).toBe(false)
+    expect(replaceEditedPlansSchema.safeParse(Array(1001).fill(ID)).success).toBe(false)
+  })
+})
+
+describe('editedPlansOf', () => {
+  it('reads the sessions of a refusal, and nothing from any other answer', () => {
+    const editedPlans = [{ id: ID, title: 'Core', date: '2026-01-06' }]
+    expect(editedPlansOf({ error: EDITED_PLANS_ERROR, editedPlans })).toEqual(editedPlans)
+    expect(editedPlansOf({ error: 'Not found' })).toBeNull()
+  })
+})

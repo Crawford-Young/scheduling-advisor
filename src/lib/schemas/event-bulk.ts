@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { replaceEditedPlansSchema } from '@/lib/edited-plans'
 import { STORABLE_YEAR_MESSAGE, hasStorableYear, instantSchema } from '@/lib/schemas/instant'
 import { visibilitySchema } from '@/lib/schemas/visibility'
 import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
@@ -168,6 +169,7 @@ export const updateSeriesDaySchema = z
     endAt: instantSchema.optional(),
     wallClockSlot: wallClockSlotSchema.optional(),
     allowFixed,
+    replaceEditedPlans: replaceEditedPlansSchema,
   })
   .refine((u) => (u.startAt === undefined) === (u.endAt === undefined), {
     message: 'startAt and endAt go together',

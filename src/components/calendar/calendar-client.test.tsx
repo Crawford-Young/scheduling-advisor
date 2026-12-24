@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { EDITED_PLANS_ERROR } from '@/lib/edited-plans'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
@@ -5181,6 +5182,60 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual([
       { id: 'n1', kind: 'note', text: 'Bring chalk', shared: false },
     ])
+  })
+
+  const EDITED_REFUSAL = {
+    error: EDITED_PLANS_ERROR,
+    editedPlans: [{ id: 'evt-9', title: 'Core', date: '2026-01-13' }],
+  }
+
+  async function renameEveryTuesday(): Promise<ReturnType<typeof userEvent.setup>> {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    expect(await screen.findByText('Core, Tue, Jan 13')).toBeInTheDocument()
+    return user
+  }
+
+  it('saves "Every Tuesday" again with the sessions the person agreed to lose', async () => {
+    const user = await renameEveryTuesday()
+
+    await user.click(screen.getByRole('button', { name: 'Save and remove' }))
+
+    await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(2))
+    expect(updateSeriesDayMock).toHaveBeenLastCalledWith({
+      eventId: 'evt-1',
+      title: 'Long run',
+      replaceEditedPlans: ['evt-9'],
+    })
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('reopens the typed form, sending nothing more, when the person cancels', async () => {
+    const user = await renameEveryTuesday()
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect((await findKeptDraft('edit')).dataset.initialTitle).toBe('Long run')
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves a dragged session where it was when the person cancels', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
+    expect(toastErrorMock).not.toHaveBeenCalled()
   })
 
   it('toasts the generic failure for any other weekday refusal', async () => {

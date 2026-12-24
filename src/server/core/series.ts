@@ -101,6 +101,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { carryEditedPlans } from '@/server/core/edited-plans'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -937,6 +938,8 @@ interface SaveFills {
    * fills them, an Events-page save does not (#903).
    */
   readonly daysFillCheckedIn: boolean
+  /** The sessions whose edited plan the person agreed to lose (#1152). */
+  readonly replaceEditedPlans?: readonly string[] | undefined
   readonly cut: SeriesCut | null
   readonly opening: SeriesOpening | null
 }
@@ -952,6 +955,7 @@ export interface DayEdit extends WeekdayFill {
 /** "Every <Weekday>"'s time change as `rebuildSeriesWeekday` takes it: the variants to store too. */
 export interface WeekdayRebuild extends DayEdit {
   readonly dayVariants: readonly DayVariant[]
+  readonly replaceEditedPlans?: readonly string[] | undefined
 }
 
 /** Where an upcoming row stands, as the weekday-scoped rebuild reads it first. */
@@ -1758,6 +1762,9 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * `sharingAsRead` fails the batch when a removed one's sharing changed in
  * between, or when a stricter one has moved onto a planned day. A row updated in
  * place is still one the DELETE's condition names, so the same check covers it.
+ *
+ * A session plan edited by hand goes to the row planned on its day, or the edit
+ * writes nothing and names the sessions (`carryEditedPlans`, #1152).
  */
 async function editRule(
   userId: string,
@@ -1856,11 +1863,28 @@ async function editRule(
                 .size > 1,
           )
     const plannedRows = await withHandCuts(planned, current, next)
+    // Moved past the end, the edited row leaves the series: detached when a
+    // check-in names it, else deleted, as the DELETE takes any such row (#882).
+    const editedRow =
+      end === null || edited === undefined || edited.startAt <= end
+        ? null
+        : allOf(upcoming, eq(events.id, edited.id), ...unlocked)
+    // Plans edited by hand go along, or the save asks first (#1152).
+    const goes = editedRow ? allOf(or(removed, allOf(editedRow, noCheckIn()))) : removed
+    const agreed = fills.replaceEditedPlans
+    const plans = await carryEditedPlans({
+      current,
+      planned: plannedRows.rows,
+      goes,
+      removable,
+      agreed,
+    })
+    if ('refusal' in plans) return plans.refusal
     // A row at a start and lead that stand is rewritten, not replaced, so a
     // reminder already pushed for it does not go out again (cybond-specs#5).
     // Split after the hand cuts, so a kept row holds them as an inserted one does.
     const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
-    const { kept, inserts } = await keepRemindedRows(plannedRows.rows, ownRows, now)
+    const { kept, inserts } = await keepRemindedRows(plans.rows, ownRows, now)
     const replaced =
       kept.length === 0
         ? removed
@@ -1880,12 +1904,6 @@ async function editRule(
     // A save that un-fixes the series frees the rows it detaches too (#882): a
     // fixed series' rows are fixed by it alone, so none is left a fixed one-off.
     const detach = { seriesId: null, ...(current.fixed && !next.fixed ? { fixed: false } : {}) }
-    // Moved past the end, the edited row leaves the series: detached when a
-    // check-in names it, else deleted, as the DELETE takes any such row (#882).
-    const editedRow =
-      end === null || edited === undefined || edited.startAt <= end
-        ? null
-        : allOf(upcoming, eq(events.id, edited.id), ...unlocked)
     const variants = variantsWrite(current.dayVariants, values.dayVariants)
     const [[updated]] = await db.batch([
       db
@@ -1904,6 +1922,7 @@ async function editRule(
       // are given, edited since `current` was read fails the batch here, before
       // any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
+      ...plans.held,
       ...(Object.keys(plannedRows.days).length > 0
         ? [sharingAsRead(removable, scope, zone, plannedRows)]
         : []),
@@ -2106,7 +2125,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, usesGear, detailsSharedChanged, dayVariantsSharedChanged, ...sent } = parsed.data
+  const {
+    id,
+    usesGear,
+    detailsSharedChanged,
+    dayVariantsSharedChanged,
+    replaceEditedPlans,
+    ...sent
+  } = parsed.data
 
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
@@ -2322,6 +2348,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     days: dayFills,
     base: baseFills(current, merged),
     daysFillCheckedIn: false,
+    replaceEditedPlans,
     cut: seriesCut(current, saved),
     opening: seriesOpening(current, saved),
   }
@@ -2453,6 +2480,7 @@ export async function rebuildSeriesWeekday(
     days: [change],
     base: [],
     daysFillCheckedIn: true,
+    replaceEditedPlans: change.replaceEditedPlans,
     cut: null,
     opening: null,
   }
