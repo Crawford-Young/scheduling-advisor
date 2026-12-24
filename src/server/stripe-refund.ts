@@ -106,7 +106,7 @@ export async function takeBackCredit(event: ReturnEvent): Promise<void> {
   if (credits.length === 0) {
     logger.warn(
       { event: 'stripe_refund_no_credit', stripeEventId: event.id },
-      'Stripe payment returned that credited nothing here; nothing taken back',
+      'Stripe payment returned with no matching credit found; nothing taken back',
     )
   }
   for (const credit of credits) await takeBack(credit)
