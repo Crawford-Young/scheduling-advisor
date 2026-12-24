@@ -206,6 +206,51 @@ describe('sharing a person made stricter', () => {
   })
 })
 
+describe('two times that exchange titles and keep their starts', () => {
+  it.each([
+    [
+      'the series’ own and an extra time’s',
+      [evening],
+      { title: 'Evening', slots: [{ ...evening, title: 'Stretch' }] },
+    ],
+    [
+      'two extra times’',
+      [evening, { slot: 2, startMinutes: SEVEN_PM, durationMin: LENGTH, title: 'Late' }],
+      {
+        slots: [
+          { ...evening, title: 'Late' },
+          { slot: 2, startMinutes: SEVEN_PM, durationMin: LENGTH, title: 'Evening' },
+        ],
+      },
+    ],
+  ])('keeps each session no looser: %s', async (_what, slots, fields) => {
+    const id = await seed(slots)
+    await setRow(id, MON, SIX_PM, { visibility: 'private' })
+    const before = await day(id, MON)
+
+    expect(await save(id, fields)).toBeNull()
+
+    const after = await dayRows(id, MON)
+    const hidden = before.find((line) => line.endsWith('private'))!.split(' ')[2]
+    expect(after.find(({ title }) => title === hidden)?.visibility).toBe('private')
+    expect(after.find(({ startAt }) => +startAt! === +at(MON, SIX_PM))?.visibility).toBe('private')
+    expect((await dayRows(id, WED)).map(({ visibility }) => visibility)).not.toContain('private')
+  })
+})
+
+describe('a Fixed series whose two times exchange titles', () => {
+  it('takes the save and keeps each session no looser', async () => {
+    const id = await seed()
+    expect(await save(id, { fixed: true })).toBeNull()
+    await setRow(id, MON, SIX_PM, { visibility: 'private' })
+
+    const swapped = { title: 'Evening', slots: [{ ...evening, title: 'Stretch' }] }
+    expect(await save(id, swapped)).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #0 Evening private', '18:00 #1 Stretch private'])
+  })
+})
+
 describe('a stricter session that moves while the save is on its way', () => {
   /** Saves `fields` while Wednesday's private evening lands on Monday at `minutes`. */
   async function raced(fields: object, minutes: number) {

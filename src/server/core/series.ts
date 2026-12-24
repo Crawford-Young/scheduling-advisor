@@ -1260,6 +1260,23 @@ function variantFills(
   })
 }
 
+/**
+ * Whether a save passes a title from one time of a day to another, as when two
+ * exchange names and keep their starts (cybond-specs#58). Such a save rebuilds,
+ * so the planned rows go through `withHandCuts`: what was set by hand on the
+ * session of a title goes to the time that takes the title, and no session
+ * shares more for it.
+ */
+function titlesPassed(before: SlotTimes, after: SlotTimes, ruleDays: readonly number[]): boolean {
+  return ruleDays.some((weekday) => {
+    const old = new Map(daySlots(before, weekday).map(({ slot, title }) => [slot, title]))
+    const renamed = daySlots(after, weekday).filter(
+      ({ slot, title }) => old.has(slot) && old.get(slot) !== title,
+    )
+    return renamed.some(({ title }) => renamed.some(({ slot }) => old.get(slot) === title))
+  })
+}
+
 /** The weekdays and slots that name `key` themselves, before or after a save. */
 function ownedTimes(before: FillSource, after: FillSource, key: keyof DayFill): WeekdaySlot[] {
   return weekdaySlots(WEEKDAYS, [...before.slots, ...after.slots]).filter(
@@ -2711,7 +2728,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   }
   const scope = Object.keys(changedFill).length > 0 ? undefined : rebuildScope(current, rule, moved)
   let updated: SeriesRow
-  if (rebuild) {
+  if (rebuild || titlesPassed(current, merged, ruleDaysOf(merged.freq, merged.weekdays ?? []))) {
     const ruleValues: Partial<SeriesInsert> = {
       freq: merged.freq,
       weekdays: merged.weekdays ?? null,
