@@ -113,6 +113,28 @@ describe('public/sw.js', () => {
       )
     })
 
+    it('replaces the older notification of the same tag, and alerts again', async () => {
+      const { scope, dispatch } = loadWorker()
+      await dispatch('push', { data: pushData({ title: 'Strength', tag: 'event-1' }) })
+      expect(scope.registration.showNotification).toHaveBeenCalledWith(
+        'Strength',
+        expect.objectContaining({ tag: 'event-1', renotify: true }),
+      )
+    })
+
+    // A browser throws on renotify without a tag, and then nothing would show.
+    it.each([
+      ['no tag', undefined],
+      ['an empty tag', ''],
+      ['a tag of the wrong type', 7],
+    ])('sets neither tag nor renotify for %s', async (_label, tag) => {
+      const { scope, dispatch } = loadWorker()
+      await dispatch('push', { data: pushData({ title: 'Hi', tag }) })
+      const options: unknown = vi.mocked(scope.registration.showNotification).mock.lastCall?.at(1)
+      expect(options).not.toHaveProperty('tag')
+      expect(options).not.toHaveProperty('renotify')
+    })
+
     it('never sends a click off-site: a foreign url falls back to the calendar', async () => {
       const { scope, dispatch } = loadWorker()
       await dispatch('push', {

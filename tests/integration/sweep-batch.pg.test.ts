@@ -34,6 +34,7 @@ import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents, planSeriesGeneration } from '@/server/generation'
 import {
   importedAllDaySpans,
+  importedFixedRows,
   importedSkipSlots,
   keptInstanceStarts,
 } from '@/server/google-import/skip-slots'
@@ -66,10 +67,10 @@ const NEXT_DAY = 1
 const SERIES_COUNTS = [1, 5, 20] as const
 /**
  * Series read, window rows, imported skip slots, kept instance starts, one write,
- * and what an ended copy of a meeting still fills: timed fixed rows, all-day spans, all
- * rows, override slots.
+ * and what an ended copy of a meeting still fills: fixed rows (their starts and
+ * all-day spans, one read), all rows, override slots.
  */
-const SWEEP_STATEMENTS = 9
+const SWEEP_STATEMENTS = 8
 const MONDAY = 1
 const TUESDAY = 2
 const WEDNESDAY = 3
@@ -342,10 +343,11 @@ async function sweepOneByOne(userId: string): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
+  const fixedRows = importedFixedRows(userId)
   const [skipSlots, kept, spans] = await Promise.all([
-    importedSkipSlots(userId),
+    importedSkipSlots(userId, fixedRows),
     keptInstanceStarts(userId),
-    importedAllDaySpans(userId),
+    importedAllDaySpans(fixedRows),
   ])
   let total = 0
   for (const series of rows) {

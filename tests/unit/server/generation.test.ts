@@ -57,6 +57,7 @@ const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map
 const mockKeptInstanceStarts = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
+  importedFixedRows: vi.fn(async () => []),
   importedAllDaySpans: vi.fn(async () => new Map()),
   keptInstanceStarts: mockKeptInstanceStarts,
 }))
@@ -264,6 +265,48 @@ describe('planSeriesGeneration — rows and mark', () => {
     for (const row of byWeekday(1)) expect(row.details).toEqual(own)
     for (const row of byWeekday(3)) expect(row.details).toEqual([])
     expect(reportMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('stamps a marked series’ plan without its marks, base and weekday alike', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const listOf = (minutes: number, marks: object = {}): DetailBlock[] => [
+      {
+        id: 'ex1',
+        kind: 'exercise',
+        shared: false,
+        plan: {
+          routes: [
+            {
+              id: 'r1',
+              name: 'Run',
+              items: [
+                {
+                  id: 'i1',
+                  name: 'Easy run',
+                  dose: { kind: 'duration', minutes },
+                  cues: [],
+                  ...marks,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]
+    const series = makeSeriesRow({
+      weekdays: [1, 3], // Monday, Wednesday
+      details: listOf(30, { edited: true }),
+      dayVariants: [{ weekday: 3, details: listOf(20, { edited: true }) }],
+    })
+
+    const plan = await planSeriesGeneration(series, now)
+
+    expect(plan.rows.length).toBeGreaterThan(1)
+    for (const row of plan.rows) {
+      const minutes = row.startAt!.getUTCDay() === 3 ? 20 : 30
+      expect(row.details).toStrictEqual(listOf(minutes))
+    }
+    expect(reportMessage).not.toHaveBeenCalled()
   })
 
   it('stamps [] for a pre-migration series with null details, reporting nothing', async () => {
@@ -1214,7 +1257,7 @@ describe('imported series skip slots', () => {
     ])
     await generateEvents('user-123')
     expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
-    expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123')
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123', expect.any(Promise))
     const first = guardedPlan(0).rows
     const second = guardedPlan(1).rows
     expect(first.map((r) => r.startAt)).not.toContainEqual(slot)

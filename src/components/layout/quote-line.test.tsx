@@ -94,6 +94,11 @@ describe('QuoteLine', () => {
     expect(random).not.toHaveBeenCalled()
   })
 
+  it('gives its row back to the page below md', () => {
+    const { container } = render(<QuoteLine />)
+    expect(container.querySelector('[data-quote-line]')).toHaveClass('max-md:hidden')
+  })
+
   it('resumes the session’s stored rotation once mounted', () => {
     render(<QuoteLine />)
     expect(shownText()).toHaveTextContent(labelAt(STORED))

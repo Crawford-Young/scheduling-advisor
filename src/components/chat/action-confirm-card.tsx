@@ -164,7 +164,7 @@ export function ActionConfirmCard({
         </div>
 
         {refusal !== null && (
-          <p role="alert" className="text-destructive-text mt-2 text-xs">
+          <p role="alert" className="text-destructive-text mt-2 text-sm">
             {refusal}
           </p>
         )}

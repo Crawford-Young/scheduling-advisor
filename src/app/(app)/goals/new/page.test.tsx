@@ -73,6 +73,11 @@ describe('NewGoalPage', () => {
     expect(screen.getByLabelText('Due (optional)')).toHaveAttribute('min', '2026-12-07')
   })
 
+  it('keeps the page at the builder width', async () => {
+    const { container } = render(await NewGoalPage())
+    expect(container.querySelector('.max-w-3xl')).not.toBeNull()
+  })
+
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {
     document.documentElement.className = theme
     const { container } = render(<main>{await NewGoalPage()}</main>)

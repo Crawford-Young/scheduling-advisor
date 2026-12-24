@@ -192,6 +192,14 @@ describe('ConversationTable', () => {
     expect(screen.getByText('Daily Check-in').closest('td')).toHaveClass('hidden', 'sm:table-cell')
   })
 
+  it('sets the date in the mono face from sm: only, so phone rows stay narrow', () => {
+    render(<ConversationTable conversations={conversations} />)
+    const cell = screen.getByRole('button', { name: 'Delete conversation: My first chat' })
+    const date = cell.closest('tr')!.querySelector('.whitespace-nowrap')
+    expect(date).toHaveClass('tabular-nums', 'sm:font-mono')
+    expect(date).not.toHaveClass('font-mono')
+  })
+
   it('uses the dense data row: px-3 cells, 48px rows (py-1 around the 40px button)', () => {
     render(<ConversationTable conversations={conversations} />)
     expect(screen.getByText('My first chat').closest('td')).toHaveClass('px-3', 'py-1')

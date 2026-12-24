@@ -28,6 +28,8 @@ vi.mock('@/server/check-in-entry-days', () => ({
   readCheckInTimes: vi.fn(),
   restampCheckInEntries: vi.fn(),
 }))
+// Its own tests: check-ins.progression.test.ts.
+vi.mock('@/server/session-progression', () => ({ progressUpcomingSessions: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
 }))

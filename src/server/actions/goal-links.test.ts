@@ -56,7 +56,7 @@ vi.mock('@/db/schema', () => {
     Object.fromEntries([['_', name], ...cols.map((c) => [c, `${name}.${c}`])])
   return {
     goals: table('goals', ['id', 'userId', 'archivedAt']),
-    eventSeries: table('eventSeries', ['id', 'userId']),
+    eventSeries: table('eventSeries', ['id', 'userId', 'mergedIntoId']),
     measures: table('measures', ['id', 'userId']),
     goalSeriesLinks: table('goalSeriesLinks', ['goalId', 'userId', 'seriesId', 'promptMeasureId']),
   }
@@ -64,6 +64,8 @@ vi.mock('@/db/schema', () => {
 vi.mock('drizzle-orm', () => ({
   and: (...args: unknown[]) => ({ and: args }),
   eq: (col: unknown, val: unknown) => ({ eq: [col, val] }),
+  inArray: (col: unknown, vals: unknown) => ({ inArray: [col, vals] }),
+  isNotNull: (col: unknown) => ({ isNotNull: col }),
 }))
 
 import { auth } from '@/auth'
@@ -77,6 +79,10 @@ const USER = 'user-1'
 const GOAL_ID = '33333333-3333-4333-8333-333333333333'
 const SERIES_ID = '44444444-4444-4444-8444-444444444444'
 const MEASURE_ID = '11111111-1111-4111-8111-111111111111'
+const SOURCE_ID = '55555555-5555-4555-8555-555555555555'
+const DEEPER_ID = '66666666-6666-4666-8666-666666666666'
+const ELSEWHERE_ID = '77777777-7777-4777-8777-777777777777'
+const UNRELATED_ID = '88888888-8888-4888-8888-888888888888'
 const LINK = { goalId: GOAL_ID, seriesId: SERIES_ID }
 
 function queue(table: string, ...results: unknown[][]): void {
@@ -235,12 +241,52 @@ describe('unlinkSeries', () => {
     expect(m.deleteWhere).toHaveBeenCalledWith({
       and: [
         { eq: ['goalSeriesLinks.goalId', GOAL_ID] },
-        { eq: ['goalSeriesLinks.seriesId', SERIES_ID] },
+        { inArray: ['goalSeriesLinks.seriesId', [SERIES_ID]] },
         { eq: ['goalSeriesLinks.userId', USER] },
       ],
     })
     expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
+  })
+
+  it('also unlinks the series merged into it, at any depth, reading only the caller’s', async () => {
+    queue('eventSeries', [
+      { id: SOURCE_ID, mergedIntoId: SERIES_ID },
+      { id: DEEPER_ID, mergedIntoId: SOURCE_ID },
+      { id: ELSEWHERE_ID, mergedIntoId: UNRELATED_ID },
+    ])
+
+    expect(await unlinkSeries(LINK)).toEqual({ data: LINK })
+
+    expect(m.wheres).toEqual([
+      {
+        table: 'eventSeries',
+        where: {
+          and: [{ eq: ['eventSeries.userId', USER] }, { isNotNull: 'eventSeries.mergedIntoId' }],
+        },
+      },
+    ])
+    expect(m.deleteWhere).toHaveBeenCalledWith({
+      and: [
+        { eq: ['goalSeriesLinks.goalId', GOAL_ID] },
+        { inArray: ['goalSeriesLinks.seriesId', [SERIES_ID, SOURCE_ID, DEEPER_ID]] },
+        { eq: ['goalSeriesLinks.userId', USER] },
+      ],
+    })
+  })
+
+  it('unlinks only a merged-away series itself, never the series it went into', async () => {
+    queue('eventSeries', [{ id: SERIES_ID, mergedIntoId: UNRELATED_ID }])
+
+    expect(await unlinkSeries(LINK)).toEqual({ data: LINK })
+
+    expect(m.deleteWhere).toHaveBeenCalledWith({
+      and: [
+        { eq: ['goalSeriesLinks.goalId', GOAL_ID] },
+        { inArray: ['goalSeriesLinks.seriesId', [SERIES_ID]] },
+        { eq: ['goalSeriesLinks.userId', USER] },
+      ],
+    })
   })
 
   it('reports a missing link', async () => {
@@ -253,6 +299,12 @@ describe('unlinkSeries', () => {
     m.returning.mockRejectedValueOnce(new Error('db down'))
     expect(await unlinkSeries(LINK)).toEqual({ error: 'Failed to unlink habit' })
     expect(logger.error).toHaveBeenCalled()
+  })
+
+  it('refuses a signed-out caller before reading any series', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    await unlinkSeries(LINK)
+    expect(m.wheres).toEqual([])
   })
 })
 

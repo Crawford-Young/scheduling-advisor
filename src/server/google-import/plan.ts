@@ -23,10 +23,12 @@ import {
   type RruleUnsupportedReason,
 } from '@/lib/google-rrule'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import type { Visibility } from '@/lib/schemas/visibility'
 import {
   HORIZON_WEEKS,
   MINUTES_PER_HOUR,
   generateSeriesSeeds,
+  localDayKeys,
   ruleEditWindow,
   skippedDays,
   slotEnd,
@@ -153,9 +155,33 @@ export interface TargetEvent {
    */
   readonly checkedIn?: boolean
   /** The row's text, read only for an RDATE occurrence's link (`holdsFields`). */
-  readonly title?: string
+  readonly title?: string | null
   readonly description?: string | null
   readonly location?: string | null
+  /**
+   * The row's own sharing, read for a linked series' occurrences: a rebuild
+   * regenerates no session looser than the one it replaces (`SharingFloor`).
+   * Absent (a target read elsewhere): it sets no floor.
+   */
+  readonly visibility?: Visibility
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+  /** The stored detail blocks, read loosely: only each block's `id` and `shared` count. */
+  readonly details?: unknown
+}
+
+/**
+ * The strictest sharing of the loose rows a rebuild's clear removes on one
+ * local day: the row generation writes there again shows no more than they
+ * did. The level is the strictest of theirs; location, description and a
+ * block are shown only where every one of them showed it.
+ */
+export interface SharingFloor {
+  readonly visibility: Visibility
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  /** The ids of the blocks every one of them shared. */
+  readonly sharedBlockIds: ReadonlySet<string>
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -278,7 +304,17 @@ export interface UidFill {
 export type EventFields = Pick<
   EventInsert,
   'title' | 'description' | 'location' | 'startAt' | 'endAt' | 'allDay'
->
+> &
+  GooglePrivacy
+
+/**
+ * Google's own private or confidential flag, as the level it sets: the
+ * stricter of Google's and Cybond's wins, and none is stricter than private,
+ * so Google's sets it and any other Google level leaves the person's own.
+ */
+interface GooglePrivacy {
+  readonly visibility?: 'private'
+}
 
 /**
  * One series whose occurrences sync.ts plans with `planSeriesGeneration`
@@ -302,6 +338,31 @@ export interface SeriesGeneration {
   readonly keptStartAtMs: ReadonlySet<number>
   /** A changed rule: the series' upcoming loose occurrences are replaced by the batch. */
   readonly rebuild: boolean
+  /**
+   * A rebuild's floors, by `localDayKeys` key in the STORED series' zone
+   * (null is UTC), of the series' upcoming rows the clear removes and the ones
+   * it keeps (completed, checked in or fixed): the row generated on such a day
+   * is never looser than what stood there (`withGenerations`, with
+   * `newZoneFloors`). Absent or empty: no floor.
+   */
+  readonly floors?: ReadonlyMap<string, SharingFloor>
+  /** A rebuild's stored series' zone (null is UTC), the one `floors` keys. */
+  readonly storedTimeZone?: string | null
+  /** `floors`, keyed by each row's day in the series' NEW zone (`series.timeZone`). */
+  readonly newZoneFloors?: ReadonlyMap<string, SharingFloor>
+  /**
+   * The NEW-zone days (`skipLocalDays`) of the upcoming rows a rebuild's clear
+   * keeps (completed, checked in or fixed, `clearKeptStarts`): generation puts
+   * no row there, so each kept row stands for its own day's slot.
+   */
+  readonly newZoneKeptDays?: ReadonlySet<string>
+  /**
+   * The kept rows (epoch ms) whose new-zone day the new rule does not repeat
+   * on (a weekday or zone change): each holds back the one generated row on
+   * its stored-zone day nearest it instead (`withGenerations`), so no second
+   * row stands beside it that day; a kept row holds back one row at most.
+   */
+  readonly offRuleKeptStartAtMs?: ReadonlySet<number>
 }
 
 /**
@@ -316,10 +377,12 @@ export interface Adoption {
 /** A row this run rewrites from Google. */
 export interface EventUpdate {
   readonly id: string
-  readonly fields: EventFields
+  /** Every field for a Google item's edit; only `visibility` for its master's private flag. */
+  readonly fields: Partial<EventFields>
   /**
-   * The series' text an adoption (#756) gives its exact row, not the row's own
-   * Google item's edit: the sync leaves its link as the plan wrote it (#419).
+   * The series' text an adoption (#756) gives its exact row, or its master's
+   * private flag (`holdPrivate`), not the row's own Google item's edit: the
+   * sync leaves its link as the plan wrote it (#419).
    */
   readonly adoption?: true
 }
@@ -493,7 +556,120 @@ export function generationOptions(generation: SeriesGeneration, now: Date): Gene
     skipStartAtMs,
     skipStartedDay: true,
     replacing: { after: now, keepFixed: true, keptStartAtMs },
+    // Generation walks the new zone; `withGenerations` holds back an off-rule kept row's one row.
+    ...(generation.newZoneKeptDays && generation.newZoneKeptDays.size > 0
+      ? { skipLocalDays: generation.newZoneKeptDays }
+      : {}),
   }
+}
+
+/** Visibility levels, loosest first. */
+const STRICTNESS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
+
+/** The stricter of two visibility levels. */
+export function stricterVisibility(a: Visibility, b: Visibility): Visibility {
+  return STRICTNESS.indexOf(a) >= STRICTNESS.indexOf(b) ? a : b
+}
+
+/** The ids of the stored blocks marked shared; a malformed list shares none. */
+function sharedBlockIds(details: unknown): Set<string> {
+  const ids = new Set<string>()
+  if (!Array.isArray(details)) return ids
+  for (const block of details as unknown[]) {
+    if (typeof block !== 'object' || block === null) continue
+    const { id, shared } = block as { readonly id?: unknown; readonly shared?: unknown }
+    if (shared === true && typeof id === 'string') ids.add(id)
+  }
+  return ids
+}
+
+/** A row's sharing as a floor, or null when the read carried none. */
+function floorOf(row: TargetEvent): SharingFloor | null {
+  if (row.visibility === undefined) return null
+  return {
+    visibility: row.visibility,
+    locationVisible: row.locationVisible === true,
+    descriptionVisible: row.descriptionVisible === true,
+    sharedBlockIds: sharedBlockIds(row.details),
+  }
+}
+
+/** The stricter of two floors: each field the stricter way. */
+function stricterFloor(a: SharingFloor, b: SharingFloor): SharingFloor {
+  return {
+    visibility: stricterVisibility(a.visibility, b.visibility),
+    locationVisible: a.locationVisible && b.locationVisible,
+    descriptionVisible: a.descriptionVisible && b.descriptionVisible,
+    sharedBlockIds: new Set([...a.sharedBlockIds].filter((id) => b.sharedBlockIds.has(id))),
+  }
+}
+
+/** A generated row, shown no more than `floor` allows. */
+function withinFloor(row: EventInsert, floor: SharingFloor): EventInsert {
+  return {
+    ...row,
+    visibility: stricterVisibility(row.visibility ?? 'private', floor.visibility),
+    locationVisible: row.locationVisible === true && floor.locationVisible,
+    descriptionVisible: row.descriptionVisible === true && floor.descriptionVisible,
+    details: (row.details ?? []).map((block) =>
+      block.shared && !floor.sharedBlockIds.has(block.id) ? { ...block, shared: false } : block,
+    ),
+  }
+}
+
+/** How far either side of an instant `repeatsOnDayOf` walks: its local day lies inside. */
+const DAY_AROUND_MS = 2 * MS_PER_DAY
+
+/**
+ * Whether `series` repeats on the local day, in its own zone, of the instant
+ * `at`: a slot of its rule falls there, whatever generation then skips.
+ */
+function repeatsOnDayOf(series: PlannedSeries, at: number): boolean {
+  const [day] = localDayKeys(series.timeZone, [at])
+  const window = { from: new Date(at - DAY_AROUND_MS), to: new Date(at + DAY_AROUND_MS) }
+  return generateSeriesSeeds({ series, window }).some((seed) =>
+    localDayKeys(series.timeZone, [seed.startAt.getTime()]).has(day!),
+  )
+}
+
+/**
+ * A rebuild's generated rows, read in both zones a Google zone change spans.
+ * Each kept row whose new-zone day the rule skips (`offRuleKeptStartAtMs`;
+ * generation skipped the others' new-zone days, `generationOptions`) holds
+ * back the one row on its stored-zone day nearest it, so one kept row empties
+ * one slot at most. Each other row is held to the stricter of the floors of
+ * its stored-zone day (`floors`) and of its new-zone day (`newZoneFloors`), so
+ * a neighbouring day may come out stricter, never looser. A row on a day no
+ * upcoming row stood on in either zone (a weekday change, or a day past the
+ * old mark) takes the strictest floor of the rebuild, kept rows' included, so
+ * a moved rule never loses a level the person set by hand.
+ */
+function heldRows(generation: SeriesGeneration | undefined, rows: EventInsert[]): EventInsert[] {
+  if (generation?.storedTimeZone === undefined) return rows
+  const { storedTimeZone, series } = generation
+  const floors = generation.floors!
+  const newZoneFloors = generation.newZoneFloors!
+  const storedDayOf = (at: number): string => [...localDayKeys(storedTimeZone, [at])][0]!
+  const heldBack = new Set<EventInsert>()
+  for (const keptAt of generation.offRuleKeptStartAtMs!) {
+    const day = storedDayOf(keptAt)
+    const distance = (row: EventInsert): number => Math.abs(row.startAt!.getTime() - keptAt)
+    const nearest = rows
+      .filter((row) => !heldBack.has(row) && storedDayOf(row.startAt!.getTime()) === day)
+      .reduce<EventInsert | null>((a, b) => (a && distance(a) <= distance(b) ? a : b), null)
+    if (nearest) heldBack.add(nearest)
+  }
+  const strictest = floors.size > 0 ? [...floors.values()].reduce(stricterFloor) : null
+  return rows.flatMap((row) => {
+    if (heldBack.has(row)) return []
+    if (strictest === null) return [row]
+    const at = row.startAt!.getTime()
+    const [newDay] = localDayKeys(series.timeZone, [at])
+    const stored = floors.get(storedDayOf(at))
+    const moved = newZoneFloors.get(newDay!)
+    const floor = stored && moved ? stricterFloor(stored, moved) : (stored ?? moved ?? strictest)
+    return [withinFloor(row, floor)]
+  })
 }
 
 /** The plan with each series' generated rows appended and its mark stored. */
@@ -512,7 +688,15 @@ export function withGenerations(
       ...u,
       fields: { ...u.fields, ...mark(u.id) },
     })),
-    eventInserts: [...plan.eventInserts, ...[...results.values()].flatMap((r) => r.rows)],
+    eventInserts: [
+      ...plan.eventInserts,
+      ...[...results].flatMap(([id, r]) =>
+        heldRows(
+          plan.generations.find((g) => g.series.id === id),
+          r.rows,
+        ),
+      ),
+    ],
   }
 }
 
@@ -562,7 +746,15 @@ export function eventFields(item: GoogleEvent, timeZone: string): EventFields | 
     startAt,
     endAt,
     allDay,
+    ...googlePrivacy(item),
   }
+}
+
+/** Google's private or confidential flag as a level (`GooglePrivacy`); nothing for any other. */
+export function googlePrivacy(item: GoogleEvent): GooglePrivacy {
+  return item.visibility === 'private' || item.visibility === 'confidential'
+    ? { visibility: 'private' }
+    : {}
 }
 
 /** What a uid key is built from: a stored link's columns, or a listed item's. */
@@ -820,18 +1012,20 @@ const sameList = (a: readonly unknown[] | null, b: readonly unknown[] | null): b
 /**
  * Whether a stored series still stands as a master with these fields and
  * EXDATEs (ISO) would import it (#909): the same schedule, start, end and
- * EXDATEs (the link's, as the sync last wrote them), its text aside. A
- * schedule the person changed in Cybond (a rule edit, an "All in series"
- * move: `importOffsetMin`) reads as a Google change, as it cannot be told
- * apart from one without the etag a deselect drops.
+ * EXDATEs (the link's, as the sync last wrote them), its text aside, and no
+ * looser than Google's private flag sets it. A schedule the person changed in
+ * Cybond (a rule edit, an "All in series" move: `importOffsetMin`) reads as a
+ * Google change, as it cannot be told apart from one without the etag a
+ * deselect drops.
  */
 function importedAs(
   series: SeriesRow,
-  fields: SeriesFields,
+  fields: SeriesFields & GooglePrivacy,
   storedExdates: unknown,
   exdates: readonly string[],
 ): boolean {
   return (
+    (fields.visibility === undefined || series.visibility === 'private') &&
     SCHEDULE_COLUMNS.every((column) => series[column] === fields[column]) &&
     sameList(series.weekdays, fields.weekdays) &&
     sameInstant(series.until, fields.until) &&
@@ -1554,6 +1748,7 @@ export function planSync(input: SyncState): SyncPlan {
   /** An RDATE occurrence's row: the master's text, at `at`, as long as the series' slots. */
   const rdateFields = (item: Item, mapped: MappedGoogleSeries, at: Date): EventFields => ({
     ...masterText(item),
+    ...googlePrivacy(item),
     startAt: at,
     endAt: rdateEnd(mapped, at),
     allDay: false,
@@ -1650,7 +1845,7 @@ export function planSync(input: SyncState): SyncPlan {
       // The row is the new series' occurrence: counted with it, not as an update.
       if (exact && edited && changeable(row, now)) {
         const times = sameEnd ? {} : { startAt: at, endAt: end }
-        const fields = { ...masterText(item), ...times }
+        const fields = { ...masterText(item), ...googlePrivacy(item), ...times }
         plan.eventUpdates.push({ id: row.id, fields, adoption: true })
       }
     }
@@ -1710,7 +1905,8 @@ export function planSync(input: SyncState): SyncPlan {
    * the ones it was imported with (`importedAs`) is Google's unchanged series,
    * as far as the move can tell (a deselect drops the etag): it stays as the
    * person left it, title and edited occurrences included, as this calendar's
-   * own series does while its etag is unchanged; only its link and RDATEs move.
+   * own series does while its etag is unchanged; only its link and RDATEs move,
+   * and Google's private flag reaches its override rows (`holdPrivate`).
    */
   const updateSeries = (link: LinkRow, item: Item, mapped: MappedGoogleSeries): void => {
     const current = state.series.get(link.seriesId!)
@@ -1718,7 +1914,7 @@ export function planSync(input: SyncState): SyncPlan {
       write(linkWrite(link, current ? { state: 'detached' } : DELETED, item.etag))
       return
     }
-    const fields = seriesFields(item, mapped)
+    const fields = { ...seriesFields(item, mapped), ...googlePrivacy(item) }
     const exdates = mapped.exdates.map((d) => d.toISOString())
     const donated = merge.donated.has(link.googleEventId)
     if (!donated || !importedAs(current, fields, link.exdates, exdates)) {
@@ -1982,6 +2178,45 @@ export function planSync(input: SyncState): SyncPlan {
   for (const item of masters) applyItem(item)
   for (const item of children) applyItem(item)
 
+  /**
+   * Google's private flag on a master this run writes as an active series
+   * (rebuilt, new, or a donor moved whole) reaches each row its override links
+   * name, an adopted row's whether or not it is exact, over any level the
+   * person set since: merged into this
+   * run's update of the row, or its own `adoption` update, which leaves the
+   * link as the plan wrote it. A row the sync may not change (`changeable`)
+   * keeps its level, as a kept row does; an inserted override is private already.
+   */
+  const holdPrivate = (item: Item): void => {
+    const master = written.get(item.id)
+    if (master?.kind !== 'series' || master.state !== 'active') return
+    const seriesId = master.seriesId!
+    const rows = new Set<string>()
+    for (const id of new Set([...state.links.keys(), ...written.keys()])) {
+      const link = current(id)!
+      if (link.kind !== 'override' || link.state !== 'active') continue
+      if (link.recurringEventId === item.id && link.eventId !== null) rows.add(link.eventId)
+    }
+    for (const adoption of plan.adoptions) {
+      if (adoption.seriesId === seriesId) rows.add(adoption.eventId)
+    }
+    for (const id of rows) {
+      const index = plan.eventUpdates.findIndex((u) => u.id === id)
+      const update = plan.eventUpdates[index]
+      if (update) {
+        plan.eventUpdates[index] = {
+          ...update,
+          fields: { ...update.fields, visibility: 'private' },
+        }
+        continue
+      }
+      const row = state.events.get(id)
+      if (!row || !changeable(row, now) || row.visibility === 'private') continue
+      plan.eventUpdates.push({ id, fields: { visibility: 'private' }, adoption: true })
+    }
+  }
+  for (const item of masters) if (googlePrivacy(item).visibility) holdPrivate(item)
+
   for (const expansion of state.expansions) {
     const master = current(expansion.masterId)
     if (!master || master.kind !== 'fallback' || master.state !== 'active') continue
@@ -2068,6 +2303,56 @@ export function planSync(input: SyncState): SyncPlan {
     return kept
   }
 
+  /**
+   * What a rebuilt series' clear leaves, by local day in both zones a Google
+   * zone change spans: the one its rows stand in (the stored series', which
+   * the change has not yet replaced, as `skippedDays` keys them, #518) and the
+   * series' new one. The new-zone days of the rows it keeps
+   * (`newZoneKeptDays`) and those of them on a day the new rule skips
+   * (`offRuleKeptStartAtMs`), so no second row lands beside one whatever the
+   * new time, day or zone, and the floor of its upcoming rows named by no link,
+   * the loose ones it removes and the ones it keeps (`floors`,
+   * `newZoneFloors`), so no session written beside them is looser than the
+   * person left them (`heldRows`).
+   */
+  const rebuildHolds = (
+    series: PlannedSeries,
+  ): Pick<
+    SeriesGeneration,
+    'floors' | 'storedTimeZone' | 'newZoneFloors' | 'newZoneKeptDays' | 'offRuleKeptStartAtMs'
+  > => {
+    // A rebuild is always of a stored series (`updateSeries`); a null zone there is UTC.
+    const storedTimeZone = state.series.get(series.id)!.timeZone
+    const floors = new Map<string, SharingFloor>()
+    const newZoneFloors = new Map<string, SharingFloor>()
+    const hold = (
+      byDay: Map<string, SharingFloor>,
+      timeZone: string | null,
+      at: number,
+      floor: SharingFloor,
+    ): void => {
+      const [day] = localDayKeys(timeZone, [at])
+      const prior = byDay.get(day!)
+      byDay.set(day!, prior ? stricterFloor(prior, floor) : floor)
+    }
+    for (const row of state.events.values()) {
+      if (row.seriesId !== series.id || rowLinks.has(row.id) || row.startAt === null) continue
+      if (row.startAt.getTime() <= now.getTime()) continue
+      const floor = floorOf(row)
+      if (floor === null) continue
+      hold(floors, storedTimeZone, row.startAt.getTime(), floor)
+      hold(newZoneFloors, series.timeZone, row.startAt.getTime(), floor)
+    }
+    const kept = clearKeptStarts(series.id)
+    return {
+      floors,
+      storedTimeZone,
+      newZoneFloors,
+      newZoneKeptDays: localDayKeys(series.timeZone, kept),
+      offRuleKeptStartAtMs: new Set(kept.filter((at) => !repeatsOnDayOf(series, at))),
+    }
+  }
+
   const kept = keptStarts()
   plan.links.push(...written.values())
   // A donor link the plan drops moves here first too (#773): the batch's drop
@@ -2095,6 +2380,7 @@ export function planSync(input: SyncState): SyncPlan {
     generations: generations.map((g) => ({
       ...g,
       keptStartAtMs: kept.get(g.series.id) ?? new Set<number>(),
+      ...(g.rebuild ? rebuildHolds(g.series) : {}),
     })),
     summary: { ...counts },
     unknownKinds,

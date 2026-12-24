@@ -303,6 +303,10 @@ let shownTarget = 3
 // rule's days whenever it changed). Set by each test that presses the button.
 let perDayEdit: (seeded: readonly DayVariant[]) => readonly DayVariant[] = (seeded) => seeded
 
+// The sharing a person changes in the dialog over what it was seeded with at
+// mount. Set by each test that presses the button.
+let sharingEdit: Partial<MockEventValues> = {}
+
 // The rule fields updateSeries takes: a save that leaves Repeat and the time as
 // seeded sends none of them, so a rule changed elsewhere since stands (#927).
 const RULE_KEYS = [
@@ -398,6 +402,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(untouchedSubmit(seeded))}>
           event-save-untouched
+        </button>
+        <button
+          type="button"
+          onClick={() => onSubmit({ ...untouchedSubmit(seeded), ...sharingEdit })}
+        >
+          save-sharing-edit
         </button>
         <button
           type="button"
@@ -741,6 +751,7 @@ describe('useEventActions (one-off events)', () => {
         locationVisible: false,
         descriptionVisible: true,
         details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
+        detailsSharedChanged: [],
         remindMinutesBefore: 10,
       }),
     )
@@ -1256,6 +1267,215 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
   })
 })
 
+// The level and the two Shared switches: a save sends each only when the person
+// changed it from what the dialog opened with, whatever was saved elsewhere since.
+const SHARING_KEYS = ['visibility', 'locationVisible', 'descriptionVisible'] as const
+type SharingChange = Partial<Pick<EventActionsRow, (typeof SHARING_KEYS)[number]>>
+
+function sharingSent(mock: typeof updateEventMock): unknown {
+  const payload = mock.mock.lastCall![0] as Record<string, unknown>
+  return Object.fromEntries(Object.entries(payload).filter(([key]) => isSharingKey(key)))
+}
+
+function isSharingKey(key: string): boolean {
+  return (SHARING_KEYS as readonly string[]).includes(key)
+}
+
+describe('useEventActions — the sharing a save sends', () => {
+  const OPENED: SharingChange = {
+    visibility: 'friends',
+    locationVisible: true,
+    descriptionVisible: false,
+  }
+  /** The same row, every part of its sharing saved elsewhere since. */
+  const RESHARED: SharingChange = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
+  }
+
+  beforeEach(() => {
+    updateEventMock.mockClear().mockResolvedValue({ data: {} })
+    toastErrorMock.mockClear()
+    sharingEdit = {}
+  })
+
+  async function saveOver(now: SharingChange, button: string): Promise<void> {
+    const user = userEvent.setup()
+    const view = render(<EventHarness event={makeEvent(OPENED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    view.rerender(<EventHarness event={makeEvent(now)} />)
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+  }
+
+  it.each([
+    ['the row as it opened', OPENED],
+    ['the row reshared since', RESHARED],
+  ])('sends none for an untouched level and switches, over %s', async (_name, now) => {
+    await saveOver(now, 'series-save-colour-only')
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({ id: 'evt-1', color: 'green' })
+    expect(sharingSent(updateEventMock)).toEqual({})
+  })
+
+  // Each change is what the row already holds by now: it is still sent.
+  it.each<SharingChange>([
+    { visibility: 'private' },
+    { locationVisible: false },
+    { descriptionVisible: true },
+  ])('sends %j alone when only that changed', async (change) => {
+    sharingEdit = change
+    await saveOver(RESHARED, 'save-sharing-edit')
+    expect(sharingSent(updateEventMock)).toEqual(change)
+  })
+
+  it('keeps showing what it opened with after a refresh', async () => {
+    const user = userEvent.setup()
+    const view = render(<EventHarness event={makeEvent(OPENED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    view.rerender(<EventHarness event={makeEvent(RESHARED)} />)
+    expect(screen.getByTestId('evt-visibility')).toHaveTextContent('friends')
+    expect(screen.getByTestId('evt-location-visible')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-description-visible')).toHaveTextContent('false')
+  })
+
+  it('opens on the current sharing, and sends none of it back', async () => {
+    const user = userEvent.setup()
+    const view = render(<EventHarness event={makeEvent(OPENED)} />)
+    view.rerender(<EventHarness event={makeEvent(RESHARED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-visibility')).toHaveTextContent('private')
+    await user.click(screen.getByRole('button', { name: 'series-save-colour-only' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent(updateEventMock)).toEqual({})
+  })
+
+  // The dialog tells an edited list from an untouched one by the list it opened with.
+  it('holds the detail blocks it opened with after a refresh, and opens on the current ones', async () => {
+    const user = userEvent.setup()
+    const view = render(<EventHarness event={makeEvent(OPENED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    view.rerender(<EventHarness event={makeEvent({ ...OPENED, details: [] })} />)
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(EVENT_DETAILS)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual([])
+  })
+
+  it('still sends the change on a second try, after a refused save and a refresh', async () => {
+    updateEventMock.mockResolvedValueOnce({ error: 'Not found' })
+    sharingEdit = { visibility: 'busy' }
+    const user = userEvent.setup()
+    const view = render(<EventHarness event={makeEvent(OPENED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'save-sharing-edit' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save event'))
+
+    view.rerender(<EventHarness event={makeEvent({ ...RESHARED, visibility: 'busy' })} />)
+    await user.click(screen.getByRole('button', { name: 'save-sharing-edit' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(sharingSent(updateEventMock)).toEqual({ visibility: 'busy' })
+  })
+})
+
+describe('useSeriesActions — the sharing a save sends', () => {
+  const OPENED: SharingChange = {
+    visibility: 'friends',
+    locationVisible: true,
+    descriptionVisible: false,
+  }
+  /** The same series, every part of its sharing saved elsewhere since. */
+  const RESHARED: SharingChange = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
+  }
+
+  beforeEach(() => {
+    updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
+    toastErrorMock.mockClear()
+    sharingEdit = {}
+  })
+
+  async function saveOver(now: SharingChange, button: string): Promise<void> {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries(OPENED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    view.rerender(<SeriesHarness series={makeSeries(now)} />)
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+  }
+
+  it.each([
+    ['the series as it opened', OPENED],
+    ['the series reshared since', RESHARED],
+  ])('sends none for an untouched level and switches, over %s', async (_name, now) => {
+    await saveOver(now, 'series-save-colour-only')
+    expect(updateSeriesMock.mock.lastCall![0]).toMatchObject({ id: 'series-1', color: 'green' })
+    expect(sharingSent(updateSeriesMock)).toEqual({})
+  })
+
+  // Each change is what the series already holds by now: it is still sent.
+  it.each<SharingChange>([
+    { visibility: 'private' },
+    { locationVisible: false },
+    { descriptionVisible: true },
+  ])('sends %j alone when only that changed', async (change) => {
+    sharingEdit = change
+    await saveOver(RESHARED, 'save-sharing-edit')
+    expect(sharingSent(updateSeriesMock)).toEqual(change)
+  })
+
+  // The `?edit=` link opens the dialog with the page, with no click to take the seed.
+  it('measures a dialog the page opened against what it opened with', async () => {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries(OPENED)} initialEditOpen />)
+    view.rerender(<SeriesHarness series={makeSeries(RESHARED)} initialEditOpen />)
+    expect(screen.getByTestId('evt-visibility')).toHaveTextContent('friends')
+    expect(screen.getByTestId('evt-location-visible')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-description-visible')).toHaveTextContent('false')
+    await user.click(screen.getByRole('button', { name: 'series-save-colour-only' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent(updateSeriesMock)).toEqual({})
+  })
+
+  it('opens on the current sharing, and sends none of it back', async () => {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries(OPENED)} />)
+    view.rerender(<SeriesHarness series={makeSeries(RESHARED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-visibility')).toHaveTextContent('private')
+    await user.click(screen.getByRole('button', { name: 'series-save-colour-only' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent(updateSeriesMock)).toEqual({})
+  })
+
+  // The dialog tells an edited list from an untouched one by the list it opened with.
+  it('holds the detail blocks it opened with after a refresh, and opens on the current ones', async () => {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries(OPENED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    view.rerender(<SeriesHarness series={makeSeries({ ...OPENED, details: [] })} />)
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(SERIES_DETAILS)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual([])
+  })
+
+  it('still sends the change on a second try, after a refused save and a refresh', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
+    sharingEdit = { visibility: 'busy' }
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries(OPENED)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'save-sharing-edit' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save series'))
+
+    view.rerender(<SeriesHarness series={makeSeries({ ...RESHARED, visibility: 'busy' })} />)
+    await user.click(screen.getByRole('button', { name: 'save-sharing-edit' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+    expect(sharingSent(updateSeriesMock)).toEqual({ visibility: 'busy' })
+  })
+})
+
 describe('useSeriesActions — tracking from a stale dialog (#933)', () => {
   beforeEach(() => {
     updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
@@ -1375,7 +1595,9 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
       { weekday: 1, title: 'Legs', durationMin: 45 },
       { weekday: 3, title: 'Core' },
     ])
-    expect(payload.dayVariants).toEqual([{ weekday: 1, title: 'Hills', durationMin: 45 }])
+    expect(payload.dayVariants).toEqual([
+      { weekday: 1, title: 'Hills', durationMin: 45, keepDetails: true },
+    ])
   })
 
   it('sends a weekday cleared in the dialog as the bare weekday', async () => {
@@ -1389,8 +1611,8 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
       ...renameMonday(seeded),
     ])
     expect(payload.dayVariants).toEqual([
-      { weekday: 1, title: 'Hills', durationMin: 45 },
-      { weekday: 5, title: 'Run' },
+      { weekday: 1, title: 'Hills', durationMin: 45, keepDetails: true },
+      { weekday: 5, title: 'Run', keepDetails: true },
     ])
   })
 
@@ -1402,6 +1624,18 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
     expect(payload).not.toHaveProperty('dayVariants')
   })
 
+  it('sends no details it opened with, only that the stored ones stay', async () => {
+    const payload = await savePerDay((seeded) =>
+      seeded.map((v) => (v.weekday === 3 ? { ...v, title: 'Pull' } : v)),
+    )
+    expect(payload.dayVariants).toEqual([{ weekday: 3, title: 'Pull', keepDetails: true }])
+  })
+
+  it('sends a weekday added again without its details as having none', async () => {
+    const payload = await savePerDay(() => [OPENED[0]!, { weekday: 3, title: 'Arms' }])
+    expect(payload.dayVariants).toEqual([{ weekday: 3, title: 'Arms' }])
+  })
+
   it('sends a weekday whose details alone changed, or that gained some', async () => {
     const payload = await savePerDay(() => [
       { weekday: 1, title: 'Legs', durationMin: 45, details: NOTE },
@@ -1411,6 +1645,31 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
       { weekday: 1, title: 'Legs', durationMin: 45, details: NOTE },
       { weekday: 3, title: 'Arms', details: [] },
     ])
+  })
+
+  it('names the blocks whose Shared changed on each weekday it sends, against its opening', async () => {
+    const shared = NOTE.map((block) => ({ ...block, shared: true }))
+    const added: DetailBlock = { id: 'new', kind: 'note', text: 'Towel', shared: true }
+    const payload = await savePerDay(() => [
+      { weekday: 1, title: 'Legs' },
+      { weekday: 3, title: 'Arms', details: [...shared, added] },
+      { weekday: 5, details: [] },
+    ])
+    expect(payload.dayVariantsSharedChanged).toEqual([
+      { weekday: 3, ids: ['n1'] },
+      { weekday: 5, ids: [] },
+    ])
+  })
+
+  it('compares a weekday’s first own blocks with the series’, and names none without details', async () => {
+    const [seriesBlock] = SERIES_DETAILS
+    const flipped = { ...seriesBlock!, shared: !seriesBlock!.shared }
+    const payload = await savePerDay((seeded) => [...seeded, { weekday: 5, details: [flipped] }])
+    expect(payload.dayVariantsSharedChanged).toEqual([{ weekday: 5, ids: [flipped.id] }])
+
+    updateSeriesMock.mockClear()
+    cleanup()
+    expect(await savePerDay(renameMonday)).not.toHaveProperty('dayVariantsSharedChanged')
   })
 })
 
@@ -1589,7 +1848,6 @@ describe('useSeriesActions', () => {
       color: 'blue',
       visibility: 'busy',
       locationVisible: true,
-      descriptionVisible: true,
       freq: 'weekly',
       weekdays: [1, 3, 5],
       startMinutes: 540, // 9:00 AM local
@@ -1597,8 +1855,11 @@ describe('useSeriesActions', () => {
       details: [
         { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
       ],
+      detailsSharedChanged: [],
       remindMinutesBefore: 0,
     })
+    // Left as the dialog opened, so it is not sent.
+    expect(payload).not.toHaveProperty('descriptionVisible')
     expect(payload.dayOfMonth).toBeUndefined()
     expect(payload.nthOrdinal).toBeUndefined()
     expect(payload.nthWeekday).toBeUndefined()

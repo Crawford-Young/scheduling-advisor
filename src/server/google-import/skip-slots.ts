@@ -9,7 +9,13 @@ import type { GoogleLinkState } from '@/lib/google-import'
 import { atRuleTime } from '@/lib/google-rrule'
 import { zonedWallClock, type KeptSpan } from '@/lib/series-generation'
 import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
-import { addStarts, allDaySpan, releasedOverrideSlots, releasedRowStarts } from './released-starts'
+import {
+  addStarts,
+  allDaySpan,
+  releasedOverrideSlots,
+  releasedRowStarts,
+  type ReleasedRow,
+} from './released-starts'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
@@ -96,6 +102,14 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
 }
 
 /**
+ * The fixed rows ended copies of `userId`'s meetings left, already sent: the one
+ * read a sweep or a rule edit hands to `importedSkipSlots` and `importedAllDaySpans`.
+ */
+export async function importedFixedRows(userId: string): Promise<readonly ReleasedRow[]> {
+  return releasedRowStarts(userId, 'fixed')
+}
+
+/**
  * Every imported series of `userId` with the slots Google does not hold: the
  * master's EXDATEs and the original slots of its cancelled and overridden
  * instances (an override's event stands in for its slot, as does the row a
@@ -103,18 +117,21 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
  * rule time (an RDATE occurrence's slot is not one, `foldSkipSlots`), moved by the
  * series' `importOffsetMin` (`foldSkipSlots`). A detached master keeps only
  * the original slots of its children whose row still stands (#482,
- * `foldSkipSlots`); of the children only an `instance` one's state is read. Three
- * queries for the whole sweep, keyed by series id; a series with no master link
+ * `foldSkipSlots`); of the children only an `instance` one's state is read. Two
+ * queries beside `fixedRows` for the whole sweep, keyed by series id; a series with no master link
  * is absent. What an ended copy of the meeting left behind is added (#900): the
  * original slots of the overrides it kept, folded as the series' own, and the
- * starts of its fixed rows (an all-day one is `importedAllDaySpans`'). The sweep
+ * starts of its `fixedRows` (`importedFixedRows`; an all-day one is `importedAllDaySpans`'). The sweep
  * and a rule edit hold each slot's whole day (`skippedDays`). A sync reads its own
  * (`readReleasedKept`): the fixed rows by day too, so one the person moved to
  * another of the rule's days leaves Google's own meeting there out (the row
  * stores no original slot to hold instead), but the overrides' slots by instant,
  * which differs only where a weekday has a start time of its own.
  */
-export async function importedSkipSlots(userId: string): Promise<Map<string, Set<number>>> {
+export async function importedSkipSlots(
+  userId: string,
+  fixedRows: Promise<readonly ReleasedRow[]>,
+): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
   const links = db
     .select({
@@ -153,7 +170,7 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
   const [rows, fixed, overrides] = await Promise.all([
     links,
-    releasedRowStarts(userId, 'fixed'),
+    fixedRows,
     releasedOverrideSlots(userId),
   ])
   // Read on the new series' own rule and offset, as its own overrides' slots are.
@@ -171,13 +188,15 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
 }
 
 /**
- * By imported series id, the spans of the fixed all-day rows an ended copy of its
+ * By imported series id, the spans of the all-day ones of the `fixedRows` an ended copy of its
  * meeting left behind (#898), for the sweep and a rule edit: a slot inside one
  * gets no occurrence, one outside does, though it is on the same local day.
  */
-export async function importedAllDaySpans(userId: string): Promise<Map<string, KeptSpan[]>> {
+export async function importedAllDaySpans(
+  fixedRows: Promise<readonly ReleasedRow[]>,
+): Promise<Map<string, KeptSpan[]>> {
   const spans = new Map<string, KeptSpan[]>()
-  for (const row of await releasedRowStarts(userId, 'fixed')) {
+  for (const row of await fixedRows) {
     const span = allDaySpan(row)
     if (row.seriesId === null || span === null) continue
     spans.set(row.seriesId, [...(spans.get(row.seriesId) ?? []), span])
