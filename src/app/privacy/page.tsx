@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 19, 2026'
+const EFFECTIVE_DATE = 'December 24, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -204,8 +204,9 @@ export default function PrivacyPage(): React.JSX.Element {
               events removed at disconnect are generally deleted with them, so those events can be
               imported again if you pick their calendar again. Restore in Settings clears these
               identifiers, so events you deleted, and first-sync matches, are imported again at the
-              next sync of a calendar you still pick. All of it is deleted with your account. To
-              have your account and everything stored against it deleted, email <ContactLink />.
+              next sync of a calendar you still pick. All of it is deleted with your account. You
+              can delete your account and everything stored against it in Settings, under Delete
+              account, or email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and
@@ -294,8 +295,9 @@ export default function PrivacyPage(): React.JSX.Element {
             processing, and to data portability.
           </p>
           <p className="mt-3">
-            To exercise any of these rights, email <ContactLink />. You also have the right to
-            complain to your local data protection authority.
+            You can delete your account and its data yourself in Settings, under Delete account. To
+            exercise any of these rights, email <ContactLink />. You also have the right to complain
+            to your local data protection authority.
           </p>
         </section>
 
@@ -309,7 +311,8 @@ export default function PrivacyPage(): React.JSX.Element {
             <strong className="text-foreground">
               Personal information is not sold, and never has been.
             </strong>{' '}
-            To make a request, email <ContactLink />.
+            You can delete your account and its data yourself in Settings, under Delete account. To
+            make a request, email <ContactLink />.
           </p>
         </section>
 
@@ -321,8 +324,12 @@ export default function PrivacyPage(): React.JSX.Element {
             calendar connection you granted.
           </p>
           <p className="mt-3">
-            To request deletion, email <ContactLink /> from the address you signed in with. You can
-            also disconnect Google Calendar at any time from the app&apos;s settings without
+            You can delete your account yourself in Settings, under Delete account. It is deleted
+            right away, and it cannot be undone. Or email <ContactLink /> from the address you
+            signed in with. Our payment provider keeps its own records of payments you made.
+          </p>
+          <p className="mt-3">
+            You can also disconnect Google Calendar at any time from the app&apos;s settings without
             deleting your account; that revokes the stored tokens and leaves the rest of your data
             in place, unless you choose to remove upcoming imported events.
           </p>

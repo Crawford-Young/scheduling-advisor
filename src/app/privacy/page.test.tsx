@@ -315,9 +315,27 @@ describe('PrivacyPage', () => {
     expect(collected.textContent).toMatch(/visible only to you/i)
   })
 
-  it('is effective December 19, 2026', () => {
+  it('is effective December 24, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 19, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 24, 2026/)).toBeInTheDocument()
+  })
+
+  // Settings first, email second, everywhere the page says how to delete.
+  it('sends deletion requests to Settings first and email second', () => {
+    render(<PrivacyPage />)
+    const section = (name: string): string =>
+      screen.getByRole('heading', { name }).parentElement!.textContent!.replace(/\s+/g, ' ')
+    const way = /yourself in Settings, under Delete account/i
+    for (const name of ['Data deletion', 'Your rights (GDPR)', 'Your rights (CCPA)']) {
+      expect(section(name)).toMatch(way)
+      expect(section(name).search(way)).toBeLessThan(section(name).lastIndexOf('email'))
+    }
+    const retained = screen.getByText('Retention and deletion.').closest('li')!
+    expect(retained.textContent).toMatch(/in Settings, under Delete account/i)
+    expect(section('Data deletion')).toContain(
+      'Our payment provider keeps its own records of payments you made.',
+    )
+    expect(section('Data deletion')).not.toMatch(/refund|price|plan\b/i)
   })
 
   it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {
