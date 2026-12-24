@@ -11,6 +11,7 @@ import {
 import { logger } from '@/lib/logger'
 import { TokenDecryptError, decryptToken, encryptToken } from '@/lib/token-crypto'
 import { deselectAll, detachAll } from '@/server/google-import/stop'
+import { lockPerson } from '@/server/person-lock'
 
 // The one reader and writer of `connections` (cybond-specs#63). A PLAIN
 // server-only module, never 'use server': it returns live tokens, and every
@@ -246,7 +247,7 @@ export async function saveConnection({
   const stopImport = pickedElsewhere
     ? [deselectAll(userId, now, stored), ...detachAll(userId, now, { when: stored })]
     : []
-  const [saved] = await run(db.batch([save, ...clearSignIn, ...stopImport]))
+  const [, saved] = await run(db.batch([lockPerson(userId), save, ...clearSignIn, ...stopImport]))
   return saved.length > 0
 }
 
@@ -340,11 +341,15 @@ export async function takeSignInCalendar(
       .where(and(ownedBy(userId, GOOGLE), ne(connections.providerAccountId, providerAccountId))),
   )
   const when = inUse === null || inUse === providerAccountId ? another : undefined
-  // Before the connection goes: `another` looks at it.
-  const stopImport = [deselectAll(userId, now, when), ...detachAll(userId, now, { when })] as const
+  // The import stops before the connection goes: `another` looks at it.
+  const first = [
+    lockPerson(userId),
+    deselectAll(userId, now, when),
+    ...detachAll(userId, now, { when }),
+  ] as const
   const results = await run(
     db.batch([
-      ...stopImport,
+      ...first,
       db.delete(connections).where(ownedBy(userId, GOOGLE)).returning({
         providerAccountId: connections.providerAccountId,
         token: connections.refreshToken,
@@ -358,7 +363,7 @@ export async function takeSignInCalendar(
       ),
     ]),
   )
-  const [dropped] = results[stopImport.length] as HeldToken[]
+  const [dropped] = results[first.length] as HeldToken[]
   if (dropped === undefined || dropped.providerAccountId === providerAccountId) return null
   return onePerAccount([dropped])[0] ?? null
 }
@@ -446,16 +451,18 @@ const holdsCalendar = (signIn: { readonly scope: AnyColumn; readonly refresh_tok
  * Drops every Google calendar grant of `userId`, the connection's and those of their
  * sign-ins, in one transaction. A plain sign-in keeps its token: Google goes on listing
  * Cybond for it, and deleting the account can end it while that token still works
- * (about an hour). The account it was stays on record as one that needs a reconnect
- * until `forgetGoogleConnection`, so calendars still picked for import are known to
- * be that account's.
+ * (about an hour). Not so when it is the same Google account as a dropped grant: Google
+ * keeps one grant per account, so ending that one ends the sign-in's too. The account
+ * the calendar was on stays on record as one that needs a reconnect until
+ * `forgetGoogleConnection`, so calendars still picked for import are known to be that
+ * account's.
  *
  * Answers the grants it dropped, their tokens still encrypted, one per Google
  * account. Whether one may be ended at Google is for `endStoredGrant` to find out.
  */
 export async function dropGoogleGrants(userId: string): Promise<readonly RevocableGrant[]> {
-  // Read and locked by each update itself, so the token of a connect that lands
-  // before it is revoked too.
+  // Read and locked by each update itself: a refreshed token is stored, and a plain
+  // sign-in saved, without the person's lock.
   const before = db
     .select({ id: connections.id, token: connections.refreshToken })
     .from(connections)
@@ -477,8 +484,9 @@ export async function dropGoogleGrants(userId: string): Promise<readonly Revocab
       .where(isOwnSignIn)
       .for('update'),
   )
-  const [connection, calendars, plain] = await run(
+  const [, connection, calendars, plain] = await run(
     db.batch([
+      lockPerson(userId),
       db
         .update(connections)
         .set({ ...NO_GRANT, updatedAt: new Date() })
@@ -532,6 +540,7 @@ export async function forgetGoogleConnection(userId: string): Promise<void> {
   const signIns = await googleSignInsOf(userId)
   await run(
     db.batch([
+      lockPerson(userId),
       db.delete(connections).where(and(ownedBy(userId, GOOGLE), isNull(connections.refreshToken))),
       ...signIns
         .filter((row) => hasCalendarScopes(row.scope))
@@ -582,33 +591,35 @@ export async function isGoogleCalendarInUse(providerAccountId: string): Promise<
  * Asks everyone who has this Google account connected to reconnect. For after a
  * revoke: it ended the grant for all of them. Nobody had it just before, so
  * whoever is found now got in without the account's lock (a sign-in, or a
- * connect whose save outlasted it).
+ * connect whose save outlasted it). Two statements on their own, not a batch:
+ * with several people's rows to write there is no one person to lock first, and
+ * so neither holds a row while it waits for one of the other table.
  */
 export async function markGoogleAccountEnded(providerAccountId: string): Promise<void> {
   await run(
-    db.batch([
-      db
-        .update(connections)
-        .set({ ...NO_GRANT, updatedAt: new Date() })
-        .where(
-          and(
-            eq(connections.provider, GOOGLE),
-            eq(connections.providerAccountId, providerAccountId),
-            eq(connections.status, 'active'),
-          ),
+    db
+      .update(connections)
+      .set({ ...NO_GRANT, updatedAt: new Date() })
+      .where(
+        and(
+          eq(connections.provider, GOOGLE),
+          eq(connections.providerAccountId, providerAccountId),
+          eq(connections.status, 'active'),
         ),
-      db
-        .update(accounts)
-        .set(NO_SIGN_IN_GRANT)
-        .where(
-          and(
-            eq(accounts.provider, GOOGLE),
-            eq(accounts.providerAccountId, providerAccountId),
-            // An empty one is a calendar that was disconnected, and stays so.
-            ne(accounts.refresh_token, ''),
-          ),
+      ),
+  )
+  await run(
+    db
+      .update(accounts)
+      .set(NO_SIGN_IN_GRANT)
+      .where(
+        and(
+          eq(accounts.provider, GOOGLE),
+          eq(accounts.providerAccountId, providerAccountId),
+          // An empty one is a calendar that was disconnected, and stays so.
+          ne(accounts.refresh_token, ''),
         ),
-    ]),
+      ),
   )
 }
 
