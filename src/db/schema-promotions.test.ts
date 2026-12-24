@@ -69,7 +69,13 @@ describe('promotionGrants', () => {
 })
 
 describe('tokenLedger', () => {
-  it('accepts a promotion credit type alongside the existing ones', () => {
-    expect(tokenLedger.type.enumValues).toEqual(['monthly_grant', 'purchase', 'usage', 'promotion'])
+  it('accepts the five kinds of ledger row', () => {
+    expect(tokenLedger.type.enumValues).toEqual([
+      'monthly_grant',
+      'purchase',
+      'usage',
+      'promotion',
+      'refund',
+    ])
   })
 })
