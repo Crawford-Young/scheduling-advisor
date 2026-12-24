@@ -127,6 +127,59 @@ describe('markEdited', () => {
     expect(item).not.toHaveProperty('edited')
   })
 
+  const withDose = (dose: SessionItem['dose']): SessionItem => ({ ...plank, dose })
+  const pushUps = { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 30 } as const
+  const circuitOf = (perSide?: boolean): SessionItem =>
+    withDose({
+      kind: 'circuit',
+      rounds: 2,
+      parts: [{ id: 'part', name: 'Push-ups', dose: { ...pushUps, perSide } }],
+    })
+  const drawn = (emphasis?: boolean): SessionItem => ({
+    ...plank,
+    diagram: { shapes: [{ kind: 'line', x1: 0, y1: 0, x2: 10, y2: 10, emphasis }] },
+  })
+  const OFF_FLAGS: readonly [string, SessionItem, SessionItem, SessionItem][] = [
+    [
+      'a dose per side',
+      withDose({ ...pushUps, perSide: false }),
+      withDose(pushUps),
+      withDose({ ...pushUps, perSide: true }),
+    ],
+    ['a circuit part per side', circuitOf(false), circuitOf(), circuitOf(true)],
+    ['an emphasised shape', drawn(false), drawn(), drawn(true)],
+  ]
+
+  it.each(OFF_FLAGS)('takes %s switched off and left out as the same', (_flag, off, absent) => {
+    expect(itemsOf(markEdited([block([absent])], [block([off])]))).toStrictEqual([absent])
+    expect(itemsOf(markEdited([block([off])], [block([absent])]))).toStrictEqual([off])
+  })
+
+  it.each(OFF_FLAGS)('marks %s switched on or off', (_flag, off, absent, on) => {
+    expect(itemsOf(markEdited([block([on])], [block([absent])]))).toStrictEqual([marked(on)])
+    expect(itemsOf(markEdited([block([off])], [block([on])]))).toStrictEqual([marked(off)])
+    expect(itemsOf(markEdited([block([absent])], [block([on])]))).toStrictEqual([marked(absent)])
+  })
+
+  it('marks what differs from the list the person started from, though stored already', () => {
+    const now = [block([longerPlank, squat])]
+
+    expect(itemsOf(markEdited(now, now, [block([plank, squat])]))).toStrictEqual([
+      marked(longerPlank),
+      squat,
+    ])
+    expect(itemsOf(markEdited(now, now, []))).toStrictEqual([marked(longerPlank), marked(squat)])
+  })
+
+  it('still marks what differs from the stored list, whatever the person started from', () => {
+    const sent = [block([longerPlank, squat])]
+
+    expect(itemsOf(markEdited(sent, [block([plank, marked(squat)])], sent))).toStrictEqual([
+      marked(longerPlank),
+      marked(squat),
+    ])
+  })
+
   it('leaves other blocks alone and adds none', () => {
     expect(markEdited([note], [block([plank])])).toStrictEqual([note])
     expect(markEdited([note, block([longerPlank])], [block([plank])])[0]).toStrictEqual(note)

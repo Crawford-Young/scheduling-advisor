@@ -101,6 +101,32 @@ function writtenDetails(): unknown {
   return (mockUpdateSet.mock.calls[0]?.[0] as { details?: unknown } | undefined)?.details
 }
 
+/** The same row as a session of a series, whose saves mark what a person changed. */
+function storeInSeries(details: unknown): void {
+  const session = { ...row(details), seriesId: 'series-a' }
+  mockSelectLimit.mockResolvedValue([session])
+  mockUpdateReturning.mockResolvedValue([session])
+}
+
+/** The plan with every item, or only the ones named, marked as set by hand. */
+function marked(source: SessionPlan, ids?: readonly string[]): SessionPlan {
+  return {
+    routes: source.routes.map((route) => ({
+      ...route,
+      items: route.items.map((item) =>
+        ids === undefined || ids.includes(item.id) ? { ...item, edited: true as const } : item,
+      ),
+    })) as SessionPlan['routes'],
+  }
+}
+
+/** `plan(name)` with a second exercise after the first. */
+function twoItems(name: string, second = 'Row'): SessionPlan {
+  const [route] = plan(name).routes
+  const [item] = route!.items
+  return { routes: [{ ...route!, items: [item!, { ...item!, id: 'item-b', name: second }] }] }
+}
+
 function paramsOf(condition: unknown): unknown[] {
   return new PgDialect().sqlToQuery(condition as SQL).params
 }
@@ -198,6 +224,64 @@ describe('saveSessionPlanFor', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
     // The first answer never arrived, so the page it refreshed did not either.
     expect(mockRevalidate).toHaveBeenCalledWith(`/sessions/${EVENT_ID}`)
+  })
+
+  describe('when the stored plan already reads as the one sent, in a series', () => {
+    it('answers success with no write when it holds the marks of this save', async () => {
+      storeInSeries([NOTE, exercise(marked(plan('Lunge')))])
+
+      expect(await save(plan(), plan('Lunge'))).toEqual({ data: { success: true } })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockRevalidate).toHaveBeenCalledWith(`/sessions/${EVENT_ID}`)
+    })
+
+    it('answers success with no write for a first plan it already holds marked', async () => {
+      storeInSeries([exercise(marked(plan()))])
+
+      expect(await save(null, plan())).toEqual({ data: { success: true } })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('answers success with no write when the person changed nothing', async () => {
+      storeInSeries([exercise(plan())])
+
+      expect(await save(plan(), plan())).toEqual({ data: { success: true } })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('writes the mark a person’s change lacks there, guarded as any save', async () => {
+      const stored = [NOTE, exercise(twoItems('Lunge'))]
+      storeInSeries(stored)
+
+      const result = await save(twoItems('Squat'), twoItems('Lunge'))
+
+      expect(result).toEqual({ data: { success: true } })
+      expect(writtenDetails()).toEqual([NOTE, exercise(marked(twoItems('Lunge'), ['item-a']))])
+      expect(paramsOf(mockUpdateWhere.mock.calls[0]?.[0])).toContain(JSON.stringify(stored))
+      expect(mockRevalidate).toHaveBeenCalledWith(`/sessions/${EVENT_ID}`)
+    })
+
+    it('adds the missing mark beside one already there', async () => {
+      storeInSeries([exercise(marked(twoItems('Lunge'), ['item-b']))])
+
+      await save(twoItems('Squat'), twoItems('Lunge'))
+
+      expect(writtenDetails()).toEqual([exercise(marked(twoItems('Lunge')))])
+    })
+
+    it('marks a first plan that another write stored unmarked', async () => {
+      storeInSeries([exercise(plan())])
+
+      expect(await save(null, plan())).toEqual({ data: { success: true } })
+      expect(writtenDetails()).toEqual([exercise(marked(plan()))])
+    })
+
+    it('says the plan changed when the details move before the mark lands', async () => {
+      storeInSeries([exercise(plan('Lunge'))])
+      mockUpdateReturning.mockResolvedValue([])
+
+      expect(await save(plan(), plan('Lunge'))).toEqual({ error: CHANGED })
+    })
   })
 
   it.each([

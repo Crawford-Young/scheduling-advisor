@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events } from '@/db/schema'
-import { samePlan } from '@/lib/edited-marks'
+import { markEdited, sameContent, samePlan } from '@/lib/edited-marks'
 import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
 import {
   MAX_DETAIL_BLOCKS,
@@ -67,7 +67,7 @@ export async function saveSessionPlanFor(
   const { eventId, base, plan } = parsed.data
 
   const [event] = await db
-    .select({ details: events.details })
+    .select({ details: events.details, seriesId: events.seriesId })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
@@ -76,19 +76,25 @@ export async function saveSessionPlanFor(
   const blocks = readBlocks(event.details)
   if (blocks === null) return { error: UNREADABLE_DETAILS }
   const stored = findExerciseBlock(blocks)?.plan ?? null
-  // A retry after a lost answer: the first try saved it, so `base` is old. The
-  // write marks what a person changed, so the marks are no difference here.
-  if (samePlan(stored, plan)) return saved(eventId)
-  if (!samePlan(stored, base)) return { error: PLAN_CHANGED }
-
   const details = withPlan(blocks, plan)
+  const editedFrom = base === null ? [] : withPlan(blocks, base)
+  if (samePlan(stored, plan)) {
+    // A retry after a lost answer: the first try saved it, so `base` is old. Not
+    // one when a session of a series lacks a mark this save would set: another
+    // write stored the same values, and the person's change still needs its mark.
+    const isStored =
+      event.seriesId === null || sameContent(markEdited(details, blocks, editedFrom), blocks)
+    if (isStored) return saved(eventId)
+  } else if (!samePlan(stored, base)) {
+    return { error: PLAN_CHANGED }
+  }
   if (details.length > MAX_DETAIL_BLOCKS) return { error: NO_ROOM_FOR_PLAN }
 
   // The raw value read above, not the parsed one: that is what the row holds.
   const written = await updateEventFor(
     userId,
     { id: eventId, details },
-    { ifDetails: event.details },
+    { ifDetails: event.details, editedFrom },
   )
   return 'error' in written ? written : saved(eventId)
 }

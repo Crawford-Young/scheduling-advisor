@@ -9,7 +9,7 @@ import { changesTime, instantMs } from '@/lib/event-time-change'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
-import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import {
   MAX_TITLE_LENGTH,
   createEventSchema,
@@ -80,6 +80,12 @@ export interface UpdateEventOptions extends WriteOptions {
    * WHERE for the reason `unlessFixed` is.
    */
   readonly ifDetails?: unknown
+  /**
+   * The details the person started from, when the row may have moved to what they
+   * typed since: what differs from these is marked `edited` too (`markEdited`).
+   * Only on a session of a series, as every mark.
+   */
+  readonly editedFrom?: readonly DetailBlock[]
 }
 
 function revalidateEventPages(): void {
@@ -294,7 +300,11 @@ export async function updateEventFor(
     const marked =
       current.seriesId === null
         ? dropMarks(fields.details)
-        : markEdited(fields.details, parseStoredDetails(current.details, 'event'))
+        : markEdited(
+            fields.details,
+            parseStoredDetails(current.details, 'event'),
+            options.editedFrom,
+          )
     const kept = keptBlockIds(marked, fields.detailsSharedChanged)
     updateValues.details =
       kept.length === 0 ? marked : withStoredShared(blocksSql(marked), events.details, kept)

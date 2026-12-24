@@ -13,11 +13,18 @@ export function withoutMark(item: SessionItem): SessionItem {
   return bare
 }
 
-/** One text per content: keys sorted, keys that are present but undefined left out. */
+/**
+ * One text per content: keys sorted, and a flag that is off left out like one that
+ * is missing (`perSide`, a shape's `emphasis`), since both say the same.
+ */
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, part: unknown) =>
     part !== null && typeof part === 'object' && !Array.isArray(part)
-      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1)))
+      ? Object.fromEntries(
+          Object.entries(part)
+            .filter(([, field]) => field !== false)
+            .sort(([a], [b]) => (a < b ? -1 : 1)),
+        )
       : part,
   )
 }
@@ -74,17 +81,26 @@ export function dropMarks(details: readonly DetailBlock[]): DetailBlock[] {
 
 /**
  * The list a person sent, with every item that is new or differs from `stored`
- * marked; an unchanged one keeps the mark it had. A list the marks would take
- * over the size cap goes without them: past it the whole list reads back empty.
+ * marked; an unchanged one keeps the mark it had. `from` is the list the person
+ * started from, when the stored one has moved since: what differs from it is their
+ * change too, even where the stored item already says the same. A list the marks
+ * would take over the size cap goes without them: past it the whole list reads
+ * back empty.
  */
 export function markEdited(
   sent: readonly DetailBlock[],
   stored: readonly DetailBlock[],
+  from: readonly DetailBlock[] = stored,
 ): DetailBlock[] {
+  const differsFrom = (before: SessionItem | undefined, item: SessionItem): boolean =>
+    before === undefined || !sameItem(before, item)
   const marked = mapItems(sent, (item, routeId) => {
     const bare = withoutMark(item)
     const before = findItem(stored, routeId, item.id)
-    const isMarked = before === undefined || !sameItem(before, item) || before.edited === true
+    const isMarked =
+      before?.edited === true ||
+      differsFrom(before, item) ||
+      differsFrom(findItem(from, routeId, item.id), item)
     return isMarked ? { ...bare, edited: true } : bare
   })
   return JSON.stringify(marked).length > MAX_DETAILS_CHARS ? dropMarks(sent) : marked

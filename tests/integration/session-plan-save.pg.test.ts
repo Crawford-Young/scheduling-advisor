@@ -209,6 +209,17 @@ describe('saveSessionPlanFor on Postgres', () => {
     expect(await read(id)).toEqual(first)
   })
 
+  it('marks a change another write stored unmarked meanwhile, once', async () => {
+    const id = await seedInSeries()
+    await setDetails(id, [NOTE, exercise(plan('Lunge'))])
+
+    expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
+    const first = await read(id)
+    expect(first?.details).toEqual([NOTE, exercise(marked('Lunge'))])
+    expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
+    expect(await read(id)).toEqual(first)
+  })
+
   it('takes a base that differs from the stored plan in the marks only', async () => {
     const id = await seedInSeries()
     await setDetails(id, [exercise(marked('Squat'))])
