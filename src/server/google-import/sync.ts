@@ -144,7 +144,7 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 /**
  * Postgres' SQLSTATE for division_by_zero: only the lease guard's `1 / count(*)`
- * with no row, the batch's first statement, raises it.
+ * with no row, in front of every write of the batch, raises it.
  */
 const DIVISION_BY_ZERO = '22012'
 /**
@@ -2176,7 +2176,9 @@ async function run(
  * reader (runs.ts); alone, the run reads calendarList at most once. `leaseMs`
  * is how long the claim holds: a round's time left, whole milliseconds, at
  * least one and never more than `SYNC_LEASE_MS` (#407, #411). A run that
- * outlives it writes nothing and records `SYNC_LEASE_EXPIRED_ERROR`.
+ * outlives it before its batch starts writes nothing and records
+ * `SYNC_LEASE_EXPIRED_ERROR`; a batch that then waits for a lock is still judged
+ * at its start.
  */
 export async function syncGoogleCalendar(
   userId: string,

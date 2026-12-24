@@ -3948,7 +3948,7 @@ describe('the batch', () => {
     expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
   })
 
-  // #407 round 4: the lease guard, the batch's first statement, passed, so the
+  // #407 round 4: the lease guard, in front of every write, passed, so the
   // batch ran within the lease; only that guard's division by zero can be read as
   // LeaseExpired. A spared row's own SQLSTATE always ends as a lost lease.
   it('never records LeaseExpired for a kind change’s spared row, even once its lease has run out', async () => {
