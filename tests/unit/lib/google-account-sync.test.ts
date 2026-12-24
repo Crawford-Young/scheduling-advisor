@@ -14,9 +14,11 @@ vi.mock('@/db', () => ({
 }))
 
 const mockTake = vi.hoisted(() => vi.fn())
+const mockConnection = vi.hoisted(() => vi.fn())
 vi.mock('@/server/connections/store', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   takeSignInCalendar: mockTake,
+  getConnection: mockConnection,
 }))
 const mockEnd = vi.hoisted(() => vi.fn())
 vi.mock('@/server/connections/google-revoke', () => ({ endStoredGrant: mockEnd }))
@@ -58,6 +60,7 @@ describe('syncGoogleAccount', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
+    mockConnection.mockResolvedValue(null)
   })
 
   it('keeps the refresh token when a sign-in brings none', async () => {
@@ -127,10 +130,19 @@ describe('syncGoogleAccount', () => {
       scope: `openid email profile ${OWNED}`,
     }
 
-    it('becomes the one in use when the sign-in granted it', async () => {
+    // Read before the write, which can make the sign-in look like the one in use.
+    it.each([
+      ['none', null, null],
+      ['another', { providerAccountId: 'g-2' }, 'g-2'],
+    ])('becomes the one in use when the sign-in granted it, after %s', async (_case, had, was) => {
       mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: 'openid', refresh_token: null })
+      mockConnection.mockResolvedValue(had)
       await syncGoogleAccount(makeAccount(connect))
-      expect(mockTake).toHaveBeenCalledExactlyOnceWith('user-1', 'gid-1')
+      expect(mockTake).toHaveBeenCalledExactlyOnceWith('user-1', 'gid-1', was)
+      expect(mockConnection).toHaveBeenCalledExactlyOnceWith('user-1', 'google')
+      expect(mockConnection.mock.invocationCallOrder[0]!).toBeLessThan(
+        mockUpdate.mock.invocationCallOrder[0]!,
+      )
       expect(mockTake.mock.invocationCallOrder[0]!).toBeGreaterThan(
         mockWhere.mock.invocationCallOrder[0]!,
       )

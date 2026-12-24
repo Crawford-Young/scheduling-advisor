@@ -312,13 +312,16 @@ export async function saveAccessToken(
  * Makes the sign-in that has just been given the calendar the person's one
  * Google calendar: an earlier connection goes, and their other Google sign-ins
  * stop counting as one. Those keep their tokens, so a disconnect still revokes them.
- * Calendars picked for import from any of those stop, as `saveConnection` stops them.
+ * Calendars picked for import stop, as `saveConnection` stops them, only when they
+ * came from another account: `inUse`, the one that was in use before the sign-in, or
+ * a connection stored since.
  * Answers the grant of a dropped connection to another Google account, for the
  * caller to end; the same account's is the one the sign-in now holds.
  */
 export async function takeSignInCalendar(
   userId: string,
   providerAccountId: string,
+  inUse: string | null,
 ): Promise<RevocableGrant | null> {
   const others = (await googleSignInsOf(userId)).filter(
     (row) => row.providerAccountId !== providerAccountId && hasCalendarScopes(row.scope),
@@ -330,7 +333,7 @@ export async function takeSignInCalendar(
       .from(connections)
       .where(and(ownedBy(userId, GOOGLE), ne(connections.providerAccountId, providerAccountId))),
   )
-  const when = others.length > 0 ? undefined : another
+  const when = inUse === null || inUse === providerAccountId ? another : undefined
   // Before the connection goes: `another` looks at it.
   const stopImport = [deselectAll(userId, now, when), ...detachAll(userId, now, { when })] as const
   const results = await run(

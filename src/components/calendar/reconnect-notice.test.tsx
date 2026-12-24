@@ -4,10 +4,10 @@ import { axe } from 'jest-axe'
 import { ReconnectNotice } from './reconnect-notice'
 
 describe('ReconnectNotice', () => {
-  it('says the calendar stopped working and links to where to reconnect it', async () => {
+  it('says access is gone and links to where to reconnect or disconnect', async () => {
     const { container } = render(<ReconnectNotice />)
     expect(container).toHaveTextContent(
-      'Google Calendar stopped working. Reconnect it in Settings.',
+      'Cybond no longer has access to Google Calendar. Reconnect or disconnect it in Settings.',
     )
     expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'href',

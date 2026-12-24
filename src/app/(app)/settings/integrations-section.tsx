@@ -21,7 +21,11 @@ import {
 import { Row } from '@/components/ui-shims/row'
 import { InstallAppRow } from '@/components/install/install-app-row'
 import { RemindersRow } from '@/components/reminders/reminders-row'
-import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
+import {
+  connectGoogleCalendar,
+  disconnectGoogleCalendar,
+  type UnfinishedDisconnect,
+} from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { ImportDisconnectMode } from '@/lib/google-import'
@@ -31,8 +35,11 @@ import { noticeActionError } from '@/lib/action-error-notice'
 // Generic on purpose: an action's own error text never reaches the page.
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
 const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
-const IMPORT_ERROR =
-  'Google Calendar is disconnected, but its import could not be stopped. Try again.'
+const UNFINISHED_ERROR: Readonly<Record<UnfinishedDisconnect, string>> = {
+  import: 'Google Calendar is disconnected, but its import could not be stopped. Try again.',
+  disconnect:
+    'Nothing more is imported from Google Calendar, but the disconnect was not finished. Try again.',
+}
 const LEFT_AT_GOOGLE =
   "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
 
@@ -46,8 +53,8 @@ interface IntegrationsSectionProps {
   readonly hasImportedCalendars?: boolean
   /**
    * Not connected, yet a calendar is still selected for import (#407). Offers
-   * to reconnect, then to disconnect when the connection stopped working, or
-   * else to stop the import.
+   * to reconnect, then to disconnect while the account is on record, or else to
+   * stop the import.
    */
   readonly importWithoutConnection?: boolean
 }
@@ -86,12 +93,12 @@ export function IntegrationsSection({
   function handleDisconnect(imported?: ImportDisconnectMode): void {
     startTransition(async () => {
       try {
-        const { leftAtGoogle: left, importFailed } = await (imported
+        const { leftAtGoogle: left, unfinished } = await (imported
           ? disconnectGoogleCalendar({ imported })
           : disconnectGoogleCalendar())
         // Kept once said: trying the import again finds no grant, and says nothing of it.
         setLeftAtGoogle((said) => said || left)
-        if (importFailed) toast.error(IMPORT_ERROR)
+        if (unfinished) toast.error(UNFINISHED_ERROR[unfinished])
         // A refused connect's words are in the address, and about the account just let go.
         if (notice !== null) router.replace('/settings#integrations', { scroll: false })
       } catch (error) {
@@ -123,7 +130,8 @@ export function IntegrationsSection({
           label="Google Calendar"
           description={
             reconnectNeeded
-              ? `Google Calendar stopped working. Reconnect it ${reconnectReason}`
+              ? // True for a grant Google refused and for a disconnect that did not finish.
+                `Cybond no longer has access to Google Calendar. Reconnect it ${reconnectReason}`
               : selectedWithoutConnection
                 ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
                 : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
@@ -188,9 +196,10 @@ const DISCONNECT_COPY: DisconnectCopy = {
 }
 
 /**
- * Not connected with calendars still selected (#407): a disconnect whose import
- * step failed, or a grant refused before connections had their own table. The
- * same action stops the import.
+ * Not connected, with no account on record, and calendars still selected (#407):
+ * left by an older build, which let go of the account before its import stopped.
+ * While an account is on record the words are DISCONNECT_COPY's. The same action
+ * stops the import.
  */
 const STOP_IMPORT_COPY: DisconnectCopy = {
   trigger: 'Stop the import',

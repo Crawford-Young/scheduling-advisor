@@ -5,7 +5,7 @@ import { accounts } from '@/db/schema'
 import { encryptToken } from '@/lib/token-crypto'
 import { hasCalendarScopes, mergeScopes } from '@/lib/google-calendar-scopes'
 import { endStoredGrant } from '@/server/connections/google-revoke'
-import { run, takeSignInCalendar } from '@/server/connections/store'
+import { getConnection, run, takeSignInCalendar } from '@/server/connections/store'
 
 export function encryptAccountTokenFields<
   T extends { access_token?: string | null; refresh_token?: string | null },
@@ -36,6 +36,10 @@ export async function syncGoogleAccount(account: Account): Promise<void> {
   const grantsCalendar = hasCalendarScopes(account.scope)
   if (hasCalendarScopes(existing.scope) && !grantsCalendar) return
 
+  const bringsCalendar = grantsCalendar && Boolean(account.refresh_token)
+  // Before the write, which can make this sign-in look like the one in use.
+  const inUse = bringsCalendar ? await getConnection(existing.userId, 'google') : null
+
   const updates: Partial<typeof accounts.$inferInsert> = {
     scope: mergeScopes(existing.scope, account.scope),
   }
@@ -56,8 +60,12 @@ export async function syncGoogleAccount(account: Account): Promise<void> {
       ),
   )
 
-  if (grantsCalendar && account.refresh_token) {
-    const dropped = await takeSignInCalendar(existing.userId, account.providerAccountId)
+  if (bringsCalendar) {
+    const dropped = await takeSignInCalendar(
+      existing.userId,
+      account.providerAccountId,
+      inUse?.providerAccountId ?? null,
+    )
     if (dropped) await endStoredGrant(existing.userId, dropped)
   }
 }

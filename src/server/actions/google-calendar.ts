@@ -15,7 +15,7 @@ import {
   CALENDAR_IMPORT_CONNECT_SCOPE,
   hasImportScopes,
 } from '@/lib/google-calendar-scopes'
-import { disconnectImportSchema } from '@/lib/google-import'
+import { disconnectImportSchema, type ImportDisconnectMode } from '@/lib/google-import'
 import {
   CONNECT_COOKIE_OPTIONS,
   connectCookieName,
@@ -95,6 +95,9 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
   await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
 }
 
+/** The step of a disconnect that failed, for a second try to finish. */
+export type UnfinishedDisconnect = 'import' | 'disconnect'
+
 /** How a disconnect ended. Cybond has let go of the calendar either way. */
 export interface GoogleDisconnectResult {
   /**
@@ -102,8 +105,11 @@ export interface GoogleDisconnectResult {
    * Never while another of the grants is in use here: they could end that one.
    */
   readonly leftAtGoogle: boolean
-  /** True when the import was not stopped: a second try can, and finds no grant to end. */
-  readonly importFailed: boolean
+  /**
+   * `import`: the import was not stopped. `disconnect`: it was, but the account is
+   * still on record. Null when all of it ran. A second try finds no grant to end.
+   */
+  readonly unfinished: UnfinishedDisconnect | null
 }
 
 /**
@@ -130,15 +136,28 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<GoogleD
   const grants = await dropGoogleGrants(userId)
   const ended = await Promise.all(grants.map((grant) => endStoredGrant(userId, grant)))
   // After the tokens: access stops first, and a failed import step can be retried.
-  let importFailed = false
-  try {
-    await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
-    await forgetGoogleConnection(userId)
-  } catch (err) {
-    logger.error({ err, userId }, 'A disconnected Google import was not stopped')
-    importFailed = true
-  }
+  const unfinished = await stopImportAndForget(userId, parsed.data?.imported ?? 'keep')
   revalidatePath('/', 'layout')
   const leftAtGoogle = ended.includes('left') && !ended.includes('in-use')
-  return { leftAtGoogle, importFailed }
+  return { leftAtGoogle, unfinished }
+}
+
+/** The steps after the tokens are gone. Answers the one that failed, or null. */
+async function stopImportAndForget(
+  userId: string,
+  imported: ImportDisconnectMode,
+): Promise<UnfinishedDisconnect | null> {
+  try {
+    await disconnectImport(userId, imported, new Date())
+  } catch (err) {
+    logger.error({ err, userId }, 'A disconnected Google import was not stopped')
+    return 'import'
+  }
+  try {
+    await forgetGoogleConnection(userId)
+  } catch (err) {
+    logger.error({ err, userId }, 'A Google disconnect was not finished after its import stopped')
+    return 'disconnect'
+  }
+  return null
 }

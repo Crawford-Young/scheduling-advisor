@@ -668,7 +668,9 @@ describe('CalendarPage', () => {
         'data-calendar-connected',
         String(calendarConnected),
       )
-      expect(screen.queryAllByText(/^Google Calendar stopped working\./)).toHaveLength(notices)
+      expect(
+        screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
+      ).toHaveLength(notices)
     },
   )
 
@@ -1161,7 +1163,9 @@ describe('CalendarPage', () => {
       getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
       getCalendarConnectionMock.mockResolvedValueOnce(status)
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
-      expect(screen.queryAllByText(/^Google Calendar stopped working\./)).toHaveLength(notices)
+      expect(
+        screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
+      ).toHaveLength(notices)
     })
 
     it('passes the default hours and settings when there is no prefs row', async () => {

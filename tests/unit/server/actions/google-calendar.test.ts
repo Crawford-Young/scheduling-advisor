@@ -323,7 +323,7 @@ describe('google-calendar actions', () => {
   describe('disconnectGoogleCalendar', () => {
     it('revokes decrypted refresh token via POST body and forgets the connection', async () => {
       mockDrop.mockResolvedValue(forgot([encryptToken('rt-plain')]))
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: false, importFailed: false })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: false, unfinished: null })
       // The repo's MSW server (tests/setup.ts) intercepts the global fetch and,
       // on passthrough for an unhandled request, re-invokes it with a single
       // normalized Request object rather than the (url, init) pair our code
@@ -346,7 +346,7 @@ describe('google-calendar actions', () => {
     it('goes on to every other grant and the import when a revoke rejects', async () => {
       mockDrop.mockResolvedValue(forgot([encryptToken('rt'), encryptToken('rt-2')]))
       mockFetch.mockRejectedValueOnce(new Error('network'))
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, importFailed: false })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, unfinished: null })
       expect(mockFetch).toHaveBeenCalledTimes(2)
       expect(mockDisconnectImport).toHaveBeenCalled()
     })
@@ -362,7 +362,7 @@ describe('google-calendar actions', () => {
     it('logs the status alone when Google refuses the revoke, and goes on', async () => {
       mockDrop.mockResolvedValue(forgot([encryptToken('rt')]))
       mockFetch.mockResolvedValueOnce({ ok: false, status: 503 })
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, importFailed: false })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, unfinished: null })
       expect(logger.error).toHaveBeenCalledExactlyOnceWith(
         { status: 503, userId: 'u1' },
         'Google refused a token revoke',
@@ -371,7 +371,7 @@ describe('google-calendar actions', () => {
     })
     it('goes on without a revoke when a stored token is undecryptable (rotated key)', async () => {
       mockDrop.mockResolvedValue(forgot(['v1:AAAA:AAAA:AAAA']))
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, importFailed: false })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, unfinished: null })
       expect(mockFetch).not.toHaveBeenCalled()
       expect(mockDrop).toHaveBeenCalledOnce()
     })
@@ -389,7 +389,7 @@ describe('google-calendar actions', () => {
     ])('leaves the grant at Google, and %s', async (_case, given, leftAtGoogle) => {
       given()
       mockDrop.mockResolvedValue(forgot([encryptToken('rt')]))
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle, importFailed: false })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle, unfinished: null })
       expect(mockFetch).not.toHaveBeenCalled()
       expect(mockDisconnectImport).toHaveBeenCalled()
     })
@@ -398,14 +398,26 @@ describe('google-calendar actions', () => {
       mockDrop.mockResolvedValue(forgot([encryptToken('rt')]))
       mockFetch.mockRejectedValueOnce(new Error('network'))
       mockDisconnectImport.mockRejectedValueOnce(new Error('db down'))
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, importFailed: true })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, unfinished: 'import' })
       expect(logger.error).toHaveBeenLastCalledWith(
         { err: new Error('db down'), userId: 'u1' },
-        expect.any(String),
+        'A disconnected Google import was not stopped',
       )
       expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
       // It still names the account the picked calendars came from.
       expect(mockForget).not.toHaveBeenCalled()
+    })
+    it('says the import stopped when only forgetting the account fails', async () => {
+      mockForget.mockRejectedValueOnce(new Error('db down'))
+      expect(await disconnectGoogleCalendar()).toEqual({
+        leftAtGoogle: false,
+        unfinished: 'disconnect',
+      })
+      expect(logger.error).toHaveBeenLastCalledWith(
+        { err: new Error('db down'), userId: 'u1' },
+        'A Google disconnect was not finished after its import stopped',
+      )
+      expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
     })
     it('forgets which account it was once the import has stopped', async () => {
       await disconnectGoogleCalendar()
@@ -419,11 +431,11 @@ describe('google-calendar actions', () => {
       mockDrop.mockResolvedValue(forgot([encryptToken('rt'), encryptToken('rt-2')]))
       mockInUse.mockResolvedValueOnce(true)
       mockFetch.mockRejectedValueOnce(new Error('network'))
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: false, importFailed: false })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: false, unfinished: null })
       expect(mockFetch).toHaveBeenCalledOnce()
     })
     it('makes no revoke call when nothing was handed back to revoke', async () => {
-      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: false, importFailed: false })
+      expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: false, unfinished: null })
       expect(mockFetch).not.toHaveBeenCalled()
       expect(mockDrop).toHaveBeenCalled()
     })

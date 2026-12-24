@@ -65,7 +65,7 @@ const SETTLE_TIMEOUT_MS = 15_000
 const TEST_TIMEOUT_MS = 120_000
 const LEFT_AT_GOOGLE =
   "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
-const STOPPED = /^Google Calendar stopped working\./
+const NO_ACCESS = /^Cybond no longer has access to Google Calendar\./
 
 const integrations = (page: Page): Locator => page.getByRole('region', { name: 'Integrations' })
 
@@ -132,12 +132,12 @@ test.describe('a calendar whose access was taken away', () => {
         .toBe(false)
 
       await page.goto('/calendar')
-      await expect(page.getByText(STOPPED)).toBeVisible()
+      await expect(page.getByText(NO_ACCESS)).toBeVisible()
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })
-      await page.getByText(STOPPED).getByRole('link', { name: 'Settings' }).click()
-      await expect(integrations(page).getByText(STOPPED)).toBeVisible()
+      await page.getByText(NO_ACCESS).getByRole('link', { name: 'Settings' }).click()
+      await expect(integrations(page).getByText(NO_ACCESS)).toBeVisible()
       await page.waitForLoadState('networkidle')
 
       // An account they do not sign in with is refused: the one it was connected to holds the place.
@@ -160,7 +160,7 @@ test.describe('a calendar whose access was taken away', () => {
       await expect(integrations(page).getByRole('alert')).toHaveCount(0)
       expect((await googleConnectionOf(userId))?.status).toBe('active')
       await page.goto('/calendar')
-      await expect(page.getByText(STOPPED)).toHaveCount(0)
+      await expect(page.getByText(NO_ACCESS)).toHaveCount(0)
     })
   }
 })

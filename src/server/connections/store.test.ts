@@ -382,14 +382,14 @@ describe('takeSignInCalendar', () => {
       { ...signIn, providerAccountId: 'google-3', scope: 'openid' },
     ])
     where.mockReturnValueOnce('strip google-2')
-    expect(await takeSignInCalendar('user-1', 'google-1')).toBeNull()
+    expect(await takeSignInCalendar('user-1', 'google-1', 'google-2')).toBeNull()
     expect(db.batch).toHaveBeenCalledExactlyOnceWith([
       'deselect',
       'detach',
       'forget',
       'strip google-2',
     ])
-    // Theirs were the calendars picked so far, whatever the connection was.
+    // The calendars picked so far came from the one in use before.
     expect(stop.deselectAll).toHaveBeenCalledWith('user-1', expect.any(Date), undefined)
     expect(set).toHaveBeenCalledExactlyOnceWith({ scope: 'openid email profile' })
     expect(dialect.sqlToQuery(where.mock.lastCall![0] as SQL).params).toEqual([
@@ -400,13 +400,26 @@ describe('takeSignInCalendar', () => {
   })
 
   it.each([
-    ['another account’s, to end at Google', 'google-2', 'v1:rt', { providerAccountId: 'google-2' }],
-    ['nothing for the same account, whose grant is in use', 'google-1', 'v1:rt', null],
-    ['nothing for one that had stopped working', 'google-2', null, null],
-  ])('answers %s', async (_case, providerAccountId, token, grant) => {
+    [
+      'another account’s, to end at Google',
+      null,
+      'google-2',
+      'v1:rt',
+      { providerAccountId: 'google-2' },
+    ],
+    ['nothing for the same account, whose grant is in use', 'google-1', 'google-1', 'v1:rt', null],
+    ['nothing for one that had stopped working', null, 'google-2', null, null],
+  ])('answers %s', async (_case, inUse, providerAccountId, token, grant) => {
+    db.query.accounts.findMany.mockResolvedValue([
+      signIn,
+      { ...signIn, providerAccountId: 'google-2', refresh_token: null },
+    ])
     db.batch.mockResolvedValue([undefined, undefined, [{ providerAccountId, token }]])
-    expect(await takeSignInCalendar('user-1', 'google-1')).toEqual(grant && { ...grant, token })
-    // The import stops only where the dropped connection was another account's.
+    expect(await takeSignInCalendar('user-1', 'google-1', inUse)).toEqual(
+      grant && { ...grant, token },
+    )
+    // The import stops only where the dropped connection was another account's,
+    // whatever other sign-ins still have the calendar's scopes.
     const when = stop.deselectAll.mock.lastCall![2] as SQL
     expect(dialect.sqlToQuery(when).sql).toContain('select another')
     expect(stop.detachAll).toHaveBeenCalledWith('user-1', expect.any(Date), { when })

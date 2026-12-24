@@ -548,6 +548,32 @@ describe('saveConnection', () => {
       await expectImport(OWNER, 'going')
     })
 
+    // Someone who signs in with two: the other one's grant has ended, its scopes are still there.
+    describe('beside a second sign-in that no longer works', () => {
+      const dead = { providerAccountId: 'google-1', refresh_token: null, access_token: null }
+
+      it.each([
+        ['the one in use', signInRow],
+        ['the one in use, once it stopped working', () => signInRow({ refresh_token: 'v1:x' })],
+      ])('go on when the person reconnects %s', async (_case, given) => {
+        await signInRow({ ...dead, providerAccountId: 'google-other' })
+        await given()
+        expect((await getConnection(OWNER, 'google'))?.providerAccountId).toBe(ACCOUNT)
+        await signInConnects()
+        await expectImport(OWNER, 'going')
+        expect((await getConnection(OWNER, 'google'))?.status).toBe('active')
+      })
+
+      it('stop when the person reconnects the one that was not in use', async () => {
+        await signInRow({ ...dead, providerAccountId: ACCOUNT })
+        await signInRow({ providerAccountId: 'google-other', refresh_token: encryptToken('rt') })
+        expect((await getConnection(OWNER, 'google'))?.providerAccountId).toBe('google-other')
+        await signInConnects()
+        await expectImport(OWNER, 'stopped')
+        await expectImport(OTHER, 'going')
+      })
+    })
+
     it('are left alone by an Outlook connection', async () => {
       await saveConnection({ ...other, provider: 'outlook' })
       await expectImport(OWNER, 'going')
@@ -643,7 +669,10 @@ describe('a disconnect', () => {
     await saveConnection(grant)
     await db.update(accounts).set({ refresh_token: encryptToken('b2') })
     await forgetGoogleConnection(OWNER)
-    expect((await getConnection(OWNER, 'google'))?.status).toBe('active')
+    // The row itself: with it gone, `getConnection` would answer the renewed sign-in.
+    expect(await readConnections()).toMatchObject([
+      { providerAccountId: ACCOUNT, status: 'active' },
+    ])
     expect((await readSignIns())[0]?.scope).toBe(CONNECTED_SCOPE)
   })
 })
