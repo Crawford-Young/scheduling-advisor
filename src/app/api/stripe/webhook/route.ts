@@ -3,10 +3,10 @@ import type Stripe from 'stripe'
 import { and, eq, isNull } from 'drizzle-orm'
 import { stripe } from '@/lib/stripe'
 import { db } from '@/db'
-import { users, tokenLedger } from '@/db/schema'
+import { users } from '@/db/schema'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
-import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
+import { creditTokens } from '@/server/stripe-credit'
 import { renewalPriceIds } from '@/server/stripe-invoice'
 
 type CheckoutTier = 'starter' | 'growth' | 'pro'
@@ -78,21 +78,6 @@ function tierForPrice(priceId: string | undefined): CheckoutTier | undefined {
     [env.STRIPE_PRICE_ID_PRO]: 'pro',
   }
   return priceId && Object.hasOwn(tierByPrice, priceId) ? tierByPrice[priceId] : undefined
-}
-
-// Stripe delivers an event at least once and can resend it, so the credit's
-// ledger id comes from the event id: a second delivery hits the same primary
-// key and inserts nothing. Each event pays out at most one credit.
-async function creditTokens(
-  eventId: string,
-  userId: string,
-  amount: number,
-  type: 'monthly_grant' | 'purchase',
-): Promise<void> {
-  await db
-    .insert(tokenLedger)
-    .values({ id: stripeEventLedgerId(eventId), userId, type, amount })
-    .onConflictDoNothing({ target: tokenLedger.id })
 }
 
 function isPaid(session: Stripe.Checkout.Session, eventId: string): boolean {
@@ -217,16 +202,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
 
       // The first period's grant, at the tier this checkout bought. Keyed on
-      // the event id, so a resend never pays it twice.
+      // the session, so a resend never pays it twice.
       if (isPaid(session, event.id)) {
-        await creditTokens(event.id, userId, TIER_CREDITS[tier], 'monthly_grant')
+        await creditTokens(event, userId, TIER_CREDITS[tier], 'monthly_grant')
       }
     }
 
     if (session.mode === 'payment' && metadata?.credits) {
       const credits = parseInt(metadata.credits, 10)
       if (credits > 0 && isPaid(session, event.id)) {
-        await creditTokens(event.id, userId, credits, 'purchase')
+        await creditTokens(event, userId, credits, 'purchase')
       }
     }
   }
@@ -277,7 +262,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    await creditTokens(event.id, user.id, TIER_CREDITS[plan], 'monthly_grant')
+    await creditTokens(event, user.id, TIER_CREDITS[plan], 'monthly_grant')
 
     // An invoice paid after its subscription ended (an open invoice settled
     // late) still credits the period it paid for, but never moves the reset
