@@ -167,7 +167,8 @@ describe('ending what a deleted person allowed at Google', () => {
   it('keeps every token and revokes nothing when the delete fails, and a second try ends it', async () => {
     const ada = await seedUser()
     await connect(ada.id, 'google-kept')
-    await signIn(ada.id, 'google-kept', { refresh: encryptToken('sign-in') })
+    // Not a calendar, so no "still in use" check would hold a revoke of it back.
+    await signIn(ada.id, 'google-kept-sign-in', { refresh: encryptToken('sign-in') })
     const readTokens = async (): Promise<unknown> => [
       await db.select().from(connections).where(eq(connections.userId, ada.id)),
       await db.select().from(accounts).where(eq(accounts.userId, ada.id)),
@@ -185,7 +186,7 @@ describe('ending what a deleted person allowed at Google', () => {
     expect(await readTokens()).toEqual(before)
 
     await expect(remove(ada)).resolves.toEqual(DELETED)
-    expect(revoked).toEqual([`calendar-${ada.id}`])
+    expect(revoked).toEqual([`calendar-${ada.id}`, 'sign-in'])
     expect(await isGone(ada)).toBe(true)
   })
 
