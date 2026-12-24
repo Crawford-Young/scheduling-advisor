@@ -101,7 +101,8 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
               />
             )}
             <p className="text-muted-foreground text-sm">
-              Tokens pay for chats with Cy. The rest of the app is free to use.
+              Tokens pay for chats with Cy. Letting other apps use your account needs a plan. The
+              rest is free, with ads for people without a plan.
             </p>
           </section>
 

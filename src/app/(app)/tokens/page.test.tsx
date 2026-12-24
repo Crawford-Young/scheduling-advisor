@@ -130,7 +130,7 @@ vi.mock('./token-banners', () => ({
       data-success={String(success)}
       data-canceled={String(canceled)}
     >
-      {success && <span>Tokens added!</span>}
+      {success && <span>Thanks.</span>}
       {canceled && <span>Checkout canceled.</span>}
     </div>
   ),
@@ -221,6 +221,16 @@ describe('TokensPage', () => {
     expect(screen.getByTestId('token-chip')).toHaveTextContent('250')
   })
 
+  it('says what tokens, a plan and no plan mean', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(
+      screen.getByText(
+        'Tokens pay for chats with Cy. Letting other apps use your account needs a plan. The rest is free, with ads for people without a plan.',
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('renders all three tier names', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
@@ -279,7 +289,7 @@ describe('TokensPage', () => {
     render(await TokensPage({ searchParams: Promise.resolve({ success: '1' }) }))
     const banners = screen.getByTestId('token-banners')
     expect(banners).toHaveAttribute('data-success', 'true')
-    expect(screen.getByText('Tokens added!')).toBeInTheDocument()
+    expect(screen.getByText('Thanks.')).toBeInTheDocument()
   })
 
   it('passes success=false to TokenBanners when no success param', async () => {
