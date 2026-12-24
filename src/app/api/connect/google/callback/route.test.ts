@@ -184,7 +184,7 @@ describe('GET /api/connect/google/callback', () => {
   })
 
   it('refuses a signed-out caller before anything else', async () => {
-    mocks.auth.mockResolvedValue(null)
+    mocks.auth.mockResolvedValueOnce(null)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(401)
     expect(mocks.exchange).not.toHaveBeenCalled()
