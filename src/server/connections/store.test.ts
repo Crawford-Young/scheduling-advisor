@@ -20,9 +20,11 @@ const db = vi.hoisted(() => ({
   batch: vi.fn(),
 }))
 vi.mock('@/db', () => ({ db }))
+const stop = vi.hoisted(() => ({ deselectAll: vi.fn(), detachAll: vi.fn() }))
+vi.mock('@/server/google-import/stop', () => stop)
 
 import { env } from '@/env'
-import { accounts, connections, googleEventLinks, googleImportCalendars } from '@/db/schema'
+import { accounts, connections } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
@@ -61,6 +63,8 @@ beforeEach(() => {
   where.mockReturnValue('statement')
   db.update.mockReturnValue({ set })
   db.delete.mockReturnValue({ where })
+  stop.deselectAll.mockReturnValue('deselect')
+  stop.detachAll.mockReturnValue(['detach'])
 })
 
 describe('getConnection', () => {
@@ -294,9 +298,7 @@ describe('saveConnection', () => {
       expect(await saveConnection(grant)).toBe(saved)
       expect(db.insert).toHaveBeenCalledTimes(inserts)
       // The import from the account that was replaced stops with it.
-      expect(db.update.mock.calls.flat()).toEqual(
-        saved ? [googleImportCalendars, googleEventLinks, googleEventLinks] : [],
-      )
+      expect(db.batch.mock.calls).toEqual(saved ? [[['save', 'deselect', 'detach']]] : [])
     },
   )
 

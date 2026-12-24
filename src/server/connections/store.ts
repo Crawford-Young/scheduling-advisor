@@ -188,8 +188,8 @@ export interface NewConnection {
  * signs in with: that one takes its place.
  *
  * A calendar the same Google account's sign-in held goes in the same transaction,
- * so the grant is stored once. So does the import from an account that was
- * replaced, as a disconnect that keeps its rows would stop it.
+ * so the grant is stored once. When another account is replaced, its import stops
+ * there too, as a disconnect that keeps the rows stops it.
  */
 export async function saveConnection({
   userId,
