@@ -37,13 +37,14 @@ vi.mock('@/db', async () => {
       then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
         Promise.resolve(rows()).then(resolve, reject),
     }
-    for (const step of ['where', 'limit', 'orderBy', 'innerJoin', 'leftJoin']) {
+    for (const step of ['where', 'limit', 'orderBy', 'innerJoin', 'leftJoin', 'for']) {
       self[step] = () => self
     }
     return self
   }
   return {
     db: {
+      batch: (queries: readonly unknown[]) => Promise.all(queries),
       select: () => ({ from: (table: unknown) => query(() => rowsOf(table)) }),
       insert: () => ({
         values: (values: Record<string, unknown>) => ({
