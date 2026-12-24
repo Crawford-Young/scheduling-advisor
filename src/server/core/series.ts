@@ -277,8 +277,14 @@ export function sharingCarries(
     sql`${events.seriesId} in ${seriesFamilyOf([seriesId], userId)}`,
     ne(events.seriesId, seriesId),
   )
+  const ofOwn = sharingCarry(userId, { ...cut, blocks }, zone, now, allOf(own, ...only))
+  // A block cut at removed times alone is still shared on every weekday, so no merged row loses it.
+  const { visibility, locationOff, descriptionOff } = cut
+  const nothingOnMerged =
+    visibility === null && !locationOff && !descriptionOff && mergedBlocks.length === 0
+  if (nothingOnMerged) return [ofOwn] as const
   return [
-    sharingCarry(userId, { ...cut, blocks }, zone, now, allOf(own, ...only)),
+    ofOwn,
     sharingCarry(userId, { ...cut, blocks: mergedBlocks }, zone, now, allOf(merged, ...only)),
   ] as const
 }

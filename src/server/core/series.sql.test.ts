@@ -735,6 +735,51 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 1])
   })
 
+  describe('a series several times a day', () => {
+    const evening = { slot: 1, startMinutes: 1080, durationMin: 30 }
+    const eveningWith = (shared: boolean) => ({ weekday: 1, slot: 1, details: [note(shared)] })
+    const stored = { ...SHARED, timeZone: 'Europe/Berlin', slots: [evening] }
+
+    it('a block switched off at one time reaches the rows of that time of that weekday alone', async () => {
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants: [eveningWith(true)] })
+
+      await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(false)] })
+
+      const [own] = occurrenceUpdates()
+      expect(own!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
+      expect(own!.params.slice(-6)).toEqual([SERIES, USER, SHARED_N1, 1, 'Europe/Berlin', 1])
+    })
+
+    it('a block switched on at one time does too, and no other row opens', async () => {
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants: [eveningWith(false)] })
+
+      await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(true)] })
+
+      const opened = occurrenceUpdates()
+      expect(opened).toHaveLength(1)
+      expect(opened[0]!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
+      expect(opened[0]!.params.join()).toContain(',1,Europe/Berlin,1')
+    })
+
+    it('the rows of a time the series no longer has follow the series’ own blocks', async () => {
+      const everyDay = [0, 1, 2, 3, 4, 5, 6]
+      // The morning and the evening have lists of their own on every weekday.
+      const dayVariants = everyDay.flatMap((weekday) => [
+        { weekday, details: [note(true)] },
+        { weekday, slot: 1, details: [note(true)] },
+      ])
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants })
+
+      await updateSeriesFor(USER, { id: SERIES, details: [note(false)] })
+
+      // Every weekday still shares it, so the sessions of merged series keep it.
+      const [own, ...others] = occurrenceUpdates()
+      expect(others).toEqual([])
+      expect(own!.sql).toContain('"events"."series_slot" not in (?, ?)')
+      expect(own!.params.slice(-5)).toEqual([SERIES, USER, SHARED_N1, 0, 1])
+    })
+  })
+
   it('a merged series keeps a block on a weekday where another time still shares it', async () => {
     const mondayOff = { weekday: 1, details: [note(false)] }
     proxy.respond = ruleChangeOf({
