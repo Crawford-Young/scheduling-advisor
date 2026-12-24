@@ -174,6 +174,15 @@ describe('ClientWeekCalendar', () => {
     expect(withoutRow).not.toContain('data-testid="week-calendar-skeleton-all-day"')
   })
 
+  it("gives the all-day row the library's own height with a mouse and on touch", () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(
+      <WeekCalendarSkeleton events={[{ ...EVENT, allDay: true }]} />,
+    )
+    const row = holder.querySelector('[data-testid="week-calendar-skeleton-all-day"]')
+    expect(row).toHaveClass('h-[24px]', '[@media(pointer:coarse)]:h-[51px]')
+  })
+
   // The library adds a row over and under the grid when the shown days hold
   // events outside the awake hours (#819).
   it('reserves the asleep rows only at the widths that will draw them', () => {
