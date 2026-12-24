@@ -329,6 +329,17 @@ describe('sessions a save cannot delete', () => {
     expect(await day(id, WED)).toEqual(['18:00 #0 Stretch friends', '21:00 #1 Evening friends'])
   })
 
+  it('makes no third session when the times move up after a morning already begun', async () => {
+    const id = await seed()
+    const { id: begun } = await rowAt(id, MON, NINE)
+    vi.setSystemTime(NOON)
+    const late = { ...evening, startMinutes: 21 * HOUR }
+    expect(await save(id, { startMinutes: SIX_PM, slots: [late] })).toBeNull()
+    expect(await day(id, MON)).toEqual(['09:00 #1 Stretch friends', '18:00 #0 Stretch friends'])
+    expect((await rowAt(id, MON, NINE)).id).toBe(begun)
+    expect(await day(id, WED)).toEqual(['18:00 #0 Stretch friends', '21:00 #1 Evening friends'])
+  })
+
   it('makes one session at a start added again, once the one left there is not Fixed', async () => {
     const id = await seed()
     const left = await setRow(id, MON, SIX_PM, { fixed: true })
