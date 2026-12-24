@@ -287,6 +287,9 @@ function untouchedSubmit(initial: Partial<MockEventValues> | undefined): MockEve
   return {
     ...initial,
     title: initial!.title!,
+    description: initial!.description?.trim() || null,
+    location: initial!.location?.trim() || null,
+    color: initial!.color === 'default' ? null : (initial!.color ?? null),
     startAt: initial!.allDay ? day(start, 0, 0) : day(start, start.getHours(), start.getMinutes()),
     endAt: initial!.allDay ? day(end, 23, 59) : day(end, end.getHours(), end.getMinutes()),
   }
@@ -2326,10 +2329,15 @@ describe('a title stored past the cap (#423)', () => {
     expect(payload).not.toHaveProperty('location')
   })
 
-  it('an untouched series save sends no text or color, set or empty', async () => {
+  it('an untouched series save sends no text or color, however it is stored', async () => {
     const user = userEvent.setup()
-    const empty = { description: null, location: null, color: null }
-    for (const text of [{}, empty]) {
+    const stored = [
+      {},
+      { description: null, location: null, color: null },
+      { description: '', location: '', color: 'default' },
+      { description: 'notes\n', location: ' Home ', color: 'blue' },
+    ]
+    for (const text of stored) {
       updateSeriesMock.mockClear()
       const view = render(<SeriesHarness series={makeSeries(text)} />)
       await user.click(screen.getByRole('button', { name: 'edit-series' }))
