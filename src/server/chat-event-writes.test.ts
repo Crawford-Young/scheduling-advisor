@@ -27,6 +27,9 @@ const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteW
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
+// Loaded by the event core for a delete in the app (#1119), which nothing here makes.
+vi.mock('@/server/generation', () => ({ refillHeldDays: vi.fn() }))
+vi.mock('@/server/google-import/released-starts', () => ({ heldDaySeriesIds: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))

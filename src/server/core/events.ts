@@ -17,6 +17,7 @@ import {
 } from '@/lib/schemas/event'
 import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
 import { createSharingFor } from '@/server/duplicate-sharing'
+import { freedColumns, refillFreedDays } from '@/server/freed-days'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: every function takes
@@ -310,7 +311,8 @@ export async function updateEventFor(
 /**
  * Validates `input` and deletes one event, only when `userId` owns it. With
  * `unlessFixed` a fixed event and an active goal's done event are left alone,
- * and the answer says which.
+ * and the answer says which. Without it, deleting a fixed row that held a day of
+ * a live imported series gives that day back (#1119).
  */
 export async function deleteEventFor(
   userId: string,
@@ -326,9 +328,11 @@ export async function deleteEventFor(
   const deleted = await db
     .delete(events)
     .where(deletableEvent(userId, id, options))
-    .returning({ id: events.id })
+    .returning(options.unlessFixed === true ? { id: events.id } : freedColumns())
 
-  if (deleted.length === 0) return { error: await undeletedReason(userId, id, options) }
+  const [gone] = deleted
+  if (!gone) return { error: await undeletedReason(userId, id, options) }
+  if ('held' in gone) await refillFreedDays(userId, [gone])
 
   revalidateEventPages()
   logger.info({ userId, eventId: id }, 'Event deleted')

@@ -90,6 +90,9 @@ const { turnLock, releaseTurn } = vi.hoisted(() => {
   })
   return { turnLock, releaseTurn }
 })
+// Loaded by the event core for a delete in the app (#1119), which nothing here makes.
+vi.mock('@/server/generation', () => ({ refillHeldDays: vi.fn() }))
+vi.mock('@/server/google-import/released-starts', () => ({ heldDaySeriesIds: vi.fn() }))
 vi.mock('@/server/chat-turn-lock', () => ({
   acquireChatTurnLock: vi.fn(async (_userId: string, conversationId: string) => {
     if (turnLock.holder !== null) return { status: 'busy' }

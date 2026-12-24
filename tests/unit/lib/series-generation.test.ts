@@ -4,6 +4,7 @@ import {
   generateSeriesSeeds,
   localDayKeys,
   localDayStart,
+  nextLocalDayStart,
   nextGeneratedThrough,
   resolveGenerationWindow,
   ruleEditWindow,
@@ -670,6 +671,21 @@ describe('generateSeriesSeeds — skipped local days (skipLocalDays, #518)', () 
   it('skips nothing with no skipped day', () => {
     const series = makeSeries({ freq: 'daily', startMinutes: 600 })
     expect(generateSeriesSeeds({ series, window, skipLocalDays: new Set() })).toHaveLength(4)
+  })
+})
+
+describe('nextLocalDayStart', () => {
+  it('is the midnight that ends the zone’s local day, UTC when it has none', () => {
+    const instant = new Date('2026-01-06T03:30:00.000Z')
+    expect(nextLocalDayStart(NY, instant)).toEqual(new Date('2026-01-06T05:00:00.000Z'))
+    expect(nextLocalDayStart(null, instant)).toEqual(new Date('2026-01-07T00:00:00.000Z'))
+  })
+
+  it('ends a day a clock change made shorter', () => {
+    // 2026-03-08 in New York has 23 hours.
+    expect(nextLocalDayStart(NY, new Date('2026-03-08T05:00:00.000Z'))).toEqual(
+      new Date('2026-03-09T04:00:00.000Z'),
+    )
   })
 })
 

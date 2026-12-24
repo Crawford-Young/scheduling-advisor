@@ -37,6 +37,12 @@ vi.mock('@/server/event-moves', () => ({
   moveEventRows: mockMoveEventRows,
   everyRowWritable: (guard: unknown) => ({ op: 'everyRowWritable', guard }),
 }))
+// The columns a DELETE answers with, and the days its rows held (src/server/core/events.test.ts).
+const mockRefillFreedDays = vi.hoisted(() => vi.fn())
+vi.mock('@/server/freed-days', () => ({
+  freedColumns: () => 'freedColumns',
+  refillFreedDays: mockRefillFreedDays,
+}))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
@@ -247,9 +253,24 @@ describe('deleteEvents', () => {
     expect(mockDeleteWhere).toHaveBeenCalledWith(guardedBy([A, B], true))
   })
 
+  it('refills the days the deleted rows held, all in one call, before the pages revalidate', async () => {
+    const deleted = [{ id: A }, { id: B }]
+    mockDeleteReturning.mockResolvedValueOnce(deleted)
+    mockRefillFreedDays.mockImplementationOnce(async () => {
+      expect(revalidatePath).not.toHaveBeenCalled()
+    })
+
+    expect(await deleteEvents({ ids: [A, B] })).toEqual({ data: { count: 2 } })
+
+    expect(mockDeleteReturning).toHaveBeenCalledExactlyOnceWith('freedColumns')
+    expect(mockRefillFreedDays).toHaveBeenCalledExactlyOnceWith('user-123', deleted)
+    expect(revalidatePath).toHaveBeenCalled()
+  })
+
   it('reports a guarded delete that removed nothing as Not found, unrevalidated (#247)', async () => {
     mockDeleteReturning.mockResolvedValueOnce([])
     expect(await deleteEvents({ ids: [A, B] })).toEqual({ error: 'Not found' })
+    expect(mockRefillFreedDays).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

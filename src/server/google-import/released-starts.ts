@@ -1,7 +1,19 @@
 // Google Calendar import (cybond-specs#44): what a series Google ended still
 // fills, for the sweep and a rule edit in Cybond (#900). Server-only: it takes
 // the caller's `userId`. The sync's own read is `readReleasedKept` (sync.ts).
-import { and, eq, exists, gt, isNotNull, isNull, ne, or, type Query, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  exists,
+  gt,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+  type Query,
+  type SQL,
+} from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { checkIns, events, googleEventLinks } from '@/db/schema'
@@ -77,13 +89,10 @@ export function addStarts(
 }
 
 /**
- * By imported series id, where the upcoming rows an ended copy of its meeting
- * left behind stand: the ended series' own rows and its checked-in ones, out of
- * any series now. `fixed` reads the fixed ones alone, which hold a whole day, or
- * the span of an all-day one (`allDaySpan`).
+ * An event an ended copy left behind and still ahead: the ended series' own rows
+ * and its checked-in ones, out of any series now.
  */
-export function releasedRowStarts(userId: string, only?: 'fixed'): UnsentRead<ReleasedRow> {
-  const { released, on } = endedCopy()
+function leftBehindBy(released: ReturnType<typeof endedCopy>['released']): SQL | undefined {
   const checkedIn = db
     .select({ id: checkIns.id })
     .from(checkIns)
@@ -94,6 +103,37 @@ export function releasedRowStarts(userId: string, only?: 'fixed'): UnsentRead<Re
         eq(checkIns.seriesId, released.seriesId),
       ),
     )
+  return and(
+    eq(events.userId, googleEventLinks.userId),
+    startsOrLastsPast(new Date()),
+    or(eq(events.seriesId, released.seriesId), and(isNull(events.seriesId), exists(checkedIn))),
+  )
+}
+
+/**
+ * The imported series whose day a fixed event of an ended copy holds, null for
+ * one that is not fixed: a column of the event's own DELETE (#1119), so a delete
+ * that frees no day costs no statement more. As the hold itself
+ * (`releasedRowStarts`), it asks nothing of the series' own link: a deselect
+ * releases that one while its series keeps generating.
+ */
+export function heldDaySeriesIds(): SQL<string[] | null> {
+  const { released, on } = endedCopy()
+  const holding = db
+    .selectDistinct({ id: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .innerJoin(released, on)
+    .where(and(eq(googleEventLinks.kind, 'series'), leftBehindBy(released)))
+  return sql`case when ${events.fixed} then array(${holding}) end`
+}
+
+/**
+ * By imported series id, where the upcoming rows an ended copy of its meeting
+ * left behind stand (`leftBehindBy`). `fixed` reads the fixed ones alone, which
+ * hold a whole day, or the span of an all-day one (`allDaySpan`).
+ */
+export function releasedRowStarts(userId: string, only?: 'fixed'): UnsentRead<ReleasedRow> {
+  const { released, on } = endedCopy()
   return db
     .select({
       seriesId: googleEventLinks.seriesId,
@@ -105,12 +145,7 @@ export function releasedRowStarts(userId: string, only?: 'fixed'): UnsentRead<Re
     .innerJoin(released, on)
     .innerJoin(
       events,
-      and(
-        eq(events.userId, googleEventLinks.userId),
-        startsOrLastsPast(new Date()),
-        or(eq(events.seriesId, released.seriesId), and(isNull(events.seriesId), exists(checkedIn))),
-        only === 'fixed' ? eq(events.fixed, true) : undefined,
-      ),
+      and(leftBehindBy(released), only === 'fixed' ? eq(events.fixed, true) : undefined),
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
 }

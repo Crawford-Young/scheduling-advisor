@@ -6,7 +6,14 @@ vi.mock('@/db', async () => {
   return { db: drizzle(async () => ({ rows: [] })) }
 })
 
-import { addStarts, allDaySpan, releasedOverrideSlots, releasedRowStarts } from './released-starts'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import {
+  addStarts,
+  allDaySpan,
+  heldDaySeriesIds,
+  releasedOverrideSlots,
+  releasedRowStarts,
+} from './released-starts'
 
 const A = new Date('2027-03-08T12:00:00Z')
 const B = new Date('2027-03-10T12:00:00Z')
@@ -56,5 +63,16 @@ describe('the reads of what an ended copy of a meeting still fills (#900)', () =
   it('read the fixed rows alone when asked, for the slots that hold a whole day', () => {
     expect(releasedRowStarts('user-1', 'fixed').toSQL().sql).toContain('"events"."fixed" = ')
     expect(releasedRowStarts('user-1').toSQL().sql).not.toContain('"events"."fixed" = ')
+  })
+})
+
+// Which rows hold is pinned on Postgres (held-day-refill.pg.test.ts, #1119).
+describe('heldDaySeriesIds', () => {
+  it('asks of a fixed row alone, for the series of the row’s own person', () => {
+    const { sql } = new PgDialect().sqlToQuery(heldDaySeriesIds())
+    expect(sql).toMatch(/^case when "events"\."fixed" then array\(.*\) end$/)
+    // As the hold itself: a deselect releases the link of a series that keeps generating.
+    expect(sql).not.toContain('"google_event_links"."released_at"')
+    expect(sql).toContain('"events"."user_id" = "google_event_links"."user_id"')
   })
 })
