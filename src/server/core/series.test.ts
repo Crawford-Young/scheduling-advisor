@@ -1561,7 +1561,6 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     })
   })
 
-  // The two zones differ only when the same save changes the series' zone.
   it('a variant’s title fills the weekday in the series’ own zone, whatever zone is sent', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/Chicago' })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])

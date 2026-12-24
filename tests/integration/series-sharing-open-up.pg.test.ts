@@ -537,6 +537,52 @@ describe('a series whose own sharing changed while the save was on its way', () 
     },
   )
 
+  // The save would leave the part out as unchanged, and the series open.
+  it.each([
+    { name: 'the level', set: { visibility: 'public' as const }, sent: { visibility: 'busy' } },
+    { name: 'the location', set: { locationVisible: true }, sent: { locationVisible: false } },
+    {
+      name: 'the description',
+      set: { descriptionVisible: true },
+      sent: { descriptionVisible: false },
+    },
+    {
+      name: 'a block, one the save says it switched off',
+      set: { details: OPEN.details },
+      sent: { details: CLOSED.details, detailsSharedChanged: ['n1'] },
+    },
+    {
+      name: 'a block, in a save that names none',
+      set: { details: OPEN.details },
+      sent: { details: CLOSED.details },
+    },
+  ])('$name sent closed as it was read, opened since: says to save again', async (part) => {
+    const seriesId = await seedSeries({ series: CLOSED })
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db.update(eventSeries).set(part.set).where(eq(eventSeries.id, seriesId)),
+    )
+    const input = { id: seriesId, color: 'red', ...part.sent }
+
+    expect(await updateSeriesFor(OWNER, input)).toEqual({ error: SAVE_AGAIN })
+
+    expect(ran()).toBe(true)
+    expect(await seriesRow(seriesId)).toMatchObject({ ...part.set, color: null })
+    await save(seriesId, part.sent)
+    expect(shares(await seriesRow(seriesId))).toBe(WAS)
+  })
+
+  it('a block the save did not change the Shared of, opened since, stays open', async () => {
+    const seriesId = await seedSeries({ series: CLOSED })
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db.update(eventSeries).set({ details: OPEN.details }).where(eq(eventSeries.id, seriesId)),
+    )
+
+    await save(seriesId, { color: 'red', details: CLOSED.details, detailsSharedChanged: [] })
+
+    expect(ran()).toBe(true)
+    expect(shares(await seriesRow(seriesId))).toBe('busy n1 n2')
+  })
+
   const NEW_BLOCK = [...CLOSED.details, note('n9', true)]
 
   it.each(SAVES)('$path: a block it did not have, added shared, goes through', async ({ send }) => {

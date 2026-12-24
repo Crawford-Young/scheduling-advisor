@@ -568,6 +568,36 @@ export function sharingOpensAsRead(
 }
 
 /**
+ * What must still hold of the series row for each part of its sharing a save
+ * `sent` closed as it was `read`. `updateSeriesFor` writes only what changed, so
+ * a part opened since the read would otherwise stay open.
+ */
+function sharingStaysClosed(
+  read: Sharing,
+  { visibility, locationVisible, descriptionVisible, details = [] }: Partial<Sharing>,
+  changedIds: readonly string[] | undefined,
+): SQL[] {
+  const kept = keptBlockIds(details, changedIds)
+  const wasUnshared = new Set(
+    parseStoredDetails(read.details, 'series')
+      .filter(({ shared }) => !shared)
+      .map(({ id }) => id),
+  )
+  return [
+    ...(visibility === read.visibility ? [eq(eventSeries.visibility, visibility)] : []),
+    ...(locationVisible === false && !read.locationVisible
+      ? [eq(eventSeries.locationVisible, false)]
+      : []),
+    ...(descriptionVisible === false && !read.descriptionVisible
+      ? [eq(eventSeries.descriptionVisible, false)]
+      : []),
+    ...details
+      .filter(({ id, shared }) => !shared && wasUnshared.has(id) && !kept.includes(id))
+      .map(({ id }) => sql`not ${blockShared(eventSeries.details, id)}`),
+  ]
+}
+
+/**
  * The commit point of a series writer's batch (#851), its statement right
  * after the series UPDATE and before any occurrence write. neon-http has no
  * interactive transaction, so no statement can read the UPDATE's rowcount;
@@ -643,7 +673,6 @@ function anchorMark(anchor: Date): Date {
   return new Date(anchor.getTime() - ANCHOR_GENERATED_THROUGH_OFFSET_MS)
 }
 
-/**
 /** The variant with its own list, when it has one, put through `change`. */
 function withVariantDetails(
   variant: DayVariant,
@@ -2111,11 +2140,11 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         : {}),
       ...(variantsChanged ? { dayVariants: merged.dayVariants } : {}),
     }
-    const sharingHeld = sharingOpensAsRead(
-      current,
-      { ...fields, details: sentPlans.details },
-      detailsSharedChanged,
-    )
+    const sentSharing = { ...fields, details: sentPlans.details }
+    const sharingHeld = [
+      ...sharingOpensAsRead(current, sentSharing, detailsSharedChanged),
+      ...sharingStaysClosed(current, sentSharing, detailsSharedChanged),
+    ]
     if (
       fixedChanged ||
       reminderChanged ||
