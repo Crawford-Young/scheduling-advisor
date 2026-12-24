@@ -63,7 +63,7 @@ export interface CheckInSave {
 }
 
 /** The server's own message when it names one, else the fallback. */
-function messageOf(result: { readonly error: unknown } | null, fallback: string): string {
+export function messageOf(result: { readonly error: unknown } | null, fallback: string): string {
   return typeof result?.error === 'string' ? result.error : fallback
 }
 
