@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react'
 // The error Next's client throws when the server does not know the action id.
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
 import { SERVICE_WORKER_READY_TIMEOUT_MS, usePushSubscription } from '@/hooks/use-push-subscription'
 
 const { mockSubscribeToPush, mockUnsubscribeFromPush } = vi.hoisted(() => ({
@@ -271,6 +272,19 @@ describe('usePushSubscription', () => {
     })
   })
 
+  it('unsubscribe removes the server row when the browser refuses its half, and still rejects', async () => {
+    const sub = makePushSubscription('https://push.example.com/sub')
+    vi.spyOn(sub, 'unsubscribe').mockRejectedValueOnce(new Error('Push service unreachable'))
+    setupPushManager({ subscription: sub })
+    const { result } = renderHook(() => usePushSubscription())
+
+    await act(async () => {
+      await expect(result.current.unsubscribe()).rejects.toThrow('Push service unreachable')
+    })
+
+    expect(mockUnsubscribeFromPush).toHaveBeenCalledWith('https://push.example.com/sub')
+  })
+
   it('unsubscribe is no-op when no active subscription', async () => {
     setupPushManager({ subscription: null })
     const { result } = renderHook(() => usePushSubscription())
@@ -448,6 +462,14 @@ describe('usePushSubscription', () => {
       },
     )
 
+    it('reports unsupported and drops the new subscription when its push service is refused', async () => {
+      const { fresh } = statefulBrowser(makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer))
+      mockSubscribeToPush.mockResolvedValueOnce({ error: UNSUPPORTED_PUSH_SERVICE })
+
+      expect(await readState()).toBe('unsupported')
+      expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+    })
+
     it('reports inactive with the reload notice when the renewal save is from an older build', async () => {
       const { fresh } = statefulBrowser(makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer))
       mockSubscribeToPush.mockRejectedValueOnce(
@@ -577,6 +599,15 @@ describe('usePushSubscription', () => {
         expect(await readState()).toBe('inactive')
       },
     )
+
+    it('reports unsupported and drops the new subscription when its push service is refused', async () => {
+      const { fresh } = statefulBrowser(null)
+      mockSubscribeToPush.mockResolvedValueOnce({ error: UNSUPPORTED_PUSH_SERVICE })
+
+      expect(await tap()).toBe('unsupported')
+      expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(await readState()).toBe('inactive')
+    })
 
     it('reports noticed, shows the reload notice and drops the subscription when the save is from an older build', async () => {
       const { fresh } = statefulBrowser(null)

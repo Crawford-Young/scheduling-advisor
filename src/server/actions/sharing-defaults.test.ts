@@ -33,6 +33,9 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 // The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
+vi.mock('@/server/core/series-merge-sharing', () => ({
+  sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: {
@@ -56,6 +59,11 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 vi.mock('@/server/generation', () => ({ planSeriesGeneration: mockPlanSeriesGeneration }))
 
@@ -260,6 +268,7 @@ describe('updateSeries — location/description visibility are fill-only', () =>
     }
     mockSelectLimit.mockResolvedValue([current])
     mockUpdateReturning.mockResolvedValue([{ ...current, locationVisible: true }])
+    mockBatch.mockResolvedValueOnce([[{ ...current, locationVisible: true }]])
 
     await updateSeries({ id: SERIES_ID, locationVisible: true, descriptionVisible: true })
 
@@ -271,6 +280,9 @@ describe('updateSeries — location/description visibility are fill-only', () =>
     )
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
-    expect(mockBatch).not.toHaveBeenCalled()
+    // The series row and its merge's mark alone (cybond-specs#57).
+    expect(mockBatch.mock.calls).toEqual([
+      [[expect.anything(), { op: 'mark', userId: 'user-123', seriesId: SERIES_ID }]],
+    ])
   })
 })

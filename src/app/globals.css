@@ -25,6 +25,55 @@
   }
 }
 
+/* The floating app surfaces stay on top during a view transition. Its groups
+   paint in the top layer above the whole document, so a surface left in the
+   root snapshot is covered by a route's exiting skeleton or arriving page,
+   whatever its own z-index. Each gets its own group showing the live element,
+   not animated. The z-index is needed too: a group that exists only in the new
+   page is appended above the ones captured from the old page. */
+.vt-cy-tab-bar {
+  view-transition-name: cy-tab-bar;
+}
+.vt-cy-chat-fab {
+  view-transition-name: cy-chat-fab;
+}
+.vt-cy-chat-panel {
+  view-transition-name: cy-chat-panel;
+}
+/* Not under the intro splash, where a named surface would paint over it: while
+   its cover is visible (the pending mark), while the splash itself is up, and
+   through the handoff, a view transition too (splash-animation-client.tsx).
+   There the surfaces stay in the root snapshot, under the splash. */
+html[data-intro='pending']:has([data-intro-cover]) [class*='vt-cy-'],
+html:has([data-intro-splash]) [class*='vt-cy-'],
+[data-brand-handoff] [class*='vt-cy-'] {
+  view-transition-name: none;
+}
+@supports (view-transition-name: none) {
+  ::view-transition-group(cy-tab-bar) {
+    z-index: 1;
+  }
+  ::view-transition-group(cy-chat-fab) {
+    z-index: 2;
+  }
+  ::view-transition-group(cy-chat-panel) {
+    z-index: 3;
+  }
+  ::view-transition-group(cy-tab-bar),
+  ::view-transition-group(cy-chat-fab),
+  ::view-transition-group(cy-chat-panel),
+  ::view-transition-new(cy-tab-bar),
+  ::view-transition-new(cy-chat-fab),
+  ::view-transition-new(cy-chat-panel) {
+    animation: none;
+  }
+  ::view-transition-old(cy-tab-bar),
+  ::view-transition-old(cy-chat-fab),
+  ::view-transition-old(cy-chat-panel) {
+    display: none;
+  }
+}
+
 /* Cross-document fallback: any residual full-page nav (OAuth return, MPA
    edges) still crossfades in supporting browsers. */
 @view-transition {

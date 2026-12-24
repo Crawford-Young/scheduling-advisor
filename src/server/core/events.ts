@@ -3,16 +3,18 @@ import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
+import { keepStoredShared } from '@/lib/changed-sharing'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
   MAX_TITLE_LENGTH,
   createEventSchema,
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
-import { resolveSharingFor } from '@/server/sharing-defaults'
+import { createSharingFor } from '@/server/duplicate-sharing'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: every function takes
@@ -159,8 +161,9 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
   const data = parsed.data
 
   // Omitted visibility / location / description flags follow the caller's
-  // calendarPrefs (cybond-specs#8), shared with createSeries and createEvents.
-  const sharing = await resolveSharingFor(userId, data)
+  // calendarPrefs (cybond-specs#8), shared with createSeries and createEvents;
+  // a Duplicate's are then capped at its source's current sharing.
+  const sharing = await createSharingFor(userId, data)
 
   // No server-side seeding here — a created event is a standalone/one-off
   // original; only planSeriesGeneration (src/server/generation.ts) plans
@@ -266,7 +269,14 @@ export async function updateEventFor(
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.
-  if (fields.details !== undefined) updateValues.details = fields.details
+  // A form's keeps the stored Shared of the blocks it did not change.
+  if (fields.details !== undefined) {
+    updateValues.details = keepStoredShared(
+      fields.details,
+      parseStoredDetails(current.details, 'event'),
+      fields.detailsSharedChanged,
+    )
+  }
   if (fields.remindMinutesBefore !== undefined) {
     updateValues.remindMinutesBefore = fields.remindMinutesBefore
   }

@@ -1,6 +1,8 @@
 'use client'
 
 import * as React from 'react'
+import { ChartLine } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import type { TargetStatus } from '@/lib/goals/status'
 import { daysBetween } from '@/lib/iso-date'
 import {
@@ -301,7 +303,7 @@ function ChartTable({ label, chart }: TargetChartProps): React.JSX.Element {
   const cell = 'px-2 py-1 text-left'
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm">
+      <table className="w-full text-sm tabular-nums">
         <caption className="sr-only">{label}</caption>
         <thead>
           <tr className="border-b">
@@ -341,7 +343,7 @@ interface TargetChartProps {
 export function TargetChart({ label, chart }: TargetChartProps): React.JSX.Element {
   const [asTable, setAsTable] = React.useState(false)
   if (chart.points.length === 0) {
-    return <p className="text-muted-foreground text-sm">No entries to chart yet.</p>
+    return <EmptyPanel icon={ChartLine} title="No entries to chart yet." className="py-6" />
   }
   return (
     <div className="space-y-2">

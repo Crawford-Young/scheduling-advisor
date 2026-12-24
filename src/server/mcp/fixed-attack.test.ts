@@ -226,11 +226,18 @@ describe('a check-in on a fixed occurrence does not switch the fixed rule off', 
 })
 
 describe('each series write carries the rule itself (a row fixed after the read)', () => {
+  /** An edit's commit point answers a row: the series still stands, as read. */
+  const COMMIT_POINT = 'select 1 / ('
+  const STANDS = [[1]]
+
   /** Nothing was fixed when the tool looked, and every write statement then touches no row. */
   function fixedAfterTheRead(call: Call): unknown[][] {
     const read = readsOfAFreeSeries(call)
     if (read !== undefined) return read
-    // The series row is still there, so a delete that removed nothing was refused.
+    // The series row is still there (its lock takes it) and was not merged
+    // away, so a delete that removed nothing was refused.
+    if (call.sql.startsWith('select "merged_into_id" from "event_series"')) return [[null]]
+    if (call.sql.startsWith(COMMIT_POINT)) return STANDS
     return call.sql.startsWith('select "id" from "event_series"') ? [[SERIES]] : []
   }
 
@@ -242,7 +249,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     expect(statements('delete')).toEqual([
       `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE}) returning "id"`,
-      `delete from "event_series" where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
+      `delete from "event_series" where ((("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."merged_into_id" is null) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
     ])
   })
 
@@ -300,6 +307,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     proxy.respond = (call) => {
       const read = readsOfAFreeSeries(call)
       if (read !== undefined) return read
+      if (call.sql.startsWith(COMMIT_POINT)) return STANDS
       // The series row's condition refused; a statement later the occurrences' wrote.
       return call.sql.startsWith('update "events"') ? [[NAMED]] : []
     }

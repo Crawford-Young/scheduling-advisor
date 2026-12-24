@@ -79,6 +79,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
   document.documentElement.removeAttribute('data-intro')
+  document.documentElement.removeAttribute('data-brand-handoff')
 })
 
 describe('SplashAnimationClient — play-once gate (#128)', () => {
@@ -283,5 +284,55 @@ describe('SplashAnimationClient — handoff', () => {
     expect(cover()).toBeNull()
     expect(screen.getByTestId('settled')).toHaveTextContent('settled: yes')
     expect(document.documentElement.getAttribute('data-intro')).toBeNull()
+  })
+
+  // globals.css drops the floating surfaces' view-transition names under this
+  // mark, so none of them paints over the fading splash.
+  it('marks <html> for the whole handoff, from before it starts until it finishes', async () => {
+    const root = document.documentElement
+    let markedAtStart = false
+    let finish: () => void = () => undefined
+    startBrandHandoffMock.mockImplementationOnce((update: () => void) => {
+      markedAtStart = root.hasAttribute('data-brand-handoff')
+      update()
+      return new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    })
+    loadPage()
+    await renderClient()
+    expect(root).not.toHaveAttribute('data-brand-handoff')
+    await act(async () => {
+      screen.getByText('complete').click()
+    })
+    expect(markedAtStart).toBe(true)
+    expect(root).toHaveAttribute('data-brand-handoff')
+    await act(async () => {
+      finish()
+    })
+    expect(root).not.toHaveAttribute('data-brand-handoff')
+  })
+
+  it('clears the mark when the handoff throws', async () => {
+    let chain: Promise<void> = Promise.resolve()
+    startBrandHandoffMock.mockImplementationOnce(() => {
+      const failed = Promise.reject<void>(new Error('update threw'))
+      const onSettled = failed.finally.bind(failed)
+      // Holds what the component chains on, so the test takes the rejection.
+      failed.finally = (callback) => {
+        chain = onSettled(callback)
+        // Handled at once: the assertion below only comes after the render settles.
+        chain.catch(() => undefined)
+        return chain
+      }
+      return failed
+    })
+    loadPage()
+    await renderClient()
+    await act(async () => {
+      screen.getByText('complete').click()
+    })
+    await expect(chain).rejects.toThrow('update threw')
+    expect(document.documentElement).not.toHaveAttribute('data-brand-handoff')
   })
 })

@@ -25,6 +25,8 @@ vi.stubGlobal('fetch', mockFetch)
 const mockDisconnectImport = vi.hoisted(() => vi.fn())
 vi.mock('@/server/google-import/manage', () => ({ disconnectImport: mockDisconnectImport }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+const mockCookieSet = vi.hoisted(() => vi.fn())
+vi.mock('next/headers', () => ({ cookies: async () => ({ set: mockCookieSet }) }))
 
 import {
   connectGoogleCalendar,
@@ -33,6 +35,7 @@ import {
 } from '@/server/actions/google-calendar'
 import { CALENDAR_CONNECT_SCOPE, CALENDAR_IMPORT_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
+import { GOOGLE_CONNECT_COOKIE } from '@/server/google-link-refusal'
 import { revalidatePath } from 'next/cache'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
@@ -98,6 +101,33 @@ describe('google-calendar actions', () => {
       expect(mockSignIn).toHaveBeenCalledTimes(1)
       expect(reported).toHaveBeenCalledTimes(1)
       reported.mockRestore()
+    })
+  })
+
+  // One Google account per person at sign-in: the callback names a refused
+  // link by the way in, so each connect marks itself before leaving for Google.
+  describe('the connect cookie', () => {
+    it.each([
+      ['connectGoogleCalendar', connectGoogleCalendar],
+      ['connectGoogleCalendarImport', connectGoogleCalendarImport],
+    ])(
+      '%s marks the way in as a connect before sending the person to Google',
+      async (_, connect) => {
+        mockSignIn.mockImplementationOnce(async () => {
+          expect(mockCookieSet).toHaveBeenCalledWith(GOOGLE_CONNECT_COOKIE)
+        })
+        await connect('/settings')
+        expect(mockCookieSet).toHaveBeenCalledTimes(1)
+        expect(mockSignIn).toHaveBeenCalledTimes(1)
+      },
+    )
+    it('is not set when the connect is refused before Google', async () => {
+      mockAuth.mockResolvedValueOnce(null as never)
+      await expect(connectGoogleCalendar('/settings')).rejects.toThrow('Unauthorized')
+      mockLimit.mockResolvedValueOnce({ success: false })
+      await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Too many requests')
+      await expect(connectGoogleCalendar(42)).rejects.toThrow('Invalid input')
+      expect(mockCookieSet).not.toHaveBeenCalled()
     })
   })
 

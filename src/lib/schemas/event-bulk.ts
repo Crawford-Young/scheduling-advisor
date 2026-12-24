@@ -90,6 +90,7 @@ export const seriesOccurrenceFieldsSchema = updateEventSchema
     descriptionVisible: true,
     fixed: true,
     details: true,
+    detailsSharedChanged: true,
     remindMinutesBefore: true,
   })
   .strict()

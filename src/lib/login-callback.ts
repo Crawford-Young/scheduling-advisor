@@ -33,10 +33,12 @@ export const PATHNAME_HEADER = 'x-pathname'
  * action's promise rejects with. An action's own `auth()` guard throws the
  * same word, but only a dev build passes that message on: a production build
  * replaces it with a generic one, so there the proxy's 401 is what reaches us.
+ * A client that reads a route with `fetch` throws the same message on a 401
+ * (`session-reminders.tsx`), so both end in one signed-out notice.
  */
 export const SIGNED_OUT_ACTION_MESSAGE = 'Unauthorized'
 
-/** Whether a server action failed because the session has ended (#485). */
+/** Whether a server action or a route read failed because the session has ended (#485). */
 export function isSignedOutActionError(error: unknown): boolean {
   return error instanceof Error && error.message === SIGNED_OUT_ACTION_MESSAGE
 }
