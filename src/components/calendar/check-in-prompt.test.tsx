@@ -281,6 +281,13 @@ describe('CheckInPrompt', () => {
     expect(dismissButton()).toHaveClass('size-11')
   })
 
+  it('outlines the link, leaving the filled button to the calendar header', () => {
+    renderPrompt()
+    const link = screen.getByRole('link', { name: 'Check in' })
+    expect(link).toHaveClass('border', 'border-input', 'bg-background')
+    expect(link).not.toHaveClass('bg-primary')
+  })
+
   it('stops its clock when it unmounts', () => {
     const clear = vi.spyOn(globalThis, 'clearInterval')
     const { unmount } = renderPrompt()

@@ -86,6 +86,20 @@ describe('cleanModelDetails', () => {
     })
   })
 
+  it('drops a mark the model wrote on an item: only the server sets it', () => {
+    const item = { id: 'sq', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [] }
+    const block = (written: unknown) => ({
+      id: 'x1',
+      kind: 'exercise',
+      shared: false,
+      plan: { routes: [{ id: 'main', name: 'Main', items: [written] }] },
+    })
+
+    const result = cleanModelDetails([block({ ...item, edited: true })])
+
+    expect(result).toStrictEqual({ ok: true, details: [block(item)] })
+  })
+
   it('drops a malformed diagram, reports its path, and keeps the rest of the list', () => {
     const result = cleanModelDetails([NOTE, exercise({ shapes: [{ kind: 'blob' }] })])
 

@@ -14,15 +14,19 @@ vi.mock('react', async (importOriginal) => {
   }
 })
 vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
   redirect: vi.fn(() => {
     throw new Error('REDIRECT')
   }),
 }))
 const getArchivedGoalsMock = vi.hoisted(() => vi.fn())
+const getUnusedMeasuresMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/queries/goals', () => ({
   getGoals: () => getGoalsMock(),
   getArchivedGoals: () => getArchivedGoalsMock(),
+  getUnusedMeasures: () => getUnusedMeasuresMock(),
 }))
+vi.mock('@/server/actions/measures', () => ({ deleteMeasure: vi.fn() }))
 // The real StaggerReveal animates (motion), which happy-dom cancels after the test.
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
@@ -96,12 +100,15 @@ const WITH_GOAL: OwnerGoals = {
   ],
 }
 
+const UNUSED = { id: 'm9', name: 'Old weight', dimension: 'mass', freeUnit: null }
 const ARCHIVED_ID = '22222222-2222-4222-8222-222222222222'
 
 beforeEach(() => {
   getGoalsMock.mockReset()
   getArchivedGoalsMock.mockReset()
   getArchivedGoalsMock.mockResolvedValue([])
+  getUnusedMeasuresMock.mockReset()
+  getUnusedMeasuresMock.mockResolvedValue([])
 })
 
 describe('GoalsPage', () => {
@@ -152,6 +159,20 @@ describe('GoalsPage', () => {
     )
   })
 
+  it('shows no Unused measures section when every measure is used', async () => {
+    getGoalsMock.mockResolvedValue(WITH_GOAL)
+    render(await GoalsPage())
+    expect(screen.queryByRole('heading', { name: 'Unused measures' })).not.toBeInTheDocument()
+  })
+
+  it('offers each unused measure for deletion, even with no goals', async () => {
+    getGoalsMock.mockResolvedValue({ ...WITH_GOAL, goals: [], measures: [] })
+    getUnusedMeasuresMock.mockResolvedValue([UNUSED])
+    render(await GoalsPage())
+    const unused = screen.getByRole('region', { name: 'Unused measures' })
+    expect(within(unused).getByRole('button', { name: 'Delete Old weight' })).toBeInTheDocument()
+  })
+
   it('sends a visitor signed out between the two reads to sign in', async () => {
     getGoalsMock.mockResolvedValue(WITH_GOAL)
     getArchivedGoalsMock.mockResolvedValue(null)
@@ -164,6 +185,7 @@ describe('GoalsPage', () => {
     document.documentElement.className = theme
     getGoalsMock.mockResolvedValue(WITH_GOAL)
     getArchivedGoalsMock.mockResolvedValue([{ id: ARCHIVED_ID, title: 'Old plan' }])
+    getUnusedMeasuresMock.mockResolvedValue([UNUSED])
     const { container } = render(<main>{await GoalsPage()}</main>)
     expect(await axe(container)).toHaveNoViolations()
   })

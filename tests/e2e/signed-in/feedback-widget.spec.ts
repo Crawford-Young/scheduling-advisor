@@ -1,7 +1,9 @@
-import { test as plain, expect as plainExpect } from '@playwright/test'
+import type { Locator } from '@playwright/test'
+import { test as plain, expect as plainExpect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
 import { axeViolations } from '../support/axe'
+import { openAfterFirstLoad } from '../support/first-load'
 import {
   createSession,
   deleteSession,
@@ -25,10 +27,24 @@ import { test, expect } from '../support/signed-in'
 const CALENDAR = '/calendar?view=week'
 // A cold dev compile of /api/feedback can take a while on first use.
 const SUBMIT_TIMEOUT_MS = 60_000
+// The default 30 s test budget is shorter than one of those waits, so it would end them early.
+const CAPTURE_TEST_TIMEOUT_MS = 2 * SUBMIT_TIMEOUT_MS
 const SETTLE_TIMEOUT_MS = 10_000
 const THEMES = ['light', 'dark'] as const
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const MIN_TAP_TARGET_PX = 44
+
+/**
+ * The dialog opens at once and the capture runs behind it, for seconds on a dense week or a
+ * loaded runner. So wait on the dialog's own "Capturing screenshot…" line, then look at the
+ * result: a capture that failed fails here at once, not at the end of a long wait.
+ */
+async function expectScreenshotCaptured(dialog: Locator): Promise<void> {
+  await plainExpect(dialog.getByText('Capturing screenshot…')).toHaveCount(0, {
+    timeout: SUBMIT_TIMEOUT_MS,
+  })
+  await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+}
 
 test('a signed-in non-admin gets no Report button and a bare 404 from the route', async ({
   page,
@@ -49,6 +65,7 @@ for (const theme of THEMES) {
     `the admin captures the page under the CSP and sees a send failure (${theme})`,
     async ({ page, context, baseURL }) => {
       plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+      plain.setTimeout(CAPTURE_TEST_TIMEOUT_MS)
       await seedFeedbackAdmin()
       const token = await createSession(FEEDBACK_ADMIN_USER.id)
       await context.addCookies([
@@ -74,18 +91,20 @@ for (const theme of THEMES) {
         const dialog = page.getByRole('dialog', { name: 'Report a problem' })
         // The click is retried only until the widget answers it, by the button reading
         // "Capturing…" or the dialog showing: a click before hydration opens nothing, but a
-        // second click while the capture runs finds no "Report" button (it is renamed, then
-        // the open dialog hides the page) and used to hang until the retry window ended.
+        // second click while the capture runs finds no "Report" button (it is renamed and the
+        // open dialog hides the page) and used to hang until the retry window ended.
         const capturing = page.getByRole('button', { name: 'Capturing…' })
+        // So a try that ended before a slow page showed either looks again before it clicks.
         await plainExpect(async () => {
-          await page
-            .getByRole('button', { name: 'Report', exact: true })
-            .click({ timeout: CLICK_TIMEOUT_MS })
+          if (!(await capturing.or(dialog).isVisible())) {
+            await page
+              .getByRole('button', { name: 'Report', exact: true })
+              .click({ timeout: CLICK_TIMEOUT_MS })
+          }
           await plainExpect(capturing.or(dialog)).toBeVisible({ timeout: CLICK_TIMEOUT_MS })
         }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
-        // The dialog opens once the capture of the dense week ends (#935).
-        await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS })
-        await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+        await plainExpect(dialog).toBeVisible()
+        await expectScreenshotCaptured(dialog)
         await plainExpect(async () => plainExpect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })
@@ -121,15 +140,12 @@ const PNG_1PX = Buffer.from(
 )
 const DAYS_PER_WEEK = 7
 const CLICK_TIMEOUT_MS = 5_000
-// Seeding 140 events, a cold compile and a capture of that week all precede the
-// dialog; the default 30 s test budget is shorter than the 60 s wait inside it.
-const DENSE_WEEK_TEST_TIMEOUT_MS = 2 * SUBMIT_TIMEOUT_MS
 
 plain(
   'the admin with a cross-origin avatar captures a dense week under the CSP',
   async ({ page, context, baseURL }) => {
     plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
-    plain.setTimeout(DENSE_WEEK_TEST_TIMEOUT_MS)
+    plain.setTimeout(CAPTURE_TEST_TIMEOUT_MS)
     await seedFeedbackAdmin()
     await seedFeedbackAdminWeek(
       DENSE_WEEK.prefix,
@@ -156,9 +172,16 @@ plain(
     })
 
     try {
-      await page.goto(`/calendar?view=week&date=${DENSE_WEEK.start}`)
+      // After the first load's refresh has committed: the avatar is a client-side image, and a
+      // refresh landing mid-capture re-renders the week the capture is cloning.
+      await openAfterFirstLoad(page, `/calendar?view=week&date=${DENSE_WEEK.start}`, {
+        origin: baseURL,
+      })
       await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
-      await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible()
+      // The heading comes from the server; the avatar only once 140 chips have hydrated.
+      await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible({
+        timeout: SUBMIT_TIMEOUT_MS,
+      })
       // By its src: the open dialog later hides the page from the accessibility tree.
       const avatar = page.locator(`img[src="${FEEDBACK_ADMIN_IMAGE}"]`)
       await plainExpect(avatar).toHaveCount(1)
@@ -167,12 +190,15 @@ plain(
       )
 
       const dialog = page.getByRole('dialog', { name: 'Report a problem' })
-      // Retried: a click before hydration opens nothing.
+      // Retried: a click before hydration opens nothing. Never once the dialog is open: it
+      // hides the button, so a second click would wait for it until the test ends.
       await plainExpect(async () => {
-        await page.getByRole('button', { name: 'Report', exact: true }).click()
+        if (!(await dialog.isVisible())) {
+          await page.getByRole('button', { name: 'Report', exact: true }).click()
+        }
         await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
       }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
-      await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+      await expectScreenshotCaptured(dialog)
       await plainExpect(dialog.getByText('Screenshot unavailable.')).toHaveCount(0)
       // The shell marks the avatar so the capture skips it (no fetch for the CSP to refuse).
       await plainExpect(avatar).toHaveAttribute('data-feedback-widget', '')
@@ -193,6 +219,7 @@ plain.describe('at 375px', () => {
       `the admin's Report is an icon-only 44px button (${theme})`,
       async ({ page, context, baseURL }) => {
         plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+        plain.setTimeout(CAPTURE_TEST_TIMEOUT_MS)
         await seedFeedbackAdmin()
         const token = await createSession(FEEDBACK_ADMIN_USER.id)
         await context.addCookies([
@@ -229,9 +256,12 @@ plain.describe('at 375px', () => {
           plainExpect(await banner.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
 
           const dialog = page.getByRole('dialog', { name: 'Report a problem' })
-          // Retried: a click before hydration opens nothing.
+          // Retried: a click before hydration opens nothing. Once the dialog is open it hides
+          // the button, so a late try looks before it clicks.
           await plainExpect(async () => {
-            await report.click()
+            if (!(await dialog.isVisible())) {
+              await report.click({ timeout: CLICK_TIMEOUT_MS })
+            }
             await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
           }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
           await page.keyboard.press('Escape')

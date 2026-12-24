@@ -74,6 +74,7 @@ import {
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { notLinked } from '@/server/google-import/skip-slots'
+import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   getGoogleEvent,
@@ -943,6 +944,21 @@ const eventColumns = {
 }
 
 /**
+ * A linked series' occurrence as the plan reads it: `checkedIn`, the row a
+ * rebuild's series clear keeps (#771, as `noCheckIn()` spares it), and the
+ * row's own sharing, the floor of the row the rebuild writes on its day
+ * (`SharingFloor`).
+ */
+const occurrenceColumns = {
+  ...eventColumns,
+  checkedIn: hasCheckIn(),
+  visibility: events.visibility,
+  locationVisible: events.locationVisible,
+  descriptionVisible: events.descriptionVisible,
+  details: events.details,
+}
+
+/**
  * The rows at each listed override's slot on its linked series (#420), of any
  * status and age: at every instant `applyChild` may find the occurrence at
  * (`seriesOccurrenceStarts`, which holds `movedSeriesStarts`). Only for a child
@@ -1037,7 +1053,7 @@ async function readDonors(
         .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
     )
     const rows = await db
-      .select({ ...eventColumns, checkedIn: hasCheckIn() })
+      .select(occurrenceColumns)
       .from(events)
       .where(
         and(
@@ -1233,9 +1249,8 @@ async function readState(userId: string, calendarId: string, now: Date) {
     seriesIds.length === 0
       ? []
       : await db
-          // `checkedIn`: the row a rebuild's series clear keeps (#771), as `noCheckIn()` spares it.
           // Any status: the clear keeps a completed row too, so no RDATE lands beside it (#880).
-          .select({ ...eventColumns, checkedIn: hasCheckIn() })
+          .select(occurrenceColumns)
           .from(events)
           .where(
             and(
@@ -1687,12 +1702,16 @@ function batchOf(
   // The update's own guards: the same `changeable` rule, so a row whose link the
   // detach above left alone is rewritten. The delete's stamp guard too: a row
   // the person edits while the run is in flight stays (#777), and its link takes
-  // Google's etag, as a row edited after a sync does.
+  // Google's etag, as a row edited after a sync does. A changed start re-arms the
+  // reminder, as the app's own moves do; an adoption's text may carry no start.
   for (const { id, fields } of plan.eventUpdates) {
+    const rearmed = fields.startAt
+      ? { reminderSentAt: rearmedReminderSentAt(events.startAt, fields.startAt) }
+      : {}
     writes.push(
       db
         .update(events)
-        .set({ ...fields, updatedAt: now })
+        .set({ ...fields, ...rearmed, updatedAt: now })
         .where(
           and(
             eq(events.id, id),

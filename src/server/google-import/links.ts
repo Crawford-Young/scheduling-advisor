@@ -1,11 +1,13 @@
 // Google Calendar import (cybond-specs#44): which of the person's own rows the
 // import still writes, for the edit dialog's "a Google change replaces this"
-// note (scheduling-advisor#444), and the Google calendar colour of each of
-// them (#674 part C). A plain server-only module, never 'use server' and never
-// client-reachable: it takes the caller's `userId`, and only a boolean and a
-// colour per row leave the server, for the owner's own calendar page. Model:
+// note (scheduling-advisor#444), the Google calendar colour of each of them
+// (#674 part C), which rows Cy's context block leaves out (#429), and which
+// series a merge refuses (cybond-specs#57). A plain server-only module, never
+// 'use server' and never client-reachable: it takes the caller's `userId`. Only
+// a boolean and a colour per row, and the merge's refusal sentence, leave the
+// server, for the owner's own pages; `importedRowIds`' ids stay on it. Model:
 // docs/agents/google-import.md.
-import { and, eq, gt, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars } from '@/db/schema'
@@ -90,6 +92,42 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
 }
 
 /**
+ * Which of `seriesIds` a Google Calendar link names (cybond-specs#57): a link
+ * to the series itself or to one of its events, of any kind or state, since
+ * the import owns a linked series' rule and its rows. A merge refuses such a
+ * series. `userId`'s own links only, each event joined on `id` AND
+ * `user_id`; it returns the asked series ids alone. One statement.
+ */
+export async function googleLinkedSeries(
+  userId: string,
+  seriesIds: readonly string[],
+): Promise<Set<string>> {
+  if (seriesIds.length === 0) return new Set()
+  const rows = await db
+    .select({ linkSeriesId: googleEventLinks.seriesId, eventSeriesId: events.seriesId })
+    .from(googleEventLinks)
+    .leftJoin(
+      events,
+      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
+    )
+    .where(
+      and(
+        eq(googleEventLinks.userId, userId),
+        or(
+          inArray(googleEventLinks.seriesId, [...seriesIds]),
+          inArray(events.seriesId, [...seriesIds]),
+        ),
+      ),
+    )
+  const asked = new Set(seriesIds)
+  const linked = new Set<string>()
+  for (const { linkSeriesId, eventSeriesId } of rows) {
+    for (const id of [linkSeriesId, eventSeriesId]) if (id !== null && asked.has(id)) linked.add(id)
+  }
+  return linked
+}
+
+/**
  * The Google calendar colour of each of `userId`'s own imported rows (#674
  * part C): an event with a link of its own, and a series through its master
  * link (`kind = 'series'`). Any link with a target counts, active or kept
@@ -138,4 +176,33 @@ export async function importedColors(userId: string): Promise<ImportedColors> {
     if (seriesId !== null) seriesColors.set(seriesId, color)
   }
   return { events: eventColors, series: seriesColors }
+}
+
+/** The person's own rows an import link points at: Cybond ids only. */
+export interface ImportedRowIds {
+  readonly events: ReadonlySet<string>
+  readonly series: ReadonlySet<string>
+}
+
+/**
+ * Every event and series of `userId` that any import link points at (#429), so
+ * Cy's context block can leave them out. Wider than `importedTargets` on
+ * purpose: a kept (detached), past, completed or fixed row still holds Google's
+ * text, so no state, kind, status or time narrows it. An occurrence usually has
+ * no link of its own; it is imported when its series is. A row whose link is
+ * gone cannot be told from the person's own (docs/agents/google-import.md,
+ * "Cy's context block"). One statement.
+ */
+export async function importedRowIds(userId: string): Promise<ImportedRowIds> {
+  const rows = await db
+    .select({ eventId: googleEventLinks.eventId, seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(eq(googleEventLinks.userId, userId))
+  const eventIds = new Set<string>()
+  const seriesIds = new Set<string>()
+  for (const { eventId, seriesId } of rows) {
+    if (eventId !== null) eventIds.add(eventId)
+    if (seriesId !== null) seriesIds.add(seriesId)
+  }
+  return { events: eventIds, series: seriesIds }
 }

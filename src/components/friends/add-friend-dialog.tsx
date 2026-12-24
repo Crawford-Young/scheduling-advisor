@@ -7,9 +7,10 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  EmptyState,
   Input,
 } from '@/lib/ui'
+import { SearchX } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { FriendRow } from './friend-row'
 import {
   FRIEND_ACTION_ERROR_CLASS,
@@ -135,7 +136,7 @@ export function AddFriendDialog({
         />
         <div className="min-h-24 space-y-1">
           {isSearching && <p className="text-muted-foreground text-sm">Searching…</p>}
-          {showEmpty && <EmptyState message="No people found." />}
+          {showEmpty && <EmptyPanel icon={SearchX} title="No people found." className="py-4" />}
           {!isSearching &&
             visibleResults.map((user) => (
               <ResultRow

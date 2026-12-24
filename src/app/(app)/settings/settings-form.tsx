@@ -236,7 +236,7 @@ export function SettingsForm({
       if (!noticed && Object.keys(failed).length === 0) toast.success('Settings saved.')
       // Re-render the server props: the sidebar and other pages pick up the
       // saved values. A refresh is a programmatic navigation, so it runs in a
-      // transition (experimental.viewTransition).
+      // React transition, or the view transition aborts it.
       if (saved !== baseline) React.startTransition(() => router.refresh())
     })
   }
@@ -286,7 +286,7 @@ export function SettingsForm({
               key={`${line.id}-${attempt}`}
               id={line.id}
               role="alert"
-              className="text-destructive-text mb-2 text-xs"
+              className="text-destructive-text mb-2 text-sm"
             >
               {line.text}
             </p>

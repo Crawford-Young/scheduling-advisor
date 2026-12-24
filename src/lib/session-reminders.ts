@@ -1,5 +1,6 @@
 // In-app session reminders (cybond-specs#5, phase A): when an event's reminder
 // is due. Pure and client-safe; the server's due read applies it after SQL.
+import { z } from 'zod'
 import { REMIND_MINUTES_OPTIONS } from '@/lib/schemas/reminders'
 
 /** The longest lead time on offer: the due read looks no further ahead. */
@@ -26,6 +27,16 @@ export interface DueReminder {
   readonly startAt: string
   readonly endAt: string
 }
+
+/** What the browser accepts as an answer of the due read (`/api/reminders/due`). */
+export const dueRemindersSchema: z.ZodType<readonly DueReminder[]> = z.array(
+  z.object({
+    id: z.string(),
+    title: z.string(),
+    startAt: z.iso.datetime(),
+    endAt: z.iso.datetime(),
+  }),
+)
 
 /**
  * Whether `row`'s reminder shows at `now`: a pending, timed event (not all-day,

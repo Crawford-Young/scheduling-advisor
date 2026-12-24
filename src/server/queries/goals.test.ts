@@ -82,7 +82,7 @@ vi.mock('@/db/schema', () => {
     checkIns: table('checkIns', ['id', 'userId', 'eventId']),
     users: table('users', ['id', 'massUnit', 'distanceUnit']),
     goalSeriesLinks: table('goalSeriesLinks', ['goalId', 'userId', 'seriesId', 'promptMeasureId']),
-    eventSeries: table('eventSeries', ['id', 'userId', 'title']),
+    eventSeries: table('eventSeries', ['id', 'userId', 'title', 'mergedIntoId']),
     events: table('events', ['id', 'userId', 'seriesId', 'title', 'startAt', 'status']),
   }
 })
@@ -98,6 +98,8 @@ vi.mock('drizzle-orm', () => ({
   sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ sql: [...strings], values }),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+// The predicate itself runs on Postgres in tests/integration/measure-delete.pg.test.ts.
+vi.mock('@/server/goal-writes', () => ({ unusedMeasure: () => 'unused' }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 
 import { auth } from '@/auth'
@@ -113,6 +115,7 @@ import {
   getGoals,
   getLinkableSeries,
   getMeasureList,
+  getUnusedMeasures,
   getUnitPrefs,
 } from './goals'
 
@@ -217,10 +220,12 @@ describe('getGoals', () => {
     expect(links?.joins).toEqual([
       {
         table: 'eventSeries',
+        // A series merged into another is listed only as that one (cybond-specs#57).
         on: {
           and: [
             { eq: ['eventSeries.id', 'goalSeriesLinks.seriesId'] },
             { eq: ['eventSeries.userId', USER] },
+            { isNull: 'eventSeries.mergedIntoId' },
           ],
         },
       },
@@ -411,13 +416,15 @@ describe('getLinkableSeries', () => {
     expect(state.chains).toEqual([])
   })
 
-  it('lists the caller’s series, id and title only', async () => {
+  it('lists the caller’s series, id and title only, never one merged into another', async () => {
     const series = [{ id: 's-1', title: 'Run' }]
     queue('eventSeries', series)
     expect(await getLinkableSeries()).toEqual(series)
     expect(state.chains[0]).toMatchObject({
       table: 'eventSeries',
-      where: { eq: ['eventSeries.userId', USER] },
+      where: {
+        and: [{ eq: ['eventSeries.userId', USER] }, { isNull: 'eventSeries.mergedIntoId' }],
+      },
     })
   })
 })
@@ -505,6 +512,24 @@ describe('getMeasureList', () => {
     queue('measures', [MEASURE])
     expect(await getMeasureList()).toEqual([MEASURE])
     expectOwnerScoped()
+  })
+})
+
+describe('getUnusedMeasures', () => {
+  it('returns [] when signed out', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getUnusedMeasures()).toEqual([])
+    expect(state.chains).toEqual([])
+  })
+
+  it('lists the caller’s own unused measures by name', async () => {
+    queue('measures', [MEASURE])
+    expect(await getUnusedMeasures()).toEqual([MEASURE])
+    expect(state.chains[0]).toMatchObject({
+      table: 'measures',
+      where: { and: [{ eq: ['measures.userId', USER] }, 'unused'] },
+      orderBy: ['measures.name'],
+    })
   })
 })
 

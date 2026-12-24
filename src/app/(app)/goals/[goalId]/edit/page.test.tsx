@@ -160,6 +160,11 @@ describe('EditGoalPage', () => {
     )
   })
 
+  it('keeps the page at the builder width', async () => {
+    const { container } = await renderPage()
+    expect(container.querySelector('.max-w-3xl')).not.toBeNull()
+  })
+
   it('opens the builder in edit mode, filled in from the stored goal in the owner’s units', async () => {
     await renderPage()
     expect(screen.getByLabelText('Title')).toHaveValue('Run more')

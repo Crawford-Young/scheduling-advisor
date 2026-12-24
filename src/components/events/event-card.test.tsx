@@ -1,5 +1,5 @@
 import { renderToString } from 'react-dom/server'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
@@ -25,6 +25,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn() }))
+vi.mock('@/server/actions/series-merge', () => ({ undoSeriesMerge: vi.fn() }))
 
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
@@ -147,6 +148,32 @@ describe('EventCard — a series', () => {
   it('shows no "for:" line for a series linked to no goal', () => {
     renderCard(seriesTableRow({ goals: [] }))
     expect(card()).not.toHaveTextContent('for:')
+  })
+
+  it.each([
+    { usesGear: true, name: 'says where added gear goes on an undo of a series that uses gear' },
+    { usesGear: false, name: 'leaves gear out of the undo of a series that does not use it' },
+  ])('$name', async ({ usesGear }) => {
+    renderCard(
+      seriesTableRow({
+        series: seriesActionsRow({ title: 'Gym', usesGear }),
+        undoMergeId: 'merge-1',
+      }),
+    )
+    await userEvent.click(within(card()).getByRole('button', { name: 'Undo merge, Gym' }))
+    const confirm = await screen.findByRole('alertdialog')
+    const line = within(confirm).queryByText(/Gear you added to it moves to Other\./)
+    expect(line !== null).toBe(usesGear)
+  })
+
+  it('offers "Undo merge" on a series whose merge can still be undone, and on no other', () => {
+    renderCard(
+      seriesTableRow({ series: seriesActionsRow({ title: 'Gym' }), undoMergeId: 'merge-1' }),
+    )
+    expect(within(card()).getByRole('button', { name: 'Undo merge, Gym' })).toBeInTheDocument()
+    cleanup()
+    renderCard(seriesTableRow({ undoMergeId: null }))
+    expect(within(card()).queryByRole('button', { name: /Undo merge/ })).toBeNull()
   })
 
   it('leaves out "Next" when nothing is scheduled, and marks a fixed series', () => {
@@ -387,23 +414,28 @@ describe('EventCard — one entry at every width (#802)', () => {
     expect(screen.getAllByRole('button', { name: 'Edit event: Dentist' })).toHaveLength(1)
   })
 
+  it('fills the progress track with a step that shows on a card in both themes', () => {
+    renderCard(seriesTableRow())
+    expect(screen.getByRole('progressbar')).toHaveClass('bg-border')
+  })
+
   it.each([
     ['a series', seriesTableRow()],
     ['a one-off', eventTableRow()],
-  ])('lays %s out as one row from sm: title, timing, progress, switch, actions', (_, row) => {
+  ])('lays %s out as one row from lg: title, timing, progress, switch, actions', (_, row) => {
     renderCard(row)
-    expect(card()).toHaveClass('grid', 'sm:items-center')
+    expect(card()).toHaveClass('grid', 'lg:items-center')
     const title = within(card()).getByRole('heading').closest('[data-part]')
     const timing = card().querySelector('[data-part="meta"]')
     const progress = card().querySelector('[data-part="tracking"]')
     const toggle = screen.getByRole('switch').closest('[data-part]')
     const actions = card().querySelector('[data-part="actions"]')
-    expect(title).toHaveClass('sm:col-start-1', 'sm:row-start-1')
-    expect(timing).toHaveClass('sm:col-start-2', 'sm:row-start-1')
-    expect(progress).toHaveClass('sm:col-start-3', 'sm:row-start-1')
-    expect(toggle).toHaveClass('sm:col-start-4', 'sm:row-start-1')
+    expect(title).toHaveClass('lg:col-start-1', 'lg:row-start-1')
+    expect(timing).toHaveClass('lg:col-start-2', 'lg:row-start-1')
+    expect(progress).toHaveClass('lg:col-start-3', 'lg:row-start-1')
+    expect(toggle).toHaveClass('lg:col-start-4', 'lg:row-start-1')
     // A fixed actions column, so two and three buttons line up across rows.
-    expect(actions).toHaveClass('sm:col-start-5', 'sm:row-start-1', 'sm:w-33')
+    expect(actions).toHaveClass('lg:col-start-5', 'lg:row-start-1', 'lg:w-33')
   })
 })
 
