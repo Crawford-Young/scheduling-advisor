@@ -7,9 +7,14 @@ const mockInsertValues = vi.hoisted(() =>
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 
 const mockSelectLimit = vi.hoisted(() => vi.fn())
-// `for` is the "delete future" batch's lock on the series row (#447).
+// `for` is the "delete future" batch's lock on the series row (#447), `orderBy`
+// the start of the subquery a rule edit's sharing check locks its rows in.
 const mockSelectWhere = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ limit: mockSelectLimit, for: vi.fn(() => [{ id: 'locked-series' }]) }),
+  vi.fn().mockReturnValue({
+    limit: mockSelectLimit,
+    for: vi.fn(() => [{ id: 'locked-series' }]),
+    orderBy: () => ({ for: () => ({ as: () => ({ changed: 'changed', arrived: 'arrived' }) }) }),
+  }),
 )
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
@@ -83,6 +88,7 @@ vi.mock('@/db/schema', () => ({
 
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
@@ -91,12 +97,12 @@ vi.mock('drizzle-orm', () => ({
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   count: vi.fn(() => ({ op: 'count' })),
+  // `as` names a column of a subquery; hidden, so a fragment compares by its text and values.
   sql: Object.assign(
-    vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
-      op: 'sql',
-      text: strings.join('?'),
-      values,
-    })),
+    vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const fragment = { op: 'sql', text: strings.join('?'), values }
+      return Object.defineProperty(fragment, 'as', { value: () => fragment })
+    }),
     { raw: (text: string) => ({ op: 'raw', text }) },
   ),
 }))
@@ -1543,10 +1549,10 @@ describe('updateSeries', () => {
     expect(vi.mocked(gt).mock.calls).toContainEqual([events.startAt, expect.any(Date)])
     expect(mockInsert).toHaveBeenCalledWith(events)
     expect(mockInsertValues).toHaveBeenCalledWith(rebuilt)
-    // One batch: the series row, its commit point (#851), the DELETE, the
-    // INSERT. Nothing is written by generation.
+    // One batch: the series row, its commit point (#851), the check of the
+    // sharing read, the DELETE, the INSERT. Nothing is written by generation.
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
     expect(result).toEqual({ data: updatedRow })
   })
 

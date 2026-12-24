@@ -21,10 +21,15 @@ const SERIES_ROW_LOCK = vi.hoisted(() => [{ id: 'locked-series' }])
 const mockSelectFor = vi.hoisted(() => vi.fn())
 /** The rows a select awaited without `limit` answers (a rule edit's upcoming rows, cybond-specs#46). */
 const mockSelectRows = vi.hoisted(() => vi.fn())
+/** The rows a rule edit's sharing check locks in their order, as the subquery it reads them from. */
+const mockSelectOrderBy = vi.hoisted(() =>
+  vi.fn(() => ({ for: () => ({ as: () => ({ changed: 'changed', arrived: 'arrived' }) }) })),
+)
 /** A select's WHERE: limited, locked, or awaited as it stands. */
 const selectWhereResult = vi.hoisted(() => () => ({
   limit: mockSelectLimit,
   for: mockSelectFor,
+  orderBy: mockSelectOrderBy,
   then: (resolve: (rows: unknown) => unknown) => resolve(mockSelectRows()),
 }))
 const mockSelectWhere = vi.hoisted(() => vi.fn())
@@ -136,6 +141,7 @@ vi.mock('@/server/core/series-merge-sharing', () => ({
 
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
@@ -145,11 +151,14 @@ vi.mock('drizzle-orm', () => ({
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   count: vi.fn(() => ({ op: 'count' })),
-  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
-    op: 'sql',
-    text: strings.join('?'),
-    values,
-  })),
+  // `as` names a column of a subquery; hidden, so a fragment compares by its text and values.
+  sql: Object.assign(
+    vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const fragment = { op: 'sql', text: strings.join('?'), values }
+      return Object.defineProperty(fragment, 'as', { value: () => fragment })
+    }),
+    { raw: (text: string) => ({ op: 'raw', text }) },
+  ),
 }))
 
 import { and, or } from 'drizzle-orm'
@@ -850,9 +859,9 @@ describe('updateSeriesFor', () => {
     )
     expect(mockInsertValues).toHaveBeenCalledWith(rows)
     // The plan's reads come first; then one batch: series row, its commit
-    // point (#851), DELETE, INSERT.
+    // point (#851), the check of the sharing read, DELETE, INSERT.
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
     const order = [
       mockPlanSeriesGeneration,
       mockUpdateReturning,
@@ -2442,7 +2451,7 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
     await unfixingRuleEdit()
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
     const order = [
       mockDeleteWhere.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[1]!,
@@ -2550,8 +2559,8 @@ describe('updateSeriesFor: an earlier end detaches the checked-in rows past it (
     await endEarlier({}, { remindMinutesBefore: 10 })
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    // Series row, commit point, DELETE, the detach, the lead time's carry, INSERT.
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
+    // Series row, commit point, sharing check, DELETE, the detach, the lead time's carry, INSERT.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(7)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       seriesId: null,
       updatedAt: expect.any(Date),
@@ -2693,7 +2702,7 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
     await reminderRuleEdit(null, 10)
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
     const order = [
       mockDeleteWhere.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[1]!,
@@ -2825,7 +2834,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
     })
 
     expect(result).toHaveProperty('data')
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))

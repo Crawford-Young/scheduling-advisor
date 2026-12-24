@@ -361,7 +361,7 @@ describe('the rule change is one batch (#295)', () => {
 
     expect(result).toHaveProperty('data')
     const sent = proxy.calls.map((call) => shape(call.sql))
-    expect(sent).toHaveLength(7)
+    expect(sent).toHaveLength(8)
     expect(sent[0]).toMatch(/^select .* from "event_series" where /)
     // The rows the DELETE is about to remove, for the sharing set on them by hand.
     expect(sent[1]).toMatch(/^select .* from "events" where /)
@@ -376,11 +376,13 @@ describe('the rule change is one batch (#295)', () => {
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])
     expect(proxy.calls[4]!.params).toEqual([SERIES, USER])
-    expect(sent[5]).toMatch(/^delete from "events" where /)
-    expect(sent[6]).toMatch(/^insert into "events" /)
+    // The sharing the rebuilt rows were given, checked on the rows the DELETE takes.
+    expect(sent[5]).toMatch(/^select 1 \/ \(count\(\*\) .* from "events" where .* for update\) /)
+    expect(sent[6]).toMatch(/^delete from "events" where /)
+    expect(sent[7]).toMatch(/^insert into "events" /)
     // The stored mark is the plan's: where the rows inserted in the same batch end.
     expect(proxy.calls[3]!.params).toContain(PLANNED_MARK.toISOString())
-    expect(proxy.calls[6]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
+    expect(proxy.calls[7]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
   })
 
   // What the steps are and what still refuses the save is held on Postgres:
@@ -467,16 +469,22 @@ describe('the rule change is one batch (#295)', () => {
 
     const batch = proxy.calls.slice(proxy.calls.findIndex((call) => call.sql === BATCH) + 1)
     const sent = batch.map((call) => shape(call.sql))
-    expect(sent.map((sql) => sql.split(' ')[0])).toEqual(['update', 'select', 'delete', 'update'])
-    expect(sent[2]).toContain('"events"."id" not in (?)')
-    expect(batch[2]!.params).toContain(ROW)
-    expect(sent[3]).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
-    expect(sent[3]).toContain(
+    expect(sent.map((sql) => sql.split(' ')[0])).toEqual([
+      'update',
+      'select',
+      'select',
+      'delete',
+      'update',
+    ])
+    expect(sent[3]).toContain('"events"."id" not in (?)')
+    expect(batch[3]!.params).toContain(ROW)
+    expect(sent[4]).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
+    expect(sent[4]).toContain(
       '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
     )
     // Only a row the DELETE would have taken: one fixed or checked in since stays as it is.
-    expect(sent[3]).toContain(NO_CHECK_IN)
-    expect(batch[3]!.params).toEqual(expect.arrayContaining([ROW, '2026-01-05T10:35:00.000Z']))
+    expect(sent[4]).toContain(NO_CHECK_IN)
+    expect(batch[4]!.params).toEqual(expect.arrayContaining([ROW, '2026-01-05T10:35:00.000Z']))
   })
 
   it('with nothing to rebuild, the batch is the series row, its commit point and the DELETE', async () => {
@@ -791,6 +799,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'select 1',
       'delete from',
       'update "events"',
