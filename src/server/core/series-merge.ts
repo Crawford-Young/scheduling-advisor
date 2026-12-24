@@ -655,7 +655,7 @@ interface MadeAgain {
 }
 
 /**
- * `made` as its source plans it, no looser than a person set the session it
+ * `made` as its source plans it, no looser than a person set a session it
  * replaces (`replaced`). The merged series' own sharing on that row is not a
  * person's choice and does not go along, except where one may be hidden by it
  * (`mayHideCut`).
@@ -766,18 +766,16 @@ async function madeAgainFor(
       )
       .map((row) => row.id),
   )
-  const read = again.map(({ id }) => stateOf.get(id)!)
-  const rows = again.map(({ sourceId, startAt }, index) => {
+  const read = again.flatMap(({ replaces }) => replaces.map((id) => stateOf.get(id)!))
+  const rows = again.map(({ sourceId, startAt, replaces }) => {
     const { year, month, day } = zonedWallClock(target.timeZone ?? DEFAULT_TIME_ZONE, startAt)
-    return {
-      ...heldToReplaced(
-        slots.get(`${sourceId} ${startAt.getTime()}`)!,
-        read[index]!,
-        sharingOn(target, localWeekday(year, month, day)),
-        hidden.has(sourceId),
-      ),
-      id: randomUUID(),
-    }
+    const fromTarget = sharingOn(target, localWeekday(year, month, day))
+    // Held to each in turn, so it ends as strict as the strictest of them.
+    const held = replaces.reduce(
+      (made, id) => heldToReplaced(made, stateOf.get(id)!, fromTarget, hidden.has(sourceId)),
+      slots.get(`${sourceId} ${startAt.getTime()}`)!,
+    )
+    return { ...held, id: randomUUID() }
   })
   return { rows, read, handedBack }
 }

@@ -482,10 +482,18 @@ export interface MergeUndoSource {
   readonly slots: readonly Date[]
 }
 
+/** A session Undo writes for a source itself, in place of the rows it deletes at that start. */
+export interface MergeUndoSlot {
+  readonly sourceId: string
+  readonly startAt: Date
+  /** Every row deleted at that start: more than one where a person moved one exactly onto another. */
+  readonly replaces: readonly string[]
+}
+
 /** The rows Undo deletes that need more than their source's own generation to stand again. */
 export interface MergeUndoRemake {
-  /** Rows exactly on a slot up to their source's mark: it makes these again itself. */
-  readonly again: MergeUndoDelete[]
+  /** The slots up to their source's mark with a row exactly on them: Undo makes these itself. */
+  readonly again: MergeUndoSlot[]
   /** Rows a person moved off their slot: they go to their source as they stand. */
   readonly handedBack: MergeUndoDelete[]
 }
@@ -494,8 +502,9 @@ export interface MergeUndoRemake {
  * What Undo owes for the rows it deletes (`deletes`). A source generates only
  * past its own mark, and a rule edit while merged replaced the rows it had
  * made before it, so a slot up to the mark comes back only where a row stands
- * exactly on it: one a person deleted while merged stays gone. A slot that
- * already has a row going back (`kept`) is not made twice.
+ * exactly on it: one a person deleted while merged stays gone, unless another
+ * was moved exactly onto it. A slot that already has a row going back (`kept`)
+ * is not made twice.
  *
  * No row stores the slot it was moved from. While every slot past the marks
  * still has its row (`standing`), a moved one can only come from before them,
@@ -523,7 +532,12 @@ export function planUndoRemake(
     return isOnSlot(row) && at <= plans.get(row.sourceId)!.mark && !keptAt.has(at)
   })
   // One row a slot, also where a person moved a second one exactly onto it.
-  const again = [...new Map(due.map((row) => [row.startAt.getTime(), row])).values()]
+  const slotsDue = new Map(due.map((row) => [row.startAt.getTime(), row]))
+  const again = [...slotsDue].map(([at, { sourceId, startAt }]) => ({
+    sourceId,
+    startAt,
+    replaces: deletes.filter((row) => row.startAt.getTime() === at).map((row) => row.id),
+  }))
   const isLateSlotEmpty = [...plans.values()].some(({ late }) =>
     late.some((ms) => !standingAt.has(ms)),
   )

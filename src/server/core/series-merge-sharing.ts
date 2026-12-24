@@ -232,10 +232,11 @@ export function sourceSharingKept(
 }
 
 /**
- * Undo's events the merged series made and Undo keeps (`eventIds`: done,
- * checked in or past), once back on their sources and those have their
- * sharing: none has a sharing of its own from before, so each is held to its
- * source's, and ends no looser than the series it goes back to.
+ * The events the merge itself did not move that Undo leaves on the sources
+ * (`eventIds`: those the merged series made that are done, checked in, past or
+ * handed back, and the sessions Undo makes again), once the sources have their
+ * sharing: none has a sharing of its own from before the merge, so each is held
+ * to its source's, and ends no looser than the series it goes back to.
  */
 export function madeEventsHeld(userId: string, eventIds: readonly string[]): BatchItem<'pg'> {
   return db

@@ -1435,6 +1435,31 @@ describe('undoing a merge whose rule was edited and put back (cybond-specs#57)',
     expect((await sharingOf(back[1]!.id)).visibility).toBe('public')
   })
 
+  it.each([
+    ['another series’', TUESDAY, 1],
+    ['its own series’', MONDAY, 2],
+  ])('keeps a hidden session hidden where one was moved exactly onto %s', async (_n, day, nth) => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    const hidden = (await onWeekday(id, day))[nth]!
+    await editAlone(hidden.id, { visibility: 'private', descriptionVisible: false })
+    const slot = hidden.startAt!.getTime()
+    // Both ways round, so the answer never hangs on which of the two is read last.
+    const [before, after] = [(await onWeekday(id, MONDAY))[1]!, (await onWeekday(id, MONDAY))[3]!]
+    await moveTo(before.id, slot)
+    await moveTo(after.id, slot)
+    await editAlone(after.id, { locationVisible: false })
+
+    await undone(mergeId)
+
+    const back = [...(await eventsOf(push)), ...(await eventsOf(pull))]
+    const there = back.filter((row) => row.startAt!.getTime() === slot)
+    expect(await sharingOfEach(there)).toEqual([
+      { visibility: 'private', locationVisible: false, descriptionVisible: false },
+    ])
+  })
+
   it('writes nothing when a series’ own plan changed since it was read', async () => {
     const { push, pull } = await seedPair(OPEN, OPEN)
     const { mergeId, id } = await merged([push, pull])

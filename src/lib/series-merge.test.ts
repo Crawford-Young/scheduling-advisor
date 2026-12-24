@@ -528,16 +528,24 @@ describe('planUndoRemake', () => {
     const deletes = [row('a', at(2)), row('b', at(9)), row('c', at(16))]
 
     expect(planUndoRemake([push], deletes, { kept: [], standing: ALL })).toEqual({
-      again: deletes.slice(0, 2),
+      again: [
+        { sourceId: 'push', startAt: at(2), replaces: ['a'] },
+        { sourceId: 'push', startAt: at(9), replaces: ['b'] },
+      ],
       handedBack: [],
     })
   })
 
-  it('makes none where a row goes back on the slot, and one where two stand on it', () => {
-    const deletes = [row('a', at(2)), row('b', at(9)), row('twin', at(9))]
+  it('makes none where a row goes back on the slot, and one for all that stand on it', () => {
+    const deletes = [
+      row('a', at(2)),
+      row('other', at(9), 'pull'),
+      row('b', at(9)),
+      row('twin', at(9)),
+    ]
 
     expect(planUndoRemake([push], deletes, { kept: [at(2)], standing: ALL }).again).toEqual([
-      deletes[2],
+      { sourceId: 'push', startAt: at(9), replaces: ['other', 'b', 'twin'] },
     ])
   })
 
