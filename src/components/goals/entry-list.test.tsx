@@ -78,6 +78,12 @@ describe('EntryList', () => {
     expect(screen.queryByText(/Showing the newest/)).not.toBeInTheDocument()
   })
 
+  it('sets the amount and date in the mono face, not the note', () => {
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    expect(screen.getByText('6.21 mi').closest('p')).toHaveClass('font-mono')
+    expect(screen.getByText('Hills').closest('.font-mono')).toBeNull()
+  })
+
   it('says how many it shows when the log is longer', () => {
     render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={80} />)
     expect(screen.getByText('Showing the newest 2 of 80 entries.')).toBeInTheDocument()

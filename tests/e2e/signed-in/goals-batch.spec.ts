@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test } from '../support/test'
 import type { GoalTargetRow } from '@/server/goal-writes'
 import {
   addMeasureEntry,

@@ -4,6 +4,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { dropMarks } from '@/lib/edited-marks'
 import { logger } from '@/lib/logger'
 import { createEventSchema } from '@/lib/schemas/event'
 import { z } from 'zod'
@@ -79,7 +80,7 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
     fixed: event.fixed ?? false,
     remindMinutesBefore: event.remindMinutesBefore ?? null,
     // Strictly validated per row above; one invalid list rejects the batch.
-    details: event.details ?? [],
+    details: dropMarks(event.details ?? []),
   }))
 
   const inserted = await db.insert(events).values(rows).returning()

@@ -15,6 +15,7 @@ vi.mock('@upstash/redis', () => ({
   Redis: class {
     del = store.del
     eval = store.eval
+    set = () => Promise.resolve('OK')
   },
 }))
 // The real limiters of src/lib/redis.ts over a stand-in that records which
