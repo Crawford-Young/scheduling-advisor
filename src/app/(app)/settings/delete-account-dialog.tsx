@@ -105,11 +105,11 @@ interface MoneyLineProps {
   readonly credits: number
 }
 
-/** Shown only to someone who has, or may have, a subscription or credits. */
+/** Shown only to someone who has, or may have, a subscription or credits ("tokens" to people). */
 function MoneyLine({ subscription, credits }: MoneyLineProps): React.JSX.Element {
   const count = credits.toLocaleString('en-US')
   const lost =
-    credits === 1 ? 'Your 1 unused credit is lost. ' : `Your ${count} unused credits are lost. `
+    credits === 1 ? 'Your 1 unused token is lost. ' : `Your ${count} unused tokens are lost. `
   return (
     <p className="text-foreground">
       {SUBSCRIPTION_TEXT[subscription]}

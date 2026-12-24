@@ -69,21 +69,21 @@ describe('what the dialog says', () => {
     renderSection()
     const dialog = await openDialog()
     expect(dialog).toHaveAccessibleDescription(GOES)
-    expect(dialog).not.toHaveTextContent(/subscription|credit|refund|Google|@/)
+    expect(dialog).not.toHaveTextContent(/subscription|token|credit|refund|Google|@/)
   })
 
   it.each<[Partial<Props>, string]>([
     [{ subscription: 'active' }, SUBSCRIPTION],
     [
       { subscription: 'active', credits: 1200 },
-      `${SUBSCRIPTION} Your 1,200 unused credits are lost.`,
+      `${SUBSCRIPTION} Your 1,200 unused tokens are lost.`,
     ],
-    [{ credits: 1 }, 'Your 1 unused credit is lost.'],
+    [{ credits: 1 }, 'Your 1 unused token is lost.'],
     // A payment that failed, or a plan that ended: a customer, and no paid plan.
     [{ subscription: 'possible' }, ANY_SUBSCRIPTION],
     [
       { subscription: 'possible', credits: 5 },
-      `${ANY_SUBSCRIPTION} Your 5 unused credits are lost.`,
+      `${ANY_SUBSCRIPTION} Your 5 unused tokens are lost.`,
     ],
   ])('says what money is involved for %j', async (props, text) => {
     renderSection(props)
@@ -95,13 +95,13 @@ describe('what the dialog says', () => {
   it('says that events in a linked Google Calendar stay there', async () => {
     renderSection({ googleCalendarLinked: true, credits: 2 })
     expect(await openDialog()).toHaveAccessibleDescription(
-      `${GOES} ${GOOGLE_STAYS} Your 2 unused credits are lost. ${NO_REFUND}`,
+      `${GOES} ${GOOGLE_STAYS} Your 2 unused tokens are lost. ${NO_REFUND}`,
     )
   })
 
   it('says nothing of a balance below zero', async () => {
     renderSection({ credits: -3 })
-    expect(await openDialog()).not.toHaveTextContent(/credit/)
+    expect(await openDialog()).not.toHaveTextContent(/token|credit/)
   })
 
   it('has no accessibility violations, closed and open', async () => {

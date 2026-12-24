@@ -348,8 +348,8 @@ describe('SettingsPage', () => {
   const CUSTOMER = 'cus_1'
   it.each([
     ['starter', CUSTOMER, 0, /Your subscription ends now\. There's/],
-    ['pro', CUSTOMER, 40, /Your subscription ends now\. Your 40 unused credits are lost\./],
-    [null, null, 40, /undo this\.\s*Your 40 unused credits are lost\./],
+    ['pro', CUSTOMER, 40, /Your subscription ends now\. Your 40 unused tokens are lost\./],
+    [null, null, 40, /undo this\.\s*Your 40 unused tokens are lost\./],
     // A failed payment or an ended plan leaves the customer and no plan.
     [null, CUSTOMER, 0, /undo this\.\s*Any subscription you still have ends now\. There's/],
     // A plan that was given, not paid for, is no subscription.
