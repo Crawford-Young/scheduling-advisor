@@ -54,7 +54,7 @@ vi.mock('@/db', async () => {
 import { getTableColumns } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { eventSeries } from '@/db/schema'
-import { SERIES_CHANGED } from '@/lib/refusals'
+import { SERIES_CHANGED, SERIES_TIMES_UNCLEAR } from '@/lib/refusals'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { sharingOpensAsRead, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -333,6 +333,90 @@ describe('a rule change and the sessions it replaces', () => {
 
     expect(result).toEqual({ error: SERIES_CHANGED })
     expect(statements().slice(-1)).toEqual(['select 1 /'])
+  })
+
+  describe('with the plan’s pairing of the stored sessions', () => {
+    const DAY = '2026-1-6'
+    const MORNING = new Date('2026-01-06T15:00:00.000Z')
+    type Plan = Awaited<ReturnType<typeof planSeriesGeneration>>
+    type Session = NonNullable<Plan['pairing']>['unpaired'][number]
+
+    const session = (overrides: Partial<Session> = {}): Session => ({
+      id: STANDING_ID,
+      startAtMs: Date.parse('2026-01-07T03:00:00.000Z'),
+      slot: 0,
+      day: DAY,
+      deletable: true,
+      holdsTime: false,
+      ...overrides,
+    })
+
+    /** A stricter session of time `slot` titled `title`, on the planned day. */
+    const stricter = (slot: number, title: string) => [
+      [STANDING_ID, STANDING_START, 'private', true, true, [note(true)], slot, false, title],
+    ]
+
+    /** A plan of one 10:00 session titled "Gym", with `pairing`. */
+    function pairs(pairing: Partial<NonNullable<Plan['pairing']>>, plan: Partial<Plan> = {}): void {
+      vi.mocked(planSeriesGeneration).mockResolvedValue({
+        rows: [{ userId: USER, title: 'Gym', startAt: MORNING, seriesSlot: 0, ...SHARED }],
+        generatedThrough: NEXT_DAY,
+        pairing: { byStart: new Map(), unpaired: [], unclear: false, ...pairing },
+        ...plan,
+      } as Plan)
+    }
+
+    async function insertedLevels(): Promise<readonly unknown[]> {
+      await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
+      const { params } = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
+      return params.filter((value) => value === 'private' || value === 'friends')
+    }
+
+    it('refuses the save and writes nothing when the times are unclear', async () => {
+      proxy.respond = answers([])
+      pairs({ unclear: true })
+      expect(await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })).toEqual({
+        error: SERIES_TIMES_UNCLEAR,
+      })
+      expect(proxy.calls.filter(({ sql }) => !sql.startsWith('select'))).toEqual([])
+    })
+
+    it.each([
+      { name: 'one the rebuild removes hands it on', unpaired: session({ slot: 4 }), slot: 4 },
+      {
+        name: 'one that stays, of a time removed earlier, does not',
+        unpaired: session({ slot: 4, deletable: false }),
+        slot: 4,
+        level: 'friends',
+      },
+    ])(
+      'a stricter session left without a time: $name',
+      async ({ unpaired, slot, level = 'private' }) => {
+        proxy.respond = answers(stricter(slot, 'Evening'))
+        pairs({ unpaired: [unpaired] })
+        expect(await insertedLevels()).toEqual([level])
+      },
+    )
+
+    it.each([
+      { name: 'the title of the planned one', title: 'Gym', level: 'private' },
+      { name: 'another', title: 'Evening', level: 'friends' },
+    ])('a stricter session paired with another time, titled $name', async ({ title, level }) => {
+      proxy.respond = answers(stricter(4, title))
+      pairs({ byStart: new Map([[1, session({ slot: 4 })]]) })
+      expect(await insertedLevels()).toEqual([level])
+    })
+
+    it('gives a session that stays the number of the time it now has, after every other write', async () => {
+      proxy.respond = answers([])
+      pairs({}, { renumbered: [{ id: STANDING_ID, slot: 3 }] })
+      await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
+      const last = proxy.calls.at(-1)!
+      expect(last.sql).toBe(
+        'update "events" set "series_slot" = ? where ("events"."id" = ? and "events"."user_id" = ? and "events"."series_id" = ?)',
+      )
+      expect(last.params).toEqual([3, STANDING_ID, USER, SERIES])
+    })
   })
 
   it('checks for a row that moved there when none stands on a planned day, and nothing with none planned', async () => {

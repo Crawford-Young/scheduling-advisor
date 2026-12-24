@@ -3,6 +3,7 @@ import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import { sessionAtStart } from '@/lib/series-match'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 
 // A plain server-only module, never 'use server' and never client-reachable:
@@ -44,12 +45,14 @@ function mayBeReminded(row: PlannedRow, now: Date): boolean {
 /**
  * Which planned rows a rebuild writes over the stored row it would have removed,
  * and which it inserts (cybond-specs#5). A series' row at the same start with the
- * same lead keeps its id: one of the same time of day (`seriesSlot`), else one of
- * a time in `removedSlots`, which this rebuild takes away, never one of another
- * time that stays, a session of its own (cybond-specs#58). It keeps its id, and so its `reminder_sent_at`: a reminder already
- * pushed does not go out again, its notification still opens the session, and a
- * send under way can still release its claim by id. The stamp is never read into
- * the plan, so a claim landing before the batch is kept like an earlier one.
+ * same lead stays the same row, matched as the plan pairs them (`sessionAtStart`):
+ * one of the same time of day (`seriesSlot`), else one of a time in
+ * `rebuiltSlots`, which takes the planned one's number, never one of a time the
+ * rebuild leaves alone (cybond-specs#58). It keeps its id, and so its
+ * `reminder_sent_at`: a reminder already pushed does not go out again, its
+ * notification still opens the session, and a send under way can still release
+ * its claim by id. The stamp is never read into the plan, so a claim landing
+ * before the batch is kept like an earlier one.
  *
  * Only rows whose reminder may have gone out are looked up: none, no read.
  * `among` says whose rows. It leaves out a row the caller's own batch moves or
@@ -66,7 +69,7 @@ export async function keepRemindedRows(
   rows: readonly PlannedRow[],
   among: SQL | undefined,
   now: Date,
-  removedSlots: ReadonlySet<number> = new Set(),
+  rebuiltSlots: ReadonlySet<number> = new Set(),
 ): Promise<RowSplit> {
   const starts = rows.flatMap((row) =>
     row.startAt && mayBeReminded(row, now) ? [row.startAt] : [],
@@ -91,12 +94,18 @@ export async function keepRemindedRows(
     // A row with no lead is never matched: the calendar sync's own (an RDATE, an
     // override) carries the id its link names, so it must be inserted.
     const slot = row.seriesSlot ?? BASE_SLOT
+    const startAtMs = row.startAt?.getTime() ?? 0
     const there = mayBeReminded(row, now)
-      ? stored.filter((old) => !taken.has(old.id) && slotKey(old) === slotKey(row))
+      ? stored
+          .filter(
+            (old) =>
+              !taken.has(old.id) &&
+              slotKey(old) === slotKey(row) &&
+              (old.seriesSlot === slot || rebuiltSlots.has(old.seriesSlot)),
+          )
+          .map((old) => ({ id: old.id, slot: old.seriesSlot, startAtMs }))
       : []
-    const match =
-      there.find((old) => old.seriesSlot === slot) ??
-      there.find((old) => removedSlots.has(old.seriesSlot))
+    const match = sessionAtStart(there, { slot, startAtMs })
     if (match === undefined) {
       inserts.push(row)
       continue

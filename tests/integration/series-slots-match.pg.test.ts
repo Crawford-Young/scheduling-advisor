@@ -1,0 +1,320 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Which stored session belongs to which time when a save changes the times of a
+// series with several a day (cybond-specs#58, docs/agents/series-and-habits.md,
+// "Pairing"), against a real Postgres: the save, then the rows, their sharing
+// and the reminder sender's own claim. Only `next/cache` and `server-only` are
+// mocked, and the clock stands still.
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+
+import { and, asc, eq } from 'drizzle-orm'
+import { db } from '@/db'
+import { calendarPrefs, checkIns, events, eventSeries, pushSubscriptions, users } from '@/db/schema'
+import { SERIES_TIMES_CHANGED, SERIES_TIMES_UNCLEAR } from '@/lib/refusals'
+import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { claimDueReminders } from '@/server/cron/reminder-claims'
+import { resetDatabase } from '../e2e/support/database'
+import { justBefore, restoreFetch } from './support/race'
+
+const OWNER = '58100000-0000-4000-8000-000000000058'
+const MONDAY = 1
+const WEDNESDAY = 3
+const HOUR = 60
+const NINE = 9 * HOUR
+const SIX_PM = 18 * HOUR
+const SEVEN_PM = 19 * HOUR
+const LENGTH = 30
+const LEAD = 60
+/** A Sunday: the first Monday and Wednesday are the next days. */
+const SUNDAY = new Date('2027-02-28T12:00:00Z')
+const MON = '2027-03-01'
+const WED = '2027-03-03'
+const REMINDED_AT = new Date(`${MON}T08:30:00Z`)
+const NOON = new Date(`${MON}T12:00:00Z`)
+
+const morning = { startMinutes: NINE, durationMin: LENGTH }
+const evening = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH, title: 'Evening' }
+
+function at(day: string, minutes: number): Date {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + minutes * 60_000)
+}
+
+beforeAll(async () => {
+  await resetDatabase()
+})
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: SUNDAY })
+  await db.delete(users)
+  await db
+    .insert(users)
+    .values({ id: OWNER, email: 'pg-581@example.test', name: 'Owner', timezone: 'UTC' })
+  await db.insert(calendarPrefs).values({ userId: OWNER, remindersEnabled: true })
+  await db
+    .insert(pushSubscriptions)
+    .values({ userId: OWNER, endpoint: 'https://push.test/581', p256dh: 'p', auth: 'a' })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  restoreFetch()
+})
+
+/** Mondays and Wednesdays at 09:00 and 18:00, shared with friends, reminded an hour before. */
+async function seed(): Promise<string> {
+  const created = await createSeriesFor(OWNER, {
+    title: 'Stretch',
+    freq: 'weekly',
+    weekdays: [MONDAY, WEDNESDAY],
+    ...morning,
+    timeZone: 'UTC',
+    remindMinutesBefore: LEAD,
+    visibility: 'friends',
+    slots: [evening],
+  })
+  if (!('data' in created)) throw new Error('the series was not created')
+  return created.data.id
+}
+
+async function save(id: string, fields: object): Promise<unknown> {
+  const [row] = await db
+    .select({ slots: eventSeries.slots })
+    .from(eventSeries)
+    .where(eq(eventSeries.id, id))
+  const result = await updateSeriesFor(OWNER, { id, expectedSlots: row!.slots, ...fields })
+  return 'error' in result ? result.error : null
+}
+
+async function dayRows(id: string, day: string) {
+  const rows = await db
+    .select()
+    .from(events)
+    .where(and(eq(events.seriesId, id), eq(events.userId, OWNER)))
+    .orderBy(asc(events.startAt), asc(events.seriesSlot))
+  return rows.filter(({ startAt }) => startAt!.toISOString().startsWith(day))
+}
+
+/** The day's sessions as "HH:MM #slot title level". */
+async function day(id: string, key: string): Promise<string[]> {
+  return (await dayRows(id, key)).map(
+    ({ startAt, seriesSlot, title, visibility }) =>
+      `${startAt!.toISOString().slice(11, 16)} #${seriesSlot} ${title} ${visibility}`,
+  )
+}
+
+async function rowAt(id: string, key: string, minutes: number) {
+  return (await dayRows(id, key)).find(({ startAt }) => +startAt! === +at(key, minutes))!
+}
+
+async function setRow(id: string, key: string, minutes: number, set: object): Promise<string> {
+  const row = await rowAt(id, key, minutes)
+  await db.update(events).set(set).where(eq(events.id, row.id))
+  return row.id
+}
+
+const swapped = {
+  startMinutes: SIX_PM,
+  slots: [{ ...evening, startMinutes: NINE }],
+}
+
+describe('a reminder already sent', () => {
+  it.each([
+    ['the two times swap', swapped],
+    [
+      'the evening leaves Monday and a new time takes its start',
+      {
+        startMinutes: SEVEN_PM,
+        slots: [
+          { ...evening, weekdays: [WEDNESDAY] },
+          { slot: 2, startMinutes: NINE, durationMin: LENGTH, weekdays: [MONDAY] },
+        ],
+      },
+    ],
+  ])('is not sent again when %s', async (_what, fields) => {
+    const id = await seed()
+    vi.setSystemTime(REMINDED_AT)
+    const [sent, ...more] = await claimDueReminders(REMINDED_AT)
+    expect(sent?.startAt).toEqual(at(MON, NINE))
+    expect(more).toEqual([])
+
+    expect(await save(id, fields)).toBeNull()
+
+    const nine = (await dayRows(id, MON)).filter(({ startAt }) => +startAt! === +at(MON, NINE))
+    expect(nine.map((row) => row.id)).toEqual([sent!.id])
+    expect(await claimDueReminders(new Date(+REMINDED_AT + 60_000))).toEqual([])
+  })
+
+  it('is not sent again when the evening leaves Monday for a new time at its start', async () => {
+    const id = await seed()
+    const now = at(MON, SIX_PM - LENGTH)
+    vi.setSystemTime(now)
+    expect(await claimDueReminders(now)).toHaveLength(1)
+
+    const late = { slot: 2, startMinutes: SIX_PM, durationMin: LENGTH, weekdays: [MONDAY] }
+    expect(await save(id, { slots: [{ ...evening, weekdays: [WEDNESDAY] }, late] })).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '18:00 #2 Stretch friends'])
+    expect(await claimDueReminders(new Date(+now + 60_000))).toEqual([])
+  })
+})
+
+describe('sharing a person made stricter', () => {
+  it('passes from a session whose time leaves the day to the time added there', async () => {
+    const id = await seed()
+    await setRow(id, MON, SIX_PM, { visibility: 'private' })
+
+    const later = { slot: 2, startMinutes: SEVEN_PM, durationMin: LENGTH, weekdays: [MONDAY] }
+    expect(await save(id, { slots: [{ ...evening, weekdays: [WEDNESDAY] }, later] })).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '19:00 #2 Stretch private'])
+    expect(await day(id, WED)).toEqual(['09:00 #0 Stretch friends', '18:00 #1 Evening friends'])
+  })
+
+  it('passes from a session whose time an earlier save removed', async () => {
+    const id = await seed()
+    const left = await setRow(id, MON, SIX_PM, { fixed: true, visibility: 'private' })
+    expect(await save(id, { slots: [] })).toBeNull()
+    await db.update(events).set({ fixed: false }).where(eq(events.id, left))
+
+    expect(await save(id, { slots: [{ ...evening, startMinutes: SEVEN_PM }] })).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '19:00 #2 Evening private'])
+  })
+
+  it('holds for the title and for the start when two times swap', async () => {
+    const id = await seed()
+    await setRow(id, MON, SIX_PM, { visibility: 'private' })
+
+    expect(await save(id, swapped)).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #1 Evening private', '18:00 #0 Stretch private'])
+    expect(await day(id, WED)).toEqual(['09:00 #1 Evening friends', '18:00 #0 Stretch friends'])
+  })
+})
+
+describe('a stricter session that moves while the save is on its way', () => {
+  /** Saves `fields` while Wednesday's private evening lands on Monday at `minutes`. */
+  async function raced(fields: object, minutes: number) {
+    const id = await seed()
+    const moving = await setRow(id, WED, SIX_PM, { visibility: 'private' })
+    await db.delete(events).where(eq(events.startAt, at(MON, SIX_PM)))
+    const ran = justBefore('update "event_series"', () =>
+      db
+        .update(events)
+        .set({ startAt: at(MON, minutes), endAt: at(MON, minutes + LENGTH) })
+        .where(eq(events.id, moving)),
+    )
+    const answer = await save(id, fields)
+    expect(ran()).toBe(true)
+    return { id, answer }
+  }
+
+  it.each([
+    ['its time removed by the save', { startMinutes: SEVEN_PM, slots: [] }, SIX_PM],
+    [
+      'its time no longer on that day',
+      { startMinutes: SEVEN_PM, slots: [{ ...evening, weekdays: [WEDNESDAY] }] },
+      SIX_PM,
+    ],
+    [
+      'onto the start planned for another time',
+      { startMinutes: SEVEN_PM, slots: [evening] },
+      SEVEN_PM,
+    ],
+  ])('refuses the save: %s', async (_what, fields, minutes) => {
+    const { id, answer } = await raced(fields, minutes)
+
+    expect(answer).toBe(SERIES_TIMES_CHANGED)
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    expect(series).toMatchObject({ startMinutes: NINE, slots: [evening] })
+    expect((await day(id, MON))[0]).toBe('09:00 #0 Stretch friends')
+  })
+})
+
+describe('sessions a save cannot delete', () => {
+  it('leaves this evening’s session when the times swap after the morning', async () => {
+    const id = await seed()
+    vi.setSystemTime(NOON)
+    expect(await save(id, swapped)).toBeNull()
+    expect(await day(id, MON)).toEqual(['09:00 #1 Stretch friends', '18:00 #0 Stretch friends'])
+  })
+
+  it('leaves this evening’s session when the evening goes and the series moves to it', async () => {
+    const id = await seed()
+    vi.setSystemTime(NOON)
+    expect(await save(id, { startMinutes: SIX_PM, slots: [] })).toBeNull()
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '18:00 #0 Stretch friends'])
+  })
+
+  it.each([
+    ['morning', NINE, '09:00 #1 Stretch friends', '18:00 #0 Stretch friends'],
+    ['evening', SIX_PM, '09:00 #1 Evening friends', '18:00 #0 Evening friends'],
+  ])('keeps both sessions of a swap when the %s is Fixed', async (_which, start, first, second) => {
+    const id = await seed()
+    const fixed = await setRow(id, MON, start, { fixed: true })
+    expect(await save(id, swapped)).toBeNull()
+    expect(await day(id, MON)).toEqual([first, second])
+    expect((await dayRows(id, MON)).find((row) => row.id === fixed)).toMatchObject({
+      startAt: at(MON, start),
+      fixed: true,
+    })
+  })
+
+  it('makes one session at a start added again, once the one left there is not Fixed', async () => {
+    const id = await seed()
+    const left = await setRow(id, MON, SIX_PM, { fixed: true })
+    expect(await save(id, { slots: [] })).toBeNull()
+    await db.update(events).set({ fixed: false }).where(eq(events.id, left))
+    expect(await save(id, { slots: [evening] })).toBeNull()
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '18:00 #2 Evening friends'])
+  })
+
+  it('makes no second one at a start added again while the one left there is Fixed', async () => {
+    const id = await seed()
+    const left = await setRow(id, MON, SIX_PM, { fixed: true })
+    expect(await save(id, { slots: [] })).toBeNull()
+    expect(await save(id, { slots: [evening] })).toBeNull()
+    const rows = await dayRows(id, MON)
+    expect(rows.map((row) => [row.id === left, row.seriesSlot])).toEqual([
+      [false, 0],
+      [true, 2],
+    ])
+  })
+
+  it('makes this evening’s session when one save removes the morning and moves the evening', async () => {
+    const id = await seed()
+    vi.setSystemTime(NOON)
+    expect(await save(id, { startMinutes: SEVEN_PM, title: 'Evening', slots: [] })).toBeNull()
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '19:00 #0 Evening friends'])
+  })
+
+  it('makes no second session for a moved time whose session is checked in', async () => {
+    const id = await seed()
+    const { id: done } = await rowAt(id, MON, SIX_PM)
+    await db
+      .insert(checkIns)
+      .values({ userId: OWNER, eventId: done, occurredAt: new Date(), results: [] })
+    expect(await save(id, { slots: [{ ...evening, startMinutes: SEVEN_PM }] })).toBeNull()
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '18:00 #1 Evening friends'])
+    expect(await day(id, WED)).toEqual(['09:00 #0 Stretch friends', '19:00 #1 Evening friends'])
+  })
+
+  it('refuses a save that leaves one session to stand for either of two times', async () => {
+    const id = await seed()
+    const third = { slot: 2, startMinutes: 21 * HOUR, durationMin: LENGTH, title: 'Late' }
+    expect(await save(id, { slots: [evening, third] })).toBeNull()
+    await setRow(id, WED, NINE, { fixed: true })
+    await setRow(id, WED, SIX_PM, { fixed: true })
+    const before = await day(id, WED)
+
+    const moved = {
+      startMinutes: NINE + HOUR,
+      slots: [{ ...evening, startMinutes: SEVEN_PM }],
+    }
+    expect(await save(id, moved)).toBe(SERIES_TIMES_UNCLEAR)
+    expect(await day(id, WED)).toEqual(before)
+  })
+})

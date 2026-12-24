@@ -8,7 +8,7 @@
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SeriesSlot } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { daySlots, variantAt, type DaySlot } from '@/lib/series-slots'
+import { daySlots, variantAt, type DaySlot, type SlotTimes } from '@/lib/series-slots'
 
 const DAYS_PER_WEEK = 7
 const HOURS_PER_DAY = 24
@@ -544,14 +544,19 @@ function daySlotKey(dayKey: string, slot: number): string {
 
 // The slot of its local day a kept occurrence holds, as a `daySlotKey`.
 function heldSlotKey(series: GenerationSeries, timeZone: string, kept: KeptSlotStart): string {
-  const clock = zonedWallClock(timeZone, kept.startAt)
-  if (kept.slot !== null) return daySlotKey(localDayKey(clock), kept.slot)
+  const slot = kept.slot ?? nearestSlot(series, timeZone, kept.startAt)
+  return daySlotKey(localDayKey(zonedWallClock(timeZone, kept.startAt)), slot)
+}
+
+/** The number of the series' time that starts nearest to `startAt` on its local day. */
+export function nearestSlot(series: SlotTimes, timeZone: string, startAt: Date): number {
+  const clock = zonedWallClock(timeZone, startAt)
   const minutes = clock.hour * MINUTES_PER_HOUR + clock.minute
   const away = ({ startMinutes }: DaySlot): number => Math.abs(startMinutes - minutes)
   const nearest = daySlots(series, localWeekday(clock.year, clock.month, clock.day)).reduce(
     (best, entry) => (away(entry) < away(best) ? entry : best),
   )
-  return daySlotKey(localDayKey(clock), nearest.slot)
+  return nearest.slot
 }
 
 /**

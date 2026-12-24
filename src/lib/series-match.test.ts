@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest'
+import {
+  pairSessions,
+  sessionAtStart,
+  type PlannedTime,
+  type SessionPairing,
+  type StoredSession,
+} from './series-match'
+
+const MONDAY = '2027-3-1'
+const WEDNESDAY = '2027-3-3'
+
+function time(startAtMs: number, slot: number, more: Partial<PlannedTime> = {}): PlannedTime {
+  return { startAtMs, slot, day: MONDAY, past: false, ...more }
+}
+
+function session(
+  id: string,
+  startAtMs: number,
+  slot: number,
+  more: Partial<StoredSession> = {},
+): StoredSession {
+  return { id, startAtMs, slot, day: MONDAY, deletable: true, holdsTime: true, ...more }
+}
+
+const stays = { deletable: false }
+
+/** The pairs as "start: id", in the order of the starts. */
+function pairs({ byStart }: SessionPairing): string[] {
+  return [...byStart].sort(([a], [b]) => a - b).map(([startAtMs, { id }]) => `${startAtMs}: ${id}`)
+}
+
+function left({ unpaired }: SessionPairing): string[] {
+  return unpaired.map(({ id }) => id)
+}
+
+describe('sessionAtStart', () => {
+  it('takes the one of the same slot, then one that stays, then any there', () => {
+    const own = session('own', 9, 0)
+    const other = session('other', 9, 1)
+    const staying = session('staying', 9, 2, stays)
+    expect(sessionAtStart([other, staying, own], time(9, 0))).toBe(own)
+    expect(sessionAtStart([other, staying], time(9, 0))).toBe(staying)
+    expect(sessionAtStart([other], time(9, 0))).toBe(other)
+    expect(sessionAtStart([other], time(10, 0))).toBeUndefined()
+  })
+})
+
+describe('pairSessions', () => {
+  it('pairs by the start before the slot, so two times that swap keep their starts', () => {
+    const result = pairSessions(
+      [time(9, 1), time(18, 0)],
+      [session('nine', 9, 0), session('six', 18, 1)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['9: nine', '18: six'])
+    expect(result).toMatchObject({ unpaired: [], unclear: false })
+  })
+
+  it('pairs a moved time with the session of its slot, on its own day alone', () => {
+    const result = pairSessions(
+      [time(10, 0), time(110, 0, { day: WEDNESDAY })],
+      [session('monday', 9, 0), session('evening', 18, 1)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['10: monday'])
+    expect(left(result)).toEqual(['evening'])
+  })
+
+  it('leaves a session on a day with no time unpaired', () => {
+    const away = session('away', 9, 0, { day: WEDNESDAY })
+    expect(left(pairSessions([time(9, 0)], [away], true))).toEqual(['away'])
+  })
+
+  it('pairs a moved time with the deletable session of its slot before one that stays', () => {
+    const result = pairSessions(
+      [time(10, 0)],
+      [session('fixed', 8, 0, stays), session('open', 9, 0)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['10: open'])
+    expect(left(result)).toEqual(['fixed'])
+  })
+
+  it('lets a session that stays hold its moved time when every other has one', () => {
+    const result = pairSessions(
+      [time(10, 0), time(18, 1)],
+      [session('fixed', 9, 0, stays), session('six', 18, 1)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['10: fixed', '18: six'])
+  })
+
+  it('gives that time to a deletable session that would go without one', () => {
+    const result = pairSessions(
+      [time(19, 0)],
+      [session('begun', 9, 0, stays), session('six', 18, 1)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['19: six'])
+    expect(left(result)).toEqual(['begun'])
+    expect(result.unclear).toBe(false)
+  })
+
+  it('is unclear when either of two such times could be given up', () => {
+    const result = pairSessions(
+      [time(10, 0), time(19, 1)],
+      [session('a', 9, 0, stays), session('b', 18, 1, stays), session('late', 21, 2)],
+      true,
+    )
+    expect(result.unclear).toBe(true)
+  })
+
+  it('leaves a time already begun with the session that stays', () => {
+    const result = pairSessions(
+      [time(8, 0, { past: true })],
+      [session('open', 18, 0), session('begun', 9, 0, stays)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['8: begun'])
+    expect(left(result)).toEqual(['open'])
+  })
+
+  it('gives no time to a session whose own was removed', () => {
+    const result = pairSessions([time(9, 0)], [session('fixed', 18, 1, stays)], true)
+    expect(pairs(result)).toEqual([])
+    expect(left(result)).toEqual(['fixed'])
+  })
+
+  it('with one time a day, the session that stays holds it and gives it to none', () => {
+    const result = pairSessions(
+      [time(10, 0)],
+      [session('open', 9, 0), session('fixed', 12, 0, stays)],
+      false,
+    )
+    expect(pairs(result)).toEqual(['10: fixed'])
+    expect(left(result)).toEqual(['open'])
+  })
+
+  it('a session that holds its start alone takes no moved time', () => {
+    const checkedIn = session('checked in', 9, 0, { deletable: false, holdsTime: false })
+    expect(pairs(pairSessions([time(9, 0)], [checkedIn], false))).toEqual(['9: checked in'])
+    expect(pairs(pairSessions([time(10, 0)], [checkedIn], false))).toEqual([])
+  })
+})

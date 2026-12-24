@@ -1432,3 +1432,142 @@ describe('planSeriesGeneration: several times a day', () => {
     expect(planned(plan.rows)).toEqual([['18:00', 1]])
   })
 })
+
+// Which stored session has which time is `pairSessions` (src/lib/series-match.ts);
+// here, what the plan of a rebuild does with the answer (cybond-specs#58).
+describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const monday = new Date('2026-01-05T00:00:00.000Z')
+  const day = { from: monday, to: new Date('2026-01-06T00:00:00.000Z') }
+  const series = makeSeriesRow({ slots: [{ slot: 1, startMinutes: 1080, durationMin: 30 }] })
+  const rebuild = {
+    skipFixedDays: true,
+    skipStartedDay: true,
+    replacing: { after: monday, keepFixed: true },
+  }
+  const at = (time: string): Date => new Date(`2026-01-05T${time}:00.000Z`)
+  const planned = (rows: readonly { startAt?: Date | null; seriesSlot?: number }[]): unknown[] =>
+    rows.map((row) => [row.startAt!.toISOString().slice(11, 16), row.seriesSlot])
+
+  function session(id: string, time: string, overrides: object = {}): object {
+    return {
+      id,
+      seriesId: 'series-1',
+      seriesSlot: 0,
+      startAt: at(time),
+      endAt: null,
+      allDay: false,
+      fixed: false,
+      status: 'pending',
+      checkedIn: false,
+      ...overrides,
+    }
+  }
+
+  function stored(rows: readonly object[], started: readonly object[] = []): void {
+    mockSelectWhere.mockResolvedValueOnce([...rows]).mockResolvedValueOnce([...started])
+  }
+
+  it('renumbers a kept session that stands where another time now runs', async () => {
+    stored([session('kept', '18:00', { status: 'completed' })])
+    const plan = await planSeriesGeneration(series, monday, day, rebuild)
+    expect(planned(plan.rows)).toEqual([['10:00', 0]])
+    expect(plan.renumbered).toEqual([{ id: 'kept', slot: 1 }])
+  })
+
+  it('does not renumber a kept session of a merged series', async () => {
+    stored([
+      session('merged', '18:00', { seriesId: 'merged-away', status: 'completed' }),
+      session('own', '10:00', { fixed: true }),
+    ])
+    const plan = await planSeriesGeneration(series, monday, day, rebuild)
+    expect(planned(plan.rows)).toEqual([])
+    expect(plan.renumbered).toEqual([])
+  })
+
+  it('pairs a session already begun with the time of its number, begun too', async () => {
+    const now = at('10:30')
+    stored([], [session('begun', '10:00')])
+    const plan = await planSeriesGeneration(series, now, { from: now, to: day.to }, rebuild)
+    expect(planned(plan.rows)).toEqual([['18:00', 1]])
+    expect(plan.pairing!.byStart.get(at('10:00').getTime())?.id).toBe('begun')
+  })
+
+  it('holds the instant of a completed all-day session, and none of one it removes', async () => {
+    stored([
+      session('done', '10:00', { allDay: true, status: 'completed' }),
+      session('gone', '18:00', { allDay: true }),
+    ])
+    const plan = await planSeriesGeneration(series, monday, day, rebuild)
+    expect(planned(plan.rows)).toEqual([['18:00', 1]])
+  })
+
+  it('leaves the session the edit moves out of the pairing', async () => {
+    stored([session('moved', '10:00')])
+    const plan = await planSeriesGeneration(series, monday, day, {
+      ...rebuild,
+      replacing: { ...rebuild.replacing, movedId: 'moved' },
+    })
+    expect(plan.pairing).toMatchObject({ unpaired: [] })
+    expect(plan.pairing!.byStart.size).toBe(0)
+    expect(planned(plan.rows)).toEqual([
+      ['10:00', 0],
+      ['18:00', 1],
+    ])
+  })
+
+  it('makes no second row where a completed session the edit moves stands', async () => {
+    stored([session('moved', '10:00', { status: 'completed' })])
+    const plan = await planSeriesGeneration(series, monday, day, {
+      ...rebuild,
+      replacing: { ...rebuild.replacing, movedId: 'moved' },
+    })
+    expect(planned(plan.rows)).toEqual([['18:00', 1]])
+  })
+
+  describe('of one time alone (onlySlots)', () => {
+    const base = { ...rebuild, onlySlots: [0] }
+
+    it('leaves the sessions of the other times out', async () => {
+      stored([session('morning', '10:00'), session('evening', '18:00', { seriesSlot: 1 })])
+      const plan = await planSeriesGeneration(series, monday, day, base)
+      expect(planned(plan.rows)).toEqual([['10:00', 0]])
+      expect(plan.pairing).toMatchObject({ unpaired: [], unclear: false })
+    })
+
+    it('gives the time a kept session of another, and makes that one’s own again', async () => {
+      stored([session('kept', '10:00', { seriesSlot: 1, fixed: true })])
+      const plan = await planSeriesGeneration(series, monday, day, base)
+      expect(planned(plan.rows)).toEqual([['18:00', 1]])
+      expect(plan.renumbered).toEqual([{ id: 'kept', slot: 0 }])
+    })
+
+    it('makes none of the other time where it has a session that day still', async () => {
+      stored([
+        session('kept', '10:00', { seriesSlot: 1, fixed: true }),
+        session('evening', '18:00', { seriesSlot: 1 }),
+      ])
+      const plan = await planSeriesGeneration(series, monday, day, base)
+      expect(planned(plan.rows)).toEqual([])
+    })
+
+    it('makes none of the other time where a session that stays stands', async () => {
+      stored([
+        session('kept', '10:00', { seriesSlot: 1, fixed: true }),
+        session('there', '18:00', { fixed: true }),
+      ])
+      const plan = await planSeriesGeneration(series, monday, day, base)
+      expect(planned(plan.rows)).toEqual([])
+    })
+
+    it('makes no row at a start where the other time has a session that stays beside its own', async () => {
+      stored([
+        session('kept', '10:00', { seriesSlot: 1, fixed: true }),
+        session('morning', '10:00'),
+      ])
+      const plan = await planSeriesGeneration(series, monday, day, base)
+      expect(planned(plan.rows)).toEqual([])
+    })
+  })
+})

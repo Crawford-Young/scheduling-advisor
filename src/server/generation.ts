@@ -25,8 +25,11 @@ import {
 import { writeGuardedGenerations, type GuardedWrite } from '@/server/guarded-generation'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
+  DEFAULT_TIME_ZONE,
   generateSeriesSeeds,
+  localDayKeys,
   localDayStart,
+  nearestSlot,
   nextGeneratedThrough,
   resolveGenerationWindow,
   skippedDays,
@@ -34,6 +37,13 @@ import {
   type KeptSlotStart,
   type KeptSpan,
 } from '@/lib/series-generation'
+import {
+  pairSessions,
+  type PlannedTime,
+  type SessionPairing,
+  type StoredSession,
+} from '@/lib/series-match'
+import { BASE_SLOT } from '@/lib/schemas/series-variants'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
@@ -45,6 +55,8 @@ type PlannedSeries = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 
 /** One of the series' rows in the window, as the plan dedupes against it. */
 interface WindowRow {
+  /** Read for a rebuild alone, which names the rows it pairs. */
+  readonly id?: string
   readonly startAt: Date | null
   readonly endAt: Date | null
   readonly allDay: boolean
@@ -59,8 +71,9 @@ interface WindowRow {
 /** The rows that started before the window, and the window's first local day (#291, #301). */
 interface StartedRows {
   readonly dayStart: Date
-  readonly rows: readonly Omit<WindowRow, 'fixed' | 'status' | 'checkedIn'>[]
+  readonly rows: readonly StartedRow[]
 }
+type StartedRow = Omit<WindowRow, 'fixed' | 'status' | 'checkedIn'>
 
 /** The columns a window row is read with. */
 function windowColumns() {
@@ -76,22 +89,19 @@ function windowColumns() {
   }
 }
 
-/**
- * A kept timed row as the slot it holds (cybond-specs#58). A row of a series
- * merged into this one is numbered in its own series, so it names no slot here.
- */
-function keptSlotStart(
-  series: PlannedSeries,
-  row: Pick<WindowRow, 'seriesId' | 'seriesSlot'>,
-  startAt: Date,
-): KeptSlotStart {
-  return { startAt, slot: row.seriesId === series.id ? row.seriesSlot : null }
+/** A session that stays and takes the number of the time it is paired with. */
+export interface RenumberedSession {
+  readonly id: string
+  readonly slot: number
 }
 
 /** The rows a generation inserts and the mark it leaves, worked out before any write. */
 export interface GenerationPlan {
   readonly rows: EventInsert[]
   readonly generatedThrough: Date
+  /** A rebuild's: which stored session each time was paired with (`pairSessions`). */
+  readonly pairing?: SessionPairing
+  readonly renumbered?: readonly RenumberedSession[]
 }
 
 export interface GenerationOptions {
@@ -144,6 +154,8 @@ export interface GenerationOptions {
     readonly after: Date
     readonly keepFixed: boolean
     readonly keptStartAtMs?: ReadonlySet<number>
+    /** The row the caller moves itself: it is paired with no time. */
+    readonly movedId?: string
   }
   /**
    * An imported series' slots Google does not hold (cybond-specs#44): its
@@ -224,8 +236,8 @@ export async function planSeriesGeneration(
   window: GenerationWindow = resolveGenerationWindow(now),
   options: GenerationOptions = {},
 ): Promise<GenerationPlan> {
-  const existingRows = await db
-    .select(windowColumns())
+  const existingRows: readonly WindowRow[] = await db
+    .select({ ...windowColumns(), ...(options.replacing && { id: events.id }) })
     .from(events)
     .where(
       and(
@@ -257,6 +269,7 @@ async function readStartedRows(
   const dayStart = localDayStart(series.timeZone, window.from)
   const rows = await db
     .select({
+      id: events.id,
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
@@ -295,13 +308,46 @@ function planFromRows(
   const existingStartAtMs = new Set<number>(options.skipStartAtMs)
   for (const ms of replacing?.keptStartAtMs ?? []) existingStartAtMs.add(ms)
   // An all-day row with no span to hold takes its whole local day; a timed one
-  // its slot of it.
+  // of a rebuild is paired with the day's times below.
   const keptStartAts: Date[] = []
-  const keptSlotStarts: KeptSlotStart[] = [...(options.keptSlotStarts ?? [])]
-  const holdDay = (row: Omit<WindowRow, 'fixed' | 'status' | 'checkedIn'>, startAt: Date): void => {
-    if (row.allDay) keptStartAts.push(startAt)
-    else keptSlotStarts.push(keptSlotStart(series, row, startAt))
+  const sessions: StoredSession[] = []
+  /** The series' own sessions of the times this rebuild leaves alone (`onlySlots`). */
+  const outsideSessions: StoredSession[] = []
+  const blockedStarts: number[] = []
+  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const rebuilds =
+    replacing !== undefined || started !== undefined || options.skipFixedDays === true
+  const ownNumbers = new Set([BASE_SLOT, ...series.slots.map(({ slot }) => slot)])
+  /** Adds a timed row to pair; one of a time this rebuild leaves alone, or the moved row, is not. */
+  const addSession = (
+    row: StartedRow,
+    startAt: Date,
+    { deletable, holdsTime }: Pick<StoredSession, 'deletable' | 'holdsTime'>,
+  ): void => {
+    // A row of a merged series is numbered in its own: it stands for the nearest time.
+    const own = row.seriesId === series.id
+    const slot = own ? row.seriesSlot : nearestSlot(series, zone, startAt)
+    const outside =
+      options.onlySlots !== undefined && ownNumbers.has(slot) && !options.onlySlots.includes(slot)
+    const moved = row.id !== undefined && row.id === replacing?.movedId
+    const [day] = localDayKeys(zone, [startAt.getTime()])
+    const session: StoredSession = {
+      id: row.id ?? '',
+      startAtMs: startAt.getTime(),
+      slot,
+      day: day!,
+      deletable,
+      holdsTime: holdsTime || (own && severalTimes),
+    }
+    if (outside && own) outsideSessions.push(session)
+    else if (!outside && (!moved || holdsTime)) sessions.push(session)
+    else if (!deletable) blockedStarts.push(session.startAtMs)
   }
+  const severalTimes =
+    series.slots.length > 0 ||
+    [...existingRows, ...(started?.rows ?? [])].some(
+      (row) => row.seriesId === series.id && row.seriesSlot !== BASE_SLOT,
+    )
   const keptAllDaySpans: KeptSpan[] = [...(options.keptAllDaySpans ?? [])]
   for (const row of existingRows) {
     if (row.startAt === null) continue
@@ -315,9 +361,20 @@ function planFromRows(
       // completion saved in between is kept by the DELETE but not deduplicated
       // here, and one removed in between leaves the slot empty, as a row fixed
       // or un-fixed in that window does.
-      if (row.checkedIn === true || row.status === 'completed') {
-        existingStartAtMs.add(row.startAt.getTime())
+      const stays =
+        row.checkedIn === true ||
+        row.status === 'completed' ||
+        replacing.keptStartAtMs?.has(row.startAt.getTime()) === true
+      if (row.allDay) {
+        if (stays) existingStartAtMs.add(row.startAt.getTime())
+      } else if (stays || row.seriesId === series.id) {
+        addSession(row, row.startAt, { deletable: !stays, holdsTime: false })
       }
+      continue
+    }
+    if (rebuilds && !row.allDay) {
+      const holdsTime = options.skipFixedDays === true && row.fixed
+      addSession(row, row.startAt, { deletable: false, holdsTime })
       continue
     }
     existingStartAtMs.add(row.startAt.getTime())
@@ -325,21 +382,23 @@ function planFromRows(
     if (row.allDay && row.endAt !== null) {
       keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
     } else {
-      holdDay(row, row.startAt)
+      keptStartAts.push(row.startAt)
     }
   }
   if (started !== undefined) {
     // How all-day rows are held here (#373): a row that started on the window's
-    // first local day holds that day (`keptStartAts`), as a timed one holds its
-    // slot of it. A row that started before that day holds its whole stored span
+    // first local day holds that day (`keptStartAts`), as a timed one is paired
+    // with a time of it. A row that started before that day holds its whole stored span
     // (`keptAllDaySpans`), by instants, never by day.
     const { dayStart } = started
     for (const row of started.rows) {
       if (row.startAt === null) continue
       if (row.startAt.getTime() < dayStart.getTime() && row.endAt !== null) {
         keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
+      } else if (row.allDay) {
+        keptStartAts.push(row.startAt)
       } else {
-        holdDay(row, row.startAt)
+        addSession(row, row.startAt, { deletable: false, holdsTime: true })
       }
     }
   }
@@ -355,19 +414,86 @@ function planFromRows(
       ? variant
       : { ...variant, details: dropMarks(parseStoredDetails(variant.details, 'series')) },
   )
-  const seeds = generateSeriesSeeds({
-    series: { ...series, details, dayVariants },
-    window,
-    existingStartAtMs,
-    keptStartAts,
-    keptSlotStarts,
-    keptAllDaySpans,
-    skipLocalDays: options.skipLocalDays,
-    onlyWeekday: options.onlyWeekday,
-    onlySlots: options.onlySlots,
-  })
+  // One that stays at a start planned here is paired with it, whatever its time.
+  const inScopeStarts = new Set(sessions.map(({ startAtMs }) => startAtMs))
+  const staying: StoredSession[] = []
+  for (const session of outsideSessions) {
+    if (session.deletable) continue
+    if (inScopeStarts.has(session.startAtMs)) blockedStarts.push(session.startAtMs)
+    else staying.push(session)
+  }
+  // A session paired at its start holds it itself, linked or not.
+  for (const { startAtMs } of [...sessions, ...staying]) {
+    if (options.skipStartAtMs?.has(startAtMs) !== true) existingStartAtMs.delete(startAtMs)
+  }
+  for (const startAtMs of blockedStarts) existingStartAtMs.add(startAtMs)
+  const seedsIn = (
+    within: GenerationWindow,
+    generatedThrough: Date | null,
+    onlySlots = options.onlySlots,
+  ) =>
+    generateSeriesSeeds({
+      series: { ...series, details, dayVariants, generatedThrough },
+      window: within,
+      existingStartAtMs,
+      keptStartAts,
+      keptSlotStarts: options.keptSlotStarts,
+      keptAllDaySpans,
+      skipLocalDays: options.skipLocalDays,
+      onlyWeekday: options.onlyWeekday,
+      onlySlots,
+    })
+  const upcoming = seedsIn(window, series.generatedThrough)
+  const begun =
+    started === undefined ? [] : seedsIn({ from: started.dayStart, to: window.from }, null)
+  const timeOf =
+    (past: boolean) =>
+    (seed: (typeof upcoming)[number]): PlannedTime => ({
+      startAtMs: seed.startAt.getTime(),
+      slot: seed.seriesSlot,
+      day: [...localDayKeys(zone, [seed.startAt.getTime()])][0]!,
+      past,
+    })
+  const times = [...begun.map(timeOf(true)), ...upcoming.map(timeOf(false))]
+  const plannedStarts = new Set(times.map(({ startAtMs }) => startAtMs))
+  const taking = staying.filter(({ startAtMs }) => plannedStarts.has(startAtMs))
+  const pairing = pairSessions(times, [...sessions, ...taking], severalTimes)
+  // The time such a session leaves is made on that day, unless it has another there.
+  const freed = taking.flatMap(({ slot, day }) =>
+    outsideSessions.some((one) => one.slot === slot && one.day === day && !taking.includes(one))
+      ? []
+      : seedsIn(window, series.generatedThrough, [slot]).filter(
+          (seed) =>
+            timeOf(false)(seed).day === day &&
+            !sessions.some((one) => !one.deletable && one.startAtMs === seed.startAt.getTime()),
+        ),
+  )
+  // A time whose session stays gets no second row.
+  const seeds = [
+    ...upcoming.filter(
+      ({ startAt }) => pairing.byStart.get(startAt.getTime())?.deletable !== false,
+    ),
+    ...freed,
+  ]
+  const ownIds = new Set(
+    [...existingRows, ...(started?.rows ?? [])].flatMap((row) =>
+      row.seriesId === series.id ? [row.id] : [],
+    ),
+  )
 
   return {
+    ...(rebuilds && {
+      pairing,
+      renumbered: times.flatMap(({ startAtMs, slot }) => {
+        const session = pairing.byStart.get(startAtMs)
+        return session !== undefined &&
+          !session.deletable &&
+          session.slot !== slot &&
+          ownIds.has(session.id)
+          ? [{ id: session.id, slot }]
+          : []
+      }),
+    }),
     rows: seeds.map((seed) => ({
       userId: series.userId,
       seriesId: series.id,

@@ -22,6 +22,12 @@ export const SERIES_SLOTS_IMPORTED =
 /** An edit that sent no extra times lost to another change of the series' rule (cybond-specs#58). */
 export const SERIES_CHANGED =
   "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest."
+/**
+ * A save that leaves it open which of a day's times a session stands for
+ * (cybond-specs#58): several there are Fixed or already begun, and another loses its time.
+ */
+export const SERIES_TIMES_UNCLEAR =
+  "Several sessions on one day are Fixed, checked in or already begun, so it isn't clear which times the others move to. Your changes weren't saved. Change one time at a time."
 /** An edit of a series' extra times opened before they changed elsewhere (cybond-specs#58). */
 export const SERIES_TIMES_CHANGED =
   'This series changed since you opened it; reopen to see the latest times.'

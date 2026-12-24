@@ -46,6 +46,7 @@ import {
   SERIES_MERGED,
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
+  SERIES_TIMES_UNCLEAR,
 } from '@/lib/refusals'
 import {
   findExerciseBlock,
@@ -79,6 +80,7 @@ import {
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import type { SessionPairing } from '@/lib/series-match'
 import { ruleDaysOf } from '@/lib/series-pattern-words'
 import {
   daySlots,
@@ -1411,6 +1413,7 @@ function seriesOpening(
 interface StandingRow extends Omit<Sharing, 'details'> {
   readonly id: string
   readonly seriesSlot: number
+  readonly title: string
   readonly startAt: Date | null
   readonly details: unknown
   /** Whether a Google link names it. */
@@ -1434,8 +1437,10 @@ interface PlannedRows {
   readonly read: readonly StandingRow[]
   /** Where every row near them stood: its start in epoch milliseconds, by id. */
   readonly stood: Readonly<Record<string, number>>
-  /** What they share, by the day they are planned on (`localDayOf`). */
+  /** What they share, by the day and time they are planned on (`dayTimeKey`). */
   readonly days: Readonly<Record<string, PlannedSharing>>
+  /** What at least one of a day's shares, by the day alone (`localDayOf`). */
+  readonly anyTime: Readonly<Record<string, PlannedSharing>>
 }
 
 function plannedSharing(sharing: Sharing): PlannedSharing {
@@ -1465,10 +1470,9 @@ function sharedOnAnyOf(days: readonly PlannedSharing[]): PlannedSharing {
   }
 }
 
-/** The numbers of the times a save takes away (cybond-specs#58). */
-function removedSlots(current: SeriesRow, next: SeriesRow): ReadonlySet<number> {
-  const staying = new Set(next.slots.map(({ slot }) => slot))
-  return new Set(current.slots.flatMap(({ slot }) => (staying.has(slot) ? [] : [slot])))
+/** The numbers of a series' times, its own included. */
+function slotNumbers({ slots }: Pick<SeriesRow, 'slots'>): number[] {
+  return [BASE_SLOT, ...slots.map(slotNumber)]
 }
 
 /** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday. */
@@ -1482,10 +1486,12 @@ function localDayOf(zone: string | null, startAt: Date) {
  * (`keepHandCuts`) on any of these rows of the series on its day, whatever
  * their status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside (a check-in, a Google link or being completed holds a row's own
- * instant alone): each of its slot, each at the planned row's own start, and each
- * whose slot this save removes, so a time added again under a new number, or the
- * series' own moved onto its start, holds it still. A day's other times are
- * sessions of their own and give it none (cybond-specs#58). "By hand" is measured against the series as it was before
+ * instant alone): the one the planned row is paired with (`pairSessions`), any at
+ * its start or of its slot, so neither a title nor a start ends up looser when
+ * times swap, any left without a time (the rebuild removes it, or its time was
+ * the series' until now), and one with the planned row's title where its own time
+ * has another. Any other session paired with another time gives it none
+ * (cybond-specs#58). "By hand" is measured against the series as it was before
  * the save, at the row's time of its weekday. A private row a Google link names
  * hands its level on also where the series was private, for the reason
  * `openingCarry` leaves it. A save changes no zone, so days are read in the
@@ -1499,9 +1505,10 @@ async function withHandCuts(
   planned: readonly EventInsert[],
   current: SeriesRow,
   next: SeriesRow,
+  pairing: SessionPairing | undefined,
 ): Promise<PlannedRows> {
   const starts = planned.flatMap(({ startAt }) => startAt?.getTime() ?? [])
-  if (starts.length === 0) return { rows: planned, read: [], stood: {}, days: {} }
+  if (starts.length === 0) return { rows: planned, read: [], stood: {}, days: {}, anyTime: {} }
   const rowsNear: StandingRow[] = await db
     .select({
       id: events.id,
@@ -1512,6 +1519,7 @@ async function withHandCuts(
       details: events.details,
       seriesSlot: events.seriesSlot,
       linked: sql<boolean>`${linked()}`,
+      title: events.title,
     })
     .from(events)
     .where(
@@ -1528,9 +1536,23 @@ async function withHandCuts(
     const before = sharingOn(current, { weekday, slot: row.seriesSlot })
     return [{ row, key, at: row.startAt.getTime(), before }]
   })
-  const removed = removedSlots(current, next)
+  const unpaired = new Map(pairing?.unpaired.map((session) => [session.id, session]))
+  const paired = new Set([...(pairing?.byStart.values() ?? [])].map(({ id }) => id))
+  const numbers = slotNumbers(current)
+  const stayingNumbers = [...slotNumbers(next), ...planned.map((row) => row.seriesSlot)]
+  /** Whether a session without a time hands its sharing to every row of its day. */
+  const handsOn = ({ id, seriesSlot }: StandingRow): boolean => {
+    const session = unpaired.get(id)
+    // One the plan did not read stands past its window, or came to the day since.
+    if (session === undefined) return !paired.has(id) && !stayingNumbers.includes(seriesSlot)
+    return session.deletable || numbers.includes(seriesSlot)
+  }
+  /** Whether a session has a title its own time does not, as one kept from another has. */
+  const keepsTitle = ({ title, seriesSlot }: StandingRow, weekday: number): boolean =>
+    daySlots(next, weekday).every((time) => time.slot !== seriesSlot || time.title !== title)
   const read = new Set<StandingRow>()
   const days: Record<string, PlannedSharing> = {}
+  const anyTime: Record<string, PlannedSharing> = {}
   const rows = planned.map((row) => {
     if (!row.startAt) return row
     const start = row.startAt.getTime()
@@ -1538,7 +1560,12 @@ async function withHandCuts(
     const slot = row.seriesSlot ?? BASE_SLOT
     const heeded = standing.filter(
       ({ key, at, row: old }) =>
-        key === day.key && (old.seriesSlot === slot || at === start || removed.has(old.seriesSlot)),
+        key === day.key &&
+        (old.seriesSlot === slot ||
+          at === start ||
+          old.id === pairing?.byStart.get(start)?.id ||
+          handsOn(old) ||
+          (old.title === row.title && keepsTitle(old, day.weekday))),
     )
     const sharing = heeded.reduce(
       (kept, { row: old, before }) => {
@@ -1550,7 +1577,10 @@ async function withHandCuts(
       },
       sharingOn(next, { weekday: day.weekday, slot }),
     )
-    days[dayTimeKey(day.key, slot)] = plannedSharing(sharing)
+    const shared = plannedSharing(sharing)
+    const sameDay = anyTime[day.key]
+    days[dayTimeKey(day.key, slot)] = shared
+    anyTime[day.key] = sameDay === undefined ? shared : sharedOnAnyOf([sameDay, shared])
     if (heeded.length === 0) return row
     const { visibility, locationVisible, descriptionVisible, details } = sharing
     // No mark goes along, as in generation: a rebuilt session is nobody's own edit
@@ -1564,7 +1594,7 @@ async function withHandCuts(
     }
   })
   const stood = Object.fromEntries(standing.map(({ row, at }) => [row.id, at]))
-  return { rows, read: [...read], stood, days }
+  return { rows, read: [...read], stood, days, anyTime }
 }
 
 /** Whether an `events` row shares less in any part than `planned`, a `PlannedSharing` as jsonb. */
@@ -1585,18 +1615,29 @@ function sharesLess(planned: SQL): SQL {
 /**
  * Whether an `events` row is no longer where it stood when `withHandCuts` read
  * the rows near the planned ones, or was not among them, and now stands on a
- * planned day sharing less than the row planned there for its time in any part. Starts are
- * compared, not days, so a row that has not moved never counts, whatever it
- * shares and wherever it stands. To the millisecond, as a `Date` holds them.
+ * planned day sharing less than the row planned there for its time in any part,
+ * or than any planned there when it has no time that day or lands on a planned
+ * start. A row of a time the save leaves alone (`outside`) counts only on such a
+ * start. Starts are compared, not days, so a row that has not moved never counts,
+ * whatever it shares and wherever it stands. To the millisecond, as a `Date`
+ * holds them.
  * A CASE, for its order: the day is read only for a moved row that shares less
  * than some planned day, so a stored zone Postgres refuses stops no other save.
  */
-function movedOntoStricter(zone: string, { stood, days }: PlannedRows): SQL {
+function movedOntoStricter(
+  zone: string,
+  { rows, stood, days, anyTime }: PlannedRows,
+  outside: readonly number[],
+): SQL {
   const at = sql`floor(extract(epoch from ${events.startAt}) * 1000)::text`
   const moved = sql`${at} is distinct from ${JSON.stringify(stood)}::jsonb ->> ${events.id}::text`
   const onSomeDay = sql`${JSON.stringify(sharedOnAnyOf(Object.values(days)))}::jsonb`
-  // The day and time as `dayTimeKey` writes them, the day as `localDayOf` does.
-  const planned = sql`(${JSON.stringify(days)}::jsonb -> (to_char(${events.startAt} at time zone ${zone}, 'FMYYYY-FMMM-FMDD') || ${DAY_TIME_SEPARATOR} || ${events.seriesSlot}))`
+  // The day as `localDayOf` writes it, the day and time as `dayTimeKey` does.
+  const day = sql`to_char(${events.startAt} at time zone ${zone}, 'FMYYYY-FMMM-FMDD')`
+  const ofItsTime = sql`${JSON.stringify(days)}::jsonb -> (${day} || ${DAY_TIME_SEPARATOR} || ${events.seriesSlot})`
+  const ofAnyTime = sql`${JSON.stringify(anyTime)}::jsonb -> ${day}`
+  const starts = rows.flatMap(({ startAt }) => (startAt ? [String(startAt.getTime())] : []))
+  const planned = sql`(case when ${JSON.stringify(starts)}::jsonb @> to_jsonb(${at}) then ${ofAnyTime} when ${JSON.stringify(outside)}::jsonb @> to_jsonb(${events.seriesSlot}) then null else coalesce(${ofItsTime}, ${ofAnyTime}) end)`
   return sql`case when ${moved} and ${sharesLess(onSomeDay)} then ${sharesLess(planned)} end`
 }
 
@@ -1621,6 +1662,7 @@ function sharingAsRead(
   scope: readonly (SQL | undefined)[],
   zone: string,
   planned: PlannedRows,
+  outside: readonly number[],
 ): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
     planned.read.map(({ id, visibility, locationVisible, descriptionVisible, details }) => [
@@ -1634,7 +1676,7 @@ function sharingAsRead(
   const standing = db
     .select({
       changed: sql<boolean>`${allOf(changed, ...scope)}`.as('changed'),
-      arrived: sql<boolean>`${movedOntoStricter(zone, planned)}`.as('arrived'),
+      arrived: sql<boolean>`${movedOntoStricter(zone, planned, outside)}`.as('arrived'),
     })
     .from(events)
     .where(removable)
@@ -2094,11 +2136,7 @@ async function editRule(
     const severalTimes = current.slots.length > 0 || next.slots.length > 0
     const scoped =
       oneDay || (day !== undefined && severalTimes && current.generatedThrough !== null)
-    const scope =
-      !scoped || slotRows === undefined
-        ? []
-        : [pastEnd(oneDay ? allOf(onWeekday(zone, weekday), slotRows) : slotRows)]
-    const removed = allOf(upcoming, ...unkept, ...scope, ...spared)
+    const outside = scoped ? slotNumbers(next).filter((slot) => !day!.slots.includes(slot)) : []
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
     const lead = next.remindMinutesBefore ?? null
@@ -2128,13 +2166,29 @@ async function editRule(
     const plan = await planSeriesGeneration(next, now, window, {
       skipFixedDays: true,
       skipStartedDay: true,
-      replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
+      replacing: {
+        after: now,
+        keepFixed: !current.fixed,
+        keptStartAtMs,
+        ...(edited && { movedId: edited.id }),
+      },
       skipStartAtMs: skipSlots.get(seriesId),
       skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
       keptAllDaySpans: spans.get(seriesId),
       onlyWeekday: oneDay ? weekday : undefined,
       onlySlots: scoped ? day?.slots : undefined,
     })
+    if (plan.pairing?.unclear === true) return { error: SERIES_TIMES_UNCLEAR }
+    const read = [...(plan.pairing?.byStart.values() ?? []), ...(plan.pairing?.unpaired ?? [])]
+    // A session whose time an earlier save removed goes with any scope, by its id.
+    const numbered = [...slotNumbers(current), ...slotNumbers(next)]
+    const left = read.flatMap(({ id, slot }) => (numbered.includes(slot) ? [] : [id]))
+    const inSlots = left.length === 0 ? slotRows : allOf(or(slotRows, inArray(events.id, left)))
+    const scope =
+      !scoped || inSlots === undefined
+        ? []
+        : [pastEnd(oneDay ? allOf(onWeekday(zone, weekday), inSlots) : inSlots)]
+    const removed = allOf(upcoming, ...unkept, ...scope, ...spared)
     const mark = stored === null || plan.generatedThrough < stored ? plan.generatedThrough : stored
     // The edited row stands on its day at its new time: no planned row of its
     // slot beside it. An edit that names a row changes that row's slot alone.
@@ -2148,17 +2202,16 @@ async function editRule(
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
-    const plannedRows = await withHandCuts(planned, current, next)
+    const plannedRows = await withHandCuts(planned, current, next, plan.pairing)
     // A row at a start and lead that stand is rewritten, not replaced, so a
     // reminder already pushed for it does not go out again (cybond-specs#5).
     // Split after the hand cuts, so a kept row holds them as an inserted one does.
     const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
-    const { kept, inserts } = await keepRemindedRows(
-      plannedRows.rows,
-      ownRows,
-      now,
-      removedSlots(current, next),
+    // Every number a session of this series has, but for the times left alone.
+    const rebuilt = new Set(
+      [...numbered, ...read.map(({ slot }) => slot)].filter((slot) => !outside.includes(slot)),
     )
+    const { kept, inserts } = await keepRemindedRows(plannedRows.rows, ownRows, now, rebuilt)
     const replaced =
       kept.length === 0
         ? removed
@@ -2203,7 +2256,7 @@ async function editRule(
       // any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
       ...(Object.keys(plannedRows.days).length > 0
-        ? [sharingAsRead(removable, scope, zone, plannedRows)]
+        ? [sharingAsRead(removable, scope, zone, plannedRows, outside)]
         : []),
       db.delete(events).where(replaced),
       ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, zone, now) : []),
@@ -2282,6 +2335,16 @@ async function editRule(
       // (cybond-specs#46), on that weekday alone even when the whole rule was
       // rebuilt, and the series' own new one on the rest (#888).
       ...fillWrites(upcoming, zone, fills, now),
+      // After every write that reads a row's time by its number: one that stays
+      // where another time now runs is that time's session from here on.
+      ...(plan.renumbered ?? []).map(({ id, slot }) =>
+        db
+          .update(events)
+          .set({ seriesSlot: slot })
+          .where(
+            allOf(eq(events.id, id), eq(events.userId, userId), eq(events.seriesId, seriesId)),
+          ),
+      ),
       ...sharingMarks(userId, current, values),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
