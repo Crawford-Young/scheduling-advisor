@@ -543,3 +543,131 @@ describe('an edit opened before the times changed elsewhere', () => {
     expect(await storedSeries(id)).toMatchObject({ slots: [] })
   })
 })
+
+describe('a session that moves onto a day a save rebuilds, two times a day', () => {
+  const LATER = LENGTH
+  const SLOT_OF = { morning: 0, evening: 1 } as const
+  type Time = keyof typeof SLOT_OF
+  const laterEvening = { ...evening, startMinutes: SIX_PM + LATER }
+
+  /** The series at both times, shared with friends, with the Monday and Wednesday of one week. */
+  async function seedShared(): Promise<{
+    id: string
+    on: (weekday: number, time: Time) => Row
+  }> {
+    const id = await seedSeries()
+    expect(await save(id, { slots: [evening], visibility: 'friends' })).toEqual({})
+    const rows = await rowsOf(id)
+    const mondays = rows.filter((row) => row.startAt.getUTCDay() === MONDAY)
+    const { startAt: week } = mondays.filter((row) => row.seriesSlot === 0)[1]!
+    const on = (weekday: number, time: Time): Row => {
+      const [found, ...more] = rows.filter(
+        (row) =>
+          row.seriesSlot === SLOT_OF[time] &&
+          row.startAt.getUTCDay() === weekday &&
+          Math.abs(row.startAt.getTime() - week.getTime()) < THREE_DAYS_MS,
+      )
+      expect(more).toEqual([])
+      return found!
+    }
+    return { id, on }
+  }
+  const THREE_DAYS_MS = 3 * 24 * 60 * 60_000
+
+  const hide = (row: Row) =>
+    db.update(events).set({ visibility: 'private' }).where(eq(events.id, row.id))
+
+  /** Saves `fields` while `from` lands on the place of `to` after the save has read the rows. */
+  async function raced(id: string, fields: object, [from, to]: readonly [Row, Row]) {
+    const ran = justBefore('update "event_series"', () =>
+      db
+        .update(events)
+        .set({
+          startAt: to.startAt,
+          endAt: new Date(to.startAt.getTime() + LENGTH * 60_000),
+        })
+        .where(eq(events.id, from.id)),
+    )
+    const answer = await save(id, fields)
+    expect(ran()).toBe(true)
+    return answer
+  }
+
+  /** Each row on the day of `row`, as its slot, local minutes and level. */
+  async function dayOf(id: string, row: Row): Promise<string[]> {
+    const day = row.startAt.toISOString().slice(0, 10)
+    const rows = await db
+      .select({ startAt: events.startAt, slot: events.seriesSlot, level: events.visibility })
+      .from(events)
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, id)))
+      .orderBy(asc(events.startAt), asc(events.seriesSlot))
+    return rows
+      .filter(({ startAt }) => startAt!.toISOString().startsWith(day))
+      .map(({ startAt, slot, level }) => {
+        const at = zonedWallClock(ZONE, startAt!)
+        return `${at.hour * 60 + at.minute} #${slot} ${level}`
+      })
+  }
+
+  it('a private evening onto a rebuilt evening: writes nothing, and the next save keeps it', async () => {
+    const { id, on } = await seedShared()
+    const [monday, wednesday] = [on(MONDAY, 'evening'), on(WEDNESDAY, 'evening')]
+    await db.delete(events).where(eq(events.id, monday.id))
+    await hide(wednesday)
+
+    expect(await raced(id, { slots: [laterEvening] }, [wednesday, monday])).toEqual({
+      error: SERIES_TIMES_CHANGED,
+    })
+
+    expect(await storedSeries(id)).toMatchObject({ slots: [evening] })
+    const morning = `${NINE} #0 friends`
+    expect(await dayOf(id, monday)).toEqual([morning, `${SIX_PM} #1 private`])
+
+    expect(await save(id, { slots: [laterEvening] })).toEqual({})
+    expect(await dayOf(id, monday)).toEqual([morning, `${SIX_PM + LATER} #1 private`])
+  })
+
+  it('a private morning onto a day whose evening alone is rebuilt: goes through', async () => {
+    const { id, on } = await seedShared()
+    const [monday, wednesday] = [on(MONDAY, 'morning'), on(WEDNESDAY, 'morning')]
+    await db.delete(events).where(eq(events.id, monday.id))
+    await hide(wednesday)
+
+    expect(await raced(id, { slots: [laterEvening] }, [wednesday, monday])).toEqual({})
+
+    expect(await dayOf(id, monday)).toEqual([`${NINE} #0 private`, `${SIX_PM + LATER} #1 friends`])
+  })
+
+  describe.each(['morning', 'evening'] as const)('both rebuilt, a private %s arriving', (time) => {
+    const other: Time = time === 'morning' ? 'evening' : 'morning'
+    const both = { startMinutes: NINE + LATER, slots: [laterEvening] }
+
+    it(`goes through where the ${time} there is private too`, async () => {
+      const { id, on } = await seedShared()
+      await hide(on(MONDAY, time))
+      await hide(on(WEDNESDAY, time))
+
+      expect(await raced(id, both, [on(WEDNESDAY, time), on(MONDAY, time)])).toEqual({})
+
+      const level = (of: Time): string => (of === time ? 'private' : 'friends')
+      expect(await dayOf(id, on(MONDAY, time))).toEqual([
+        `${NINE + LATER} #0 ${level('morning')}`,
+        `${SIX_PM + LATER} #1 ${level('evening')}`,
+      ])
+    })
+
+    it(`writes nothing where only the ${other} there is private`, async () => {
+      const { id, on } = await seedShared()
+      await hide(on(MONDAY, other))
+      await hide(on(WEDNESDAY, time))
+      const before = (await rowsOf(id)).map((row) => row.id).sort()
+
+      expect(await raced(id, both, [on(WEDNESDAY, time), on(MONDAY, time)])).toEqual({
+        error: SERIES_TIMES_CHANGED,
+      })
+
+      expect(await storedSeries(id)).toMatchObject({ slots: [evening] })
+      expect((await rowsOf(id)).map((row) => row.id).sort()).toEqual(before)
+    })
+  })
+})

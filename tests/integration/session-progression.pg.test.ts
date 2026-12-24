@@ -1541,6 +1541,122 @@ describe('several times a day', () => {
       for (const id of others(ids)) expect((await rowOf(id)).details).toEqual(template)
     },
   )
+
+  describe('each with its own plan, while a save of the series is on its way', () => {
+    const SQUAT: SessionItem = { ...plankItem(40), id: 'squat', name: 'Wall sit' }
+    const WITH_SQUAT = details({ extra: [SQUAT] })
+    /** The same as stored: an exercise a person writes on a series is marked as set by hand. */
+    const SQUAT_STORED = marked(details({ extra: [{ ...SQUAT }] }), SQUAT.id)
+    const NEW_DOSES = details({ plank: 50 })
+    const TIMES = ['morning', 'evening'] as const
+    type Time = (typeof TIMES)[number]
+    const otherOf = (time: Time): Time => (time === 'morning' ? 'evening' : 'morning')
+
+    /** Friday's own plans as the series holds them, START where none is given. */
+    const plansOf = (plans: Partial<Record<Time, DetailBlock[]>> = {}): DayVariant[] => [
+      { weekday: FRIDAY, details: plans.morning ?? START },
+      { weekday: FRIDAY, slot: EVENING.slot, details: plans.evening ?? START },
+    ]
+
+    /** The series, with the first Friday session of each time. */
+    async function seedTimes(): Promise<{ seriesId: string } & Record<Time, string>> {
+      const { seriesId, ids } = await seed({
+        friday: START,
+        slots: [EVENING],
+        dayVariants: plansOf(),
+      })
+      const evenings: string[] = []
+      for (const id of fridays(ids)) {
+        const startAt = new Date((await rowOf(id)).startAt!.getTime() + TO_EVENING)
+        evenings.push(await addRow(seriesId, startAt, START, { slot: EVENING.slot }))
+      }
+      vi.useFakeTimers({ toFake: ['Date'], now: startOf(DAYS[2]!) })
+      return { seriesId, morning: fridays(ids)[0]!, evening: evenings[0]! }
+    }
+
+    const SAVES: [string, (time: Time) => object, (time: Time) => DayVariant[]][] = [
+      [
+        'a new time of the series',
+        () => ({ startMinutes: 10 * 60 }),
+        (time) => plansOf({ [time]: STEPPED }),
+      ],
+      [
+        'a new colour, both plans sent as they were read',
+        () => ({ color: 'red', dayVariants: plansOf() }),
+        (time) => plansOf({ [time]: STEPPED }),
+      ],
+      [
+        "the other time's new exercises",
+        (time) => ({ dayVariants: plansOf({ [otherOf(time)]: WITH_SQUAT }) }),
+        (time) => plansOf({ [time]: STEPPED, [otherOf(time)]: SQUAT_STORED }),
+      ],
+    ]
+
+    it.each(
+      SAVES.flatMap(([name, sent, stored]) => TIMES.map((time) => ({ name, sent, stored, time }))),
+    )(
+      '$name goes through beside a check-in that steps the $time one, and keeps the step',
+      async ({ sent, stored, time }) => {
+        const seeded = await seedTimes()
+        const ran = justBefore(SERIES_WRITE, () => save(seeded[time], MET))
+
+        expect(await updateSeriesFor(OWNER, { id: seeded.seriesId, ...sent(time) })).toHaveProperty(
+          'data',
+        )
+
+        expect(ran()).toBe(true)
+        expect((await seriesOf(seeded.seriesId)).dayVariants).toEqual(stored(time))
+      },
+    )
+
+    it.each(TIMES)(
+      'a save that writes the %s plan is refused beside a check-in that steps it',
+      async (time) => {
+        const seeded = await seedTimes()
+        const ran = justBefore(SERIES_WRITE, () => save(seeded[time], MET))
+
+        expect(
+          await updateSeriesFor(OWNER, {
+            id: seeded.seriesId,
+            dayVariants: plansOf({ [time]: NEW_DOSES }),
+          }),
+        ).toEqual({ error: SERIES_CHANGED })
+
+        expect(ran()).toBe(true)
+        expect((await seriesOf(seeded.seriesId)).dayVariants).toEqual(plansOf({ [time]: STEPPED }))
+      },
+    )
+
+    it.each(TIMES)(
+      'a step of the %s one lets no change to the exercises of the other through',
+      async (time) => {
+        const { seriesId, ...first } = await seedTimes()
+        const changed = plansOf({ [time]: STEPPED, [otherOf(time)]: WITH_SQUAT })
+        let written: unknown
+        const ran = justBefore(SERIES_WRITE, async () => {
+          await save(first[time], MET)
+          expect(
+            await updateSeriesFor(OWNER, { id: seriesId, dayVariants: changed }),
+          ).toHaveProperty('data')
+          written = await snapshot('')
+        })
+
+        expect(
+          await updateSeriesFor(OWNER, {
+            id: seriesId,
+            startMinutes: 10 * 60,
+            dayVariants: plansOf(),
+          }),
+        ).toEqual({ error: SERIES_CHANGED })
+
+        expect(ran()).toBe(true)
+        expect(await snapshot('')).toEqual(written)
+        expect((await seriesOf(seriesId)).dayVariants).toEqual(
+          plansOf({ [time]: STEPPED, [otherOf(time)]: SQUAT_STORED }),
+        )
+      },
+    )
+  })
 })
 
 describe('a series with no time zone', () => {
