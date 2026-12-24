@@ -129,6 +129,20 @@ interface HeldTransaction {
   readonly refused: readonly string[]
 }
 
+/** Sends one request, and adds its SQLSTATE to `refused` when Postgres refuses it. */
+async function sendRecording(
+  refused: string[],
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const response = await send(input, init)
+  if (!response.ok) {
+    const { code } = (await response.clone().json()) as { code?: string }
+    refused.push(code ?? 'no SQLSTATE')
+  }
+  return response
+}
+
 /**
  * Holds one transaction of the app's own open in its middle. The first request
  * with a statement that begins with `request` keeps every statement it has,
@@ -144,14 +158,8 @@ export function holdAfter(
 ): HeldTransaction {
   let sent = false
   const refused: string[] = []
-  const recorded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const response = await send(input, init)
-    if (!response.ok) {
-      const { code } = (await response.clone().json()) as { code?: string }
-      refused.push(code ?? 'no SQLSTATE')
-    }
-    return response
-  }
+  const recorded = (input: RequestInfo | URL, init?: RequestInit) =>
+    sendRecording(refused, input, init)
   globalThis.fetch = async (input, init) => {
     const statements = statementsOf(init)
     if (sent || !statements.some((sql) => sql.startsWith(request))) return recorded(input, init)
@@ -187,4 +195,11 @@ export function recordSql(): string[] {
     return send(input, init)
   }
   return sent
+}
+
+/** Records the SQLSTATE of every request Postgres refuses from now on; the list fills as they go. */
+export function recordRefused(): string[] {
+  const refused: string[] = []
+  globalThis.fetch = (input, init) => sendRecording(refused, input, init)
+  return refused
 }

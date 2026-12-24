@@ -79,6 +79,7 @@ import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { allDaySpan, startsOrLastsPast } from '@/server/google-import/released-starts'
 import { notLinked } from '@/server/google-import/skip-slots'
+import { lockPerson } from '@/server/person-lock'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow, type KeptRow, type RowSplit } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -1389,10 +1390,11 @@ async function splitReminded(
 }
 
 /**
- * The run's one batch, in order. First the lease guard: the state UPDATE
- * matches only while this run still holds the lease, as a data-modifying CTE
- * whose SELECT divides by the rows it returned, so a lost lease raises
- * `division_by_zero` and nothing below applies (src/server/goal-writes.ts).
+ * The run's one batch, in order: the person's lock (`lockPerson`), then the
+ * lease guard, in front of every write. The state UPDATE matches only while
+ * this run still holds the lease, as a data-modifying CTE whose SELECT divides
+ * by the rows it returned, so a lost lease raises `division_by_zero` and
+ * nothing below applies (src/server/goal-writes.ts).
  */
 function batchOf(
   userId: string,
@@ -1869,6 +1871,7 @@ function batchOf(
     )
   }
   return [
+    lockPerson(userId),
     db
       .with(guard)
       .select({ matched: sql<number>`1 / count(*)` })

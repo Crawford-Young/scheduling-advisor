@@ -40,7 +40,8 @@ import {
 } from '@/server/connections/store'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { resetDatabase } from '../e2e/support/database'
-import { HOLD_STATEMENT, holdAfter, justBefore, recordSql, restoreFetch } from './support/race'
+import { holdAfter, justBefore, recordSql, restoreFetch } from './support/race'
+import { sideBySide, untilHeld } from './support/side-by-side'
 
 const OWNER = '93000000-0000-4000-8000-000000000631'
 const OTHER = '93000000-0000-4000-8000-000000000632'
@@ -50,8 +51,6 @@ const CONNECTED_SCOPE = `${IDENTITY_SCOPE} ${OWNED}`
 const ACCOUNT = 'google-631'
 const EXPIRY = new Date('2030-03-17T17:46:40Z')
 const GCM_IV_BYTES = 12
-const POLL_MS = 20
-const POLL_ATTEMPTS = 100
 
 /** A valid ciphertext under another key: what a rotated TOKEN_ENC_KEY leaves behind. */
 function encryptUnderOtherKey(plain: string): string {
@@ -93,18 +92,6 @@ const grant: NewConnection = {
 function asRead(connection: Connection | null): ReadConnection {
   const { id, userId, providerAccountId, refreshToken } = connection!
   return { id, userId, providerAccountId, refreshToken: refreshToken! }
-}
-
-/** Answers once the held transaction is in its wait, its locks taken; throws when it never is. */
-async function untilHeld(): Promise<void> {
-  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
-    const { rows } = await db.execute(
-      sql`select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state = 'active' and starts_with(ltrim(query), ${HOLD_STATEMENT})`,
-    )
-    if (rows.length > 0) return
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS))
-  }
-  throw new Error('the held transaction never reached its wait')
 }
 
 /** A disconnect with no import to stop: the tokens it hands back to revoke, in the clear. */
@@ -805,22 +792,6 @@ describe('a disconnect', () => {
 // What a person does in two tabs at once. One write is held in its middle, its locks
 // taken, until the other waits on a lock: each pair must take its turn, never refuse.
 describe('two writes of one person’s Google calendar at once', () => {
-  /** Holds `first` right after its statement that begins with `after`, then runs `second` beside it. */
-  async function sideBySide<First, Second>(
-    { request, after = request }: { readonly request: string; readonly after?: string },
-    first: () => Promise<First>,
-    second: () => Promise<Second>,
-  ) {
-    const { refused } = holdAfter(request, (statement) => statement.startsWith(after))
-    const holding = first()
-    // Handled from the start: `second` can fail the hold before it is awaited.
-    const settled = Promise.allSettled([holding])
-    await untilHeld()
-    const [other] = await Promise.allSettled([second()])
-    const [one] = await settled
-    return { one, other, refused }
-  }
-
   const done = <Value>(value: Value) => ({ status: 'fulfilled', value })
 
   const connectsThrough = (providerAccountId: string) =>
