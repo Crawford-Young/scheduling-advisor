@@ -2071,6 +2071,17 @@ describe('useSeriesActions', () => {
     await waitFor(() => expect(onEditClosed).toHaveBeenCalledTimes(1))
   })
 
+  it('shows the retry text and keeps the form open when the series events were not updated', async () => {
+    const retry = "Couldn't update this series' upcoming events. Save again to retry."
+    updateSeriesMock.mockResolvedValueOnce({ error: retry })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} initialEditOpen />)
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(retry))
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+  })
+
   it('does not call onEditClosed when the save fails (#617)', async () => {
     updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
     const user = userEvent.setup()

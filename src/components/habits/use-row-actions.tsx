@@ -30,7 +30,7 @@ import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { OCCURRENCES_UPDATE_ERROR, SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { SeriesFreq, UpdateSeries } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -737,6 +737,8 @@ function ConfirmDeleteSeriesDialog({
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
   if (error === SERIES_FIXED) return SERIES_FIXED
+  // Nothing was written, and saving again is the fix.
+  if (error === OCCURRENCES_UPDATE_ERROR) return OCCURRENCES_UPDATE_ERROR
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
 

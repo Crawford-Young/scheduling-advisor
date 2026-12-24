@@ -45,7 +45,11 @@ import {
   storedBlockShares,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
-import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
+import {
+  OCCURRENCES_UPDATE_ERROR,
+  SERIES_DELETE_FAILED,
+  SERIES_PARTLY_DELETED,
+} from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
 import { visibilitySchema, type Visibility } from '@/lib/schemas/visibility'
@@ -148,8 +152,6 @@ export { SERIES_FIXED }
 export { SERIES_MERGED }
 export const CREATE_FAILED = "Couldn't create this series. Try again."
 
-const OCCURRENCES_UPDATE_ERROR =
-  "Couldn't update this series' upcoming events. Save again to retry."
 const MISSING_CONDITION = 'A series write needs its whole condition'
 
 /**
