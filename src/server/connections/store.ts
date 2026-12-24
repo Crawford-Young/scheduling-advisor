@@ -512,8 +512,8 @@ export async function isGoogleCalendarInUse(providerAccountId: string): Promise<
 /**
  * Asks everyone who has this Google account connected to reconnect. For after a
  * revoke: it ended the grant for all of them. Nobody had it just before, so
- * whoever is found now connected without the account's lock (a sign-in, or a
- * connect while Redis was down).
+ * whoever is found now got in without the account's lock (a sign-in, or a
+ * connect whose save outlasted it).
  */
 export async function markGoogleAccountEnded(providerAccountId: string): Promise<void> {
   await run(

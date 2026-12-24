@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { endStoredGrant, readGoogleGrants } = vi.hoisted(() => ({
   endStoredGrant: vi.fn(),
@@ -28,6 +28,10 @@ beforeEach(() => {
   error.mockReset()
   endStoredGrant.mockReset().mockResolvedValue('ended')
   readGoogleGrants.mockReset().mockResolvedValue([CALENDAR])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('prepareGoogleRevoke', () => {
@@ -70,7 +74,6 @@ describe('prepareGoogleRevoke', () => {
     await vi.advanceTimersByTimeAsync(GOOGLE_REVOKE_LIMIT_MS)
     await expect(ending).resolves.toBe(NOTICE)
     expect(warn).toHaveBeenCalledOnce()
-    vi.useRealTimers()
   })
 
   it('asks nothing and says nothing with no grant', async () => {
