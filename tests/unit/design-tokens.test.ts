@@ -173,12 +173,18 @@ describe('design tokens', () => {
     },
   )
 
-  // The library's charts cycle bg-chart-1 to bg-chart-6, and Tailwind generates
-  // a class only for a colour this config names.
-  it('names every chart colour of the library preset', () => {
-    const chart = (colors: unknown): unknown => (colors as Record<string, unknown>).chart
-    const preset = chart(cyUIPreset.theme?.extend?.colors)
-    expect(preset).toBeDefined()
-    expect(chart(tailwindConfig.theme?.extend?.colors)).toEqual(preset)
+  // The library's components take these colours, and Tailwind generates a class
+  // only for a colour this config names: one missing here (a new one in a
+  // release) leaves its component without a fill, with no error.
+  it.each(Object.entries(cyUIPreset.theme?.extend?.colors ?? {}))(
+    'names the library preset colour %s',
+    (name, value) => {
+      const colors = tailwindConfig.theme?.extend?.colors as Record<string, unknown>
+      expect(colors[name]).toEqual(value)
+    },
+  )
+
+  it('reads the preset colours at all', () => {
+    expect(cyUIPreset.theme?.extend?.colors).toHaveProperty('event')
   })
 })

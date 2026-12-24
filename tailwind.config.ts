@@ -37,6 +37,7 @@ const config: Config = {
           DEFAULT: 'rgb(var(--destructive) / <alpha-value>)',
           foreground: 'rgb(var(--destructive-foreground) / <alpha-value>)',
           text: 'rgb(var(--destructive-text) / <alpha-value>)',
+          hover: 'rgb(var(--destructive-hover) / <alpha-value>)',
         },
         success: {
           DEFAULT: 'rgb(var(--success) / <alpha-value>)',
@@ -63,6 +64,28 @@ const config: Config = {
           6: 'rgb(var(--chart-6) / <alpha-value>)',
         },
         'item-hover': 'rgb(var(--item-hover) / <alpha-value>)',
+        // Calendar chips (the library's `eventColorVariants`), and the dots and
+        // swatches that borrow their classes.
+        event: {
+          default: 'rgb(var(--event-default) / <alpha-value>)',
+          blue: 'rgb(var(--event-blue) / <alpha-value>)',
+          violet: 'rgb(var(--event-violet) / <alpha-value>)',
+          green: 'rgb(var(--event-green) / <alpha-value>)',
+          red: 'rgb(var(--event-red) / <alpha-value>)',
+          amber: 'rgb(var(--event-amber) / <alpha-value>)',
+          pink: 'rgb(var(--event-pink) / <alpha-value>)',
+          cyan: 'rgb(var(--event-cyan) / <alpha-value>)',
+          indigo: 'rgb(var(--event-indigo) / <alpha-value>)',
+          teal: 'rgb(var(--event-teal) / <alpha-value>)',
+          orange: 'rgb(var(--event-orange) / <alpha-value>)',
+          rose: 'rgb(var(--event-rose) / <alpha-value>)',
+          sky: 'rgb(var(--event-sky) / <alpha-value>)',
+          fuchsia: 'rgb(var(--event-fuchsia) / <alpha-value>)',
+          lime: 'rgb(var(--event-lime) / <alpha-value>)',
+          foreground: 'rgb(var(--event-foreground) / <alpha-value>)',
+        },
+        overlay: 'rgb(var(--overlay) / <alpha-value>)',
+        'switch-thumb': 'rgb(var(--switch-thumb) / <alpha-value>)',
         // Day ratings 1-5 (cybond-specs#34), defined in globals.css.
         rating: {
           none: 'rgb(var(--rating-none) / <alpha-value>)',

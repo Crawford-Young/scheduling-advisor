@@ -1,7 +1,9 @@
+import type { Locator } from '@playwright/test'
 import { test as base, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { axeViolations } from '../support/axe'
+import { openAfterFirstLoad } from '../support/first-load'
 import {
   OVERNIGHT_EVENT_DAY,
   createSession,
@@ -85,6 +87,15 @@ const THEMES = ['light', 'dark'] as const
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const ROUTE = `/calendar?view=3day&date=${OVERNIGHT_EVENT_DAY}`
+const NO_FILL = 'rgba(0, 0, 0, 0)'
+
+/** The fill of the chip that draws `line`: the nearest ancestor button's background. */
+function chipFill(line: Locator): Promise<string> {
+  return line.evaluate((el) => {
+    const chip = el.closest('button, [role="button"]')
+    return chip === null ? 'no chip' : getComputedStyle(chip).backgroundColor
+  })
+}
 
 for (const theme of THEMES) {
   for (const viewport of VIEWPORTS) {
@@ -95,27 +106,28 @@ for (const theme of THEMES) {
       await page.clock.setFixedTime(new Date(PINNED_NOW))
       await page.setViewportSize({ width: viewport.width, height: viewport.height })
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-      await page.goto(ROUTE)
+      await openAfterFirstLoad(page, ROUTE)
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
 
       const first = page.getByText(FIRST_LINE, { exact: true })
       await expect(first).toBeVisible()
       await expect(page.getByText(SECOND_LINE, { exact: true })).toBeVisible()
+      // A library colour the Tailwind config doesn't name leaves the chip see-through.
+      const fill = await chipFill(first)
+      expect(fill).toMatch(/^(rgb|oklch|color)/)
+      expect(fill).not.toBe(NO_FILL)
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })
+
+      // The popover repeats the line once, above the link to the session.
+      await first.click()
+      const link = page.getByRole('link', { name: 'Open session' })
+      await expect(link).toBeVisible()
+      await expect(first).toHaveCount(2) // one on the chip, one in its popover
+      const lineBox = (await first.last().boundingBox())!
+      const linkBox = (await link.boundingBox())!
+      expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(linkBox.y)
     })
   }
 }
-
-test('the popover shows the line once, above the link to the session', async ({ page }) => {
-  test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-  await page.clock.setFixedTime(new Date(PINNED_NOW))
-  await page.goto(ROUTE)
-  const line = page.getByText(FIRST_LINE, { exact: true })
-  await expect(line).toBeVisible()
-  await line.click()
-  await expect(page.getByRole('link', { name: 'Open session' })).toBeVisible()
-  // One on the chip, one in its popover.
-  await expect(line).toHaveCount(2)
-})
