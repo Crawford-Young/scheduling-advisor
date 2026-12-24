@@ -447,6 +447,28 @@ describe('a block whose Shared a save does not name', () => {
       expect((await sessionOn(seriesId, LATER)).details).toEqual(saved)
     })
 
+    it('leaves one the series has not off where a session has it off, beside one not named', async () => {
+      const own = (shared: boolean) => note('own', shared)
+      const seriesId = await seedSeries({
+        byHand: {
+          [EDITED]: { details: [...FRIENDS.details, own(false)] },
+          [LATER]: { details: [...OFF, own(false)] },
+          [LATER + 1]: { details: [...OFF, own(true)] },
+        },
+      })
+      await allInSeries(seriesId, [...RETEXTED, own(true)], ['own'])
+
+      const WITH_OWN = `${ON_SHARES} own`
+      expect(shares(await seriesRow(seriesId))).toBe(WITH_OWN)
+      expect(await sharesOn(seriesId, [EDITED, LATER, LATER + 1, LATER + 2])).toEqual({
+        [EDITED]: WITH_OWN,
+        [LATER]: OFF_SHARES,
+        [LATER + 1]: `${OFF_SHARES} own`,
+        [LATER + 2]: WITH_OWN,
+      })
+      expect((await sessionOn(seriesId, LATER)).details).toEqual([...RETEXTED_OFF, own(false)])
+    })
+
     it('switches off no session’s own for one the series does not share', async () => {
       const opened = { details: [...FRIENDS.details] }
       const seriesId = await seedSeries({
