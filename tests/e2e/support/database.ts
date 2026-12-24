@@ -1366,6 +1366,25 @@ export async function seriesOfUser(userId: string): Promise<StoredSeries[]> {
     .where(eq(schema.eventSeries.userId, userId))
 }
 
+/** What makes a stored series a habit. */
+export interface StoredHabit {
+  readonly title: string
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
+}
+
+/** Every series `userId` owns, by its habit fields. */
+export async function habitsOfUser(userId: string): Promise<StoredHabit[]> {
+  return db
+    .select({
+      title: schema.eventSeries.title,
+      tracked: schema.eventSeries.tracked,
+      weeklyTarget: schema.eventSeries.weeklyTarget,
+    })
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.userId, userId))
+}
+
 /** The stored `tracked` flags of a series and of an event, read back for a spec. */
 export async function trackedFlags(
   seriesId: string,

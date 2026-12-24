@@ -52,7 +52,8 @@ function acceptedStarts(stored: StoredEventTarget, timeZone: string): readonly s
   return stored.allDay ? [label, clock.formatDate(stored.startAt)] : [label]
 }
 
-function startMatches(
+/** Whether the stored start is the one the model named, by the rule above. */
+export function startMatches(
   stored: StoredEventTarget,
   expectedStart: string | null,
   timeZone: string,

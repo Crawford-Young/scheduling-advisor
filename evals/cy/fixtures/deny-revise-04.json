@@ -6,11 +6,11 @@
   "history": [
     {
       "role": "user",
-      "content": "I want a lunchtime walk every single day this month, 12:15 for half an hour, start today"
+      "content": "I'm covering the front desk over lunch every single day this month, 12:15 for half an hour, start today"
     },
     {
       "role": "assistant",
-      "content": "Proposed: Lunchtime walk daily at 12:15 through June 30."
+      "content": "Proposed: Front desk cover daily at 12:15 through June 30."
     }
   ],
   "userTurn": "[DENY] reason: weekdays only",

@@ -1,11 +1,12 @@
+import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 
 /**
  * The tool outputs `ToolResultRenderer` draws. Every other tool output (the
  * read tools `getWeekSchedule`/`getHabits` and the write tools
  * `createEvent(s)`/`updateEvent`/`deleteEvent`) only feeds the model and
- * renders as nothing; a `proposeMeasureEntry` output is drawn only when it is
- * a proposal, never when the tool refused, and a `proposeEvent` or
+ * renders as nothing; a `proposeMeasureEntry` or `proposeHabit` output is drawn
+ * only when it is a proposal, never when the tool refused, and a `proposeEvent` or
  * `proposeAction`/`proposeChanges` output that is a tool error (a template that is not the
  * caller's, an event that is fixed or not found) is not drawn. A plain
  * module, so the message list can ask without
@@ -33,6 +34,7 @@ const DRAWN_TOOL_NAMES: ReadonlySet<string> = new Set([
 ])
 
 export const MEASURE_PROPOSAL_TOOL_NAME = 'proposeMeasureEntry'
+export const HABIT_PROPOSAL_TOOL_NAME = 'proposeHabit'
 /** Proposal tools whose refusal is an error for the model, never a card. */
 const REFUSABLE_PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'proposeEvent',
@@ -48,6 +50,7 @@ export function isToolError(result: unknown): boolean {
 /** Whether `ToolResultRenderer` draws anything for this output of this tool. */
 export function rendersToolResult(toolName: string, result?: unknown): boolean {
   if (toolName === MEASURE_PROPOSAL_TOOL_NAME) return parseMeasureProposal(result) !== null
+  if (toolName === HABIT_PROPOSAL_TOOL_NAME) return parseHabitProposal(result) !== null
   if (REFUSABLE_PROPOSAL_TOOL_NAMES.has(toolName) && isToolError(result)) return false
   return DRAWN_TOOL_NAMES.has(toolName)
 }

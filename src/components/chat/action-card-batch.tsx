@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { useTrackedSave } from '@/components/chat/card-saves'
 import { Button } from '@/lib/ui'
 import type { ActionConfirmOutcome } from '@/components/chat/action-confirm-card'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
@@ -106,6 +107,8 @@ export function ActionCardBatch({
       onItemConfirmed?.(card.action, card.entityType, card.date, card.time)
   }
 
+  const confirm = useTrackedSave(confirmAll)
+
   return (
     <BatchContext.Provider value={value}>
       {children}
@@ -117,7 +120,7 @@ export function ActionCardBatch({
             </p>
           )}
           {count >= MIN_BATCH && (
-            <Button size="sm" variant="outline" onClick={confirmAll} disabled={busy}>
+            <Button size="sm" variant="outline" onClick={confirm} disabled={busy}>
               {`${CONFIRM_ALL_LABEL} (${Math.min(count, MAX_BULK_ACTIONS)})`}
             </Button>
           )}

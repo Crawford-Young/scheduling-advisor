@@ -268,6 +268,24 @@ export function notLinked(): SQL {
 }
 
 /**
+ * `notLinked()` for a statement that reads `event_series`: leaves out every
+ * series a link points at, an imported one. True too for the null series of a
+ * left join, so an event in no series passes.
+ */
+export function seriesNotLinked(): SQL {
+  const linkToSeries = db
+    .select({ id: googleEventLinks.id })
+    .from(googleEventLinks)
+    .where(
+      and(
+        eq(googleEventLinks.userId, eventSeries.userId),
+        eq(googleEventLinks.seriesId, eventSeries.id),
+      ),
+    )
+  return notExists(linkToSeries)
+}
+
+/**
  * The complement of `notLinked()`: the condition of an `events` statement that
  * keeps only the rows a link points at, the rows a rule edit's DELETE spares
  * (src/server/core/series.ts counts them for the edit dialog, #481).

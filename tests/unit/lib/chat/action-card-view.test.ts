@@ -114,6 +114,17 @@ describe('invalidChange', () => {
     expect(invalidChange(TARGET, { title: '' })).toMatch(/Title required/)
   })
 
+  it('holds an event that ends when it starts to the time rule only when its time changes', () => {
+    const instant = { ...TARGET, endAt: TARGET.startAt }
+    const at = TARGET.startAt.toISOString()
+    expect(invalidChange(instant, { title: 'Lantern parade' })).toBeNull()
+    expect(invalidChange(instant, { startAt: at, endAt: at })).toBeNull()
+    expect(invalidChange(instant, { endAt: '2027-03-02T15:00:00.000Z' })).toBeNull()
+    expect(invalidChange(instant, { startAt: '2027-03-02T16:00:00.000Z' })).toMatch(
+      /endAt must be after startAt/,
+    )
+  })
+
   it.each([
     ['title', MAX_TITLE_LENGTH],
     ['color', MAX_COLOR_LENGTH],

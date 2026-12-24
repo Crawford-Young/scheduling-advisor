@@ -553,6 +553,53 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     expect(charges).toHaveBeenCalledWith('u1', 2 * STEP_CHARGE)
   })
 
+  it('two proposed habits end the turn, draw both and store a line for each', async () => {
+    const reading = {
+      title: 'Evening reading',
+      date: '2027-01-04',
+      sessions: [{ day: 'Mon', start: '21:00', minutes: 20 }],
+    }
+    const walk = {
+      ...reading,
+      title: 'Walk',
+      sessions: [{ day: 'Tue', start: '07:00', minutes: 30 }],
+    }
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeHabit', input: reading },
+        { id: 'c2', name: 'proposeHabit', input: walk },
+      ]),
+    ]
+    const answer = await send('Help me read and walk more')
+    expect(model.calls).toBe(1)
+    expect(chunkTypes(answer.body).filter((type) => type === 'tool-output-available')).toHaveLength(
+      2,
+    )
+    expect(charges).toHaveBeenCalledExactlyOnceWith('u1', STEP_CHARGE)
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: [
+        'Proposed: Evening reading — habit from 2027-01-04, Mon 21:00–21:20',
+        'Proposed: Walk — habit from 2027-01-04, Tue 07:00–07:30',
+      ].join('\n'),
+    })
+  })
+
+  it('a habit the tool refused lets the model try again', async () => {
+    const session = { day: 'Mon', start: '21:00', minutes: 20 }
+    const twice = { title: 'Reading', date: '2027-01-04', sessions: [session, session] }
+    model.plan = [
+      toolStep([{ id: 'c1', name: 'proposeHabit', input: twice }]),
+      toolStep([{ id: 'c2', name: 'proposeHabit', input: { ...twice, sessions: [session] } }]),
+    ]
+    await send('Help me read more')
+    expect(model.calls).toBe(2)
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: 'Proposed: Reading — habit from 2027-01-04, Mon 21:00–21:20',
+    })
+  })
+
   it('a drawn card beside a refused sibling lets the model explain the refusal', async () => {
     vi.mocked(getCyMeasure).mockResolvedValueOnce(null)
     model.plan = [
@@ -585,6 +632,7 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
   it.each([
     ['a confirmed event', CONFIRMED_STANDUP],
     ['a logged measure', CONFIRMED_RUN],
+    ['a confirmed habit', '[CONFIRMED] Walk — habit from 2027-01-04, Tue 07:00–07:30'],
     ['a denial naming the event card', DENY_STANDUP],
     ['a denial naming the measure card', '[DENY] Log 5 km for Running on 2027-01-05'],
     ['a denial naming the action card', '[DENY] Delete the standup · 2027-01-05'],

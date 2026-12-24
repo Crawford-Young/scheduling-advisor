@@ -5,6 +5,7 @@ import { signOut } from 'next-auth/react'
 import { unstable_rethrow } from 'next/navigation'
 import { usePushSubscription } from '@/hooks/use-push-subscription'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { clearKeptChat } from '@/lib/chat/kept-chat'
 import { inTime } from '@/lib/in-time'
 import { toast } from '@/lib/ui'
 import { cn } from '@/lib/utils'
@@ -41,10 +42,14 @@ function dismissFailure(): void {
   failureNotice = null
 }
 
-/** `route`'s answer; a sign-out, even one landing after its cap, takes the failure notice away. */
+/**
+ * `route`'s answer. A sign-out, even one landing after its cap, takes the failure
+ * notice away, and what the chat kept since the press: Cy can answer until then.
+ */
 async function landed(route: () => Promise<boolean>): Promise<boolean> {
   if (!(await route())) return false
   signedOut = true
+  clearKeptChat()
   dismissFailure()
   return true
 }
@@ -98,10 +103,12 @@ async function signedOutDirectly(): Promise<boolean> {
 }
 
 /**
- * The one sign-out form (sidebar and /me). It takes this device off push first,
- * while the session can still delete the row, so a signed-out device gets no
- * reminders; the account's reminders switch is not touched. A failed removal
- * never stops the sign-out, and a failed sign-out stays on the page and says so.
+ * The sign-out form of the sidebar and /me (/login has a plain one of its own).
+ * A press clears this tab's kept chat data, so the next person here does not find
+ * it. The form then takes this device off push first, while the session can still
+ * delete the row, so a signed-out device gets no reminders; the account's
+ * reminders switch is not touched. A failed removal never stops the sign-out, and
+ * a failed sign-out stays on the page and says so.
  * `action` stays on the form, so a press before hydration, or without
  * JavaScript, posts it and signs out with no removal.
  */
@@ -153,6 +160,7 @@ export function SignOutForm({
     if (busy.current) return
     busy.current = true
     setSigningOut(true)
+    clearKeptChat()
     void removeThenSignOut()
   }
 
