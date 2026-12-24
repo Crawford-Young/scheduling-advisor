@@ -970,6 +970,12 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       changed: [{ weekday: 2, ids: ['n1'] }],
       held: false,
     },
+    {
+      sent: 'a block it names under another time of the weekday alone',
+      day: { details: [note(false)] },
+      changed: [{ weekday: 1, slot: 1, ids: ['n1'] }],
+      held: false,
+    },
     { sent: 'a block sent open', day: { details: [note(true)] }, held: false },
     { sent: 'no list of its own', day: { title: 'Swim' }, held: true },
     {

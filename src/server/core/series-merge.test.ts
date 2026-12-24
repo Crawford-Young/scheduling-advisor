@@ -795,6 +795,43 @@ describe('undoSeriesMergeFor', () => {
     expect(statements.indexOf(sql)).toBeGreaterThan(statements.indexOf(restores[1]!.sql))
   })
 
+  it('makes them at the source’s own number, held to the sessions of its time alone', async () => {
+    const days = { weekdays: [MONDAY, TUESDAY] }
+    const twice = { ...days, startMinutes: START + 60 }
+    stored({
+      target: targetOf([push({ until: LATER, ...days }), pull({ until: LATER, ...twice })], {
+        generatedThrough: THROUGH,
+      }),
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET, ...days }),
+        pull({ until: NOW, mergedIntoId: TARGET, ...twice }),
+      ],
+    })
+    // Pull's own time is the extra time 1 of the merged series.
+    const SLOT_COLUMN = 4
+    const atExtraTime = (row: unknown[]): unknown[] =>
+      row.map((value, index) => (index === SLOT_COLUMN ? 1 : value))
+    madeRows(
+      atExtraTime(madeAt(NEXT_TUESDAY, true)),
+      atExtraTime(madeAt(LATE_TUESDAY, false)),
+      // Push's, edited private on the day whose Pull was left alone.
+      madeAt(LATE_TUESDAY, true),
+    )
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: series.id === PULL ? ([NEXT_TUESDAY, LATE_TUESDAY].map(lateRow) as never) : [],
+      generatedThrough: MARK,
+    }))
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    const { params } = written()!
+    expect(params.filter((value) => value === 'private' || value === 'public')).toEqual([
+      'private',
+      'public',
+    ])
+    expect(params.filter((value) => typeof value === 'number')).toEqual([0, 0])
+  })
+
   it.each([
     ['its own mark', MARK.toISOString(), MARK],
     ['the merge, its mark being older', '2026-02-01T00:00:00.000Z', MERGED_AT],

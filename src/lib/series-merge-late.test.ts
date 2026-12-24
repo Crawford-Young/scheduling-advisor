@@ -204,6 +204,50 @@ describe('holdLateSlots', () => {
   })
 })
 
+describe('holdLateSlots on a day with two times', () => {
+  const EVENING = '2026-04-06T22:00:00.000Z'
+  const evening = slot('Push', EVENING)
+  const byTitleTime = (each: LateSlot): number =>
+    each.startAt.getTime() === evening.startAt.getTime() ? 1 : 0
+  const atEvening = (changes?: Partial<MadeSession>): MadeSession => ({
+    ...made(evening, changes),
+    seriesSlot: 1,
+  })
+  const held = (rows: readonly MadeSession[]): object =>
+    Object.fromEntries(
+      holdLateSlots([push, evening], rows, ZONE, byTitleTime).map((row) => [
+        row.slot.startAt.toISOString(),
+        [row.held, row.slot.visibility],
+      ]),
+    )
+
+  it('holds the time whose session was edited, and not the other', () => {
+    expect(held([made(push, { visibility: 'private' }), atEvening()])).toEqual({
+      [MONDAY]: [true, 'private'],
+      [EVENING]: [false, 'public'],
+    })
+    expect(held([made(push), atEvening({ visibility: 'busy' })])).toEqual({
+      [MONDAY]: [false, 'public'],
+      [EVENING]: [true, 'busy'],
+    })
+  })
+
+  it('holds each time to its own session when both were edited', () => {
+    const rows = [made(push, { visibility: 'private' }), atEvening({ visibility: 'friends' })]
+
+    expect(held(rows)).toEqual({ [MONDAY]: [true, 'private'], [EVENING]: [true, 'friends'] })
+  })
+
+  it('holds the time whose session moved to another day, or onto the other time', () => {
+    for (const startAt of [new Date(TUESDAY), push.startAt]) {
+      expect(held([made(push), atEvening({ visibility: 'private', startAt })])).toEqual({
+        [MONDAY]: [false, 'public'],
+        [EVENING]: [true, 'private'],
+      })
+    }
+  })
+})
+
 describe('markEdited', () => {
   const merged: MergedSharing = {
     timeZone: ZONE,
@@ -235,6 +279,14 @@ describe('markEdited', () => {
     ['block on a weekday without its own', { ...wednesday, details: [note('a', false)] }],
   ] as const)('counts one with a stricter %s as edited', (_name, row) => {
     expect(markEdited([row], merged)[0]).toEqual({ ...row, edited: true })
+  })
+
+  it('reads the blocks of the session’s own time of the weekday', () => {
+    const closed = { ...tuesday, startAt: new Date(MONDAY), details: [note('a', false)] }
+    const twice = { ...merged, dayVariants: [{ weekday: 1, slot: 1, details: [note('a', false)] }] }
+
+    const rows = [closed, { ...closed, seriesSlot: 1 }]
+    expect(markEdited(rows, twice).map((row) => row.edited)).toEqual([true, false])
   })
 
   it('reads the weekday in UTC for a series without a zone', () => {

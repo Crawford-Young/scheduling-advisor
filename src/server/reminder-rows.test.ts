@@ -137,4 +137,10 @@ describe('rewrittenRow', () => {
       updatedAt: NOW,
     })
   })
+
+  it('keeps the number of the time of the day the row is for', () => {
+    const row = planned('2026-01-05T18:00:00.000Z', { seriesSlot: 2 })
+
+    expect(rewrittenRow(row, NOW)).toHaveProperty('seriesSlot', 2)
+  })
 })

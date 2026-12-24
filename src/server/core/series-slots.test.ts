@@ -369,6 +369,70 @@ describe('updateSeriesFor on a series with several times a day', () => {
   })
 })
 
+describe('a save over the own plans of two times of one weekday', () => {
+  const plan = (holdSec: number) => ({
+    id: 'ex',
+    kind: 'exercise',
+    shared: false,
+    plan: {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [
+            { id: 'plank', name: 'Plank', dose: { kind: 'hold', holds: 3, holdSec }, cues: [] },
+          ],
+        },
+      ],
+    },
+  })
+  const both = [
+    { weekday: MONDAY, details: [plan(30)] },
+    { weekday: MONDAY, slot: 1, details: [plan(45)] },
+  ]
+  const keys = (...slots: number[]): string =>
+    JSON.stringify(slots.map((slot) => ({ weekday: MONDAY, slot })))
+
+  /** The series row's UPDATE, its SET and its WHERE, each with the values it is sent. */
+  async function saved(dayVariants: readonly unknown[]): Promise<{ set: Call; where: Call }> {
+    stores({ series: { day_variants: both } })
+    expect(await updateSeriesFor(USER, { id: SERIES, dayVariants })).toHaveProperty('data')
+    const { sql, params } = sent('update "event_series"')[0]!
+    const cut = sql.search(/ where \(*"event_series"/)
+    const count = sql.slice(0, cut).split('?').length - 1
+    return {
+      set: { sql: sql.slice(0, cut), params: params.slice(0, count) },
+      where: { sql: sql.slice(cut), params: params.slice(count) },
+    }
+  }
+
+  it('lets a check-in step either plan while the save leaves both alone', async () => {
+    const { set, where } = await saved(both.map((variant) => ({ ...variant, title: 'Core' })))
+
+    expect(where.params).toContain(keys(0, 1))
+    // Each is written back with the blocks the row holds for its own time.
+    expect(set.params).toContain(keys(0, 1))
+    expect(set.sql).toContain(
+      `coalesce(kept.own -> 'slot', ?::jsonb) = coalesce(part.value -> 'slot', ?::jsonb)`,
+    )
+  })
+
+  it.each([
+    { changed: 0, left: 1 },
+    { changed: 1, left: 0 },
+  ])('holds the plan it changes at time $changed to what was read', async ({ changed, left }) => {
+    const { set, where } = await saved(
+      both.map((each, index) => (index === changed ? { ...each, details: [plan(60)] } : each)),
+    )
+
+    for (const { params } of [set, where]) {
+      expect(params).toContain(keys(left))
+      expect(params).not.toContain(keys(changed))
+      expect(params).not.toContain(keys(0, 1))
+    }
+  })
+})
+
 describe('"All in series" on a series with several times a day', () => {
   it('reads each row at its own time, and moves every time by the same minutes', async () => {
     const result = await updateSeriesOccurrencesFor(USER, {

@@ -201,6 +201,10 @@ describe('a rule change and the sessions it replaces', () => {
     expect(params.slice(morning, evening)).toContain('friends')
     expect(params.slice(morning, evening)).not.toContain('private')
     expect(params.slice(evening)).toContain('private')
+    // A row moved onto the day meanwhile is held against its own time of it.
+    const check = proxy.calls.find(({ sql }) => sql.includes('FMYYYY-FMMM-FMDD'))!
+    const days = check.params.find((value) => String(value).startsWith('{"2026-1-6#'))
+    expect(Object.keys(JSON.parse(days as string) as object)).toEqual(['2026-1-6#0', '2026-1-6#1'])
   })
 
   it.each([
