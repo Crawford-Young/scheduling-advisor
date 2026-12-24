@@ -643,19 +643,22 @@ export async function undoableMergesFor(
  * series' row locked (`for update`), first, as a generation claim and a
  * series edit take it before its events, so an in-flight claim commits
  * before the guard reads and neither deadlocks with Undo; its events locked,
- * so none changes before the end; the guard (the merge record marked undone,
- * only while it was not and the merged series still has the stamp and the
- * events' fingerprint read here); the moved events' sharing back; the events
- * moved back; their check-ins after them; the merged series' untouched
- * upcoming rows deleted; the sources restored, then their sharing where it was
- * set since; the kept events the merged series made held to their source's;
+ * in id order, so none changes before the end; the guard (the merge record
+ * marked undone, only while it was not and the merged series still has the
+ * stamp and the events' fingerprint read here); the moved events' sharing
+ * back; the events moved back; their check-ins after them; the merged series'
+ * untouched upcoming rows deleted; the sources restored, then their sharing
+ * where it was set since; the kept events the merged series made held to their source's;
  * the sources' goal links brought in line with the merged series'
  * (`goalLinksBack`); the merged series deleted, which takes the merge record,
  * its event records and its own goal links with it.
  *
- * A refused guard, or a deadlock Postgres breaks by aborting this batch (a
- * first check-in locks its event, then its series), answers
- * `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads again.
+ * A refused guard, or a deadlock Postgres breaks by aborting this batch,
+ * answers `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads
+ * again. A check-in takes the series first too, and a bulk write locks events
+ * in id order as Undo does, so those wait instead. What is left is a write that
+ * locks rows as it meets them, such as the expiry sweep (`deleteExpiredEvents`)
+ * and the reminder claim.
  */
 export async function undoSeriesMergeFor(
   userId: string,
@@ -764,7 +767,7 @@ export async function undoSeriesMergeFor(
       .from(eventSeries)
       .where(and(eq(eventSeries.id, target.id), eq(eventSeries.userId, userId)))
       .for('update'),
-    db.select({ id: events.id }).from(events).where(onTarget).for('update'),
+    db.select({ id: events.id }).from(events).where(onTarget).orderBy(events.id).for('update'),
     db
       .with(claimed)
       .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })

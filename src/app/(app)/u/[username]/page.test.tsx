@@ -10,6 +10,11 @@ const getFriendshipBetweenMock = vi.fn()
 const getFriendGoalProgressMock = vi.fn()
 const getFriendGoalPreviewMock = vi.fn()
 const resolveWeekStartMock = vi.fn()
+const getCalendarPrefsMock = vi.fn()
+
+vi.mock('@/server/queries/calendar-prefs', () => ({
+  getCalendarPrefs: () => getCalendarPrefsMock(),
+}))
 const notFoundMock = vi.fn(() => {
   throw new Error('NOT_FOUND')
 })
@@ -132,16 +137,19 @@ vi.mock('@/components/profile/profile-week-view', () => ({
     events,
     weekStart,
     timeZone,
+    use24h,
   }: {
     events: readonly unknown[]
     weekStart: string
     timeZone: string
+    use24h?: boolean
   }) => (
     <div
       data-testid="profile-week-view"
       data-week-start={weekStart}
       data-event-count={events.length}
       data-time-zone={timeZone}
+      data-use24h={String(use24h)}
     >
       week view
     </div>
@@ -465,5 +473,22 @@ describe('ProfilePage', () => {
       ).toBeTruthy()
       expect(section.compareDocumentPosition(week) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
+  })
+})
+
+describe('ProfilePage: the 24-hour preference', () => {
+  it.each([
+    [{ use24h: true }, 'true'],
+    [null, 'false'],
+  ])("draws the week with the viewer's own preference %j", async (prefs, expected) => {
+    authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+    getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1' }))
+    resolveWeekStartMock.mockReturnValue('2026-07-19')
+    getProfileWeekEventsMock.mockResolvedValue([])
+    getCalendarPrefsMock.mockResolvedValue(prefs)
+
+    render(await ProfilePage(pageArgs('ada')))
+
+    expect(screen.getByTestId('profile-week-view')).toHaveAttribute('data-use24h', expected)
   })
 })

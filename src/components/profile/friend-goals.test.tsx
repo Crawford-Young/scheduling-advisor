@@ -73,3 +73,11 @@ describe('FriendGoals', () => {
     document.documentElement.classList.remove('dark')
   })
 })
+
+describe('FriendGoals: one long unbroken word', () => {
+  it('may break the title anywhere', () => {
+    const word = 'w'.repeat(120)
+    render(<FriendGoals goals={[{ ...RUN, title: word }]} />)
+    expect(screen.getByText(word)).toHaveClass('wrap-anywhere')
+  })
+})

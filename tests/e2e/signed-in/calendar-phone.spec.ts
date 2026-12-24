@@ -45,6 +45,9 @@ const SWIPE_PX = 160
 const DRAG_STEPS = 8
 // The middle of a 3-day range that crosses a year, so its title is the longest one.
 const LONGEST_TITLE_DATE = '2027-01-01'
+const PHONE_WIDTHS = [375, 390] as const
+const TITLE_MAX_LINES = 2
+const MIN_TITLE_WIDTH_PX = 140
 // A Monday, for the per-day override.
 const OVERRIDE_MONDAY = '2027-03-15'
 const HOURS_PER_DAY = 24
@@ -413,14 +416,13 @@ test.describe('at 375px', () => {
 
         await expectNoSidewaysOverflow(page)
         const noun = STEP_NOUNS[view]
-        // The steps are 44 px tall but 36 px wide, leaving the title its room.
+        // One joined control; each step is a 44 px target both ways.
         const previous = page.getByRole('button', { name: `Previous ${noun}`, exact: true })
-        await expectTapTarget(previous, 'Previous', true)
+        await expectTapTarget(previous, 'Previous')
         await expectTapTarget(page.getByRole('button', { name: 'Today', exact: true }), 'Today')
         await expectTapTarget(
           page.getByRole('button', { name: `Next ${noun}`, exact: true }),
           'Next',
-          true,
         )
         await expectJoinedWithoutOverlap(previous.locator('..'), 'the steps')
         await expectTapTarget(titleButton(page), 'the title')
@@ -923,6 +925,25 @@ test.describe('at 1280px', () => {
     }
   }
 
+  test('the Add button shows its word, so focus adds no tooltip', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'day')
+    const add = page.getByRole('button', { name: 'Add', exact: true })
+    const word = await add.getByText('Add', { exact: true }).boundingBox()
+    expect(word?.width).toBeGreaterThan(20)
+
+    // Next names itself on keyboard focus (proof tooltips open here); Add does not.
+    await page.keyboard.press('Shift')
+    await page
+      .getByRole('button', { name: /^Next / })
+      .first()
+      .focus()
+    await expect(page.getByRole('tooltip')).toBeVisible()
+    await add.focus()
+    await expect(add).toBeFocused()
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+  })
+
   test('Add is the header’s one accent fill; the view showing and a pressed Today take a bar', async ({
     page,
   }) => {
@@ -1100,17 +1121,54 @@ test.describe('at 800px', () => {
   })
 })
 
+// The longest range crosses a year: it must stay readable beside 44 px steps.
+for (const width of PHONE_WIDTHS) {
+  test(`at ${width}px the cross-year 3-day title takes two lines inside 44px`, async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize({ width, height: PHONE_VIEWPORT.height })
+    await openView(page, '3day', { date: LONGEST_TITLE_DATE })
+
+    const title = titleButton(page)
+    const box = await boxOf(title, 'the title')
+    expect(Math.round(box.height), 'title height').toBe(MIN_TAP_TARGET_PX)
+    const text = await title.evaluate((el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      // One rect per fragment: count the distinct line tops.
+      const tops = [...range.getClientRects()]
+        .filter((rect) => rect.width > 0 && rect.height < el.clientHeight)
+        .map((rect) => Math.round(rect.top))
+      return {
+        lines: new Set(tops).size,
+        spill: [el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth],
+      }
+    })
+    expect(text.lines, 'title lines').toBeLessThanOrEqual(TITLE_MAX_LINES)
+    expect(text.spill, 'title text spill').toEqual([0, 0])
+
+    for (const name of ['Previous 3 days', 'Next 3 days', 'Today', 'Add']) {
+      await expectTapTarget(page.getByRole('button', { name, exact: true }), name)
+    }
+    const group = await boxOf(page.getByRole('group', { name: 'Move the date' }), 'the steps')
+    expect(Math.round(group.height), 'step control height').toBe(MIN_TAP_TARGET_PX)
+    await expectNoSidewaysOverflow(page)
+  })
+}
+
 // From md the app sidebar is expanded beside the calendar, so the header has
 // far less room than the viewport suggests (cybond-specs#18 review: the title
 // once wrapped to three lines between 768 and ~900 px). Since #803 the header
 // is ONE row at every width: under a 43rem header (768-900 px beside the
 // sidebar) the switcher and the sleeping-hours switch fold into the view menu;
-// from 43rem (1024 px up) they sit in the row, and from 53rem (1152 px up) Add
+// from 43rem (992 px up) they sit in the row, and from 53rem (1152 px up) Add
 // spells its name beside its icon.
 const HEADER_TIERS = [
   { width: 768, folded: true, addLabel: false },
   { width: 800, folded: true, addLabel: false },
   { width: 900, folded: true, addLabel: false },
+  // 992 and 1152 put the header container at exactly 43rem and 53rem (256px
+  // sidebar and 48px of gutters beside it).
+  { width: 992, folded: false, addLabel: false },
   { width: 1024, folded: false, addLabel: false },
   { width: 1152, folded: false, addLabel: true },
   { width: 1280, folded: false, addLabel: true },
@@ -1157,6 +1215,9 @@ for (const { width, folded, addLabel } of HEADER_TIERS) {
         const add = page.getByRole('button', { name: 'Add', exact: true })
         await expect(add.getByText('Add')).toBeVisible({ visible: addLabel })
         const title = await boxOf(titleButton(page), 'the title')
+        // The room the row leaves the title: a short title's own button is narrower.
+        const slot = await boxOf(titleButton(page).locator('xpath=..'), 'the title slot')
+        expect(slot.width, `${view}: title room`).toBeGreaterThanOrEqual(MIN_TITLE_WIDTH_PX)
         const parts: Record<string, Box> = {
           steps: await boxOf(
             row.getByRole('button', { name: /^Previous / }).locator('..'),

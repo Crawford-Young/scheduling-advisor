@@ -4,7 +4,21 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, gte, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import {
+  and,
+  count,
+  eq,
+  exists,
+  gt,
+  gte,
+  lte,
+  ne,
+  not,
+  notExists,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
@@ -27,6 +41,7 @@ import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
 import {
   findExerciseBlock,
   parseStoredDetails,
+  storedBlockShares,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
@@ -75,6 +90,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -248,6 +264,11 @@ function blockShared(details: Column, id: string): SQL {
   return sql`${details} @> ${JSON.stringify([{ id, shared: true }])}::jsonb`
 }
 
+/** Whether it holds `id` unshared. A stored block with no `shared` key is not shared either (`sharedSchema`). */
+function blockUnshared(details: Column, id: string): SQL {
+  return sql`(${details} @> ${JSON.stringify([{ id }])}::jsonb and not ${blockShared(details, id)})`
+}
+
 /** Each of `blocks` with the rows on its weekdays, read in `zone`, where `holds` is true of one of its ids. */
 function rowsWithBlock(blocks: readonly BlockCut[], zone: string, holds: (id: string) => SQL) {
   return blocks.map(({ blockIds, weekdays }) => ({
@@ -279,13 +300,7 @@ function openingCarry(
 ): BatchItem<'pg'> {
   const { visibility, locationOff, descriptionOff, blocks } = from
   const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
-  // A stored block with no `shared` key is not shared either (`sharedSchema`).
-  const stillUnshared = rowsWithBlock(
-    blocks,
-    zone,
-    (id) =>
-      sql`(${events.details} @> ${JSON.stringify([{ id }])}::jsonb and not ${blockShared(events.details, id)})`,
-  )
+  const stillUnshared = rowsWithBlock(blocks, zone, (id) => blockUnshared(events.details, id))
   const set: CarriedValues = {
     ...(atOldLevel === null
       ? {}
@@ -493,9 +508,11 @@ function seriesSharingAsRead(read: SeriesRow, keepsBlocks = false): SQL {
  * What must still hold of the series row for the sharing a save `sent` to be
  * written, so none of it opens a row further than the save meant to: a part
  * opened, only over the value `read`, and one sent as it was read or stricter,
- * never over a stricter one. A block the save did not change the Shared of
- * keeps the stored flag, so it holds nothing back. Beside the row's own
- * conditions, so `ruleWriteHeld` fails the batch.
+ * never over a stricter one. A block sent shared that the series did not have
+ * is written only while it holds none by that id unshared, or its list is the
+ * one read (one that does not read as blocks stops no save). A block the save
+ * did not change the Shared of keeps the stored flag, so it holds nothing back.
+ * Beside the row's own conditions, so `ruleWriteHeld` fails the batch.
  */
 export function sharingOpensAsRead(
   read: Sharing,
@@ -512,6 +529,8 @@ export function sharingOpensAsRead(
   const sharedIds = new Set(
     details.filter(({ id, shared }) => shared && !kept.includes(id)).map(({ id }) => id),
   )
+  const readBlocks = parseStoredDetails(read.details, 'series')
+  const readIds = new Set(readBlocks.map(({ id }) => id))
   return [
     ...(levels.length === 0 || levels.length === visibilitySchema.options.length
       ? []
@@ -520,12 +539,19 @@ export function sharingOpensAsRead(
     ...(descriptionVisible === true
       ? [eq(eventSeries.descriptionVisible, read.descriptionVisible)]
       : []),
-    ...read.details
+    ...readBlocks
       .filter(({ id }) => sharedIds.has(id))
       .map(({ id, shared }) => {
         const stored = blockShared(eventSeries.details, id)
         return shared ? stored : sql`not ${stored}`
       }),
+    ...[...sharedIds]
+      .filter((id) => !readIds.has(id))
+      .map((id) =>
+        allOf(
+          or(eq(eventSeries.details, read.details), not(blockUnshared(eventSeries.details, id))),
+        ),
+      ),
   ]
 }
 
@@ -1049,6 +1075,8 @@ interface StandingRow extends Omit<Sharing, 'details'> {
   readonly id: string
   readonly startAt: Date | null
   readonly details: unknown
+  /** Whether a Google link names it. */
+  readonly linked: boolean
 }
 
 /** The rows a rule edit inserts, and the ones on their days whose sharing was read for them. */
@@ -1069,8 +1097,9 @@ function localDayOf(zone: string | null, startAt: Date) {
  * status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside (a check-in, a Google link or being completed holds a row's own
  * instant alone). "By hand" is measured against the series as it was before the
- * save, on the row's weekday. A save changes no zone, so days are read in the
- * series' own on both sides.
+ * save, on the row's weekday. A private row a Google link names hands its level
+ * on also where the series was private, for the reason `openingCarry` leaves it.
+ * A save changes no zone, so days are read in the series' own on both sides.
  *
  * `read` holds the rows a planned one took its sharing from.
  */
@@ -1089,6 +1118,7 @@ async function withHandCuts(
       locationVisible: events.locationVisible,
       descriptionVisible: events.descriptionVisible,
       details: events.details,
+      linked: sql<boolean>`${linked()}`,
     })
     .from(events)
     .where(
@@ -1113,11 +1143,10 @@ async function withHandCuts(
     const { visibility, locationVisible, descriptionVisible, details } = sameDay.reduce(
       (kept, { row: old, before }) => {
         read.add(old)
-        return keepHandCuts(
-          { ...old, details: parseStoredDetails(old.details, 'event') },
-          before,
-          kept,
-        )
+        const held = keepHandCuts({ ...old, details: storedBlockShares(old.details) }, before, kept)
+        return old.linked && old.visibility === 'private'
+          ? { ...held, visibility: old.visibility }
+          : held
       },
       sharingOn(next, day.weekday),
     )
@@ -1471,8 +1500,9 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * WHERE, but its day was not skipped; one un-fixed in that window is removed
  * by the DELETE though its day was skipped. Check-ins the same way (#771): one
  * saved in that window is kept by the DELETE but its slot is not deduplicated,
- * and one removed in that window leaves its slot empty. A failure anywhere
- * writes nothing.
+ * and one removed in that window leaves its slot empty. Not so for a row whose
+ * reminder is near (last paragraph): fixed, completed or checked in within that
+ * window, it stays alone on its start. A failure anywhere writes nothing.
  *
  * An imported series keeps what Google holds (#416, docs/agents/google-import.md):
  * the rebuild skips the slots Google does not hold (`importedSkipSlots`, the
@@ -1531,6 +1561,17 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * the series' end on every weekday (#888), as the whole rule's would: a
  * mid-day `until` can leave one there.
  *
+ * A reminder already pushed does not go out again (cybond-specs#5): a row the
+ * DELETE would take whose start and lead time the plan repeats, and whose
+ * reminder has opened or is about to, is updated in place instead
+ * (`keepRemindedRows`), with its id and, unless it was moved meanwhile, its stamp.
+ * One deleted between that lookup and the batch stays deleted. That UPDATE writes
+ * the planned row whole, sharing included, so it goes after the detach and every
+ * sharing carry, which would otherwise read the new values as the old row's, and
+ * before the `fixed` carry, which could take the row out of the DELETE's
+ * condition. The row ends as the INSERT would have left it, but for its id, its
+ * stamp and its creation time.
+ *
  * Stricter sharing (`fills.cut`) reaches every row the DELETE leaves
  * (`sharingCarries`), before the detach, so a row that leaves the series takes it
  * too, and before the INSERT: the rebuilt rows take the new sharing from the
@@ -1541,7 +1582,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * A row a person made stricter by hand, removed or kept, hands that part to
  * the row planned on its day (`withHandCuts`), read before the batch;
  * `sharingAsRead` fails the batch when a removed one's sharing changed in
- * between.
+ * between. A row updated in place is still one the DELETE's condition names, so
+ * the same check covers it.
  */
 async function editRule(
   userId: string,
@@ -1634,6 +1676,21 @@ async function editRule(
                 .size > 1,
           )
     const { rows, read } = await withHandCuts(planned, current, next)
+    // A row at a start and lead that stand is rewritten, not replaced, so a
+    // reminder already pushed for it does not go out again (cybond-specs#5).
+    // Split after the hand cuts, so a kept row holds them as an inserted one does.
+    const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
+    const { kept, inserts } = await keepRemindedRows(rows, ownRows, now)
+    const replaced =
+      kept.length === 0
+        ? removed
+        : allOf(
+            removed,
+            notInArray(
+              events.id,
+              kept.map((row) => row.id),
+            ),
+          )
     const fill = day?.fill ?? {}
     // Past the series' end, a row kept only for its check-in leaves the series
     // (#873). The edited row is detached only after its own move, by its new start.
@@ -1666,7 +1723,7 @@ async function editRule(
       // occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
       ...(read.length > 0 ? [sharingAsRead(removed, read)] : []),
-      db.delete(events).where(removed),
+      db.delete(events).where(replaced),
       ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, zone, now) : []),
       // Before the other carries, on the rows as they stood: one of them first
       // (the `fixed` one above all) could leave the WHERE missing them. A detached
@@ -1681,6 +1738,16 @@ async function editRule(
         : []),
       // Before the `fixed` carry, so a row counts as fixed as it stood.
       ...(fills.opening ? [openingCarry(upcoming, fills.opening, zone, now)] : []),
+      // After the sharing carries, so they never widen what this writes, and
+      // before the `fixed` one, which the condition reads. Under the DELETE's own
+      // condition: a row completed, fixed, linked or checked in since the plan's
+      // read stays as it is, alone on its slot.
+      ...kept.map(({ id, row }) =>
+        db
+          .update(events)
+          .set(rewrittenRow(row, now))
+          .where(allOf(eq(events.id, id), removed)),
+      ),
       ...(stale ? [db.update(events).set({ fixed: next.fixed, updatedAt: now }).where(stale)] : []),
       ...(staleLead
         ? [
@@ -1693,7 +1760,7 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(rows.length > 0 ? [db.insert(events).values([...rows])] : []),
+      ...(inserts.length > 0 ? [db.insert(events).values([...inserts])] : []),
       // The edited row moves whatever kept it from the DELETE: fixed (the
       // caller's allowFixed), linked, checked in or past (cybond-specs#46).
       ...(edited === undefined
@@ -1705,7 +1772,7 @@ async function editRule(
                 ...fill,
                 startAt: edited.startAt,
                 endAt: edited.endAt,
-                reminderSentAt: null,
+                reminderSentAt: rearmedReminderSentAt(events.startAt, edited.startAt),
                 updatedAt: now,
               })
               .where(
@@ -2112,7 +2179,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       ...(variantsChanged ? { dayVariants: merged.dayVariants } : {}),
     }
     const sharingHeld = sharingOpensAsRead(
-      { ...current, details: storedDetails },
+      current,
       { ...fields, details: sentPlans.details },
       detailsSharedChanged,
     )

@@ -522,3 +522,12 @@ describe('TemplateList', () => {
     expect(await axe(formDialog())).toHaveNoViolations()
   })
 })
+
+describe('TemplateList: one long unbroken word', () => {
+  it('may break the name and the line under it anywhere', () => {
+    const word = 'w'.repeat(80)
+    renderList([{ ...TEMPLATES[0]!, name: word, title: word }])
+    expect(screen.getByText(word)).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(new RegExp(`^${word} · `))).toHaveClass('wrap-anywhere')
+  })
+})

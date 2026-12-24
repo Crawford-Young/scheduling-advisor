@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Eye, EyeOff } from 'lucide-react'
 import { Button } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 
 /** Shown once, under the Visibility select, while sharing cannot apply. */
 export const SHARING_DISABLED_HINT = 'Details are only shared on Public or Friends events'
@@ -33,21 +34,23 @@ export function SharedToggle({
   const disabled = disabledHintId !== null
   const Icon = shared ? Eye : EyeOff
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      aria-label={`Share ${subject}`}
-      aria-pressed={shared}
-      aria-disabled={disabled}
-      aria-describedby={disabledHintId ?? undefined}
-      // Disabled reads as a muted icon in a dashed outline rather than a fade:
-      // an opacity fade was hard to see in the light theme and drags the icon
-      // under 3:1, while muted-foreground keeps it legible in both themes.
-      className="aria-disabled:text-muted-foreground aria-disabled:border-border aria-disabled:hover:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:border aria-disabled:border-dashed aria-disabled:hover:bg-transparent"
-      onClick={() => !disabled && onSharedChange(!shared)}
-    >
-      <Icon aria-hidden="true" className="size-4" />
-    </Button>
+    <IconTooltip label="Share">
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={`Share ${subject}`}
+        aria-pressed={shared}
+        aria-disabled={disabled}
+        aria-describedby={disabledHintId ?? undefined}
+        // Disabled reads as a muted icon in a dashed outline rather than a fade:
+        // an opacity fade was hard to see in the light theme and drags the icon
+        // under 3:1, while muted-foreground keeps it legible in both themes.
+        className="aria-disabled:text-muted-foreground aria-disabled:border-border aria-disabled:hover:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:border aria-disabled:border-dashed aria-disabled:hover:bg-transparent"
+        onClick={() => !disabled && onSharedChange(!shared)}
+      >
+        <Icon aria-hidden="true" className="size-4" />
+      </Button>
+    </IconTooltip>
   )
 }

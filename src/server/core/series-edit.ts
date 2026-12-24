@@ -1041,7 +1041,7 @@ export async function updateSeriesOccurrencesFor(
   // are compared with the series as read.
   const seriesAsRead = whileHeld(
     ruleAsRead(series),
-    sharingOpensAsRead(seriesSharing, fields, detailsSharedChanged),
+    sharingOpensAsRead(series, fields, detailsSharedChanged),
   )
   const occurrences = db
     .update(events)

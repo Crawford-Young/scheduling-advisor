@@ -384,3 +384,31 @@ html[data-intro='pending'] [data-intro-cover] {
 [data-picked-row][data-picked-column='6'] [role='row'] > [role='gridcell']:nth-child(7) {
   box-shadow: var(--picked-day-ring, none);
 }
+
+/* Touch targets (24px): the library's switch and small colour swatch are 20px
+   tall. A centred ::after takes the taps without changing their boxes, and a
+   switch's own label ("All day", 14px) pads itself and gives the space back. */
+@layer base {
+  button[role='switch'],
+  button[aria-label^='Color: '] {
+    position: relative;
+  }
+
+  button[role='switch']::after,
+  button[aria-label^='Color: ']::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 100%;
+    min-width: 24px;
+    min-height: 24px;
+    transform: translate(-50%, -50%);
+  }
+
+  [role='switch'] + label {
+    padding-block: 5px;
+    margin-block: -5px;
+  }
+}

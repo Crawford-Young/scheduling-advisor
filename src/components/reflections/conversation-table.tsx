@@ -28,6 +28,7 @@ import {
   TableRow,
   toast,
 } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { noticeActionError } from '@/lib/action-error-notice'
 
 // Dense data rows (design system: cells px-3, rows h-12): py-1 around the
@@ -196,21 +197,23 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                 {row.lastMessagePreview || '—'}
               </TableCell>
               <TableCell className="w-px px-0 py-1">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  // aria-disabled, not native disabled: a held button keeps its focus.
-                  aria-disabled={isPending}
-                  aria-label={`Delete conversation: ${row.title ?? UNTITLED}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (isPending) return
-                    setPendingDeleteId(row.id)
-                  }}
-                  className="text-muted-foreground hover:text-destructive aria-disabled:hover:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                <IconTooltip label="Delete">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    // aria-disabled, not native disabled: a held button keeps its focus.
+                    aria-disabled={isPending}
+                    aria-label={`Delete conversation: ${row.title ?? UNTITLED}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (isPending) return
+                      setPendingDeleteId(row.id)
+                    }}
+                    className="text-muted-foreground hover:text-destructive aria-disabled:hover:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </IconTooltip>
               </TableCell>
             </TableRow>
           ))}

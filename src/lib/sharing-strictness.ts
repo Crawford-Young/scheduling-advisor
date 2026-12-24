@@ -58,15 +58,16 @@ export function sharingCut(before: Sharing, after: Sharing): SharingCut | null {
 
 /**
  * `planned`, holding what a person made stricter on `row` by hand: a level
- * stricter than the series' own `before` the save, a share off or a block
- * unshared where the series had it on. A row at the series' old sharing, or
- * looser, takes the plan's. Blocks are matched by id, and their text, order
- * and number are the plan's.
+ * stricter than the series' own `before` the save, a share off where the series
+ * had it on, or a block unshared where the series did not have it unshared (one
+ * it does not have, or whose list there cannot be read, included). A row at the
+ * series' old sharing, or looser, takes the plan's. Blocks are matched by id,
+ * and their text, order and number are the plan's.
  */
-export function keepHandCuts<T extends Sharing>(row: Sharing, before: Sharing, planned: T): T {
-  const wasShared = new Set(before.details.filter((block) => block.shared).map(({ id }) => id))
+export function keepHandCuts<T extends Sharing>(row: SharedParts, before: Sharing, planned: T): T {
+  const wasUnshared = new Set(before.details.filter((block) => !block.shared).map(({ id }) => id))
   const offByHand = new Set(
-    row.details.filter((block) => !block.shared && wasShared.has(block.id)).map(({ id }) => id),
+    row.details.filter((block) => !block.shared && !wasUnshared.has(block.id)).map(({ id }) => id),
   )
   return {
     ...planned,

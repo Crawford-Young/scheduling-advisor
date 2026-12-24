@@ -6,7 +6,7 @@ import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 /** The local hour from which the card shows even while an event still runs. */
 export const CHECK_IN_PROMPT_HOUR = 18
 
-/** localStorage key prefix for a per-day dismissal; the local date follows it. */
+/** localStorage key prefix for a dismissal; the user id and the local date follow it. */
 export const CHECK_IN_PROMPT_DISMISSED_PREFIX = 'cybond:check-in-prompt-dismissed:'
 
 /** One of the day's events, as the calendar page hands it to the card. */
@@ -27,9 +27,12 @@ export function localDateKey(now: Date, timeZone: string): string {
   return `${year}-${pad(month + 1)}-${pad(day)}`
 }
 
-/** The storage key that hides the card for one local date. */
-export function checkInPromptDismissedKey(date: string): string {
-  return `${CHECK_IN_PROMPT_DISMISSED_PREFIX}${date}`
+/**
+ * The storage key that hides the card for one user on one local date, so one
+ * account's dismissal never hides another's card in the same browser.
+ */
+export function checkInPromptDismissedKey(userId: string, date: string): string {
+  return `${CHECK_IN_PROMPT_DISMISSED_PREFIX}${userId}:${date}`
 }
 
 /**

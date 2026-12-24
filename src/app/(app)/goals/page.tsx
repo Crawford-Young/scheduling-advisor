@@ -61,7 +61,7 @@ export default async function GoalsPage(): Promise<React.JSX.Element> {
                 <li key={goal.id}>
                   <Link
                     href={`/goals/${goal.id}`}
-                    className="hover:bg-muted block px-4 py-3 text-sm hover:underline"
+                    className="hover:bg-muted block px-4 py-3 text-sm wrap-anywhere hover:underline"
                   >
                     {goal.title}
                   </Link>

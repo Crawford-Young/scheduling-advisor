@@ -685,9 +685,10 @@ describe('updateSeriesDayFor: a time change', () => {
       startAt: new Date(at),
       endAt: new Date(Date.parse(at) + SLOT_MS),
     }))
-    /** The edited row's own UPDATE: its new times, the reminder re-armed, then the fill. */
+    /** The edited row's own UPDATE: its new times, the reminder re-armed if the start changed, then the fill. */
     const EDITED_UPDATE = [
-      'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" = ?,',
+      'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" =',
+      ' case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end,',
       ' "updated_at" = ? where ("events"."id" = ? and "events"."user_id" = ?',
       ' and "events"."series_id" = ?)',
     ].join('')
@@ -766,7 +767,7 @@ describe('updateSeriesDayFor: a time change', () => {
         'Legs',
         MOVED.startAt,
         MOVED.endAt,
-        null,
+        new Date(MOVED.startAt),
         NOW.toISOString(),
         EVENT,
         USER,

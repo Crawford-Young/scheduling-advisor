@@ -18,6 +18,9 @@ const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
 
+/** One transaction on neon-http: every statement's rows, in order. */
+const mockBatch = vi.hoisted(() => vi.fn(async (queries: unknown[]) => Promise.all(queries)))
+
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: vi.fn() } }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
@@ -29,8 +32,27 @@ vi.mock('@/server/check-in-entry-days', () => ({
   readCheckInTimes: vi.fn(),
   restampCheckInEntries: vi.fn(),
 }))
+// Their SQL is pinned in src/server/check-in-writes.test.ts: here each stands for itself.
+vi.mock('@/server/check-in-writes', () => ({
+  lockSeriesOfEvents: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockSeriesOfEvents',
+    userId,
+    eventIds,
+  }),
+  lockEvents: (userId: string, eventIds: readonly string[], strength: string) => ({
+    op: 'lockEvents',
+    userId,
+    eventIds,
+    strength,
+  }),
+  currentSeriesId: (userId: string, eventId: string) => ({
+    op: 'currentSeriesId',
+    userId,
+    eventId,
+  }),
+}))
 vi.mock('@/db', () => ({
-  db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
+  db: { select: mockSelect, insert: mockInsert, update: mockUpdate, batch: mockBatch },
 }))
 vi.mock('@/db/schema', () => ({
   events: {
@@ -72,8 +94,8 @@ import { NO_TOKENS_ERROR, SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/
 import { saveDayCheckIn, startReflectionChat } from './day-reflection'
 
 const USER_ID = 'user-1'
-const EVENT_A = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
-const EVENT_B = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
+const EVENT_A = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
+const EVENT_B = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const SERIES_ID = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d'
 const START_A = new Date('2026-12-07T14:00:00Z')
 const START_B = new Date('2026-12-07T19:00:00Z')
@@ -182,7 +204,7 @@ describe('saveDayCheckIn', () => {
       {
         userId: USER_ID,
         eventId: EVENT_A,
-        seriesId: SERIES_ID,
+        seriesId: { op: 'currentSeriesId', userId: USER_ID, eventId: EVENT_A },
         routeId: null,
         occurredAt: START_A,
         results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done', note: 'felt strong' }],
@@ -192,7 +214,7 @@ describe('saveDayCheckIn', () => {
       {
         userId: USER_ID,
         eventId: EVENT_B,
-        seriesId: null,
+        seriesId: { op: 'currentSeriesId', userId: USER_ID, eventId: EVENT_B },
         routeId: null,
         occurredAt: START_B,
         results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped' }],
@@ -209,6 +231,7 @@ describe('saveDayCheckIn', () => {
     expect(Object.keys(conflict.set).sort()).toEqual(
       ['occurredAt', 'results', 'seriesId', 'updatedAt'].sort(),
     )
+    expect(conflict.set.seriesId).toEqual({ op: 'raw', text: 'excluded.series_id' })
     expect(conflict.setWhere).toEqual(and(eq(checkIns.userId, USER_ID), isNull(checkIns.routeId)))
   })
 

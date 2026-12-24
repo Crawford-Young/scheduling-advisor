@@ -122,6 +122,17 @@ describe('replaceGoal on Postgres', () => {
     expect(targets).toHaveLength(1)
   })
 
+  it('answers false for an archived goal when a bound value is part of the marker', async () => {
+    // Bound values are withheld from the error's message (src/db/query-errors.ts); the marker is
+    // written in the SQL text itself, so a title or label inside it must not garble it.
+    const { goalId, measureId } = await seedGoal('Archived marker')
+    await db.update(goals).set({ archivedAt: new Date() }).where(eq(goals.id, goalId))
+    expect(await replaceGoal(db, edit(goalId, measureId, 'goal'))).toBe(false)
+    expect(await replaceGoal(db, edit(goalId, measureId, 'Renamed', 'edit'))).toBe(false)
+    expect(await replaceGoal(db, edit(goalId, measureId, 'not_editable', 'goal_not'))).toBe(false)
+    expect(await titleOf(goalId)).toBe('Archived marker')
+  })
+
   it('answers false for a goal that is gone', async () => {
     expect(await replaceGoal(db, edit(randomUUID(), randomUUID(), 'Nobody’s'))).toBe(false)
   })
@@ -130,8 +141,7 @@ describe('replaceGoal on Postgres', () => {
     const { goalId, measureId } = await seedGoal('Divided')
     const failing = edit(goalId, measureId, 'Divided, renamed', FAILING_LABEL)
     await expect(replaceGoal(db, failing)).rejects.toMatchObject({
-      code: '22012',
-      message: 'not the guard',
+      cause: { code: '22012', message: 'not the guard' },
     })
     expect(await titleOf(goalId)).toBe('Divided')
   })
@@ -167,7 +177,9 @@ describe('replaceGoal on Postgres', () => {
         { ...target(measureId), label: 'Broken', kind: 'range', aggregation: 'avg' },
       ],
     }
-    await expect(replaceGoal(db, broken)).rejects.toThrow(/gt_range_shape/)
+    await expect(replaceGoal(db, broken)).rejects.toMatchObject({
+      cause: { constraint: 'gt_range_shape', message: expect.stringMatching(/"gt_range_shape"/) },
+    })
     expect(await titleOf(goalId)).toBe('Checked')
     expect(await goalTargetRows(goalId)).toEqual(before)
     expect(await goalRowCounts(OWNER)).toEqual(counts)
@@ -176,9 +188,9 @@ describe('replaceGoal on Postgres', () => {
   it('throws an invalid-text error that does not name the marker, and writes nothing', async () => {
     const { goalId } = await seedGoal('Malformed')
     const failing = edit(goalId, NOT_A_UUID, 'Malformed, renamed')
+    // The bad value Postgres echoes is withheld from the error (src/db/query-errors.ts).
     await expect(replaceGoal(db, failing)).rejects.toMatchObject({
-      code: '22P02',
-      message: expect.stringContaining(NOT_A_UUID),
+      cause: { code: '22P02', message: expect.not.stringContaining(NOT_A_UUID) },
     })
     expect(await titleOf(goalId)).toBe('Malformed')
   })

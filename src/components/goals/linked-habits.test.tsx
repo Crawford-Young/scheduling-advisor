@@ -312,6 +312,13 @@ describe('LinkedHabits — linking', () => {
     expect(screen.queryByRole('form', { name: 'Link a habit' })).toBeNull()
   })
 
+  it('says only that none is linked once no habit is left', () => {
+    render(<LinkedHabits {...props({ links: [], linkable: [] })} />)
+    expect(section()).toHaveTextContent('No habits linked yet.')
+    expect(section()).not.toHaveTextContent('Every habit you have is linked.')
+    expect(screen.queryByRole('form', { name: 'Link a habit' })).toBeNull()
+  })
+
   it(`hides the form at ${MAX_LINKS_PER_GOAL} links, with a message`, () => {
     const links = Array.from({ length: MAX_LINKS_PER_GOAL }, (_, i) => ({
       seriesId: `${i}`,

@@ -42,3 +42,11 @@ describe('ForGoals', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 })
+
+describe('ForGoals: one long unbroken word', () => {
+  it('breaks a goal title anywhere', () => {
+    const word = 'w'.repeat(80)
+    render(<ForGoals goals={[{ id: 'goal-1', title: word }]} />)
+    expect(screen.getByText(/^for:/)).toHaveClass('wrap-anywhere')
+  })
+})

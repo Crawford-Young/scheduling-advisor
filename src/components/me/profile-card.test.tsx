@@ -21,6 +21,13 @@ describe('ProfileCard', () => {
     expect(screen.getByText('MR')).toBeInTheDocument()
   })
 
+  // In dark mode the library's muted fill is the card's own colour, so the circle would vanish.
+  it('raises the initials off the card behind them', () => {
+    render(<ProfileCard {...MAYA} />)
+    expect(screen.getByText('MR')).toHaveClass('bg-surface-raised')
+    expect(screen.getByText('MR')).not.toHaveClass('bg-muted')
+  })
+
   it('edits the profile in Settings, with a 44px link', () => {
     render(<ProfileCard {...MAYA} />)
     const edit = screen.getByRole('link', { name: 'Edit profile' })
