@@ -252,6 +252,16 @@ describe('TargetChart', () => {
     expect(headers).toEqual(['Date', 'Value'])
   })
 
+  it('sets the table date and value cells in the mono face, not the result', async () => {
+    const user = userEvent.setup()
+    render(<TargetChart label="Weekly running" chart={WEEKLY} />)
+    await user.click(screen.getByRole('button', { name: 'Show as table' }))
+    const [date, value, result] = within(screen.getAllByRole('row')[1]!).getAllByRole('cell')
+    expect(date).toHaveClass('font-mono')
+    expect(value).toHaveClass('font-mono')
+    expect(result).not.toHaveClass('font-mono')
+  })
+
   it('says so instead of drawing an empty chart', () => {
     render(<TargetChart label="Weekly running" chart={{ ...WEEKLY, points: [] }} />)
     expect(screen.getByText('No entries to chart yet.')).toBeInTheDocument()

@@ -1,4 +1,5 @@
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { test as base, expect } from '../support/test'
 import { SERIES_EVENTS_FIRST, SERIES_EVENTS_STEP } from '@/lib/events-view'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
@@ -24,6 +25,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { waitForFirstLoadSettled } from '../support/first-load'
 
 // cybond-specs#30, #53, #802: /events lists every series and one-off in one
 // scrolling list of three groups (Recurring, Upcoming, Past), each under an h2
@@ -66,6 +68,9 @@ const PHONE = { width: 375, height: PHONE_HEIGHT } as const
 // Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
 const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
+const TABLET = { width: 834, height: 1112 } as const
+const SMALL_LAPTOP = { width: 1024, height: 768 } as const
+const MIN_TITLE_PX = 120
 // The laptop width the uneven two-line rows were reported at (cybond-specs#53).
 const LAPTOP = { width: 1512, height: 749 } as const
 const MIN_TAP_PX = 44
@@ -162,17 +167,10 @@ async function openEvents(page: Page, path = '/events'): Promise<void> {
   })
   // The group toggles are client components: a press before React wires them is lost.
   await waitForHydration(page, 'h2 > button[aria-expanded]')
-  // A fresh context re-reads the page once for its time zone. Landing after a
-  // jump, that refresh puts back the address it started from, without the hash.
-  await expect(page.locator('html[data-tz-sync="settled"]')).toBeAttached({
-    timeout: PAGE_READY_TIMEOUT_MS,
-  })
-  // The refresh can start a view transition, and a press during one hits <html> (#822).
-  await page.waitForFunction(
-    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
-    undefined,
-    { timeout: SETTLE_TIMEOUT_MS },
-  )
+  // A first load refreshes once for the time zone, and that commit writes the
+  // page's own address back: a jump made before it loses its hash.
+  // The refresh may still be on its way, so the test's own budget bounds it.
+  await waitForFirstLoadSettled(page, COLD_ROUTE_TIMEOUT_MS)
 }
 
 /** Picks a toolbar Select option, retried until hydration makes the trigger live. */
@@ -752,6 +750,38 @@ test.describe('at a 1512px laptop width', () => {
   })
 })
 
+// Between sm and lg the expanded sidebar leaves too little width for one row, so entries stack;
+// from lg they sit on one row. The title keeps a usable width either side of that step.
+for (const viewport of [TABLET, SMALL_LAPTOP]) {
+  test.describe(`at ${viewport.width}px with the sidebar expanded`, () => {
+    test.use({ viewport })
+
+    test('the entry title has a usable width', async ({ page }) => {
+      await openEvents(page)
+      await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+      // The title block, not the h3: a short title's h3 is only as wide as its text.
+      const title = await entry(page, eventsTableOneOffTitle(1))
+        .locator('[data-part="title"]')
+        .boundingBox()
+      expect(title).not.toBeNull()
+      expect(title!.width).toBeGreaterThan(MIN_TITLE_PX)
+      expect(await fitsWidth(page)).toEqual([true, true])
+    })
+
+    test('a completed badge does not squeeze the title', async ({ page }) => {
+      await openEvents(page, '/events?past=1')
+      const completed = entry(page, EVENTS_TABLE_PAST_TITLES.swap)
+      await expect(completed.getByText('completed', { exact: true })).toBeVisible()
+      const gaps = await titleGaps(page, EVENTS_TABLE_PAST_TITLES.swap)
+      const title = await completed.getByRole('heading', { level: 3 }).boundingBox()
+      expect(title).not.toBeNull()
+      // Either on one line, or wrapped with most of the column to itself.
+      expect(gaps.lines === 1 || title!.width > MIN_TITLE_PX).toBe(true)
+      expect(await fitsWidth(page)).toEqual([true, true])
+    })
+  })
+}
+
 for (const viewport of [PHONE, DESKTOP]) {
   test.describe(`at ${viewport.width}px`, () => {
     test.use({ viewport })
@@ -764,7 +794,7 @@ for (const viewport of [PHONE, DESKTOP]) {
         const toggleBox = await first.getByRole('switch').boundingBox()
         expect(title).not.toBeNull()
         expect(toggleBox).not.toBeNull()
-        // From sm the title and the switch share the row's line.
+        // From lg the title and the switch share the row's line.
         expect(
           Math.abs(title!.y + title!.height / 2 - (toggleBox!.y + toggleBox!.height / 2)),
         ).toBeLessThan(MIN_TAP_PX / 2)
@@ -952,6 +982,9 @@ test('merges two series after a preview, rolls their past up, and undoes from th
   await expect(week.nth(1)).toContainText(`Thursday: ${MERGE_PAIR_TITLES.drills}`)
   await expect(dialog).toContainText('2 upcoming events move to the merged series.')
   await expect(dialog).toContainText('1 fixed event moves with them. Merging confirms its move.')
+  await expect(dialog).toContainText(
+    'Tracking, fixed and gear are each on for the whole merged series',
+  )
   await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByText(`Merged into “${MERGED_NAME}”`)).toBeVisible()
@@ -963,7 +996,15 @@ test('merges two series after a preview, rolls their past up, and undoes from th
 
   await page.reload()
   await waitForHydration(page, 'h2 > button[aria-expanded]')
-  await page.getByRole('button', { name: `Undo merge, ${MERGED_NAME}`, exact: true }).click()
+  const undoRow = page.getByRole('button', { name: `Undo merge, ${MERGED_NAME}`, exact: true })
+  // The row's Undo asks first; Keep merged changes nothing.
+  await undoRow.click()
+  const confirm = page.getByRole('alertdialog', { name: `Undo merge of “${MERGED_NAME}”?` })
+  await confirm.getByRole('button', { name: 'Keep merged' }).click()
+  await expect(confirm).toBeHidden()
+  await expect(undoRow).toBeFocused()
+  await undoRow.click()
+  await confirm.getByRole('button', { name: 'Undo merge', exact: true }).click()
   await expect(page.getByText('Merge undone')).toBeVisible()
   await expect(titlesOf(page, 'Recurring')).toHaveText([
     ...RECURRING_TITLES,

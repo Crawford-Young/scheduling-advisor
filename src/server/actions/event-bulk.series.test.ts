@@ -24,8 +24,12 @@ const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpda
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
 // The series row's UPDATE and the occurrences' go in one db.batch (#446): its
 // statements are the builders above, so it answers their results in order.
+// The one select in a batch is its commit point (`ruleWriteHeld`): it answers
+// a row, as Postgres does while the series stands.
 const mockBatch = vi.hoisted(() =>
-  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+  vi.fn((queries: readonly (PromiseLike<unknown> | { readonly limit?: unknown })[]) =>
+    Promise.all(queries.map((query) => (query && 'limit' in query ? [{ held: 1 }] : query))),
+  ),
 )
 
 const mockLimit = vi.hoisted(() => vi.fn().mockResolvedValue({ success: true }))
@@ -36,6 +40,9 @@ vi.mock('@/auth', () => ({
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+vi.mock('@/server/core/series-merge-sharing', () => ({
+  sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, batch: mockBatch, delete: vi.fn() },
@@ -58,6 +65,9 @@ vi.mock('@/db/schema', () => ({
   eventSeries: {
     _: 'eventSeries',
     details: 'eventSeries.details',
+    visibility: 'eventSeries.visibility',
+    locationVisible: 'eventSeries.locationVisible',
+    descriptionVisible: 'eventSeries.descriptionVisible',
     id: 'eventSeries.id',
     userId: 'eventSeries.userId',
     freq: 'eventSeries.freq',
@@ -93,6 +103,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { SERIES_EDIT_FAILED } from '@/server/core/series-edit'
+import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
@@ -1043,8 +1054,35 @@ describe('updateSeriesOccurrences — fixed', () => {
 })
 
 describe('updateSeriesOccurrences — fields', () => {
-  it('writes the fields to the target rows and to the series row, both user-scoped', async () => {
+  // Going private, unlike the shares this series never had on, also reaches the other rows.
+  it.each([
+    [{ visibility: 'private' }, 6],
+    [{ locationVisible: false }, 4],
+    [{ descriptionVisible: false }, 4],
+  ])(
+    'marks that the series’ sharing was set, last in the write’s batch: %o',
+    async (fields, sent) => {
+      reads()
+
+      expect(await updateSeriesOccurrences({ eventId: EVENT, fields })).toHaveProperty('data')
+
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      const statements = mockBatch.mock.calls[0]![0]
+      expect(statements).toHaveLength(sent)
+      expect(statements.at(-1)).toEqual({ op: 'mark', userId: 'user-123', seriesId: SERIES })
+    },
+  )
+
+  it('marks no sharing when none is sent', async () => {
     reads()
+
+    await updateSeriesOccurrences({ eventId: EVENT, fields: { title: 'Gym' } })
+
+    expect(sharingSetMark).not.toHaveBeenCalled()
+  })
+
+  it('writes the fields to the target rows and to the series row, both user-scoped', async () => {
+    reads(edited(), 'America/New_York', [], { locationVisible: false })
     const fields = {
       title: 'Gym',
       color: null,
@@ -1059,7 +1097,9 @@ describe('updateSeriesOccurrences — fields', () => {
     const result = await updateSeriesOccurrences({ eventId: EVENT, fields })
     expect(result).toEqual({ data: { count: 2 } })
 
-    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    // The last two are the stricter level's, onto the series' other rows and
+    // the rows left on the series merged into it.
+    expect(mockUpdate).toHaveBeenCalledTimes(4)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ _: 'events' }))
     // The session's plan was not touched (it has none, and none is sent): the edited
     // row takes the list as sent, every other row and the series take it around
@@ -1071,8 +1111,10 @@ describe('updateSeriesOccurrences — fields', () => {
         text: expect.stringContaining('jsonb_path_query_first(?'),
         values: expect.arrayContaining([column, sentList]),
       })
+    // The level is worked out row by row: one set stricter by hand keeps its own.
     expect(mockUpdateSet).toHaveBeenNthCalledWith(1, {
       ...fields,
+      visibility: expect.objectContaining({ op: 'sql' }),
       details: {
         op: 'sql',
         text: 'CASE WHEN ? THEN ? ELSE ? END',
@@ -1098,7 +1140,27 @@ describe('updateSeriesOccurrences — fields', () => {
             { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
           ],
         },
-        ruleAsRead('America/New_York'),
+        // And only while its level is no stricter than the one sent, and its
+        // location is off as read, since the save switches that on.
+        {
+          op: 'and',
+          args: [
+            ruleAsRead('America/New_York'),
+            {
+              op: 'and',
+              args: [
+                {
+                  op: 'or',
+                  args: [
+                    { op: 'eq', col: 'eventSeries.visibility', val: 'public' },
+                    { op: 'eq', col: 'eventSeries.visibility', val: 'friends' },
+                  ],
+                },
+              ],
+            },
+            { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+          ],
+        },
       ],
     })
   })

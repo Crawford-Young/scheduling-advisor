@@ -7,7 +7,12 @@ const reportError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError }))
 const subscribeToPush = vi.hoisted(() => vi.fn())
 const unsubscribeFromPush = vi.hoisted(() => vi.fn())
-vi.mock('@/server/actions/push-subscriptions', () => ({ subscribeToPush, unsubscribeFromPush }))
+const pushDeviceStatus = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/push-subscriptions', () => ({
+  subscribeToPush,
+  unsubscribeFromPush,
+  pushDeviceStatus,
+}))
 
 import { PwaBootstrap } from './pwa-bootstrap'
 
@@ -66,6 +71,9 @@ describe('PwaBootstrap', () => {
     })
     subscribeToPush.mockReset().mockResolvedValue({ data: {} })
     unsubscribeFromPush.mockReset().mockResolvedValue({ data: { success: true } })
+    pushDeviceStatus
+      .mockReset()
+      .mockResolvedValue({ data: { saved: true, remindersEnabled: true } })
     vi.stubEnv('NODE_ENV', 'production')
   })
 
@@ -123,7 +131,7 @@ describe('PwaBootstrap', () => {
     await waitFor(() => expect(reportError).toHaveBeenCalledWith(failure))
   })
 
-  describe('renewing a subscription made under a rotated VAPID key', () => {
+  describe('putting a subscription right', () => {
     it('re-subscribes under the current key and swaps the stored row', async () => {
       const old = pushBrowser('granted', OLD_KEY_BYTES)
       render(<PwaBootstrap vapidPublicKey={VAPID_KEY} />)
@@ -142,11 +150,25 @@ describe('PwaBootstrap', () => {
       })
     })
 
-    it('makes no server call while the key still matches', async () => {
+    it('replaces a subscription under the current key that the server has not saved', async () => {
+      const unsaved = pushBrowser('granted', VAPID_KEY_BYTES)
+      pushDeviceStatus.mockResolvedValue({ data: { saved: false, remindersEnabled: true } })
+      render(<PwaBootstrap vapidPublicKey={VAPID_KEY} />)
+
+      await waitFor(() => expect(subscribeToPush).toHaveBeenCalled())
+      expect(unsaved.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(subscribeToPush).toHaveBeenCalledWith({
+        endpoint: 'https://push.example.com/new',
+        p256dh: 'key123',
+        auth: 'auth456',
+      })
+    })
+
+    it('only checks the saved row while the key still matches', async () => {
       const current = pushBrowser('granted', VAPID_KEY_BYTES)
       render(<PwaBootstrap vapidPublicKey={VAPID_KEY} />)
 
-      await waitFor(() => expect(getSubscription).toHaveBeenCalled())
+      await waitFor(() => expect(pushDeviceStatus).toHaveBeenCalledWith(OLD_ENDPOINT))
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(current.unsubscribe).not.toHaveBeenCalled()
       expect(pushSubscribe).not.toHaveBeenCalled()
@@ -163,6 +185,7 @@ describe('PwaBootstrap', () => {
       expect(pushSubscribe).not.toHaveBeenCalled()
       expect(subscribeToPush).not.toHaveBeenCalled()
       expect(unsubscribeFromPush).not.toHaveBeenCalled()
+      expect(pushDeviceStatus).not.toHaveBeenCalled()
     })
 
     it.each(['default', 'denied'] as const)(

@@ -134,7 +134,7 @@ describe('EventsLoading', () => {
         expect(entry).toHaveClass(
           'grid',
           'grid-cols-[minmax(0,1fr)_auto]',
-          'sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto]',
+          'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto]',
           'border-b',
           'border-border',
         )

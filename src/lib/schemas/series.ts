@@ -1,12 +1,16 @@
 import { z } from 'zod'
-import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
+import {
+  detailVisibilityShape,
+  duplicateSourceShape,
+  visibilitySchema,
+} from '@/lib/schemas/visibility'
 import {
   MAX_COLOR_LENGTH,
   MAX_DESCRIPTION_LENGTH,
   MAX_LOCATION_LENGTH,
   MAX_TITLE_LENGTH,
 } from '@/lib/schemas/event'
-import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
+import { detailBlocksSchema, sharedChangedSchema } from '@/lib/schemas/detail-blocks'
 import { storableDateSchema } from '@/lib/schemas/instant'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
@@ -18,6 +22,7 @@ import {
   dayVariantsSchema,
   sentDayVariantsSchema,
   type DayVariant,
+  weekdaySchema,
 } from '@/lib/schemas/series-variants'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
@@ -248,12 +253,24 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // Partial base + id — the action merges onto the fetched row and revalidates
 // against the full createSeriesSchema, so the per-freq rules apply post-merge.
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
-// starts without it, and it is written only when sent.
-export const updateSeriesSchema = seriesBaseShape.partial().extend({
-  id: z.uuid(),
-  usesGear: z.boolean().optional(),
-  dayVariants: sentDayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
-})
+// starts without it, and it is written only when sent. The two `…SharedChanged`
+// name the blocks whose Shared the form changed, a weekday's own list by itself.
+// `timeZone` is no edit field, and a sent one is dropped: a save reads the
+// weekdays of past sessions in the series' zone (`sharingCarries` in
+// src/server/core/series.ts), so a new zone would move them to other weekdays.
+export const updateSeriesSchema = seriesBaseShape
+  .omit({ timeZone: true })
+  .partial()
+  .extend({
+    id: z.uuid(),
+    usesGear: z.boolean().optional(),
+    dayVariants: sentDayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
+    detailsSharedChanged: sharedChangedSchema.optional(),
+    dayVariantsSharedChanged: z
+      .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
+      .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
+      .optional(),
+  })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's
@@ -273,10 +290,14 @@ export const createDaySeriesSchema = seriesBaseShape
     location: true,
     color: true,
     visibility: true,
+    locationVisible: true,
+    descriptionVisible: true,
     startMinutes: true,
     durationMin: true,
   })
   .extend({
+    // A Duplicate laid over several days: capped at its source's sharing.
+    ...duplicateSourceShape,
     weekdays: z
       .array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY))
       .nonempty()

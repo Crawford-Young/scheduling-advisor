@@ -3,25 +3,29 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The two Vercel Cron routes (#405): each is GET only, always dynamic, and runs
-// its own job exactly once behind the CRON_SECRET bearer, never otherwise.
+// The cron routes: the two Vercel Cron ones (#405) and the reminder sender
+// (cybond-specs#5). Each is GET only, always dynamic, and runs its own job exactly once behind the CRON_SECRET bearer, never otherwise.
 
-const { runOAuthSweep, cleanupConversations, reportError } = vi.hoisted(() => ({
+const { runOAuthSweep, cleanupConversations, sendReminders, reportError } = vi.hoisted(() => ({
   runOAuthSweep: vi.fn(),
   cleanupConversations: vi.fn(),
+  sendReminders: vi.fn(),
   reportError: vi.fn(),
 }))
 
 vi.mock('@/server/cron/oauth-sweep', () => ({ runOAuthSweep }))
 vi.mock('@/server/cron/cleanup-conversations', () => ({ cleanupConversations }))
+vi.mock('@/server/cron/send-reminders', () => ({ sendReminders }))
 vi.mock('@/lib/report-error', () => ({ reportError }))
 
 const sweepRoute = await import('@/app/api/cron/oauth-sweep/route')
 const cleanupRoute = await import('@/app/api/cron/cleanup-conversations/route')
+const remindersRoute = await import('@/app/api/cron/send-reminders/route')
 
 const SECRET = 'route-test-cron-secret'
 const SWEEP_COUNTS = { codes: 1, tokens: 2, grants: 3, clients: 4, audit: 5 }
 const CLEANUP_COUNTS = { conversations: 6 }
+const REMINDER_COUNTS = { claimed: 2, sent: 3 }
 
 interface CronRoute {
   readonly name: string
@@ -46,6 +50,13 @@ const ROUTES: readonly CronRoute[] = [
     other: runOAuthSweep,
     counts: CLEANUP_COUNTS,
   },
+  {
+    name: 'send-reminders',
+    module: remindersRoute,
+    job: sendReminders,
+    other: cleanupConversations,
+    counts: REMINDER_COUNTS,
+  },
 ]
 
 function get(route: CronRoute, authorization?: string): Promise<Response> {
@@ -59,6 +70,7 @@ beforeEach(() => {
   vi.stubEnv('CRON_SECRET', SECRET)
   runOAuthSweep.mockResolvedValue(SWEEP_COUNTS)
   cleanupConversations.mockResolvedValue(CLEANUP_COUNTS)
+  sendReminders.mockResolvedValue(REMINDER_COUNTS)
 })
 
 afterEach(() => {

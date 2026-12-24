@@ -24,7 +24,8 @@ export const MAX_LIST_PAGES = 100
  * `iCalUID`, `recurringEventId`, `originalStartTime` and `recurrence` by the
  * sync and plan (`src/server/google-import/{sync,plan}.ts`), `start` and `end`
  * (date, dateTime, timeZone) by `instantOf` and `src/lib/google-rrule.ts`,
- * `summary`, `description` and `location` by `eventFields`, and
+ * `summary`, `description` and `location` by `eventFields`, `visibility` by
+ * `googlePrivacy` (plan.ts), and
  * `extendedProperties/private` by `hasCybondEventRow` (`src/lib/google-import.ts`).
  * A field a mapper starts reading must be added here, or it arrives empty.
  */
@@ -41,6 +42,7 @@ export const EVENT_FIELDS = [
   'summary',
   'description',
   'location',
+  'visibility',
   'extendedProperties/private',
 ].join(',')
 
