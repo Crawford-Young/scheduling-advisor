@@ -794,6 +794,129 @@ describe('a session with its own plan, moved past the 8-week horizon', () => {
   })
 })
 
+describe('"Every <Weekday>" reaching past the stored mark for a session with its own plan', () => {
+  const HORIZON_WEEKS_LATER = 7
+  const MOVED_FAR_DAYS = 49
+  const AFTERNOON_HOUR = 13
+
+  /** Sets the clock to `hour` today, UTC. */
+  function atHourToday(hour: number): void {
+    vi.useRealTimers()
+    const today = new Date().toISOString().slice(0, ISO_DATE_LENGTH)
+    const now = new Date(`${today}T${hour}:00:00.000Z`)
+    vi.useFakeTimers({ toFake: ['Date'], now })
+  }
+
+  /** "Every <Weekday>" from the session a week before `last`, to 13:00 on its day. */
+  async function moveWeekdayToAfternoon(seriesId: string, last: Session) {
+    const [earlier] = await onDate(
+      seriesId,
+      dateOf(new Date(last.startAt.getTime() - 7 * MS_PER_DAY)),
+    )
+    const start = new Date(`${dateOf(earlier!.startAt!)}T${AFTERNOON_HOUR}:00:00.000Z`)
+    const saved = await updateSeriesDayFor(OWNER, {
+      eventId: earlier!.id,
+      startAt: start.toISOString(),
+      endAt: new Date(start.getTime() + MS_PER_HOUR).toISOString(),
+    })
+    expect(saved).toHaveProperty('data')
+  }
+
+  /**
+   * The session on the horizon day is at 10:00 and the mark at 12:00; the save
+   * moves its weekday to 13:00.
+   */
+  async function savedOnTheHorizonDay({ own }: { own: boolean }) {
+    atHourToday(12)
+    const seriesId = await addSeries()
+    const last = (await upcoming(seriesId)).at(-1)!
+    if (own) await writeByHand(last.id)
+    const { generatedThrough } = await seriesRow(seriesId)
+    await moveWeekdayToAfternoon(seriesId, last)
+    return { seriesId, date: dateOf(last.startAt), mark: generatedThrough! }
+  }
+
+  async function sweepAt(now: Date): Promise<void> {
+    vi.setSystemTime(now)
+    await generateEvents(OWNER)
+  }
+
+  const twoHoursOn = (): Date => new Date(Date.now() + 2 * MS_PER_HOUR)
+
+  it('leaves the session it made deleted once deleted', async () => {
+    const { seriesId, date } = await savedOnTheHorizonDay({ own: true })
+    expect(await namesOn(seriesId, date)).toEqual(KEPT)
+    const [made] = await onDate(seriesId, date)
+
+    await db.delete(events).where(eq(events.id, made!.id))
+    await sweepAt(twoHoursOn())
+
+    expect(await onDate(seriesId, date)).toEqual([])
+  })
+
+  it('makes no second one of a session moved afterwards', async () => {
+    const { seriesId, date } = await savedOnTheHorizonDay({ own: true })
+    const [made] = await onDate(seriesId, date)
+    const start = made!.startAt!.getTime() + 3 * MS_PER_HOUR
+    await moveWithPlan(made!.id, new Date(start))
+
+    await sweepAt(twoHoursOn())
+
+    expect(await onDate(seriesId, date)).toHaveLength(1)
+  })
+
+  it('leaves the next sweep making every other session exactly once', async () => {
+    const startsAfterSweep = async (own: boolean): Promise<string[]> => {
+      await db.delete(events).where(eq(events.userId, OWNER))
+      await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+      const { seriesId } = await savedOnTheHorizonDay({ own })
+      await sweepAt(inDays(HORIZON_WEEKS_LATER))
+      return (await storedRows(seriesId)).map((row) => row.startAt!.toISOString()).sort()
+    }
+
+    const plain = await startsAfterSweep(false)
+    const withOwn = await startsAfterSweep(true)
+
+    expect(withOwn).toEqual(plain)
+    expect(new Set(withOwn.map((start) => start.slice(0, ISO_DATE_LENGTH))).size).toBe(
+      withOwn.length,
+    )
+  })
+
+  it('writes nothing past a stale mark, and asks about a session moved further out', async () => {
+    const seriesId = await addSeries()
+    const stale = inDays(14)
+    await db.delete(events).where(and(eq(events.seriesId, seriesId), gt(events.startAt, stale)))
+    await db
+      .update(eventSeries)
+      .set({ generatedThrough: stale })
+      .where(eq(eventSeries.id, seriesId))
+    const [far, , , , , , , sameWeekday] = await upcoming(seriesId)
+    await moveWithPlan(far!.id, new Date(far!.startAt.getTime() + MOVED_FAR_DAYS * MS_PER_DAY))
+    const start = sameWeekday!.startAt.getTime() + MS_PER_HOUR
+    const input = {
+      eventId: sameWeekday!.id,
+      startAt: new Date(start).toISOString(),
+      endAt: new Date(start + MS_PER_HOUR).toISOString(),
+    }
+
+    const refused = await updateSeriesDayFor(OWNER, input)
+
+    expect(editedPlansOf(refused)?.map(({ id }) => id)).toEqual([far!.id])
+    const agreed = await updateSeriesDayFor(OWNER, { ...input, replaceEditedPlans: [far!.id] })
+    expect(agreed).toHaveProperty('data')
+    expect((await storedRows(seriesId)).filter((row) => row.startAt! > stale)).toEqual([])
+    expect((await seriesRow(seriesId)).generatedThrough).toEqual(stale)
+  })
+
+  it('leaves the mark where it was when no session has its own plan', async () => {
+    const { seriesId, date, mark } = await savedOnTheHorizonDay({ own: false })
+
+    expect((await seriesRow(seriesId)).generatedThrough).toEqual(mark)
+    expect(await onDate(seriesId, date)).toEqual([])
+  })
+})
+
 describe('a session moved by hand onto the day of another', () => {
   const MOVED_HERE = planOf({ ...PLANK, name: 'Moved here' }, BRIDGE)
   const STAYS = planOf({ ...PLANK, name: 'Stays' }, BRIDGE)
