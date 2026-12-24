@@ -55,7 +55,7 @@ export function periodEndDate(item: PeriodItem | undefined): Date | null {
   return item?.current_period_end != null ? new Date(item.current_period_end * MS_PER_SECOND) : null
 }
 
-function isLive({ status }: Stripe.Subscription): boolean {
+export function isLive({ status }: Stripe.Subscription): boolean {
   return LIVE_STATUSES.includes(status)
 }
 
