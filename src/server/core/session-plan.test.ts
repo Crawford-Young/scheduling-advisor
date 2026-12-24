@@ -65,6 +65,11 @@ function exercise(stored: SessionPlan): Record<string, unknown> {
   return { id: 'block-x', kind: 'exercise', plan: stored, shared: true }
 }
 
+/** The block as a save of a session's plan leaves it: the plan recorded as its own. */
+function ownExercise(stored: SessionPlan): Record<string, unknown> {
+  return { ...exercise(stored), ownPlan: true }
+}
+
 function note(index: number): Record<string, unknown> {
   return { id: `note-${index}`, kind: 'note', text: 'n', shared: false }
 }
@@ -228,7 +233,7 @@ describe('saveSessionPlanFor', () => {
 
   describe('when the stored plan already reads as the one sent, in a series', () => {
     it('answers success with no write when it holds the marks of this save', async () => {
-      storeInSeries([NOTE, exercise(marked(plan('Lunge')))])
+      storeInSeries([NOTE, ownExercise(marked(plan('Lunge')))])
 
       expect(await save(plan(), plan('Lunge'))).toEqual({ data: { success: true } })
       expect(mockUpdate).not.toHaveBeenCalled()
@@ -236,10 +241,17 @@ describe('saveSessionPlanFor', () => {
     })
 
     it('answers success with no write for a first plan it already holds marked', async () => {
-      storeInSeries([exercise(marked(plan()))])
+      storeInSeries([ownExercise(marked(plan()))])
 
       expect(await save(null, plan())).toEqual({ data: { success: true } })
       expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('writes the record of its own plan that a change another write stored lacks', async () => {
+      storeInSeries([exercise(marked(plan('Lunge')))])
+
+      expect(await save(plan(), plan('Lunge'))).toEqual({ data: { success: true } })
+      expect(writtenDetails()).toEqual([ownExercise(marked(plan('Lunge')))])
     })
 
     it('answers success with no write when the person changed nothing', async () => {
@@ -256,7 +268,7 @@ describe('saveSessionPlanFor', () => {
       const result = await save(twoItems('Squat'), twoItems('Lunge'))
 
       expect(result).toEqual({ data: { success: true } })
-      expect(writtenDetails()).toEqual([NOTE, exercise(marked(twoItems('Lunge'), ['item-a']))])
+      expect(writtenDetails()).toEqual([NOTE, ownExercise(marked(twoItems('Lunge'), ['item-a']))])
       expect(paramsOf(mockUpdateWhere.mock.calls[0]?.[0])).toContain(JSON.stringify(stored))
       expect(mockRevalidate).toHaveBeenCalledWith(`/sessions/${EVENT_ID}`)
     })
@@ -266,14 +278,14 @@ describe('saveSessionPlanFor', () => {
 
       await save(twoItems('Squat'), twoItems('Lunge'))
 
-      expect(writtenDetails()).toEqual([exercise(marked(twoItems('Lunge')))])
+      expect(writtenDetails()).toEqual([ownExercise(marked(twoItems('Lunge')))])
     })
 
     it('marks a first plan that another write stored unmarked', async () => {
       storeInSeries([exercise(plan())])
 
       expect(await save(null, plan())).toEqual({ data: { success: true } })
-      expect(writtenDetails()).toEqual([exercise(marked(plan()))])
+      expect(writtenDetails()).toEqual([ownExercise(marked(plan()))])
     })
 
     it('says the plan changed when the details move before the mark lands', async () => {

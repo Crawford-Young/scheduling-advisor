@@ -35,7 +35,7 @@ export interface EditedPlansConfirm {
 
 /**
  * The question a series save asks when it would remove sessions with an edited
- * plan (#1152), answered as a Promise. Any close other than "Save and remove"
+ * plan (#1152), answered as a Promise. Any close other than "Save anyway"
  * (Cancel, Escape, a newer question, unmount) answers false, and focus returns
  * to what had it at `remember`. Escape is kept from the calendar, as in
  * `useFixedConfirm`.
@@ -76,9 +76,9 @@ export function useEditedPlansConfirm(): EditedPlansConfirm {
         }}
       >
         <AlertDialogHeader>
-          <AlertDialogTitle>Sessions with an edited plan</AlertDialogTitle>
+          <AlertDialogTitle>Edited plans would be lost</AlertDialogTitle>
           <AlertDialogDescription>
-            This change takes these sessions off the schedule, and their edited plans go with them.
+            This change would lose the edited plan on these sessions.
           </AlertDialogDescription>
         </AlertDialogHeader>
         {/* Focusable so a long list scrolls from the keyboard. */}
@@ -92,7 +92,7 @@ export function useEditedPlansConfirm(): EditedPlansConfirm {
         <AlertDialogFooter>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>
           <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle(true)}>
-            Save and remove
+            Save anyway
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { EDITED_PLANS_ERROR } from '@/lib/edited-plans'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { carryEditedPlans } from './edited-plans'
+import { carryEditedPlans, reachingOwnPlans } from './edited-plans'
 
 // Which plans count as edited and where each goes. The statements themselves,
 // and the batch guard, run in real Postgres
@@ -108,11 +108,14 @@ describe('carryEditedPlans', () => {
   it.each([
     ['no row goes', []],
     ['no row has a plan', [row('1', 6, [NOTE]), row('2', 8, null)]],
-  ])('leaves the planned rows alone and holds nothing when %s', async (_, read) => {
+  ])('leaves the planned rows alone, still comparing under lock, when %s', async (_, read) => {
     queued.push(read)
     const rows = [planned(6)]
 
-    expect(await carry(rows)).toEqual({ rows, held: [] })
+    const result = await carried(rows)
+
+    expect(result.rows).toEqual(rows)
+    expect(result.held).toHaveLength(1)
   })
 
   it('gives the row of the same day the edited plan, holding the read', async () => {
@@ -152,42 +155,42 @@ describe('carryEditedPlans', () => {
     expect((await carried(rows)).rows).toEqual(rows)
   })
 
-  it('takes a marked item a weekday’s plan holds for no edit', async () => {
+  // Jan 6 2026 is a Tuesday: weekday 2.
+  it('compares a marked item with the row’s own weekday plan alone', async () => {
+    const dayVariants = [{ weekday: 2, details: BY_HAND }]
     queued.push([row('1', 6, BY_HAND)])
+    const onIt = [planned(8, SERIES_PLAN)]
+    expect((await carried(onIt, undefined, { dayVariants })).rows).toEqual(onIt)
+
+    queued.push([row('1', 6, BY_HAND)])
+    const elsewhere = [{ weekday: 4, details: BY_HAND }]
+    const result = await carried([planned(6, SERIES_PLAN)], undefined, {
+      dayVariants: elsewhere,
+    })
+    expect(result.rows[0]!.details).toEqual(BY_HAND)
+  })
+
+  it('takes a weekday entry with no plan of its own for the series’ plan', async () => {
+    const same = [exercise([{ id: 'a', edited: true }, { id: 'b' }])]
+    queued.push([row('1', 6, same)])
     const rows = [planned(8, SERIES_PLAN)]
 
-    const result = await carried(rows, undefined, {
-      dayVariants: [{ weekday: 2, details: BY_HAND }],
-    })
+    const result = await carried(rows, undefined, { dayVariants: [{ weekday: 2 }] })
 
     expect(result.rows).toEqual(rows)
   })
 
-  it('counts an exercise removed from the one session, which marks nothing', async () => {
-    const cut = [exercise([{ id: 'a' }])]
-    queued.push(
-      [row('1', 6, cut)],
-      [
-        { id: '1', details: cut },
-        { id: '2', details: SERIES_PLAN },
-        { id: '3', details: null },
-      ],
-    )
+  it('counts a row recorded as holding its own plan, whatever its items say', async () => {
+    const cut = [{ ...exercise([{ id: 'a' }]), ownPlan: true } as DetailBlock]
+    queued.push([row('1', 6, cut)])
 
     const result = await carried([planned(6, SERIES_PLAN)])
 
     expect(result.rows[0]!.details).toEqual(cut)
   })
 
-  it('takes a layout two sessions share for an older series plan', async () => {
-    const older = [exercise([{ id: 'a' }])]
-    queued.push(
-      [row('1', 6, older)],
-      [
-        { id: '1', details: older },
-        { id: '2', details: older },
-      ],
-    )
+  it('takes an unrecorded layout for the series’ own, older one', async () => {
+    queued.push([row('1', 6, [exercise([{ id: 'a' }])])])
     const rows = [planned(6, SERIES_PLAN)]
 
     expect((await carried(rows)).rows).toEqual(rows)
@@ -247,5 +250,35 @@ describe('carryEditedPlans', () => {
     const result = await carry([planned(6, [{ ...NOTE, id: 'ex' }])])
 
     expect(result).toHaveProperty('refusal.editedPlans.0.id', '1')
+  })
+})
+
+describe('reachingOwnPlans', () => {
+  const window = { from: at(1), to: at(6, 12) }
+  const own = [{ ...exercise([{ id: 'a' }]), ownPlan: true } as DetailBlock]
+
+  const reach = (read: unknown[], timeZone: string | null = 'UTC') => {
+    queued.push(read)
+    return reachingOwnPlans(
+      { id: 'ser', timeZone, details: SERIES_PLAN, dayVariants: [] } as never,
+      sql`true`,
+      window,
+    )
+  }
+
+  it('leaves the window as it is with no plan of a session’s own past it', async () => {
+    expect(await reach([row('1', 6, SERIES_PLAN), row('2', 8, null)])).toBe(window)
+  })
+
+  it('reaches the end of the local day of the last session with its own plan', async () => {
+    const result = await reach([row('1', 8, own), row('2', 7, own), row('3', 9, SERIES_PLAN)], null)
+
+    expect(result).toEqual({ from: window.from, to: new Date(at(9, 0).getTime() - 1) })
+  })
+
+  it('reaches it for a session earlier on the window’s last day too', async () => {
+    const result = await reach([row('1', 6, own)])
+
+    expect(result.to).toEqual(new Date(at(7, 0).getTime() - 1))
   })
 })

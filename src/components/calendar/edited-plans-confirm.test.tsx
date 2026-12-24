@@ -54,7 +54,10 @@ describe('useEditedPlansConfirm', () => {
   it('names every session with its date, with Cancel focused', async () => {
     await open()
 
-    expect(screen.getByRole('alertdialog')).toHaveAccessibleName('Sessions with an edited plan')
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleName('Edited plans would be lost')
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
+      'This change would lose the edited plan on these sessions.',
+    )
     expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Core, Tue, Jan 6',
       'Long run, Thu, Jan 8',
@@ -62,10 +65,10 @@ describe('useEditedPlansConfirm', () => {
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
   })
 
-  it('answers true for "Save and remove" and returns focus to the opener', async () => {
+  it('answers true for "Save anyway" and returns focus to the opener', async () => {
     const { answer } = await open()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Save and remove' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save anyway' }))
 
     await expect(answer).resolves.toBe(true)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus())

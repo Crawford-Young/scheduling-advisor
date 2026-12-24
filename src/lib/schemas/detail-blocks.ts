@@ -105,6 +105,9 @@ const exerciseBlockSchema = z.strictObject({
   kind: z.literal('exercise'),
   plan: sessionPlanSchema,
   shared: sharedSchema,
+  // Set by the server alone: this session's plan was saved on it, apart from its
+  // series. Who sets and clears it: docs/agents/series-and-habits.md.
+  ownPlan: z.literal(true).optional(),
 })
 
 export const detailBlockSchema = z.discriminatedUnion('kind', [

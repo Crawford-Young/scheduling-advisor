@@ -44,6 +44,7 @@ const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(que
 // Edited plans are read and carried in real Postgres
 // (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
 vi.mock('@/server/core/edited-plans', () => ({
+  reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
   carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
 }))
 vi.mock('@/auth', () => ({

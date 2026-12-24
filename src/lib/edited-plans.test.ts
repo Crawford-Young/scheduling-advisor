@@ -15,6 +15,14 @@ describe('replaceEditedPlansSchema', () => {
   })
 })
 
+describe('EDITED_PLANS_ERROR', () => {
+  it('holds for a plan that would go with its session and one the new list cannot hold', () => {
+    expect(EDITED_PLANS_ERROR).toBe(
+      'This change would lose the edited plan on these sessions. Nothing was saved.',
+    )
+  })
+})
+
 describe('editedPlansOf', () => {
   it('reads the sessions of a refusal, and nothing from any other answer', () => {
     const editedPlans = [{ id: ID, title: 'Core', date: '2026-01-06' }]

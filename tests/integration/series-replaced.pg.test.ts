@@ -25,10 +25,13 @@ import {
 import { EDITED_PLANS_ERROR, editedPlansOf } from '@/lib/edited-plans'
 import { findExerciseBlock, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import { OCCURRENCES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
-import { updateSeriesDayFor } from '@/server/core/series-edit'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { saveSessionPlanFor } from '@/server/core/session-plan'
+import { generateEvents } from '@/server/generation'
 import { createMcpServer } from '@/server/mcp/server'
 import { connectTo, type ToolCallReply } from '../mocks/mcp-connection'
 import { resetDatabase } from '../e2e/support/database'
@@ -96,10 +99,14 @@ beforeEach(async () => {
 
 afterEach(() => {
   restoreFetch()
+  vi.useRealTimers()
 })
 
 /** A series on every day of the week, with its upcoming sessions generated. */
-async function addSeries(details: DetailBlock[] = exercise(SERIES_PLAN)): Promise<string> {
+async function addSeries(
+  details: DetailBlock[] = exercise(SERIES_PLAN),
+  dayVariants: DayVariant[] = [],
+): Promise<string> {
   const [row] = await db
     .insert(eventSeries)
     .values({
@@ -111,6 +118,7 @@ async function addSeries(details: DetailBlock[] = exercise(SERIES_PLAN)): Promis
       durationMin: DURATION_MIN,
       timeZone: 'UTC',
       details,
+      dayVariants,
     })
     .returning({ id: eventSeries.id })
   const id = row!.id
@@ -455,5 +463,254 @@ describe('a change made by a connected app', () => {
     const [row] = await db.select().from(events).where(eq(events.id, edited!.id))
     expect(row!.startAt!.getTime()).toBe(edited!.startAt.getTime() + MS_PER_HOUR)
     expect(itemsOf(row!.details)[0]!.name).toBe(HAND_WRITTEN)
+  })
+})
+
+const DEADBUG = item('deadbug', 'Deadbug')
+const THREE = planOf(PLANK, BRIDGE, DEADBUG)
+const SIXTY = item('plank', 'Plank', 60)
+
+async function detailsOf(eventId: string): Promise<readonly DetailBlock[]> {
+  const [row] = await db.select().from(events).where(eq(events.id, eventId))
+  return row!.details
+}
+
+const flagOf = async (eventId: string) => findExerciseBlock(await detailsOf(eventId))?.ownPlan
+
+/** The exercises on the one session of that date, as `id:hold seconds`. */
+async function holdsOn(seriesId: string, date: string): Promise<string[]> {
+  const rows = await onDate(seriesId, date)
+  expect(rows).toHaveLength(1)
+  return itemsOf(rows[0]!.details).map(
+    ({ id, dose }) => `${id}:${dose.kind === 'hold' ? dose.holdSec : ''}`,
+  )
+}
+
+async function editPlan(eventId: string, base: SessionPlan, plan: SessionPlan): Promise<void> {
+  const saved = await saveSessionPlanFor(OWNER, { eventId, base, plan })
+  expect(saved).toEqual({ data: { success: true } })
+}
+
+/** A second weekday for the series, `plan` being its own. */
+const variantOn = (weekday: number, plan: SessionPlan): DayVariant => ({
+  weekday,
+  details: exercise(plan),
+})
+
+/** A session two or more days out on a weekday other than `weekday`. */
+async function sessionOff(seriesId: string, weekday: number): Promise<Session> {
+  const rows = await upcoming(seriesId)
+  return rows.find(({ startAt }) => startAt.getUTCDay() !== weekday)!
+}
+
+const VARIANT_DAY = inDays(1).getUTCDay()
+
+describe('a plan saved on one session is recorded as its own', () => {
+  it('keeps the same exercise removed on two sessions', async () => {
+    const seriesId = await addSeries(exercise(THREE))
+    const [first, second] = await upcoming(seriesId)
+    for (const { id } of [first!, second!]) await editPlan(id, THREE, SERIES_PLAN)
+
+    expect(await save(seriesId, { startMinutes: LATER_START_MINUTES })).toHaveProperty('data')
+
+    for (const { startAt } of [first!, second!]) {
+      expect(await holdsOn(seriesId, dateOf(startAt))).toEqual(['plank:30', 'bridge:30'])
+    }
+  })
+
+  it("keeps a removal that leaves another weekday's plan", async () => {
+    const seriesId = await addSeries(exercise(THREE), [variantOn(VARIANT_DAY, SERIES_PLAN)])
+    const edited = await sessionOff(seriesId, VARIANT_DAY)
+    await editPlan(edited.id, THREE, SERIES_PLAN)
+
+    expect(await save(seriesId, { startMinutes: LATER_START_MINUTES })).toHaveProperty('data')
+
+    expect(await holdsOn(seriesId, dateOf(edited.startAt))).toEqual(['plank:30', 'bridge:30'])
+  })
+
+  it("keeps a changed dose that matches another weekday's", async () => {
+    const theirs = planOf(SIXTY, BRIDGE)
+    const seriesId = await addSeries(exercise(SERIES_PLAN), [variantOn(VARIANT_DAY, theirs)])
+    const edited = await sessionOff(seriesId, VARIANT_DAY)
+    await editPlan(edited.id, SERIES_PLAN, theirs)
+
+    expect(await save(seriesId, { startMinutes: LATER_START_MINUTES })).toHaveProperty('data')
+
+    expect(await holdsOn(seriesId, dateOf(edited.startAt))).toEqual(['plank:60', 'bridge:30'])
+  })
+
+  it('reads a mark with no record against its own weekday alone', async () => {
+    const theirs = planOf(SIXTY, BRIDGE)
+    const seriesId = await addSeries(exercise(SERIES_PLAN), [variantOn(VARIANT_DAY, theirs)])
+    const edited = await sessionOff(seriesId, VARIANT_DAY)
+    const marked = planOf({ ...SIXTY, edited: true }, BRIDGE)
+    await db
+      .update(events)
+      .set({ details: exercise(marked) })
+      .where(eq(events.id, edited.id))
+
+    expect(await save(seriesId, { startMinutes: LATER_START_MINUTES })).toHaveProperty('data')
+
+    expect(await holdsOn(seriesId, dateOf(edited.startAt))).toEqual(['plank:60', 'bridge:30'])
+  })
+
+  it('takes no row on an older series layout for an edit', async () => {
+    const seriesId = await addSeries(exercise(THREE))
+    const [left] = await upcoming(seriesId)
+    expect(await save(seriesId, { details: exercise(SERIES_PLAN) })).toHaveProperty('data')
+    await db
+      .update(events)
+      .set({ details: exercise(SERIES_PLAN) })
+      .where(and(eq(events.seriesId, seriesId), ne(events.id, left!.id)))
+
+    expect(await save(seriesId, { startMinutes: LATER_START_MINUTES })).toHaveProperty('data')
+
+    expect(await holdsOn(seriesId, dateOf(left!.startAt))).toEqual(['plank:30', 'bridge:30'])
+  })
+
+  it('records a single-event dialog save, not a title alone or a sent record', async () => {
+    const seriesId = await addSeries()
+    const [edited, renamed] = await upcoming(seriesId)
+    const sent = exercise(SERIES_PLAN).map((block) => ({ ...block, ownPlan: true }))
+
+    await updateEventFor(OWNER, { id: renamed!.id, title: 'Renamed', details: sent })
+    await updateEventFor(OWNER, { id: edited!.id, details: exercise(planOf(PLANK)) })
+
+    expect(await flagOf(renamed!.id)).toBeUndefined()
+    expect(await flagOf(edited!.id)).toBe(true)
+    await updateEventFor(OWNER, { id: edited!.id, title: 'Renamed too', details: sent })
+    expect(await flagOf(edited!.id)).toBe(true)
+  })
+
+  it('records a change that another write had already stored', async () => {
+    const seriesId = await addSeries()
+    const [edited] = await upcoming(seriesId)
+    const gone = planOf(BRIDGE)
+    await db
+      .update(events)
+      .set({ details: exercise(gone) })
+      .where(eq(events.id, edited!.id))
+
+    await editPlan(edited!.id, SERIES_PLAN, gone)
+
+    expect(await flagOf(edited!.id)).toBe(true)
+  })
+
+  it('is never held by the series, and clears as "All in series" writes the plan', async () => {
+    const seriesId = await addSeries()
+    const [edited, from] = await upcoming(seriesId)
+    await writeByHand(edited!.id)
+    const newer = planOf(PLANK, BRIDGE, item('hang', 'Hang'))
+    const sent = exercise(newer).map((block) => ({ ...block, ownPlan: true }))
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, { eventId: from!.id, fields: { details: sent } }),
+    ).toHaveProperty('data')
+
+    expect(await flagOf(edited!.id)).toBeUndefined()
+    expect(await flagOf(from!.id)).toBeUndefined()
+    expect(findExerciseBlock((await seriesRow(seriesId)).details)?.ownPlan).toBeUndefined()
+
+    const newest = planOf(PLANK, item('hang', 'Hang'))
+    expect(await save(seriesId, { details: exercise(newest) })).toHaveProperty('data')
+    expect(await save(seriesId, { startMinutes: LATER_START_MINUTES })).toHaveProperty('data')
+    expect(await holdsOn(seriesId, dateOf(edited!.startAt))).toEqual(['plank:30', 'hang:30'])
+  })
+
+  it('stays on a session whose plan "All in series" leaves as it is', async () => {
+    const seriesId = await addSeries()
+    const [edited, from] = await upcoming(seriesId)
+    await writeByHand(edited!.id, planOf(PLANK))
+    const note = { id: 'note', kind: 'note', text: 'Bring a mat', shared: false } as const
+
+    const fields = { details: [...exercise(SERIES_PLAN), note] }
+    await updateSeriesOccurrencesFor(OWNER, { eventId: from!.id, fields })
+
+    expect(await flagOf(edited!.id)).toBe(true)
+  })
+
+  it('never reaches a connected app', async () => {
+    const seriesId = await addSeries()
+    const [edited] = await upcoming(seriesId)
+    await writeByHand(edited!.id)
+    const server = createMcpServer(
+      {
+        userId: OWNER,
+        grantId: 'pg-grant',
+        clientName: 'pg-client',
+        scopes: ['cybond.read'],
+        timeZone: 'UTC',
+        planActive: true,
+      },
+      { writeHooks: { beforeWrite: async () => 'allow', afterWrite: async () => undefined } },
+    )
+    const connection = await connectTo(server)
+
+    const reply = await connection.request('tools/call', {
+      name: 'get_event',
+      arguments: { id: edited!.id },
+    })
+
+    expect(JSON.stringify(reply.result)).toContain(HAND_WRITTEN)
+    expect(JSON.stringify(reply.result)).not.toContain('ownPlan')
+  })
+})
+
+describe('a plan first written while the series is being changed', () => {
+  it.each([
+    ['on a session of a series with no plan', [], SERIES_PLAN],
+    ['as a route rename, which marks no exercise', exercise(SERIES_PLAN), RENAMED_ROUTE()],
+  ])('%s fails the save', async (_name, details, plan) => {
+    const seriesId = await addSeries(details)
+    const [first] = await upcoming(seriesId)
+    const base = findExerciseBlock(details)?.plan ?? null
+    const ran = justBefore(SERIES_UPDATE, () =>
+      saveSessionPlanFor(OWNER, { eventId: first!.id, base, plan }),
+    )
+
+    // An end date: nothing is planned, so the plan guard is the only one.
+    const answer = await save(seriesId, { until: inDays(1) })
+
+    expect(ran()).toBe(true)
+    expect(answer).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+    expect(await flagOf(first!.id)).toBe(true)
+  })
+})
+
+function RENAMED_ROUTE(): SessionPlan {
+  return { routes: [{ ...SERIES_PLAN.routes[0]!, name: 'Renamed' }] }
+}
+
+describe('the last session, moved past the generation window the same day', () => {
+  const HORIZON_DAYS = 56
+  const AFTERNOON = 13 * 60
+
+  async function lastSession() {
+    const today = new Date().toISOString().slice(0, ISO_DATE_LENGTH)
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T12:00:00.000Z`) })
+    const seriesId = await addSeries()
+    const last = (await upcoming(seriesId)).at(-1)!
+    expect(last.startAt.getTime()).toBeGreaterThan(Date.now() + (HORIZON_DAYS - 1) * MS_PER_DAY)
+    await writeByHand(last.id)
+    return { seriesId, date: dateOf(last.startAt) }
+  }
+
+  it('keeps its edited plan, and the sweep makes no second one', async () => {
+    const { seriesId, date } = await lastSession()
+
+    expect(await save(seriesId, { startMinutes: AFTERNOON })).toHaveProperty('data')
+
+    expect(await namesOn(seriesId, date)).toEqual(KEPT)
+    vi.setSystemTime(inDays(7))
+    await generateEvents(OWNER)
+    expect(await namesOn(seriesId, date)).toEqual(KEPT)
+  })
+
+  it('is still named when an end date falls before it', async () => {
+    const { seriesId } = await lastSession()
+
+    const refused = await save(seriesId, { startMinutes: AFTERNOON, until: inDays(20) })
+
+    expect(editedPlansOf(refused)).toHaveLength(1)
   })
 })

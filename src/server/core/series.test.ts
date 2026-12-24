@@ -58,6 +58,7 @@ const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(que
 // Answers a refusal when a test sets one, else passes the planned rows through.
 const editedPlans = vi.hoisted(() => ({ refusal: null as object | null }))
 vi.mock('@/server/core/edited-plans', () => ({
+  reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
   carryEditedPlans: async ({ planned }: { planned: unknown }) =>
     editedPlans.refusal === null ? { rows: planned, held: [] } : { refusal: editedPlans.refusal },
 }))

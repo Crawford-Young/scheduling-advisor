@@ -817,6 +817,8 @@ export function CalendarClient({
       details: persisted.details ?? [],
     }
     const loosens = loosensSharing(sharing, seriesEdit.fields)
+    // The question a refused save may ask hands focus back here.
+    editedPlans.remember()
     void seriesScope
       .ask({ title: target.title, action: 'edit', weekday, loosens })
       .then((scope) => {
@@ -980,6 +982,8 @@ export function CalendarClient({
     const weekday = variantWeekday(persisted.id, persisted.start, (zone) =>
       dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
     )
+    // The question a refused save may ask hands focus back here.
+    editedPlans.remember()
     void seriesScope.ask({ title: persisted.title, action: 'move', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one') saveMoves()

@@ -727,3 +727,17 @@ describe('a list at its size cap', () => {
     expect(planned.sessions).toEqual([])
   })
 })
+
+describe('a session holding a plan of its own', () => {
+  it('keeps the record of it through a check-in that moves it', () => {
+    const own = planOf(plank(30), run(10)).map((block) =>
+      block.kind === 'exercise' ? { ...block, ownPlan: true as const } : block,
+    )
+    const planned = played({
+      input: { details: planOf(plank(30), run(10)), results: [held(30), ran(10)] },
+      sessions: [session('next', 2, own)],
+    })
+
+    expect(written(planned).next).toContainEqual(expect.objectContaining({ ownPlan: true }))
+  })
+})

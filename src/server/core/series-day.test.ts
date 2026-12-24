@@ -23,6 +23,11 @@ const proxy = vi.hoisted(() => ({
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// Plans edited by hand are edited-plans.test.ts's and the real-Postgres tests'.
+vi.mock('@/server/core/edited-plans', () => ({
+  reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
+  carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
+}))
 vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/server/google-import/skip-slots', async () => {

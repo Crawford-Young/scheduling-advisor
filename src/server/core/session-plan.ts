@@ -80,10 +80,13 @@ export async function saveSessionPlanFor(
   const editedFrom = base === null ? [] : withPlan(blocks, base)
   if (samePlan(stored, plan)) {
     // A retry after a lost answer: the first try saved it, so `base` is old. Not
-    // one when a session of a series lacks a mark this save would set: another
-    // write stored the same values, and the person's change still needs its mark.
+    // one when a session of a series lacks a mark this save would set, or the
+    // record that the plan is its own: another write stored the same values, and
+    // the person's change still needs both.
     const isStored =
-      event.seriesId === null || sameContent(markEdited(details, blocks, editedFrom), blocks)
+      event.seriesId === null ||
+      (sameContent(markEdited(details, blocks, editedFrom), blocks) &&
+        (samePlan(base, plan) || findExerciseBlock(blocks)?.ownPlan === true))
     if (isStored) return saved(eventId)
   } else if (!samePlan(stored, base)) {
     return { error: PLAN_CHANGED }

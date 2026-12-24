@@ -2,7 +2,7 @@
 // rows and makes new ones (`editRule`, ./series.ts). A plain module, never
 // 'use server': it takes a series row the caller read for its owner.
 // The rules are in docs/agents/series-and-habits.md.
-import { and, asc, eq, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, gte, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
@@ -15,7 +15,14 @@ import {
   type DetailBlock,
   type ExerciseBlock,
 } from '@/lib/schemas/detail-blocks'
-import { DEFAULT_TIME_ZONE, zonedWallClock } from '@/lib/series-generation'
+import {
+  DEFAULT_TIME_ZONE,
+  localDayStart,
+  localWeekday,
+  wallClockToUtc,
+  zonedWallClock,
+  type GenerationWindow,
+} from '@/lib/series-generation'
 
 type SeriesRow = typeof eventSeries.$inferSelect
 type EventInsert = typeof events.$inferInsert
@@ -39,76 +46,67 @@ interface Carried {
   readonly held: readonly BatchItem<'pg'>[]
 }
 
-/** A plan's routes and the order of their exercises: what an edit changes without marking. */
-function shapeOf({ plan }: ExerciseBlock): string {
-  return JSON.stringify(
-    plan.routes.map(({ id, name, items }) => [id, name, items.map((item) => item.id)]),
-  )
-}
-
-/** The plans a session of the series is made from: its own and each weekday's. */
-function templatesOf({ details, dayVariants }: SeriesRow): DetailBlock[][] {
-  return [details, ...dayVariants.map((variant) => variant.details)].map((list) =>
-    parseStoredDetails(list, 'series'),
-  )
-}
-
-/** Whether an exercise marked as set by hand says what no plan of the series says. */
-function hasOwnExercise({ plan }: ExerciseBlock, templates: readonly DetailBlock[][]): boolean {
-  return plan.routes.some((route) =>
-    route.items.some(
-      (item) =>
-        item.edited === true &&
-        !templates.some((template) => {
-          const theirs = findItem(template, route.id, item.id)
-          return theirs !== undefined && sameItem(theirs, item)
-        }),
-    ),
-  )
-}
-
 const blockOf = (details: unknown): ExerciseBlock | null =>
   findExerciseBlock(parseStoredDetails(details, 'event'))
 
+/** The list the row's weekday is made from: its own entry's, else the series'. */
+function weekdayTemplate(current: SeriesRow, startAt: Date): DetailBlock[] {
+  const { year, month, day } = zonedWallClock(current.timeZone ?? DEFAULT_TIME_ZONE, startAt)
+  const weekday = localWeekday(year, month, day)
+  const variant = current.dayVariants.find((entry) => entry.weekday === weekday)
+  return parseStoredDetails(variant?.details ?? current.details, 'series')
+}
+
 /**
- * The rows of `read` holding a plan of their own, each with its exercise block:
- * an exercise changed or added by hand (marked), or exercises removed or moved,
- * which leaves no mark. That last is told from an older series plan by being
- * the one session of the series laid out that way.
+ * Whether a session's plan is its own: recorded as saved on it (`ownPlan`), or,
+ * for a plan written before that was recorded, holding an exercise marked as set
+ * by hand that its own weekday's plan does not say. No other weekday counts.
  */
-async function withOwnPlans<Row extends { readonly id: string; readonly details: unknown }>(
-  current: SeriesRow,
-  read: readonly Row[],
-): Promise<{ readonly row: Row; readonly block: ExerciseBlock }[]> {
-  const templates = templatesOf(current)
-  const shapes = new Set(
-    templates.flatMap((template) => {
-      const block = findExerciseBlock(template)
-      return block === null ? [] : [shapeOf(block)]
+function isOwn(current: SeriesRow, startAt: Date, block: ExerciseBlock): boolean {
+  if (block.ownPlan === true) return true
+  const template = weekdayTemplate(current, startAt)
+  return block.plan.routes.some((route) =>
+    route.items.some((item) => {
+      if (item.edited !== true) return false
+      const theirs = findItem(template, route.id, item.id)
+      return theirs === undefined || !sameItem(theirs, item)
     }),
   )
-  const plans = read.flatMap((row) => {
-    const block = blockOf(row.details)
-    if (block === null) return []
-    const marked = hasOwnExercise(block, templates)
-    return [{ row, block, marked, shape: shapeOf(block) }]
-  })
-  const unmarked = plans.filter(({ marked, shape }) => !marked && !shapes.has(shape))
-  if (unmarked.length === 0) return plans.filter(({ marked }) => marked)
+}
 
-  const siblings = await db
-    .select({ id: events.id, details: events.details })
-    .from(events)
-    .where(and(eq(events.seriesId, current.id), eq(events.userId, current.userId)))
-  const laidOut = siblings.map(({ id, details }) => {
-    const block = blockOf(details)
-    return { id, shape: block === null ? null : shapeOf(block) }
+/** The rows of `read` holding a plan of their own, each with its exercise block. */
+function withOwnPlans<Row extends { readonly startAt: Date | null; readonly details: unknown }>(
+  current: SeriesRow,
+  read: readonly Row[],
+): { readonly row: Row; readonly block: ExerciseBlock }[] {
+  return read.flatMap((row) => {
+    const block = blockOf(row.details)
+    // Only timed rows are upcoming.
+    return block !== null && isOwn(current, row.startAt!, block) ? [{ row, block }] : []
   })
-  const isAlone = (id: string, shape: string): boolean =>
-    !laidOut.some((other) => other.id !== id && other.shape === shape)
-  return plans.filter(
-    ({ row, marked, shape }) => marked || (!shapes.has(shape) && isAlone(row.id, shape)),
-  )
+}
+
+/**
+ * `window`, reaching to the end of the local day of the last session of
+ * `removed` with a plan of its own where that is past it: a save that moves the
+ * session later that day still makes it again, to take the plan. The series'
+ * end date still stops the generation.
+ */
+export async function reachingOwnPlans(
+  current: SeriesRow,
+  removed: SQL,
+  window: GenerationWindow,
+): Promise<GenerationWindow> {
+  const zone = current.timeZone ?? DEFAULT_TIME_ZONE
+  const read = await db
+    .select({ startAt: events.startAt, details: events.details })
+    .from(events)
+    .where(and(removed, gte(events.startAt, localDayStart(zone, window.to))))
+  const starts = withOwnPlans(current, read).map(({ row }) => row.startAt!.getTime())
+  if (starts.length === 0) return window
+  const { year, month, day } = zonedWallClock(zone, new Date(Math.max(...starts)))
+  const nextDay = wallClockToUtc(zone, year, month, day + 1, 0, 0, 0, 0)
+  return { from: window.from, to: new Date(Math.max(window.to.getTime(), nextDay.getTime() - 1)) }
 }
 
 /**
@@ -136,16 +134,21 @@ function stamp(): SQL<string> {
   return sql<string>`md5(${events.details}::text || ' ' || extract(epoch from ${events.startAt})::text)`
 }
 
-/** A row's exercises in order, and those marked as set by hand: what a check-in does not move. */
+/**
+ * A row's exercises in order, those marked as set by hand, and whether its plan
+ * is recorded as its own: what a check-in does not move.
+ */
 function handParts(): SQL<HandParts> {
   return sql<HandParts>`jsonb_build_object(
     'ids', jsonb_path_query_array(${events.details}, '$[*].plan.routes[*].items[*].id'),
-    'marked', jsonb_path_query_array(${events.details}, '$[*].plan.routes[*].items[*] ? (@.edited == true)'))`
+    'marked', jsonb_path_query_array(${events.details}, '$[*].plan.routes[*].items[*] ? (@.edited == true)'),
+    'own', jsonb_path_query_array(${events.details}, '$[*].ownPlan'))`
 }
 
 interface HandParts {
   readonly ids: readonly string[]
   readonly marked: readonly unknown[]
+  readonly own: readonly boolean[]
 }
 
 /** The read as `plansAsRead` compares it: own plans whole, the other rows by hand. */
@@ -157,7 +160,8 @@ interface PlansRead {
 /**
  * Fails the batch when a plan this edit takes is not as read: a row with a plan
  * of its own has changed or moved, or another one the edit takes has lost,
- * gained or reordered an exercise, or holds a mark it did not. A check-in that
+ * gained or reordered an exercise, holds a mark it did not, or is newly
+ * recorded as its own. A check-in that
  * steps a dose passes. It locks what the DELETE could take, in id order, as
  * `sharingAsRead` does.
  */
@@ -166,7 +170,8 @@ function plansAsRead({ goes, removable }: RuleEdit, read: PlansRead): BatchItem<
   const other = sql`(${JSON.stringify(read.others)}::jsonb -> ${events.id}::text)`
   const now = handParts()
   const changed = sql<boolean>`case when ${own} is not null then ${stamp()} <> ${own}
-    else ${goes} and (${other} -> 'ids' <> ${now} -> 'ids' or exists (
+    else ${goes} and (${other} -> 'ids' <> ${now} -> 'ids'
+      or ${other} -> 'own' <> ${now} -> 'own' or exists (
       select 1 from jsonb_array_elements(${now} -> 'marked') as mark(item)
       where not coalesce(${other} -> 'marked', '[]'::jsonb) @> jsonb_build_array(mark.item)))
     end`
@@ -207,16 +212,12 @@ export async function carryEditedPlans(edit: RuleEdit): Promise<Refused | Carrie
     .from(events)
     .where(goes)
     .orderBy(asc(events.startAt), asc(events.id))
-  // No plan to lose or to watch.
-  if (read.every((row) => blockOf(row.details) === null)) return { rows: planned, held: [] }
-
   const zone = current.timeZone ?? DEFAULT_TIME_ZONE
   const rows = [...planned]
   const taken = new Set<number>()
   const lost: EditedPlansRefusal['editedPlans'][number][] = []
-  const own = await withOwnPlans(current, read)
+  const own = withOwnPlans(current, read)
   for (const { row, block } of own) {
-    // Only timed rows are upcoming.
     const date = localDate(zone, row.startAt!)
     const sameDay = rows.flatMap((next, at) => {
       if (taken.has(at) || !next.startAt || localDate(zone, next.startAt) !== date) return []

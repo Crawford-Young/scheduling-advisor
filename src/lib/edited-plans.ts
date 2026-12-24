@@ -3,7 +3,7 @@
 import { z } from 'zod'
 
 export const EDITED_PLANS_ERROR =
-  'This change would remove sessions with an edited plan. Nothing was saved.'
+  'This change would lose the edited plan on these sessions. Nothing was saved.'
 /** Above any series' upcoming sessions; only bounds the input. */
 const MAX_AGREED_SESSIONS = 1000
 

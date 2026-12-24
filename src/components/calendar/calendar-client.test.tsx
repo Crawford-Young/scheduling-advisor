@@ -986,14 +986,23 @@ vi.mock('@/lib/ui', () => {
     AlertDialogContent: ({
       children,
       className,
+      onCloseAutoFocus,
     }: {
       children: React.ReactNode
       className?: string
-    }) => (
-      <div data-testid="alert-content" className={className}>
-        {children}
-      </div>
-    ),
+      onCloseAutoFocus?: (event: Event) => void
+    }) => {
+      // As Radix does once the content leaves the page.
+      React.useEffect(
+        () => () => onCloseAutoFocus?.(new Event('focus', { cancelable: true })),
+        [onCloseAutoFocus],
+      )
+      return (
+        <div data-testid="alert-content" className={className}>
+          {children}
+        </div>
+      )
+    },
     AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
@@ -5203,7 +5212,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
   it('saves "Every Tuesday" again with the sessions the person agreed to lose', async () => {
     const user = await renameEveryTuesday()
 
-    await user.click(screen.getByRole('button', { name: 'Save and remove' }))
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
 
     await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(2))
     expect(updateSeriesDayMock).toHaveBeenLastCalledWith({
@@ -5223,6 +5232,23 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
     expect(toastErrorMock).not.toHaveBeenCalled()
   })
+
+  it.each(['Cancel', 'Save anyway'])(
+    'hands focus back to what was dragged from once the question closes on %s',
+    async (answer) => {
+      updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+      const user = userEvent.setup()
+      renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+      const dragged = screen.getByRole('button', { name: 'trigger-move' })
+      await user.click(dragged)
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+      await screen.findByText('Edited plans would be lost')
+      await user.click(screen.getByRole('button', { name: answer }))
+
+      await waitFor(() => expect(dragged).toHaveFocus())
+    },
+  )
 
   it('leaves a dragged session where it was when the person cancels', async () => {
     updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)

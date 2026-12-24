@@ -101,7 +101,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
-import { carryEditedPlans } from '@/server/core/edited-plans'
+import { carryEditedPlans, reachingOwnPlans } from '@/server/core/edited-plans'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -1833,7 +1833,7 @@ async function editRule(
     // than the stored mark and never moves it past: the sweep still owes every
     // weekday what lies beyond it, and plans this one there with the rest.
     const stored = scoped ? current.generatedThrough : null
-    const window =
+    const bounded =
       stored === null
         ? editWindow
         : {
@@ -1842,6 +1842,7 @@ async function editRule(
               Math.min(editWindow.to.getTime(), stored.getTime() + MARK_INCLUSIVE_OFFSET_MS),
             ),
           }
+    const window = await reachingOwnPlans(current, removed, bounded)
     const plan = await planSeriesGeneration(next, now, window, {
       skipFixedDays: true,
       skipStartedDay: true,

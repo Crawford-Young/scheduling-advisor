@@ -58,6 +58,10 @@ function list(...items: readonly SessionItem[]): DetailBlock[] {
   return [note('Bring water'), { id: 'ex', kind: 'exercise', plan, shared: false }]
 }
 
+/** The list as a save that changes a session's plan leaves it: the plan its own. */
+const owned = (details: readonly DetailBlock[]): DetailBlock[] =>
+  details.map((block) => (block.kind === 'exercise' ? { ...block, ownPlan: true } : block))
+
 beforeAll(async () => {
   await resetDatabase()
   await db
@@ -132,7 +136,7 @@ describe('editing one session of a series', () => {
     const result = await updateEventFor(OWNER, { id, details: list(plank(NEW_HOLD), squat) })
 
     expect(result).toHaveProperty('data')
-    expect(await eventDetails(id)).toEqual(list(marked(plank(NEW_HOLD)), marked(squat)))
+    expect(await eventDetails(id)).toEqual(owned(list(marked(plank(NEW_HOLD)), marked(squat))))
     expect((await seriesPlans(seriesId)).details).toEqual(list(plank(HOLD)))
   })
 
@@ -201,7 +205,7 @@ describe('editing one session of a series', () => {
 
     expect(result).toHaveProperty('data')
     const withTowel = (item: SessionItem) => [note('Bring a towel'), ...list(item).slice(1)]
-    expect(await eventDetails(id)).toEqual(withTowel(marked(plank(NEW_HOLD))))
+    expect(await eventDetails(id)).toEqual(owned(withTowel(marked(plank(NEW_HOLD)))))
     expect(await eventDetails(other)).toEqual(withTowel(plank(HOLD)))
     expect((await seriesPlans(seriesId)).details).toEqual(withTowel(plank(HOLD)))
   })
@@ -440,7 +444,7 @@ describe('a plan Cy adds to an event', () => {
 
     await confirmAdd(id)
 
-    expect(await eventDetails(id)).toEqual(list(marked(plank(HOLD))))
+    expect(await eventDetails(id)).toEqual(owned(list(marked(plank(HOLD)))))
   })
 
   it('has no mark on an event outside a series, whatever the card sent', async () => {

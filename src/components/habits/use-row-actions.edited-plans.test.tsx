@@ -73,9 +73,9 @@ describe('useSeriesActions: a save that would remove edited plans', () => {
     updateSeriesMock.mockResolvedValueOnce(refusal('a')).mockResolvedValueOnce(refusal('a', 'b'))
     const user = await save()
 
-    await user.click(screen.getByRole('button', { name: 'Save and remove' }))
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
     expect(await screen.findByText(/^Session b,/)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save and remove' }))
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     const [first, second, third] = updateSeriesMock.mock.calls.map(([input]) => input)
