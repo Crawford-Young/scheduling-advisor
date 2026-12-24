@@ -69,11 +69,14 @@ export async function deleteAccount(userId: string, typed: string): Promise<Dele
     await deleteAccountRows(userId)
 
     // Nothing below can throw: the account is gone, and the answer must say so.
-    const notice = await revokeAtGoogle()
-    await clearAccountRedis(
-      userId,
-      accessTokens.map(({ id }) => id),
-    )
+    // Each has its own limit, and they run together: the page's own is not far off.
+    const [notice] = await Promise.all([
+      revokeAtGoogle(),
+      clearAccountRedis(
+        userId,
+        accessTokens.map(({ id }) => id),
+      ),
+    ])
     return { status: 'deleted', ...(notice !== undefined && { notice }) }
   } catch (error) {
     return notDeleted(userId, subscriptionEnded, error)

@@ -654,11 +654,13 @@ describe('CalendarPage', () => {
   })
 
   it.each([
-    ['connected', true],
-    ['not_connected', false],
+    ['connected', true, 0],
+    ['not_connected', false, 0],
+    // Connected still, so no "Connect" is offered: the notice asks for the reconnect.
+    ['reconnect_needed', true, 1],
   ] as const)(
     'tells the calendar whether Google is connected (%s)',
-    async (status, calendarConnected) => {
+    async (status, calendarConnected, notices) => {
       getCalendarConnectionMock.mockResolvedValueOnce(status)
       const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(getCalendarConnectionMock).toHaveBeenCalledExactlyOnceWith('user-1')
@@ -666,6 +668,9 @@ describe('CalendarPage', () => {
         'data-calendar-connected',
         String(calendarConnected),
       )
+      expect(
+        screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
+      ).toHaveLength(notices)
     },
   )
 
@@ -1148,6 +1153,19 @@ describe('CalendarPage', () => {
       expect(getUserEventsMock).not.toHaveBeenCalled()
       expect(safeGenerateEventsMock).not.toHaveBeenCalled()
       expect(getCalendarConnectionMock).toHaveBeenCalledWith('user-1')
+    })
+
+    it.each([
+      ['reconnect_needed', 1],
+      ['connected', 0],
+      ['not_connected', 0],
+    ] as const)('asks for a reconnect only when Google needs one (%s)', async (status, notices) => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      getCalendarConnectionMock.mockResolvedValueOnce(status)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(
+        screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
+      ).toHaveLength(notices)
     })
 
     it('passes the default hours and settings when there is no prefs row', async () => {

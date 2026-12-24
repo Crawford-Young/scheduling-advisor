@@ -357,6 +357,13 @@ describe('PrivacyPage', () => {
     expect(collected.textContent).toMatch(/visible only to you/i)
   })
 
+  it('says when a disconnect leaves the grant at Google in place', () => {
+    render(<PrivacyPage />)
+    expect(
+      screen.getByText(/unless another Cybond account still has the same Google account/),
+    ).toBeInTheDocument()
+  })
+
   it('is effective December 24, 2026', () => {
     render(<PrivacyPage />)
     expect(screen.getByText(/Effective December 24, 2026/)).toBeInTheDocument()

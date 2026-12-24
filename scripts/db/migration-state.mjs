@@ -17,6 +17,19 @@ const MAX_ERROR_CHARS = 500
 const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 /**
+ * How many `accounts` rows scripts/encrypt-account-tokens.mjs would still update. It answers a
+ * count and nothing else: no row, id or token leaves the database.
+ */
+export const ROWS_TO_ENCRYPT_SQL = `SELECT count(*)::int AS count FROM accounts
+WHERE (access_token <> '' AND access_token NOT LIKE 'v1:%')
+   OR (refresh_token <> '' AND refresh_token NOT LIKE 'v1:%')`
+
+/** The dry run's line for that count, or for a count that could not be read (null). */
+export function rowsToEncryptLine(count) {
+  return `Rows for scripts/encrypt-account-tokens.mjs to update: ${count ?? 'unknown'}`
+}
+
+/**
  * @typedef {{ readonly idx?: number, readonly when: number, readonly tag: string }} JournalEntry
  * @typedef {{ readonly hash?: string, readonly created_at: string | number | null }} AppliedRow
  * @typedef {JournalEntry & { readonly hash: string }} HashedEntry
@@ -261,6 +274,7 @@ function failureBlock(failure) {
  *   pending: readonly string[], appliedNow?: readonly string[],
  *   stillPending?: readonly string[], unrecorded?: readonly HashedEntry[],
  *   missing?: readonly string[], orphans?: readonly AppliedRow[], targetSha?: string,
+ *   rowsToEncrypt?: number | null,
  *   refused?: boolean, failure?: Failure }} report
  * @returns {string}
  */
@@ -302,6 +316,7 @@ export function summaryMarkdown(report) {
     `Journal entries: ${report.journalCount} · rows in ${MIGRATIONS_SCHEMA}.${MIGRATIONS_TABLE}: ${report.appliedCount}`,
     tagList('Pending', report.pending),
   )
+  if (report.rowsToEncrypt !== undefined) parts.push(rowsToEncryptLine(report.rowsToEncrypt))
   if (report.apply && !report.refused) {
     parts.push(tagList('Applied now', report.appliedNow ?? []))
     parts.push(tagList('Still pending', report.stillPending ?? []))

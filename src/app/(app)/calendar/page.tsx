@@ -18,6 +18,7 @@ import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { importedColors, importedTargets } from '@/server/google-import/links'
 import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
+import { ReconnectNotice } from '@/components/calendar/reconnect-notice'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { logger } from '@/lib/logger'
@@ -116,6 +117,11 @@ export default async function CalendarPage({
     ])
     return (
       <ViewTransition enter="reveal-enter" default="none">
+        {connection === 'reconnect_needed' && (
+          <div className="mx-auto w-full max-w-md">
+            <ReconnectNotice />
+          </div>
+        )}
         <FirstRun
           profile={firstRun}
           wakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
@@ -268,6 +274,7 @@ export default async function CalendarPage({
             note={promptDay.note}
           />
         )}
+        {connection === 'reconnect_needed' && <ReconnectNotice />}
         <CalendarClient
           view={view}
           date={date}
@@ -279,7 +286,7 @@ export default async function CalendarPage({
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
-          calendarConnected={connection === 'connected'}
+          calendarConnected={connection !== 'not_connected'}
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
           seriesInfo={seriesInfo}

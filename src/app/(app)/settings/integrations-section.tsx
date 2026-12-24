@@ -21,7 +21,11 @@ import {
 import { Row } from '@/components/ui-shims/row'
 import { InstallAppRow } from '@/components/install/install-app-row'
 import { RemindersRow } from '@/components/reminders/reminders-row'
-import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
+import {
+  connectGoogleCalendar,
+  disconnectGoogleCalendar,
+  type UnfinishedDisconnect,
+} from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { ImportDisconnectMode } from '@/lib/google-import'
@@ -31,23 +35,33 @@ import { noticeActionError } from '@/lib/action-error-notice'
 // Generic on purpose: an action's own error text never reaches the page.
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
 const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
+const UNFINISHED_ERROR: Readonly<Record<UnfinishedDisconnect, string>> = {
+  import: 'Google Calendar is disconnected, but its import could not be stopped. Try again.',
+  disconnect:
+    'Nothing more is imported from Google Calendar, but the disconnect was not finished. Try again.',
+}
+const LEFT_AT_GOOGLE =
+  "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
 
 interface IntegrationsSectionProps {
   readonly status: CalendarConnectionStatus
+  /** Why the connect that led back here did not work, in words. */
+  readonly notice?: string | null
   readonly remindersEnabled: boolean
   readonly vapidPublicKey: string
   /** The person has Google calendars in the import picker: Disconnect asks about their events. */
   readonly hasImportedCalendars?: boolean
   /**
-   * Not connected, yet a calendar is still selected for import (#407): a
-   * disconnect whose import step failed, or a grant Google revoked. Offers to
-   * reconnect, or to stop the import.
+   * Not connected, yet a calendar is still selected for import (#407). Offers
+   * to reconnect, then to disconnect while the account is on record, or else to
+   * stop the import.
    */
   readonly importWithoutConnection?: boolean
 }
 
 export function IntegrationsSection({
   status,
+  notice = null,
   remindersEnabled,
   vapidPublicKey,
   hasImportedCalendars = false,
@@ -55,8 +69,13 @@ export function IntegrationsSection({
 }: IntegrationsSectionProps): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
+  const [leftAtGoogle, setLeftAtGoogle] = useState(false)
   const connected = status === 'connected'
+  const reconnectNeeded = status === 'reconnect_needed'
   const selectedWithoutConnection = !connected && importWithoutConnection
+  const reconnectReason = importWithoutConnection
+    ? 'to keep importing, or disconnect.'
+    : 'so Cy can add the events you accept.'
 
   function handleConnect(): void {
     startTransition(async () => {
@@ -74,7 +93,14 @@ export function IntegrationsSection({
   function handleDisconnect(imported?: ImportDisconnectMode): void {
     startTransition(async () => {
       try {
-        await (imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar())
+        const { leftAtGoogle: left, unfinished } = await (imported
+          ? disconnectGoogleCalendar({ imported })
+          : disconnectGoogleCalendar())
+        // Kept once said: trying the import again finds no grant, and says nothing of it.
+        setLeftAtGoogle((said) => said || left)
+        if (unfinished) toast.error(UNFINISHED_ERROR[unfinished])
+        // A refused connect's words are in the address, and about the account just let go.
+        if (notice !== null) router.replace('/settings#integrations', { scroll: false })
       } catch (error) {
         // The notice alone, no refresh: nothing ran, and from an older build's
         // tab a refresh reloads the page, dropping the notice and any draft.
@@ -88,14 +114,27 @@ export function IntegrationsSection({
 
   return (
     <SettingsSection id="integrations" title="Integrations">
+      {notice === null ? null : (
+        <p role="alert" className="text-foreground text-sm">
+          {notice}
+        </p>
+      )}
+      {leftAtGoogle ? (
+        <p role="status" className="text-foreground text-sm">
+          {LEFT_AT_GOOGLE}
+        </p>
+      ) : null}
       {/* A list, so later integrations add a Row after this one. */}
       <div className="divide-border divide-y">
         <Row
           label="Google Calendar"
           description={
-            selectedWithoutConnection
-              ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
-              : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
+            reconnectNeeded
+              ? // True for a grant Google refused and for a disconnect that did not finish.
+                `Cybond no longer has access to Google Calendar. Reconnect it ${reconnectReason}`
+              : selectedWithoutConnection
+                ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
+                : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
           }
           trailing={
             connected ? (
@@ -110,16 +149,22 @@ export function IntegrationsSection({
                   Disconnect
                 </Button>
               )
-            ) : selectedWithoutConnection ? (
+            ) : selectedWithoutConnection || reconnectNeeded ? (
               <div className="flex flex-wrap justify-end gap-2">
                 <Button onClick={handleConnect} disabled={isPending}>
                   Reconnect
                 </Button>
-                <DisconnectWithImport
-                  onDisconnect={handleDisconnect}
-                  disabled={isPending}
-                  copy={STOP_IMPORT_COPY}
-                />
+                {selectedWithoutConnection ? (
+                  <DisconnectWithImport
+                    onDisconnect={handleDisconnect}
+                    disabled={isPending}
+                    copy={reconnectNeeded ? DISCONNECT_COPY : STOP_IMPORT_COPY}
+                  />
+                ) : (
+                  <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
+                    Disconnect
+                  </Button>
+                )}
               </div>
             ) : (
               <Button onClick={handleConnect} disabled={isPending}>
@@ -151,8 +196,10 @@ const DISCONNECT_COPY: DisconnectCopy = {
 }
 
 /**
- * Not connected with calendars still selected (#407): a disconnect whose import
- * step failed, or a grant Google revoked. The same action stops the import.
+ * Not connected, with no account on record, and calendars still selected (#407):
+ * left by an older build, which let go of the account before its import stopped.
+ * While an account is on record the words are DISCONNECT_COPY's. The same action
+ * stops the import.
  */
 const STOP_IMPORT_COPY: DisconnectCopy = {
   trigger: 'Stop the import',

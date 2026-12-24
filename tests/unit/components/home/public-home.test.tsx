@@ -104,6 +104,7 @@ describe('PublicHome', () => {
     expect(screen.getAllByText(/settings/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/revokes/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/deletes/i).length).toBeGreaterThan(0)
+    expect(screen.getByText(/unless another Cybond account still has the same/)).toBeInTheDocument()
   })
 
   it('keeps the Google Calendar disclosure inside its own section', () => {

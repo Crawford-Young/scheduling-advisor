@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { OutlookError, microsoftReasonOf } from '@/lib/outlook-error'
+import { challengeOf, type ConnectTicket } from '@/server/connections/connect-cookie'
+import { claimsOf } from '@/server/connections/id-token'
 import {
   CALENDAR_SCOPE,
   OUTLOOK_SCOPES,
@@ -8,7 +10,6 @@ import {
   outlookTokenUrl,
   type OutlookCredentials,
 } from './config'
-import { challengeOf, type ConnectTicket } from './connect-cookie'
 import { callMicrosoft } from './http'
 
 // The Microsoft sign-in for a calendar connection (cybond-specs#62): code flow
@@ -18,7 +19,6 @@ import { callMicrosoft } from './http'
 // both tokens before they are stored.
 
 const MS_PER_SECOND = 1000
-const JWT_PARTS = 3
 const SCOPE_PREFIX = 'https://graph.microsoft.com/'
 
 export interface OutlookTokens {
@@ -171,26 +171,15 @@ function tokensOf(answer: TokenAnswer, refreshToken: string, now: Date): Outlook
   }
 }
 
-function claimsOf(idToken: string): z.infer<typeof claimsSchema> | null {
-  const parts = idToken.split('.')
-  if (parts.length !== JWT_PARTS) return null
-  try {
-    return claimsSchema.parse(JSON.parse(Buffer.from(parts[1]!, 'base64url').toString()))
-  } catch {
-    return null
-  }
-}
-
 /**
- * Who connected. The ID token came straight from the token endpoint over TLS,
- * so its signature adds nothing (OpenID Connect Core 3.1.3.7); who it is for,
- * who issued it, its nonce and its expiry are still checked.
+ * Who connected. The ID token came straight from the token endpoint (see
+ * `claimsOf`); who it is for, who issued it, its nonce and its expiry are checked.
  */
 function accountOf(
   idToken: string | undefined,
   { clientId, nonce, now }: { clientId: string; nonce: string; now: Date },
 ): OutlookAccount {
-  const claims = claimsOf(idToken ?? '')
+  const claims = claimsOf(idToken, claimsSchema)
   const valid =
     claims !== null &&
     claims.aud === clientId &&

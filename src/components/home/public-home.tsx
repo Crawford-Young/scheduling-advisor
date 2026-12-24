@@ -87,9 +87,10 @@ export function PublicHome(): React.JSX.Element {
             data is not sold and not used for advertising.
           </p>
           <p>
-            You can disconnect any time from Settings. Disconnecting revokes the grant at Google,
-            deletes the stored tokens and stops the import, and you choose whether to keep the
-            imported events or remove the upcoming ones. The Privacy page linked below has the
+            You can disconnect any time from Settings. Disconnecting deletes the stored tokens,
+            revokes the grant at Google unless another Cybond account still has the same Google
+            account&apos;s calendar connected, and stops the import, and you choose whether to keep
+            the imported events or remove the upcoming ones. The Privacy page linked below has the
             details.
           </p>
         </section>
