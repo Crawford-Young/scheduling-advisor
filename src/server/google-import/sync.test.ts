@@ -1474,7 +1474,7 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
     )
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toEqual({
@@ -1750,11 +1750,15 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
         [OTHER, 'gone', null, UID],
       ],
       keptRows: [
-        [ENDED_SERIES, null, '2026-01-08 14:00:00+00'],
+        [ENDED_SERIES, null, '2026-01-08 14:00:00+00', true],
         // Checked in, so the end made it a one-off: its check-in still names the series.
-        [null, ENDED_SERIES, '2026-01-12 14:00:00+00'],
+        [null, ENDED_SERIES, '2026-01-12 14:00:00+00', false],
         // Checked in under it, but in another series now: that series' row.
-        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00'],
+        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00', true],
+        // All-day, fixed: two hold their spans, the one not fixed only its instant.
+        [ENDED_SERIES, null, '2026-01-20 05:00:00+00', true, '2026-01-22 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-25 05:00:00+00', true, '2026-01-26 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-27 05:00:00+00', false, '2026-01-28 04:59:00+00', true],
       ],
       keptOverrides: [
         [UID, OTHER, 'gym', '2026-01-09 14:00:00+00'],
@@ -1781,13 +1785,15 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
     const [rows] = callsMatching(KEPT_ROW_READ)
     // Any status, upcoming: in the series still, or a one-off its check-in ties to it.
     expect(shape(rows!.sql)).toBe(
-      'select "events"."series_id", "check_ins"."series_id", "events"."start_at" from "events"' +
+      'select "events"."series_id", "check_ins"."series_id", "events"."start_at", "events"."fixed", "events"."end_at", "events"."all_day" from "events"' +
         ' left join "check_ins" on ("check_ins"."event_id" = "events"."id"' +
         ' and "check_ins"."user_id" = "events"."user_id")' +
-        ' where ("events"."user_id" = ? and "events"."start_at" > ?' +
+        ' where ("events"."user_id" = ?' +
+        ' and ("events"."start_at" > ? or ("events"."all_day" = ? and "events"."end_at" > ?))' +
         ' and ("events"."series_id" in (?) or "check_ins"."series_id" in (?)))',
     )
-    expect(rows!.params).toEqual([USER, NOW.toISOString(), ENDED_SERIES, ENDED_SERIES])
+    const now = NOW.toISOString()
+    expect(rows!.params).toEqual([USER, now, true, now, ENDED_SERIES, ENDED_SERIES])
     const [overrides] = callsMatching(KEPT_OVERRIDE_READ)
     // Owning as `readCopies` reads it: unreleased, of any owning state.
     expect(shape(overrides!.sql)).toBe(
@@ -1806,8 +1812,28 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
           new Set([
             at('2026-01-08T14:00:00Z'),
             at('2026-01-12T14:00:00Z'),
+            at('2026-01-20T05:00:00Z'),
+            at('2026-01-25T05:00:00Z'),
+            at('2026-01-27T05:00:00Z'),
             at('2026-01-09T14:00:00Z'),
           ]),
+        ],
+      ]),
+    )
+    // Only a fixed one holds more: its whole day or, all-day, its span (#898).
+    expect(planned().releasedFixed).toEqual(new Map([[UID, new Set([at('2026-01-08T14:00:00Z')])]]))
+    const span = (startAt: string, endAt: string) => ({
+      startAt: new Date(startAt),
+      endAt: new Date(endAt),
+    })
+    expect(planned().releasedSpans).toEqual(
+      new Map([
+        [
+          UID,
+          [
+            span('2026-01-20T05:00:00Z', '2026-01-22T04:59:00Z'),
+            span('2026-01-25T05:00:00Z', '2026-01-26T04:59:00Z'),
+          ],
         ],
       ]),
     )
@@ -4152,12 +4178,12 @@ describe('#377 a deselected calendar’s link moves here', () => {
     // and user_id, and both stamps come back (#901).
     const [targets] = callsMatching(DONOR_TARGET_READ)
     expect(shape(targets!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
     )
     expect(shape(targets!.sql)).toContain(
       'where ("google_event_links"."user_id" = ? and "google_event_links"."id" in (?))',
     )
-    expect(targets!.params).toEqual([USER, DONOR])
+    expect(targets!.params.slice(-2)).toEqual([USER, DONOR])
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.donors).toEqual([
       expect.objectContaining({ id: DONOR, calendarId: FROM, googleEventId: 'dentist-a' }),

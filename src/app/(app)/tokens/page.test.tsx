@@ -281,6 +281,19 @@ describe('TokensPage', () => {
     expect(screen.getByRole('cell', { name: '-5' })).toHaveClass('text-destructive-text')
   })
 
+  it('lists a refund, and one with nothing left to take back as a plain zero', async () => {
+    const createdAt = new Date('2026-06-10T12:00:00Z')
+    vi.mocked(getTokenLedger).mockResolvedValue([
+      { id: 'led-3', type: 'refund', amount: -180, createdAt },
+      { id: 'led-4', type: 'refund', amount: 0, createdAt },
+    ])
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getAllByRole('cell', { name: 'Refund' })).toHaveLength(2)
+    expect(screen.getByRole('cell', { name: '-180' })).toHaveClass('text-destructive-text')
+    expect(screen.getByRole('cell', { name: '0' })).toHaveClass('text-muted-foreground')
+  })
+
   it('has no axe violations with a ledger', async () => {
     const { default: TokensPage } = await import('./page')
     render(<main>{await TokensPage({ searchParams: Promise.resolve({}) })}</main>)

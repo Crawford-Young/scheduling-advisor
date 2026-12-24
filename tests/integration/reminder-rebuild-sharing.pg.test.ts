@@ -389,7 +389,7 @@ describe('a change that lands between the edit’s reads and its batch', () => {
 })
 
 describe('a kept row that a merge had moved', () => {
-  it('goes back on Undo no wider than its series, its reminder still sent', async () => {
+  it('stands as private as the merged series, its reminder still sent, the merge past Undo', async () => {
     const weekly = (weekday: number, visibility: string) =>
       dailySeries({ freq: 'weekly', weekdays: [weekday], visibility })
     const push = await weekly(TUESDAY, 'friends')
@@ -401,17 +401,19 @@ describe('a kept row that a merge had moved', () => {
     const { seriesId, mergeId } = merged.data
     vi.setSystemTime(NEAR)
     await expect(sendReminders()).resolves.toMatchObject({ claimed: 1 })
-    // There and back: Undo is offered only while the merged series stands as merged.
+    // There and back: the merged series stands as merged, but its other sessions were made again.
     for (const durationMin of [LONGER_MIN, DURATION_MIN]) {
       expect(await updateSeriesFor(OWNER, { id: seriesId, durationMin })).toHaveProperty('data')
       expect(await rowAt(seriesId)).toMatchObject({ id, visibility: 'private' })
     }
 
-    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toEqual({
+      error:
+        'This merge can no longer be undone: a change to the merged series replaced its sessions.',
+    })
 
-    const row = await rowAt(push)
+    const row = await rowAt(seriesId)
     expect(row).toMatchObject({ id, reminderSentAt: NEAR })
-    // Its series shares with friends again; the merged series' level stays on the row.
     expect(shares(row)).toBe('private location n1')
     await expect(sendReminders()).resolves.toMatchObject({ claimed: 0 })
     expect(sendPush).toHaveBeenCalledTimes(1)

@@ -9,6 +9,7 @@ import {
   gt,
   inArray,
   isNull,
+  min,
   notExists,
   or,
   sql,
@@ -30,12 +31,12 @@ import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
 import { storedBlockShares } from '@/lib/schemas/detail-blocks'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { nextGeneratedThrough, resolveGenerationWindow } from '@/lib/series-generation'
 import {
   MAX_MERGE_SOURCES,
   MIN_MERGE_SOURCES,
   inWeekOrder,
   mergedTargetMatches,
+  mergeMark,
   mergeRefusals,
   planMergeUndo,
   planSeriesMerge,
@@ -85,6 +86,9 @@ const DEADLOCK_DETECTED = '40P01'
 export const SERIES_MERGE_STALE = 'These series changed since you looked. Try the merge again.'
 export const SERIES_MERGE_UNDO_CLOSED =
   'This merge can no longer be undone: the merged series was changed since.'
+/** A change of its time, length or days made the merged series' sessions again. */
+export const SERIES_MERGE_UNDO_REBUILT =
+  'This merge can no longer be undone: a change to the merged series replaced its sessions.'
 /** Undo's guard refused: something it read changed before its batch, so a retry reads again. */
 export const SERIES_MERGE_UNDO_MOVED = 'This merge changed while undoing. Try again.'
 
@@ -300,14 +304,7 @@ async function catchUp(
   mergeId: string,
   { visibility, locationVisible, descriptionVisible }: MergedSharing,
 ): Promise<CatchUp> {
-  const window = resolveGenerationWindow(now)
-  const generatedThrough = new Date(
-    Math.max(
-      ...sources.map((row) =>
-        nextGeneratedThrough(window, row.until, row.generatedThrough).getTime(),
-      ),
-    ),
-  )
+  const generatedThrough = mergeMark(sources, now)
   const reach = { from: now, to: new Date(generatedThrough.getTime() + INCLUSIVE_END_MS) }
   const plans = await Promise.all(sources.map((row) => planSeriesGeneration(row, now, reach)))
   const rows: CatchUp['rows'] = []
@@ -642,9 +639,47 @@ function undoPlanOf(
 }
 
 /**
+ * Whether a session on the merged series that the merge has no record of,
+ * starting at `startAt`, was made in place of the merge's own: the merge left
+ * every session up to its mark recorded, and generation makes only later
+ * ones, so an earlier one came from a change that made them again. Undo has
+ * nothing to hand back for those, so it is closed.
+ */
+function madeAgain(merge: MergeRow, { restored }: UndoPlan, startAt: Date | null): boolean {
+  return startAt !== null && startAt <= mergeMark(restored, merge.mergedAt)
+}
+
+/** The earliest session of each merge's series that the merge has no record of, by merge id. */
+async function earliestUnrecorded(
+  userId: string,
+  mergeIds: readonly string[],
+): Promise<Map<string, Date | null>> {
+  const rows = await db
+    .select({ mergeId: seriesMerges.id, startAt: min(events.startAt) })
+    .from(seriesMerges)
+    .innerJoin(
+      events,
+      and(eq(events.userId, userId), eq(events.seriesId, seriesMerges.targetSeriesId)),
+    )
+    .leftJoin(
+      seriesMergeEvents,
+      and(eq(seriesMergeEvents.mergeId, seriesMerges.id), eq(seriesMergeEvents.eventId, events.id)),
+    )
+    .where(
+      and(
+        eq(seriesMerges.userId, userId),
+        inArray(seriesMerges.id, [...mergeIds]),
+        isNull(seriesMergeEvents.eventId),
+      ),
+    )
+    .groupBy(seriesMerges.id)
+  return new Map(rows.map((row) => [row.mergeId, row.startAt]))
+}
+
+/**
  * Of the caller's series among `seriesIds`, those a merge made whose Undo is
  * still open, each with its merge's id: what the Events page offers "Undo
- * merge" on. Two reads, both bound to the caller.
+ * merge" on. Three reads at most, each bound to the caller.
  */
 export async function undoableMergesFor(
   userId: string,
@@ -674,10 +709,19 @@ export async function undoableMergesFor(
     .from(eventSeries)
     .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...ids])))
   const byId = new Map(rows.map((row) => [row.id, row]))
-  for (const merge of merges) {
+  const open = merges.flatMap((merge) => {
     const target = byId.get(merge.targetSeriesId)
     const sources = merge.sources.flatMap((source) => byId.get(source.seriesId) ?? [])
-    if (target !== undefined && undoPlanOf(merge, target, sources) !== null) {
+    const undo = target === undefined ? null : undoPlanOf(merge, target, sources)
+    return undo === null ? [] : [{ merge, undo }]
+  })
+  if (open.length === 0) return undoable
+  const earliest = await earliestUnrecorded(
+    userId,
+    open.map(({ merge }) => merge.id),
+  )
+  for (const { merge, undo } of open) {
+    if (!madeAgain(merge, undo, earliest.get(merge.id) ?? null)) {
       undoable.set(merge.targetSeriesId, merge.id)
     }
   }
@@ -694,13 +738,15 @@ export async function undoableMergesFor(
  * Undo stays open while the merged series stands as the merge wrote it, its
  * name aside (`mergedTargetMatches`): an edit to its days, times, settings or
  * end, a later merge of it, or its delete closes it, so Undo never throws a
- * series-level edit away. It does delete the untouched upcoming rows
- * (pending, in the future, no check-in) the merged series made itself, at the
- * merge or since; the sources generate those days again, or Undo makes them
- * where one was made stricter by hand (`lateSessionsOf`). An occurrence fixed
- * or edited on its own after the merge is still removed by Undo when it is
- * one of those. One the merge moved over goes back to its source instead,
- * with its edits.
+ * series-level edit away. A change that made its sessions again closes it for
+ * good, even once changed back (`madeAgain`): the ones the merge moved are
+ * gone, so Undo could not hand them back. It does delete the untouched
+ * upcoming rows (pending, in the future, no check-in) the merged series made
+ * itself, at the merge or since; the sources generate those days again, or
+ * Undo makes them where one was made stricter by hand (`lateSessionsOf`). An
+ * occurrence fixed or edited on its own after the merge is still removed by
+ * Undo when it is one of those. One the merge moved over goes back to its
+ * source instead, with its edits.
  *
  * Sharing goes back too, never looser than the person last set it: a moved
  * event untouched since has its own again (`eventSharingBack`), a source
@@ -788,6 +834,9 @@ export async function undoSeriesMergeFor(
       and(eq(seriesMergeEvents.mergeId, merge.id), eq(seriesMergeEvents.eventId, events.id)),
     )
     .where(and(eq(events.userId, userId), eq(events.seriesId, target.id)))
+  if (states.some((row) => row.kind === null && madeAgain(merge, undo, row.startAt))) {
+    return { error: SERIES_MERGE_UNDO_REBUILT }
+  }
   const fallback = plan.days[0]!.sourceId
   const { moves, deletes } = planMergeUndo(
     states.map((row) => ({

@@ -47,7 +47,7 @@ const conversationTitleSchema = z.object({
 async function readReplyPending(userId: string, conversationId: string): Promise<boolean> {
   const inFlightConversation = await getChatTurnInFlight(userId)
   const newestTurn = await getNewestTurn(userId, conversationId)
-  return isReplyPending(newestTurn, inFlightConversation === conversationId, new Date())
+  return isReplyPending(newestTurn, inFlightConversation === conversationId)
 }
 
 function checkInTitle(): string {

@@ -308,11 +308,12 @@ describe('a save that changes no rule (`updateSeriesFor`) against a rule write (
   ]
 
   // Each save writes the series row alone or with a carry of its own, nothing
-  // worked out from the rule: fixed and the reminder carry, the colour is a
-  // plain write.
+  // worked out from the rule: fixed, the reminder and tracked carry, the colour
+  // is a plain write.
   const landing = [
     ['fixed', { fixed: true }],
     ['reminder', { remindMinutesBefore: REMIND_LEAD }],
+    ['tracked', { tracked: false }],
     ['colour', { color: '#2563eb' }],
   ] as const
 
@@ -429,6 +430,88 @@ describe('a save that changes no rule (`updateSeriesFor`) against a rule write (
 
     expect(result).toHaveProperty('data')
     expect((await seriesOf(id)).dayVariants).toEqual(MONDAY_DETAILS)
+  })
+})
+
+// #898: a save writes only the columns it changes, so another edit of the
+// series' own fields since the read stands. A save that rebuilds rows, or fills
+// them, works them out from those fields, so it refuses when they changed.
+describe('a series save (`updateSeriesFor`) against another edit of the series’ own fields (#898)', () => {
+  const RENAMED = { title: 'Renamed', description: 'Bring chalk' }
+
+  it.each([
+    ['fixed', { fixed: true }],
+    ['reminder', { remindMinutesBefore: REMIND_LEAD }],
+    ['tracked', { tracked: false }],
+    ['colour', { color: '#2563eb' }],
+  ])('a %s save keeps a title and description written since its read', async (_save, change) => {
+    const id = await seedSeries()
+    const other = landsFirst(() => updateSeriesFor(OWNER, { id, ...RENAMED }))
+
+    const result = await updateSeriesFor(OWNER, { id, ...change })
+
+    expect(other()).toBe(true)
+    expect(result).toHaveProperty('data')
+    expect(await seriesOf(id)).toMatchObject({ ...RENAMED, ...change })
+    expect(new Set((await upcomingOf(id)).map((row) => row.title))).toEqual(new Set(['Renamed']))
+  })
+
+  // The Events dialog sends its description, location and colour with every save.
+  it('keeps a description written since its read when the save sends the one it read', async () => {
+    const id = await seedSeries()
+    const other = landsFirst(() => updateSeriesFor(OWNER, { id, ...RENAMED }))
+
+    const result = await updateSeriesFor(OWNER, { id, description: null, color: '#2563eb' })
+
+    expect(other()).toBe(true)
+    expect(result).toHaveProperty('data')
+    expect(await seriesOf(id)).toMatchObject({ ...RENAMED, color: '#2563eb' })
+  })
+
+  it.each([
+    ['renamed', RENAMED],
+    ['fixed', { fixed: true }],
+    ['recoloured', { color: '#2563eb' }],
+    ['given details', { details: [{ id: 'n1', kind: 'note', text: 'Chalk', shared: false }] }],
+  ])(
+    'refuses a rule edit of a series %s since its read, and rebuilds nothing',
+    async (_n, edit) => {
+      const id = await seedSeries()
+      const before = (await upcomingOf(id)).map((row) => row.id)
+      const other = landsFirst(() => updateSeriesFor(OWNER, { id, ...edit }))
+
+      const result = await updateSeriesFor(OWNER, {
+        id,
+        startMinutes: MOVED_HOUR * MINUTES_PER_HOUR,
+      })
+
+      expect(other()).toBe(true)
+      expect(result).toEqual({ error: RULE_EDIT_FAILED })
+      expect(await seriesOf(id)).toMatchObject({
+        ...edit,
+        startMinutes: START_HOUR * MINUTES_PER_HOUR,
+      })
+      expect((await upcomingOf(id)).map((row) => row.id)).toEqual(before)
+    },
+  )
+
+  it('refuses to clear a weekday’s own title after a rename, so no row takes the old one', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const [monday] = await upcomingOf(id, MONDAY)
+    await updateSeriesDayFor(OWNER, { eventId: monday!.id, title: 'Leg day' })
+    const other = landsFirst(() => updateSeriesFor(OWNER, { id, ...RENAMED }))
+
+    const result = await updateSeriesFor(OWNER, { id, dayVariants: [{ weekday: MONDAY }] })
+
+    expect(other()).toBe(true)
+    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    expect(await seriesOf(id)).toMatchObject({
+      title: 'Renamed',
+      dayVariants: [{ weekday: MONDAY, title: 'Leg day' }],
+    })
+    expect(new Set((await upcomingOf(id, MONDAY)).map((row) => row.title))).toEqual(
+      new Set(['Leg day']),
+    )
   })
 })
 

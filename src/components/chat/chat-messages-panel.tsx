@@ -88,7 +88,8 @@ interface RecoveryAction {
 
 /**
  * What the error row says and the one way on it offers: no `action` means
- * Retry, and a null one offers nothing (the unsent text waits in the composer).
+ * Retry, and a null one offers nothing (the unsent text waits in the composer),
+ * or Retry when the refused request was one (`retryRefused`).
  */
 interface ErrorRecovery {
   readonly message: string
@@ -265,6 +266,11 @@ export interface ChatMessagesPanelProps {
   readonly error?: Error
   readonly onRetry?: () => void
   /**
+   * The request that failed was a Retry, so no text waits in the composer: a
+   * row that would offer nothing offers Retry again (#898).
+   */
+  readonly retryRefused?: boolean
+  /**
    * The error row's reload: ChatSurface's keeps the composer's text across it
    * (#883). Without one, the page simply reloads.
    */
@@ -291,6 +297,7 @@ export function ChatMessagesPanel({
   inputReplacement,
   error,
   onRetry,
+  retryRefused = false,
   onReload = reloadPage,
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
@@ -419,7 +426,7 @@ export function ChatMessagesPanel({
           )}
           {messages.map((message, index) => {
             if (isCutOffMessage(message)) {
-              // #894: a turn its deadline cut short, replayed after a reload. Only
+              // #894: a turn its deadline cut short, live or after a reload. Only
               // the newest one, with nothing running and no error row, offers Retry.
               const retryable = index === messages.length - 1 && !isLoading && !recovery
               return (
@@ -525,7 +532,7 @@ export function ChatMessagesPanel({
                 <p role="alert" className="text-destructive-text text-sm">
                   {recovery.message}
                 </p>
-                {recovery.action === null ? null : recovery.action?.href ? (
+                {recovery.action === null && !retryRefused ? null : recovery.action?.href ? (
                   // A replaced composer (zero balance) already offers this link; one is enough.
                   inputReplacement === undefined && (
                     <Button asChild variant="ghost" size="sm">

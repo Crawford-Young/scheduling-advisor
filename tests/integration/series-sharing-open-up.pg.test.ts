@@ -14,6 +14,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { Sharing } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -536,6 +537,126 @@ describe('a series whose own sharing changed while the save was on its way', () 
       expect(await sessionsOf(seriesId)).toEqual(sessions)
     },
   )
+
+  // The save would leave the part out as unchanged, and the series open.
+  it.each([
+    { name: 'the level', set: { visibility: 'public' as const }, sent: { visibility: 'busy' } },
+    { name: 'the location', set: { locationVisible: true }, sent: { locationVisible: false } },
+    {
+      name: 'the description',
+      set: { descriptionVisible: true },
+      sent: { descriptionVisible: false },
+    },
+    {
+      name: 'a block, one the save says it switched off',
+      set: { details: OPEN.details },
+      sent: { details: CLOSED.details, detailsSharedChanged: ['n1'] },
+    },
+    {
+      name: 'a block, in a save that names none',
+      set: { details: OPEN.details },
+      sent: { details: CLOSED.details },
+    },
+  ])('$name sent closed as it was read, opened since: says to save again', async (part) => {
+    const seriesId = await seedSeries({ series: CLOSED })
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db.update(eventSeries).set(part.set).where(eq(eventSeries.id, seriesId)),
+    )
+    const input = { id: seriesId, color: 'red', ...part.sent }
+
+    expect(await updateSeriesFor(OWNER, input)).toEqual({ error: SAVE_AGAIN })
+
+    expect(ran()).toBe(true)
+    expect(await seriesRow(seriesId)).toMatchObject({ ...part.set, color: null })
+    await save(seriesId, part.sent)
+    expect(shares(await seriesRow(seriesId))).toBe(WAS)
+  })
+
+  describe('a weekday', () => {
+    const weekday = weekdayOf(PLAIN)
+    const own = (shared: boolean) => [{ weekday, details: [note('w1', shared), note('w2', true)] }]
+    const changed = (ids: string[]) => [{ weekday, ids }]
+    const seedDays = async (dayVariants: DayVariant[]) => {
+      const seriesId = await seedSeries({ series: CLOSED })
+      await db.update(eventSeries).set({ dayVariants }).where(eq(eventSeries.id, seriesId))
+      return seriesId
+    }
+
+    it.each([
+      {
+        name: 'a block of its own, one the save says it switched off',
+        read: own(false),
+        sent: { dayVariants: own(false), dayVariantsSharedChanged: changed(['w1']) },
+      },
+      {
+        name: 'a block of its own, in a save that names none',
+        read: own(false),
+        sent: { dayVariants: own(false) },
+      },
+      {
+        name: 'no list of its own',
+        read: [],
+        sent: { dayVariants: [{ weekday }] },
+      },
+    ])('$name, sent closed as it was read, opened since: says to save again', async (day) => {
+      const seriesId = await seedDays(day.read)
+      const ran = justBefore(SERIES_ROW_UPDATE, () =>
+        db
+          .update(eventSeries)
+          .set({ dayVariants: own(true) })
+          .where(eq(eventSeries.id, seriesId)),
+      )
+
+      expect(await updateSeriesFor(OWNER, { id: seriesId, color: 'red', ...day.sent })).toEqual({
+        error: SAVE_AGAIN,
+      })
+
+      expect(ran()).toBe(true)
+      expect(await seriesRow(seriesId)).toMatchObject({ dayVariants: own(true), color: null })
+      await save(seriesId, day.sent)
+      expect((await seriesRow(seriesId)).dayVariants).toEqual(day.read)
+    })
+
+    it.each([
+      {
+        name: 'a block the save did not change the Shared of',
+        sent: { dayVariants: own(false), dayVariantsSharedChanged: changed([]) },
+      },
+      {
+        name: 'a list the save leaves as it is',
+        sent: { dayVariants: [{ weekday, title: 'Swim', keepDetails: true }] },
+      },
+    ])('$name, opened since, stays open', async ({ sent }) => {
+      const title = { title: 'Swim' }
+      const read = own(false).map((day) => ({ ...day, ...title }))
+      const open = own(true).map((day) => ({ ...day, ...title }))
+      const seriesId = await seedDays(read)
+      const ran = justBefore(SERIES_ROW_UPDATE, () =>
+        db.update(eventSeries).set({ dayVariants: open }).where(eq(eventSeries.id, seriesId)),
+      )
+
+      await save(seriesId, {
+        color: 'red',
+        ...sent,
+        dayVariants: sent.dayVariants.map((day) => ({ ...day, ...title })),
+      })
+
+      expect(ran()).toBe(true)
+      expect(await seriesRow(seriesId)).toMatchObject({ dayVariants: open, color: 'red' })
+    })
+  })
+
+  it('a block the save did not change the Shared of, opened since, stays open', async () => {
+    const seriesId = await seedSeries({ series: CLOSED })
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db.update(eventSeries).set({ details: OPEN.details }).where(eq(eventSeries.id, seriesId)),
+    )
+
+    await save(seriesId, { color: 'red', details: CLOSED.details, detailsSharedChanged: [] })
+
+    expect(ran()).toBe(true)
+    expect(shares(await seriesRow(seriesId))).toBe('busy n1 n2')
+  })
 
   const NEW_BLOCK = [...CLOSED.details, note('n9', true)]
 

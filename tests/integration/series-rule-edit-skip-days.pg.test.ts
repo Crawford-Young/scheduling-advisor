@@ -19,7 +19,7 @@ import { ruleEditWindow } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { generateEvents, planSeriesGeneration } from '@/server/generation'
 import { generationOptions } from '@/server/google-import/plan'
-import { importedSkipSlots } from '@/server/google-import/skip-slots'
+import { importedFixedRows, importedSkipSlots } from '@/server/google-import/skip-slots'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '51800000-0000-4000-8000-000000000518'
@@ -362,7 +362,8 @@ describe('known limit: Google changed the time and kept an old-time exception (#
     const [row] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
     if (!row) throw new Error('the series row is missing')
     const window = ruleEditWindow(later, row)
-    const slots = (await importedSkipSlots(OWNER)).get(id) ?? new Set<number>()
+    const slots =
+      (await importedSkipSlots(OWNER, importedFixedRows(OWNER))).get(id) ?? new Set<number>()
     const syncPlan = await planSeriesGeneration(
       { ...row, generatedThrough: null },
       later,
@@ -409,7 +410,7 @@ describe('known limit: Google changed the time and kept an old-time exception (#
     expect(stored?.startsAt).toEqual(anchor)
 
     vi.setSystemTime(new Date(SWEEP_EDITED_AT.getTime() + SWEEP_LATER_DAYS * MS_PER_DAY))
-    expect((await importedSkipSlots(OWNER)).get(id)).toEqual(new Set())
+    expect((await importedSkipSlots(OWNER, importedFixedRows(OWNER))).get(id)).toEqual(new Set())
     await generateEvents(OWNER)
     expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([
       new Date(SWEEP_EXDATE.getTime() + EDIT_MS).toISOString(),

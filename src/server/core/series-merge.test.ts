@@ -56,6 +56,7 @@ import {
   SERIES_MERGE_STALE,
   SERIES_MERGE_UNDO_CLOSED,
   SERIES_MERGE_UNDO_MOVED,
+  SERIES_MERGE_UNDO_REBUILT,
   undoableMergesFor,
   undoSeriesMergeFor,
 } from '@/server/core/series-merge'
@@ -80,8 +81,12 @@ const TUESDAY = 2
 const START = 540
 /** A past Monday, 09:00 UTC. */
 const PAST_MONDAY = '2026-02-23T09:00:00.000Z'
-const NEXT_TUESDAY = '2026-03-03T09:00:00.000Z'
-const LATE_TUESDAY = '2026-03-10T09:00:00.000Z'
+/** Two Tuesdays and a Monday the merged series made since, past the merge's mark. */
+const NEXT_TUESDAY = '2026-04-28T09:00:00.000Z'
+const LATE_TUESDAY = '2026-05-05T09:00:00.000Z'
+const LATE_MONDAY = '2026-05-04T09:00:00.000Z'
+/** The merged series' own mark by the time it is undone. */
+const THROUGH = new Date('2026-05-11T12:00:00.000Z')
 const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
 /** A merged event's title, notes, sharing, blocks and whether it was edited, as Undo reads them. */
@@ -432,7 +437,7 @@ describe('undoSeriesMergeFor', () => {
         return [
           [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL, ...UNEDITED, FINGERPRINT],
           [MADE, NEXT_TUESDAY, 'pending', false, null, null, ...UNEDITED, FINGERPRINT],
-          [KEPT, PAST_MONDAY, 'completed', true, null, null, ...UNEDITED, FINGERPRINT],
+          [KEPT, LATE_MONDAY, 'completed', true, null, null, ...UNEDITED, FINGERPRINT],
         ]
       }
       if (sql.startsWith('with "claimed"')) return [[null]]
@@ -616,6 +621,24 @@ describe('undoSeriesMergeFor', () => {
     expect(batched()).toEqual([])
   })
 
+  it.each([
+    ['at the merge’s mark', MARK.toISOString(), true],
+    ['just past it', new Date(MARK.getTime() + 1).toISOString(), false],
+    ['at no time', null, false],
+  ])('answers a session it has no record of, %s (%s), closed: %s', async (_when, start, closed) => {
+    stored()
+    madeRows(madeAt(start, false))
+
+    const result = await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    if (closed) {
+      expect(result).toEqual({ error: SERIES_MERGE_UNDO_REBUILT })
+      expect(batched()).toEqual([])
+    } else {
+      expect(result).toHaveProperty('data')
+    }
+  })
+
   it('refuses unless the merged series’ events are as read, by their fingerprint', async () => {
     stored()
 
@@ -636,9 +659,9 @@ describe('undoSeriesMergeFor', () => {
     expect(guard!.params).toEqual(expect.arrayContaining([USER, TARGET, FINGERPRINT]))
   })
 
-  /** The merged series, generated through `MARK`. */
+  /** The merged series, generated through `THROUGH`. */
   const standing = targetOf([push({ until: LATER }), pull({ until: LATER })], {
-    generatedThrough: MARK,
+    generatedThrough: THROUGH,
   })
 
   /** The late Tuesday's row as `PULL`'s plan has it, a week past the kept days. */
@@ -695,7 +718,7 @@ describe('undoSeriesMergeFor', () => {
     expect(planSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ id: PULL, mergedIntoId: null }),
       NOW,
-      { from: MARK, to: new Date(MARK.getTime() + 1) },
+      { from: MARK, to: new Date(THROUGH.getTime() + 1) },
     )
     const { sql, params } = written()!
     expect(sql).toContain('"events"')
@@ -728,7 +751,7 @@ describe('undoSeriesMergeFor', () => {
 
     expect(planSeriesGeneration).toHaveBeenCalledWith(expect.objectContaining({ id: PULL }), NOW, {
       from,
-      to: new Date(MARK.getTime() + 1),
+      to: new Date(THROUGH.getTime() + 1),
     })
   })
 
@@ -752,7 +775,7 @@ describe('undoSeriesMergeFor', () => {
     const details = [block(true)]
     stored({
       target: targetOf([push({ until: LATER }), pull({ until: LATER, details })], {
-        generatedThrough: MARK,
+        generatedThrough: THROUGH,
       }),
       sources: [
         push({ until: NOW, mergedIntoId: TARGET }),
@@ -856,8 +879,18 @@ describe('undoableMergesFor', () => {
     pull({ until: NOW, mergedIntoId: TARGET }),
   ]
 
+  /** The earliest session with no record of its merge, as the grouped read answers it. */
+  let earliest: string | null = null
+
+  beforeEach(() => {
+    earliest = null
+  })
+
   function stored(target: Row | null, merge: Row = {}, rows: readonly Row[] = merged): void {
     proxy.respond = ({ sql }) => {
+      if (sql.includes('min("events"."start_at")')) {
+        return earliest === null ? [] : [[MERGE, earliest]]
+      }
       if (sql.includes('from "series_merges"')) {
         return answer(getTableColumns(seriesMerges), [
           {
@@ -893,7 +926,7 @@ describe('undoableMergesFor', () => {
 
     expect(await undoableMergesFor(USER, [TARGET, OTHER])).toEqual(new Map([[TARGET, MERGE]]))
 
-    const [merges, series] = proxy.calls
+    const [merges, series, unrecorded] = proxy.calls
     expect(shape(merges!.sql)).toContain(
       'where ("series_merges"."user_id" = ? and "series_merges"."undone_at" is null and "series_merges"."target_series_id" in (?, ?))',
     )
@@ -902,11 +935,31 @@ describe('undoableMergesFor', () => {
       'where ("event_series"."user_id" = ? and "event_series"."id" in (?, ?, ?))',
     )
     expect(series!.params).toEqual([USER, TARGET, PUSH, PULL])
+    expect(shape(unrecorded!.sql)).toBe(
+      'select "series_merges"."id", min("events"."start_at") from "series_merges" ' +
+        'inner join "events" on ("events"."user_id" = ? and "events"."series_id" = "series_merges"."target_series_id") ' +
+        'left join "series_merge_events" on ("series_merge_events"."merge_id" = "series_merges"."id" and "series_merge_events"."event_id" = "events"."id") ' +
+        'where ("series_merges"."user_id" = ? and "series_merges"."id" in (?) and "series_merge_events"."event_id" is null) ' +
+        'group by "series_merges"."id"',
+    )
+    expect(unrecorded!.params).toEqual([USER, USER, MERGE])
+    expect(proxy.calls).toHaveLength(3)
+  })
+
+  it('leaves out one whose sessions were made again, and keeps one that only made later ones', async () => {
+    stored(targetOf([push({ until: LATER }), pull({ until: LATER })]))
+
+    earliest = MARK.toISOString()
+    expect(await undoableMergesFor(USER, [TARGET])).toEqual(new Map())
+
+    earliest = new Date(MARK.getTime() + 1).toISOString()
+    expect(await undoableMergesFor(USER, [TARGET])).toEqual(new Map([[TARGET, MERGE]]))
   })
 
   it('leaves out a merged series whose Undo is closed: edited since, or not made by its merge', async () => {
     stored(targetOf([push({ until: LATER }), pull({ until: LATER })], { startMinutes: START + 60 }))
     expect(await undoableMergesFor(USER, [TARGET])).toEqual(new Map())
+    expect(proxy.calls).toHaveLength(2)
 
     stored(targetOf([push({ until: LATER }), pull({ until: LATER })]), { targetCreated: false })
     expect(await undoableMergesFor(USER, [TARGET])).toEqual(new Map())
