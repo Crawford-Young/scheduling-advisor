@@ -9,6 +9,7 @@ import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
 import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
+import { DeleteAccountSection } from './delete-account-section'
 import { SettingsSection } from './settings-section'
 import { ScrollToHash } from '@/components/common/scroll-to-hash'
 import { BackLink } from '@/components/layout/back-link'
@@ -23,6 +24,7 @@ import {
 } from '@/server/queries/google-calendar-connection'
 import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
+import { getTokenBalance } from '@/server/queries/tokens'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
 import {
@@ -70,10 +72,12 @@ export default async function SettingsPage({
   const importWithoutConnection = googleConnected
     ? false
     : await hasSelectedImportCalendars(session.user.id)
-  const [connections, timeZone] = await Promise.all([
+  const [connections, timeZone, credits] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
+    getTokenBalance(session.user.id),
   ])
+  const plan = user?.plan ?? null
   // The stored zone the MCP reads (#362), not the browser's `tz` cookie.
   const storedTimeZone = settingsTimeZone(user?.timezone)
 
@@ -143,6 +147,12 @@ export default async function SettingsPage({
             connections={connections}
             timeZone={timeZone}
             use24h={prefs?.use24h ?? false}
+          />
+          <DeleteAccountSection
+            username={user?.username ?? null}
+            // A comped plan was given, so there is no subscription behind it.
+            hasSubscription={plan !== null && plan !== 'comped'}
+            credits={credits}
           />
         </SettingsForm>
       </div>

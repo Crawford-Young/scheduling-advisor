@@ -82,6 +82,9 @@ const listConnectionsMock = vi.hoisted(() =>
 vi.mock('@/server/oauth/store', () => ({
   listConnections: (userId: string) => listConnectionsMock(userId),
 }))
+const balanceMock = vi.hoisted(() => vi.fn(async () => 0))
+vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: balanceMock }))
+vi.mock('@/server/actions/account', () => ({ deleteMyAccount: vi.fn() }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
 
@@ -328,6 +331,30 @@ describe('SettingsPage', () => {
     expect(
       integrations.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+  })
+
+  // Its own dialog confirms it, so it stands apart from what Save covers.
+  it('ends with Delete account', async () => {
+    await renderPage()
+    const sections = document.querySelectorAll('section')
+    expect(sections[sections.length - 1]).toHaveAccessibleName('Delete account')
+  })
+
+  it.each([
+    ['starter', 0, /Your subscription ends now\. There's/],
+    ['pro', 40, /Your subscription ends now\. Your 40 unused credits are lost\./],
+    [null, 40, /undo this\.\s*Your 40 unused credits are lost\./],
+    // A plan that was given, not paid for, is no subscription.
+    ['comped', 0, /undo this\.$/],
+    [null, 0, /undo this\.$/],
+  ])('says in the delete dialog what applies on plan %s with %i credits', async (plan, n, text) => {
+    balanceMock.mockResolvedValueOnce(n)
+    await renderPage({ plan })
+    expect(balanceMock).toHaveBeenCalledWith('user-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveAccessibleDescription(text)
+    expect(within(dialog).getByRole('textbox', { name: 'Type ada to confirm' })).toBeVisible()
   })
 
   it('titles each section one level under the page heading', async () => {
