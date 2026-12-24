@@ -72,6 +72,8 @@ describe('formatRetryNote', () => {
 
   it('says an event asked to be removed that is not listed may already be gone', () => {
     expect(formatRetryNote(NOTHING)).toMatch(/remove.*may already be gone/i)
+    // An imported event is listed nowhere either, and is still on the calendar.
+    expect(formatRetryNote(NOTHING)).toMatch(/call getWeekSchedule.*before you say/i)
   })
 
   it('says so when nothing changed', () => {

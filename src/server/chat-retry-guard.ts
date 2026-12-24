@@ -290,7 +290,7 @@ export const ALREADY_DELETED = alreadyDone('That event is already deleted. Nothi
  * never says the event was deleted.
  */
 export const NOT_ON_CALENDAR = alreadyDone(
-  'No event has that ref: it is not on the calendar and may already be deleted, so there is nothing to remove. If the event the person means is still listed, name it by its own ref.',
+  'No event has that ref: it is not on the calendar and may already be deleted, so there is nothing to remove. If the event the person means is still listed, or getWeekSchedule for its week shows it, name it by its own ref.',
 )
 
 /**

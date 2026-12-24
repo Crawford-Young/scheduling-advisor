@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { markEdited } from '@/lib/edited-marks'
 import type { ChecklistBlock, DetailBlock, NoteBlock } from '@/lib/schemas/detail-blocks'
 import { missingDetails } from './retry-details'
 
@@ -52,6 +53,13 @@ describe('missingDetails', () => {
 
   it('asks for nothing when every block is there, whatever its id or shared flag', () => {
     expect(missingDetails([note('x', 'Bring water', true)], [note('a', 'Bring water')])).toEqual([])
+  })
+
+  it('knows a plan saved on a session of a series, whose items carry the edited mark', () => {
+    const saved = markEdited([exercise('x', 'p', 5)], [])
+    expect(JSON.stringify(saved)).toContain('"edited":true')
+    expect(missingDetails(saved, [exercise('a', 'q', 5)])).toEqual([])
+    expect(missingDetails(saved, [exercise('a', 'q', 8)])).toHaveLength(1)
   })
 
   it('keeps the requested blocks that are missing, as they were given and in order', () => {
