@@ -556,7 +556,7 @@ describe('incremental sync', () => {
     /** Five minutes before the session: its reminder has opened. */
     const RUN_AT = new Date('2027-01-06T11:55:00Z')
     const LOOKUP =
-      'select "id", "series_id", "start_at", "remind_minutes_before" from "events" where'
+      'select "id", "series_id", "start_at", "remind_minutes_before", "series_slot" from "events" where'
 
     /** The first sync's gym series and its row at `GYM_START`, both with a lead. */
     async function gymWithLead() {

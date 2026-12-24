@@ -452,7 +452,7 @@ describe('the rule change is one batch (#295)', () => {
     const change = ruleChangeOf({ remindMinutesBefore: 10 })
     proxy.respond = (call) =>
       call.sql.includes('order by "events"."reminder_sent_at"')
-        ? [[ROW, SERIES, START, 10]]
+        ? [[ROW, SERIES, START, 10, 0]]
         : change(call)
     vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
       rows: [

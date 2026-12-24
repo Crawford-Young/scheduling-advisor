@@ -45,7 +45,8 @@ const TEN_O_CLOCK = 600
 const LEAD = 10
 const DURATION_MIN = 45
 const LONGER_MIN = 60
-const LOOKUP = 'select "id", "series_id", "start_at", "remind_minutes_before" from "events" where'
+const LOOKUP =
+  'select "id", "series_id", "start_at", "remind_minutes_before", "series_slot" from "events" where'
 
 async function dailySeries(): Promise<string> {
   const created = await createSeriesFor(OWNER, {

@@ -77,8 +77,8 @@ export async function keepRemindedRows(
       id: events.id,
       seriesId: events.seriesId,
       startAt: events.startAt,
-      seriesSlot: events.seriesSlot,
       remindMinutesBefore: events.remindMinutesBefore,
+      seriesSlot: events.seriesSlot,
     })
     .from(events)
     .where(and(among, inArray(events.startAt, starts)))

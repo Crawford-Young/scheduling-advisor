@@ -3339,7 +3339,7 @@ describe('the batch', () => {
     const answer = proxy.respond
     proxy.respond = (call) =>
       call.sql.includes('order by "events"."reminder_sent_at"')
-        ? [[REMINDED, SERIES, planned.startAt.toISOString(), 10]]
+        ? [[REMINDED, SERIES, planned.startAt.toISOString(), 10, 0]]
         : answer(call)
 
     expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })

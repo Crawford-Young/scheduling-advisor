@@ -39,8 +39,8 @@ function planned(startAt: string, values: Partial<PlannedRow> = {}): PlannedRow 
 }
 
 /** A stored row as the read answers it: id, series, start, lead. */
-function stored(id: string, startAt: string, lead: number | null = 10, series = SERIES) {
-  return [id, series, startAt, lead]
+function stored(id: string, startAt: string, lead: number | null = 10, series = SERIES, slot = 0) {
+  return [id, series, startAt, lead, slot]
 }
 
 beforeEach(() => {
@@ -101,6 +101,21 @@ describe('keepRemindedRows', () => {
       /where \("events"\."series_id" = \$1 and "events"\."start_at" in \(\$2\)\) order by "events"\."reminder_sent_at" asc/,
     )
     expect(proxy.calls[0]!.params).toEqual([SERIES, TEN])
+  })
+
+  it('takes a row of its own time, else of one the rebuild removes, never of one that stays', async () => {
+    proxy.rows = [stored('other', TEN, 10, SERIES, 1), stored('own', TEN)]
+    const row = planned(TEN)
+    const own = await keepRemindedRows([row], REMOVED, NOW)
+    expect(own.kept.map(({ id }) => id)).toEqual(['own'])
+
+    proxy.rows = [stored('other', TEN, 10, SERIES, 1)]
+    await expect(keepRemindedRows([row], REMOVED, NOW)).resolves.toEqual({
+      kept: [],
+      inserts: [row],
+    })
+    const removed = await keepRemindedRows([row], REMOVED, NOW, new Set([1]))
+    expect(removed.kept.map(({ id }) => id)).toEqual(['other'])
   })
 
   it.each([

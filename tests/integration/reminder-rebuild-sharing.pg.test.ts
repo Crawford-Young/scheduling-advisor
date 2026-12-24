@@ -59,7 +59,7 @@ const WEDNESDAY = 3
 const BATCH = 'update "event_series"'
 /** The read that finds the row a planned one is written over (`keepRemindedRows`). */
 const REMINDED_READ =
-  'select "id", "series_id", "start_at", "remind_minutes_before" from "events" where'
+  'select "id", "series_id", "start_at", "remind_minutes_before", "series_slot" from "events" where'
 
 type EventRow = typeof events.$inferSelect
 type HandSet = Partial<typeof events.$inferInsert>
