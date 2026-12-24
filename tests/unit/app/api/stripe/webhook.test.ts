@@ -724,6 +724,7 @@ describe('POST /api/stripe/webhook', () => {
     function liveSubscription(status: string, priceId?: string, periodEnd = PERIOD_END): void {
       mockRetrieveSubscription.mockResolvedValue({
         status,
+        customer: 'cus_abc',
         items: {
           data: [{ current_period_end: periodEnd, ...(priceId ? { price: { id: priceId } } : {}) }],
         },
