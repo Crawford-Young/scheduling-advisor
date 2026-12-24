@@ -173,14 +173,14 @@ describe('keepHandCuts', () => {
     expect(result.details).toEqual([note('new', true), note('n1', false)])
   })
 
-  it('takes a block as planned when the series did not have it before', () => {
+  it.each(ON_OFF)('a block %s on the session stays so when the series did not have it', (own) => {
     const result = keepHandCuts(
-      sharing({ details: [note('n1', false)] }),
+      sharing({ details: [note('n1', own)] }),
       sharing({ details: [] }),
       sharing({ details: [note('n1', true)] }),
     )
 
-    expect(result.details).toEqual([note('n1', true)])
+    expect(result.details).toEqual([note('n1', own)])
   })
 
   it('takes a block as planned when the session no longer has it', () => {
