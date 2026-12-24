@@ -12,7 +12,12 @@ import {
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { SERIES_CHANGED, SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
+import {
+  SERIES_CHANGED,
+  SERIES_SLOTS_IMPORTED,
+  SERIES_TIMES_CHANGED,
+  SERIES_TIMES_UNCLEAR,
+} from '@/lib/refusals'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -2108,6 +2113,18 @@ describe('useSeriesActions', () => {
     // Closed: its seeds are old, so a second save would write over the change.
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
     expect(refreshMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('says it is unclear which times the sessions move to, and keeps the dialog open', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: SERIES_TIMES_UNCLEAR })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_TIMES_UNCLEAR))
+    // Nothing changed elsewhere: the person changes one time at a time from here.
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(refreshMock).not.toHaveBeenCalled()
   })
 
   it('says the series changed elsewhere when no times were sent, and loads it for the next open', async () => {

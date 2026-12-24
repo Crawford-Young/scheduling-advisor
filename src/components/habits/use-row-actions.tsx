@@ -34,7 +34,12 @@ import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { OCCURRENCES_UPDATE_ERROR, SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { SERIES_SLOT_CLASH_ERROR, type SeriesFreq, type UpdateSeries } from '@/lib/schemas/series'
-import { SERIES_CHANGED, SERIES_SLOTS_IMPORTED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
+import {
+  SERIES_CHANGED,
+  SERIES_SLOTS_IMPORTED,
+  SERIES_TIMES_CHANGED,
+  SERIES_TIMES_UNCLEAR,
+} from '@/lib/refusals'
 import { variantAt } from '@/lib/series-slots'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -805,6 +810,8 @@ function seriesSaveRefusal(error: unknown): string {
   if (error === SERIES_FIXED) return SERIES_FIXED
   // Extra times (cybond-specs#58): a series from Google, or two that start together.
   if (error === SERIES_SLOTS_IMPORTED) return SERIES_SLOTS_IMPORTED
+  // A day's sessions could each stand for several of the new times: change fewer at once.
+  if (error === SERIES_TIMES_UNCLEAR) return SERIES_TIMES_UNCLEAR
   if (refusedAsChanged(error)) return error
   if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
   // Nothing was written, and saving again is the fix.
