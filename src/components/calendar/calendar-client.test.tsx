@@ -1297,6 +1297,15 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
   })
 
+  // The label shows once the header has room for it (53rem); the name is the
+  // same word at every width, so the visible text is always in it (WCAG 2.5.3).
+  it('spells out Add beside its icon only in the widest header, under one name', () => {
+    renderWith([])
+    const add = screen.getByRole('button', { name: 'Add' })
+    expect(within(add).getByText('Add')).toHaveClass('@max-[53rem]:hidden')
+    expect(add).toHaveClass('h-11', 'w-11', '@min-[53rem]:w-auto')
+  })
+
   // #803: the header holds every control, so the cue is the only thing above
   // it: one row, 16px over the header, while the calendar is empty.
   it('sits in its own row above the header, 16px over it, with a decorative icon', () => {
@@ -3800,7 +3809,7 @@ describe('CalendarClient — the sharing an edit sends', () => {
   type Shared = Pick<MockEventFormValues, 'visibility' | 'locationVisible' | 'descriptionVisible'>
 
   const EDIT_QUESTION = 'Save the changes to only this "Test event"'
-  const LINE = 'Sessions that are more private stay that way.'
+  const LINE = 'Sessions you made more private stay that way.'
   /** evt-1's own sharing, as its dialog opens and reports it untouched. */
   const OPENED = {
     visibility: 'public',
@@ -4600,28 +4609,6 @@ describe('CalendarClient — This event / All in series', () => {
     expect(token()).toBe('1')
   })
 
-  it('says the series itself was not updated when only its write failed', async () => {
-    updateSeriesOccurrencesMock.mockResolvedValueOnce({
-      error:
-        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
-    })
-    const user = userEvent.setup()
-    renderSeries()
-
-    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
-    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
-    await screen.findByText(EDIT_QUESTION)
-    await user.click(screen.getByRole('button', { name: 'All in series' }))
-
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
-      ),
-    )
-    expect(toastErrorMock).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(token()).toBe('1'))
-  })
-
   it('toasts and still refreshes when an "All in series" edit fails', async () => {
     updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: 'Not found' })
     const user = userEvent.setup()
@@ -4674,7 +4661,7 @@ describe('CalendarClient — This event / All in series', () => {
   // Sharing changes reach the series' sessions, but for the ones set more
   // private by hand: the question says so when the save shares more.
   describe('the line about sessions made more private', () => {
-    const LINE = 'Sessions that are more private stay that way.'
+    const LINE = 'Sessions you made more private stay that way.'
     const N1 = { id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }
     const N2 = { id: 'n2', kind: 'note' as const, text: 'Water', shared: true }
     /** evt-1 with something to share more and something to share less in every part. */

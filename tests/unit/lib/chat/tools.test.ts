@@ -73,6 +73,8 @@ const afterMock = vi.hoisted(() => vi.fn())
 const syncIfStaleMock = vi.hoisted(() => vi.fn())
 vi.mock('next/server', () => ({ after: afterMock }))
 vi.mock('@/server/google-import/runs', () => ({ syncIfStale: syncIfStaleMock }))
+const importedRowIdsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/google-import/links', () => ({ importedRowIds: importedRowIdsMock }))
 
 import { reportMessage } from '@/lib/report-error'
 import { CHAT_ROUTE_MAX_DURATION_S } from '@/lib/chat/reply-pending'
@@ -944,6 +946,24 @@ describe('buildChatTools (habits model)', () => {
       expect(afterMock).not.toHaveBeenCalled()
     })
 
+    // #429: the context block leaves imported rows out, so this read is how Cy
+    // still reaches them.
+    it('still returns imported events, an imported series occurrence included', async () => {
+      importedRowIdsMock.mockResolvedValue({
+        events: new Set([NEW_ID]),
+        series: new Set([SERIES_ID]),
+      })
+      mockOrderBy.mockResolvedValueOnce([row({ title: 'Imported standup' })])
+      const result = (await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
+        'getWeekSchedule',
+        { weekStart: '2026-06-03' },
+      )) as { events: readonly { id: string; title: string }[] }
+      expect(result.events.map((event) => event.title)).toEqual(['Imported standup'])
+      // The id it reports is a ref the propose tools can resolve to the row.
+      expect(result.events.map((event) => refs.events.idFor(event.id))).toEqual([NEW_ID])
+    })
+
     it('reads the week scoped to the session user', async () => {
       mockOrderBy.mockResolvedValueOnce([])
       const result = await execute(
@@ -1000,6 +1020,38 @@ describe('buildChatTools (habits model)', () => {
       expect(result).toEqual({ weekStart: '2026-05-31T07:00:00.000Z', events: [] })
     })
 
+    // Sunday 2026-06-07 in LA, whatever the server's clock says: its week opens that day.
+    it.each([
+      '2026-06-07T00:00:00',
+      '2026-06-07T00:00',
+      '2026-06-07 00:00',
+      '2026-06-07T00:00:00-07:00',
+      '2026-06-07T00:00:00-0700',
+      '2026-06-07t07:00:00z',
+      ' 2026-06-07 ',
+    ])("reads the week of %s on the viewer's clock", async (weekStart) => {
+      mockOrderBy.mockResolvedValueOnce([])
+      const result = await execute(
+        buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS, refs, CONFIRM),
+        'getWeekSchedule',
+        { weekStart },
+      )
+
+      expect(result).toEqual({ weekStart: '2026-06-07T07:00:00.000Z', events: [] })
+    })
+
+    it("reads a time that names another zone as an instant, not a day on the viewer's calendar", async () => {
+      mockOrderBy.mockResolvedValueOnce([])
+      // Still Saturday June 6 in LA, so its week is the one before.
+      const result = await execute(
+        buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS, refs, CONFIRM),
+        'getWeekSchedule',
+        { weekStart: '2026-06-07T00:00:00+09:00' },
+      )
+
+      expect(result).toEqual({ weekStart: '2026-05-31T07:00:00.000Z', events: [] })
+    })
+
     it('refuses a weekStart that is not a date, without reading', async () => {
       const result = await execute(
         buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
@@ -1013,19 +1065,33 @@ describe('buildChatTools (habits model)', () => {
       expect(mockSelect).not.toHaveBeenCalled()
     })
 
-    it.each(['2026-02-30', '2026-02-29', '2026-04-31', '2026-13-01', '2026-00-10'])(
-      'refuses an impossible date %s instead of rolling it over, without reading',
-      async (weekStart) => {
-        const result = await execute(
-          buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
-          'getWeekSchedule',
-          { weekStart },
-        )
+    it.each([
+      '2026-02-30',
+      '2026-02-29',
+      '2026-04-31',
+      '2026-13-01',
+      '2026-00-10',
+      '2026-02-30T00:00:00Z',
+      '2026-02-30T00:00:00-05:00',
+      '2026-02-30T00:00:00',
+      '2026-02-30 00:00',
+      '2026-2-30',
+      '2026/02/30',
+      'Feb 30, 2026',
+      '2026-06-07T99:00:00Z',
+      '2026-06-07T99:00:00',
+      '2026/06/07',
+      'June 7, 2026',
+    ])('refuses %s, an impossible date or another form, without reading', async (weekStart) => {
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
+        'getWeekSchedule',
+        { weekStart },
+      )
 
-        expect(result).toEqual({ error: 'weekStart must be a date, e.g. 2026-06-07' })
-        expect(mockSelect).not.toHaveBeenCalled()
-      },
-    )
+      expect(result).toEqual({ error: 'weekStart must be a date, e.g. 2026-06-07' })
+      expect(mockSelect).not.toHaveBeenCalled()
+    })
 
     it('accepts a leap day that exists: 2028-02-29 reads its Sunday-to-Sunday week', async () => {
       mockOrderBy.mockResolvedValueOnce([])
@@ -1219,6 +1285,36 @@ describe('buildChatTools (habits model)', () => {
     expect(refs.series.idFor('s1')).toBe(SERIES_ID)
     expect(JSON.stringify(result)).not.toContain(SERIES_ID)
     vi.useRealTimers()
+  })
+
+  // #429: the context block leaves an imported series out of its habits, so
+  // this read is how Cy still reaches one the person tracks.
+  it('getHabits still returns a tracked series imported from Google Calendar', async () => {
+    importedRowIdsMock.mockResolvedValue({ events: new Set(), series: new Set([SERIES_ID]) })
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      {
+        id: SERIES_ID,
+        title: 'Imported swim',
+        tracked: true,
+        weeklyTarget: 2,
+        freq: 'daily',
+        weekdays: null,
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+        startMinutes: 420,
+        durationMin: 30,
+        until: null,
+      },
+    ] as never)
+    vi.mocked(getUserEvents).mockResolvedValueOnce([])
+    const result = (await execute(
+      buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
+      'getHabits',
+      {},
+    )) as readonly { title: string }[]
+    expect(result.map((habit) => habit.title)).toEqual(['Imported swim'])
   })
 
   // #85: the route passes the viewer's zone (tz cookie); getHabits' week is theirs.

@@ -444,12 +444,12 @@ describe('createSeriesSchema — misc field validation', () => {
     },
   )
 
-  it('refuses an offset in the update schema too', () => {
+  it('is no part of an update: a sent zone is dropped', () => {
     const id = '11111111-1111-4111-8111-111111111111'
-    expect(updateSeriesSchema.safeParse({ id, timeZone: '-0500' }).success).toBe(false)
-    expect(updateSeriesSchema.parse({ id, timeZone: 'Asia/Kolkata' }).timeZone).toBe(
-      canonicalSeriesTimeZone('Asia/Kolkata'),
-    )
+    expect(updateSeriesSchema.parse({ id, title: 'Swim', timeZone: 'Asia/Kolkata' })).toEqual({
+      id,
+      title: 'Swim',
+    })
   })
 
   it('refuses an offset in a day series', () => {
@@ -806,6 +806,18 @@ describe('series schemas — dayVariants', () => {
     const id = crypto.randomUUID()
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 2 }] }).success).toBe(true)
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 9 }] }).success).toBe(false)
+    const twice = [{ weekday: 2 }, { weekday: 2 }]
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: twice }).success).toBe(false)
+  })
+
+  it('takes keepDetails on an update alone: it is an instruction, never stored', () => {
+    const id = '00000000-0000-4000-8000-000000000001'
+    const kept = { weekday: 1, title: 'Legs', keepDetails: true }
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [kept] }).success).toBe(true)
+    const off = { ...kept, keepDetails: false }
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [off] }).success).toBe(false)
+    const create = { ...base, freq: 'weekly', weekdays: [1], dayVariants: [kept] }
+    expect(createSeriesSchema.safeParse(create).success).toBe(false)
   })
 
   // Generation and the edits read one time a day until slots are in use, so no

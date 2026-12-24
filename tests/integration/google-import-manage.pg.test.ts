@@ -6,6 +6,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // in google-import-sync.pg.test.ts.
 
 vi.mock('server-only', () => ({}))
+vi.mock('@/lib/redis', () => ({ noteReminderActivity: async () => {} }))
 // The round's one calendarList reader (#681 m2) is the engine's too: a stand-in here.
 const engine = vi.hoisted(() => ({
   syncGoogleCalendar: vi.fn(),

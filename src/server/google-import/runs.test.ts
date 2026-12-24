@@ -21,9 +21,11 @@ const proxy = vi.hoisted(() => ({
 }))
 const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn(), calendarListOnce: vi.fn() }))
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
+const redis = vi.hoisted(() => ({ noteReminderActivity: vi.fn() }))
 const collapse = vi.hoisted(() => ({ collapseDuplicates: vi.fn() }))
 
 vi.mock('@/lib/logger', () => ({ logger }))
+vi.mock('@/lib/redis', () => redis)
 vi.mock('@/server/google-import/sync', () => engine)
 vi.mock('@/server/google-import/collapse', () => collapse)
 vi.mock('@/db', async () => {
@@ -453,6 +455,35 @@ describe('syncIfStale', () => {
     expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'busy' })
     expect(proxy.calls).toHaveLength(1)
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  // The reminder sender's gate: no rate limiter stands before an on-read sync.
+  it('notes activity once, before the first import, and only when it will sync', async () => {
+    redis.noteReminderActivity.mockClear()
+    for (const idle of [
+      state(0, null),
+      state(1, ago(STALE_AFTER_MS)),
+      state(1, ago(2 * STALE_AFTER_MS), true),
+    ]) {
+      proxy.queue = [idle]
+      await syncIfStale(USER, MCP, clockOf(T1))
+    }
+    expect(redis.noteReminderActivity).not.toHaveBeenCalled()
+
+    proxy.queue = [
+      state(2, null),
+      [
+        [USER, CAL],
+        [USER, WORK],
+      ],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    await syncIfStale(USER, MCP, clockOf(T1, at(1), at(2)))
+    expect(engine.syncGoogleCalendar).toHaveBeenCalledTimes(2)
+    expect(redis.noteReminderActivity).toHaveBeenCalledTimes(1)
+    expect(redis.noteReminderActivity.mock.invocationCallOrder[0]).toBeLessThan(
+      engine.syncGoogleCalendar.mock.invocationCallOrder[0]!,
+    )
   })
 
   it("runs Sync now's round when the newest sync is over an hour old, and logs counts only", async () => {

@@ -89,6 +89,7 @@ describe('ConnectedAppsSection', () => {
   it('says so when no apps are connected', () => {
     renderSection([])
     expect(screen.getByText('No apps are connected.')).toBeInTheDocument()
+    expect(screen.getByText('No apps are connected.').previousElementSibling?.tagName).toBe('svg')
     expect(screen.queryByRole('list')).toBeNull()
   })
 

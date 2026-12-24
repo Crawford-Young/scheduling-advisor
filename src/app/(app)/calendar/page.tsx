@@ -9,7 +9,7 @@ import { getCalendarConnection } from '@/server/queries/google-calendar-connecti
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
-import { getViewerTimeZone } from '@/server/viewer-zone'
+import { getKnownViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import { getSeriesForUser } from '@/server/queries/series'
 import { saveEventAsTemplate } from '@/server/actions/event-templates'
@@ -29,6 +29,8 @@ import {
   DEFAULT_SLEEP_MINUTES,
   calendarDayWindows,
 } from '@/lib/calendar-windows'
+import { asleepRowsByWidth } from '@/lib/calendar-asleep-rows'
+import { FALLBACK_TIME_ZONE } from '@/lib/viewer-time-zone'
 import { parseWeekParam } from '@/lib/calendar-week-param'
 import { parseViewParam } from '@/lib/calendar-view'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
@@ -165,7 +167,8 @@ export default async function CalendarPage({
   // own fields, the series' zone, its rule days and what it shares (its blocks
   // by id, no content) reach the client.
   const now = new Date()
-  const timeZone = await getViewerTimeZone()
+  const knownTimeZone = await getKnownViewerTimeZone()
+  const timeZone = knownTimeZone ?? FALLBACK_TIME_ZONE
   const [dbEvents, promptDay, myTemplates, imported, colors, series, connection] =
     await Promise.all([
       getUserEvents(),
@@ -239,6 +242,13 @@ export default async function CalendarPage({
     }
   })
 
+  // Until the browser has written the `tz` cookie the zone is a guess, and rows worked
+  // out in another zone would resize the calendar as it mounts: the skeleton gets none.
+  const asleepRows =
+    knownTimeZone === null
+      ? undefined
+      : asleepRowsByWidth({ events, view, date, dayWindows, timeZone: knownTimeZone, now })
+
   return (
     <ViewTransition enter="reveal-enter" default="none">
       {/* A column at least the scroller's height: Month grows into it
@@ -264,6 +274,7 @@ export default async function CalendarPage({
           wakeHour={wakeHour}
           sleepHour={sleepHour}
           dayWindows={dayWindows}
+          asleepRows={asleepRows}
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}

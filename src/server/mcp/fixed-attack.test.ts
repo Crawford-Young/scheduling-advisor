@@ -44,7 +44,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { SERIES_PARTLY_DELETED, SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
 import { deleteEventFor } from '@/server/core/events'
 import { checkedActor, type McpActor } from '@/server/mcp/actor'
@@ -303,12 +303,21 @@ describe('each series write carries the rule itself (a row fixed after the read)
     ])
   })
 
-  it('edit: the series row’s UPDATE carries the rule, and a refusal there is said', async () => {
+  /** One of `rows` written by this transaction. */
+  const written = (rows: string): string =>
+    `exists (select "id" from "events" where (${rows} and "events".xmin = pg_current_xact_id()::xid))`
+  /** The series row and a target written with no row fixed, or no row at all: else 1 / 0. */
+  const ANSWERED_ALIKE = `select 1 / (case when "event_series".xmin = pg_current_xact_id()::xid then ${written(EDIT_TARGETS)} and ${NO_FIXED_OCCURRENCE_IN_EDIT} else not ${written('"events"."user_id" = ?')} end)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
+
+  it('edit: a row unfixed between the two UPDATEs fails the batch, and nothing is written', async () => {
     proxy.respond = (call) => {
       const read = readsOfAFreeSeries(call)
       if (read !== undefined) return read
-      if (call.sql.startsWith(COMMIT_POINT)) return STANDS
       // The series row's condition refused; a statement later the occurrences' wrote.
+      if (call.sql.startsWith('select 1 / (case when')) {
+        throw Object.assign(new Error('division by zero'), { code: '22012' })
+      }
+      if (call.sql.startsWith(COMMIT_POINT)) return STANDS
       return call.sql.startsWith('update "events"') ? [[NAMED]] : []
     }
 
@@ -318,9 +327,9 @@ describe('each series write carries the rule itself (a row fixed after the read)
       title: 'Renamed',
     })
 
-    expect(answer).toEqual({ outcome: 'error', message: SERIES_UPDATE_ERROR })
+    expect(answer).toEqual({ outcome: 'error', message: WRITE_FAILED })
     expect(statements('update "event_series"')).toEqual([GUARDED_SERIES_WRITE])
-    expect(statements('select 1')).toEqual([GUARDED_COMMIT_POINT])
+    expect(statements('select 1')).toEqual([GUARDED_COMMIT_POINT, ANSWERED_ALIKE])
   })
 })
 
