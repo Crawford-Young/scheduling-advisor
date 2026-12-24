@@ -13,7 +13,7 @@ import {
   CONVERSATION_DELETED_EVENT,
   type ConversationDeletedDetail,
 } from '@/lib/chat/conversation-deleted'
-import type { CarriedProposal } from '@/lib/chat/pending-proposals'
+import type { CarriedProposal, PendingHabit } from '@/lib/chat/pending-proposals'
 import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
 import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
@@ -157,6 +157,8 @@ export interface ChatSurfaceProps {
     date?: string,
     time?: string,
   ) => void
+  /** A habit card opened; `onEventResolved` tells when it is decided or dropped. */
+  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -190,6 +192,7 @@ export function ChatSurface({
   prefill,
   onScheduleUpdate,
   onItemConfirmed,
+  onHabitProposed,
   onEventProposed,
   onEventResolved,
   onEnsureConversation,
@@ -405,7 +408,7 @@ export function ChatSurface({
     setRefusedAfterId(unansweredAtMount)
   }, [unansweredAtMount])
 
-  // The proposed events nobody confirmed or declined yet, by tool call. A reply
+  // The proposed events and habits nobody confirmed or declined yet, by tool call. A reply
   // that fails takes its own with it: they are declined for the host, whose
   // schedule takes the proposed times off.
   const openEventsRef = React.useRef(new Set<string>())
@@ -672,17 +675,30 @@ export function ChatSurface({
   React.useLayoutEffect(() => {
     questionIdRef.current = questionId
   }, [questionId])
+  const openCard = React.useCallback(
+    (card: EventProposal | PendingHabit): void => {
+      openEventsRef.current.add(card.toolCallId)
+      // A card drawn again keeps its own mark and question.
+      const known = shownCarried.find((p) => p.toolCallId === card.toolCallId)
+      const unfinished = inFlightRef.current
+      const drawn = { ...card, questionId: questionIdRef.current, unfinished }
+      keepOpenCard(conversationIdRef.current!, known ?? drawn)
+    },
+    [shownCarried],
+  )
   const proposeEvent = React.useCallback(
     (proposal: EventProposal): void => {
-      openEventsRef.current.add(proposal.toolCallId)
-      // A card drawn again keeps its own mark and question.
-      const known = shownCarried.find((p) => p.toolCallId === proposal.toolCallId)
-      const unfinished = inFlightRef.current
-      const drawn = { ...proposal, questionId: questionIdRef.current, unfinished }
-      keepOpenCard(conversationIdRef.current!, known ?? drawn)
+      openCard(proposal)
       onEventProposed?.(proposal)
     },
-    [onEventProposed, shownCarried],
+    [onEventProposed, openCard],
+  )
+  const proposeHabit = React.useCallback(
+    (habit: PendingHabit): void => {
+      openCard(habit)
+      onHabitProposed?.(habit)
+    },
+    [onHabitProposed, openCard],
   )
   const resolveEvent = React.useCallback<NonNullable<ChatSurfaceProps['onEventResolved']>>(
     (toolCallId, outcome, created) => {
@@ -979,6 +995,7 @@ export function ChatSurface({
         append={append}
         onScheduleUpdate={onScheduleUpdate}
         onItemConfirmed={onItemConfirmed}
+        onHabitProposed={proposeHabit}
         onEventProposed={proposeEvent}
         onEventResolved={resolveEvent}
         carriedProposals={shownCarried.length > 0 ? shownCarried : undefined}

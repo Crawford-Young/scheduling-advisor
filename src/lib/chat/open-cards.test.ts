@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { closeCard, keepOpenCard, openCards, settleOpenCards } from './open-cards'
+import { closeCard, forgetOpenCards, keepOpenCard, openCards, settleOpenCards } from './open-cards'
 
 const CHAT = 'conv-1'
 const keep = (unfinished: boolean): void =>
@@ -44,4 +44,12 @@ describe('settleOpenCards', () => {
     settleOpenCards(CHAT, [asked, line])
     expect(marks()).toEqual([false])
   })
+})
+
+it('forgets the cards of every conversation', () => {
+  keep(false)
+  keepOpenCard('conv-2', { ...openCards(CHAT)[0]!, toolCallId: 'other' })
+  forgetOpenCards()
+  expect(openCards(CHAT)).toEqual([])
+  expect(openCards('conv-2')).toEqual([])
 })

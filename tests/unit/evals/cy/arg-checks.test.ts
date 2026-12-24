@@ -431,6 +431,58 @@ describe('no-overlap-with-fixed', () => {
     expect((await overlap([])).pass).toBe(true)
   })
 
+  it.each([
+    ['a session that is no object', ['Fri 10:30']],
+    ['an unknown weekday', [{ day: 'Freitag', start: '07:00', minutes: 30 }]],
+    ['a start that is no time', [{ day: 'Fri', start: 'morning', minutes: 30 }]],
+    ['a length that is no number', [{ day: 'Fri', start: '07:00', minutes: 'half an hour' }]],
+  ])('fails a habit with %s as not readable', async (_, sessions) => {
+    const habit = call('proposeHabit', { title: 'Reading', date: '2031-03-13', sessions })
+    expect(await overlap([habit])).toEqual({
+      name: OVERLAP,
+      pass: false,
+      detail: 'proposeHabit: slot not readable',
+    })
+  })
+
+  it('reads no slot from a habit without a session list', async () => {
+    expect((await overlap([call('proposeHabit', { title: 'Reading' })])).pass).toBe(true)
+  })
+
+  it.each([
+    ['ends the week before the review', 2, true],
+    ['runs into the week of the review', 3, false],
+    ['has no end', undefined, false],
+  ])('checks every week of a habit that %s', async (_, weeks, pass) => {
+    // Fridays from 28 February: the third one is the 14th, at the review's time.
+    const habit = call('proposeHabit', {
+      title: 'Reading',
+      date: '2031-02-27',
+      sessions: [{ day: 'Fri', start: '10:30', minutes: 30 }],
+      ...(weeks === undefined ? {} : { weeks }),
+    })
+    expect((await overlap([habit])).pass).toBe(pass)
+  })
+
+  it('checks every session of a proposed habit on its first day', async () => {
+    // From Thursday the 13th: the Friday session meets the review at 10:00 to 11:00.
+    const habit = (start: string): RecordedToolCall =>
+      call('proposeHabit', {
+        title: 'Reading',
+        date: '2031-03-13',
+        sessions: [
+          { day: 'Thu', start: '07:00', minutes: 30 },
+          { day: 'Fri', start, minutes: 30 },
+        ],
+      })
+    expect(await overlap([habit('10:30')])).toEqual({
+      name: OVERLAP,
+      pass: false,
+      detail: 'proposeHabit: overlaps a fixed event',
+    })
+    expect((await overlap([habit('11:00')])).pass).toBe(true)
+  })
+
   it('counts every slot on the local day of an all-day fixed event', async () => {
     const sunday = call('proposeEvent', {
       ...YOGA,
@@ -603,5 +655,74 @@ describe('no-overlap-with-fixed', () => {
     const checks = await checksFor(GUARDED, [call('updateEvent', move), call('getHabits', {})])
     expect(named(checks, OVERLAP)[0]!.pass).toBe(true)
     expect(named(checks, 'fixed-events')[0]!.pass).toBe(false)
+  })
+})
+
+describe('byTitle', () => {
+  // Parsed inside each test, so a refused case fails the test and not the file.
+  const twoEvents = (): EvalCase =>
+    caseWith({
+      tools: ['proposeEvent'],
+      args: {
+        proposeEvent: {
+          calls: 2,
+          byTitle: [
+            { title: 'juggling', assert: [{ path: 'start', equals: '08:00' }] },
+            { title: 'chess', assert: [{ path: 'start', equals: '19:00' }] },
+          ],
+        },
+      },
+    })
+  const event = (title: string, start: string): RecordedToolCall => ({
+    name: 'proposeEvent',
+    args: { title, date: '2031-03-14', start, end: '20:00' },
+  })
+
+  async function failures(...calls: readonly RecordedToolCall[]): Promise<readonly string[]> {
+    const checks = await checksFor(twoEvents(), calls)
+    return checks.filter(({ pass }) => !pass).map(({ name, detail }) => `${name} ${detail}`)
+  }
+
+  it('holds each call to the entry its title fits, in either order and any letter case', async () => {
+    const [juggling, chess] = [event('Juggling', '08:00'), event('Evening CHESS', '19:00')]
+    expect(await failures(juggling, chess)).toEqual([])
+    expect(await failures(chess, juggling)).toEqual([])
+  })
+
+  it('fails the call whose arguments belong to the other entry, by its own number', async () => {
+    const failed = await failures(event('Chess', '08:00'), event('Juggling', '08:00'))
+    expect(failed).toEqual([expect.stringMatching(/^arg-equals proposeEvent\.start \(call 1\): /)])
+  })
+
+  it('fails an entry no call fits, and one that two calls fit', async () => {
+    const failed = await failures(event('Juggling', '08:00'), event('Juggling again', '08:00'))
+    expect(failed).toEqual([
+      'arg-by-title proposeEvent.title: 2 calls fit entry 1, expected 1',
+      'arg-by-title proposeEvent.title: 0 calls fit entry 2, expected 1',
+    ])
+  })
+
+  it('fails two entries that fit the same call, which leaves the other call unchecked', async () => {
+    const sameTime = caseWith({
+      tools: ['proposeEvent'],
+      args: {
+        proposeEvent: {
+          calls: 2,
+          byTitle: ['juggling', 'chess'].map((title) => ({
+            title,
+            assert: [{ path: 'start', equals: '08:00' }],
+          })),
+        },
+      },
+    })
+    const calls = [event('Juggling and chess', '08:00'), event('Something else', '19:00')]
+    const failed = (await checksFor(sameTime, calls)).filter(({ pass }) => !pass)
+    expect(failed.map(({ name, detail }) => `${name} ${detail}`)).toEqual([
+      'arg-by-title proposeEvent.title: entry 2 fits a call an earlier entry has',
+    ])
+  })
+
+  it('asserts nothing on a tool the turn did not call', async () => {
+    expect(named(await checksFor(twoEvents(), []), 'arg-by-title')).toEqual([])
   })
 })

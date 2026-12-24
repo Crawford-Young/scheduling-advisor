@@ -1,4 +1,4 @@
-// The event cards nobody confirmed or declined yet, by conversation. The stored
+// The event and habit cards nobody confirmed or declined yet, by conversation. The stored
 // history is text-only, so a chat that is left and opened again draws them from
 // here, on the popup and on /chat alike. Only this tab's memory: a reload ends
 // it, and another tab has its own.
@@ -22,6 +22,11 @@ export function keepOpenCard(conversationId: string, card: CarriedProposal): voi
 export function closeCard(conversationId: string, toolCallId: string): void {
   const left = openCards(conversationId).filter((card) => card.toolCallId !== toolCallId)
   cardsByConversation.set(conversationId, left)
+}
+
+/** Forget every conversation's cards: the person signed out. */
+export function forgetOpenCards(): void {
+  cardsByConversation.clear()
 }
 
 interface HistoryRow {

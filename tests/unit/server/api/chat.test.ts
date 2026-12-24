@@ -350,8 +350,9 @@ describe('POST /api/chat', () => {
     ])
     // No system message leaks into the conversation turns.
     expect((args.messages as Array<{ role: string }>).some((m) => m.role === 'system')).toBe(false)
-    // Advisor drops the direct event-create pair (createEvent/createEvents) — 15 registry tools − 2.
-    expect(Object.keys(args.tools!)).toHaveLength(13)
+    // Advisor drops the direct event-create pair (createEvent/createEvents) — 16 registry tools − 2.
+    expect(Object.keys(args.tools!)).toHaveLength(14)
+    expect(Object.keys(args.tools!)).toContain('proposeHabit')
     expect(Object.keys(args.tools!)).toContain('getGoals')
     expect(Object.keys(args.tools!)).toContain('getTemplates')
     expect(Object.keys(args.tools!)).toContain('proposeMeasureEntry')

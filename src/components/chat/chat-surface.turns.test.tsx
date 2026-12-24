@@ -2,6 +2,7 @@ import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { forgetOpenCards } from '@/lib/chat/open-cards'
 import { axe } from 'jest-axe'
 import { ChatSurface } from './chat-surface'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
@@ -33,16 +34,19 @@ vi.mock('@/components/chat/use-day-events', () => ({
     range: { startHour: 6, endHour: 22 },
     lookup: { status: 'ready', events: [] },
   }),
+  useWeekEvents: () => ({ status: 'ready', events: [] }),
 }))
 vi.mock('@/server/actions/tokens', () => ({ getTokenBalanceAction: vi.fn(async () => 50) }))
 vi.mock('@/server/actions/conversations', () => ({ setConversationTitle: vi.fn(async () => {}) }))
 const reportErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
-type Ending = 'ok' | 'refused' | 'failed' | 'cut'
+// 'lost': the connection drops part way, with no word from the route.
+type Ending = 'ok' | 'refused' | 'failed' | 'cut' | 'lost'
 
 interface Turn {
   readonly content: string
+  readonly send: (parts: readonly object[]) => void
   readonly end: (ending?: Ending) => void
 }
 
@@ -97,9 +101,14 @@ function stubRoute(): void {
     })
     turns.push({
       content,
+      send: (parts) => parts.forEach(send),
       end: (ending = 'ok') => {
         locked = false
         if (cancelled) return
+        if (ending === 'lost') {
+          controller.error(new TypeError('network error'))
+          return
+        }
         if (ending === 'cut') {
           send({ type: 'message-metadata', messageMetadata: { cutOff: true } })
         }
@@ -204,7 +213,7 @@ const MOST_POSTS_PER_LINE = 11
 const MINUTE_MS = 60_000
 const marker = (id: string): ConversationMessage => ({ id, role: CUT_OFF_ROLE, content: '' })
 
-describe('ChatSurface card lines against the real useChat', () => {
+describe('ChatSurface against the real useChat', () => {
   const originalScrollIntoView = Element.prototype.scrollIntoView
 
   beforeEach(() => {
@@ -227,6 +236,7 @@ describe('ChatSurface card lines against the real useChat', () => {
     // Unmount while the stub still answers: lines still held go out on unmount.
     cleanup()
     await settle()
+    forgetOpenCards()
     Element.prototype.scrollIntoView = originalScrollIntoView
     vi.unstubAllGlobals()
   })
@@ -658,6 +668,89 @@ describe('ChatSurface card lines against the real useChat', () => {
     await endTurn(0, 'failed')
     await waitFor(() => expect(screen.getByText(WAITING_MANY)).toBeInTheDocument())
     expect(screen.queryByText(WAITING)).not.toBeInTheDocument()
+  })
+
+  // The server stores neither a failed nor a refused reply, so its cards leave
+  // the screen with it. The host must drop them too, or it carries them on.
+  describe.each([
+    [
+      'habit',
+      'proposeHabit',
+      {
+        title: 'Reading',
+        date: '2027-01-04',
+        weeklyTarget: 1,
+        sessions: [{ day: 'Mon', date: '2027-01-04', start: '21:00', end: '21:20', minutes: 20 }],
+      },
+    ],
+    [
+      'event',
+      'proposeEvent',
+      { title: 'Reading', date: '2027-01-05', start: '09:00', end: '10:00' },
+    ],
+  ] as const)('a reply dropped with its %s card', (_kind, toolName, output) => {
+    const CARD = { name: 'Confirm: Reading' }
+    const cardParts = [
+      { type: 'start-step' },
+      { type: 'tool-input-available', toolCallId: 'card-1', toolName, input: {} },
+      { type: 'tool-output-available', toolCallId: 'card-1', output },
+      { type: 'finish-step' },
+    ]
+
+    /** The ids of the cards a host would still hold. */
+    function renderHost(): ReadonlySet<string> {
+      const held = new Set<string>()
+      const hold = ({ toolCallId }: { readonly toolCallId: string }): void => {
+        held.add(toolCallId)
+      }
+      render(
+        <ChatSurface
+          conversation={{ id: 'conv-1', title: 'Plan' }}
+          initialMessages={[]}
+          initialTokenBalance={50}
+          onHabitProposed={hold}
+          onEventProposed={hold}
+          onEventResolved={(toolCallId) => held.delete(toolCallId)}
+        />,
+      )
+      return held
+    }
+
+    it.each(['failed', 'refused', 'lost'] as const)(
+      'is dropped by the host too when %s',
+      async (ending) => {
+        const held = renderHost()
+        await type('Help me read more')
+        await act(async () => turns[0]!.send(cardParts))
+        expect(await screen.findByRole('button', CARD)).toBeInTheDocument()
+        expect([...held]).toEqual(['card-1'])
+
+        await endTurn(0, ending)
+        expect(screen.queryByRole('button', CARD)).not.toBeInTheDocument()
+        expect([...held]).toEqual([])
+      },
+    )
+
+    it('is dropped by the host too when the card and the failure land together', async () => {
+      const held = renderHost()
+      await type('Help me read more')
+      await act(async () => {
+        turns[0]!.send(cardParts)
+        turns[0]!.end('failed')
+      })
+      await settle()
+      expect(screen.queryByRole('button', CARD)).not.toBeInTheDocument()
+      expect([...held]).toEqual([])
+    })
+
+    it('stays with the host when the reply ends well', async () => {
+      const held = renderHost()
+      await type('Help me read more')
+      await act(async () => turns[0]!.send(cardParts))
+      await endTurn(0)
+      expect(screen.getByRole('button', CARD)).toBeInTheDocument()
+      expect([...held]).toEqual(['card-1'])
+    })
   })
 
   // The session ended before the send: the route stored nothing, and "Sign in

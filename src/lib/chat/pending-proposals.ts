@@ -1,15 +1,22 @@
 import { z } from 'zod'
+import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
 import { dayOfWeekSchema, recurrenceFrequencySchema } from '@/lib/chat/weekdays'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 
-// One-shot sessionStorage handoff for pending event proposals across the chat
-// popup → /chat "Expand" navigation. Persisted chat history is text-only (the
-// proposeEvent tool blocks are deliberately never stored — dangling tool_use
+// One-shot sessionStorage handoff for pending event and habit proposals across the
+// chat popup → /chat "Expand" navigation. Persisted chat history is text-only (the
+// proposal tool blocks are deliberately never stored — dangling tool_use
 // blocks 400 the Anthropic API), so an unresolved ✓/✗ card would be lost on
 // expand. This carries the live card across the reload without persisting any
 // tool block. Keyed by conversation id; the /chat surface reads then clears once.
-const STORAGE_KEY_PREFIX = 'chat-pending-proposals:'
+export const PENDING_PROPOSALS_KEY_PREFIX = 'chat-pending-proposals:'
+
+// What `CarriedMarks` adds to either kind of card.
+const marksShape = {
+  unfinished: z.boolean().optional(),
+  questionId: z.string().optional(),
+}
 
 // Mirrors the EventProposal shape (tool-result-renderer). Zod-validated on read
 // per the system-boundary rule — sessionStorage is untrusted input.
@@ -28,22 +35,55 @@ const pendingProposalSchema = z.object({
   details: detailBlocksSchema.optional(),
   color: z.string().nullable().optional(),
   templateName: z.string().optional(),
-  unfinished: z.boolean().optional(),
-  questionId: z.string().optional(),
+  createId: z.uuid().optional(),
+  ...marksShape,
 })
 
+const pendingHabitSchema = z.object({
+  toolCallId: z.string(),
+  seriesId: z.uuid(),
+  proposal: z.unknown().transform((value, ctx): HabitProposal => {
+    const proposal = parseHabitProposal(value)
+    if (proposal !== null) return proposal
+    ctx.addIssue('Not a habit proposal')
+    return z.NEVER
+  }),
+  ...marksShape,
+})
+
+/** An undecided habit card, with the id its series is made under. */
+export interface PendingHabit {
+  readonly toolCallId: string
+  /**
+   * Carried, never made again: when the first card's Confirm reached the server
+   * and its answer was lost, the same id makes the second Confirm a repeat.
+   */
+  readonly seriesId: string
+  readonly proposal: HabitProposal
+}
+
 /** A card carried to /chat. One without the mark (an older hand-off) counts as answered. */
-export interface CarriedProposal extends EventProposal {
+interface CarriedMarks {
   /** Its reply was still coming: if that fails, a Retry draws the card again. */
   readonly unfinished?: boolean
   /** The id of the user turn whose reply drew it. */
   readonly questionId?: string
 }
 
-const pendingProposalsSchema = z.array(pendingProposalSchema).readonly()
+export interface CarriedEvent extends EventProposal, CarriedMarks {}
+export interface CarriedHabit extends PendingHabit, CarriedMarks {}
+export type CarriedProposal = CarriedEvent | CarriedHabit
+
+export function isHabitCard(card: CarriedProposal): card is CarriedHabit {
+  return 'proposal' in card
+}
+
+const pendingProposalsSchema = z
+  .array(z.union([pendingHabitSchema, pendingProposalSchema]))
+  .readonly()
 
 function storageKey(conversationId: string): string {
-  return `${STORAGE_KEY_PREFIX}${conversationId}`
+  return `${PENDING_PROPOSALS_KEY_PREFIX}${conversationId}`
 }
 
 /** Serialize unresolved proposals for `conversationId`. No-op under SSR or when empty. */
@@ -53,15 +93,19 @@ export function writePendingProposals(
 ): void {
   if (typeof window === 'undefined') return
   if (proposals.length === 0) return
-  window.sessionStorage.setItem(storageKey(conversationId), JSON.stringify(proposals))
+  try {
+    window.sessionStorage.setItem(storageKey(conversationId), JSON.stringify(proposals))
+  } catch {
+    // Storage blocked or full: `open-cards.ts` still holds the cards in this tab.
+  }
 }
 
-/** Read the carried proposals for `conversationId`. Returns [] under SSR, absent key, or invalid data. Does NOT delete. */
+/** Read the carried proposals for `conversationId`. Returns [] under SSR, absent key, blocked storage, or invalid data. Does NOT delete. */
 export function readPendingProposals(conversationId: string): readonly CarriedProposal[] {
   if (typeof window === 'undefined') return []
-  const raw = window.sessionStorage.getItem(storageKey(conversationId))
-  if (raw === null) return []
   try {
+    const raw = window.sessionStorage.getItem(storageKey(conversationId))
+    if (raw === null) return []
     return pendingProposalsSchema.parse(JSON.parse(raw))
   } catch {
     return []
@@ -71,5 +115,9 @@ export function readPendingProposals(conversationId: string): readonly CarriedPr
 /** Remove the carried proposals for `conversationId`. No-op under SSR. */
 export function clearPendingProposals(conversationId: string): void {
   if (typeof window === 'undefined') return
-  window.sessionStorage.removeItem(storageKey(conversationId))
+  try {
+    window.sessionStorage.removeItem(storageKey(conversationId))
+  } catch {
+    // Storage blocked: nothing was kept.
+  }
 }

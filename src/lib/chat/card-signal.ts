@@ -79,6 +79,18 @@ export interface EventCardFields {
   readonly recurring: boolean
 }
 
+export interface HabitCardSession {
+  readonly day: string
+  readonly start: string
+  readonly end: string
+}
+
+export interface HabitCardFields {
+  readonly title: string
+  readonly date: string
+  readonly sessions: readonly HabitCardSession[]
+}
+
 export interface MeasureCardFields {
   readonly amount: string
   readonly measureName: string
@@ -95,6 +107,12 @@ export interface ActionCardFields {
 /** What an event card proposes: `<title> — <date> <start>–<end>`, noting a series. */
 export function eventCardSummary({ title, date, start, end, recurring }: EventCardFields): string {
   return `${title} — ${date} ${start}–${end}${recurring ? RECURRING_NOTE : ''}`
+}
+
+/** What a habit card proposes: `<title> — habit from <date>, Mon 18:00–18:30, …`. */
+export function habitCardSummary({ title, date, sessions }: HabitCardFields): string {
+  const times = sessions.map(({ day, start, end }) => `${day} ${start}–${end}`)
+  return [`${singleLine(title)} — habit from ${date}`, ...times].join(', ')
 }
 
 /** What a measure card proposes (`Log …`), or what it saved once confirmed (`Logged …`). */

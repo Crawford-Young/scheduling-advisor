@@ -6,7 +6,12 @@ import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { ArrowDown, Send } from 'lucide-react'
 import { ActionCardBatch } from '@/components/chat/action-card-batch'
-import { ProposeEventResult, ToolResultRenderer } from '@/components/chat/tool-result-renderer'
+import {
+  ProposeEventResult,
+  ProposeHabitResult,
+  ToolResultRenderer,
+} from '@/components/chat/tool-result-renderer'
+import { isHabitCard, type CarriedProposal, type PendingHabit } from '@/lib/chat/pending-proposals'
 import type {
   AppEvent,
   CreatedEvent,
@@ -260,6 +265,7 @@ export interface ChatMessagesPanelProps {
     date?: string,
     time?: string,
   ) => void
+  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -268,7 +274,7 @@ export interface ChatMessagesPanelProps {
   ) => void
   // Proposals carried across the popup → /chat expand handoff. Re-rendered here as
   // fully-actionable ✓/✗ cards outside the message loop (history is text-only).
-  readonly carriedProposals?: readonly EventProposal[]
+  readonly carriedProposals?: readonly CarriedProposal[]
   readonly inlineDayPreview?: boolean
   /** Offers prompts to start from in an empty chat (the popup; /chat has none). */
   readonly showStarters?: boolean
@@ -300,6 +306,7 @@ export function ChatMessagesPanel({
   append,
   onScheduleUpdate,
   onItemConfirmed,
+  onHabitProposed,
   onEventProposed,
   onEventResolved,
   carriedProposals,
@@ -543,6 +550,7 @@ export function ChatMessagesPanel({
                             append={appendFromReply}
                             onScheduleUpdate={onScheduleUpdate}
                             onItemConfirmed={onItemConfirmed}
+                            onHabitProposed={onHabitProposed}
                             onEventProposed={onEventProposed}
                             onEventResolved={onEventResolved}
                             inlineDayPreview={inlineDayPreview}
@@ -558,26 +566,38 @@ export function ChatMessagesPanel({
               <div key={p.toolCallId} className="flex justify-start gap-2">
                 <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
                 <div className="max-w-[85%] min-w-0">
-                  <ProposeEventResult
-                    toolCallId={p.toolCallId}
-                    result={{
-                      title: p.title,
-                      date: p.date,
-                      start: p.start,
-                      end: p.end,
-                      description: p.description,
-                      recurrence: p.recurrence,
-                      recurrenceDays: p.recurrenceDays,
-                      recurrenceCount: p.recurrenceCount,
-                      details: p.details,
-                      color: p.color,
-                      templateName: p.templateName,
-                    }}
-                    append={append}
-                    onEventProposed={onEventProposed}
-                    onEventResolved={onEventResolved}
-                    inlineDayPreview={inlineDayPreview}
-                  />
+                  {isHabitCard(p) ? (
+                    <ProposeHabitResult
+                      toolCallId={p.toolCallId}
+                      seriesId={p.seriesId}
+                      proposal={p.proposal}
+                      append={append}
+                      onHabitProposed={onHabitProposed}
+                      onEventResolved={onEventResolved}
+                    />
+                  ) : (
+                    <ProposeEventResult
+                      toolCallId={p.toolCallId}
+                      createId={p.createId}
+                      result={{
+                        title: p.title,
+                        date: p.date,
+                        start: p.start,
+                        end: p.end,
+                        description: p.description,
+                        recurrence: p.recurrence,
+                        recurrenceDays: p.recurrenceDays,
+                        recurrenceCount: p.recurrenceCount,
+                        details: p.details,
+                        color: p.color,
+                        templateName: p.templateName,
+                      }}
+                      append={append}
+                      onEventProposed={onEventProposed}
+                      onEventResolved={onEventResolved}
+                      inlineDayPreview={inlineDayPreview}
+                    />
+                  )}
                 </div>
               </div>
             ))}

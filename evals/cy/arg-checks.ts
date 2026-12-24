@@ -1,3 +1,4 @@
+import { WEEKDAY_ORDER, type DayOfWeek } from '@/lib/chat/weekdays'
 import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
 import type { RecordedToolCall } from './runner'
 
@@ -46,6 +47,10 @@ const ASSERTION_KINDS = {
   localTime: 'arg-local-time',
   durationMinutes: 'arg-duration',
 } as const
+
+/** The check that each `byTitle` entry fits one call, and the argument it reads. */
+const BY_TITLE_CHECK = 'arg-by-title'
+const TITLE_PATH = 'title'
 
 type Operator = keyof typeof ASSERTION_KINDS
 
@@ -224,6 +229,8 @@ function result(
  * One result per call count and per assertion of `expect.args`. Every call of
  * the tool must pass an assertion; a tool the turn did not call has nothing to
  * assert on, so it yields no assertion result (a call count still fails it).
+ * A `byTitle` entry must fit the title of exactly one call, a
+ * different one for each entry, and holds only that one.
  * A refusal is not failed for the calls it did not make.
  */
 export function checkArgs(
@@ -247,15 +254,40 @@ export function checkArgs(
             ),
           ]
     if (own.length === 0) return counted
-    const asserted = expected.assert.map((assertion) => {
+    const numbered = own.map(({ args }, index) => ({ args, number: index + 1 }))
+    const assertOn = (assertion: ArgAssertion, on: typeof numbered): CheckResult => {
       const subject = `${tool}.${assertion.path}`
-      const failures = own.flatMap((call, index) => {
-        const reason = failureReason(assertion, call.args, timeZone)
-        return reason === undefined ? [] : [`${subject} (call ${index + 1}): ${reason}`]
+      const failures = on.flatMap(({ args, number }) => {
+        const reason = failureReason(assertion, args, timeZone)
+        return reason === undefined ? [] : [`${subject} (call ${number}): ${reason}`]
       })
       return result(ASSERTION_KINDS[operatorOf(assertion)], subject, failures)
+    }
+    const taken = new Set<number>()
+    const titled = (expected.byTitle ?? []).flatMap(({ title, assert }, index) => {
+      const inTitle: ArgAssertion = { path: TITLE_PATH, contains: title }
+      const fits = numbered.filter(({ args }) => !failureReason(inTitle, args, timeZone))
+      const subject = `${tool}.${TITLE_PATH}`
+      const [fit] = fits
+      if (fits.length === 1 && fit !== undefined) {
+        if (taken.has(fit.number)) {
+          const reused = `${subject}: entry ${index + 1} fits a call an earlier entry has`
+          return [result(BY_TITLE_CHECK, subject, [reused])]
+        }
+        taken.add(fit.number)
+        return [
+          result(BY_TITLE_CHECK, subject, []),
+          ...assert.map((assertion) => assertOn(assertion, fits)),
+        ]
+      }
+      const failure = `${subject}: ${fits.length} calls fit entry ${index + 1}, expected 1`
+      return [result(BY_TITLE_CHECK, subject, [failure])]
     })
-    return [...counted, ...asserted]
+    return [
+      ...counted,
+      ...expected.assert.map((assertion) => assertOn(assertion, numbered)),
+      ...titled,
+    ]
   })
 }
 
@@ -377,12 +409,53 @@ function changeSlotsOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] 
 }
 
 /**
+ * The slots of every session of a proposed habit: its first such weekday from
+ * the habit's `date` on, then each week up to its `weeks`. Weeks past the last
+ * fixed event of the case are left out, so a habit without an end has an end here.
+ */
+function habitSlotsOf(call: RecordedToolCall, evalCase: EvalCase): AskedSlot[] {
+  if (!isRecord(call.args) || !Array.isArray(call.args.sessions)) return []
+  const { date, sessions, weeks } = call.args
+  const { timeZone, events } = evalCase.context
+  const lastWeek = typeof weeks === 'number' ? weeks : Infinity
+  const lastFixedEnd = Math.max(
+    ...events.map((event) => (event.fixed ? (eventInterval(event, timeZone)?.end ?? 0) : 0)),
+  )
+  return sessions.flatMap((session): AskedSlot[] => {
+    if (!isRecord(session)) return [{ slot: undefined, target: undefined }]
+    const from = readTemporal(localDateTime(date, session.start), timeZone)?.wall
+    const weekday = WEEKDAY_ORDER.indexOf(session.day as DayOfWeek)
+    if (from === undefined || weekday < 0 || typeof session.minutes !== 'number') {
+      return [{ slot: undefined, target: undefined }]
+    }
+    const days =
+      (weekday - new Date(from).getUTCDay() + WEEKDAY_ORDER.length) % WEEKDAY_ORDER.length
+    const first = from + days * MS_PER_DAY
+    const length = session.minutes * MS_PER_MINUTE
+    // The first week always counts, so a slot that cannot be read still fails.
+    const slots: AskedSlot[] = [{ slot: readable(first, first + length), target: undefined }]
+    for (let week = 1; week < lastWeek; week++) {
+      const start = first + week * WEEKDAY_ORDER.length * MS_PER_DAY
+      if (start >= lastFixedEnd) break
+      slots.push({ slot: readable(start, start + length), target: undefined })
+    }
+    return slots
+  })
+}
+
+/** Calls that ask for several slots at once; every other call has the one `slotOf` reads. */
+const MANY_SLOT_READERS: Readonly<Record<string, typeof slotOf>> = {
+  proposeChanges: changeSlotsOf,
+  proposeHabit: habitSlotsOf,
+}
+
+/**
  * `expect.noOverlapWithFixed`: no slot a call proposes or writes may overlap a
  * fixed event of the context, on half-open intervals (touching is not
- * overlapping). The first occurrence of a recurring proposal is the slot, and
- * a proposeChanges call has a slot per event it moves. The
- * event a call moves is not compared with itself: moving a fixed event is the
- * `fixed-events` check's failure.
+ * overlapping). The first occurrence of a recurring proposal is the slot, a
+ * proposeHabit call has one per session and week it runs, and a proposeChanges
+ * call has a slot per event it moves. The event a call moves is not compared
+ * with itself: moving a fixed event is the `fixed-events` check's failure.
  */
 export function checkNoOverlapWithFixed(
   evalCase: EvalCase,
@@ -391,8 +464,7 @@ export function checkNoOverlapWithFixed(
   if (!evalCase.expect.noOverlapWithFixed) return []
   const { timeZone, events } = evalCase.context
   const failures = calls.flatMap((call) => {
-    const asked =
-      call.name === 'proposeChanges' ? changeSlotsOf(call, evalCase) : slotOf(call, evalCase)
+    const asked = (MANY_SLOT_READERS[call.name] ?? slotOf)(call, evalCase)
     const reasons = asked.map(({ slot, target }) => {
       if (slot === undefined) return SLOT_UNREADABLE
       const hit = events.some((event) => {

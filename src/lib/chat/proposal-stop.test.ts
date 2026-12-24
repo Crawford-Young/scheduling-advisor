@@ -23,6 +23,16 @@ const MEASURE = {
 // What a propose tool answers on a Retry for a change that is saved.
 const SAVED = alreadyDone('Already on the calendar.')
 
+const HABIT = {
+  title: 'Evening reading',
+  date: '2027-01-04',
+  weeklyTarget: 2,
+  sessions: [
+    { day: 'Mon', date: '2027-01-04', start: '21:00', end: '21:20', minutes: 20 },
+    { day: 'Wed', date: '2027-01-06', start: '21:00', end: '21:20', minutes: 20 },
+  ],
+}
+
 interface FakePart {
   readonly type: string
   readonly toolName: string
@@ -74,6 +84,15 @@ describe('stopAfterProposal', () => {
     expect(
       stopAfterProposal(stepsEnding({ toolName: 'proposeMeasureEntry', output: MEASURE })),
     ).toBe(true)
+  })
+
+  it('stops after a step that drew habit cards, and not when one habit was refused', () => {
+    const drawn = { toolName: 'proposeHabit', output: HABIT }
+    const refused = { toolName: 'proposeHabit', output: { error: 'Two sessions on Mon.' } }
+    expect(stopAfterProposal(stepsEnding(drawn))).toBe(true)
+    expect(stopAfterProposal(stepsEnding(drawn, drawn))).toBe(true)
+    expect(stopAfterProposal(stepsEnding(refused))).toBe(false)
+    expect(stopAfterProposal(stepsEnding(drawn, refused))).toBe(false)
   })
 
   it('stops when a proposal shares its step with a read tool', () => {
@@ -217,6 +236,24 @@ function step(text: string, ...results: readonly FakeResult[]) {
 const traceOf = (only: ReturnType<typeof step>): string => proposalTrace([only])
 
 describe('proposalTrace (cybond-specs#52)', () => {
+  it('names each habit the step proposed, one line per card', () => {
+    const walk = { ...HABIT, title: 'Walk', sessions: HABIT.sessions.slice(0, 1) }
+    expect(
+      traceOf(
+        step(
+          '',
+          { toolName: 'proposeHabit', output: HABIT },
+          { toolName: 'proposeHabit', output: walk },
+        ),
+      ),
+    ).toBe(
+      [
+        'Proposed: Evening reading — habit from 2027-01-04, Mon 21:00–21:20, Wed 21:00–21:20',
+        'Proposed: Walk — habit from 2027-01-04, Mon 21:00–21:20',
+      ].join('\n'),
+    )
+  })
+
   it('names the event a text-less step proposed, noting a series', () => {
     expect(traceOf(step('', { toolName: 'proposeEvent', output: EVENT }))).toBe(
       'Proposed: Standup — 2027-01-05 09:00–10:00',
@@ -378,6 +415,7 @@ describe('proposalTrace (cybond-specs#52)', () => {
           '',
           { toolName: 'proposeEvent', output: { title: 'Standup' } },
           { toolName: 'proposeAction', output: { entityType: 'event' } },
+          { toolName: 'proposeHabit', output: { title: 'Walk' } },
           { toolName: 'proposeMeasureEntry', output: MEASURE },
         ),
       ),

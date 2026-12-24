@@ -50,6 +50,11 @@ function endAfterStart(d: {
 // Only a create is a Duplicate: the update shapes below derive from the base.
 export const createEventSchema = eventFieldsSchema
   .extend(duplicateSourceShape)
+  .extend({
+    // A client that may send the create again names the event once and sends the
+    // same id each time, so a repeat meets its own row (`createEventFor`).
+    id: z.uuid().optional(),
+  })
   .refine(endAfterStart, {
     message: 'endAt must be after startAt',
     path: ['endAt'],

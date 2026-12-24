@@ -5,7 +5,7 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 // or expanded, another page opened, a reload the error row offers, or signing in
 // again after a 401. One-shot, per conversation, in sessionStorage, so it stays in this
 // tab. Client-only; read after mount.
-const STORAGE_KEY_PREFIX = 'chat-composer-draft:'
+export const COMPOSER_DRAFT_KEY_PREFIX = 'chat-composer-draft:'
 
 // sessionStorage is untrusted input: only a text comes back. It may be longer
 // than one message, as a refused text is put before a newer one (`joinTexts`).
@@ -14,7 +14,7 @@ const draftSchema = z.string().trim().min(1)
 const TEXT_SEPARATOR = '\n'
 
 function storageKey(conversationId: string): string {
-  return `${STORAGE_KEY_PREFIX}${conversationId}`
+  return `${COMPOSER_DRAFT_KEY_PREFIX}${conversationId}`
 }
 
 /**

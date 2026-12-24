@@ -177,3 +177,45 @@ describe('expect.noOverlapWithFixed and the context end time', () => {
     expect(renderCaseContext(ended.context)).toBe(renderCaseContext(plain.context))
   })
 })
+
+describe('byTitle: calls told apart by their title', () => {
+  const READING = { title: 'read', assert: [{ path: 'date', equals: '2031-03-14' }] }
+  const POTS = { title: 'pottery', assert: [{ path: 'date', equals: '2031-03-15' }] }
+
+  function withHabits(block: Record<string, unknown>) {
+    return withExpect({ tools: ['proposeHabit'], args: { proposeHabit: block } })
+  }
+
+  it('takes one entry per call, and stays out of a case that has none', () => {
+    const parsed = withHabits({ calls: 2, byTitle: [READING, POTS] })
+    expect(parsed.data?.expect.args.proposeHabit).toEqual({
+      calls: 2,
+      assert: [],
+      byTitle: [READING, POTS],
+    })
+    expect(withHabits({ calls: 1 }).data?.expect.args.proposeHabit).toEqual({
+      calls: 1,
+      assert: [],
+    })
+  })
+
+  it.each([
+    ['no call count', { byTitle: [READING, POTS] }],
+    ['a count that differs from the entries', { calls: 3, byTitle: [READING, POTS] }],
+    ['a single entry, which plain assert covers', { calls: 1, byTitle: [READING] }],
+    ['an entry with no title', { calls: 2, byTitle: [READING, { ...POTS, title: '' }] }],
+    ['an entry that asserts nothing', { calls: 2, byTitle: [READING, { ...POTS, assert: [] }] }],
+    ['an unknown key', { calls: 2, byTitle: [READING, { ...POTS, call: 2 }] }],
+  ])('refuses %s', (_, block) => {
+    expect(withHabits(block).success).toBe(false)
+  })
+
+  it('holds its event ids to the context too', () => {
+    const naming = (eventId: string) => ({
+      calls: 2,
+      byTitle: [READING, { title: 'pottery', assert: [{ path: 'eventId', eventId }] }],
+    })
+    expect(withHabits(naming(POTTERY)).success).toBe(true)
+    expect(withHabits(naming('99999999-9999-4999-8999-999999999999')).success).toBe(false)
+  })
+})

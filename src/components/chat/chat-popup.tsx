@@ -13,7 +13,6 @@ import {
   TooltipTrigger,
 } from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
-import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import { CyAvatar } from '@/components/chat/cy-avatar'
@@ -97,6 +96,10 @@ function composerIn(panel: HTMLElement | null): HTMLTextAreaElement | null {
   return (
     panel?.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ?? null
   )
+}
+
+interface DrawnCard {
+  readonly toolCallId: string
 }
 
 interface PopupConversation {
@@ -276,7 +279,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     if (surfaceSeedRef.current?.key === surfaceKey) return
     surfaceSeedRef.current = { key: surfaceKey, balance: tokenBalance }
   }, [surfaceMounted, surfaceKey, tokenBalance])
-  // The event cards the mounted surface has drawn.
+  // The event and habit cards the mounted surface has drawn.
   const drawnCardsRef = React.useRef(new Set<string>())
   React.useEffect(() => {
     const drawn = drawnCardsRef.current
@@ -462,7 +465,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     setPrefill(undefined)
     setExpandFailed(false)
   }, [])
-  const handleEventProposed = React.useCallback(({ toolCallId }: EventProposal): void => {
+  const handleCardProposed = React.useCallback(({ toolCallId }: DrawnCard): void => {
     drawnCardsRef.current.add(toolCallId)
   }, [])
 
@@ -609,7 +612,8 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
               prefill={prefill}
               onEnsureConversation={ensureConversation}
               onPrefillSent={handleSent}
-              onEventProposed={handleEventProposed}
+              onHabitProposed={handleCardProposed}
+              onEventProposed={handleCardProposed}
               onTitleGenerated={handleTitleGenerated}
               inlineDayPreview
               showStarters

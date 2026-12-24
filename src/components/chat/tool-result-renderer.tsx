@@ -9,15 +9,19 @@ import {
   type ChatAppendMessage,
   type RecurrenceFrequency,
 } from '@/components/chat/event-proposal-card'
+import { HabitProposalCard } from '@/components/chat/habit-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
 import { useDayEvents } from '@/components/chat/use-day-events'
 import { MeasureProposalCard } from '@/components/chat/measure-proposal-card'
 import {
+  HABIT_PROPOSAL_TOOL_NAME,
   MEASURE_PROPOSAL_TOOL_NAME,
   rendersToolResult,
   type DrawnCardToolName,
 } from '@/components/chat/drawn-tool-results'
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
+import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
+import type { PendingHabit } from '@/lib/chat/pending-proposals'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { useActionCardBatch } from '@/components/chat/action-card-batch'
 import { makeProposedAction } from '@/components/chat/proposed-action'
@@ -168,6 +172,8 @@ export interface EventProposal {
   readonly details?: readonly DetailBlock[]
   readonly color?: string | null
   readonly templateName?: string
+  /** The id its event or series is made under: a Confirm sent again meets the first one's row. */
+  readonly createId?: string
 }
 
 /** The calendar row created when an event proposal is confirmed. */
@@ -180,6 +186,8 @@ export interface CreatedEvent {
 
 interface ProposeEventResultProps {
   readonly toolCallId: string
+  /** Set for a card carried from an earlier surface: the id its first Confirm was sent under. */
+  readonly createId?: string
   readonly result: {
     readonly title: string
     readonly date: string
@@ -220,6 +228,7 @@ interface ProposeEventResultProps {
 export function ProposeEventResult({
   toolCallId,
   result,
+  createId: carriedId,
   append,
   onEventProposed,
   onEventResolved,
@@ -238,6 +247,7 @@ export function ProposeEventResult({
     color,
     templateName,
   } = result
+  const [createId] = React.useState(() => carriedId ?? crypto.randomUUID())
   const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>('ghost')
   const { range: dayRange, lookup: dayLookup } = useDayEvents(date)
   React.useEffect(() => {
@@ -254,12 +264,14 @@ export function ProposeEventResult({
       details,
       color,
       templateName,
+      createId,
     })
     // Fire once on mount with the proposal identity; deps intentionally omitted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return (
     <EventProposalCard
+      createId={createId}
       title={title}
       date={date}
       start={start}
@@ -293,6 +305,42 @@ export function ProposeEventResult({
           />
         ) : undefined
       }
+    />
+  )
+}
+
+interface ProposeHabitResultProps {
+  readonly toolCallId: string
+  readonly proposal: HabitProposal
+  /** Set on a card carried from the popup; a new card makes its own. */
+  readonly seriesId?: string
+  readonly append?: (message: ChatAppendMessage) => void
+  readonly onHabitProposed?: (habit: PendingHabit) => void
+  readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
+}
+
+/** `HabitProposalCard` with the id of its series, reported once so the popup can carry both. */
+export function ProposeHabitResult({
+  toolCallId,
+  proposal,
+  seriesId: carriedId,
+  append,
+  onHabitProposed,
+  onEventResolved,
+}: ProposeHabitResultProps): React.JSX.Element {
+  const [seriesId] = React.useState(() => carriedId ?? crypto.randomUUID())
+  React.useEffect(() => {
+    onHabitProposed?.({ toolCallId, seriesId, proposal })
+    // Fire once on mount, like the event proposal above; deps intentionally omitted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <HabitProposalCard
+      proposal={proposal}
+      seriesId={seriesId}
+      append={append}
+      onConfirmed={() => onEventResolved?.(toolCallId, 'confirmed')}
+      onDenied={() => onEventResolved?.(toolCallId, 'denied')}
     />
   )
 }
@@ -413,6 +461,7 @@ export interface ToolResultRendererProps {
     date?: string,
     time?: string,
   ) => void
+  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -427,6 +476,7 @@ export function ToolResultRenderer({
   append,
   onScheduleUpdate,
   onItemConfirmed,
+  onHabitProposed,
   onEventProposed,
   onEventResolved,
   inlineDayPreview,
@@ -436,6 +486,19 @@ export function ToolResultRenderer({
     // predicate below reads the same parse), and the fields render as text.
     const proposal = parseMeasureProposal(toolInvocation.result)
     return proposal === null ? null : <MeasureProposalCard proposal={proposal} append={append} />
+  }
+
+  if (toolInvocation.toolName === HABIT_PROPOSAL_TOOL_NAME) {
+    const proposal = parseHabitProposal(toolInvocation.result)
+    return proposal === null ? null : (
+      <ProposeHabitResult
+        toolCallId={toolInvocation.toolCallId}
+        proposal={proposal}
+        append={append}
+        onHabitProposed={onHabitProposed}
+        onEventResolved={onEventResolved}
+      />
+    )
   }
 
   // The message list hides a row by the same predicate, so it gates here too.

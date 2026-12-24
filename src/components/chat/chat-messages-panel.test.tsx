@@ -9,6 +9,7 @@ import { APICallError, type UIMessage } from 'ai'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
+import type { PendingHabit } from '@/lib/chat/pending-proposals'
 
 // What useChat holds after the route streamed an error: the turn ended on the
 // server, so a Retry starts the only turn (#335).
@@ -74,6 +75,7 @@ vi.mock('@/components/chat/action-card-batch', () => ({
     return <div data-testid="card-batch">{children}</div>
   },
 }))
+let capturedHabitProps: object | undefined
 vi.mock('@/components/chat/tool-result-renderer', () => ({
   ToolResultRenderer: (props: Record<string, unknown>) => {
     capturedRendererProps = props
@@ -93,6 +95,10 @@ vi.mock('@/components/chat/tool-result-renderer', () => ({
       {result.title}
     </div>
   ),
+  ProposeHabitResult: (props: { proposal: { title: string }; seriesId?: string }) => {
+    capturedHabitProps = props
+    return <div data-testid="carried-habit">{props.proposal.title}</div>
+  },
 }))
 
 const noopFns = {
@@ -1037,6 +1043,37 @@ describe('ChatMessagesPanel', () => {
       expect(card).toHaveAttribute('data-details', JSON.stringify(details))
       expect(card).toHaveAttribute('data-color', '"blue"')
       expect(card).toHaveAttribute('data-template-name', 'Leg day')
+    })
+
+    it('renders a carried habit under its own series id, and passes on what it reports', () => {
+      const habit: PendingHabit = {
+        toolCallId: 'call-h',
+        seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+        proposal: {
+          title: 'Evening reading',
+          date: '2026-01-05',
+          weeklyTarget: 1,
+          sessions: [{ day: 'Mon', date: '2026-01-05', start: '21:00', end: '21:20', minutes: 20 }],
+        },
+      }
+      const onHabitProposed = vi.fn()
+      const onEventResolved = vi.fn()
+      render(
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          carriedProposals={[habit]}
+          onHabitProposed={onHabitProposed}
+          onEventResolved={onEventResolved}
+        />,
+      )
+      expect(screen.getByTestId('carried-habit')).toHaveTextContent('Evening reading')
+      expect(capturedHabitProps).toMatchObject({
+        ...habit,
+        append: noopFns.append,
+        onHabitProposed,
+        onEventResolved,
+      })
     })
 
     it('leaves the inline day preview unset on carried cards', () => {
