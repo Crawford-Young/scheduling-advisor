@@ -26,7 +26,7 @@ import {
 import { googleConnectUrl } from '@/server/connections/google-oauth'
 import { endStoredGrant } from '@/server/connections/google-revoke'
 import { GOOGLE_OWN_CONNECT } from '@/server/connections/own-connect'
-import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
+import { dropGoogleGrants, forgetGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
 import { GOOGLE_CONNECT_COOKIE } from '@/server/google-link-refusal'
 import { googleApiRootOverride } from '@/server/services/impl/google-api-root'
@@ -95,21 +95,25 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
   await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
 }
 
-/** How a disconnect ended. Cybond has forgotten the calendar either way. */
+/** How a disconnect ended. Cybond has let go of the calendar either way. */
 export interface GoogleDisconnectResult {
-  /** True when Google may still list Cybond, so the person is told how to end that. */
+  /**
+   * True when Google may still list Cybond, so the person is told how to end that.
+   * Never while another of the grants is in use here: they could end that one.
+   */
   readonly leftAtGoogle: boolean
   /** True when the import was not stopped: a second try can, and finds no grant to end. */
   readonly importFailed: boolean
 }
 
 /**
- * Disconnects Google Calendar: forgets the connection (never the sign-in) and
- * revokes its grant unless someone else has that Google account connected, then
+ * Disconnects Google Calendar (never the sign-in): drops the tokens and revokes
+ * the grant unless someone else has that Google account connected, then
  * stops the import (cybond-specs#44) with the person's answer:
  * `{ imported: 'keep' }` (the default, also for no input)
  * detaches the imported rows, `{ imported: 'remove' }` deletes the ones the
  * sync could delete. The input is parsed by a strict schema before anything runs.
+ * Which account it was is forgotten last: calendars still picked came from that one.
  * It also finishes a disconnect whose import step failed after the tokens were
  * cleared (#407): Settings offers it while a calendar is still selected. Its own
  * limiter, failing open, so other actions' bursts never block it.
@@ -123,16 +127,18 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<GoogleD
   if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
-  const grants = await deleteGoogleConnection(userId)
+  const grants = await dropGoogleGrants(userId)
   const ended = await Promise.all(grants.map((grant) => endStoredGrant(userId, grant)))
   // After the tokens: access stops first, and a failed import step can be retried.
   let importFailed = false
   try {
     await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
+    await forgetGoogleConnection(userId)
   } catch (err) {
     logger.error({ err, userId }, 'A disconnected Google import was not stopped')
     importFailed = true
   }
   revalidatePath('/', 'layout')
-  return { leftAtGoogle: ended.includes('left'), importFailed }
+  const leftAtGoogle = ended.includes('left') && !ended.includes('in-use')
+  return { leftAtGoogle, importFailed }
 }

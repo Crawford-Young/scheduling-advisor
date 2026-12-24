@@ -238,6 +238,15 @@ describe('GET /api/connect/google/callback', () => {
     )
   })
 
+  // "Try again in a minute" and "remove it at Google" would work against each other.
+  it('never says how to remove a grant that was only too early', async () => {
+    mocks.lock.mockResolvedValue({ status: 'busy' })
+    mocks.returnGrant.mockResolvedValueOnce('left')
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/settings?connect=busy#integrations`)
+    expect(mocks.returnGrant).toHaveBeenCalledOnce()
+  })
+
   it.each([
     ['one that works', { status: 'active' }, 'other-account'],
     ['one that needs a reconnect', { status: 'reconnect_needed' }, 'other-needs-reconnect'],

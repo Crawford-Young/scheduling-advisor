@@ -6,7 +6,8 @@ import { inspect } from 'node:util'
 import { logger } from '@/lib/logger'
 import { syncGoogleAccount } from '@/lib/google-account-sync'
 import {
-  deleteGoogleConnection,
+  dropGoogleGrants,
+  forgetGoogleConnection,
   getConnection,
   markReconnectNeeded,
   saveAccessToken,
@@ -31,7 +32,8 @@ async function main(userId: string): Promise<void> {
     saveConnection: () => saveConnection(grant),
     saveAccessToken: () => saveAccessToken(read, 'plain-new-access', null),
     markReconnectNeeded: () => markReconnectNeeded(read),
-    deleteGoogleConnection: () => deleteGoogleConnection(userId),
+    dropGoogleGrants: () => dropGoogleGrants(userId),
+    forgetGoogleConnection: () => forgetGoogleConnection(userId),
     syncGoogleAccount: () =>
       syncGoogleAccount({
         type: 'oidc',

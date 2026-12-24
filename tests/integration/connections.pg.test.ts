@@ -16,7 +16,8 @@ import { env } from '@/env'
 import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
-  deleteGoogleConnection,
+  dropGoogleGrants,
+  forgetGoogleConnection,
   getConnection,
   isGoogleAccountHeld,
   isGoogleCalendarInUse,
@@ -83,9 +84,11 @@ function asRead(connection: Connection | null): ReadConnection {
   return { id, userId, providerAccountId, refreshToken: refreshToken! }
 }
 
-/** The tokens a disconnect hands back to revoke, in the clear. */
+/** A disconnect with no import to stop: the tokens it hands back to revoke, in the clear. */
 async function forget(userId: string): Promise<string[]> {
-  return (await deleteGoogleConnection(userId)).map(({ token }) => decryptToken(token))
+  const grants = await dropGoogleGrants(userId)
+  await forgetGoogleConnection(userId)
+  return grants.map(({ token }) => decryptToken(token))
 }
 
 beforeAll(async () => {
@@ -381,6 +384,7 @@ describe('saveConnection', () => {
 
     /** One picked calendar that a sync is reading, with one imported item, per person. */
     async function pickCalendars(): Promise<void> {
+      await db.delete(googleImportCalendars)
       const rows = [OWNER, OTHER].map((userId) => ({ userId, calendarId: 'team@example.test' }))
       await db.insert(googleImportCalendars).values(
         rows.map((row) => ({
@@ -404,6 +408,17 @@ describe('saveConnection', () => {
       )
     }
 
+    /** The person signs in with ACCOUNT and gives it the calendar. */
+    const signInConnects = () =>
+      syncGoogleAccount({
+        provider: 'google',
+        providerAccountId: ACCOUNT,
+        type: 'oidc',
+        access_token: 'new-at',
+        refresh_token: 'new-rt',
+        scope: CONNECTED_SCOPE,
+      })
+
     const picked = { selected: true, syncToken: 'from-here', syncLockedUntil: EXPIRY }
     const stopped = { selected: false, syncToken: null, syncLockedUntil: null }
 
@@ -423,7 +438,6 @@ describe('saveConnection', () => {
     }
 
     beforeEach(async () => {
-      await db.delete(googleImportCalendars)
       await pickCalendars()
     })
 
@@ -432,6 +446,7 @@ describe('saveConnection', () => {
         'a connection',
         async () => {
           await saveConnection(other)
+          await pickCalendars()
           await signInRow({ scope: IDENTITY_SCOPE })
           await markReconnectNeeded(asRead(await getConnection(OWNER, 'google')))
         },
@@ -461,14 +476,86 @@ describe('saveConnection', () => {
 
     it('go on when the same account connects again', async () => {
       await saveConnection(grant)
+      await pickCalendars()
       await signInRow({ scope: IDENTITY_SCOPE })
       await markReconnectNeeded(asRead(await getConnection(OWNER, 'google')))
       expect(await saveConnection(grant)).toBe(true)
       await expectImport(OWNER, 'going')
     })
 
+    // What a disconnect leaves when its import step fails: the grants are gone, the picks are not.
+    describe('left behind by a disconnect', () => {
+      it.each([
+        ['a connection', () => saveConnection(other)],
+        [
+          'a sign-in',
+          () => signInRow({ providerAccountId: 'google-other', refresh_token: 'v1:x' }),
+        ],
+      ])('stop once a sign-in brings another account, after %s', async (_case, given) => {
+        await given()
+        await pickCalendars()
+        await signInRow({ scope: IDENTITY_SCOPE })
+        await dropGoogleGrants(OWNER)
+        await signInConnects()
+        await expectImport(OWNER, 'stopped')
+        await expectImport(OTHER, 'going')
+      })
+
+      it('stop when another account is connected in its place', async () => {
+        await saveConnection(other)
+        await pickCalendars()
+        await signInRow({ scope: IDENTITY_SCOPE })
+        await dropGoogleGrants(OWNER)
+        expect(await saveConnection(grant)).toBe(true)
+        await expectImport(OWNER, 'stopped')
+        await expectImport(OTHER, 'going')
+      })
+
+      it('go on when the same account connects again', async () => {
+        await saveConnection(grant)
+        await pickCalendars()
+        await dropGoogleGrants(OWNER)
+        expect(await saveConnection(grant)).toBe(true)
+        await expectImport(OWNER, 'going')
+      })
+    })
+
+    // An older build removed the calendar permission when a sign-in's grant ended.
+    describe('with no connection on record', () => {
+      it('stop for an account the person does not sign in with', async () => {
+        await signInRow({ providerAccountId: 'google-other', scope: IDENTITY_SCOPE })
+        expect(await saveConnection(grant)).toBe(true)
+        await expectImport(OWNER, 'stopped')
+        await expectImport(OTHER, 'going')
+      })
+
+      it.each([
+        ['a connect of its own', () => saveConnection(grant)],
+        ['a sign-in', () => signInConnects()],
+      ])('go on for the account they sign in with, through %s', async (_case, connect) => {
+        await signInRow({ scope: IDENTITY_SCOPE })
+        await connect()
+        expect((await getConnection(OWNER, 'google'))?.status).toBe('active')
+        await expectImport(OWNER, 'going')
+      })
+    })
+
+    it('go on when a sign-in renews the calendar in use', async () => {
+      await saveConnection(grant)
+      await pickCalendars()
+      await signInRow({ scope: IDENTITY_SCOPE })
+      await signInConnects()
+      await expectImport(OWNER, 'going')
+    })
+
+    it('are left alone by an Outlook connection', async () => {
+      await saveConnection({ ...other, provider: 'outlook' })
+      await expectImport(OWNER, 'going')
+    })
+
     it('go on when their account works again just before the other one is stored', async () => {
       await saveConnection(other)
+      await pickCalendars()
       await signInRow({ scope: IDENTITY_SCOPE })
       await markReconnectNeeded(asRead(await getConnection(OWNER, 'google')))
       const ran = justBefore('insert into "connections"', () => saveConnection(other))
@@ -491,14 +578,14 @@ describe('saveAccessToken', () => {
   })
 })
 
-describe('deleteGoogleConnection', () => {
+describe('a disconnect', () => {
   it('forgets the calendar, keeps every sign-in, and leaves nothing to read back', async () => {
     await signInRow({ access_token: encryptToken('at'), refresh_token: encryptToken('rt') })
     await signInRow({ providerAccountId: 'google-b', refresh_token: encryptToken('b') })
     await signInRow({ providerAccountId: 'google-other', refresh_token: 'v1:keep' }, OTHER)
     await saveConnection({ ...grant, provider: 'outlook' })
 
-    await deleteGoogleConnection(OWNER)
+    await forget(OWNER)
 
     const cleared = {
       access_token: null,
@@ -528,12 +615,36 @@ describe('deleteGoogleConnection', () => {
     expect(tokens.sort()).toEqual(['b', 'refresh'])
   })
 
-  it('hands back the grant of a reconnect that lands just before the delete', async () => {
-    const ran = justBefore('delete from "connections"', () =>
+  it('hands back the grant of a reconnect that lands just before it', async () => {
+    const ran = justBefore('update "connections"', () =>
       saveConnection({ ...grant, refreshToken: 'newer' }),
     )
     expect(await forget(OWNER)).toEqual(['newer'])
     expect(ran()).toBe(true)
+  })
+
+  it('keeps the account on record until it is forgotten, with nothing left to use', async () => {
+    await saveConnection(grant)
+    await signInRow({ providerAccountId: 'google-b', refresh_token: encryptToken('b') })
+    await dropGoogleGrants(OWNER)
+    expect(await getConnection(OWNER, 'google')).toMatchObject({
+      providerAccountId: ACCOUNT,
+      refreshToken: null,
+      status: 'reconnect_needed',
+    })
+    expect(await isGoogleCalendarInUse(ACCOUNT)).toBe(false)
+    expect(await isGoogleCalendarInUse('google-b')).toBe(false)
+  })
+
+  it('leaves a calendar connected since the grants were dropped', async () => {
+    await saveConnection(grant)
+    await signInRow({ providerAccountId: 'google-b', refresh_token: encryptToken('b') })
+    await dropGoogleGrants(OWNER)
+    await saveConnection(grant)
+    await db.update(accounts).set({ refresh_token: encryptToken('b2') })
+    await forgetGoogleConnection(OWNER)
+    expect((await getConnection(OWNER, 'google'))?.status).toBe('active')
+    expect((await readSignIns())[0]?.scope).toBe(CONNECTED_SCOPE)
   })
 })
 

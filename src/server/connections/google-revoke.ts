@@ -32,8 +32,9 @@ type RevokeAnswer = 'ended' | 'gone' | 'refused' | 'unclear'
 /**
  * What became of a grant Cybond no longer wants.
  * - `ended`: Google no longer has it.
- * - `in-use`: a connection here still needs it. The person is told nothing:
- *   removing it at Google would stop that calendar, which may be someone else's.
+ * - `in-use`: that Google account is still used here, by a connection or, for a grant
+ *   handed back, by any sign-in too. The person is told nothing: removing it at Google
+ *   could stop that use, which may be someone else's.
  * - `left`: Google may still have it, so the person is told how to remove it there.
  */
 export type GrantEnd = 'ended' | 'in-use' | 'left'

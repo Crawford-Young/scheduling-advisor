@@ -53,14 +53,18 @@ function finish(path: string): NextResponse {
 const refusal = (reason: GoogleConnectRefusal, left = false): string =>
   `/settings?${CONNECT_PARAM}=${reason}${left ? `&${GRANT_LEFT_PARAM}=${GRANT_LEFT}` : ''}#integrations`
 
-/** Hands a refused grant back, then says why it was refused, and whether Google may still have it. */
+/**
+ * Hands a refused grant back, then says why it was refused, and whether Google may
+ * still have it. Never for `busy`: they are to try again, and removing Cybond at
+ * Google could end the grant that try brings, or one in use here.
+ */
 async function refuse(
   userId: string,
   reason: GoogleConnectRefusal,
   grant: RevocableGrant,
 ): Promise<NextResponse> {
-  const left = (await returnGrant(userId, grant)) === 'left'
-  return finish(refusal(reason, left))
+  const end = await returnGrant(userId, grant)
+  return finish(refusal(reason, end === 'left' && reason !== 'busy'))
 }
 
 /**

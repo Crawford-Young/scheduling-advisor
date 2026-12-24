@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, exists, ne, or, sql, type AnyColumn, type SQL } from 'drizzle-orm'
+import { and, eq, exists, isNull, ne, or, sql, type AnyColumn, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, connections } from '@/db/schema'
 import type { ConnectionProvider, ConnectionStatus } from '@/lib/connections'
@@ -188,8 +188,9 @@ export interface NewConnection {
  * signs in with: that one takes its place.
  *
  * A calendar the same Google account's sign-in held goes in the same transaction,
- * so the grant is stored once. When another account is replaced, its import stops
- * there too, as a disconnect that keeps the rows stops it.
+ * so the grant is stored once. Calendars picked for import from another account stop
+ * there too, as a disconnect that keeps the rows stops them. With none on record they
+ * came from a sign-in: one whose grant ended was left without its scopes at one time.
  */
 export async function saveConnection({
   userId,
@@ -236,7 +237,9 @@ export async function saveConnection({
             .where(and(isGoogleSignIn(userId, grant.providerAccountId), stored)),
         ]
       : []
-  const stopImport = replaces
+  const pickedElsewhere =
+    replaces || (provider === GOOGLE && connected === null && signIn === undefined)
+  const stopImport = pickedElsewhere
     ? [deselectAll(userId, now, stored), ...detachAll(userId, now, { when: stored })]
     : []
   const [saved] = await run(db.batch([save, ...clearSignIn, ...stopImport]))
@@ -309,6 +312,7 @@ export async function saveAccessToken(
  * Makes the sign-in that has just been given the calendar the person's one
  * Google calendar: an earlier connection goes, and their other Google sign-ins
  * stop counting as one. Those keep their tokens, so a disconnect still revokes them.
+ * Calendars picked for import from any of those stop, as `saveConnection` stops them.
  * Answers the grant of a dropped connection to another Google account, for the
  * caller to end; the same account's is the one the sign-in now holds.
  */
@@ -319,9 +323,23 @@ export async function takeSignInCalendar(
   const others = (await googleSignInsOf(userId)).filter(
     (row) => row.providerAccountId !== providerAccountId && hasCalendarScopes(row.scope),
   )
-  const [[dropped]] = await run(
+  const now = new Date()
+  const another = exists(
+    db
+      .select()
+      .from(connections)
+      .where(and(ownedBy(userId, GOOGLE), ne(connections.providerAccountId, providerAccountId))),
+  )
+  const when = others.length > 0 ? undefined : another
+  // Before the connection goes: `another` looks at it.
+  const stopImport = [deselectAll(userId, now, when), ...detachAll(userId, now, { when })] as const
+  const results = await run(
     db.batch([
-      forgetConnection(userId),
+      ...stopImport,
+      db.delete(connections).where(ownedBy(userId, GOOGLE)).returning({
+        providerAccountId: connections.providerAccountId,
+        token: connections.refreshToken,
+      }),
       ...others.map((row) =>
         db
           .update(accounts)
@@ -330,6 +348,7 @@ export async function takeSignInCalendar(
       ),
     ]),
   )
+  const [dropped] = results[stopImport.length] as DroppedConnection[]
   if (dropped === undefined || dropped.providerAccountId === providerAccountId) return null
   return grantOf(dropped)
 }
@@ -341,12 +360,6 @@ export interface RevocableGrant {
   readonly token: string
 }
 
-const forgetConnection = (userId: string) =>
-  db.delete(connections).where(ownedBy(userId, GOOGLE)).returning({
-    providerAccountId: connections.providerAccountId,
-    token: connections.refreshToken,
-  })
-
 interface DroppedConnection {
   readonly providerAccountId: string
   readonly token: string | null
@@ -356,33 +369,69 @@ const grantOf = ({ providerAccountId, token }: DroppedConnection): RevocableGran
   token ? { providerAccountId, token } : null
 
 /**
- * Forgets `userId`'s Google calendar: deletes the connection and clears the
- * tokens and calendar scopes in `accounts`, in one transaction. The sign-in
- * itself stays.
+ * Drops every Google grant of `userId`, the connection's and those of their
+ * sign-ins, in one transaction. The account it was stays on record as one that
+ * needs a reconnect until `forgetGoogleConnection`, so calendars still picked for
+ * import are known to be that account's.
  *
- * Answers the grants it forgot, their tokens still encrypted, one per Google
+ * Answers the grants it dropped, their tokens still encrypted, one per Google
  * account. Whether one may be ended at Google is for `endStoredGrant` to find out.
  */
-export async function deleteGoogleConnection(userId: string): Promise<readonly RevocableGrant[]> {
+export async function dropGoogleGrants(userId: string): Promise<readonly RevocableGrant[]> {
   const signIns = await googleSignInsOf(userId)
-  const forget = forgetConnection(userId)
-  const [first, ...rest] = signIns.map((row) =>
-    db
-      .update(accounts)
-      .set({ ...NO_SIGN_IN_GRANT, scope: stripCalendarScopes(row.scope) })
-      .where(isGoogleSignIn(userId, row.providerAccountId)),
+  // Read and locked by the update itself, so the token of a reconnect that lands
+  // before it is revoked too.
+  const before = db
+    .select({ id: connections.id, token: connections.refreshToken })
+    .from(connections)
+    .where(ownedBy(userId, GOOGLE))
+    .for('update')
+    .as('before')
+  const [dropped] = await run(
+    db.batch([
+      db
+        .update(connections)
+        .set({ ...NO_GRANT, updatedAt: new Date() })
+        .from(before)
+        .where(eq(connections.id, before.id))
+        .returning({ providerAccountId: connections.providerAccountId, token: before.token }),
+      ...signIns.map((row) =>
+        db
+          .update(accounts)
+          .set(NO_SIGN_IN_GRANT)
+          .where(isGoogleSignIn(userId, row.providerAccountId)),
+      ),
+    ]),
   )
-  // The row as deleted, so the token of a reconnect to the same account that
-  // lands before the delete is revoked too.
-  const deleted =
-    first === undefined
-      ? await run(forget)
-      : ((await run(db.batch([first, ...rest, forget]))).at(-1) as Awaited<typeof forget>)
-
   const held = signIns.map((row) => ({ ...row, token: row.refresh_token }))
-  const grants = [...held, ...deleted].map(grantOf).filter((grant) => grant !== null)
+  const grants = [...held, ...dropped].map(grantOf).filter((grant) => grant !== null)
   // One per account, the connection's own in front of its sign-in's.
   return [...new Map(grants.map((grant) => [grant.providerAccountId, grant])).values()]
+}
+
+/**
+ * Forgets which Google calendar `userId` had: deletes the connection and takes the
+ * calendar scopes off their sign-ins, which stay. The last step of a disconnect,
+ * once the import has stopped. One connected since the grants were dropped holds a
+ * refresh token, and is left alone.
+ */
+export async function forgetGoogleConnection(userId: string): Promise<void> {
+  const signIns = await googleSignInsOf(userId)
+  await run(
+    db.batch([
+      db.delete(connections).where(and(ownedBy(userId, GOOGLE), isNull(connections.refreshToken))),
+      ...signIns
+        .filter((row) => hasCalendarScopes(row.scope))
+        .map((row) =>
+          db
+            .update(accounts)
+            .set({ scope: stripCalendarScopes(row.scope) })
+            .where(
+              and(isGoogleSignIn(userId, row.providerAccountId), isNull(accounts.refresh_token)),
+            ),
+        ),
+    ]),
+  )
 }
 
 /** Whether anyone has a calendar of this Google account connected, through a sign-in or on its own. */

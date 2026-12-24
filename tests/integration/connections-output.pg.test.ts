@@ -75,7 +75,8 @@ it('never holds a token, whichever write fails', () => {
     'saveConnection',
     'saveAccessToken',
     'markReconnectNeeded',
-    'deleteGoogleConnection',
+    'dropGoogleGrants',
+    'forgetGoogleConnection',
     'syncGoogleAccount',
   ]) {
     expect(output).toContain(`${write} failed`)
