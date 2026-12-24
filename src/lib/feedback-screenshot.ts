@@ -52,7 +52,11 @@ function isUndisplayed(style: CSSStyleDeclaration): boolean {
 }
 
 function isOffscreenAbsolute(element: Element, style: CSSStyleDeclaration): boolean {
-  return style.position === 'absolute' && isOutsideViewport(element.getBoundingClientRect())
+  if (style.position !== 'absolute') return false
+  const rect = element.getBoundingClientRect()
+  // An empty box can still show what overflows it, and absolute children are judged on their own.
+  const isEmpty = rect.left === rect.right || rect.top === rect.bottom
+  return !isEmpty && isOutsideViewport(rect)
 }
 
 function isOutsideViewport(rect: DOMRect): boolean {

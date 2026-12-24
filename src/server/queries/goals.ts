@@ -448,6 +448,39 @@ export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
     .orderBy(asc(measures.name))
 }
 
+/** An entry as `getEntriesLoggedSince` reads it, with its measure. */
+export interface LoggedEntry {
+  readonly measureId: string
+  readonly measureName: string
+  readonly dimension: MeasureDimension
+  readonly freeUnit: string | null
+  /** In the measure's canonical unit. */
+  readonly value: number
+  readonly localDate: string
+}
+
+/** The caller's entries created at `since` or later, oldest first. */
+export async function getEntriesLoggedSince(since: Date): Promise<LoggedEntry[]> {
+  const userId = await sessionUserId()
+  if (userId === null) return []
+  return db
+    .select({
+      measureId: measureEntries.measureId,
+      measureName: measures.name,
+      dimension: measures.dimension,
+      freeUnit: measures.freeUnit,
+      value: measureEntries.value,
+      localDate: measureEntries.localDate,
+    })
+    .from(measureEntries)
+    .innerJoin(
+      measures,
+      and(eq(measures.id, measureEntries.measureId), eq(measures.userId, measureEntries.userId)),
+    )
+    .where(and(eq(measureEntries.userId, userId), gte(measureEntries.createdAt, since)))
+    .orderBy(asc(measureEntries.createdAt), asc(measureEntries.id))
+}
+
 /** The caller's measures that no goal and no entry refers to: the ones they may delete. */
 export async function getUnusedMeasures(): Promise<OwnerMeasureSummary[]> {
   const userId = await sessionUserId()

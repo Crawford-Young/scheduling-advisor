@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
 const mockInsertValues = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockInsertReturning }),
+  vi.fn().mockReturnValue({
+    returning: mockInsertReturning,
+    onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+  }),
 )
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 

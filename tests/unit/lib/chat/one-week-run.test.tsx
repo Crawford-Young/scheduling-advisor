@@ -35,6 +35,7 @@ async function confirmed(proposal: Readonly<Record<string, unknown>>) {
   render(
     <EventProposalCard
       {...input}
+      createId="3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c"
       dayRange={localDayRange(input.date)}
       dayLookup={{ status: 'ready', events: [] }}
       onConfirmed={vi.fn()}

@@ -8,6 +8,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
+import { useTrackedSave } from '@/components/chat/card-saves'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import { cn } from '@/lib/utils'
@@ -21,6 +22,8 @@ import { cn } from '@/lib/utils'
 export interface ChatAppendMessage {
   readonly role: 'user'
   readonly content: string
+  /** What the person typed on a declined card, as `content` also quotes it. */
+  readonly reason?: string
 }
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
@@ -51,6 +54,11 @@ export interface ProposalCardShellProps<T> {
   /** The fixed events it overlaps, in words; null when there are none. */
   readonly overlapWarning: string | null
   readonly failureText: string
+  /**
+   * Read as Confirm is pressed: why this can never be added, in words, or null.
+   * A refusal takes Confirm away and leaves Deny.
+   */
+  readonly refusal?: () => string | null
   /** The write. Confirm and Retry call the same one. */
   readonly write: () => Promise<ProposalWriteResult<T>>
   readonly onConfirmed: (data: T) => void
@@ -73,6 +81,7 @@ export function ProposalCardShell<T>({
   checkingText,
   overlapWarning,
   failureText,
+  refusal,
   write,
   onConfirmed,
   onDenied,
@@ -82,6 +91,7 @@ export function ProposalCardShell<T>({
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
+  const [refused, setRefused] = React.useState<string | null>(null)
   const cardRef = React.useRef<HTMLDivElement>(null)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
   const denyRef = React.useRef<HTMLButtonElement>(null)
@@ -96,6 +106,11 @@ export function ProposalCardShell<T>({
   }
 
   async function handleConfirm(): Promise<void> {
+    const refusedNow = refusal?.() ?? null
+    if (refusedNow !== null) {
+      setRefused(refusedNow)
+      return
+    }
     oweFocus(confirmRef)
     setSubmitting(true)
     let result: ProposalWriteResult<T>
@@ -118,6 +133,8 @@ export function ProposalCardShell<T>({
     onConfirmed(result.data)
   }
 
+  const confirm = useTrackedSave(handleConfirm)
+
   function handleDenyClick(): void {
     setState('denying')
   }
@@ -131,7 +148,7 @@ export function ProposalCardShell<T>({
   function handleSend(): void {
     oweFocus(denyRef)
     setState('denied')
-    append?.({ role: 'user', content: denyLine(summary, reason) })
+    append?.({ role: 'user', content: denyLine(summary, reason), reason })
     onDenied(reason)
   }
 
@@ -155,6 +172,11 @@ export function ProposalCardShell<T>({
     if (overlapDismissed) confirmRef.current?.focus()
   }, [overlapDismissed])
 
+  // A refusal unmounts the Confirm button just pressed; hand focus to Deny.
+  React.useEffect(() => {
+    if (refused !== null) denyRef.current?.focus()
+  }, [refused])
+
   // Once the answer is in, hand back the focus the press lost, unless the
   // person has moved it somewhere else since.
   React.useEffect(() => {
@@ -172,14 +194,14 @@ export function ProposalCardShell<T>({
             <div className="min-w-0 flex-1">{heading}</div>
 
             {showActions ? (
-              <div className="flex shrink-0 items-center gap-2">
-                {!checking && warning === null && (
+              <div className="flex shrink-0 items-center gap-3">
+                {!checking && warning === null && refused === null && (
                   <Button
                     ref={confirmRef}
                     variant="ghost"
                     size="icon"
                     aria-label={`Confirm: ${title}`}
-                    onClick={handleConfirm}
+                    onClick={confirm}
                     disabled={submitting}
                     className={CONFIRM_BUTTON_CLASS}
                   >
@@ -213,7 +235,7 @@ export function ProposalCardShell<T>({
                 variant="outline"
                 size="sm"
                 aria-label="Retry"
-                onClick={handleConfirm}
+                onClick={confirm}
                 disabled={submitting}
                 className="shrink-0"
               >
@@ -252,6 +274,12 @@ export function ProposalCardShell<T>({
           </div>
 
           {children && <div className="mt-3">{children}</div>}
+
+          {showActions && refused !== null && (
+            <p role="alert" className="text-destructive-text mt-2 text-sm">
+              {refused}
+            </p>
+          )}
 
           {state === 'error' && (
             <div

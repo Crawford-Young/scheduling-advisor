@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react'
+import { render, act, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ConversationTable } from '@/components/reflections/conversation-table'
@@ -44,5 +44,28 @@ describe('ConversationTable accessibility', () => {
       </main>,
     )
     expect(await axe(document.body)).toHaveNoViolations()
+  })
+})
+
+describe('ConversationTable delete tooltip', () => {
+  it('says "Delete" on keyboard focus, keeping the button’s full name', () => {
+    render(
+      <ConversationTable
+        conversations={[
+          {
+            id: 'conv-tip',
+            type: 'general',
+            model: 'sonnet',
+            title: 'Trip notes',
+            createdAt: new Date('2026-06-01'),
+            updatedAt: new Date('2026-06-01'),
+            lastMessagePreview: '',
+          },
+        ]}
+      />,
+    )
+    const button = screen.getByRole('button', { name: 'Delete conversation: Trip notes' })
+    act(() => button.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe('Delete')
   })
 })

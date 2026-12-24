@@ -1,14 +1,10 @@
 import { COMPOSER_DRAFT_KEY_PREFIX } from './composer-draft'
-import {
-  PENDING_HABITS_KEY_PREFIX,
-  PENDING_PROPOSALS_KEY_PREFIX,
-  forgetTakenProposals,
-} from './pending-proposals'
+import { forgetOpenCards } from './open-cards'
+import { PENDING_PROPOSALS_KEY_PREFIX } from './pending-proposals'
 
 /** What a chat keeps in the tab's `sessionStorage`, one key per conversation. */
 export const KEPT_CHAT_PREFIXES: readonly string[] = [
   PENDING_PROPOSALS_KEY_PREFIX,
-  PENDING_HABITS_KEY_PREFIX,
   COMPOSER_DRAFT_KEY_PREFIX,
 ]
 
@@ -17,7 +13,7 @@ export const KEPT_CHAT_PREFIXES: readonly string[] = [
  * so the next person to sign in here does not find them. Client-only.
  */
 export function clearKeptChat(): void {
-  forgetTakenProposals()
+  forgetOpenCards()
   try {
     const storage = window.sessionStorage
     // Listed first: removing a key while walking the storage would skip one.

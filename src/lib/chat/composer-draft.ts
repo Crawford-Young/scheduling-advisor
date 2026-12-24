@@ -1,34 +1,37 @@
 import { z } from 'zod'
-import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
+import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 
-// #883: the chat composer's text, kept across the reload an error row offers
-// ("Reload to see the reply" after a 409 or a lost connection, whose failed
-// send handed its text back to the composer). One-shot, per conversation, in
-// sessionStorage, so it stays in this tab. Client-only; read after mount.
+// #883: the chat composer's text, kept while its chat is left: the popup closed
+// or expanded, another page opened, a reload the error row offers, or signing in
+// again after a 401. One-shot, per conversation, in sessionStorage, so it stays in this
+// tab. Client-only; read after mount.
 export const COMPOSER_DRAFT_KEY_PREFIX = 'chat-composer-draft:'
 
-// sessionStorage is untrusted input: only a text a send could carry comes back.
-const draftSchema = z.string().trim().min(1).max(MAX_CHAT_MESSAGE_LENGTH)
+// sessionStorage is untrusted input: only a text comes back. It may be longer
+// than one message, as a refused text is put before a newer one (`joinTexts`).
+const draftSchema = z.string().trim().min(1)
+
+const TEXT_SEPARATOR = '\n'
 
 function storageKey(conversationId: string): string {
   return `${COMPOSER_DRAFT_KEY_PREFIX}${conversationId}`
 }
 
 /**
- * Keep `text` for `conversationId` across the reload about to happen. An
- * empty composer keeps nothing; a storage that throws (switched off, full)
- * costs only the draft.
+ * Keep `text` for `conversationId` while the chat is left. An empty composer
+ * drops an older draft; a storage that throws (switched off, full) costs only
+ * the draft.
  */
 export function saveComposerDraft(conversationId: string, text: string): void {
-  if (text.trim() === '') return
+  if (text.trim() === '') return clearComposerDraft(conversationId)
   try {
     window.sessionStorage.setItem(storageKey(conversationId), text)
   } catch {
-    // The reload goes ahead without the draft.
+    // The page is left without the draft.
   }
 }
 
-/** Remove the draft kept for a conversation that is deleted, so its key is not orphaned. */
+/** Remove the draft kept for a conversation: it was deleted, or its page never went away. */
 export function clearComposerDraft(conversationId: string): void {
   try {
     window.sessionStorage.removeItem(storageKey(conversationId))
@@ -48,4 +51,31 @@ export function takeComposerDraft(conversationId: string): string | null {
   } catch {
     return null
   }
+}
+
+const returnListeners = new Set<() => void>()
+
+/** Hand back a text whose send failed after its chat was left: before any draft kept there since. */
+export function returnToDraft(conversationId: string, text: string): void {
+  saveComposerDraft(conversationId, joinTexts([text, takeComposerDraft(conversationId)]))
+  returnListeners.forEach((listener) => listener())
+}
+
+/** Calls `listener` after each text handed back, until the returned function is called. */
+export function subscribeToReturnedDrafts(listener: () => void): () => void {
+  returnListeners.add(listener)
+  return () => void returnListeners.delete(listener)
+}
+
+/** Texts that belong in one composer, oldest first, each on its own line; blank ones are left out. */
+export function joinTexts(texts: readonly (string | null)[]): string {
+  return texts.filter((text) => text !== null && text.trim() !== '').join(TEXT_SEPARATOR)
+}
+
+/**
+ * The reason the person typed on the declined card that sent `line`; null when
+ * they typed none. Never read off the line: a title can hold the same words.
+ */
+export function declineReason(line: Pick<ChatAppendMessage, 'content' | 'reason'>): string | null {
+  return line.reason?.trim() ? line.reason : null
 }

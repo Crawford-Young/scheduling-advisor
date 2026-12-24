@@ -1,17 +1,15 @@
 import * as React from 'react'
+import { closeCard, keepOpenCard, openCards } from '@/lib/chat/open-cards'
 import { renderToString } from 'react-dom/server'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
-import {
-  readPendingHabits,
-  readPendingProposals,
-  type PendingHabit,
-} from '@/lib/chat/pending-proposals'
+import { readPendingProposals, type PendingHabit } from '@/lib/chat/pending-proposals'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
+import { announceConversationDeleted } from '@/lib/chat/conversation-deleted'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 interface MockConversation {
@@ -33,14 +31,11 @@ interface MockChatSurfaceProps {
   readonly initialTokenBalance: number
   readonly prefill?: string
   readonly onEnsureConversation?: () => Promise<{ id: string }>
-  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
-  readonly onEventProposed?: (proposal: MockProposal) => void
-  readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
-  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly inlineDayPreview?: boolean
   readonly onTitleGenerated?: (title: string) => void
   readonly signupDeal?: { readonly label: string; readonly tokens: number } | null
   readonly awaitingReply?: boolean
+  readonly showStarters?: boolean
 }
 
 const PROPOSAL_A: MockProposal = {
@@ -78,18 +73,16 @@ vi.mock('@/components/chat/chat-surface', () => ({
     initialTokenBalance,
     prefill,
     onEnsureConversation,
-    onEventProposed,
-    onEventResolved,
-    onEventSending,
-    onHabitProposed,
     inlineDayPreview,
     onTitleGenerated,
     signupDeal,
     awaitingReply,
+    showStarters,
   }: MockChatSurfaceProps) => {
     // Like the real surface, the balance is seeded from the first render only.
     const [seededBalance] = React.useState(initialTokenBalance)
-    React.useEffect(() => {
+    // A layout effect: a passive one can run after a test has already read the count.
+    React.useLayoutEffect(() => {
       chatSurfaceMountCount += 1
     }, [])
     return (
@@ -101,19 +94,20 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <span data-testid="cs-prefill">{prefill ?? 'none'}</span>
         <span data-testid="cs-inline-preview">{String(inlineDayPreview)}</span>
         <span data-testid="cs-signup-deal">{signupDeal ? signupDeal.label : 'none'}</span>
+        <span data-testid="cs-starters">{String(showStarters)}</span>
         <span data-testid="cs-awaiting-reply">{String(awaitingReply)}</span>
         <button onClick={() => void onEnsureConversation?.()}>ensure</button>
-        <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
-        <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
-        <button onClick={() => onEventResolved?.('call-a', 'confirmed')}>resolve-a</button>
-        <button onClick={() => onEventSending?.('call-a')}>send-a</button>
-        <button onClick={() => onHabitProposed?.(HABIT)}>propose-habit</button>
-        <button onClick={() => onEventResolved?.('call-h', 'confirmed')}>confirm-habit</button>
-        <button onClick={() => onEventResolved?.('call-h', 'denied')}>deny-habit</button>
+        <button onClick={() => keepOpenCard(conversation!.id, PROPOSAL_A)}>propose-a</button>
+        <button onClick={() => keepOpenCard(conversation!.id, PROPOSAL_B)}>propose-b</button>
+        <button onClick={() => closeCard(conversation!.id, 'call-a')}>resolve-a</button>
+        <button onClick={() => keepOpenCard(conversation!.id, HABIT)}>propose-habit</button>
+        <button onClick={() => closeCard(conversation!.id, 'call-h')}>decide-habit</button>
         <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
         {prefill === 'decoy' && <textarea aria-label="Not the composer" />}
-        {seededBalance > 0 && <textarea aria-label="Message Cy" />}
+        {seededBalance > 0 && (
+          <textarea aria-label="Message Cy" defaultValue={prefill === 'decoy' ? '' : prefill} />
+        )}
       </div>
     )
   },
@@ -131,7 +125,6 @@ vi.mock('@/lib/ui', async (importOriginal) => {
         {children}
       </button>
     ),
-    Spinner: () => <div data-testid="popup-spinner">loading</div>,
   }
 })
 
@@ -199,6 +192,17 @@ function openFab(): void {
   fireEvent.click(screen.getByRole('button', { name: 'Open Cy' }))
 }
 
+/** The chat is on screen and its effects have run: the last of them takes focus. */
+async function composerFocused(): Promise<void> {
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus())
+}
+
+afterEach(() => {
+  for (const id of ['conv-1', 'conv-new']) {
+    openCards(id).forEach(({ toolCallId }) => closeCard(id, toolCallId))
+  }
+})
+
 describe('ChatPopup', () => {
   beforeEach(() => {
     mockPathname = '/dashboard'
@@ -214,6 +218,140 @@ describe('ChatPopup', () => {
     noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
     window.localStorage.clear()
     window.sessionStorage.clear()
+  })
+
+  describe('a conversation deleted elsewhere on the page', () => {
+    const SHOWN = { id: 'conv-1', title: 'Trip plan', model: 'sonnet', replyPending: false }
+
+    beforeEach(() => {
+      getLatestConversationMock.mockResolvedValue(SHOWN)
+      getConversationMessagesActionMock.mockResolvedValue([{ id: 'm1' }, { id: 'm2' }])
+    })
+
+    async function openShowingIt(): Promise<void> {
+      openFab()
+      await composerFocused()
+    }
+
+    function deleteElsewhere(id: string): void {
+      act(() => announceConversationDeleted(id))
+    }
+
+    function expectNewChat(): void {
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('0')
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+    }
+
+    it('goes to the empty new chat when the shown conversation is deleted', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(screen.getByTestId('cs-prefill')).toHaveTextContent('none')
+      expect(chatSurfaceMountCount).toBe(2)
+    })
+
+    it('keeps the typed draft for the new chat', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      fireEvent.change(screen.getByRole('textbox', { name: 'Message Cy' }), {
+        target: { value: 'move the made-up picnic' },
+      })
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(screen.getByTestId('cs-prefill')).toHaveTextContent('move the made-up picnic')
+    })
+
+    it('leaves focus where the delete was made', async () => {
+      render(
+        <>
+          <button>elsewhere</button>
+          <ChatPopup />
+        </>,
+      )
+      await openShowingIt()
+      const elsewhere = screen.getByRole('button', { name: 'elsewhere' })
+      elsewhere.focus()
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(elsewhere).toHaveFocus()
+      // Only that remount is left alone: a New chat takes focus as before.
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
+    })
+
+    it('keeps the person typing when the delete lands mid-sentence', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      composer.focus()
+      fireEvent.change(composer, { target: { value: 'half a sen' } })
+      // The DOM of these tests puts the caret at the end by itself; a browser does not.
+      const setCaret = vi.spyOn(HTMLTextAreaElement.prototype, 'setSelectionRange')
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      const next = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Cy' })
+      expect(next).not.toBe(composer)
+      expect(next).toHaveFocus()
+      const end = 'half a sen'.length
+      expect(setCaret).toHaveBeenCalledExactlyOnceWith(end, end)
+      expect(setCaret.mock.contexts).toEqual([next])
+      setCaret.mockRestore()
+    })
+
+    it('keeps a prefill, and takes focus, when the delete lands while the popup loads', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      getLatestConversationMock.mockReturnValue(new Promise(() => undefined))
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('open-chat', { detail: { prefill: 'Move the made-up picnic' } }),
+        )
+      })
+      expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
+      deleteElsewhere('conv-1')
+      expectNewChat()
+      expect(screen.getByTestId('cs-prefill')).toHaveTextContent('Move the made-up picnic')
+      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
+    })
+
+    it('leaves a popup on another conversation untouched', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      deleteElsewhere('conv-9')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('conv-1')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('2')
+      expect(chatSurfaceMountCount).toBe(1)
+    })
+
+    it('forgets it while closed, and takes focus when opened again', async () => {
+      render(<ChatPopup />)
+      await openShowingIt()
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      deleteElsewhere('conv-1')
+      // A reopen whose read fails shows what the popup still holds.
+      getLatestConversationMock.mockRejectedValue(SIGNED_OUT)
+      openFab()
+      await composerFocused()
+      expectNewChat()
+    })
+
+    it('does not show it when a load that read it before the delete lands after', async () => {
+      let land: (messages: readonly { id: string }[]) => void = () => {}
+      getConversationMessagesActionMock.mockReturnValue(
+        new Promise((resolve) => {
+          land = resolve
+        }),
+      )
+      render(<ChatPopup />)
+      openFab()
+      await waitFor(() => expect(getConversationMessagesActionMock).toHaveBeenCalled())
+      deleteElsewhere('conv-1')
+      await act(async () => land([{ id: 'm1' }]))
+      expectNewChat()
+    })
   })
 
   describe('route guard', () => {
@@ -361,6 +499,62 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
     })
 
+    // The panel stands on the raised fills; the library gives its header row and
+    // its Close button no class of their own, so the panel's class reaches them.
+    it('raises the panel to the surface fill and its header bar one step above', async () => {
+      render(<ChatPopup />)
+      openFab()
+      const panel = await screen.findByTestId('chat-popup-panel')
+      expect(panel).toHaveClass(
+        'bg-surface',
+        '[&>div:first-child]:bg-surface-raised',
+        // The panel does not clip, so the bar follows its rounded corners.
+        '[&>div:first-child]:rounded-t-[inherit]',
+        // Room between the 32px buttons' 44px tap areas with a mouse from md.
+        'md:not-pointer-coarse:[&>div:first-child>div:last-child]:gap-2.5',
+        // Close's library hover is the bar's own fill, and its box is 36px.
+        '[&>div:first-child>div:last-child>button:last-child]:hover:bg-accent',
+        '[&>div:first-child>div:last-child>button:last-child]:after:size-11',
+      )
+      expect(panel).not.toHaveClass('bg-background')
+      const header = panel.firstElementChild as HTMLElement
+      expect(header).toContainElement(screen.getByTestId('chat-popup-title'))
+      expect(header.lastElementChild).toContainElement(
+        screen.getByRole('button', { name: 'Close panel' }),
+      )
+      expect(header.lastElementChild?.lastElementChild).toBe(
+        screen.getByRole('button', { name: 'Close panel' }),
+      )
+      await screen.findByTestId('chat-surface')
+    })
+
+    it('hides the header avatar below sm, where the title needs the room', async () => {
+      render(<ChatPopup />)
+      openFab()
+      const panel = await screen.findByTestId('chat-popup-panel')
+      expect(panel.querySelector('[aria-hidden="true"]:has(img)')).toHaveClass('max-sm:hidden')
+      await screen.findByTestId('chat-surface')
+    })
+
+    it.each(['New chat', 'Expand to full chat'])(
+      'names the icon-only %s button in a tooltip on hover',
+      async (name) => {
+        const user = userEvent.setup()
+        render(<ChatPopup />)
+        openFab()
+        await screen.findByTestId('chat-surface')
+        await user.hover(screen.getByRole('button', { name }))
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(name)
+      },
+    )
+
+    it('asks for the starter prompts, which only the popup shows', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('cs-starters')).toHaveTextContent('true')
+    })
+
     it('shows the full title in a tooltip on hover, since a long one is clamped', async () => {
       const longTitle = 'Planning the week around the marathon and the move across town'
       getLatestConversationMock.mockResolvedValue({ id: 'c1', title: longTitle, model: 'sonnet' })
@@ -392,15 +586,15 @@ describe('ChatPopup', () => {
       const newChat = screen.getByRole('button', { name: 'New chat' })
       expect(screen.getByTestId('popup-options-menu')).not.toContainElement(newChat)
       expect(screen.getAllByRole('button', { name: 'New chat' })).toHaveLength(1)
-      // Named for a pointer hover too; the icon itself is decorative.
-      expect(newChat).toHaveAttribute('title', 'New chat')
+      // Named by the tooltip, never doubled by a native title; the icon is decorative.
+      expect(newChat).not.toHaveAttribute('title')
       expect(newChat.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
       // It comes before the options menu, so the header reads New chat, options, Expand, Close.
       const order = newChat.compareDocumentPosition(screen.getByTestId('popup-options-menu'))
       expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
-    it('draws New chat as a 32px button with a 40px tap, and a 44px box on a touch screen', async () => {
+    it('draws New chat as a 32px button with a 44px tap, and a 44px box on a touch screen', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
@@ -408,7 +602,7 @@ describe('ChatPopup', () => {
         'h-8',
         'w-8',
         'pointer-coarse:size-11',
-        ...HIT_AREA_CLASS.split(' '),
+        ...HIT_AREA_44_CLASS.split(' '),
       )
     })
 
@@ -423,7 +617,7 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
     })
 
-    it('draws Expand as a 32px button with a 40px tap from md up, and 44px below md', async () => {
+    it('draws Expand as a 32px button with a 44px tap from md up, and 44px below md', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
@@ -431,7 +625,7 @@ describe('ChatPopup', () => {
         'h-8',
         'w-8',
         'max-md:size-11',
-        ...HIT_AREA_CLASS.split(' '),
+        ...HIT_AREA_44_CLASS.split(' '),
       )
     })
 
@@ -1044,7 +1238,7 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('new-conv')
     })
 
-    it('keeps the spinner up when a load from before a reopen lands before the newer one', async () => {
+    it('keeps the loading state up when a load from before a reopen lands before the newer one', async () => {
       const deliverOld = deferLatest()
       render(<ChatPopup />)
       openFab()
@@ -1054,7 +1248,7 @@ describe('ChatPopup', () => {
       await act(async () => {
         deliverOld(null)
       })
-      expect(screen.getByTestId('popup-spinner')).toBeInTheDocument()
+      expect(screen.getByText('Loading chat')).toBeInTheDocument()
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
       await act(async () => {
         deliverNew(null)
@@ -1185,86 +1379,22 @@ describe('ChatPopup', () => {
       expect(window.sessionStorage.getItem(KEY_CONV_1)).toBeNull()
     })
 
-    it('carries an undecided habit with its series id', async () => {
+    it('carries an undecided habit with its series id, beside an event', async () => {
       await openWithConversation()
+      fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
       fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
       fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
       await waitFor(() => expect(pushMock).toHaveBeenCalled())
-      expect(readPendingHabits('conv-1')).toEqual([HABIT])
+      expect(readPendingProposals('conv-1')).toEqual([PROPOSAL_A, HABIT])
     })
 
-    it.each(['confirm-habit', 'deny-habit'])('does not carry a habit after %s', async (answer) => {
+    it('does not carry a habit decided before expand', async () => {
       await openWithConversation()
       fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
-      fireEvent.click(screen.getByRole('button', { name: answer }))
+      fireEvent.click(screen.getByRole('button', { name: 'decide-habit' }))
       fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
       await waitFor(() => expect(pushMock).toHaveBeenCalled())
-      expect(readPendingHabits('conv-1')).toEqual([])
-    })
-
-    // /chat takes a decided card out of storage; the popup must not put it back.
-    it('keeps no copy of its own: a second Expand does not bring back a decided card', async () => {
-      await openWithConversation()
-      fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
-      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
-      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
-      await waitFor(() => expect(pushMock).toHaveBeenCalledTimes(1))
-      expect(readPendingHabits('conv-1')).toEqual([HABIT])
-      window.sessionStorage.clear()
-
-      openFab()
-      fireEvent.click(await screen.findByRole('button', { name: 'Expand to full chat' }))
-      await waitFor(() => expect(pushMock).toHaveBeenCalledTimes(2))
-      expect(window.sessionStorage).toHaveLength(0)
-    })
-
-    it('keeps the cards of a chat just started under the conversation it made', async () => {
-      render(<ChatPopup />)
-      openFab()
-      fireEvent.click(await screen.findByRole('button', { name: 'ensure' }))
-      await waitFor(() =>
-        expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('new-conv'),
-      )
-      fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
-      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
-      expect(readPendingProposals('new-conv')).toEqual([PROPOSAL_A])
-      expect(readPendingHabits('new-conv')).toEqual([HABIT])
-    })
-
-    it('keeps nothing while there is no conversation to keep it under', async () => {
-      render(<ChatPopup />)
-      openFab()
-      await screen.findByTestId('chat-surface')
-      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
-      for (const name of ['propose-a', 'propose-habit', 'send-a', 'resolve-a']) {
-        fireEvent.click(screen.getByRole('button', { name }))
-      }
-      expect(window.sessionStorage).toHaveLength(0)
-    })
-
-    it('leaves an undecided habit with its own conversation on New chat', async () => {
-      await openWithConversation()
-      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
-      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
-      await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/chat/new-conv'))
-      expect(readPendingHabits('new-conv')).toEqual([])
-      expect(readPendingHabits('conv-1')).toEqual([HABIT])
-    })
-
-    it('leaves an undecided event with its own conversation on New chat', async () => {
-      await openWithConversation()
-
-      fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
-      // New chat drops the conversation; expand lazily creates 'new-conv'.
-      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
-
-      await waitFor(() => {
-        expect(pushMock).toHaveBeenCalledWith('/chat/new-conv')
-      })
-      expect(readPendingProposals('new-conv')).toEqual([])
-      expect(readPendingProposals('conv-1')).toEqual([PROPOSAL_A])
+      expect(readPendingProposals('conv-1')).toEqual([])
     })
   })
 
@@ -1327,14 +1457,25 @@ describe('ChatPopup', () => {
       await waitFor(() => expect(composer()).toHaveFocus())
     })
 
-    it('focuses a control inside the panel when there is no composer (no tokens left)', async () => {
+    it('focuses Close, which opens no tooltip, when there is no composer (no tokens left)', async () => {
       getTokenBalanceActionMock.mockResolvedValue(0)
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
       expect(screen.queryByRole('textbox', { name: 'Message Cy' })).not.toBeInTheDocument()
-      const panel = screen.getByTestId('chat-popup-panel')
-      await waitFor(() => expect(panel).toContainElement(document.activeElement as HTMLElement))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Close panel' })).toHaveFocus())
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    })
+
+    it('leaves focus on New chat when there is no composer, so a second press closes nothing', async () => {
+      getTokenBalanceActionMock.mockResolvedValue(0)
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      const newChat = screen.getByRole('button', { name: 'New chat' })
+      newChat.focus()
+      fireEvent.click(newChat)
+      expect(newChat).toHaveFocus()
     })
 
     it('returns focus to the fab when the panel is closed with its close button', async () => {
@@ -1628,7 +1769,7 @@ describe('ChatPopup', () => {
   })
 
   describe('loading state', () => {
-    it('shows a spinner while fetching and hides it once loaded', async () => {
+    it('shows a chat-shaped skeleton while fetching and hides it once loaded', async () => {
       let resolveLatest: (value: null) => void = () => {}
       getLatestConversationMock.mockReturnValue(
         new Promise<null>((resolve) => {
@@ -1639,7 +1780,7 @@ describe('ChatPopup', () => {
       render(<ChatPopup />)
       openFab()
 
-      expect(screen.getByTestId('popup-spinner')).toBeInTheDocument()
+      expect(screen.getByText('Loading chat')).toBeInTheDocument()
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
 
       await act(async () => {
@@ -1647,7 +1788,7 @@ describe('ChatPopup', () => {
       })
 
       await waitFor(() => {
-        expect(screen.queryByTestId('popup-spinner')).not.toBeInTheDocument()
+        expect(screen.queryByText('Loading chat')).not.toBeInTheDocument()
       })
       expect(screen.getByTestId('chat-surface')).toBeInTheDocument()
     })

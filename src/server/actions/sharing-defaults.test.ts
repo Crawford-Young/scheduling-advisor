@@ -9,7 +9,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
 const mockInsertValues = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockInsertReturning }),
+  vi.fn().mockReturnValue({
+    returning: mockInsertReturning,
+    onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+  }),
 )
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 
@@ -91,7 +94,10 @@ beforeEach(() => {
   mockSelectWhere.mockReturnValue({ limit: mockSelectLimit })
   mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
   mockSelect.mockReturnValue({ from: mockSelectFrom })
-  mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
+  mockInsertValues.mockReturnValue({
+    returning: mockInsertReturning,
+    onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+  })
   mockInsert.mockReturnValue({ values: mockInsertValues })
   mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
   mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
@@ -155,7 +161,10 @@ describe('createEvent — sharing defaults', () => {
       descriptionVisible: true,
     })
     vi.clearAllMocks()
-    mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
+    mockInsertValues.mockReturnValue({
+      returning: mockInsertReturning,
+      onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+    })
     mockInsert.mockReturnValue({ values: mockInsertValues })
     prefs('friends', false)
     await createEvent({ title: 'Lunch', locationVisible: true })

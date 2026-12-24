@@ -30,6 +30,7 @@ import {
   TIME_GAP_ERROR,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
@@ -142,6 +143,9 @@ function fitsOneWeekday(edit: SeriesScopeEdit, row: AppCalendarEvent, zone: stri
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
+/** The stored time an edit dialog opened over, in the form's own field names. */
+type OpeningTime = Pick<EventFormValues, 'startAt' | 'endAt' | 'allDay'>
+
 interface AppCalendarEvent {
   readonly id: string
   readonly title: string
@@ -248,6 +252,17 @@ function toEventFormValues(
     tracked: persisted?.tracked,
     remindMinutesBefore: persisted?.remindMinutesBefore,
   }
+}
+
+/**
+ * The library's popover hands its Edit over with what was typed there, which is
+ * stored nowhere yet. True when that differs from the stored event.
+ */
+function popoverEdited(e: LibraryCalendarEvent, stored: AppCalendarEvent, seed: EditSeed): boolean {
+  const words = (event: LibraryCalendarEvent): string =>
+    JSON.stringify([event.title, event.color, event.location || null, event.description || null])
+  const retimed = editTimeFields(toEventFormValues(e, stored, seed), false, stored)
+  return words(e) !== words(toLibraryEvent(stored)) || Object.keys(retimed).length > 0
 }
 
 // ─── CalendarClient ───────────────────────────────────────────────────────────
@@ -365,6 +380,9 @@ const MONTH_FILL_CLASS = cn(
   '[&>[role=grid]>[role=row]:not(:first-child)]:basis-0',
 )
 
+/** The Add menu trigger's name, and its tooltip while the word is not shown. */
+const ADD_LABEL = 'Add'
+
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
 
@@ -467,13 +485,21 @@ export function CalendarClient({
   // `fixed: false` never lifts updateEvent's fixed guard on an event fixed since
   // then (#945), and sharing saved elsewhere since then stands.
   const [editSeed, setEditSeed] = useState<EditSeed>(() => openingSeed(undefined))
+  // The stored row's time as the edit dialog opened, which can differ from the
+  // one it shows: the popover's own Save may have moved that one already.
+  const [editStoredTime, setEditStoredTime] = useState<OpeningTime | null>(null)
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
+  // The edit dialog opened on something typed that is stored nowhere: that
+  // draft, or what the popover changed before it (`popoverEdited`).
+  const [editOpenedUnsaved, setEditOpenedUnsaved] = useState(false)
   // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
   const [newEventDefaults, setNewEventDefaults] = useState<Partial<EventFormValues> | null>(null)
+  // Those seeds are a draft kept from an older build's save (#49).
+  const [newEventKept, setNewEventKept] = useState(false)
   // Controlled create-popover reopen (0.25.0): a non-null `request` re-opens the
   // library's create popover at `slot`, seeded from `draft` — the "duplicate
   // from event" flow. The library opens on the non-null transition; a
@@ -604,6 +630,16 @@ export function CalendarClient({
     }
   }
 
+  // A row not stored here yet has no stored time: the dialog's own stands in.
+  function openingTime(persisted: AppCalendarEvent | undefined): OpeningTime | null {
+    if (persisted === undefined) return null
+    return {
+      startAt: persisted.start,
+      endAt: persisted.end,
+      allDay: persisted.allDay ?? false,
+    }
+  }
+
   // The library popover's Edit action fires onEventEdit; the app opens its own
   // EventFormDialog seeded from the event. An event carrying `recurrenceDays`
   // is the library's Shift-press "recurrence select" (cybond-specs#26), which
@@ -616,7 +652,11 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
-    setEditSeed(openingSeed(events.find((e) => e.id === libEvent.id)))
+    const stored = events.find((e) => e.id === libEvent.id)
+    const seed = openingSeed(stored)
+    setEditSeed(seed)
+    setEditStoredTime(openingTime(stored))
+    setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored, seed))
     setEditDraft(null)
     setEditTarget(libEvent)
   }
@@ -735,7 +775,9 @@ export function CalendarClient({
       // Its own opening again, whatever dialog has opened since: what the person
       // changed is still a change on the next try.
       setEditSeed(seed)
+      setEditStoredTime(openingTime(persisted))
       setEditDraft(values)
+      setEditOpenedUnsaved(true)
       setEditTarget(target)
     }
     const seriesId = persisted?.seriesId ?? null
@@ -1034,8 +1076,10 @@ export function CalendarClient({
     const returnFocus = dialogReturnFocus.current
     const keepDraft = (): void => {
       dialogReturnFocus.current = returnFocus
+      setNewEventKept(true)
       setNewEventDefaults(values)
     }
+    setNewEventKept(false)
     setNewEventDefaults(null)
     if (values.recurrence) {
       persist(
@@ -1059,13 +1103,18 @@ export function CalendarClient({
     setNewEventDefaults(newEventValues())
   }
 
-  // The Add trigger that opened the menu (two mount on a phone, one hidden),
-  // and the one a dialog opened from that menu hands focus back to on close:
-  // its menu item is gone by then and the dialog has no trigger of its own.
+  // The Add trigger that opened the menu, and the one a dialog opened from that
+  // menu hands focus back to on close: its menu item is gone by then and the
+  // dialog has no trigger of its own.
   const addTrigger = React.useRef<HTMLElement | null>(null)
   const dialogReturnFocus = React.useRef<HTMLElement | null>(null)
   function rememberAddTrigger(event: React.SyntheticEvent<HTMLElement>): void {
     addTrigger.current = event.currentTarget
+  }
+  // The hidden word is `display: none`, so it has no width.
+  const addWordRef = React.useRef<HTMLSpanElement>(null)
+  function isAddWordShown(): boolean {
+    return (addWordRef.current?.offsetWidth ?? 0) > 0
   }
   function openFromAddMenu(values: Partial<EventFormValues>): void {
     dialogReturnFocus.current = addTrigger.current
@@ -1078,7 +1127,9 @@ export function CalendarClient({
   }, [newEventDefaults])
 
   function handleNewEventOpenChange(open: boolean): void {
-    if (!open) setNewEventDefaults(null)
+    if (open) return
+    setNewEventKept(false)
+    setNewEventDefaults(null)
   }
 
   // A createRequest-opened (Duplicate) popover dismissed WITHOUT submit: clear
@@ -1281,21 +1332,25 @@ export function CalendarClient({
   // (axe aria-hidden-focus).
   const addMenu = (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          size="icon"
-          // The word joins the icon once the header has room (53rem, the
-          // navigator's widest tier); the name is that word at every width.
-          className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
-          aria-label="Add"
-          onPointerDown={rememberAddTrigger}
-          onKeyDown={rememberAddTrigger}
-        >
-          <Plus className="size-5" aria-hidden="true" />
-          <span className="@max-[53rem]:hidden">Add</span>
-        </Button>
-      </DropdownMenuTrigger>
+      <IconTooltip label={ADD_LABEL} isRedundant={isAddWordShown}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="icon"
+            // The word joins the icon once the header has room (53rem, the
+            // navigator's widest tier); the name is that word at every width.
+            className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
+            aria-label={ADD_LABEL}
+            onPointerDown={rememberAddTrigger}
+            onKeyDown={rememberAddTrigger}
+          >
+            <Plus className="size-5" aria-hidden="true" />
+            <span ref={addWordRef} className="@max-[53rem]:hidden">
+              {ADD_LABEL}
+            </span>
+          </Button>
+        </DropdownMenuTrigger>
+      </IconTooltip>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
           Event
@@ -1316,11 +1371,13 @@ export function CalendarClient({
       ? undefined
       : (name: string): Promise<SaveTemplateResult> =>
           saveEventAsTemplate({ eventId: editedEvent.id, name })
+  const editOpening =
+    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
   // What the edit dialog compares with: the stored event and what the dialog
   // opened with, even under a kept draft (#49), so a resubmitted draft still
-  // sends its details and Fixed.
-  const editBaseline =
-    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
+  // sends its details and Fixed. The time is the stored one, so the dialog holds
+  // a move made in the popover to its rules.
+  const editBaseline = editOpening && { ...editOpening, ...editStoredTime }
 
   return (
     <>
@@ -1385,8 +1442,9 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={{ ...editBaseline, ...editDraft }}
+          initialValues={{ ...editOpening, ...editDraft }}
           baselineValues={editBaseline}
+          openedUnsaved={editOpenedUnsaved}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}
@@ -1412,6 +1470,7 @@ export function CalendarClient({
           mode="create"
           onOpenChange={handleNewEventOpenChange}
           initialValues={newEventDefaults}
+          openedUnsaved={newEventKept}
           onSubmit={handleNewEventSubmit}
           isPending={isPending}
           use24h={use24h}

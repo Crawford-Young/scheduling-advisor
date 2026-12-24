@@ -8,6 +8,7 @@ import {
 } from '@/lib/chat/habit-proposal'
 import { proposeMeasureEntryInputSchema } from '@/lib/chat/measure-proposal'
 import { MAX_PROPOSED_CHANGES, proposedRefCount } from '@/lib/chat/change-proposal'
+import { badTimeMessage, isCalendarDate, isEndTime, isStartTime } from '@/lib/chat/proposal-date'
 import { dayOfWeekSchema } from '@/lib/chat/weekdays'
 import { MAX_DESCRIPTION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { weeklyTargetSchema } from '@/lib/schemas/tracking'
@@ -321,13 +322,26 @@ export const CHAT_TOOL_DEFINITIONS = {
   },
   proposeEvent: {
     description:
-      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction. A new habit goes to proposeHabit, except a monthly one, one week only or a set number of days: those come here. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. For a repeat, `date` is the first occurrence still to come. To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
+      'Propose a calendar event for user approval. Use this for a one-off, a commitment at a set time (class, meeting, appointment, shift), repeating or not, or a plain block of time, never proposeAction. A new habit goes to proposeHabit, except a monthly one, one week only or a set number of days: those come here. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. For a repeat, `date` is the first occurrence still to come. An event that ends at midnight uses end "24:00". To build the event from one of the user\'s templates, pass its id from getTemplates as `templateId`: the event gets that template\'s detail blocks and colour. An error means no card was shown.',
     inputSchema: z
       .object({
         title: z.string().min(1),
-        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        start: z.string().regex(/^\d{2}:\d{2}$/),
-        end: z.string().regex(/^\d{2}:\d{2}$/),
+        // A day the calendar lacks (Feb 30) would roll over on the card and save on another day.
+        date: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .refine(isCalendarDate, {
+            error: (issue) =>
+              `${String(issue.input)} is not a day on the calendar. Pick a date that exists.`,
+          }),
+        start: z
+          .string()
+          .regex(/^\d{2}:\d{2}$/)
+          .refine(isStartTime, { error: (issue) => badTimeMessage(String(issue.input)) }),
+        end: z
+          .string()
+          .regex(/^\d{2}:\d{2}$/)
+          .refine(isEndTime, { error: (issue) => badTimeMessage(String(issue.input)) }),
         description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
         recurrence: z.enum(['daily', 'weekly', 'monthly']).optional(),
         recurrenceDays: z

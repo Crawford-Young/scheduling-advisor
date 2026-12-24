@@ -37,6 +37,12 @@ export const CARD_LINE_PREFIXES = [
   CONFIRMED_SIGNAL_PREFIX,
   DENY_SIGNAL,
 ] as const
+
+/** Whether a user turn's text is a line a card sent, not typed words. */
+export function isCardLine(text: string): boolean {
+  return CARD_LINE_PREFIXES.some((prefix) => text.startsWith(prefix))
+}
+
 const RECURRING_NOTE = ' (recurring)'
 const SUMMARY_PART_SEPARATOR = ' · '
 const CLIPPED_MARK = '…'

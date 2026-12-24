@@ -172,6 +172,8 @@ export interface EventProposal {
   readonly details?: readonly DetailBlock[]
   readonly color?: string | null
   readonly templateName?: string
+  /** The id its event or series is made under: a Confirm sent again meets the first one's row. */
+  readonly createId?: string
 }
 
 /** The calendar row created when an event proposal is confirmed. */
@@ -184,6 +186,8 @@ export interface CreatedEvent {
 
 interface ProposeEventResultProps {
   readonly toolCallId: string
+  /** Set for a card carried from an earlier surface: the id its first Confirm was sent under. */
+  readonly createId?: string
   readonly result: {
     readonly title: string
     readonly date: string
@@ -204,7 +208,6 @@ interface ProposeEventResultProps {
     outcome: 'confirmed' | 'denied',
     created?: CreatedEvent,
   ) => void
-  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   // Popup-only: slot a DayProposalPreview under the card so the proposal is seen
   // in the context of the day. The full-page surface renders its own right-panel
   // preview instead, so it leaves this unset.
@@ -225,10 +228,10 @@ interface ProposeEventResultProps {
 export function ProposeEventResult({
   toolCallId,
   result,
+  createId: carriedId,
   append,
   onEventProposed,
   onEventResolved,
-  onEventSending,
   inlineDayPreview,
 }: ProposeEventResultProps): React.JSX.Element {
   const {
@@ -244,6 +247,7 @@ export function ProposeEventResult({
     color,
     templateName,
   } = result
+  const [createId] = React.useState(() => carriedId ?? crypto.randomUUID())
   const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>('ghost')
   const { range: dayRange, lookup: dayLookup } = useDayEvents(date)
   React.useEffect(() => {
@@ -260,12 +264,14 @@ export function ProposeEventResult({
       details,
       color,
       templateName,
+      createId,
     })
     // Fire once on mount with the proposal identity; deps intentionally omitted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return (
     <EventProposalCard
+      createId={createId}
       title={title}
       date={date}
       start={start}
@@ -288,7 +294,6 @@ export function ProposeEventResult({
         setPreviewState('removed')
         onEventResolved?.(toolCallId, 'denied')
       }}
-      onSending={() => onEventSending?.(toolCallId)}
       preview={
         inlineDayPreview && dayLookup.status === 'ready' ? (
           <DayProposalPreview
@@ -393,7 +398,7 @@ function ProposeActionResult({
         return 'done'
       }}
       onDeny={(reason: string) => {
-        append?.({ role: 'user', content: denyLine(summary, reason) })
+        append?.({ role: 'user', content: denyLine(summary, reason), reason })
       }}
     />
   )
@@ -463,7 +468,6 @@ export interface ToolResultRendererProps {
     outcome: 'confirmed' | 'denied',
     created?: CreatedEvent,
   ) => void
-  readonly onEventSending?: (toolCallId: string) => (() => void) | undefined
   readonly inlineDayPreview?: boolean
 }
 
@@ -475,7 +479,6 @@ export function ToolResultRenderer({
   onHabitProposed,
   onEventProposed,
   onEventResolved,
-  onEventSending,
   inlineDayPreview,
 }: ToolResultRendererProps): React.JSX.Element | null {
   if (toolInvocation.toolName === MEASURE_PROPOSAL_TOOL_NAME) {
@@ -544,7 +547,6 @@ export function ToolResultRenderer({
         append={append}
         onEventProposed={onEventProposed}
         onEventResolved={onEventResolved}
-        onEventSending={onEventSending}
         inlineDayPreview={inlineDayPreview}
       />
     )

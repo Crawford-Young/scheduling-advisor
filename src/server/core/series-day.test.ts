@@ -29,6 +29,8 @@ vi.mock('@/server/google-import/skip-slots', async () => {
   const { sql } = await import('drizzle-orm')
   return {
     importedSkipSlots: vi.fn(async () => new Map()),
+    importedFixedRows: vi.fn(async () => []),
+    importedAllDaySpans: vi.fn(async () => new Map()),
     linkedStartsAfter: vi.fn(async () => new Set()),
     notLinked: () => sql.raw('not linked'),
     linked: () => sql.raw('linked'),
@@ -513,6 +515,24 @@ describe('updateSeriesDayFor: a time change', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
+  it('locks the upcoming rows of every weekday in id order before it removes that weekday’s', async () => {
+    vi.mocked(planSeriesGeneration).mockResolvedValue({
+      rows: [{ userId: USER, title: 'Gym', startAt: new Date('2026-01-19T09:00:00.000Z') }],
+      generatedThrough: PLANNED_MARK,
+    })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+    const check = proxy.calls.find((call) => call.sql.startsWith('select 1 / (count(*)'))!
+    const [columns, locked] = shape(check.sql).split(' from "events" where ')
+    // Which rows count is read on the row as locked, not in the WHERE that picks them.
+    expect(columns).toContain(` and ${ON_WEEKDAY}) as "changed"`)
+    expect(locked).not.toContain('extract(dow')
+    expect(locked).toMatch(/ order by "events"\."id" asc for update\) "standing"$/)
+    const deleted = writes().find((call) => call.sql.startsWith('delete'))!
+    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY}`)
+  })
+
   it('a new length is the wall-clock minutes from the new start', async () => {
     await updateSeriesDayFor(USER, {
       eventId: EVENT,
@@ -685,9 +705,10 @@ describe('updateSeriesDayFor: a time change', () => {
       startAt: new Date(at),
       endAt: new Date(Date.parse(at) + SLOT_MS),
     }))
-    /** The edited row's own UPDATE: its new times, the reminder re-armed, then the fill. */
+    /** The edited row's own UPDATE: its new times, the reminder re-armed if the start changed, then the fill. */
     const EDITED_UPDATE = [
-      'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" = ?,',
+      'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" =',
+      ' case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end,',
       ' "updated_at" = ? where ("events"."id" = ? and "events"."user_id" = ?',
       ' and "events"."series_id" = ?)',
     ].join('')
@@ -766,7 +787,7 @@ describe('updateSeriesDayFor: a time change', () => {
         'Legs',
         MOVED.startAt,
         MOVED.endAt,
-        null,
+        new Date(MOVED.startAt),
         NOW.toISOString(),
         EVENT,
         USER,

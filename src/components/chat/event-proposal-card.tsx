@@ -19,8 +19,7 @@ import {
   type SeriesSlotFields,
 } from '@/components/chat/proposal-series'
 import { eventCardSummary } from '@/lib/chat/card-signal'
-import { isStaleBuildError } from '@/lib/action-error-notice'
-import { isSignedOutActionError } from '@/lib/login-callback'
+import { skippedProposalTime } from '@/lib/chat/proposal-date'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence and append types from the card.
@@ -147,17 +146,12 @@ function buildSeriesInput(input: RecurringProposalInput, durationMin: number): S
   }
 }
 
-/**
- * Whether a throw proves that the create never ran, so no event can exist: the
- * proxy refused the call because the session has ended (both actions return
- * their own `Unauthorized`, they never throw it), or the server did not find
- * the action, which Next says only from its lookup before running one.
- */
-function neverRan(error: unknown): boolean {
-  return isSignedOutActionError(error) || isStaleBuildError(error)
-}
-
 export interface EventProposalCardProps {
+  /**
+   * The id the event or series is made under, the same on every press: a create
+   * whose answer was lost then meets its own row instead of adding a second one.
+   */
+  readonly createId: string
   readonly title: string
   readonly date: string
   readonly start: string
@@ -183,8 +177,6 @@ export interface EventProposalCardProps {
     end: string
   }) => void
   readonly onDenied: (reason: string) => void
-  /** Called as Confirm or Retry is sent; what it returns runs only if no event was made for sure. */
-  readonly onSending?: () => (() => void) | undefined
   readonly append?: (message: ChatAppendMessage) => void
   readonly preview?: React.ReactNode // Task 8 slots DayProposalPreview here (popup only)
   /** The proposal day's local range — the one `dayLookup` was fetched with. */
@@ -197,6 +189,7 @@ const NO_OVERLAPS: readonly DayEvent[] = []
 const CHECKING_DAY_TEXT = 'Checking your day…'
 
 export function EventProposalCard({
+  createId,
   title,
   date,
   start,
@@ -210,7 +203,6 @@ export function EventProposalCard({
   templateName,
   onConfirmed,
   onDenied,
-  onSending,
   append,
   preview,
   dayRange,
@@ -232,18 +224,19 @@ export function EventProposalCard({
     [dayLookup, dayRange, date, start, end],
   )
 
-  async function send(): Promise<
+  async function write(): Promise<
     Awaited<ReturnType<typeof createSeries>> | Awaited<ReturnType<typeof createEvent>>
   > {
-    // No recurrence → the plain single-event path (createEvent), byte-unchanged.
+    // No recurrence → the plain single-event path (createEvent).
     // A recurrence proposal now creates a REAL event series (createSeries) —
     // the sliding-window generation sweep materialises its occurrences server-
     // side; there is no more client-side occurrence fan-out. Neither payload
     // carries `visibility`: both actions fall back to the account default
     // (calendarPrefs.defaultVisibility) when it is omitted.
     if (recurrence) {
-      return createSeries(
-        buildSeriesInput(
+      return createSeries({
+        id: createId,
+        ...buildSeriesInput(
           {
             title,
             date,
@@ -257,9 +250,10 @@ export function EventProposalCard({
           // The typed wall-clock length: the built instants misread a gap (#628).
           minutesSinceMidnight(end) - minutesSinceMidnight(start),
         ),
-      )
+      })
     }
     return createEvent({
+      id: createId,
       title,
       startAt: localDateTime(date, start).toISOString(),
       endAt: localDateTime(date, end).toISOString(),
@@ -268,17 +262,13 @@ export function EventProposalCard({
     })
   }
 
-  async function write(): ReturnType<typeof send> {
-    const putBack = onSending?.()
-    try {
-      const result = await send()
-      if ('error' in result) putBack?.()
-      return result
-    } catch (error) {
-      // Any other throw is a lost answer: the event may exist, so it stays out.
-      if (neverRan(error)) putBack?.()
-      throw error
-    }
+  // A one-off time the spring change skips in this browser's zone: a create would land at the wrong time.
+  function skippedTimeRefusal(): string | null {
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const skipped = skippedProposalTime(browserZone, { date, start, end, recurrence })
+    return skipped === null
+      ? null
+      : `${skipped} doesn't exist on ${date} because the clocks change that night. Deny this and ask Cy for another time.`
   }
 
   function handleConfirmed({ id }: { readonly id: string }): void {
@@ -319,6 +309,7 @@ export function EventProposalCard({
       checkingText={CHECKING_DAY_TEXT}
       overlapWarning={fixedWarning(fixedOverlaps)}
       failureText="Couldn't create the event. Try again."
+      refusal={skippedTimeRefusal}
       write={write}
       onConfirmed={handleConfirmed}
       onDenied={onDenied}

@@ -436,6 +436,7 @@ describe('habit proposal card: deny', () => {
     expect(append).toHaveBeenCalledExactlyOnceWith({
       role: 'user',
       content: `[DENY] ${SUMMARY} reason: Three days is too many`,
+      reason: 'Three days is too many',
     })
     expect(screen.getByText('Declined')).toBeInTheDocument()
     expect(createSeriesMock).not.toHaveBeenCalled()

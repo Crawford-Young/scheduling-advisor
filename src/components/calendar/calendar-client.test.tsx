@@ -331,6 +331,7 @@ interface MockEventFormDialogProps {
   readonly onSubmit: (values: MockEventFormValues) => void
   readonly initialValues?: Partial<MockEventFormValues>
   readonly baselineValues?: Partial<MockEventFormValues>
+  readonly openedUnsaved?: boolean
   readonly use24h?: boolean
   readonly mode?: 'create' | 'edit'
   readonly defaultVisibility?: string
@@ -354,6 +355,18 @@ const STUB_EDIT_LIB_EVENT: MockLibEvent = {
   location: 'Gym',
   description: 'leg day',
   allDay: true,
+}
+
+// What the library's popover can change before its Save hands over to the sheet.
+// It sends the time to the minute, and no location or description as undefined.
+const POPOVER_EDITS: Readonly<Record<string, Partial<MockLibEvent>>> = {
+  nothing: { location: undefined, description: undefined },
+  title: { title: 'Typed in the popover' },
+  start: { start: '2026-01-06T09:30:00.000Z' },
+  end: { end: '2026-01-06T10:30:00.000Z' },
+  color: { color: 'green' },
+  location: { location: 'Typed place' },
+  description: { description: 'Typed words' },
 }
 
 // The FINISHED edit the app-owned EventFormDialog emits on Save.
@@ -833,6 +846,18 @@ vi.mock('@/lib/ui', () => {
         >
           trigger-edit-fixed
         </button>
+        {/* The popover's Edit then Save on evt-done, with one field typed over there. */}
+        {Object.entries(POPOVER_EDITS).map(([what, edit]) => (
+          <button
+            key={what}
+            type="button"
+            onClick={() =>
+              props.onEventEdit?.({ ...props.events!.find((e) => e.id === 'evt-done')!, ...edit })
+            }
+          >
+            {`trigger-popover-edit-${what}`}
+          </button>
+        ))}
         {/* Edits evt-locked exactly as the library delivers it (mapped from props). */}
         <button
           type="button"
@@ -1000,6 +1025,10 @@ vi.mock('@/lib/ui', () => {
         </button>
       )
     },
+    TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipContent: () => null,
     // A stateful stand-in for the Radix menu: the trigger toggles it, an item
     // fires onSelect and closes it.
     DropdownMenu: ({ children }: { children: React.ReactNode }) => {
@@ -1070,6 +1099,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-initial-repeat-on={(props.initialValues?.repeatOn ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
         data-baseline={JSON.stringify(props.baselineValues ?? null)}
+        data-opened-unsaved={String(props.openedUnsaved ?? '')}
         data-show-repeat-on={String(props.showRepeatOn ?? '')}
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
@@ -5349,6 +5379,61 @@ describe('CalendarClient — My templates', () => {
 
 // ── a tab on an older build (cybond-specs#49) ────────────────────────────────
 
+// The browser's Back asks before it closes a sheet opened over typed text (#799).
+describe('CalendarClient — a sheet that opens on something unsaved says so', () => {
+  beforeEach(resetMocks)
+
+  const openedUnsaved = async (): Promise<string | undefined> =>
+    (await screen.findByRole('dialog', { name: 'event-form' })).dataset.openedUnsaved
+
+  it.each(['title', 'start', 'end', 'color', 'location', 'description'])(
+    'a changed %s from the popover',
+    async (what) => {
+      const user = userEvent.setup()
+      renderClient()
+      await user.click(screen.getByRole('button', { name: `trigger-popover-edit-${what}` }))
+      expect(await openedUnsaved()).toBe('true')
+    },
+  )
+
+  it('not an event the popover left as stored, also right after a changed one', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-popover-edit-title' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-close' }))
+    await user.click(screen.getByRole('button', { name: 'trigger-popover-edit-nothing' }))
+    expect(await openedUnsaved()).toBe('false')
+  })
+
+  it('an edit kept from an older build', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-popover-edit-nothing' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    expect(await openedUnsaved()).toBe('true')
+  })
+
+  it('a new event kept from an older build, not the next new one', async () => {
+    createEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    const openNew = async (): Promise<void> => {
+      await user.click(screen.getByRole('button', { name: 'Add' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    }
+    await openNew()
+    expect(await openedUnsaved()).toBe('false')
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    expect(await openedUnsaved()).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    await openNew()
+    expect(await openedUnsaved()).toBe('false')
+  })
+})
+
 describe('CalendarClient — a save from an older build', () => {
   beforeEach(resetMocks)
 
@@ -5423,10 +5508,11 @@ describe('CalendarClient — a save from an older build', () => {
     const dialog = await findKeptDraft('edit')
     expect(dialog.dataset.initialFixed).toBe('false')
     expect(dialog.dataset.initialStart).toBe(STUB_UNFIXED_MOVED_VALUES.startAt)
+    // evt-locked as stored, not the time the popover handed over.
     expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({
       fixed: true,
-      startAt: STUB_EDIT_LIB_EVENT.start,
-      endAt: STUB_EDIT_LIB_EVENT.end,
+      startAt: '2026-01-06T20:00:00.000Z',
+      endAt: '2026-01-06T21:00:00.000Z',
     })
   })
 

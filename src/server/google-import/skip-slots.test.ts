@@ -14,6 +14,13 @@ const mockLinkWhere = vi.hoisted(() => vi.fn())
 const mockFrom = vi.hoisted(() =>
   vi.fn(() => ({ innerJoin: mockInnerJoin, leftJoin: mockLeftJoin, where: mockLinkWhere })),
 )
+const mockReleasedRows = vi.hoisted(() => vi.fn().mockResolvedValue([]))
+const mockReleasedOverrides = vi.hoisted(() => vi.fn().mockResolvedValue([]))
+vi.mock('./released-starts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./released-starts')>()),
+  releasedRowStarts: mockReleasedRows,
+  releasedOverrideSlots: mockReleasedOverrides,
+}))
 vi.mock('@/db', () => ({ db: { select: vi.fn(() => ({ from: mockFrom })) } }))
 
 import { sql, type SQL } from 'drizzle-orm'
@@ -23,11 +30,14 @@ import { events, eventSeries, googleEventLinks } from '@/db/schema'
 import { generateSeriesSeeds, skippedDays, type GenerationSeries } from '@/lib/series-generation'
 import {
   foldSkipSlots,
+  importedAllDaySpans,
+  importedFixedRows,
   importedSkipSlots,
   keptInstanceStarts,
   linked,
   linkedStartsAfter,
   notLinked,
+  seriesNotLinked,
   type SkipSlotRow,
 } from './skip-slots'
 
@@ -316,10 +326,40 @@ describe('foldSkipSlots: a first start in a spring-forward gap (#756, #616)', ()
   })
 })
 
+/** An ended copy's fixed rows: a timed one, two all-day ones, and one whose copy has no series. */
+const SPANS = [
+  { startAt: new Date('2027-01-18T05:00:00Z'), endAt: new Date('2027-01-20T04:59:00Z') },
+  { startAt: new Date('2027-01-25T05:00:00Z'), endAt: new Date('2027-01-26T04:59:00Z') },
+]
+const ENDED_FIXED = [
+  { seriesId: 's1', startAt: B, endAt: new Date('2027-01-13T13:00:00Z'), allDay: false },
+  ...SPANS.map((span) => ({ seriesId: 's1', ...span, allDay: true })),
+  { seriesId: null, ...SPANS[0]!, allDay: true },
+]
+
+/** No ended copy left a fixed row. */
+const NO_ROWS = Promise.resolve([])
+
+describe('importedFixedRows', () => {
+  it('reads the fixed rows alone, sent once however many await it', async () => {
+    mockReleasedRows.mockResolvedValueOnce(ENDED_FIXED)
+    const rows = importedFixedRows('user-1')
+    expect(await Promise.all([rows, rows])).toEqual([ENDED_FIXED, ENDED_FIXED])
+    expect(mockReleasedRows).toHaveBeenCalledExactlyOnceWith('user-1', 'fixed')
+  })
+})
+
+describe('importedAllDaySpans', () => {
+  it('gathers the spans of an ended copy’s fixed all-day rows by the new series (#898)', async () => {
+    const fixedRows = Promise.resolve(ENDED_FIXED)
+    expect(await importedAllDaySpans(fixedRows)).toEqual(new Map([['s1', SPANS]]))
+  })
+})
+
 describe('importedSkipSlots', () => {
   it('reads the master’s state and the child’s row, for a detached master (#482)', async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     const fields = vi.mocked(db.select).mock.calls[0]![0] as unknown as Record<string, unknown>
     expect(fields).toMatchObject({ masterState: googleEventLinks.state })
     expect(rendered(sql`${fields.childEventId}`)).toBe('"child"."event_id"')
@@ -327,7 +367,7 @@ describe('importedSkipSlots', () => {
 
   it('reads each series’ first start, for the rule’s own time in Google’s frame (#756)', async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     expect(db.select).toHaveBeenCalledWith(
       expect.objectContaining({ startsAt: eventSeries.startsAt }),
     )
@@ -336,6 +376,7 @@ describe('importedSkipSlots', () => {
   it('leaves out the RDATE link of a calendar deselected with its rows kept (#756)', async () => {
     // A deselect releases the link (`detached`, etag 'deselected'); its series and rows stay,
     // so the sweep still reads it, by its slot alone: never by its state or its etag.
+    // Only an `instance` child's state is read (#898).
     mockWhere.mockResolvedValueOnce([
       row({
         seriesId: 's1',
@@ -345,22 +386,59 @@ describe('importedSkipSlots', () => {
         originalStartAt: new Date('2026-12-03T20:00:00Z'),
       }),
     ])
-    const slots = await importedSkipSlots('user-1')
+    const slots = await importedSkipSlots('user-1', NO_ROWS)
     expect(slots.get('s1')).toEqual(new Set())
     const on = (mockLeftJoin.mock.calls[0] as unknown as [unknown, SQL])[1]
-    expect(rendered(on)).not.toMatch(/etag|state/)
+    expect(rendered(on)).toMatch(
+      /and \("child"\."kind" in \(\$1, \$2\) or \("child"\."kind" = \$3 and "child"\."state" = \$4\)\)\)$/,
+    )
+    expect(rendered(on)).not.toMatch(/etag/)
   })
 
   it("reads the user's series masters joined to their series and children, once", async () => {
     mockWhere.mockResolvedValueOnce([row({ seriesId: 's1', exdates: [EX], originalStartAt: A })])
-    const slots = await importedSkipSlots('user-1')
+    const slots = await importedSkipSlots('user-1', NO_ROWS)
     expect(slots.get('s1')?.size).toBe(2)
     expect(mockWhere).toHaveBeenCalledTimes(1)
   })
 
+  it('folds an ended copy’s kept override slots as the new series’ own, moved with it (#900)', async () => {
+    // Google's 12:00 UTC, moved an hour later in Cybond since.
+    mockWhere.mockResolvedValueOnce([
+      row({
+        seriesId: 's1',
+        startsAt: new Date('2027-01-04T13:00:00Z'),
+        startMinutes: 13 * HOUR_MIN,
+        importOffsetMin: HOUR_MIN,
+      }),
+    ])
+    mockReleasedOverrides.mockResolvedValueOnce([
+      { seriesId: 's1', originalStartAt: A, childEventId: null },
+      // Off the new series' rule time: no slot of its rule.
+      { seriesId: 's1', originalStartAt: new Date('2027-01-13T15:00:00Z'), childEventId: 'e1' },
+      // A series no master link read names, or none at all.
+      { seriesId: 's2', originalStartAt: B, childEventId: null },
+      { seriesId: null, originalStartAt: B, childEventId: null },
+    ])
+    expect(await importedSkipSlots('user-1', NO_ROWS)).toEqual(
+      new Map([['s1', new Set([Date.parse('2027-01-11T13:00:00Z')])]]),
+    )
+  })
+
+  it('adds where an ended copy’s timed fixed rows stand, never an all-day one (#900)', async () => {
+    mockWhere.mockResolvedValueOnce([
+      row({ seriesId: 's1', originalStartAt: A, importOffsetMin: HOUR_MIN }),
+    ])
+    const slots = await importedSkipSlots('user-1', Promise.resolve(ENDED_FIXED))
+    // Handed in, never read here: the caller shares the one read.
+    expect(mockReleasedRows).not.toHaveBeenCalled()
+    // The offset moves Google's slot, never a row: it stands where it stands.
+    expect(slots.get('s1')).toEqual(new Set([A.getTime() + HOUR_MIN * 60_000, B.getTime()]))
+  })
+
   it("reads each series' zone, offset and rule time, for where the moved rule generates", async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     expect(db.select).toHaveBeenCalledWith(
       expect.objectContaining({
         timeZone: eventSeries.timeZone,
@@ -372,7 +450,7 @@ describe('importedSkipSlots', () => {
 
   it("joins each master to its own user's series, for the offset and the zone", async () => {
     mockWhere.mockResolvedValueOnce([])
-    await importedSkipSlots('user-1')
+    await importedSkipSlots('user-1', NO_ROWS)
     expect(mockInnerJoin).toHaveBeenCalledWith(eventSeries, expect.anything())
     const on = (mockInnerJoin.mock.calls[0] as unknown as [unknown, SQL])[1]
     expect(rendered(on)).toBe(
@@ -444,6 +522,23 @@ describe('notLinked', () => {
     // Any link of the row's own user, whatever its kind, state or calendar
     // (bound to the user as manage.ts's kept-link read is).
     expect(rendered(mockLinkWhere.mock.calls[0]![0] as SQL)).toBe(LINK_TO_THE_ROW)
+  })
+})
+
+describe('seriesNotLinked', () => {
+  it('is NOT EXISTS a link whose series is the row of the statement it sits in', () => {
+    mockLinkWhere.mockReturnValueOnce(sql.raw('(the link subquery)'))
+
+    const condition = seriesNotLinked()
+
+    expect(rendered(condition)).toBe('not exists (the link subquery)')
+    expect(mockFrom).toHaveBeenLastCalledWith(googleEventLinks)
+    expect(rendered(mockLinkWhere.mock.calls[0]![0] as SQL)).toBe(
+      [
+        '("google_event_links"."user_id" = "event_series"."user_id"',
+        ' and "google_event_links"."series_id" = "event_series"."id")',
+      ].join(''),
+    )
   })
 })
 

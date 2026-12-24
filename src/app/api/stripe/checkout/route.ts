@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { stripe } from '@/lib/stripe'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
+import { loadStripePerson } from '@/server/stripe-person'
+import { openSubscriptionCheckout } from '@/server/subscription-checkout'
 import { env } from '@/env'
 import { z } from 'zod'
 
@@ -49,7 +51,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Rate limited' }, { status: 429 })
   }
 
-  const parsed = checkoutSchema.safeParse(await req.json())
+  // A body that is not JSON fails the schema like any other wrong one.
+  const parsed = checkoutSchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
   }
@@ -60,22 +63,27 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     allowed_payment_method_types: ['card' as const],
     success_url: `${env.NEXT_PUBLIC_APP_URL}/tokens?success=1`,
     cancel_url: `${env.NEXT_PUBLIC_APP_URL}/tokens?canceled=1`,
-    client_reference_id: session.user.id,
-    customer_email: session.user.email ?? undefined,
   }
 
   if (data.type === 'subscription') {
-    const checkoutSession = await stripe.checkout.sessions.create({
+    const person = await loadStripePerson(session.user.id)
+    if (!person) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const outcome = await openSubscriptionCheckout(person, {
       ...baseParams,
-      mode: 'subscription',
       line_items: [{ price: TIER_PRICE_MAP[data.tier], quantity: 1 }],
       metadata: { tier: data.tier, credits: String(TIER_CREDITS[data.tier]) },
     })
-    return NextResponse.json({ url: checkoutSession.url })
+    if (outcome.status === 'open') return NextResponse.json({ url: outcome.url })
+    // 409 is what the plan buttons read as "change it in billing".
+    return outcome.status === 'subscribed'
+      ? NextResponse.json({ error: 'Already subscribed' }, { status: 409 })
+      : NextResponse.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })
   }
 
   const checkoutSession = await stripe.checkout.sessions.create({
     ...baseParams,
+    client_reference_id: session.user.id,
+    customer_email: session.user.email ?? undefined,
     mode: 'payment',
     line_items: [{ price: PACK_PRICE_MAP[data.pack], quantity: 1 }],
     metadata: { pack: data.pack, credits: String(PACK_CREDITS[data.pack]) },

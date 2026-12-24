@@ -154,6 +154,13 @@ export function SettingsForm({
     startSaving(async () => {
       const failed: { -readonly [K in keyof SaveErrors]: SaveErrors[K] } = {}
       let saved = baseline
+      let noticed = false
+      // A failure the notice already explains (signed out, an older build) gets
+      // no line of its own: "try again" could not work.
+      const fail = (part: keyof SaveErrors, message: string, explained: boolean): void => {
+        if (explained) noticed = true
+        else failed[part] = message
+      }
       if (profileDirty) {
         try {
           const { name, bio, massUnit, distanceUnit } = sent.profile
@@ -163,8 +170,7 @@ export function SettingsForm({
             profile: { ...saved.profile, name, bio, massUnit, distanceUnit },
           }
         } catch (error) {
-          noticeActionError(error)
-          failed.profile = PROFILE_ERROR
+          fail('profile', PROFILE_ERROR, noticeActionError(error))
         }
       }
       if (usernameDirty) {
@@ -176,8 +182,7 @@ export function SettingsForm({
             saved = { ...saved, profile: { ...saved.profile, username: sent.profile.username } }
           }
         } catch (error) {
-          noticeActionError(error)
-          failed.username = USERNAME_ERROR_FALLBACK
+          fail('username', USERNAME_ERROR_FALLBACK, noticeActionError(error))
         }
       }
       if (birthYearDirty) {
@@ -196,8 +201,7 @@ export function SettingsForm({
               failed.birthYear = BIRTH_YEAR_ERROR
             }
           } catch (error) {
-            noticeActionError(error)
-            failed.birthYear = BIRTH_YEAR_ERROR
+            fail('birthYear', BIRTH_YEAR_ERROR, noticeActionError(error))
           }
         }
       }
@@ -210,8 +214,7 @@ export function SettingsForm({
             failed.calendar = CALENDAR_ERROR
           }
         } catch (error) {
-          noticeActionError(error)
-          failed.calendar = CALENDAR_ERROR
+          fail('calendar', CALENDAR_ERROR, noticeActionError(error))
         }
       }
       if (timeZoneDirty) {
@@ -223,15 +226,14 @@ export function SettingsForm({
             failed.timeZone = TIME_ZONE_ERROR
           }
         } catch (error) {
-          noticeActionError(error)
-          failed.timeZone = TIME_ZONE_ERROR
+          fail('timeZone', TIME_ZONE_ERROR, noticeActionError(error))
         }
       }
       // A zone the page re-rendered with mid-save stays the baseline's unless
       // this save wrote one.
       setBaseline((prev) => (timeZoneDirty ? saved : { ...saved, timeZone: prev.timeZone }))
       setErrors(failed)
-      if (Object.keys(failed).length === 0) toast.success('Settings saved.')
+      if (!noticed && Object.keys(failed).length === 0) toast.success('Settings saved.')
       // Re-render the server props: the sidebar and other pages pick up the
       // saved values. A refresh is a programmatic navigation, so it runs in a
       // React transition, or the view transition aborts it.

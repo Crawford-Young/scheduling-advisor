@@ -426,6 +426,7 @@ describe('ToolResultRenderer', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Run daily reason: wrong time',
+      reason: 'wrong time',
     })
   })
 
@@ -448,6 +449,7 @@ describe('ToolResultRenderer', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Move the standup · 2027-01-05 · 10:00 · One hour later',
+      reason: '',
     })
   })
 
@@ -824,7 +826,11 @@ describe('ToolResultRenderer', () => {
         />,
       )
       expect(onEventProposed).toHaveBeenCalledTimes(1)
-      expect(onEventProposed).toHaveBeenCalledWith({ toolCallId: 'tc1', ...proposal })
+      expect(onEventProposed).toHaveBeenCalledWith({
+        toolCallId: 'tc1',
+        createId: expect.any(String),
+        ...proposal,
+      })
     })
 
     it('renders the EventProposalCard with the proposed title', () => {
@@ -927,7 +933,11 @@ describe('ToolResultRenderer', () => {
           onEventProposed={onEventProposed}
         />,
       )
-      expect(onEventProposed).toHaveBeenCalledWith({ toolCallId: 'tc1', ...recurringProposal })
+      expect(onEventProposed).toHaveBeenCalledWith({
+        toolCallId: 'tc1',
+        createId: expect.any(String),
+        ...recurringProposal,
+      })
     })
 
     it('threads the description into onEventProposed', () => {
@@ -973,7 +983,11 @@ describe('ToolResultRenderer', () => {
           onEventProposed={onEventProposed}
         />,
       )
-      expect(onEventProposed).toHaveBeenCalledWith({ toolCallId: 'tc1', ...templated })
+      expect(onEventProposed).toHaveBeenCalledWith({
+        toolCallId: 'tc1',
+        createId: expect.any(String),
+        ...templated,
+      })
     })
 
     it('draws no card and proposes nothing for a tool error', () => {

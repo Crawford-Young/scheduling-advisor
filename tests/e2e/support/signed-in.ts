@@ -1,9 +1,10 @@
 import { test as base } from './test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
-import { CHECK_IN_PROMPT_DISMISSED_PREFIX } from '@/lib/check-in-prompt'
+import { checkInPromptDismissedKey } from '@/lib/check-in-prompt'
 import { createSession, deleteSession } from './database'
 import {
   E2E_TIMEZONE,
+  SEEDED_USER,
   SESSION_COOKIE,
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
@@ -46,11 +47,9 @@ export const test = base.extend<SignedInFixtures>({
       // 18:00) the calendar's check-in card would shift every layout a spec
       // measures. Dismissed for today; the browser runs in UTC, so the ISO
       // date is the local one. A spec that needs the card signs in on its own.
-      await context.addInitScript(
-        ([prefix]) =>
-          window.localStorage.setItem(`${prefix}${new Date().toISOString().slice(0, 10)}`, '1'),
-        [CHECK_IN_PROMPT_DISMISSED_PREFIX] as const,
-      )
+      await context.addInitScript(([key]) => window.localStorage.setItem(key, '1'), [
+        checkInPromptDismissedKey(SEEDED_USER.id, new Date().toISOString().slice(0, 10)),
+      ] as const)
       await use(token)
       await deleteSession(token)
     },

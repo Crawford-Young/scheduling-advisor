@@ -133,7 +133,7 @@ const A_SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const A_JOG = '11111111-1111-4111-8111-bbbbbbbbbbbb'
 const A_ZONE = 'America/New_York'
 const RANGE = { from: '2026-12-01', to: '2026-12-07' }
-const PLAN_INACTIVE = `Your Cybond plan isn't active, so this connection is paused. Renew at ${SITE_URL}/upgrade.`
+const PLAN_INACTIVE = `Your Cybond plan isn't active, so this connection is paused. Get a plan or check your billing at ${SITE_URL}/upgrade.`
 
 const EVENT = {
   id: A_EVENT,
@@ -1117,7 +1117,7 @@ describe('a lapsed plan', () => {
   it('names the upgrade page on the one canonical origin', () => {
     expect(PLAN_INACTIVE_MESSAGE).toBe(PLAN_INACTIVE)
     expect(PLAN_INACTIVE_MESSAGE).toBe(
-      "Your Cybond plan isn't active, so this connection is paused. Renew at https://cybond.crawfordyoung.dev/upgrade.",
+      "Your Cybond plan isn't active, so this connection is paused. Get a plan or check your billing at https://cybond.crawfordyoung.dev/upgrade.",
     )
   })
 

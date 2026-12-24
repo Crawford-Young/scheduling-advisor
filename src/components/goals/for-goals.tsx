@@ -18,7 +18,7 @@ interface ForGoalsProps {
 export function ForGoals({ goals, className }: ForGoalsProps): React.JSX.Element | null {
   if (goals.length === 0) return null
   return (
-    <p className={cn('text-muted-foreground text-xs', className)}>
+    <p className={cn('text-muted-foreground text-xs wrap-anywhere', className)}>
       {'for: '}
       {goals.map((goal, index) => (
         <React.Fragment key={goal.id}>

@@ -1,10 +1,12 @@
 import * as React from 'react'
+import { closeCard, openCards } from '@/lib/chat/open-cards'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { APICallError, type UIMessage } from 'ai'
-import { ChatSurface } from './chat-surface'
+import { ChatSurface, type ChatSurfaceProps } from './chat-surface'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent } from './tool-result-renderer'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
@@ -92,8 +94,8 @@ let capturedOnScheduleUpdate: ((weekStart: string, events: readonly AppEvent[]) 
 let capturedOnItemConfirmed:
   | ((action: string, entityType: 'habit' | 'goal' | 'event', date?: string, time?: string) => void)
   | undefined
-let capturedOnEventProposed: unknown
-let capturedOnEventResolved: unknown
+let capturedOnEventProposed: React.ComponentProps<typeof ChatSurface>['onEventProposed']
+let capturedOnEventResolved: ChatSurfaceProps['onEventResolved']
 let capturedInlineDayPreview: unknown
 let capturedCarriedProposals: unknown
 
@@ -117,6 +119,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     onReload,
     loadingNote,
     composerError,
+    showStarters,
   }: {
     messages: readonly UIMessage[]
     input: string
@@ -131,8 +134,8 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
       date?: string,
       time?: string,
     ) => void
-    onEventProposed?: unknown
-    onEventResolved?: unknown
+    onEventProposed?: React.ComponentProps<typeof ChatSurface>['onEventProposed']
+    onEventResolved?: ChatSurfaceProps['onEventResolved']
     carriedProposals?: unknown
     inlineDayPreview?: boolean
     inputReplacement?: React.ReactNode
@@ -141,6 +144,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     onReload?: () => void
     loadingNote?: string
     composerError?: string
+    showStarters?: boolean
   }) => {
     capturedPanelSubmit = handleSubmit
     capturedAppend = append
@@ -155,6 +159,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
         data-testid="surface-form"
         data-loading={String(isLoading)}
         data-loading-note={loadingNote ?? ''}
+        data-starters={String(showStarters)}
         onSubmit={handleSubmit}
       >
         {messages.map((m) => (
@@ -194,7 +199,6 @@ vi.mock('@/server/actions/tokens', () => ({
   getTokenBalanceAction: () => getTokenBalanceActionMock(),
 }))
 
-// True whether the box got the failed message back or kept newer text (#266).
 const START_FAILED = "Couldn't start the chat, so your message wasn't sent. Try again."
 
 const reportErrorMock = vi.hoisted(() => vi.fn())
@@ -232,8 +236,16 @@ function renderSurface(
   )
 }
 
+afterEach(() => {
+  for (const id of ['conv-1', 'conv-2', 'conv-new']) {
+    openCards(id).forEach(({ toolCallId }) => closeCard(id, toolCallId))
+  }
+})
+
 describe('ChatSurface', () => {
   beforeEach(() => {
+    // Each test's unmount keeps its composer's text for the chat's next opening.
+    window.sessionStorage.clear()
     useChatMessages = []
     useChatError = undefined
     useChatStatus = 'ready'
@@ -537,7 +549,7 @@ describe('ChatSurface', () => {
       expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
     })
 
-    it('keeps what was typed during a create that then fails', async () => {
+    it('keeps both the message and what was typed during a create that then fails', async () => {
       const create = deferred()
       renderSurface({ conversation: null, onEnsureConversation: () => create.promise })
       type('hello')
@@ -550,9 +562,7 @@ describe('ChatSurface', () => {
         create.reject(new Error('create failed'))
         await pending
       })
-      expect(screen.getByLabelText('chat input')).toHaveValue('newer')
-      // #266: the box holds the newer text, not the failed message, so the note
-      // claims no restore: it holds whichever text the box kept.
+      expect(screen.getByLabelText('chat input')).toHaveValue('hello\nnewer')
       expect(screen.getByTestId('composer-error')).toHaveTextContent(START_FAILED)
     })
 
@@ -674,6 +684,13 @@ describe('ChatSurface', () => {
       renderSurface({ initialTokenBalance: 0 })
       expect(screen.getByText(/plans your schedule/i)).toBeInTheDocument()
       expect(screen.getByText(/out of tokens/i)).toBeInTheDocument()
+    })
+
+    // The popup's panel is rounded and does not clip: a fill would square it off.
+    it('lets the surface behind the CTA show through', () => {
+      renderSurface({ initialTokenBalance: 0 })
+      const cta = screen.getByText(/out of tokens/i).parentElement as HTMLElement
+      expect(cta.className).not.toMatch(/\bbg-/)
     })
 
     it('keeps the input when balance is at least one', () => {
@@ -880,48 +897,6 @@ describe('ChatSurface', () => {
       expect(useChatMessages.filter((m) => m.role === 'user')).toHaveLength(1)
     })
 
-    // The host forgets the cards of a reply only when a Retry brings new ones. A
-    // lost connection is told apart by the same test the panel uses.
-    it.each([
-      ['the error the route streams', new Error(CHAT_STREAM_ERROR_MESSAGE), 1],
-      [
-        'an HTTP failure',
-        new APICallError({
-          message: 'boom',
-          url: '/api/chat',
-          requestBodyValues: undefined,
-          statusCode: 500,
-        }),
-        1,
-      ],
-      ['a lost connection, which offers no Retry', new TypeError('network error'), 0],
-    ])('tells the host about a dropped card after %s', async (_, error, times) => {
-      const onEventResolved = vi.fn()
-      const reply: UIMessage = {
-        id: 'a1',
-        role: 'assistant',
-        parts: [
-          {
-            type: 'tool-proposeEvent',
-            toolCallId: 'call-1',
-            state: 'output-available',
-            input: {},
-            output: {},
-          },
-        ],
-      }
-      renderSurface({ onEventResolved })
-      act(() => capturedOnError?.(error))
-      await act(async () => {
-        await capturedOnFinish?.({
-          messages: [asked, reply],
-          finishReason: undefined,
-          isError: true,
-        })
-      })
-      expect(onEventResolved.mock.calls).toEqual(Array(times).fill(['call-1', 'denied']))
-    })
-
     it('leaves the messages alone when the error came before any reply', async () => {
       useChatMessages = [asked]
       renderSurface()
@@ -980,12 +955,27 @@ describe('ChatSurface', () => {
       expect(keptAfter([earlier, reply])).toEqual([earlier, reply])
     })
 
-    it('keeps what was typed after the send', async () => {
+    it('puts the text before what was typed after the send', async () => {
       renderSurface()
       await send('Plan my Friday')
       type('Something newer')
       refuse()
-      expect(screen.getByLabelText('chat input')).toHaveValue('Something newer')
+      expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday\nSomething newer')
+    })
+
+    // The two texts together can be longer than one message may be.
+    it('sends no message over the limit, and keeps its text', async () => {
+      const long = 'x'.repeat(MAX_CHAT_MESSAGE_LENGTH)
+      renderSurface()
+      await send(long)
+      type('y')
+      refuse()
+      sendMessageMock.mockClear()
+      await act(async () => {
+        await capturedPanelSubmit?.()
+      })
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue(`${long}\ny`)
     })
 
     it('drops a card line, and puts nothing of it in the composer', async () => {
@@ -1018,12 +1008,12 @@ describe('ChatSurface', () => {
       expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday')
     })
 
-    it('keeps what was typed after the send when the connection is lost', async () => {
+    it('puts it before what was typed after the send when the connection is lost', async () => {
       renderSurface()
       await send('Plan my Friday')
       type('Something newer')
       refuse(new TypeError('Failed to fetch'))
-      expect(screen.getByLabelText('chat input')).toHaveValue('Something newer')
+      expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday\nSomething newer')
     })
 
     // Once the reply streams, the route has the turn: the text stays out.
@@ -1113,7 +1103,9 @@ describe('ChatSurface', () => {
     it('the reloaded page gives the kept text back to the composer, once', () => {
       saveComposerDraft(existingConversation.id, 'And on Friday?')
       renderSurface({ prefill: 'Reschedule my afternoon' })
-      expect(screen.getByLabelText('chat input')).toHaveValue('And on Friday?')
+      expect(screen.getByLabelText('chat input')).toHaveValue(
+        'And on Friday?\nReschedule my afternoon',
+      )
       expect(takeComposerDraft(existingConversation.id)).toBeNull()
     })
   })
@@ -1141,6 +1133,25 @@ describe('ChatSurface', () => {
     it('does nothing when no prefill is provided', () => {
       renderSurface()
       expect(screen.getByLabelText('chat input')).toHaveValue('')
+    })
+  })
+
+  describe('starter prompts', () => {
+    const NEW_CHAT = { conversation: null, initialMessages: [] } as const
+
+    it('asks the panel for them when the host does', () => {
+      renderSurface({ ...NEW_CHAT, showStarters: true })
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-starters', 'true')
+    })
+
+    it('leaves them out unless the host asks, so /chat keeps its look', () => {
+      renderSurface(NEW_CHAT)
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-starters', 'false')
+    })
+
+    it('leaves them out when the panel was opened with a prefill', () => {
+      renderSurface({ ...NEW_CHAT, showStarters: true, prefill: 'Move my afternoon' })
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-starters', 'false')
     })
   })
 
@@ -1404,8 +1415,17 @@ describe('ChatSurface', () => {
     const onEventProposed = vi.fn()
     const onEventResolved = vi.fn()
     renderSurface({ onEventProposed, onEventResolved })
-    expect(capturedOnEventProposed).toBe(onEventProposed)
-    expect(capturedOnEventResolved).toBe(onEventResolved)
+    const proposal = {
+      toolCallId: 'call-1',
+      title: 'Dentist',
+      date: '2026-06-03',
+      start: '14:00',
+      end: '15:00',
+    }
+    capturedOnEventProposed?.(proposal)
+    expect(onEventProposed).toHaveBeenCalledExactlyOnceWith(proposal)
+    capturedOnEventResolved?.('call-1', 'denied')
+    expect(onEventResolved).toHaveBeenCalledExactlyOnceWith('call-1', 'denied', undefined)
   })
 
   it('forwards inlineDayPreview to the panel', () => {

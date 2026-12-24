@@ -215,6 +215,22 @@ describe('AppLayout sidebar footer', () => {
     },
   )
 
+  it.each(['true', 'false'])(
+    'shows a focus ring on Sign out (collapsed: %s)',
+    async (collapsed) => {
+      localStorage.setItem('sidebar-collapsed', collapsed)
+      await renderLayout()
+
+      const signOut = screen.getByRole('button', { name: 'Sign out' })
+      expect(signOut).toHaveClass(
+        'focus-visible:ring-ring',
+        'focus-visible:ring-2',
+        'focus-visible:outline-none',
+      )
+      expect(signOut.className).toMatch(/(^| )rounded/)
+    },
+  )
+
   it.each([
     ['expanded', 'false'],
     ['collapsed', 'true'],
@@ -366,6 +382,7 @@ describe('AppLayout topbar and shell', () => {
     expect(line).toHaveAttribute('data-quote-line')
     expect(within(line).getByRole('button', { name: /\(Next quote\)$/ })).toBeInTheDocument()
     expect(line.nextElementSibling).toBe(screen.getByRole('main'))
+    expect(line).toHaveClass('max-md:hidden')
   })
 
   it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {

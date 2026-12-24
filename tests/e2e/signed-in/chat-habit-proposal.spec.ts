@@ -5,7 +5,7 @@ import {
   type HabitProposal,
   type HabitProposalInput,
 } from '@/lib/chat/habit-proposal'
-import { PENDING_HABITS_KEY_PREFIX } from '@/lib/chat/pending-proposals'
+import { COMPOSER_DRAFT_KEY_PREFIX } from '@/lib/chat/composer-draft'
 import { findExerciseBlock } from '@/lib/schemas/detail-blocks'
 import { SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { axeViolations } from '../support/axe'
@@ -355,14 +355,12 @@ test.describe('Cy proposes a habit', () => {
     await expand(page, panel, owner)
     await expect(confirmButton(page)).toHaveCount(1)
 
-    // Away and back inside the app, then by a reload.
+    // Away and back inside the app: the open cards are this page's memory.
     await page.goBack()
     await page.waitForURL('**/events')
     await expect(confirmButton(page)).toHaveCount(0)
     await page.goForward()
     await page.waitForURL(`**/chat/${owner.conversationId}`)
-    await expect(confirmButton(page)).toHaveCount(1)
-    await page.reload()
     await expect(confirmButton(page)).toHaveCount(1)
     expect(await habitsOfUser(owner.id)).toEqual([])
 
@@ -394,16 +392,19 @@ test.describe('Cy proposes a habit', () => {
     expect(await habitsOfUser(owner.id)).toHaveLength(1)
   })
 
-  test('signing out from the sidebar clears an undecided card from this tab', async ({
+  test('signing out from the sidebar clears what the chat kept in this tab', async ({
     page,
     owner,
   }) => {
-    await proposeInPopup(page)
+    const panel = await proposeInPopup(page)
+    await panel.getByRole('textbox', { name: 'Message Cy' }).fill('Not on Fridays')
+    await panel.getByRole('button', { name: 'Close panel' }).click()
+    await expect(panel).toHaveCount(0)
     const keptKeys = (): Promise<string[]> =>
       page.evaluate(() =>
         Object.keys(window.sessionStorage).filter((key) => key.startsWith('chat-')),
       )
-    expect(await keptKeys()).toEqual([`${PENDING_HABITS_KEY_PREFIX}${owner.conversationId}`])
+    expect(await keptKeys()).toEqual([`${COMPOSER_DRAFT_KEY_PREFIX}${owner.conversationId}`])
     await page
       .getByRole('complementary', { name: 'Main sidebar' })
       .getByRole('button', { name: 'Sign out' })

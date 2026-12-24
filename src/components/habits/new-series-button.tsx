@@ -13,6 +13,8 @@ import {
 } from '@/components/forms/event-form-submit'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
+import { useBackGuardSweep } from '@/lib/use-back-closes'
+import { useReturnFocus } from '@/lib/use-return-focus'
 import type { Visibility } from '@/lib/schemas/visibility'
 
 export interface NewSeriesButtonProps {
@@ -39,6 +41,14 @@ export function NewSeriesButton({
   // null = closed; a fresh seed per open (conditional mount — no stale draft).
   const [seed, setSeed] = useState<Partial<EventFormValues> | null>(null)
   const [isPending, startTransition] = useTransition()
+  const returnFocus = useReturnFocus()
+  // Always on the Events page, whose editors mount only as they open.
+  useBackGuardSweep()
+
+  function openDialog(): void {
+    returnFocus.remember()
+    setSeed(newHabitDefaults())
+  }
 
   function handleSubmit(values: EventFormValues): void {
     startTransition(async () => {
@@ -58,7 +68,7 @@ export function NewSeriesButton({
 
   return (
     <>
-      <Button type="button" onClick={() => setSeed(newHabitDefaults())}>
+      <Button type="button" onClick={openDialog}>
         <Plus className="mr-1 h-4 w-4" aria-hidden />
         New habit
       </Button>
@@ -69,6 +79,7 @@ export function NewSeriesButton({
           onOpenChange={(open) => {
             if (!open) setSeed(null)
           }}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleSubmit}
           isPending={isPending}
           use24h={use24h}

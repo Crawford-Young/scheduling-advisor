@@ -45,14 +45,14 @@ describe('TokensLoading', () => {
     expect(busy?.querySelectorAll('[class*="h-"]').length).toBeGreaterThan(0)
   })
 
-  it('mirrors the phone page: a header line, then ~60px rows, a 3-col grid from sm', () => {
+  it('mirrors the phone page: a header line, then ~60px rows, a 3-col grid from lg', () => {
     const { container } = render(<TokensLoading />)
 
     const busy = container.querySelector('[aria-busy="true"]')
     expect(busy?.querySelector('.h-40')).toBeNull()
     const rows = busy?.querySelectorAll('.h-15') ?? []
     expect(rows).toHaveLength(6)
-    const grids = busy?.querySelectorAll('.sm\\:grid-cols-3') ?? []
+    const grids = busy?.querySelectorAll('.lg\\:grid-cols-3') ?? []
     expect(grids).toHaveLength(2)
   })
 })

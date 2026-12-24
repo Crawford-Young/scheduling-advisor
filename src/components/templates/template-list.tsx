@@ -266,8 +266,10 @@ function TemplateRow({
           className={cn(eventColorVariants({ color }), 'size-3 shrink-0 rounded-full p-0')}
         />
       }
-      label={<span className="break-words">{template.name}</span>}
-      description={`${template.title} · ${length} · ${colorName(color)}`}
+      label={<span className="wrap-anywhere">{template.name}</span>}
+      description={
+        <span className="wrap-anywhere">{`${template.title} · ${length} · ${colorName(color)}`}</span>
+      }
       stackTrailing
       trailing={
         <div className="flex flex-wrap gap-2">
@@ -303,7 +305,7 @@ function TemplateRow({
             </AlertDialogTrigger>
             <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
               <AlertDialogHeader>
-                <AlertDialogTitle>{`Delete "${template.name}"?`}</AlertDialogTitle>
+                <AlertDialogTitle className="wrap-anywhere">{`Delete "${template.name}"?`}</AlertDialogTitle>
                 <AlertDialogDescription>
                   Events made from it stay as they are.
                 </AlertDialogDescription>
