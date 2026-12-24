@@ -254,10 +254,10 @@ function toEventFormValues(
  * The library's popover hands its Edit over with what was typed there, which is
  * stored nowhere yet. True when that differs from the stored event.
  */
-function popoverEdited(e: LibraryCalendarEvent, stored: AppCalendarEvent): boolean {
+function popoverEdited(e: LibraryCalendarEvent, stored: AppCalendarEvent, seed: EditSeed): boolean {
   const words = (event: LibraryCalendarEvent): string =>
     JSON.stringify([event.title, event.color, event.location || null, event.description || null])
-  const retimed = editTimeFields(toEventFormValues(e, stored, false), false, stored)
+  const retimed = editTimeFields(toEventFormValues(e, stored, seed), false, stored)
   return words(e) !== words(toLibraryEvent(stored)) || Object.keys(retimed).length > 0
 }
 
@@ -632,9 +632,10 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
-      const stored = events.find((e) => e.id === libEvent.id)
-      setEditSeed(openingSeed(stored))
-      setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored))
+    const stored = events.find((e) => e.id === libEvent.id)
+    const seed = openingSeed(stored)
+    setEditSeed(seed)
+    setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored, seed))
     setEditDraft(null)
     setEditTarget(libEvent)
   }
