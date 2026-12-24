@@ -55,10 +55,10 @@ const grant = {
   expiresAt: new Date('2027-01-04T13:00:00Z'),
   scopes: 'openid',
 }
-const newTicket = (userId = 'user-1') =>
+const newTicket = (userId = 'user-1', returnTo = '/calendar?view=day') =>
   newConnectTicket({
     userId,
-    returnTo: '/calendar?view=day',
+    returnTo,
     nowSeconds: Math.floor(Date.now() / 1000),
   })
 
@@ -89,6 +89,7 @@ beforeEach(() => {
   mocks.auth.mockResolvedValue({ user: { id: 'user-1' } })
   mocks.checkRateLimit.mockResolvedValue('ok')
   mocks.exchange.mockResolvedValue({ grant })
+  mocks.returnGrant.mockReset()
   mocks.saveConnection.mockResolvedValue(true)
   mocks.isGrantLive.mockResolvedValue(true)
   mocks.lock.mockResolvedValue({ status: 'held', release: mocks.release })
@@ -210,6 +211,12 @@ describe('GET /api/connect/google/callback', () => {
     expectRefused(response, reason)
     expect(response.headers.get('set-cookie')).toMatch(CLEARED)
     expect(mocks.exchange).not.toHaveBeenCalled()
+  })
+
+  it('returns to the section the connect started from', async () => {
+    const ticket = newTicket('user-1', '/settings#integrations')
+    const response = await call({ ticket, query: { code: 'the-code' } })
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/settings#integrations`)
   })
 
   it('finishes the newest of two connects, whichever answer comes first', async () => {

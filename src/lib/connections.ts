@@ -45,7 +45,7 @@ const CONNECT_NOTICES = {
   'not-saved': "Couldn't save your calendar connection. Try again.",
   busy: "Couldn't save your calendar connection yet. Try again in a minute.",
   expired:
-    "That Google connection request is no longer valid, so nothing changed. If Google Calendar isn't connected, try again.",
+    'That Google connection request is no longer valid, so nothing changed. If you still need to, try again.',
   failed: 'Could not connect Google Calendar. Try again.',
 } as const
 export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES

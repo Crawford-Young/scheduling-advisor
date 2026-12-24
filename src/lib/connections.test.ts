@@ -34,7 +34,7 @@ describe('connectNotice', () => {
 
   it('blames no delay for a request it cannot match', () => {
     expect(connectNotice('expired')).toMatch(
-      /no longer valid, so nothing changed\. If Google Calendar isn't connected, try again\.$/,
+      /no longer valid, so nothing changed\. If you still need to, try again\.$/,
     )
   })
 
