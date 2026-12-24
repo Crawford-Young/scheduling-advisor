@@ -369,7 +369,10 @@ export interface GrantToken {
 /** One Google account's grant, for a caller to end at Google. */
 export interface RevocableGrant {
   readonly providerAccountId: string
-  /** In the order to try them: one may have stopped working while another still does. */
+  /**
+   * In the order to try them: one may have stopped working while another still does.
+   * None for a sign-in Cybond holds no token of, which Google may list all the same.
+   */
   readonly tokens: readonly GrantToken[]
 }
 
@@ -408,17 +411,28 @@ export async function readGoogleGrants(userId: string): Promise<readonly Revocab
     googleSignInsOf(userId),
     run(db.query.connections.findFirst({ where: ownedBy(userId, GOOGLE) })),
   ])
-  return onePerAccount([
+  const grants = onePerAccount([
     ...(connected
       ? [{ providerAccountId: connected.providerAccountId, token: connected.refreshToken }]
       : []),
     ...signIns.flatMap(tokensOf),
   ])
+  const withTokens = new Set(grants.map(({ providerAccountId }) => providerAccountId))
+  // A disconnect clears a sign-in's tokens, and Google may not have ended its grant.
+  const withoutTokens = signIns
+    .filter(({ providerAccountId }) => !withTokens.has(providerAccountId))
+    .map(({ providerAccountId }) => ({ providerAccountId, tokens: [] }))
+  return [...grants, ...withoutTokens]
 }
 
+/** Whether a sign-in has, or had, the calendar: a plain one holds no refresh token. */
+const holdsCalendar = ({ scope, refresh_token }: AccountRow): boolean =>
+  hasCalendarScopes(scope) || Boolean(refresh_token)
+
 /**
- * Drops every Google grant of `userId`, the connection's and those of their
- * sign-ins, in one transaction. The account it was stays on record as one that
+ * Drops every Google calendar grant of `userId`, the connection's and those of their
+ * sign-ins, in one transaction. A plain sign-in keeps its token: Google goes on listing
+ * Cybond for it, and deleting the account ends it with that. The account it was stays on record as one that
  * needs a reconnect until `forgetGoogleConnection`, so calendars still picked for
  * import are known to be that account's.
  *
@@ -443,12 +457,14 @@ export async function dropGoogleGrants(userId: string): Promise<readonly Revocab
         .from(before)
         .where(eq(connections.id, before.id))
         .returning({ providerAccountId: connections.providerAccountId, token: before.token }),
-      ...signIns.map((row) =>
-        db
-          .update(accounts)
-          .set(NO_SIGN_IN_GRANT)
-          .where(isGoogleSignIn(userId, row.providerAccountId)),
-      ),
+      ...signIns
+        .filter(holdsCalendar)
+        .map((row) =>
+          db
+            .update(accounts)
+            .set(NO_SIGN_IN_GRANT)
+            .where(isGoogleSignIn(userId, row.providerAccountId)),
+        ),
     ]),
   )
   // An access token alone is a plain sign-in's, which a disconnect leaves at Google.

@@ -17,6 +17,7 @@ import { accounts, connections, users } from '@/db/schema'
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
 import { deleteAccount } from '@/server/account-delete/delete-account'
+import { dropGoogleGrants, forgetGoogleConnection } from '@/server/connections/store'
 import { resetDatabase } from '../e2e/support/database'
 import { restoreFetch } from './support/race'
 
@@ -109,13 +110,14 @@ async function connect(
 interface SignInTokens {
   readonly refresh?: string
   readonly access?: string
+  readonly scope?: string
 }
 
 /** A sign-in without the calendar, as one is after another account's took over. */
 async function signIn(
   userId: string,
   providerAccountId: string,
-  { refresh, access }: SignInTokens,
+  { refresh, access, scope = 'openid email profile' }: SignInTokens,
 ): Promise<void> {
   await db.insert(accounts).values({
     userId,
@@ -124,7 +126,7 @@ async function signIn(
     providerAccountId,
     refresh_token: refresh,
     access_token: access,
-    scope: 'openid email profile',
+    scope,
   })
 }
 
@@ -237,6 +239,31 @@ describe('ending what a deleted person allowed at Google', () => {
     answerWith('up')
     await expect(remove(ada)).resolves.toEqual(DELETED_BUT_LISTED)
     expect(revoked).toEqual(['short-lived'])
+  })
+
+  it('ends a plain sign-in with another Google account after the calendar was disconnected', async () => {
+    const ada = await seedUser()
+    await connect(ada.id, 'google-calendar')
+    await signIn(ada.id, 'google-plain', { access: 'plain' })
+    const dropped = await dropGoogleGrants(ada.id)
+    expect(dropped.map(({ providerAccountId }) => providerAccountId)).toEqual(['google-calendar'])
+    await forgetGoogleConnection(ada.id)
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED)
+    expect(revoked).toEqual(['plain'])
+  })
+
+  it('says a sign-in is still listed when a disconnect took its tokens', async () => {
+    const ada = await seedUser()
+    await signIn(ada.id, 'google-cleared', {
+      refresh: encryptToken('calendar'),
+      scope: CALENDAR_CONNECT_SCOPE,
+    })
+    await dropGoogleGrants(ada.id)
+    await forgetGoogleConnection(ada.id)
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED_BUT_LISTED)
+    expect(revoked).toEqual([])
   })
 
   it('uses the sign-in’s token when the connection’s cannot be read', async () => {

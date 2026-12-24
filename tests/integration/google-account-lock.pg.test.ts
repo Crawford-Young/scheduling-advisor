@@ -233,6 +233,11 @@ describe('two people with one Google account', () => {
 
 describe('a connect that was held up', () => {
   it('stores nothing once its lock may have lapsed, so a revoke in between breaks nobody', async () => {
+    const ended: string[] = []
+    onRevoke = async (token) => {
+      ended.push(token)
+      return revokeNow()
+    }
     expect(await connect(ONE, 'one')).toBe('/calendar')
     onceConfirmed = async () => {
       onceConfirmed = async () => {}
@@ -241,7 +246,8 @@ describe('a connect that was held up', () => {
       await disconnect(ONE)
     }
     expect(await connect(TWO, 'two')).toBe('busy')
-    expect(revokes).toBeGreaterThan(0)
+    // The first by the disconnect, the late one handed back by its own connect.
+    expect(ended).toEqual(['one', 'two'])
     expect(await getConnection(TWO, 'google')).toBeNull()
     await expectNobodyBroken()
   })
