@@ -9,6 +9,8 @@ const world = vi.hoisted(() => ({
   person: '',
   redisDown: false,
   locks: new Map<string, string>(),
+  /** Runs before each try at a lock: what a test waits for there. */
+  beforeLock: async (): Promise<void> => {},
   consent: { providerAccountId: '', refreshToken: '' },
 }))
 vi.mock('server-only', () => ({}))
@@ -24,6 +26,7 @@ vi.mock('@/lib/redis', () => {
     googleDisconnectRatelimit: ratelimit,
     redis: {
       set: async (key: string, value: string) => {
+        await world.beforeLock()
         up()
         if (world.locks.has(key)) return null
         world.locks.set(key, value)
@@ -150,6 +153,7 @@ beforeEach(async () => {
   live.clear()
   world.locks.clear()
   world.redisDown = false
+  world.beforeLock = async () => {}
   revokes = 0
   onRevoke = revokeNow
   serveGoogle()
@@ -211,6 +215,79 @@ describe('two people with one Google account', () => {
     await leaving
     expect(await connect(TWO, 'two-again')).toBe('/calendar')
     await expectNobodyBroken()
+  })
+})
+
+describe('two disconnects at once', () => {
+  /** How many revokes were at Google together, at most. */
+  let atOnce: number
+
+  beforeEach(() => {
+    let running = 0
+    atOnce = 0
+    onRevoke = async () => {
+      running += 1
+      atOnce = Math.max(atOnce, running)
+      await new Promise((done) => setTimeout(done, 100))
+      running -= 1
+      if (live.size === 0) return Response.json({ error: 'invalid_token' }, { status: 400 })
+      return revokeNow()
+    }
+  })
+
+  it('of two people: both have forgotten it before either looks, and the grant still ends', async () => {
+    await connect(ONE, 'one')
+    await connect(TWO, 'two')
+    const both = deferred()
+    let waiting = 0
+    world.beforeLock = async () => {
+      waiting += 1
+      if (waiting === 2) both.resolve()
+      await both.promise
+    }
+    const answers = await Promise.all([disconnect(ONE), disconnect(TWO)])
+    // The second waited its turn, and found the grant gone.
+    expect(answers).toEqual([{ leftAtGoogle: false }, { leftAtGoogle: false }])
+    expect(revokes).toBe(2)
+    expect(atOnce).toBe(1)
+    expect(live.size).toBe(0)
+    expect(world.locks.size).toBe(0)
+  })
+
+  it('of one person, in two tabs: one grant, one revoke', async () => {
+    await connect(ONE, 'one')
+    const answers = await Promise.all([disconnect(ONE), disconnect(ONE)])
+    expect(answers).toEqual([{ leftAtGoogle: false }, { leftAtGoogle: false }])
+    expect(revokes).toBe(1)
+    expect(live.size).toBe(0)
+    expect(await getConnection(ONE, 'google')).toBeNull()
+  })
+
+  it('of two people, one refused the lock: nothing is sent for them, and they are told', async () => {
+    await connect(ONE, 'one')
+    await connect(TWO, 'two')
+    const arrived = deferred()
+    const finish = deferred()
+    onRevoke = async () => {
+      arrived.resolve()
+      await finish.promise
+      return revokeNow()
+    }
+    const both = deferred()
+    let waiting = 0
+    world.beforeLock = async () => {
+      waiting += 1
+      if (waiting === 2) both.resolve()
+      await both.promise
+    }
+    const leaving = [disconnect(ONE), disconnect(TWO)]
+    await arrived.promise
+    // The other gives up on the lock while the first is still at Google.
+    expect(await Promise.race(leaving)).toEqual({ leftAtGoogle: true })
+    expect(revokes).toBe(1)
+    finish.resolve()
+    expect(await Promise.all(leaving)).toContainEqual({ leftAtGoogle: false })
+    expect(live.size).toBe(0)
   })
 })
 
