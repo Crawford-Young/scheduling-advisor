@@ -36,6 +36,11 @@ vi.mock('drizzle-orm', () => ({
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
+  inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
+}))
+// A series' family (cybond-specs#57): its SQL is pinned in its own test.
+vi.mock('@/server/queries/series-family', () => ({
+  seriesFamilyOf: (ids: readonly string[], userId: string) => ({ op: 'family', ids, userId }),
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
@@ -62,7 +67,8 @@ import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, isNotNull, lt, or } from 'drizzle-orm'
+import { and, eq, gte, inArray, isNotNull, lt, or } from 'drizzle-orm'
+import { seriesFamilyOf } from '@/server/queries/series-family'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
@@ -144,6 +150,16 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
 
 // What a create or a rule edit inserts and the mark it stores (#375: both write
 // the plan in their own batch, so the plan alone answers for the rows).
+/**
+ * The rows a series plans against: its own and those of every series merged
+ * into it (cybond-specs#57), the user's own.
+ */
+const SERIES_1_FAMILY = {
+  op: 'inArray',
+  col: 'events.seriesId',
+  val: { op: 'family', ids: ['series-1'], userId: 'user-123' },
+}
+
 describe('planSeriesGeneration — rows and mark', () => {
   beforeEach(() => vi.clearAllMocks())
 
@@ -249,6 +265,48 @@ describe('planSeriesGeneration — rows and mark', () => {
     expect(reportMessage).toHaveBeenCalledTimes(1)
   })
 
+  it('stamps a marked series’ plan without its marks, base and weekday alike', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const listOf = (minutes: number, marks: object = {}): DetailBlock[] => [
+      {
+        id: 'ex1',
+        kind: 'exercise',
+        shared: false,
+        plan: {
+          routes: [
+            {
+              id: 'r1',
+              name: 'Run',
+              items: [
+                {
+                  id: 'i1',
+                  name: 'Easy run',
+                  dose: { kind: 'duration', minutes },
+                  cues: [],
+                  ...marks,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]
+    const series = makeSeriesRow({
+      weekdays: [1, 3], // Monday, Wednesday
+      details: listOf(30, { edited: true }),
+      dayVariants: [{ weekday: 3, details: listOf(20, { edited: true }) }],
+    })
+
+    const plan = await planSeriesGeneration(series, now)
+
+    expect(plan.rows.length).toBeGreaterThan(1)
+    for (const row of plan.rows) {
+      const minutes = row.startAt!.getUTCDay() === 3 ? 20 : 30
+      expect(row.details).toStrictEqual(listOf(minutes))
+    }
+    expect(reportMessage).not.toHaveBeenCalled()
+  })
+
   it('stamps [] for a pre-migration series with null details, reporting nothing', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
     const series = makeSeriesRow({ details: null as unknown as DetailBlock[] })
@@ -326,7 +384,7 @@ describe('planSeriesGeneration — rows and mark', () => {
     await planSeriesGeneration(makeSeriesRow({ id: 'series-1' }), now)
 
     const dedupe = vi.mocked(and).mock.calls[0]!
-    expect(dedupe).toContainEqual({ op: 'eq', col: 'events.seriesId', val: 'series-1' })
+    expect(dedupe).toContainEqual(SERIES_1_FAMILY)
     expect(vi.mocked(eq).mock.calls.some(([col]) => String(col) === 'events.activityId')).toBe(
       false,
     )
@@ -452,7 +510,7 @@ describe('planSeriesGeneration — rows and mark', () => {
       2,
       and(
         eq(events.userId, 'user-123'),
-        eq(events.seriesId, 'series-1'),
+        inArray(events.seriesId, seriesFamilyOf(['series-1'], 'user-123')),
         lt(events.startAt, now),
         or(
           gte(events.startAt, new Date('2026-01-05T00:00:00.000Z')),
@@ -783,7 +841,7 @@ describe('planSeriesGeneration', () => {
     await planSeriesGeneration(makeSeriesRow(), now)
 
     const read = vi.mocked(and).mock.calls[0]!
-    expect(read).toContainEqual({ op: 'eq', col: 'events.seriesId', val: 'series-1' })
+    expect(read).toContainEqual(SERIES_1_FAMILY)
     expect(read).not.toContainEqual(expect.objectContaining({ col: 'events.status' }))
   })
 
@@ -1091,6 +1149,43 @@ describe('generateEvents', () => {
     expect(starts[2]).toContainEqual(new Date('2026-01-19T10:00:00.000Z'))
     expect(starts[2]).toContainEqual(new Date('2026-01-26T10:00:00.000Z'))
     expect(starts[0]).toHaveLength(starts[1]!.length - 2)
+    vi.useRealTimers()
+  })
+
+  // cybond-specs#57: a source keeps an upcoming event done or checked in when
+  // it is merged; the merged series plans against it, so that day gets no twin.
+  it('plans a merged series against the rows of every series merged into it, at any depth', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    const doneSlot = new Date('2026-01-12T10:00:00.000Z')
+    const checkedSlot = new Date('2026-01-19T10:00:00.000Z')
+    const ended = new Date('2026-01-04T00:00:00.000Z')
+    mockSelectWhere
+      .mockResolvedValueOnce([
+        makeSeriesRow({ id: 'merged' }),
+        makeSeriesRow({ id: 'source', mergedIntoId: 'middle', until: ended }),
+        makeSeriesRow({ id: 'middle', mergedIntoId: 'merged', until: ended }),
+        makeSeriesRow({ id: 'apart' }),
+      ])
+      .mockResolvedValueOnce([
+        { seriesId: 'middle', startAt: doneSlot, status: 'completed', checkedIn: false },
+        { seriesId: 'source', startAt: checkedSlot, status: 'pending', checkedIn: true },
+      ])
+
+    await generateEvents('user-123')
+
+    const plans = new Map(
+      guardedWrites().map((write) => [
+        write.series.id,
+        write.plan.rows.map((row) => (row.startAt as Date).getTime()),
+      ]),
+    )
+    expect(plans.get('merged')).not.toContain(doneSlot.getTime())
+    expect(plans.get('merged')).not.toContain(checkedSlot.getTime())
+    expect(plans.get('merged')!.length).toBeGreaterThan(0)
+    // A series apart from the family still plans both days.
+    expect(plans.get('apart')).toContain(doneSlot.getTime())
+    expect(plans.get('apart')).toContain(checkedSlot.getTime())
     vi.useRealTimers()
   })
 

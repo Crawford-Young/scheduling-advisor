@@ -258,7 +258,7 @@ export function ProposalCardShell<T>({
               ref={outcomeRef}
               role="alert"
               tabIndex={-1}
-              className="text-destructive-text mt-2 text-xs outline-none"
+              className="text-destructive-text mt-2 text-sm outline-none"
             >
               {failureText}
             </div>

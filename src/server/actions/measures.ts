@@ -11,12 +11,14 @@ import { localDateKey } from '@/lib/check-in-prompt'
 import {
   canonicalEntryValue,
   deleteMeasureEntrySchema,
+  deleteMeasureSchema,
   entryDateError,
   logMeasureEntrySchema,
   updateMeasureEntrySchema,
 } from '@/lib/schemas/goals'
 import type { MeasureDimension } from '@/lib/units'
 import { wallClockToUtc } from '@/lib/series-generation'
+import { deleteUnusedMeasure } from '@/server/goal-writes'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint (the goal
@@ -25,7 +27,8 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // refused. The measure is read back by id AND user before an entry is written
 // (the composite (measure_id, user_id) FK refuses it in SQL as well), and an
 // entry is read, updated and deleted by id AND user. "Today" is the server's clock in the `tz`
-// zone: the client names the day, never what today is.
+// zone: the client names the day, never what today is. A measure is deleted by id AND user, and only
+// while no entry, goal target or habit link refers to it (`deleteUnusedMeasure`).
 
 interface Failure {
   readonly error: unknown
@@ -42,6 +45,7 @@ const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
 const SAVE_FAILED = { error: 'Failed to save entry' } as const
 const DELETE_FAILED = { error: 'Failed to delete entry' } as const
+const DELETE_MEASURE_FAILED = { error: 'Failed to delete measure' } as const
 const NOON_HOUR = 12
 
 async function signedInUser(): Promise<SignedIn | Failure> {
@@ -241,6 +245,43 @@ export async function deleteMeasureEntry(input: unknown): Promise<EntryResult> {
     revalidatePath('/goals', 'layout')
   } catch (error) {
     logger.error({ error }, 'deleteMeasureEntry revalidate failed')
+  }
+  return { data: { id } }
+}
+
+/**
+ * Deletes a measure nothing refers to, which frees its place under
+ * MAX_MEASURES. One with an entry, or that a goal uses, is refused: no entry
+ * is ever deleted with its measure.
+ */
+export async function deleteMeasure(input: unknown): Promise<EntryResult> {
+  let caller: SignedIn | Failure
+  try {
+    caller = await signedInUser()
+  } catch (error) {
+    logger.error({ error }, 'deleteMeasure sign-in check failed')
+    return DELETE_MEASURE_FAILED
+  }
+  if ('error' in caller) return caller
+  const parsed = deleteMeasureSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { id } = parsed.data
+
+  try {
+    const outcome = await deleteUnusedMeasure(db, { userId: caller.userId, measureId: id })
+    if (outcome === 'not-found') return { error: 'Measure not found' }
+    if (outcome === 'in-use') {
+      return { error: 'This measure has entries or a goal uses it, so it cannot be deleted.' }
+    }
+  } catch (error) {
+    logger.error({ error }, 'deleteMeasure failed')
+    return DELETE_MEASURE_FAILED
+  }
+  // The row is gone: a cache failure must not answer as a thrown action.
+  try {
+    revalidatePath('/goals', 'layout')
+  } catch (error) {
+    logger.error({ error }, 'deleteMeasure revalidate failed')
   }
   return { data: { id } }
 }

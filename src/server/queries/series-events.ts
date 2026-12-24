@@ -6,6 +6,7 @@ import { reportMessage } from '@/lib/report-error'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { storedCheckInAnswer, type DayAnswer } from '@/lib/day-check-in'
 import { SERIES_EVENTS_FIRST, SERIES_EVENTS_MAX, type SeriesOpen } from '@/lib/events-view'
+import { seriesFamilyOf } from '@/server/queries/series-family'
 
 // Plain module, not `'use server'`: called from the Events page only, never
 // client-reachable. Owner-only (cybond-specs#57): identity comes from `auth()`,
@@ -50,8 +51,10 @@ function bounded(count: number): number {
  * series is not the user's: every read carries the session user's own
  * `user_id`, so a series id from the URL that names someone else's series
  * reads nothing of theirs. Ordered by `start_at` within the user and series,
- * which `events_user_series_start_idx` serves. Events roll up by `series_id`
- * alone, so a later merge that re-points events to one series lists them here.
+ * which `events_user_series_start_idx` serves. A merge re-points the sources'
+ * untouched upcoming events to the merged series and leaves the rest where they
+ * were, so the series' events are its own and those of every series merged
+ * into it, at any depth (cybond-specs#57).
  */
 export async function getSeriesEvents(
   open: SeriesOpen,
@@ -61,7 +64,10 @@ export async function getSeriesEvents(
   const userId = session?.user?.id
   if (!userId) return null
 
-  const ofSeries = and(eq(events.userId, userId), eq(events.seriesId, open.seriesId))
+  const ofSeries = and(
+    eq(events.userId, userId),
+    sql`${events.seriesId} in ${seriesFamilyOf([open.seriesId], userId)}`,
+  )
   // Upcoming is not over yet (it ends after now, or starts after now with no
   // end, so one under way counts), or has no time (a to-do kept in the
   // series); everything else is past. Unlike the page's Upcoming group, a

@@ -11,10 +11,10 @@ import { getTokenBalance } from '@/server/queries/tokens'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getFriendCounts } from '@/server/queries/friends'
 import { getMyGear } from '@/server/queries/gear'
-import { SignOutButton } from '@/components/layout/sign-out-button'
 import { LIST_ROW_CLASS, ListRowLink } from '@/components/ui-shims/list-row'
 import { FriendCounts, ProfileCard } from '@/components/me/profile-card'
 import { FriendsSeeControls } from '@/components/me/friends-see-controls'
+import { SignOutForm } from '@/components/layout/sign-out-form'
 import { MyGear } from '@/components/me/my-gear'
 
 const ICON_CLASS = 'h-4 w-4'
@@ -100,20 +100,16 @@ export default async function MePage(): Promise<React.JSX.Element> {
               />
             </ul>
           </nav>
-          <form
+          <SignOutForm
             action={async () => {
               'use server'
               await signOut({ redirectTo: '/login' })
             }}
+            className={LIST_ROW_CLASS}
           >
-            <SignOutButton className={LIST_ROW_CLASS}>
-              <LogOut
-                className={`text-muted-foreground shrink-0 ${ICON_CLASS}`}
-                aria-hidden="true"
-              />
-              <span className="font-medium">Sign out</span>
-            </SignOutButton>
-          </form>
+            <LogOut className={`text-muted-foreground shrink-0 ${ICON_CLASS}`} aria-hidden="true" />
+            <span className="font-medium">Sign out</span>
+          </SignOutForm>
         </StaggerReveal>
       </div>
     </ViewTransition>

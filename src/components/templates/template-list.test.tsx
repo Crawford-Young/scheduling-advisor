@@ -88,9 +88,10 @@ afterEach(() => {
 describe('TemplateList', () => {
   it('says how to make one when there are no templates', () => {
     renderList([])
-    expect(within(list()).getByText(/No templates yet/)).toHaveTextContent(
-      'No templates yet. Choose New template, or Save as template on an event.',
-    )
+    expect(within(list()).getByText('No templates yet.')).toBeInTheDocument()
+    expect(
+      within(list()).getByText('Choose New template, or Save as template on an event.'),
+    ).toBeInTheDocument()
     expect(within(list()).queryByRole('list')).toBeNull()
   })
 
@@ -102,7 +103,7 @@ describe('TemplateList', () => {
     expect(items[0]).toHaveTextContent('Legs · 1 h 30 min')
     expect(items[1]).toHaveTextContent('Reading')
     expect(items[1]).toHaveTextContent('Read · 30 min')
-    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+    expect(within(list()).queryByText(/No templates yet\./)).toBeNull()
   })
 
   it("shows each template's colour as a decorative swatch and says its name", () => {
@@ -344,7 +345,9 @@ describe('TemplateList', () => {
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
     )
 
-    await waitFor(() => expect(screen.getByText(/No templates yet/)).toHaveFocus())
+    await waitFor(() =>
+      expect(screen.getByText('No templates yet.').closest('[data-focus-key]')).toHaveFocus(),
+    )
   })
 
   it.each([
@@ -427,7 +430,7 @@ describe('TemplateList', () => {
     await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
 
     await waitFor(() => expect(within(list()).getAllByRole('listitem')).toHaveLength(1))
-    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+    expect(within(list()).queryByText(/No templates yet\./)).toBeNull()
   })
 
   it('Edit opens the dialog filled in, updates that template on save and shows it', async () => {

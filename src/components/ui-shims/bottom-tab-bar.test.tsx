@@ -26,6 +26,11 @@ describe('BottomTabBar', () => {
     pathname = '/calendar'
   })
 
+  it('is its own view-transition group, so no route skeleton paints over it', () => {
+    render(<BottomTabBar tabs={TABS} />)
+    expect(screen.getByRole('navigation', { name: 'Main' })).toHaveClass('vt-cy-tab-bar')
+  })
+
   it('is one labelled nav of links in the given order', () => {
     render(<BottomTabBar tabs={TABS} />)
     const nav = screen.getByRole('navigation', { name: 'Main' })

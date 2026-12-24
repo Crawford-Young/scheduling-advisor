@@ -6,7 +6,7 @@ import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 
 export interface SeriesPopoverRowProps {
   /** The series' words and link (`buildSeriesLinks`, built by the calendar page). */
-  readonly link: SeriesPatternLink
+  readonly link: Pick<SeriesPatternLink, 'pattern' | 'href'>
   /** The caller's spacing: the popover's detail rhythm, or the edit dialog's. */
   readonly className?: string
 }

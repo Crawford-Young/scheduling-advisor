@@ -1,17 +1,30 @@
 import { Redis } from '@upstash/redis'
 import { Ratelimit } from '@upstash/ratelimit'
 import { env } from '@/env'
+import { createActivityNoter, notingActivity } from '@/lib/reminder-activity'
 
 export const redis = new Redis({
   url: env.UPSTASH_REDIS_REST_URL,
   token: env.UPSTASH_REDIS_REST_TOKEN,
 })
 
-export const ratelimit = new Ratelimit({
-  redis,
-  limiter: Ratelimit.slidingWindow(20, '10 s'),
-  analytics: true,
-})
+/**
+ * Tells the reminder sender someone is active. The limiters wrapped in
+ * `notingActivity` do it for every request that can write a reminder; a new
+ * limiter in front of such a write needs the wrapper too, and a write no
+ * limiter stands in front of calls this first. Never on one keyed by
+ * IP: anonymous traffic would keep the sender reading Postgres.
+ */
+export const noteReminderActivity = createActivityNoter(redis)
+
+export const ratelimit = notingActivity(
+  new Ratelimit({
+    redis,
+    limiter: Ratelimit.slidingWindow(20, '10 s'),
+    analytics: true,
+  }),
+  noteReminderActivity,
+)
 
 // Promotion code redemption (cybond-specs#21): a few tries per user per
 // quarter hour, so codes cannot be guessed at the shared limiter's pace. Its
@@ -29,12 +42,15 @@ export const redeemRatelimit = new Ratelimit({
 // press) stays few. Both fail open in their actions, with analytics off.
 
 /** "Sync now", per user. */
-export const googleSyncNowRatelimit = new Ratelimit({
-  redis,
-  limiter: Ratelimit.slidingWindow(6, '10 m'),
-  prefix: 'ratelimit:google-sync-now',
-  analytics: false,
-})
+export const googleSyncNowRatelimit = notingActivity(
+  new Ratelimit({
+    redis,
+    limiter: Ratelimit.slidingWindow(6, '10 m'),
+    prefix: 'ratelimit:google-sync-now',
+    analytics: false,
+  }),
+  noteReminderActivity,
+)
 
 /** Disconnect Google Calendar (and its retry), per user. */
 export const googleDisconnectRatelimit = new Ratelimit({
@@ -163,12 +179,15 @@ export const mcpBearerRatelimit = new Ratelimit({
 })
 
 /** `/api/mcp`, every request of one user (fails open in its seam). */
-export const mcpReadRatelimit = new Ratelimit({
-  redis,
-  limiter: Ratelimit.slidingWindow(60, '1 m'),
-  prefix: 'ratelimit:mcp-read',
-  analytics: true,
-})
+export const mcpReadRatelimit = notingActivity(
+  new Ratelimit({
+    redis,
+    limiter: Ratelimit.slidingWindow(60, '1 m'),
+    prefix: 'ratelimit:mcp-read',
+    analytics: true,
+  }),
+  noteReminderActivity,
+)
 
 /** `/api/mcp`, every request made with one access token (fails open in its seam). */
 export const mcpTokenRatelimit = new Ratelimit({

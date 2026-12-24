@@ -89,7 +89,7 @@ export function ScheduleSuggestion({ taskTitle, slots }: ScheduleSuggestionProps
           </div>
         ) : accepted ? (
           <p role="status" className="text-success-text text-sm">
-            Scheduled! Added to your calendar.
+            Scheduled. Added to your calendar.
           </p>
         ) : activeSlots.length === 0 ? (
           <p className="text-muted-foreground text-sm">

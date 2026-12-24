@@ -3,7 +3,6 @@ import { headers } from 'next/headers'
 import { PATHNAME_HEADER } from '@/lib/login-callback'
 import { redirectToLoginAt } from '@/server/login-redirect'
 import { AppShell, Avatar, AvatarFallback, AvatarImage } from '@/lib/ui'
-import { SignOutButton } from '@/components/layout/sign-out-button'
 import { ActiveSidebarItem } from '@/components/layout/active-sidebar-item'
 import { ResponsiveSidebar } from '@/components/layout/responsive-sidebar'
 import { NavProgressProvider } from '@/components/layout/nav-progress'
@@ -11,6 +10,7 @@ import { BRAND_WORDMARK, BrandCrest, BrandMark } from '@/components/layout/brand
 import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
 import { SplashProvider } from '@/components/splash/splash-provider'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
+import { SignOutForm } from '@/components/layout/sign-out-form'
 import { QuoteLine } from '@/components/layout/quote-line'
 import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
@@ -99,19 +99,16 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   // footer's p-2) the content box is 39px; the extra pixel lands in the footer's padding,
   // which its overflow-hidden does not clip.
   const signOutForm = (
-    <form
+    <SignOutForm
       action={async () => {
         'use server'
         await signOut({ redirectTo: '/login' })
       }}
+      label="Sign out"
+      className="text-muted-foreground hover:text-foreground hover:bg-muted flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors"
     >
-      <SignOutButton
-        aria-label="Sign out"
-        className="text-muted-foreground hover:text-foreground hover:bg-muted flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors"
-      >
-        <LogOut className="h-4 w-4" aria-hidden="true" />
-      </SignOutButton>
-    </form>
+      <LogOut className="h-4 w-4" aria-hidden="true" />
+    </SignOutForm>
   )
 
   const sidebarFooter = (

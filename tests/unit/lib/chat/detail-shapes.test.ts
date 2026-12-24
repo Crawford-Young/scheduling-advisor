@@ -88,9 +88,11 @@ describe('detail block shapes in the tools the advisor sends', () => {
     }
     expect(plan).toContain('`exercises` on proposeHabit')
     const { exercises } = CHAT_TOOL_DEFINITIONS.proposeHabit.inputSchema.shape
-    for (const key of Object.keys(sessionItemSchema.shape)) {
+    // `edited` is the server's own mark: a caller's counts for nothing, so Cy is not told of it.
+    for (const key of Object.keys(sessionItemSchema.omit({ edited: true }).shape)) {
       expect(exercises.unwrap().description).toMatch(new RegExp(`\\b${key}\\b`))
     }
+    expect(exercises.unwrap().description).not.toMatch(/\bedited\b/)
   })
 
   it('offers `shared` where the shapes are stated', async () => {

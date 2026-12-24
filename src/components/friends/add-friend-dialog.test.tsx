@@ -172,6 +172,7 @@ describe('AddFriendDialog', () => {
     renderDialog()
     await typeQuery('zz')
     expect(screen.getByText('No people found.')).toBeInTheDocument()
+    expect(screen.getByText('No people found.').previousElementSibling?.tagName).toBe('svg')
   })
 
   it('discards a stale response that resolves after a newer query', async () => {

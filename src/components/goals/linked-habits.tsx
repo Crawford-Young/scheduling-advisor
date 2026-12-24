@@ -4,6 +4,8 @@
 // another. Writes go through linkSeries / unlinkSeries (re-link = upsert).
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import { Link2 } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { linkSeries, unlinkSeries } from '@/server/actions/goal-links'
 import { actionErrorText } from '@/lib/goals/builder'
 import { MAX_LINKS_PER_GOAL } from '@/lib/schemas/goals'
@@ -200,7 +202,7 @@ export function LinkedHabits({
         Linked habits
       </h2>
       {links.length === 0 ? (
-        <p className="text-muted-foreground text-sm">No habits linked yet.</p>
+        <EmptyPanel icon={Link2} title="No habits linked yet." className="py-6" />
       ) : (
         <ul className="divide-border divide-y">
           {links.map((link) => {

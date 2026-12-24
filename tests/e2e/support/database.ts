@@ -9,6 +9,7 @@ import {
   DEFAULT_SLEEP_MINUTES,
   DEFAULT_WAKE_MINUTES,
   MAX_DISPLAY_MINUTES,
+  type DayWindow,
 } from '@/lib/calendar-windows'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
@@ -265,6 +266,24 @@ export async function readCalendarPrefs(
   return row
 }
 
+interface SeededHours {
+  readonly workingHoursStart: number
+  readonly workingHoursEnd: number
+  readonly dayOverrides: Readonly<Record<string, DayWindow>>
+}
+
+/**
+ * A user past the first run with its own prefs row (default hours in minutes,
+ * plus per-day overrides), so a spec can draw per-day hours without touching
+ * the seeded user's. Delete it with `deleteUser`.
+ */
+export async function seedHoursUser(hours: SeededHours): Promise<string> {
+  const { id } = await seedNewUser()
+  await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date(), ...hours })
+  return id
+}
+
 /** Deletes a user made by `seedUnansweredUser` (sessions and prefs cascade). */
 export async function deleteUser(userId: string): Promise<void> {
   await db.delete(schema.users).where(eq(schema.users.id, userId))
@@ -410,16 +429,8 @@ const A11Y_TEMPLATE_MINUTES = 25
 const GRANT_CREDITS = 100
 const USAGE_CREDITS = -5
 
-/**
- * The tinted states the light/dark contrast sweep must see: a credit and a
- * debit in the token ledger, a completed one-off event (tomorrow, so the
- * seeded day the calendar specs read is untouched), and a check-in and a
- * general conversation for the reflections badges, each with one message
- * (Reflections lists no conversation without one), and a template for the
- * Templates page (#828). Idempotent.
- */
-export async function seedAccessibilityFixtures(): Promise<void> {
-  const noon = seededNoon()
+/** One credit and one "Cy chat" debit in the seeded user's token history. Idempotent. */
+export async function seedTokenHistory(): Promise<void> {
   await db
     .insert(schema.tokenLedger)
     .values([
@@ -432,6 +443,19 @@ export async function seedAccessibilityFixtures(): Promise<void> {
       { id: A11Y_FIXTURE_IDS.usage, userId: SEEDED_USER.id, type: 'usage', amount: USAGE_CREDITS },
     ])
     .onConflictDoNothing()
+}
+
+/**
+ * The tinted states the light/dark contrast sweep must see: a credit and a
+ * debit in the token ledger, a completed one-off event (tomorrow, so the
+ * seeded day the calendar specs read is untouched), and a check-in and a
+ * general conversation for the reflections badges, each with one message
+ * (Reflections lists no conversation without one), and a template for the
+ * Templates page (#828). Idempotent.
+ */
+export async function seedAccessibilityFixtures(): Promise<void> {
+  const noon = seededNoon()
+  await seedTokenHistory()
   await db
     .insert(schema.events)
     .values({
@@ -1153,6 +1177,94 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
   return { id, seriesIds, firstOneOffId: firstOneOff.id }
 }
 
+/** Two made-up weekly series on different weekdays, so they can merge (cybond-specs#57). */
+export const MERGE_PAIR_TITLES = { laps: 'Swim laps', drills: 'Swim drills' } as const
+const LAPS_WEEKDAY = 2
+const DRILLS_WEEKDAY = 4
+const LAPS_START_MINUTES = 7 * 60
+const DRILLS_START_MINUTES = 7 * 60 + 30
+const LAPS_DURATION_MIN = 30
+const DRILLS_DURATION_MIN = 45
+
+/**
+ * Adds the two `MERGE_PAIR_TITLES` series to `userId`: laps on Tuesdays, drills
+ * on Thursdays, each with one pending session next week (drills' is fixed) and
+ * laps with one completed session last week. Returns the series ids.
+ */
+export async function seedMergePair(
+  userId: string,
+): Promise<Readonly<Record<keyof typeof MERGE_PAIR_TITLES, string>>> {
+  const noon = seededNoon()
+  const sunday = noon.getTime() - noon.getUTCDay() * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR
+  const generatedThrough = new Date(
+    noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
+  )
+  const ids = { laps: randomUUID(), drills: randomUUID() }
+  const common = { userId, timeZone: 'UTC', generatedThrough, freq: 'weekly' } as const
+  await db.insert(schema.eventSeries).values([
+    {
+      ...common,
+      id: ids.laps,
+      title: MERGE_PAIR_TITLES.laps,
+      weekdays: [LAPS_WEEKDAY],
+      startMinutes: LAPS_START_MINUTES,
+      durationMin: LAPS_DURATION_MIN,
+    },
+    {
+      ...common,
+      id: ids.drills,
+      title: MERGE_PAIR_TITLES.drills,
+      weekdays: [DRILLS_WEEKDAY],
+      startMinutes: DRILLS_START_MINUTES,
+      durationMin: DRILLS_DURATION_MIN,
+    },
+  ])
+  const session = (
+    seriesId: string,
+    title: string,
+    weekOffset: number,
+    weekday: number,
+    startMinutes: number,
+    durationMin: number,
+  ): typeof schema.events.$inferInsert => {
+    const startAt = new Date(
+      sunday + (weekOffset * DAYS_PER_WEEK + weekday) * DAY_MS + startMinutes * MS_PER_MINUTE,
+    )
+    return {
+      userId,
+      seriesId,
+      title,
+      startAt,
+      endAt: new Date(startAt.getTime() + durationMin * MS_PER_MINUTE),
+    }
+  }
+  const laps = (weekOffset: number): typeof schema.events.$inferInsert =>
+    session(
+      ids.laps,
+      MERGE_PAIR_TITLES.laps,
+      weekOffset,
+      LAPS_WEEKDAY,
+      LAPS_START_MINUTES,
+      LAPS_DURATION_MIN,
+    )
+  await db.insert(schema.events).values([
+    { ...laps(-1), status: 'completed' },
+    laps(1),
+    {
+      ...session(
+        ids.drills,
+        MERGE_PAIR_TITLES.drills,
+        1,
+        DRILLS_WEEKDAY,
+        DRILLS_START_MINUTES,
+        DRILLS_DURATION_MIN,
+      ),
+      fixed: true,
+    },
+  ])
+  return ids
+}
+
 /** What `seedKeptFixedUser` made: the user, its one series and that series' occurrences. */
 export interface KeptFixedUser {
   readonly id: string
@@ -1727,6 +1839,11 @@ export async function deleteMeasure(userId: string, measureId: string): Promise<
   await db
     .delete(schema.measures)
     .where(and(eq(schema.measures.id, measureId), eq(schema.measures.userId, userId)))
+}
+
+/** Gives a user a measure that no goal and no entry refers to. */
+export async function seedUnusedMeasure(userId: string, name: string): Promise<void> {
+  await db.insert(schema.measures).values({ userId, name, dimension: 'distance' })
 }
 
 /** How many measure entries a user has. */

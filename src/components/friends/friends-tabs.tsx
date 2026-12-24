@@ -64,15 +64,21 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
           <TabsList className="h-auto min-h-11">
             <TabsTrigger value="friends" className="min-h-11">
               Friends
-              <span className="text-muted-foreground ml-1.5 text-xs">{friends.length}</span>
+              <span className="text-muted-foreground ml-1.5 text-xs tabular-nums">
+                {friends.length}
+              </span>
             </TabsTrigger>
             <TabsTrigger value="requests" className="min-h-11">
               Requests
-              <span className="text-muted-foreground ml-1.5 text-xs">{incoming.length}</span>
+              <span className="text-muted-foreground ml-1.5 text-xs tabular-nums">
+                {incoming.length}
+              </span>
             </TabsTrigger>
             <TabsTrigger value="sent" className="min-h-11">
               Sent
-              <span className="text-muted-foreground ml-1.5 text-xs">{outgoing.length}</span>
+              <span className="text-muted-foreground ml-1.5 text-xs tabular-nums">
+                {outgoing.length}
+              </span>
             </TabsTrigger>
           </TabsList>
           {showFilter && (

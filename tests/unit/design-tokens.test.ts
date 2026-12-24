@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { cyUIPreset } from '@crawfordyoung/ui/tailwind'
 import { describe, expect, it } from 'vitest'
 import tailwindConfig from '../../tailwind.config'
 
@@ -15,13 +16,25 @@ const COLOUR_PREFIX =
 // library's semantic tokens instead, whose -text shades are tuned to clear
 // 4.5:1 in both themes.
 const RAW_PALETTE = new RegExp(
-  `\\b${COLOUR_PREFIX}(?:-[a-z]+)?-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\\d{2,3}\\b`,
+  `\\b${COLOUR_PREFIX}(?:-[a-z]+)?-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|olive|mauve|mist|taupe)-\\d{2,3}\\b`,
 )
 
 // An arbitrary colour value (text-[#dc2626], bg-[rgb(...)], shadow-[0_0_0_1px_hsl(...)]),
 // which bypasses the tokens, and their tuned -text shades, entirely.
 const ARBITRARY_COLOUR = new RegExp(
-  `\\b${COLOUR_PREFIX}(?:-[a-z]+)?-\\[[^\\]\\s]*(?:#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|oklch\\()`,
+  `\\b${COLOUR_PREFIX}(?:-[a-z]+)?-\\[[^\\]\\s]*(?:#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|hwb\\(|(?:ok)?(?:lab|lch)\\(|color(?:-mix)?\\(|light-dark\\()`,
+)
+
+// Utilities under a colour prefix whose variable is a size, a position, a
+// gradient or a shadow, not a colour (a shadow's own colour needs color:).
+const NOT_A_COLOUR =
+  '(?:outline-offset|bg-(?:size|position|linear|radial|conic)|border-spacing|divide-[xy])-|(?:text-)?shadow-[[(](?!color:)'
+
+// A colour read straight from a CSS variable (bg-[var(--accent)], text-(--x)).
+// The tokens hold bare RGB channels, so a colour token used this way is not a
+// valid colour, and any other variable skips the contrast-tuned shades.
+const VARIABLE_COLOUR = new RegExp(
+  `\\b(?!${NOT_A_COLOUR})${COLOUR_PREFIX}(?:-[a-z]+)?-(?:\\[(?:color:)?var\\(|\\((?:color:)?--)`,
 )
 
 // The base destructive tone as a text colour: 3.7:1 on the dark card. Text uses
@@ -61,6 +74,10 @@ describe('design tokens', () => {
     ['caret-amber-500', true],
     ['accent-violet-600', true],
     ['ring-offset-zinc-900', true],
+    ['bg-olive-500', true],
+    ['text-mauve-400', true],
+    ['border-mist-200', true],
+    ['fill-taupe-700', true],
     ['text-success-text', false],
     ['bg-accent-subtle', false],
   ])('treats %s as a raw palette class: %s', (className, flagged) => {
@@ -72,10 +89,45 @@ describe('design tokens', () => {
     ['bg-[rgb(var(--accent))]', true],
     ['border-[rgba(0,0,0,0.1)]', true],
     ['shadow-[0_0_0_1px_hsl(0_0%_0%)]', true],
+    ['bg-[color-mix(in_srgb,red,blue)]', true],
+    ['text-[lab(50%_40_59)]', true],
+    ['text-[oklab(0.6_0.1_0.1)]', true],
+    ['text-[lch(50%_70_50)]', true],
+    ['text-[hwb(194_0%_0%)]', true],
+    ['bg-[color(display-p3_1_0_0)]', true],
+    ['text-[light-dark(red,blue)]', true],
     ['scroll-mt-[var(--example-offset)]', false],
     ['text-[13px]', false],
   ])('treats %s as an arbitrary colour value: %s', (className, flagged) => {
     expect(ARBITRARY_COLOUR.test(className)).toBe(flagged)
+  })
+
+  it.each([
+    ['bg-[var(--accent)]', true],
+    ['hover:bg-[color:var(--accent)]', true],
+    ['border-t-[var(--example-line)]', true],
+    ['text-(--example-tone)', true],
+    ['ring-offset-(--example-tone)', true],
+    ['text-(color:--example-tone)', true],
+    ['shadow-(color:--example-tone)', true],
+    ['text-(length:--example-size)', false],
+    ['text-[length:var(--example-size)]', false],
+    ['shadow-(--example-shadow)', false],
+    ['shadow-[var(--example-shadow)]', false],
+    ['text-shadow-(--example-shadow)', false],
+    ['text-shadow-(color:--example-tone)', true],
+    ['outline-offset-(--example-offset)', false],
+    ['bg-size-(--example-size)', false],
+    ['bg-position-[var(--example-position)]', false],
+    ['bg-linear-(--example-gradient)', false],
+    ['bg-radial-(--example-gradient)', false],
+    ['bg-conic-(--example-gradient)', false],
+    ['border-spacing-(--example-gap)', false],
+    ['divide-x-(--example-width)', false],
+    ['max-md:bottom-(--example-offset)', false],
+    ['duration-(--motion-base)', false],
+  ])('treats %s as a colour taken straight from a variable: %s', (className, flagged) => {
+    expect(VARIABLE_COLOUR.test(className)).toBe(flagged)
   })
 
   it.each([
@@ -94,6 +146,10 @@ describe('design tokens', () => {
 
   it('app source uses no arbitrary colour values', () => {
     expect(offendingLines(ARBITRARY_COLOUR)).toEqual([])
+  })
+
+  it('app source takes no colour straight from a variable', () => {
+    expect(offendingLines(VARIABLE_COLOUR)).toEqual([])
   })
 
   it('app text never uses the base destructive tone', () => {
@@ -116,4 +172,13 @@ describe('design tokens', () => {
       expect(colors[tone]?.text).toBe(`rgb(var(--${tone}-text) / <alpha-value>)`)
     },
   )
+
+  // The library's charts cycle bg-chart-1 to bg-chart-6, and Tailwind generates
+  // a class only for a colour this config names.
+  it('names every chart colour of the library preset', () => {
+    const chart = (colors: unknown): unknown => (colors as Record<string, unknown>).chart
+    const preset = chart(cyUIPreset.theme?.extend?.colors)
+    expect(preset).toBeDefined()
+    expect(chart(tailwindConfig.theme?.extend?.colors)).toEqual(preset)
+  })
 })
