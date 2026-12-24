@@ -20,7 +20,16 @@ function session(
   slot: number,
   more: Partial<StoredSession> = {},
 ): StoredSession {
-  return { id, startAtMs, slot, day: MONDAY, deletable: true, holdsTime: true, ...more }
+  return {
+    id,
+    startAtMs,
+    slot,
+    day: MONDAY,
+    deletable: true,
+    holdsTime: true,
+    fixed: false,
+    ...more,
+  }
 }
 
 const stays = { deletable: false }
@@ -54,7 +63,7 @@ describe('pairSessions', () => {
       true,
     )
     expect(pairs(result)).toEqual(['9: nine', '18: six'])
-    expect(result).toMatchObject({ unpaired: [], unclear: false })
+    expect(result).toMatchObject({ unpaired: [], blocking: undefined })
   })
 
   it('pairs a moved time with the session of its slot, on its own day alone', () => {
@@ -99,16 +108,47 @@ describe('pairSessions', () => {
     )
     expect(pairs(result)).toEqual(['19: six'])
     expect(left(result)).toEqual(['begun'])
-    expect(result.unclear).toBe(false)
+    expect(result.blocking).toBeUndefined()
   })
 
-  it('is unclear when either of two such times could be given up', () => {
+  it('gives such a time to it without minding which of two that stay', () => {
     const result = pairSessions(
       [time(10, 0), time(19, 1)],
       [session('a', 9, 0, stays), session('b', 18, 1, stays), session('late', 21, 2)],
       true,
     )
-    expect(result.unclear).toBe(true)
+    expect(pairs(result)).toEqual(['10: late', '19: b'])
+    expect(result.blocking).toBeUndefined()
+  })
+
+  it('names the Fixed session in the way of a session that would go without a time', () => {
+    const fixed = session('fixed', 9, 0, { ...stays, fixed: true })
+    const result = pairSessions([time(10, 0)], [fixed, session('six', 18, 1)], true)
+    expect(result.blocking).toBe(fixed)
+  })
+
+  it('leaves a Fixed session its time while one that is only begun can give its own up', () => {
+    const result = pairSessions(
+      [time(10, 0), time(19, 1)],
+      [
+        session('fixed', 9, 0, { ...stays, fixed: true }),
+        session('begun', 18, 1, stays),
+        session('late', 21, 2),
+      ],
+      true,
+    )
+    expect(pairs(result)).toEqual(['10: fixed', '19: late'])
+    expect(result.blocking).toBeUndefined()
+  })
+
+  it('names the Fixed one when more sessions would go without than others can take', () => {
+    const fixed = session('fixed', 9, 0, { ...stays, fixed: true })
+    const result = pairSessions(
+      [time(10, 0), time(19, 1)],
+      [fixed, session('begun', 18, 1, stays), session('late', 21, 2), session('later', 22, 3)],
+      true,
+    )
+    expect(result.blocking).toBe(fixed)
   })
 
   it('pairs a time whose session another took with the one that other left', () => {
@@ -118,7 +158,7 @@ describe('pairSessions', () => {
       true,
     )
     expect(pairs(result)).toEqual(['18: six', '21: fixed'])
-    expect(result).toMatchObject({ unpaired: [], unclear: false })
+    expect(result).toMatchObject({ unpaired: [], blocking: undefined })
   })
 
   it('follows that over several times, to a deletable session before one that stays', () => {

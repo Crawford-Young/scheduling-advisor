@@ -13,7 +13,7 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 import { and, asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events, eventSeries, pushSubscriptions, users } from '@/db/schema'
-import { SERIES_TIMES_CHANGED, SERIES_TIMES_UNCLEAR } from '@/lib/refusals'
+import { fixedSessionInTheWay, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { claimDueReminders } from '@/server/cron/reminder-claims'
 import { resetDatabase } from '../e2e/support/database'
@@ -186,13 +186,36 @@ describe('sharing a person made stricter', () => {
 
   it('passes from a removed time’s session to the moved time that has it', async () => {
     const id = await seed()
-    await setRow(id, MON, NINE, { fixed: true })
     await setRow(id, MON, SIX_PM, { visibility: 'private' })
+    vi.setSystemTime(Date.parse(`${MON}T09:30:00Z`))
 
     expect(await save(id, { startMinutes: NINE + HOUR, slots: [] })).toBeNull()
 
     expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '10:00 #0 Stretch private'])
     expect(await day(id, WED)).toEqual(['10:00 #0 Stretch friends'])
+  })
+
+  it('is refused while the morning that would give up its time is Fixed', async () => {
+    const id = await seed()
+    await setRow(id, MON, NINE, { fixed: true })
+    await setRow(id, MON, SIX_PM, { visibility: 'private' })
+    const before = [await day(id, MON), await day(id, WED)]
+
+    expect(await save(id, { startMinutes: NINE + HOUR, slots: [] })).toBe(
+      fixedSessionInTheWay('Mon, Mar 1, 9:00 AM'),
+    )
+
+    expect([await day(id, MON), await day(id, WED)]).toEqual(before)
+  })
+
+  it('is refused while that Fixed morning has already begun today', async () => {
+    const id = await seed()
+    await setRow(id, MON, NINE, { fixed: true })
+    vi.setSystemTime(Date.parse(`${MON}T09:30:00Z`))
+
+    expect(await save(id, { startMinutes: NINE + HOUR, slots: [] })).toBe(
+      fixedSessionInTheWay('Mon, Mar 1, 9:00 AM'),
+    )
   })
 
   it('holds for the title and for the start when two times swap', async () => {
@@ -407,8 +430,42 @@ describe('sessions a save cannot delete', () => {
       startMinutes: NINE + HOUR,
       slots: [{ ...evening, startMinutes: SEVEN_PM }],
     }
-    expect(await save(id, moved)).toBe(SERIES_TIMES_UNCLEAR)
+    expect(await save(id, moved)).toBe(fixedSessionInTheWay('Wed, Mar 3, 9:00 AM'))
     expect(await day(id, WED)).toEqual(before)
+  })
+
+  it('names the session on the clock the person chose', async () => {
+    const id = await seed()
+    await db.update(calendarPrefs).set({ use24h: true }).where(eq(calendarPrefs.userId, OWNER))
+    await setRow(id, WED, NINE, { fixed: true })
+    expect(await save(id, { startMinutes: NINE + HOUR, slots: [] })).toBe(
+      fixedSessionInTheWay('Wed, Mar 3, 09:00'),
+    )
+  })
+
+  it('goes through when the sessions that would give up their times are only checked in', async () => {
+    const id = await seed()
+    const third = { slot: 2, startMinutes: 21 * HOUR, durationMin: LENGTH, title: 'Late' }
+    expect(await save(id, { slots: [evening, third] })).toBeNull()
+    for (const start of [NINE, SIX_PM]) {
+      const { id: eventId } = await rowAt(id, WED, start)
+      await db
+        .insert(checkIns)
+        .values({ userId: OWNER, eventId, occurredAt: new Date(), results: [] })
+    }
+
+    expect(
+      await save(id, {
+        startMinutes: NINE + HOUR,
+        slots: [{ ...evening, startMinutes: SEVEN_PM }],
+      }),
+    ).toBeNull()
+
+    expect(await day(id, WED)).toEqual([
+      '09:00 #0 Stretch friends',
+      '10:00 #0 Stretch friends',
+      '18:00 #1 Evening friends',
+    ])
   })
 })
 

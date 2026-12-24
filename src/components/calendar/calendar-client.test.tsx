@@ -15,6 +15,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { fixedSessionInTheWay } from '@/lib/refusals'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 
 // ── shared mock functions ──────────────────────────────────────────────────
@@ -5188,6 +5189,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     SERIES_FIXED,
     FIXED_EVENT_ERROR,
     SERIES_EDIT_FAILED,
+    fixedSessionInTheWay('Tue, Jan 6, 9:00 AM'),
   ])('toasts the weekday refusal "%s" as it is', async (refusal) => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: refusal })
     const user = userEvent.setup()

@@ -1533,7 +1533,7 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       stored([session('morning', '10:00'), session('evening', '18:00', { seriesSlot: 1 })])
       const plan = await planSeriesGeneration(series, monday, day, base)
       expect(planned(plan.rows)).toEqual([['10:00', 0]])
-      expect(plan.pairing).toMatchObject({ unpaired: [], unclear: false })
+      expect(plan.pairing).toMatchObject({ unpaired: [], blocking: undefined })
     })
 
     it('gives the time a kept session of another, and makes that one’s own again', async () => {

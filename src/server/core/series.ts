@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
-import { events, eventSeries } from '@/db/schema'
+import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import {
   and,
   asc,
@@ -46,7 +46,7 @@ import {
   SERIES_MERGED,
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
-  SERIES_TIMES_UNCLEAR,
+  fixedSessionInTheWay,
 } from '@/lib/refusals'
 import {
   findExerciseBlock,
@@ -1994,6 +1994,24 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
   return result
 }
 
+/** The refusal that names a Fixed session by its day and time, on the person's clock. */
+async function fixedInTheWay(userId: string, startAtMs: number, zone: string): Promise<string> {
+  const [prefs] = await db
+    .select({ use24h: calendarPrefs.use24h })
+    .from(calendarPrefs)
+    .where(eq(calendarPrefs.userId, userId))
+  const when = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: prefs?.use24h === true ? '2-digit' : 'numeric',
+    minute: '2-digit',
+    hourCycle: prefs?.use24h === true ? 'h23' : 'h12',
+  }).format(startAtMs)
+  return fixedSessionInTheWay(when)
+}
+
 /**
  * A rule change (#295): the new rule, the DELETE of the upcoming occurrences,
  * the rebuilt ones and the generation mark go in ONE `db.batch`, which neon-http
@@ -2197,7 +2215,10 @@ async function editRule(
       onlyWeekday: oneDay ? weekday : undefined,
       onlySlots: scoped ? day?.slots : undefined,
     })
-    if (plan.pairing?.unclear === true) return { error: SERIES_TIMES_UNCLEAR }
+    const blocking = plan.pairing?.blocking
+    if (blocking !== undefined) {
+      return { error: await fixedInTheWay(userId, blocking.startAtMs, zone) }
+    }
     const read = [...(plan.pairing?.byStart.values() ?? []), ...(plan.pairing?.unpaired ?? [])]
     // A session whose time an earlier save removed goes with any scope, by its id.
     const numbered = [...slotNumbers(current), ...slotNumbers(next)]

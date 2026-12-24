@@ -80,6 +80,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { isFixedSessionInTheWay } from '@/lib/refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -728,7 +729,10 @@ export function CalendarClient({
         if ('error' in result) {
           const { error } = result
           toast.error(
-            typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error) ? error : failure,
+            isFixedSessionInTheWay(error) ||
+              (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
+              ? error
+              : failure,
           )
         }
       },

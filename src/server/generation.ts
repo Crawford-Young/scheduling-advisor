@@ -73,7 +73,7 @@ interface StartedRows {
   readonly dayStart: Date
   readonly rows: readonly StartedRow[]
 }
-type StartedRow = Omit<WindowRow, 'fixed' | 'status' | 'checkedIn'>
+type StartedRow = Omit<WindowRow, 'status' | 'checkedIn'>
 
 /** The columns a window row is read with. */
 function windowColumns() {
@@ -273,6 +273,7 @@ async function readStartedRows(
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
+      fixed: events.fixed,
       seriesId: events.seriesId,
       seriesSlot: events.seriesSlot,
     })
@@ -338,6 +339,7 @@ function planFromRows(
       day: day!,
       deletable,
       holdsTime: holdsTime || (own && severalTimes),
+      fixed: row.fixed,
     }
     if (outside && own) outsideSessions.push(session)
     else if (!outside && (!moved || holdsTime)) sessions.push(session)

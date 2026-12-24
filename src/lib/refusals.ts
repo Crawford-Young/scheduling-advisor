@@ -22,12 +22,17 @@ export const SERIES_SLOTS_IMPORTED =
 /** An edit that sent no extra times lost to another change of the series' rule (cybond-specs#58). */
 export const SERIES_CHANGED =
   "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest."
+const FIXED_IN_THE_WAY_START = "Your changes weren't saved: the Fixed session on "
 /**
- * A save that leaves it open which of a day's times a session stands for
- * (cybond-specs#58): several there are Fixed or already begun, and another loses its time.
+ * A save that would take a time from a Fixed session while another session of its
+ * day goes (cybond-specs#58). `when` is that session's day and time.
  */
-export const SERIES_TIMES_UNCLEAR =
-  "Several sessions on one day are Fixed, checked in or already begun, so it isn't clear which times the others move to. Your changes weren't saved. Change one time at a time."
+export function fixedSessionInTheWay(when: string): string {
+  return `${FIXED_IN_THE_WAY_START}${when} is in the way. Unfix it, or change one time at a time.`
+}
+export function isFixedSessionInTheWay(error: unknown): error is string {
+  return typeof error === 'string' && error.startsWith(FIXED_IN_THE_WAY_START)
+}
 /** An edit of a series' extra times opened before they changed elsewhere (cybond-specs#58). */
 export const SERIES_TIMES_CHANGED =
   "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest times."

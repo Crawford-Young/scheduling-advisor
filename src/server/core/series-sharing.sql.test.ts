@@ -54,7 +54,7 @@ vi.mock('@/db', async () => {
 import { getTableColumns } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { eventSeries } from '@/db/schema'
-import { SERIES_CHANGED, SERIES_TIMES_UNCLEAR } from '@/lib/refusals'
+import { fixedSessionInTheWay, SERIES_CHANGED } from '@/lib/refusals'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { sharingOpensAsRead, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -348,6 +348,7 @@ describe('a rule change and the sessions it replaces', () => {
       day: DAY,
       deletable: true,
       holdsTime: false,
+      fixed: false,
       ...overrides,
     })
 
@@ -361,7 +362,7 @@ describe('a rule change and the sessions it replaces', () => {
       vi.mocked(planSeriesGeneration).mockResolvedValue({
         rows: [{ userId: USER, title: 'Gym', startAt: MORNING, seriesSlot: 0, ...SHARED }],
         generatedThrough: NEXT_DAY,
-        pairing: { byStart: new Map(), unpaired: [], unclear: false, ...pairing },
+        pairing: { byStart: new Map(), unpaired: [], blocking: undefined, ...pairing },
         ...plan,
       } as Plan)
     }
@@ -372,11 +373,11 @@ describe('a rule change and the sessions it replaces', () => {
       return params.filter((value) => value === 'private' || value === 'friends')
     }
 
-    it('refuses the save and writes nothing when the times are unclear', async () => {
+    it('refuses the save and writes nothing while a Fixed session is in the way', async () => {
       proxy.respond = answers([])
-      pairs({ unclear: true })
+      pairs({ blocking: session({ deletable: false, fixed: true }) })
       expect(await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })).toEqual({
-        error: SERIES_TIMES_UNCLEAR,
+        error: fixedSessionInTheWay('Tue, Jan 6, 10:00 PM'),
       })
       expect(proxy.calls.filter(({ sql }) => !sql.startsWith('select'))).toEqual([])
     })

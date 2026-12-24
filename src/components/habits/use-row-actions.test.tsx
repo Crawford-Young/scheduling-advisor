@@ -16,7 +16,7 @@ import {
   SERIES_CHANGED,
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
-  SERIES_TIMES_UNCLEAR,
+  fixedSessionInTheWay,
 } from '@/lib/refusals'
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
@@ -2115,13 +2115,15 @@ describe('useSeriesActions', () => {
     expect(refreshMock).toHaveBeenCalledTimes(1)
   })
 
-  it('says it is unclear which times the sessions move to, and keeps the dialog open', async () => {
-    updateSeriesMock.mockResolvedValueOnce({ error: SERIES_TIMES_UNCLEAR })
+  it('says which Fixed session is in the way, and keeps the dialog open', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: fixedSessionInTheWay('Wed, Jan 6, 9:00 AM') })
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_TIMES_UNCLEAR))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(fixedSessionInTheWay('Wed, Jan 6, 9:00 AM')),
+    )
     // Nothing changed elsewhere: the person changes one time at a time from here.
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(refreshMock).not.toHaveBeenCalled()

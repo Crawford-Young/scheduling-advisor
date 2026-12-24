@@ -26,6 +26,8 @@ export interface StoredSession {
    * moves. False holds its own start alone.
    */
   readonly holdsTime: boolean
+  /** Fixed by the person: the one reason to stay that can refuse a save. */
+  readonly fixed: boolean
 }
 
 export interface SessionPairing {
@@ -33,13 +35,13 @@ export interface SessionPairing {
   readonly byStart: ReadonlyMap<number, StoredSession>
   /** The sessions no time is paired with. */
   readonly unpaired: readonly StoredSession[]
-  /** Whether, on some day, more than one time could be the one given up to a deletable session. */
-  readonly unclear: boolean
+  /** The earliest Fixed session that keeps a moved time another session would go without. */
+  readonly blocking: StoredSession | undefined
 }
 
 interface DayPairs {
   readonly pairs: ReadonlyMap<PlannedTime, StoredSession>
-  readonly unclear: boolean
+  readonly blocking: StoredSession | undefined
 }
 
 /** The session standing at `startAtMs`: of the same slot first, then one that stays. */
@@ -83,7 +85,7 @@ function sessionLeftFor(
   return undefined
 }
 
-/** One day's times and sessions, each paired once at most: the pairs, and whether they are clear. */
+/** One day's times and sessions, each paired once at most: the pairs, and a Fixed one in the way. */
 function pairDay(
   times: readonly PlannedTime[],
   sessions: readonly StoredSession[],
@@ -129,12 +131,17 @@ function pairDay(
     if (session?.deletable === false) held.push(time)
   }
 
-  // A session that stays gives its moved time up to one that would go without any.
-  const leftover = [...free].find(({ deletable }) => deletable)
-  const [time, ...others] = held
-  if (time === undefined || leftover === undefined) return { pairs, unclear: false }
-  pairs.set(time, leftover)
-  return { pairs, unclear: others.length > 0 }
+  // A session that stays gives its moved time up to one that would go without any:
+  // one that is not Fixed, while there are enough of those.
+  const leftover = [...free].filter(({ deletable }) => deletable)
+  const isFixed = (time: PlannedTime): boolean => pairs.get(time)!.fixed
+  const fixed = held.find(isFixed)
+  const others = held.filter((time) => !isFixed(time))
+  const given = others[0] ?? fixed
+  const blocking =
+    fixed !== undefined && leftover.length > others.length ? pairs.get(fixed) : undefined
+  if (given !== undefined && leftover[0] !== undefined) pairs.set(given, leftover[0])
+  return { pairs, blocking }
 }
 
 /**
@@ -156,14 +163,15 @@ export function pairSessions(
   const byStart = new Map<number, StoredSession>()
   const paired = new Set<StoredSession>()
   const sessionsOf = groupByDay(sessions)
-  let unclear = false
+  const inTheWay: StoredSession[] = []
   for (const [day, dayTimes] of groupByDay(times)) {
     const result = pairDay(dayTimes, sessionsOf.get(day) ?? [], severalTimes)
-    unclear ||= result.unclear
+    if (result.blocking !== undefined) inTheWay.push(result.blocking)
     for (const [time, session] of result.pairs) {
       byStart.set(time.startAtMs, session)
       paired.add(session)
     }
   }
-  return { byStart, unpaired: sessions.filter((session) => !paired.has(session)), unclear }
+  const [blocking] = inTheWay.sort((a, b) => a.startAtMs - b.startAtMs)
+  return { byStart, unpaired: sessions.filter((session) => !paired.has(session)), blocking }
 }
