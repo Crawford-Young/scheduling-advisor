@@ -17,8 +17,12 @@ const mockUpdateSet = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
 // The series row's UPDATE and the occurrences' go in one db.batch (#446): its
 // statements are the builders above, so it answers their results in order.
+// The one select in a batch is its commit point (`ruleWriteHeld`): it answers
+// a row, as Postgres does while the series stands.
 const mockBatch = vi.hoisted(() =>
-  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+  vi.fn((queries: readonly (PromiseLike<unknown> | { readonly limit?: unknown })[]) =>
+    Promise.all(queries.map((query) => (query && 'limit' in query ? [{ held: 1 }] : query))),
+  ),
 )
 
 const mockAuth = vi.hoisted(() => vi.fn())
@@ -60,7 +64,9 @@ vi.mock('drizzle-orm', () => ({
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   sql: vi.fn(() => ({ op: 'sql' })),
+  exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
@@ -68,8 +74,7 @@ import { events, eventSeries } from '@/db/schema'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { SERIES_MERGED } from '@/lib/refusals'
-import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
 import { revalidatePath } from 'next/cache'
 import {
   FIXED_EVENT_ERROR,
@@ -111,7 +116,9 @@ describe('updateSeriesOccurrencesFor', () => {
         },
       ])
       .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [] }])
-    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }, { id: 'later' }])
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }, { id: 'later' }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
 
     const result = await updateSeriesOccurrencesFor(USER_B, {
       eventId: EVENT_ID,
@@ -222,6 +229,95 @@ describe('updateSeriesOccurrencesFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockSelect).not.toHaveBeenCalled()
+  })
+})
+
+// The races themselves run on Postgres, in tests/integration/series-merge-race.pg.test.ts.
+describe('updateSeriesOccurrencesFor and the series the page showed (cybond-specs#57)', () => {
+  const SHOWN = '770e8400-e29b-41d4-a716-446655440002'
+  const EDITED = {
+    seriesId: SERIES_ID,
+    startAt: new Date('2026-01-05T14:00:00.000Z'),
+    endAt: new Date('2026-01-05T15:00:00.000Z'),
+    allDay: false,
+    fixed: false,
+  }
+  const SERIES = { freq: 'weekly', timeZone: 'UTC', dayVariants: [] }
+  const RENAME = { eventId: EVENT_ID, fields: { title: 'Renamed' } }
+  /** The time as it stands: nothing of the series changes, so the occurrences go alone. */
+  const SAME_TIME = {
+    eventId: EVENT_ID,
+    startAt: EDITED.startAt.toISOString(),
+    endAt: EDITED.endAt.toISOString(),
+  }
+
+  it('asks to save again when that series is gone, looked up for the given user alone', async () => {
+    mockSelectLimit.mockResolvedValueOnce([EDITED]).mockResolvedValueOnce([])
+
+    expect(await updateSeriesOccurrencesFor(USER_B, RENAME, { shownSeriesId: SHOWN })).toEqual({
+      error: SERIES_EDIT_FAILED,
+    })
+    expect(mockSelectWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'eventSeries.id', val: SHOWN },
+        { op: 'eq', col: 'eventSeries.userId', val: USER_B },
+      ],
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the series the event is in', SERIES_ID, []],
+    ['another that still stands', SHOWN, [[{ id: SHOWN }]]],
+  ])('saves as before when it is %s', async (_which, shownSeriesId, lookedUp) => {
+    mockSelectLimit.mockResolvedValueOnce([EDITED])
+    for (const rows of lookedUp) mockSelectLimit.mockResolvedValueOnce(rows)
+    mockSelectLimit.mockResolvedValueOnce([SERIES])
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    expect(await updateSeriesOccurrencesFor(USER_B, RENAME, { shownSeriesId })).toEqual({
+      data: { count: 1 },
+    })
+  })
+
+  it.each([
+    ['is in another series now', [{ id: EVENT_ID }], SERIES_EDIT_FAILED],
+    ['is gone too', [], NOT_FOUND],
+  ])('a series gone between the reads, the event %s', async (_what, moved, error) => {
+    mockSelectLimit
+      .mockResolvedValueOnce([EDITED])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(moved)
+
+    expect(await updateSeriesOccurrencesFor(USER_B, RENAME, { shownSeriesId: SERIES_ID })).toEqual({
+      error,
+    })
+    expect(mockSelectWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.id', val: EVENT_ID },
+        { op: 'eq', col: 'events.userId', val: USER_B },
+        { op: 'ne', col: 'events.seriesId', val: SERIES_ID },
+      ],
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['naming the series', { shownSeriesId: SERIES_ID }, [{ id: EVENT_ID }], SERIES_EDIT_FAILED],
+    ['naming none', {}, undefined, NOT_FOUND],
+  ])('a save %s that wrote no row never answers a count', async (_how, options, moved, error) => {
+    mockSelectLimit.mockResolvedValueOnce([EDITED]).mockResolvedValueOnce([SERIES])
+    if (moved !== undefined) mockSelectLimit.mockResolvedValueOnce(moved)
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    expect(await updateSeriesOccurrencesFor(USER_B, SAME_TIME, options)).toEqual({ error })
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 
@@ -402,13 +498,17 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     const [occurrences, seriesRow] = mockReturningResults()
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const sent = mockBatch.mock.calls[0]![0]
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(4)
     expect(sent[0]).toBe(seriesRow)
     // The commit point (#851), before any occurrence write: it reads the
     // series row by id and owner, and fails the batch when another wrote it.
     expect(sent[1]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
     expect(mockSelect).toHaveBeenLastCalledWith({ held: { op: 'sql' } })
     expect(sent[2]).toBe(occurrences)
+    // The second commit point, after the last event write: it fails the batch
+    // when a row fixed or unfixed meanwhile parted the two UPDATEs' answers.
+    expect(sent[3]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
+    expect(mockSelect).toHaveBeenCalledWith({ alike: { op: 'sql' } })
   })
 
   it('answers a rule changed since the read as a failed edit, logged as such (#851)', async () => {
@@ -432,21 +532,6 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
       'All in series update failed',
     )
-  })
-
-  it('with unlessFixed, says so when only the occurrences were written', async () => {
-    readEditedAndSeries()
-    // The occurrences' UPDATE wrote one row; the series row's wrote none.
-    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }]).mockResolvedValueOnce([])
-
-    const result = await updateSeriesOccurrencesFor(
-      USER_B,
-      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
-      { unlessFixed: true },
-    )
-
-    expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
-    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
   it('logs only the class name when the batch throws: the error carries the title', async () => {
@@ -533,23 +618,35 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('with unlessFixed, refuses when only the series row was written', async () => {
-    // A row was fixed between the batch's two statements.
+  it.each([
+    ['is fixed when a target still stands', [[{ id: EVENT_ID }]], FIXED_EVENT_ERROR],
+    ['is a failed edit when none is left', [[], [{ id: SERIES_ID }]], SERIES_EDIT_FAILED],
+    ['is not found when the series is gone too', [[], []], NOT_FOUND],
+  ])('with unlessFixed, unchanged times that wrote no row: %s', async (_what, left, error) => {
     readEditedAndSeries()
-    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: SERIES_ID }])
+    for (const rows of left) mockSelectLimit.mockResolvedValueOnce(rows)
+    mockUpdateReturning.mockResolvedValueOnce([])
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
-      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      {
+        eventId: EVENT_ID,
+        startAt: EDITED.startAt.toISOString(),
+        endAt: EDITED.endAt.toISOString(),
+      },
       { unlessFixed: true },
     )
 
-    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(result).toEqual({ error })
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('without it, a fixed series’ title still changes: the app’s behaviour', async () => {
     readEditedAndSeries({ ...EDITED, fixed: true })
-    mockUpdateReturning.mockResolvedValueOnce([])
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
@@ -557,15 +654,35 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       {},
     )
 
-    expect(result).toEqual({ data: { count: 0 } })
+    expect(result).toEqual({ data: { count: 1 } })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     expect(mockUpdate).toHaveBeenCalledTimes(2)
-    // The app's series write is as it was: by id and owner, and nothing read
-    // back, but only while it holds the rule as read (#851).
+    // The app's series write: by id and owner alone, but only while it holds
+    // the rule as read (#851).
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [SERIES_OWNED_BY_B, RULE_AS_READ],
     })
-    expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['with unlessFixed', { unlessFixed: true }],
+    ['without it', {}],
+  ])(
+    '%s, a series gone since the read, its events with it, is Not found',
+    async (_mode, options) => {
+      readEditedAndSeries(EDITED)
+      // The series row's write, the read that the row stands, the occurrences'.
+      mockBatch.mockResolvedValueOnce([[], [], []])
+
+      expect(
+        await updateSeriesOccurrencesFor(
+          USER_B,
+          { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+          options,
+        ),
+      ).toEqual({ error: NOT_FOUND })
+      expect(revalidatePath).not.toHaveBeenCalled()
+    },
+  )
 })

@@ -4,13 +4,13 @@
 // writes. A plain module that takes the userId from its caller: never
 // 'use server', never client-reachable. The rules are in
 // docs/agents/sessions-and-check-ins.md.
-import { and, eq, exists, gte, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, exists, gte, inArray, ne, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, eventSeries, events } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import { noCheckIn } from '@/server/check-in-kept'
-import { seriesFamily, seriesRoot } from '@/server/queries/series-family'
+import { seriesFamilyOf, seriesRoot } from '@/server/queries/series-family'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { planProgression, type PlannedSession } from './session-progression-plan'
 
@@ -48,7 +48,7 @@ function grouped(sessions: readonly PlannedSession[]): readonly (readonly Planne
 }
 
 /** Reads, plans and writes once; false when the series changed in between and nothing was written. */
-async function progressOnce(input: ProgressionInput, seriesId: string): Promise<boolean> {
+async function progressOnce(input: ProgressionInput): Promise<boolean> {
   const { userId, eventId, startAt } = input
   const isStillSaved = and(
     eq(checkIns.eventId, eventId),
@@ -57,14 +57,24 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
     eq(checkIns.results, input.results),
   )
   // A series merged into another keeps its past sessions and takes no writes: a
-  // late check-in on one of them moves the series it was merged up into.
-  const root = seriesRoot(sql`${seriesId}`, userId)
+  // late check-in on one of them moves the series it was merged up into. Asked
+  // of the event each time: undoing a merge deletes the merged series and hands
+  // its sessions back, so the id the caller read may be gone.
+  const rootOfEvent = seriesRoot(
+    sql`(select "e"."series_id" from "events" as "e" where "e"."id" = ${eventId} and "e"."user_id" = ${userId})`,
+    userId,
+  )
   // No row once another save has replaced this check-in: that one moves the plan.
   const theSeries = and(
-    inArray(eventSeries.id, root),
+    inArray(eventSeries.id, rootOfEvent),
     eq(eventSeries.userId, userId),
     exists(db.select({ id: checkIns.id }).from(checkIns).where(isStillSaved)),
   )
+  const [root] = await db.select({ id: eventSeries.id }).from(eventSeries).where(theSeries)
+  if (root === undefined) return true
+
+  // Both reads take the id found above: were each to ask for the root again, an
+  // Undo between them would plan the sessions of one series on the plan of another.
   const [[series], sessions] = await Promise.all([
     db
       .select({
@@ -77,7 +87,7 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
         dayVariants: eventSeries.dayVariants,
       })
       .from(eventSeries)
-      .where(theSeries),
+      .where(and(theSeries, eq(eventSeries.id, root.id))),
     db
       .select({
         id: events.id,
@@ -92,13 +102,14 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
         and(
           eq(events.userId, userId),
           // The sessions a merged-away series kept count for the week as well.
-          inArray(events.seriesId, seriesFamily(root, userId)),
+          inArray(events.seriesId, seriesFamilyOf([root.id], userId)),
           ne(events.id, eventId),
           gte(events.startAt, new Date(startAt.getTime() - LOOK_BACK_MS)),
         ),
       ),
   ])
-  if (series === undefined) return true
+  // Merged, handed back or replaced since: the next try finds which.
+  if (series === undefined) return false
 
   const planned = planProgression(
     input,
@@ -108,13 +119,10 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
   )
   const details = planned.details as typeof series.details
   const { dayVariants } = planned
-  // `merged_into_id` by itself: a write that waited for a merge to commit checks the
-  // row's own columns again, not what `root` had answered.
   const holds = (own: typeof series.details, days: typeof series.dayVariants) =>
     and(
       theSeries,
       eq(eventSeries.id, series.id),
-      isNull(eventSeries.mergedIntoId),
       eq(eventSeries.details, own),
       eq(eventSeries.dayVariants, days),
     )
@@ -133,6 +141,7 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
             group.map(({ id }) => id),
           ),
           eq(events.userId, userId),
+          inArray(events.seriesId, seriesFamilyOf([series.id], userId)),
           eq(events.status, 'pending'),
           noCheckIn(),
           eq(events.details, group[0]!.stored as readonly DetailBlock[]),
@@ -142,32 +151,39 @@ async function progressOnce(input: ProgressionInput, seriesId: string): Promise<
         ),
       ),
   )
-  if (!planned.seriesChanged) {
-    const [first, ...rest] = sessionUpdates
-    if (first !== undefined) await db.batch([first, ...rest])
-    return true
-  }
-  const [written] = await db.batch([
-    db
-      .update(eventSeries)
-      .set({ details, dayVariants, updatedAt: SERIES_STAMP })
-      .where(holds(series.details, series.dayVariants))
-      .returning({ id: eventSeries.id }),
-    ...sessionUpdates,
-  ])
-  return written.length > 0
+  // The series row leads the batch even when its plan stays: the lock waits for a
+  // merge, an Undo or another save under way. It is a statement of its own, so the
+  // one after it sees what those committed, this check-in replaced included. A
+  // guard inside the statement that waits would still answer from before the wait.
+  // `no key`: a session inserted into the series meanwhile need not wait for it.
+  const lock = db
+    .select({ id: eventSeries.id })
+    .from(eventSeries)
+    .where(and(eq(eventSeries.id, series.id), eq(eventSeries.userId, userId)))
+    .for('no key update')
+  // No row: what was planned on is no longer there, and the sessions stay too.
+  const stands = holds(series.details, series.dayVariants)
+  const claim = planned.seriesChanged
+    ? db
+        .update(eventSeries)
+        .set({ details, dayVariants, updatedAt: SERIES_STAMP })
+        .where(stands)
+        .returning({ id: eventSeries.id })
+    : db.select({ id: eventSeries.id }).from(eventSeries).where(stands)
+  const [, claimed] = await db.batch([lock, claim, ...sessionUpdates])
+  return claimed.length > 0
 }
 
 /**
  * Moves the plan of the series, and of the upcoming sessions that follow it, to
- * what the check-in earned. A series edited, or merged into another, between the
- * read and the write is read once more. Throws when that is not enough or a query fails: the caller
- * logs it, the check-in is already saved, and saving it again heals it.
+ * what the check-in earned. A series edited, merged into another or handed back
+ * by an undone merge between the read and the write is read once more. Throws
+ * when that is not enough or a query fails: the caller logs it, the check-in is
+ * already saved, and saving it again heals it.
  */
 export async function progressUpcomingSessions(input: ProgressionInput): Promise<void> {
-  const { seriesId } = input
-  if (seriesId === null) return
-  if (await progressOnce(input, seriesId)) return
-  if (await progressOnce(input, seriesId)) return
+  if (input.seriesId === null) return
+  if (await progressOnce(input)) return
+  if (await progressOnce(input)) return
   throw new Error('The series kept changing while its plan was moved')
 }

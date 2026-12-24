@@ -35,11 +35,12 @@ import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
   SERIES_MERGE_UNDO_CLOSED,
+  SERIES_MERGE_UNDO_MOVED,
   undoSeriesMergeFor,
 } from '@/server/core/series-merge'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, recordSql, restoreFetch, statementsOf } from './support/race'
+import { betweenReads, justBefore, recordSql, restoreFetch, statementsOf } from './support/race'
 
 const OWNER = '51000000-0000-4000-8000-000000000051'
 const OTHER = '52000000-0000-4000-8000-000000000052'
@@ -59,6 +60,13 @@ const DAYS = [0, 2, 4, 7, 9, 11, 14, 16, 18]
 /** How the writes of the progression begin. */
 const SERIES_WRITE = 'update "event_series"'
 const SESSION_WRITE = 'update "events" set "details"'
+/** The two reads of the progression, sent side by side once the root is found. */
+const isSeriesRead = (statement: string): boolean =>
+  statement.startsWith('select') && statement.includes('"day_variants"')
+const isSessionsRead = (statement: string): boolean =>
+  statement.startsWith('select') && statement.includes('from "events" left join "check_ins"')
+/** How the guard begins in the batch that undoes a merge. */
+const UNDO_WRITE = 'with "claimed"'
 
 interface Plan {
   readonly plank: number
@@ -339,6 +347,20 @@ const pushDone = (rep: number): CheckInResult => ({
 /** Only `Date` stands still, at `at`: the driver and the shim keep their timers. */
 function playAt(at: Date): void {
   vi.useFakeTimers({ toFake: ['Date'], now: at })
+}
+
+/** Answers once another connection waits on `event`; throws when none ever does. */
+async function untilWaiting(event: 'PgSleep' | 'transactionid'): Promise<void> {
+  const ATTEMPTS = 40
+  const POLL_MS = 20
+  for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+    const { rows } = await db.execute(
+      sql`select 1 from pg_stat_activity where wait_event = ${event} and datname = current_database()`,
+    )
+    if (rows.length > 0) return
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+  }
+  throw new Error(`no connection ever waited on ${event}`)
 }
 
 interface SaveOptions {
@@ -921,6 +943,101 @@ describe('sessions behind the plan of the series', () => {
   })
 })
 
+// Two tabs: one saves a new time while the other's save, or a check-in, lands
+// between its read and its write.
+describe('a plan changed while a new time is on its way', () => {
+  const SQUAT: SessionItem = { ...plankItem(40), id: 'squat', name: 'Wall sit' }
+  const added = details({ extra: [SQUAT] })
+  const removed = details().map((block) =>
+    block.kind === 'exercise'
+      ? { ...block, plan: { routes: [{ id: 'main', name: 'Main', items: [plankItem(30)] }] } }
+      : block,
+  ) as DetailBlock[]
+  const itemIds = (list: readonly DetailBlock[]): string[] => itemsOf(list).map(({ id }) => id)
+
+  /** "All in series" with a new plan, from the session `eventId`. */
+  async function editAll(eventId: string, list: DetailBlock[]): Promise<void> {
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, { eventId, fields: { details: list } }),
+    ).toHaveProperty('data')
+  }
+  const moveSeries = (seriesId: string) =>
+    updateSeriesFor(OWNER, { id: seriesId, startMinutes: 10 * 60 })
+  const moveAll = (eventId: string, day: number) =>
+    updateSeriesOccurrencesFor(OWNER, {
+      eventId,
+      startAt: new Date(startOf(day).getTime() + MS_PER_HOUR).toISOString(),
+      endAt: new Date(startOf(day).getTime() + 2 * MS_PER_HOUR).toISOString(),
+    })
+
+  const EDITS = [
+    ['an exercise added on the Events page', added, 'form'],
+    ['an exercise removed on the Events page', removed, 'form'],
+    ['an exercise added by "All in series"', added, 'all'],
+    ['an exercise removed by "All in series"', removed, 'all'],
+  ] as const
+
+  it.each(EDITS)(
+    'from the Events page: %s refuses it, and it writes nothing',
+    async (_, to, by) => {
+      const { seriesId, ids } = await seed()
+      vi.useFakeTimers({ toFake: ['Date'], now: startOf(0) })
+      let written: unknown
+      const ran = justBefore(SERIES_WRITE, async () => {
+        await (by === 'form' ? editSeries(seriesId, to) : editAll(ids[1]!, to))
+        written = await snapshot('')
+      })
+
+      expect(await moveSeries(seriesId)).toEqual({
+        error: expect.stringContaining('Save again to retry'),
+      })
+
+      expect(ran()).toBe(true)
+      expect(await snapshot('')).toEqual(written)
+
+      expect(await moveSeries(seriesId)).toHaveProperty('data')
+      const wanted = itemIds(to)
+      expect(itemIds(await templateOf(seriesId))).toEqual(wanted)
+      const upcoming = await idsAfter(seriesId, new Date())
+      expect(upcoming.length).toBeGreaterThan(0)
+      for (const id of upcoming) expect(itemIds((await rowOf(id)).details)).toEqual(wanted)
+    },
+  )
+
+  it.each(EDITS)('from "All in series": %s stands in every session', async (_, to, by) => {
+    const { seriesId, ids } = await seed()
+    vi.useFakeTimers({ toFake: ['Date'], now: startOf(0) })
+    const ran = justBefore(SERIES_WRITE, () =>
+      by === 'form' ? editSeries(seriesId, to) : editAll(ids[2]!, to),
+    )
+    const before = await Promise.all(ids.map(async (id) => itemIds((await rowOf(id)).details)))
+
+    expect(await moveAll(ids[1]!, DAYS[1]!)).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect(itemIds(await templateOf(seriesId))).toEqual(itemIds(to))
+    // A plan saved on the Events page never reaches the sessions that stand.
+    for (const [index, id] of ids.entries()) {
+      if (index === 0) continue
+      expect(itemIds((await rowOf(id)).details)).toEqual(
+        by === 'form' ? before[index] : itemIds(to),
+      )
+    }
+  })
+
+  it('from "All in series": goes through beside a check-in that steps the plan', async () => {
+    const { seriesId, ids } = await seed()
+    vi.useFakeTimers({ toFake: ['Date'], now: startOf(0) })
+    const ran = justBefore(SERIES_WRITE, () => save(ids[0]!, MET))
+
+    expect(await moveAll(ids[1]!, DAYS[1]!)).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect(await templateOf(seriesId)).toEqual(details({ plank: 33, press: '22.5 lb' }))
+    expect(await planks(ids.slice(1))).toEqual(ids.slice(1).map(() => 33))
+  })
+})
+
 describe('the length of the event', () => {
   const runs = (minutes: number): DetailBlock[] => {
     const dose = { kind: 'duration', minutes } as const
@@ -1426,6 +1543,18 @@ describe('the rows it may not touch', () => {
     expect(plankIn(await templateOf(seriesId))).toBe(33)
   })
 
+  it('keeps a row that left the series between the read and the write', async () => {
+    const { ids } = await seed()
+    const landed = justBefore(SERIES_WRITE, () =>
+      db.update(events).set({ seriesId: null }).where(eq(events.id, ids[1]!)),
+    )
+
+    await save(ids[0]!, MET)
+
+    expect(landed()).toBe(true)
+    expect(await planks(ids.slice(1, 3))).toEqual([30, 33])
+  })
+
   it('keeps a row checked in between the read and the write', async () => {
     const seeded = await seed()
     const { seriesId, ids } = seeded
@@ -1521,6 +1650,28 @@ describe('the rows it may not touch', () => {
     for (const id of ids.slice(1)) {
       expect((await rowOf(id)).details).toEqual(details({ plank: 33, press: '22.5 lb' }))
     }
+  })
+
+  it('takes back a step whose write was still waiting when the check-in was corrected', async () => {
+    const { seriesId, ids } = await seed()
+    let held: Promise<unknown> = Promise.resolve()
+    const landed = justBefore(SERIES_WRITE, async () => {
+      held = db.batch([
+        db.update(eventSeries).set({ title: 'Gym' }).where(eq(eventSeries.id, seriesId)),
+        db.execute(sql`select pg_sleep(1)`),
+      ])
+      await untilWaiting('PgSleep')
+    })
+
+    const first = save(ids[0]!, MET)
+    // The write of the first save, behind the row the other connection holds.
+    await untilWaiting('transactionid')
+    await save(ids[0]!, SKIPPED)
+    await Promise.all([first, held])
+
+    expect(landed()).toBe(true)
+    expect(plankIn(await templateOf(seriesId))).toBe(30)
+    expect(await planks(ids.slice(1, 3))).toEqual([30, 30])
   })
 
   it('gives up when the series changed twice: nothing moves and it is logged', async () => {
@@ -1744,20 +1895,6 @@ describe('a series merged into another', () => {
     return { id: result.data.seriesId, mergeId: result.data.mergeId }
   }
 
-  /** Answers once another connection sleeps inside its transaction; throws when none ever does. */
-  async function untilAsleep(): Promise<void> {
-    const ATTEMPTS = 40
-    const POLL_MS = 20
-    for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
-      const { rows } = await db.execute(
-        sql`select 1 from pg_stat_activity where wait_event = 'PgSleep' and datname = current_database()`,
-      )
-      if (rows.length > 0) return
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS))
-    }
-    throw new Error('the merge never held its row')
-  }
-
   const later = (day: number): SaveOptions => ({
     at: new Date(startOf(day).getTime() + 4 * MS_PER_HOUR),
   })
@@ -1850,7 +1987,7 @@ describe('a series merged into another', () => {
         db.update(eventSeries).set({ mergedIntoId: target }).where(eq(eventSeries.id, gym)),
         db.execute(sql`select pg_sleep(1)`),
       ])
-      await untilAsleep()
+      await untilWaiting('PgSleep')
     })
 
     await save(ids[0]!, [plankDone(30)])
@@ -1859,6 +1996,176 @@ describe('a series merged into another', () => {
     expect(landed()).toBe(true)
     expect(plankIn(await templateOf(gym))).toBe(30)
     expect(plankIn(await templateOf(target))).toBe(33)
+  })
+
+  it('two series with the same plan share it once merged, and its one step a week', async () => {
+    const { gym, ids } = await seedHalves()
+    const same = await addSeries({ weekdays: [2] })
+    const tuesday = await addRow(same, startOf(1), details())
+    const { id } = await mergeOn(0, [gym, same])
+
+    await save(ids[0]!, [plankDone(30)], later(0))
+    expect(await plankOf(tuesday)).toBe(33)
+    await save(tuesday, [plankDone(33)])
+
+    expect((await seriesOf(id)).dayVariants).toEqual([])
+    expect(plankIn(await templateOf(id))).toBe(33)
+  })
+
+  it('an Undo that lands between the read and the write leaves the step to the restored series', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const { id, mergeId } = await mergeOn(0, [gym, pull])
+    expect((await rowOf(ids[1]!)).seriesId).toBe(id)
+    let undone: unknown
+    const landed = justBefore(SERIES_WRITE, async () => {
+      undone = await undoSeriesMergeFor(OWNER, { mergeId })
+    })
+
+    await save(ids[1]!, MET)
+
+    expect(landed()).toBe(true)
+    expect(undone).toEqual({ data: { seriesIds: [gym, pull] } })
+    expect((await rowOf(ids[1]!)).seriesId).toBe(gym)
+    expect(await templateOf(gym)).toEqual(details({ plank: 33, press: '22.5 lb' }))
+    expect(await planks(others(ids).slice(1))).toEqual([33, 33, 33, 33])
+    expect(await templateOf(pull)).toEqual(PULL)
+    expect(await planks(fridays(ids))).toEqual([60, 60, 60])
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { order: 'the sessions, then the series', first: isSessionsRead, second: isSeriesRead },
+    { order: 'the series, then the sessions', first: isSeriesRead, second: isSessionsRead },
+  ])("an Undo between the two reads ($order) never mixes the days' plans", async (reads) => {
+    const { gym, pull, ids } = await seedHalves()
+    const { mergeId } = await mergeOn(0, [gym, pull])
+    let undone: unknown
+    const landed = betweenReads(reads.first, reads.second, async () => {
+      undone = await undoSeriesMergeFor(OWNER, { mergeId })
+    })
+
+    await save(ids[1]!, MET)
+
+    expect(landed()).toBe(true)
+    expect(undone).toEqual({ data: { seriesIds: [gym, pull] } })
+    expect(await planks(fridays(ids))).toEqual([60, 60, 60])
+    expect(await templateOf(pull)).toEqual(PULL)
+    expect(await templateOf(gym)).toEqual(details({ plank: 33, press: '22.5 lb' }))
+    expect(await planks(others(ids).slice(1))).toEqual([33, 33, 33, 33])
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  // A check-in that earns no step still brings a session that lagged behind up to
+  // the plan. The write is of sessions alone, and must notice a change as well.
+  describe('a catch-up with no step', () => {
+    const NEAR: CheckInResults = [plankDone(28)]
+
+    /** Both series, with one later gym session at 27 seconds where the plan says 30. */
+    async function seedLagging(): Promise<Halves & { readonly lagging: string }> {
+      const halves = await seedHalves()
+      const lagging = halves.ids[3]!
+      await setPlan(lagging, { plank: 27 })
+      return { ...halves, lagging }
+    }
+
+    it('is made when a merge lands just before the write', async () => {
+      const { gym, pull, ids, lagging } = await seedLagging()
+      const landed = justBefore(SESSION_WRITE, () => mergeOn(0, [gym, pull]))
+
+      await save(ids[0]!, NEAR)
+
+      expect(landed()).toBe(true)
+      expect(await plankOf(lagging)).toBe(30)
+    })
+
+    it('is made when an Undo lands just before the write', async () => {
+      const { gym, pull, ids, lagging } = await seedLagging()
+      const { mergeId } = await mergeOn(0, [gym, pull])
+      const landed = justBefore(SESSION_WRITE, () => undoSeriesMergeFor(OWNER, { mergeId }))
+
+      await save(ids[1]!, NEAR)
+
+      expect(landed()).toBe(true)
+      expect((await rowOf(lagging)).seriesId).toBe(gym)
+      expect(await plankOf(lagging)).toBe(30)
+    })
+
+    it('is made when an Undo between the reads leaves no session to plan', async () => {
+      const { gym, pull, ids, lagging } = await seedLagging()
+      const { mergeId } = await mergeOn(0, [gym, pull])
+      const landed = betweenReads(isSeriesRead, isSessionsRead, () =>
+        undoSeriesMergeFor(OWNER, { mergeId }),
+      )
+
+      await save(ids[1]!, NEAR)
+
+      expect(landed()).toBe(true)
+      expect(await plankOf(lagging)).toBe(30)
+    })
+
+    // The order of the Google import: it deletes a session, then adds one to the
+    // same series, whose foreign key asks for the series row the save has locked.
+    it('lets a session be added to the series while the save waits on another one', async () => {
+      const { gym, ids, lagging } = await seedLagging()
+      let sync: Promise<unknown> = Promise.resolve()
+      const landed = justBefore(SESSION_WRITE, async () => {
+        sync = db.batch([
+          db.delete(events).where(eq(events.id, lagging)),
+          db.execute(sql`select pg_sleep(1)`),
+          db.insert(events).values({
+            userId: OWNER,
+            seriesId: gym,
+            title: 'Gym',
+            startAt: startOf(21),
+            endAt: new Date(startOf(21).getTime() + MS_PER_HOUR),
+            details: details(),
+          }),
+        ])
+        await untilWaiting('PgSleep')
+      })
+
+      await save(ids[0]!, NEAR)
+
+      expect(landed()).toBe(true)
+      await expect(sync).resolves.toBeDefined()
+    })
+
+    it('is made when a note of the series changes just before the write', async () => {
+      const { gym, ids, lagging } = await seedLagging()
+      const [, plan] = details()
+      const note: DetailBlock = { id: 'n', kind: 'note', text: 'Bring a towel', shared: false }
+      const landed = justBefore(SESSION_WRITE, () =>
+        db
+          .update(eventSeries)
+          .set({ details: [note, plan!] })
+          .where(eq(eventSeries.id, gym)),
+      )
+
+      await save(ids[0]!, NEAR)
+
+      expect(landed()).toBe(true)
+      expect(await plankOf(lagging)).toBe(30)
+    })
+  })
+
+  it('a step that lands before the batch of an Undo stands, and so does the merge', async () => {
+    const { gym, pull, ids } = await seedHalves()
+    const { id, mergeId } = await mergeOn(0, [gym, pull])
+    let moved: unknown
+    const landed = justBefore(UNDO_WRITE, async () => {
+      await save(ids[0]!, MET, later(0))
+      moved = await snapshot(ids[0]!)
+    })
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toEqual({
+      error: SERIES_MERGE_UNDO_MOVED,
+    })
+
+    expect(landed()).toBe(true)
+    expect(await snapshot(ids[0]!)).toEqual(moved)
+    expect(plankIn(await templateOf(id))).toBe(33)
+    expect((await seriesOf(gym)).mergedIntoId).toBe(id)
+    expect((await seriesOf(pull)).mergedIntoId).toBe(id)
   })
 
   it('a step on the merged series closes Undo, a check-in that moves nothing does not', async () => {

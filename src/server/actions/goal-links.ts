@@ -1,13 +1,14 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { eventSeries, goalSeriesLinks, goals, measures } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { MAX_LINKS_PER_GOAL, linkSeriesSchema, unlinkSeriesSchema } from '@/lib/schemas/goals'
+import { mergeRoots } from '@/lib/series-merge'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function; inputs are strict Zod, so a
@@ -129,7 +130,26 @@ export async function linkSeries(input: unknown): Promise<LinkResult> {
   return { data: { goalId, seriesId, promptMeasureId } }
 }
 
-/** Removes the link between one of the caller's goals and a series; neither is touched. */
+/**
+ * `seriesId` and every series of the caller's merged into it at any depth: a
+ * merge copies the goal links onto the merged series and leaves its sources'
+ * own, so unlinking the merged series unlinks them all.
+ */
+async function mergedFamily(userId: string, seriesId: string): Promise<string[]> {
+  const mergedAway = await db
+    .select({ id: eventSeries.id, mergedIntoId: eventSeries.mergedIntoId })
+    .from(eventSeries)
+    .where(and(eq(eventSeries.userId, userId), isNotNull(eventSeries.mergedIntoId)))
+  // `seriesId` ends every walk, even when it was itself merged away.
+  const sources = mergedAway.filter((row) => row.id !== seriesId)
+  const roots = mergeRoots([...sources, { id: seriesId }])
+  return [seriesId, ...sources.filter((row) => roots.get(row.id) === seriesId).map((row) => row.id)]
+}
+
+/**
+ * Removes the link between one of the caller's goals and a series, and the
+ * series merged into it; neither the goal nor any series is touched.
+ */
 export async function unlinkSeries(input: unknown): Promise<UnlinkResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
@@ -138,12 +158,13 @@ export async function unlinkSeries(input: unknown): Promise<UnlinkResult> {
   const { goalId, seriesId } = parsed.data
 
   try {
+    const family = await mergedFamily(caller.userId, seriesId)
     const rows = await db
       .delete(goalSeriesLinks)
       .where(
         and(
           eq(goalSeriesLinks.goalId, goalId),
-          eq(goalSeriesLinks.seriesId, seriesId),
+          inArray(goalSeriesLinks.seriesId, family),
           eq(goalSeriesLinks.userId, caller.userId),
         ),
       )

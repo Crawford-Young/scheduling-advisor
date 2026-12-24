@@ -1,4 +1,5 @@
-import { test as base, expect, type BrowserContext, type Page } from '@playwright/test'
+import type { BrowserContext, Page } from '@playwright/test'
+import { test as base, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
@@ -86,8 +87,14 @@ const test = base.extend<{ readonly people: People }>({
   ],
 })
 
-/** Replaces the context's session cookie, so the next request is `person`'s. */
+/**
+ * Replaces the context's session cookie, so the next request is `person`'s.
+ * Leaves the open page first: the proxy sends the session cookie back on every
+ * protected response, so one still on its way to the last person's page (the
+ * shell's reminders, a refresh) would sign the context back in as them.
+ */
 async function signInAs(context: BrowserContext, baseURL: string, person: Person): Promise<void> {
+  for (const page of context.pages()) await page.goto('about:blank')
   await context.clearCookies()
   await context.addCookies([
     { name: SESSION_COOKIE, value: person.token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
@@ -213,13 +220,20 @@ test.describe('friend goals on /u/[username]', () => {
         timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
       })
     }).toPass()
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === `/goals/${goalId}`,
+      { timeout: SETTLE_TIMEOUT_MS },
+    )
     await page.getByRole('option', { name: 'Progress' }).click()
     await expect(control).toHaveText('Progress')
     // The control shows its pick at once and saves in the background, as the
-    // owner (auth() reads the cookie). Wait until it is stored before the
-    // cookie swap: a save still unsent then goes out with no session or as the
-    // friend, or never goes out once the friend's visit unloads the page, and the
-    // goal stays private.
+    // owner (auth() reads the cookie). Wait for the save's own response before
+    // the cookie swap, not only for the stored row: a save still unsent would go
+    // out as the friend, and a response still on its way sets the owner's session
+    // cookie again (see signInAs), so the friend's visit would load as the owner.
+    await saved
     await expect.poll(() => goalShareLevel(goalId), { timeout: SETTLE_TIMEOUT_MS }).toBe('progress')
 
     await signInAs(context, baseURL!, people.friend)

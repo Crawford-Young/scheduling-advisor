@@ -309,6 +309,29 @@ describe('editing a series', () => {
     }
   })
 
+  it('marks no session a new time puts in the place of one already there', async () => {
+    const id = await addSeries(list(marked(plank(HOLD))), [
+      { weekday: WEDNESDAY, details: list(marked(squat)) },
+    ])
+    expect(await updateSeriesFor(OWNER, { id, startMinutes: LATER_START_MINUTES })).toHaveProperty(
+      'data',
+    )
+    const replaced = await upcomingRows(id)
+    expect(replaced.length).toBeGreaterThan(1)
+
+    expect(await updateSeriesFor(OWNER, { id, startMinutes: START_MINUTES })).toHaveProperty('data')
+
+    const rows = await upcomingRows(id)
+    expect(rows.length).toBeGreaterThan(1)
+    const oldIds = new Set(replaced.map((row) => row.id))
+    for (const row of rows) {
+      expect(oldIds.has(row.id)).toBe(false)
+      const item = row.startAt!.getUTCDay() === WEDNESDAY ? squat : plank(HOLD)
+      expect(row.details).toEqual(list(item))
+    }
+    expect((await seriesPlans(id)).details).toEqual(list(marked(plank(HOLD))))
+  })
+
   it('that sends a stored plan back without its marks rebuilds one weekday, not all', async () => {
     const id = await addSeries(list(marked(plank(HOLD))))
     expect(await updateSeriesFor(OWNER, { id, startMinutes: LATER_START_MINUTES })).toHaveProperty(

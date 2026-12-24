@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { JOKE_SHARE_TARGET, QUOTE_LABEL_MAX_LENGTH, QUOTES, quoteLabel, type Quote } from './quotes'
 
-// cybond-specs#35: 50+ real quotes (trimmed so each fits two lines on a phone) and about 15
+// cybond-specs#35: 50+ real quotes (trimmed so each fits two lines at 375 px) and about 15
 // original joke lines.
 const MIN_REAL_QUOTES = 50
 const MIN_JOKE_LINES = 12
@@ -45,7 +45,7 @@ describe('QUOTES', () => {
     }
   })
 
-  it(`fits two lines on a phone: every line as shown, author included, is at most ${QUOTE_LABEL_MAX_LENGTH} characters`, () => {
+  it(`fits two lines at 375 px: every line as shown, author included, is at most ${QUOTE_LABEL_MAX_LENGTH} characters`, () => {
     for (const quote of QUOTES) {
       const label = quoteLabel(quote)
       expect(label.length, label).toBeLessThanOrEqual(QUOTE_LABEL_MAX_LENGTH)
