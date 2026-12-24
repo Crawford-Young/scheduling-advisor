@@ -44,7 +44,11 @@ import {
 export const maxDuration = 60
 
 interface SettingsPageProps {
-  readonly searchParams: Promise<{ from?: string | string[]; connect?: string | string[] }>
+  readonly searchParams: Promise<{
+    from?: string | string[]
+    connect?: string | string[]
+    left?: string | string[]
+  }>
 }
 
 export default async function SettingsPage({
@@ -125,7 +129,7 @@ export default async function SettingsPage({
           </SettingsSection>
           <IntegrationsSection
             status={calendarStatus}
-            notice={connectNotice(params.connect)}
+            notice={connectNotice(params.connect, params.left)}
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
             hasImportedCalendars={importCalendars.length > 0}

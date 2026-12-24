@@ -93,7 +93,7 @@ describe('IntegrationsSection', () => {
   )
 
   it('does not toast after a successful disconnect', async () => {
-    mockDisconnect.mockResolvedValue({ leftAtGoogle: false })
+    mockDisconnect.mockResolvedValue({ leftAtGoogle: false, importFailed: false })
     render(<IntegrationsSection {...PROPS} status="connected" />)
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
     await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
@@ -111,7 +111,7 @@ describe('IntegrationsSection', () => {
   })
 
   it('connected: shows status + Disconnect button, fires disconnect then refresh', async () => {
-    mockDisconnect.mockResolvedValue({ leftAtGoogle: false })
+    mockDisconnect.mockResolvedValue({ leftAtGoogle: false, importFailed: false })
     render(<IntegrationsSection {...PROPS} status="connected" />)
     expect(screen.getByText(/^Connected\. Cy uses/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
@@ -120,13 +120,13 @@ describe('IntegrationsSection', () => {
   })
 
   it('says what is left to do when Google still has the grant, and nothing otherwise', async () => {
-    mockDisconnect.mockResolvedValueOnce({ leftAtGoogle: false })
+    mockDisconnect.mockResolvedValueOnce({ leftAtGoogle: false, importFailed: false })
     const { container, rerender } = render(<IntegrationsSection {...PROPS} status="connected" />)
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
     await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
     expect(screen.queryByText(LEFT_AT_GOOGLE)).not.toBeInTheDocument()
 
-    mockDisconnect.mockResolvedValueOnce({ leftAtGoogle: true })
+    mockDisconnect.mockResolvedValueOnce({ leftAtGoogle: true, importFailed: false })
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
     expect(await screen.findByText(LEFT_AT_GOOGLE)).toHaveAttribute('role', 'status')
     // It outlives the refresh that shows the calendar as disconnected.
@@ -137,8 +137,27 @@ describe('IntegrationsSection', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 
+  it('says both when the import could not be stopped either, and keeps the line on a second try', async () => {
+    mockDisconnect.mockResolvedValueOnce({ leftAtGoogle: true, importFailed: true })
+    const { rerender } = render(<IntegrationsSection {...PROPS} status="connected" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(await screen.findByText(LEFT_AT_GOOGLE)).toBeInTheDocument()
+    expect(mockToastError).toHaveBeenCalledExactlyOnceWith(
+      'Google Calendar is disconnected, but its import could not be stopped. Try again.',
+    )
+    expect(mockRefresh).toHaveBeenCalledOnce()
+
+    mockDisconnect.mockResolvedValueOnce({ leftAtGoogle: false, importFailed: false })
+    rerender(<IntegrationsSection {...PROPS} status="not_connected" importWithoutConnection />)
+    await userEvent.click(screen.getByRole('button', { name: 'Stop the import' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Stop the import' }))
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(2))
+    expect(screen.getByText(LEFT_AT_GOOGLE)).toBeInTheDocument()
+    expect(mockToastError).toHaveBeenCalledOnce()
+  })
+
   it('drops a refused connect’s words from the address once they disconnect', async () => {
-    mockDisconnect.mockResolvedValue({ leftAtGoogle: false })
+    mockDisconnect.mockResolvedValue({ leftAtGoogle: false, importFailed: false })
     const { unmount } = render(<IntegrationsSection {...PROPS} status="connected" />)
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
     expect(mockReplace).not.toHaveBeenCalled()
@@ -186,7 +205,7 @@ describe('IntegrationsSection', () => {
     }
 
     it('asks first and keeps the imported events by default', async () => {
-      mockDisconnect.mockResolvedValue({ leftAtGoogle: false })
+      mockDisconnect.mockResolvedValue({ leftAtGoogle: false, importFailed: false })
       await openDisconnect()
       expect(mockDisconnect).not.toHaveBeenCalled()
       const choice = within(dialog()).getByRole('radiogroup', { name: 'Imported events' })
@@ -197,7 +216,7 @@ describe('IntegrationsSection', () => {
     })
 
     it('removes the upcoming imported events when chosen, keeping fixed and past ones', async () => {
-      mockDisconnect.mockResolvedValue({ leftAtGoogle: false })
+      mockDisconnect.mockResolvedValue({ leftAtGoogle: false, importFailed: false })
       await openDisconnect()
       const remove = within(dialog()).getByRole('radio', { name: 'Remove upcoming ones' })
       expect(remove).toHaveAccessibleDescription(
@@ -240,7 +259,7 @@ describe('IntegrationsSection', () => {
   describe('A connection that stopped working', () => {
     it('says so, and offers Reconnect before Disconnect', async () => {
       mockConnect.mockResolvedValue(undefined)
-      mockDisconnect.mockResolvedValue({ leftAtGoogle: false })
+      mockDisconnect.mockResolvedValue({ leftAtGoogle: false, importFailed: false })
       render(<IntegrationsSection {...PROPS} status="reconnect_needed" />)
       expect(
         screen.getByText(
@@ -313,7 +332,7 @@ describe('IntegrationsSection', () => {
     })
 
     it('stops the import with the chosen answer, then refreshes', async () => {
-      mockDisconnect.mockResolvedValue({ leftAtGoogle: false })
+      mockDisconnect.mockResolvedValue({ leftAtGoogle: false, importFailed: false })
       renderSelectedWithoutConnection()
       await userEvent.click(screen.getByRole('button', { name: STOP }))
       const dialog = screen.getByRole('alertdialog', { name: STOP_DIALOG })

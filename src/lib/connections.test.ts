@@ -19,6 +19,19 @@ describe('connectNotice', () => {
     expect(connectNotice('not-saved')).toBe("Couldn't save your calendar connection. Try again.")
   })
 
+  it('says to wait while the account is busy', () => {
+    expect(connectNotice('busy')).toMatch(/Try again in a minute\.$/)
+  })
+
+  it('adds how to remove a refused grant that Google may still have', () => {
+    const notice = connectNotice('no-access')!
+    expect(connectNotice('no-access', '1')).toBe(
+      `${notice} Google may still list Cybond for the account you chose. To remove it, open that Google Account's third-party access.`,
+    )
+    expect(connectNotice('no-access', 'anything')).toBe(notice)
+    expect(connectNotice('made-up', '1')).toBeNull()
+  })
+
   it('blames no delay for a request it cannot match', () => {
     expect(connectNotice('expired')).toMatch(/no longer valid, so nothing changed/)
   })

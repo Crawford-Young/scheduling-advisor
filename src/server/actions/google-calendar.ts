@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation'
 import { z } from 'zod'
 import { auth, signIn } from '@/auth'
 import { env } from '@/env'
+import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit } from '@/lib/redis'
 import { sameOriginPathOr } from '@/lib/same-origin-path'
@@ -98,6 +99,8 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
 export interface GoogleDisconnectResult {
   /** True when Google may still list Cybond, so the person is told how to end that. */
   readonly leftAtGoogle: boolean
+  /** True when the import was not stopped: a second try can, and finds no grant to end. */
+  readonly importFailed: boolean
 }
 
 /**
@@ -123,7 +126,13 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<GoogleD
   const grants = await deleteGoogleConnection(userId)
   const ended = await Promise.all(grants.map((grant) => endStoredGrant(userId, grant)))
   // After the tokens: access stops first, and a failed import step can be retried.
-  await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
+  let importFailed = false
+  try {
+    await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
+  } catch (err) {
+    logger.error({ err, userId }, 'A disconnected Google import was not stopped')
+    importFailed = true
+  }
   revalidatePath('/', 'layout')
-  return { leftAtGoogle: ended.includes(false) }
+  return { leftAtGoogle: ended.includes('left'), importFailed }
 }

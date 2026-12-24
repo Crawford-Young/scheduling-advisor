@@ -60,7 +60,10 @@ import { db } from '@/db'
 import { accounts, connections, users } from '@/db/schema'
 import { env } from '@/env'
 import { GET } from '@/app/api/connect/google/callback/route'
-import { disconnectGoogleCalendar } from '@/server/actions/google-calendar'
+import {
+  disconnectGoogleCalendar,
+  type GoogleDisconnectResult,
+} from '@/server/actions/google-calendar'
 import {
   connectCookieName,
   connectKey,
@@ -126,7 +129,7 @@ async function connect(userId: string, refreshToken: string): Promise<string> {
   return searchParams.get('connect') ?? pathname
 }
 
-function disconnect(userId: string): Promise<{ readonly leftAtGoogle: boolean }> {
+function disconnect(userId: string): Promise<GoogleDisconnectResult> {
   world.person = userId
   return disconnectGoogleCalendar()
 }
@@ -167,10 +170,11 @@ describe('two people with one Google account', () => {
   it('ends the grant only when the last of them disconnects', async () => {
     expect(await connect(ONE, 'one')).toBe('/calendar')
     expect(await connect(TWO, 'two')).toBe('/calendar')
-    expect(await disconnect(ONE)).toEqual({ leftAtGoogle: true })
+    // Nothing to remove at Google: that would stop the calendar still connected with it.
+    expect(await disconnect(ONE)).toEqual({ leftAtGoogle: false, importFailed: false })
     expect(revokes).toBe(0)
     expect((await getConnection(TWO, 'google'))?.status).toBe('active')
-    expect(await disconnect(TWO)).toEqual({ leftAtGoogle: false })
+    expect(await disconnect(TWO)).toEqual({ leftAtGoogle: false, importFailed: false })
     expect(live.size).toBe(0)
   })
 
@@ -190,7 +194,7 @@ describe('two people with one Google account', () => {
     await new Promise((done) => setTimeout(done, 500))
     expect(await getConnection(TWO, 'google')).toBeNull()
     finish.resolve()
-    expect(await leaving).toEqual({ leftAtGoogle: false })
+    expect(await leaving).toEqual({ leftAtGoogle: false, importFailed: false })
     // The revoke ended the new grant as well: nothing is stored, and they are asked again.
     expect(await joining).toBe('not-saved')
     expect(await getConnection(TWO, 'google')).toBeNull()
@@ -210,7 +214,7 @@ describe('two people with one Google account', () => {
     }
     const leaving = disconnect(ONE)
     await arrived.promise
-    expect(await connect(TWO, 'two')).toBe('not-saved')
+    expect(await connect(TWO, 'two')).toBe('busy')
     finish.resolve()
     await leaving
     expect(await connect(TWO, 'two-again')).toBe('/calendar')
@@ -247,7 +251,10 @@ describe('two disconnects at once', () => {
     }
     const answers = await Promise.all([disconnect(ONE), disconnect(TWO)])
     // The second waited its turn, and found the grant gone.
-    expect(answers).toEqual([{ leftAtGoogle: false }, { leftAtGoogle: false }])
+    expect(answers).toEqual([
+      { leftAtGoogle: false, importFailed: false },
+      { leftAtGoogle: false, importFailed: false },
+    ])
     expect(revokes).toBe(2)
     expect(atOnce).toBe(1)
     expect(live.size).toBe(0)
@@ -257,7 +264,10 @@ describe('two disconnects at once', () => {
   it('of one person, in two tabs: one grant, one revoke', async () => {
     await connect(ONE, 'one')
     const answers = await Promise.all([disconnect(ONE), disconnect(ONE)])
-    expect(answers).toEqual([{ leftAtGoogle: false }, { leftAtGoogle: false }])
+    expect(answers).toEqual([
+      { leftAtGoogle: false, importFailed: false },
+      { leftAtGoogle: false, importFailed: false },
+    ])
     expect(revokes).toBe(1)
     expect(live.size).toBe(0)
     expect(await getConnection(ONE, 'google')).toBeNull()
@@ -283,10 +293,10 @@ describe('two disconnects at once', () => {
     const leaving = [disconnect(ONE), disconnect(TWO)]
     await arrived.promise
     // The other gives up on the lock while the first is still at Google.
-    expect(await Promise.race(leaving)).toEqual({ leftAtGoogle: true })
+    expect(await Promise.race(leaving)).toEqual({ leftAtGoogle: true, importFailed: false })
     expect(revokes).toBe(1)
     finish.resolve()
-    expect(await Promise.all(leaving)).toContainEqual({ leftAtGoogle: false })
+    expect(await Promise.all(leaving)).toContainEqual({ leftAtGoogle: false, importFailed: false })
     expect(live.size).toBe(0)
   })
 })
@@ -297,9 +307,9 @@ describe('a revoke that timed out', () => {
     onRevoke = async () => {
       throw new DOMException('Late', 'TimeoutError')
     }
-    expect(await disconnect(ONE)).toEqual({ leftAtGoogle: true })
+    expect(await disconnect(ONE)).toEqual({ leftAtGoogle: true, importFailed: false })
 
-    expect(await connect(ONE, 'again')).toBe('not-saved')
+    expect(await connect(ONE, 'again')).toBe('busy')
     expect(await getConnection(ONE, 'google')).toBeNull()
     // Google gets to it after all, and it takes every grant of the account.
     await revokeNow()
@@ -315,7 +325,7 @@ describe('while Redis is down', () => {
   it('sends no revoke, says so, and still lets anyone connect', async () => {
     await connect(ONE, 'one')
     world.redisDown = true
-    expect(await disconnect(ONE)).toEqual({ leftAtGoogle: true })
+    expect(await disconnect(ONE)).toEqual({ leftAtGoogle: true, importFailed: false })
     expect(revokes).toBe(0)
     expect(await getConnection(ONE, 'google')).toBeNull()
     expect(await connect(TWO, 'two')).toBe('/calendar')

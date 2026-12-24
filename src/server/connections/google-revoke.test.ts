@@ -10,7 +10,10 @@ const store = vi.hoisted(() => ({
 }))
 vi.mock('./store', () => store)
 const lockGoogleAccount = vi.hoisted(() => vi.fn())
-vi.mock('./google-account-lock', () => ({ lockGoogleAccount }))
+vi.mock('./google-account-lock', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./google-account-lock')>()),
+  lockGoogleAccount,
+}))
 
 import { logger } from '@/lib/logger'
 import { encryptToken } from '@/lib/token-crypto'
@@ -43,7 +46,7 @@ async function sent(): Promise<{ url: string; method: string; body: string }> {
 
 describe('endStoredGrant', () => {
   it('sends the token in the POST body, never the address, and frees the account', async () => {
-    expect(await endStoredGrant('user-1', forgotten)).toBe(true)
+    expect(await endStoredGrant('user-1', forgotten)).toBe('ended')
     expect(await sent()).toEqual({
       url: 'https://oauth2.googleapis.com/revoke',
       method: 'POST',
@@ -72,28 +75,54 @@ describe('endStoredGrant', () => {
 
   it('leaves a grant someone else uses', async () => {
     isGoogleCalendarInUse.mockResolvedValue(true)
-    expect(await endStoredGrant('user-1', forgotten)).toBe(false)
+    expect(await endStoredGrant('user-1', forgotten)).toBe('in-use')
     expect(send).not.toHaveBeenCalled()
     expect(release).toHaveBeenCalledOnce()
   })
 
-  it.each(['busy', 'unavailable'])('leaves it when the lock is %s', async (status) => {
-    lockGoogleAccount.mockResolvedValue({ status })
-    expect(await endStoredGrant('user-1', forgotten)).toBe(false)
-    expect(isGoogleCalendarInUse).not.toHaveBeenCalled()
-    expect(send).not.toHaveBeenCalled()
+  describe.each(['busy', 'unavailable'])('when the lock is %s', (status) => {
+    beforeEach(() => {
+      lockGoogleAccount.mockResolvedValue({ status })
+    })
+
+    it('leaves it', async () => {
+      expect(await endStoredGrant('user-1', forgotten)).toBe('left')
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    // Removing it by hand would stop their calendar just as a revoke does.
+    it('still tells one that is in use apart', async () => {
+      isGoogleCalendarInUse.mockResolvedValue(true)
+      expect(await endStoredGrant('user-1', forgotten)).toBe('in-use')
+      expect(send).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    ['sends a revoke while enough of the lock is left', 20_000, 'ended', 1],
+    ['sends none once the lock could lapse before it is over', 20_001, 'left', 0],
+  ])('%s', async (_case, spentMs, end, revokes) => {
+    vi.useFakeTimers()
+    isGoogleCalendarInUse.mockImplementation(async () => {
+      vi.setSystemTime(Date.now() + spentMs)
+      return false
+    })
+    expect(await endStoredGrant('user-1', forgotten)).toBe(end)
+    expect(send).toHaveBeenCalledTimes(revokes)
+    expect(release).toHaveBeenCalledOnce()
+    vi.useRealTimers()
   })
 
   it('leaves it, logged without a token, when who uses the account cannot be read', async () => {
     isGoogleCalendarInUse.mockRejectedValue(new Error('down'))
-    expect(await endStoredGrant('user-1', forgotten)).toBe(false)
+    expect(await endStoredGrant('user-1', forgotten)).toBe('left')
     expect(send).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledOnce()
     expect(release).toHaveBeenCalledOnce()
   })
 
   it('leaves one whose token cannot be read', async () => {
-    expect(await endStoredGrant('user-1', { ...refused, token: 'v1:AAAA:AAAA:AAAA' })).toBe(false)
+    expect(await endStoredGrant('user-1', { ...refused, token: 'v1:AAAA:AAAA:AAAA' })).toBe('left')
     expect(lockGoogleAccount).not.toHaveBeenCalled()
     expect(logged()).not.toContain('AAAA')
   })
@@ -103,7 +132,7 @@ describe('endStoredGrant', () => {
     ['fails', () => send.mockResolvedValue({ ok: false, status: 503 })],
   ])('keeps the lock when Google %s: the grant may still end', async (_case, fail) => {
     fail()
-    expect(await endStoredGrant('user-1', forgotten)).toBe(false)
+    expect(await endStoredGrant('user-1', forgotten)).toBe('left')
     expect(markGoogleAccountEnded).toHaveBeenCalledExactlyOnceWith('google-1')
     expect(release).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledOnce()
@@ -112,7 +141,7 @@ describe('endStoredGrant', () => {
 
   it('counts a grant that was already gone as ended, logs nothing and marks nobody', async () => {
     send.mockResolvedValue(Response.json({ error: 'invalid_token' }, { status: 400 }))
-    expect(await endStoredGrant('user-1', forgotten)).toBe(true)
+    expect(await endStoredGrant('user-1', forgotten)).toBe('ended')
     expect(logger.error).not.toHaveBeenCalled()
     expect(markGoogleAccountEnded).not.toHaveBeenCalled()
     expect(release).toHaveBeenCalledOnce()
@@ -124,7 +153,7 @@ describe('endStoredGrant', () => {
     ['a body that is no object', () => Response.json('no', { status: 400 })],
   ])('is false for a 400 with %s, the status alone logged', async (_case, response) => {
     send.mockResolvedValue(response())
-    expect(await endStoredGrant('user-1', forgotten)).toBe(false)
+    expect(await endStoredGrant('user-1', forgotten)).toBe('left')
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(
       { status: 400, userId: 'user-1' },
       'Google refused a token revoke',
@@ -135,27 +164,27 @@ describe('endStoredGrant', () => {
 
   it('logs, and still says the grant ended, when the rest cannot be marked', async () => {
     markGoogleAccountEnded.mockRejectedValue(new Error('down'))
-    expect(await endStoredGrant('user-1', forgotten)).toBe(true)
+    expect(await endStoredGrant('user-1', forgotten)).toBe('ended')
     expect(logger.error).toHaveBeenCalledOnce()
   })
 })
 
 describe('returnGrant', () => {
   it('revokes a refused grant when nobody holds that Google account', async () => {
-    await returnGrant('user-1', refused)
+    expect(await returnGrant('user-1', refused)).toBe('ended')
     expect(isGoogleAccountHeld).toHaveBeenCalledExactlyOnceWith('google-1')
     expect((await sent()).body).toBe(`token=${TOKEN}`)
   })
 
   it('leaves it when anyone does', async () => {
     isGoogleAccountHeld.mockResolvedValue(true)
-    await returnGrant('user-1', refused)
+    expect(await returnGrant('user-1', refused)).toBe('in-use')
     expect(send).not.toHaveBeenCalled()
   })
 
   it('leaves it when that cannot be told, and never throws', async () => {
     isGoogleAccountHeld.mockRejectedValue(new Error('down'))
-    await expect(returnGrant('user-1', refused)).resolves.toBeUndefined()
+    await expect(returnGrant('user-1', refused)).resolves.toBe('left')
     expect(send).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledOnce()
     expect(logged()).not.toContain(TOKEN)
@@ -163,6 +192,6 @@ describe('returnGrant', () => {
 
   it('never throws when the revoke fails', async () => {
     send.mockRejectedValue(new Error('network'))
-    await expect(returnGrant('user-1', refused)).resolves.toBeUndefined()
+    await expect(returnGrant('user-1', refused)).resolves.toBe('left')
   })
 })

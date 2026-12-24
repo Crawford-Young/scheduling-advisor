@@ -18,6 +18,9 @@ export type ConnectionStatus = (typeof CONNECTION_STATUSES)[number]
 
 /** The Settings query parameter a refused connect comes back with. */
 export const CONNECT_PARAM = 'connect'
+/** Next to it when Google may still have the grant that was refused. */
+export const GRANT_LEFT_PARAM = 'left'
+export const GRANT_LEFT = '1'
 
 /**
  * Why a connect ended without a new grant. The words stay true for a person who
@@ -27,6 +30,7 @@ export const CONNECT_PARAM = 'connect'
  * - `other-account`: another account is connected already, and works.
  * - `other-needs-reconnect`: another account is connected, and does not work.
  * - `not-saved`: Google agreed, and Cybond could not store it.
+ * - `busy`: another change to that Google account was still under way.
  * - `expired`: it took too long, or the answer was not for this person.
  * - `failed`: anything else.
  */
@@ -39,13 +43,21 @@ const CONNECT_NOTICES = {
   'other-needs-reconnect':
     'Your calendar connection to another Google account needs reconnecting. Reconnect it or disconnect it first.',
   'not-saved': "Couldn't save your calendar connection. Try again.",
+  busy: "Couldn't save your calendar connection yet. Try again in a minute.",
   expired: 'That Google connection request is no longer valid, so nothing changed. Try again.',
   failed: 'Could not connect Google Calendar. Try again.',
 } as const
 export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES
 
-/** The words for a `?connect=` value, or null for anything not on the list. */
-export function connectNotice(value: string | readonly string[] | undefined): string | null {
-  if (typeof value !== 'string' || !Object.hasOwn(CONNECT_NOTICES, value)) return null
-  return CONNECT_NOTICES[value as GoogleConnectRefusal]
+const GRANT_LEFT_NOTICE =
+  "Google may still list Cybond for the account you chose. To remove it, open that Google Account's third-party access."
+
+/** A query parameter as Next hands it over. */
+type Param = string | readonly string[] | undefined
+
+/** The words for a `?connect=` value and the `?left=` next to it, or null for a reason not on the list. */
+export function connectNotice(reason: Param, left?: Param): string | null {
+  if (typeof reason !== 'string' || !Object.hasOwn(CONNECT_NOTICES, reason)) return null
+  const notice = CONNECT_NOTICES[reason as GoogleConnectRefusal]
+  return left === GRANT_LEFT ? `${notice} ${GRANT_LEFT_NOTICE}` : notice
 }

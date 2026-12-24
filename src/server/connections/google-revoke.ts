@@ -1,7 +1,7 @@
 import { logger } from '@/lib/logger'
 import { decryptToken } from '@/lib/token-crypto'
 import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
-import { lockGoogleAccount } from './google-account-lock'
+import { GOOGLE_ACCOUNT_LOCK_TTL_MS, lockGoogleAccount } from './google-account-lock'
 import {
   isGoogleAccountHeld,
   isGoogleCalendarInUse,
@@ -15,6 +15,10 @@ import {
 // account's lock and once nobody is found to use it.
 
 const REVOKE_TIMEOUT_MS = 10_000
+/** How long Google is given to finish a revoke that timed out here. */
+const REVOKE_SETTLE_MS = 30_000
+/** Once the account's lock is older than this, it could lapse before a revoke is over. */
+const REVOKE_LATEST_MS = GOOGLE_ACCOUNT_LOCK_TTL_MS - REVOKE_TIMEOUT_MS - REVOKE_SETTLE_MS
 const BAD_REQUEST = 400
 /** Google's reason when the grant is gone already: the person removed Cybond there, or it ran out. */
 const GRANT_GONE = 'invalid_token'
@@ -24,6 +28,15 @@ const GRANT_GONE = 'invalid_token'
  * answer, or failed, and may still end the grant after this.
  */
 type RevokeAnswer = 'ended' | 'gone' | 'refused' | 'unclear'
+
+/**
+ * What became of a grant Cybond no longer wants.
+ * - `ended`: Google no longer has it.
+ * - `in-use`: a connection here still needs it. The person is told nothing:
+ *   removing it at Google would stop that calendar, which may be someone else's.
+ * - `left`: Google may still have it, so the person is told how to remove it there.
+ */
+export type GrantEnd = 'ended' | 'in-use' | 'left'
 
 async function isGoneAlready(response: Response): Promise<boolean> {
   const body: unknown = await response.json().catch(() => null)
@@ -60,46 +73,48 @@ async function markEnded(userId: string, providerAccountId: string): Promise<voi
 
 /**
  * Ends one grant, its token in the clear, unless `isInUse` finds someone who would
- * lose theirs with it. True once it is gone. When the lock cannot be taken nothing
- * is sent: a grant left at Google can be removed there, a lost one cannot be undone.
+ * lose theirs with it. Nothing is sent without the lock, or late in its life: a
+ * grant left at Google can be removed there, a lost one cannot be undone.
  */
 async function endGrant(
   userId: string,
   { providerAccountId, token }: RevocableGrant,
   isInUse: (providerAccountId: string) => Promise<boolean>,
-): Promise<boolean> {
+): Promise<GrantEnd> {
+  // Before the lock is asked for, so it is never younger than this says.
+  const lockedAt = Date.now()
   const lock = await lockGoogleAccount(providerAccountId)
-  if (lock.status !== 'held') {
-    logger.warn({ userId, lock: lock.status }, 'A Google grant was not revoked: no lock')
-    return false
-  }
   let answer: RevokeAnswer | null = null
   try {
-    if (await isInUse(providerAccountId)) return false
+    // Asked without the lock too: whoever uses it is not to lose it by hand either.
+    if (await isInUse(providerAccountId)) return 'in-use'
+    if (lock.status !== 'held' || Date.now() - lockedAt > REVOKE_LATEST_MS) {
+      logger.warn({ userId, lock: lock.status }, 'A Google grant was not revoked: no lock')
+      return 'left'
+    }
     answer = await revoke(userId, token)
     if (answer === 'ended' || answer === 'unclear') await markEnded(userId, providerAccountId)
-    return answer === 'ended' || answer === 'gone'
+    return answer === 'ended' || answer === 'gone' ? 'ended' : 'left'
   } catch (err) {
     logger.error({ err, userId }, 'Google account use is unknown: a grant was not revoked')
-    return false
+    return 'left'
   } finally {
     // An unclear one may still take effect: the lock keeps new grants out until it lapses.
-    if (answer !== 'unclear') await lock.release()
+    if (lock.status === 'held' && answer !== 'unclear') await lock.release()
   }
 }
 
 /**
  * Ends the grant of a connection Cybond has forgotten, its token as stored, unless
- * someone else has that Google account's calendar connected. Never throws: false
- * when Google may still list Cybond.
+ * someone else has that Google account's calendar connected. Never throws.
  */
-export async function endStoredGrant(userId: string, grant: RevocableGrant): Promise<boolean> {
+export async function endStoredGrant(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
   let token: string
   try {
     token = decryptToken(grant.token)
   } catch (err) {
     logger.error({ err, userId }, 'A forgotten Google token cannot be read: it was not revoked')
-    return false
+    return 'left'
   }
   return endGrant(userId, { ...grant, token }, isGoogleCalendarInUse)
 }
@@ -109,6 +124,6 @@ export async function endStoredGrant(userId: string, grant: RevocableGrant): Pro
  * that Google account here: they would lose theirs with it. Best effort, and
  * never throws.
  */
-export async function returnGrant(userId: string, grant: RevocableGrant): Promise<void> {
-  await endGrant(userId, grant, isGoogleAccountHeld)
+export async function returnGrant(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
+  return endGrant(userId, grant, isGoogleAccountHeld)
 }

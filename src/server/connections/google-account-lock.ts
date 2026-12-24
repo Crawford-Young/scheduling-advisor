@@ -10,7 +10,8 @@ const LOCK_NAME = 'google account lock'
 const KEY_PREFIX = 'google-account:'
 /**
  * Outlasts a revoke that timed out (10 s, `google-revoke.ts`) by enough for
- * Google to finish it: that lock is left to lapse, never released.
+ * Google to finish it: that lock is left to lapse, never released. So a revoke
+ * goes out only while most of it is left.
  */
 export const GOOGLE_ACCOUNT_LOCK_TTL_MS = 60_000
 /** Another holder is done within a second, unless Google is slow. */

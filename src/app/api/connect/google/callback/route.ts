@@ -1,7 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { env } from '@/env'
-import { CONNECT_PARAM, type GoogleConnectRefusal } from '@/lib/connections'
+import {
+  CONNECT_PARAM,
+  GRANT_LEFT,
+  GRANT_LEFT_PARAM,
+  type GoogleConnectRefusal,
+} from '@/lib/connections'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import {
@@ -17,7 +22,7 @@ import {
   type GoogleGrant,
 } from '@/server/connections/google-oauth'
 import { returnGrant } from '@/server/connections/google-revoke'
-import { getConnection, saveConnection } from '@/server/connections/store'
+import { getConnection, saveConnection, type RevocableGrant } from '@/server/connections/store'
 
 // GET /api/connect/google/callback (cybond-specs#63): where Google sends the
 // browser back after a calendar consent. The answer counts only against the
@@ -45,8 +50,18 @@ function finish(path: string): NextResponse {
   return response
 }
 
-const refusal = (reason: GoogleConnectRefusal): string =>
-  `/settings?${CONNECT_PARAM}=${reason}#integrations`
+const refusal = (reason: GoogleConnectRefusal, left = false): string =>
+  `/settings?${CONNECT_PARAM}=${reason}${left ? `&${GRANT_LEFT_PARAM}=${GRANT_LEFT}` : ''}#integrations`
+
+/** Hands a refused grant back, then says why it was refused, and whether Google may still have it. */
+async function refuse(
+  userId: string,
+  reason: GoogleConnectRefusal,
+  grant: RevocableGrant,
+): Promise<NextResponse> {
+  const left = (await returnGrant(userId, grant)) === 'left'
+  return finish(refusal(reason, left))
+}
 
 /**
  * Stores a grant: null once it is, or why not. Never throws: a failure here has a
@@ -59,7 +74,7 @@ async function storeGrant(
   grant: GoogleGrant,
 ): Promise<GoogleConnectRefusal | null> {
   const lock = await lockGoogleAccount(grant.providerAccountId)
-  if (lock.status === 'busy') return 'not-saved'
+  if (lock.status === 'busy') return 'busy'
   try {
     if (!(await isGrantLive(grant.refreshToken))) return 'not-saved'
     if (await saveConnection({ userId, provider: PROVIDER, ...grant })) return null
@@ -99,12 +114,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   // A grant that is not kept goes back before the redirect: the person may
   // connect again at once, and a late revoke would end the new grant too.
   if ('refused' in outcome) {
-    if (outcome.unwanted) await returnGrant(userId, outcome.unwanted)
-    return finish(refusal(outcome.refused))
+    const { refused, unwanted } = outcome
+    return unwanted ? refuse(userId, refused, unwanted) : finish(refusal(refused))
   }
   const refused = await storeGrant(userId, outcome.grant)
   if (refused === null) return finish(ticket.returnTo)
   const { providerAccountId, refreshToken: token } = outcome.grant
-  await returnGrant(userId, { providerAccountId, token })
-  return finish(refusal(refused))
+  return refuse(userId, refused, { providerAccountId, token })
 }

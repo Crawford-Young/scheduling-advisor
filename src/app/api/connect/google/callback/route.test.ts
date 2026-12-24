@@ -130,13 +130,19 @@ describe('GET /api/connect/google/callback', () => {
 
   it.each([
     [
-      'a revoke of the account is under way',
+      'busy',
+      'another change to the account is under way',
       () => mocks.lock.mockResolvedValue({ status: 'busy' }),
     ],
-    ['a revoke has just ended the grant', () => mocks.isGrantLive.mockResolvedValue(false)],
-  ])('stores nothing, and asks to try again, when %s', async (_case, given) => {
+    [
+      'not-saved',
+      'a revoke has just ended the grant',
+      () => mocks.isGrantLive.mockResolvedValue(false),
+    ],
+  ])('stores nothing, and says %s, when %s', async (reason, _case, given) => {
     given()
-    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'not-saved')
+    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), reason)
+    expect(mocks.saveConnection).not.toHaveBeenCalled()
     expect(mocks.logError).not.toHaveBeenCalled()
   })
 
@@ -211,6 +217,25 @@ describe('GET /api/connect/google/callback', () => {
     mocks.exchange.mockResolvedValue({ refused: 'no-access', unwanted })
     expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'no-access')
     expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', unwanted)
+  })
+
+  it.each([
+    ['says so when Google may still have it', 'left', '&left=1'],
+    ['says nothing of one still in use', 'in-use', ''],
+  ])('a refused grant: %s', async (_case, end, left) => {
+    mocks.returnGrant.mockResolvedValue(end)
+    mocks.saveConnection.mockResolvedValue(false)
+    mocks.getConnection.mockResolvedValue({ status: 'active' })
+    const kept = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(kept.headers.get('location')).toBe(
+      `${ORIGIN}/settings?connect=other-account${left}#integrations`,
+    )
+    const unwanted = { providerAccountId: 'google-2', token: 'rt-2' }
+    mocks.exchange.mockResolvedValue({ refused: 'no-access', unwanted })
+    const partial = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(partial.headers.get('location')).toBe(
+      `${ORIGIN}/settings?connect=no-access${left}#integrations`,
+    )
   })
 
   it.each([

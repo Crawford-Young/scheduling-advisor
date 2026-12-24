@@ -31,6 +31,8 @@ import { noticeActionError } from '@/lib/action-error-notice'
 // Generic on purpose: an action's own error text never reaches the page.
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
 const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
+const IMPORT_ERROR =
+  'Google Calendar is disconnected, but its import could not be stopped. Try again.'
 const LEFT_AT_GOOGLE =
   "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
 
@@ -84,10 +86,12 @@ export function IntegrationsSection({
   function handleDisconnect(imported?: ImportDisconnectMode): void {
     startTransition(async () => {
       try {
-        const { leftAtGoogle: left } = await (imported
+        const { leftAtGoogle: left, importFailed } = await (imported
           ? disconnectGoogleCalendar({ imported })
           : disconnectGoogleCalendar())
-        setLeftAtGoogle(left)
+        // Kept once said: trying the import again finds no grant, and says nothing of it.
+        setLeftAtGoogle((said) => said || left)
+        if (importFailed) toast.error(IMPORT_ERROR)
         // A refused connect's words are in the address, and about the account just let go.
         if (notice !== null) router.replace('/settings#integrations', { scroll: false })
       } catch (error) {

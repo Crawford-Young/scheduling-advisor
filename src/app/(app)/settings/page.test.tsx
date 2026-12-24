@@ -95,7 +95,7 @@ afterEach(() => {
 
 async function renderPage(
   user: Record<string, unknown> = {},
-  searchParams: { readonly from?: string; readonly connect?: string } = {},
+  searchParams: { readonly from?: string; readonly connect?: string; readonly left?: string } = {},
 ): Promise<void> {
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
   findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada', ...user })
@@ -172,6 +172,9 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       'You cancelled at Google, so nothing changed.',
     )
+    cleanup()
+    await renderPage({}, { connect: 'no-access', left: '1' })
+    expect(screen.getByRole('alert')).toHaveTextContent(/Google may still list Cybond/)
     cleanup()
     await renderPage({}, { connect: 'made-up' })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
