@@ -176,6 +176,26 @@ describe('a rule change and the sessions it replaces', () => {
     expect(inserted.filter((value) => value === JSON.stringify([note(false)]))).toHaveLength(1)
   })
 
+  it.each([
+    { name: 'a private row a Google link names keeps it', level: 'private', linked: true },
+    { name: 'a private row no link names moves', level: 'private', linked: false },
+    { name: 'a linked row that is not private moves', level: 'busy', linked: true },
+  ])('a looser level than a private series: $name', async ({ level, linked }) => {
+    const answer = answers([[STANDING_ID, STANDING_START, level, true, true, [note(true)], linked]])
+    // The same stored series, private.
+    proxy.respond = (call) =>
+      answer(call).map((row) => row.map((value) => (value === 'friends' ? 'private' : value)))
+    plans(PLANNED_START)
+
+    const input = { id: SERIES, startMinutes: 1080, visibility: 'friends' }
+    expect(await updateSeriesFor(USER, input)).toHaveProperty('data')
+
+    const inserted = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
+    const kept = linked && level === 'private'
+    expect(inserted.params).toContain(kept ? 'private' : 'friends')
+    expect(inserted.params).not.toContain(kept ? 'friends' : 'private')
+  })
+
   it('locks the rows and compares their sharing with what was read, before the DELETE', async () => {
     proxy.respond = answers([PRIVATE_ROW])
     plans(PLANNED_START)

@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, gte, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, count, eq, exists, gt, gte, lte, ne, not, notExists, or, sql } from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
@@ -27,6 +27,7 @@ import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
 import {
   findExerciseBlock,
   parseStoredDetails,
+  storedBlockShares,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
@@ -251,6 +252,11 @@ function blockShared(details: Column, id: string): SQL {
   return sql`${details} @> ${JSON.stringify([{ id, shared: true }])}::jsonb`
 }
 
+/** Whether it holds `id` unshared. A stored block with no `shared` key is not shared either (`sharedSchema`). */
+function blockUnshared(details: Column, id: string): SQL {
+  return sql`(${details} @> ${JSON.stringify([{ id }])}::jsonb and not ${blockShared(details, id)})`
+}
+
 /** Each of `blocks` with the rows on its weekdays, read in `zone`, where `holds` is true of one of its ids. */
 function rowsWithBlock(blocks: readonly BlockCut[], zone: string, holds: (id: string) => SQL) {
   return blocks.map(({ blockIds, weekdays }) => ({
@@ -282,13 +288,7 @@ function openingCarry(
 ): BatchItem<'pg'> {
   const { visibility, locationOff, descriptionOff, blocks } = from
   const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
-  // A stored block with no `shared` key is not shared either (`sharedSchema`).
-  const stillUnshared = rowsWithBlock(
-    blocks,
-    zone,
-    (id) =>
-      sql`(${events.details} @> ${JSON.stringify([{ id }])}::jsonb and not ${blockShared(events.details, id)})`,
-  )
+  const stillUnshared = rowsWithBlock(blocks, zone, (id) => blockUnshared(events.details, id))
   const set: CarriedValues = {
     ...(atOldLevel === null
       ? {}
@@ -520,9 +520,11 @@ function seriesSharingAsRead(read: SeriesRow, keepsBlocks = false): SQL {
  * What must still hold of the series row for the sharing a save `sent` to be
  * written, so none of it opens a row further than the save meant to: a part
  * opened, only over the value `read`, and one sent as it was read or stricter,
- * never over a stricter one. A block the save did not change the Shared of
- * keeps the stored flag, so it holds nothing back. Beside the row's own
- * conditions, so `ruleWriteHeld` fails the batch.
+ * never over a stricter one. A block sent shared that the series did not have
+ * is written only while it holds none by that id unshared, or its list is the
+ * one read (one that does not read as blocks stops no save). A block the save
+ * did not change the Shared of keeps the stored flag, so it holds nothing back.
+ * Beside the row's own conditions, so `ruleWriteHeld` fails the batch.
  */
 export function sharingOpensAsRead(
   read: Sharing,
@@ -539,6 +541,8 @@ export function sharingOpensAsRead(
   const sharedIds = new Set(
     details.filter(({ id, shared }) => shared && !kept.includes(id)).map(({ id }) => id),
   )
+  const readBlocks = parseStoredDetails(read.details, 'series')
+  const readIds = new Set(readBlocks.map(({ id }) => id))
   return [
     ...(levels.length === 0 || levels.length === visibilitySchema.options.length
       ? []
@@ -547,12 +551,19 @@ export function sharingOpensAsRead(
     ...(descriptionVisible === true
       ? [eq(eventSeries.descriptionVisible, read.descriptionVisible)]
       : []),
-    ...read.details
+    ...readBlocks
       .filter(({ id }) => sharedIds.has(id))
       .map(({ id, shared }) => {
         const stored = blockShared(eventSeries.details, id)
         return shared ? stored : sql`not ${stored}`
       }),
+    ...[...sharedIds]
+      .filter((id) => !readIds.has(id))
+      .map((id) =>
+        allOf(
+          or(eq(eventSeries.details, read.details), not(blockUnshared(eventSeries.details, id))),
+        ),
+      ),
   ]
 }
 
@@ -1017,6 +1028,8 @@ interface StandingRow extends Omit<Sharing, 'details'> {
   readonly id: string
   readonly startAt: Date | null
   readonly details: unknown
+  /** Whether a Google link names it. */
+  readonly linked: boolean
 }
 
 /** The rows a rule edit inserts, and the ones on their days whose sharing was read for them. */
@@ -1037,8 +1050,9 @@ function localDayOf(zone: string | null, startAt: Date) {
  * status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside (a check-in, a Google link or being completed holds a row's own
  * instant alone). "By hand" is measured against the series as it was before the
- * save, on the row's weekday. A save changes no zone, so days are read in the
- * series' own on both sides.
+ * save, on the row's weekday. A private row a Google link names hands its level
+ * on also where the series was private, for the reason `openingCarry` leaves it.
+ * A save changes no zone, so days are read in the series' own on both sides.
  *
  * `read` holds the rows a planned one took its sharing from.
  */
@@ -1057,6 +1071,7 @@ async function withHandCuts(
       locationVisible: events.locationVisible,
       descriptionVisible: events.descriptionVisible,
       details: events.details,
+      linked: sql<boolean>`${linked()}`,
     })
     .from(events)
     .where(
@@ -1081,11 +1096,10 @@ async function withHandCuts(
     const { visibility, locationVisible, descriptionVisible, details } = sameDay.reduce(
       (kept, { row: old, before }) => {
         read.add(old)
-        return keepHandCuts(
-          { ...old, details: parseStoredDetails(old.details, 'event') },
-          before,
-          kept,
-        )
+        const held = keepHandCuts({ ...old, details: storedBlockShares(old.details) }, before, kept)
+        return old.linked && old.visibility === 'private'
+          ? { ...held, visibility: old.visibility }
+          : held
       },
       sharingOn(next, day.weekday),
     )
@@ -2098,7 +2112,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       ...(variantsChanged ? { dayVariants: merged.dayVariants } : {}),
     }
     const sharingHeld = sharingOpensAsRead(
-      { ...current, details: storedDetails },
+      current,
       { ...fields, details: sentPlans.details },
       detailsSharedChanged,
     )
