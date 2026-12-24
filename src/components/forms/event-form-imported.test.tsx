@@ -140,7 +140,7 @@ describe('EventFormDialog: the imported-from-Google note (issue #444)', () => {
     expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(SERIES_NOTE)
   })
 
-  it('says a Google change regenerates an occurrence, losing every edit made here', () => {
+  it('says a Google change regenerates an occurrence, so edits made here can be lost', () => {
     render(<EventFormDialog {...editProps({ imported: true, seriesOccurrence: true })} />)
     expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(OCCURRENCE_NOTE)
   })

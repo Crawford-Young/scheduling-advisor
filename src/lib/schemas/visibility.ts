@@ -12,3 +12,11 @@ export const detailVisibilityShape = {
   locationVisible: z.boolean().optional(),
   descriptionVisible: z.boolean().optional(),
 }
+
+// A Duplicate's source event (the calendar's Duplicate): the server caps the
+// copy's sharing at the source's current sharing (src/server/duplicate-sharing.ts).
+// Untrusted: anything but an event id reads as an unknown source (null), which
+// caps the copy at private with both switches off, and never fails the create.
+export const duplicateSourceShape = {
+  duplicateOf: z.uuid().nullable().optional().catch(null),
+}

@@ -44,10 +44,12 @@ function storeRotation(rotation: QuoteRotation): void {
 const FOCUSED_ROUTE_PATTERN = /^\/(?:chat(?:\/|$)|sessions\/)/
 
 /**
- * The quote line under the top bar (cybond-specs#35), on every main screen at
- * every width but never in a focused flow. It shows one whole line at a time,
- * wrapped rather than cut off, swapped every QUOTE_INTERVAL_MS with a fade (a
- * plain swap under reduced motion); a tap shows the next. A button, not a live
+ * The quote line under the top bar (cybond-specs#35), on every main screen
+ * from md but never in a focused flow; below md it is hidden, so a phone's page
+ * starts under the top bar (the rotation still runs there, unseen; a width
+ * listener would cost more than it saves). It shows one whole line at a time, wrapped rather
+ * than cut off, swapped every QUOTE_INTERVAL_MS with a fade (a plain swap under
+ * reduced motion); a tap shows the next. A button, not a live
  * region, so a screen reader is never interrupted. The timer stops while the
  * tab is hidden.
  */
@@ -140,7 +142,7 @@ function RotatingQuote(): React.JSX.Element {
   const hidden = !ready || fading
 
   return (
-    <div data-quote-line className="border-border shrink-0 border-b px-4 py-0.5">
+    <div data-quote-line className="border-border shrink-0 border-b px-4 py-0.5 max-md:hidden">
       <button
         type="button"
         onClick={handleClick}

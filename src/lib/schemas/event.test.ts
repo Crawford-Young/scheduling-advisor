@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
+import {
+  createEventSchema,
+  deleteEventSchema,
+  eventChangeSchema,
+  updateEventSchema,
+} from '@/lib/schemas/event'
 
 describe('createEventSchema — fixed', () => {
   it('accepts and passes through fixed', () => {
@@ -110,6 +115,34 @@ describe('createEventSchema — visibility', () => {
   it('rejects an unknown visibility value', () => {
     const r = createEventSchema.safeParse({ title: 'x', visibility: 'secret' })
     expect(r.success).toBe(false)
+  })
+})
+
+describe('createEventSchema — duplicateOf', () => {
+  const SOURCE_ID = '11111111-2222-4333-8444-555555555555'
+
+  it('keeps a source id', () => {
+    const r = createEventSchema.parse({ title: 'x', duplicateOf: SOURCE_ID })
+    expect(r.duplicateOf).toBe(SOURCE_ID)
+  })
+
+  it('leaves it out of a create that is no duplicate', () => {
+    expect(createEventSchema.parse({ title: 'x' })).not.toHaveProperty('duplicateOf')
+  })
+
+  it.each([['not-an-id'], [42], [null]])(
+    'reads %j as an unknown source instead of failing the create',
+    (duplicateOf) => {
+      const r = createEventSchema.safeParse({ title: 'x', duplicateOf })
+      expect(r.success).toBe(true)
+      expect(r.data?.duplicateOf).toBeNull()
+    },
+  )
+
+  it('is not part of an update', () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000'
+    const r = updateEventSchema.parse({ id, duplicateOf: id })
+    expect(r).not.toHaveProperty('duplicateOf')
   })
 })
 
@@ -270,6 +303,19 @@ describe('event schemas — details', () => {
         details: [{ id: 'l', kind: 'link', label: 'Site', url: 'http://example.com' }],
       }).success,
     ).toBe(false)
+  })
+
+  it('updateEventSchema takes the ids of the blocks whose Shared changed; a create has none', () => {
+    const update = { id: '11111111-1111-4111-8111-111111111111', details }
+    const r = updateEventSchema.safeParse({ ...update, detailsSharedChanged: ['n1'] })
+    expect(r.success && r.data.detailsSharedChanged).toEqual(['n1'])
+    for (const ids of ['n1', [''], Array.from({ length: 21 }, (_, i) => `n${i}`)]) {
+      expect(updateEventSchema.safeParse({ ...update, detailsSharedChanged: ids }).success).toBe(
+        false,
+      )
+    }
+    expect(createEventSchema.shape).not.toHaveProperty('detailsSharedChanged')
+    expect(eventChangeSchema.shape).not.toHaveProperty('detailsSharedChanged')
   })
 
   it('updateEventSchema accepts valid details and rejects an invalid list', () => {

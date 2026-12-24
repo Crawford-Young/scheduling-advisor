@@ -12,7 +12,7 @@ vi.mock('@/server/actions/measures', () => ({}))
 // Each empty list draws the shared panel: a decorative icon over its headline.
 describe('empty states', () => {
   it.each([
-    ['friends', <FriendsList key="f" friends={[]} isFiltered={false} />, 'No friends yet'],
+    ['friends', <FriendsList key="f" friends={[]} isFiltered={false} />, 'No friends yet.'],
     [
       'incoming requests',
       <IncomingRequestsList key="i" requests={[]} isFiltered={false} />,

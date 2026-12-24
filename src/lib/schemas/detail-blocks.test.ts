@@ -11,6 +11,7 @@ import {
   MAX_REPORTED_STORED_DETAILS,
   parseModelDetailBlocks,
   parseStoredDetails,
+  storedBlockShares,
 } from './detail-blocks'
 import { MAX_DIAGRAM_LABELS, MAX_DIAGRAM_SHAPES, exerciseDiagramSchema } from './exercise-diagram'
 import { PUSH_UP_DIAGRAM } from './exercise-diagram.fixtures'
@@ -321,6 +322,28 @@ describe('parseStoredDetails', () => {
     expect(reportMessage).toHaveBeenCalledTimes(1)
     expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
   })
+})
+
+describe('storedBlockShares', () => {
+  it('reads each block’s Shared, off where there is none, in a list that does not read too', () => {
+    const unknown = { id: 'u1', kind: 'unknown' }
+
+    expect(
+      storedBlockShares([{ ...NOTE, shared: true }, NOTE, unknown, { ...unknown, shared: 'x' }]),
+    ).toEqual([
+      { id: 'n1', shared: true },
+      { id: 'n1', shared: false },
+      { id: 'u1', shared: false },
+      { id: 'u1', shared: false },
+    ])
+  })
+
+  it.each([null, undefined, {}, 'x', [null, 1, 'x', [], {}, { id: 1, shared: true }]])(
+    'reads no block from %j',
+    (value) => {
+      expect(storedBlockShares(value)).toEqual([])
+    },
+  )
 })
 
 // #116: a stored value is reported the first time this process reads it, and
