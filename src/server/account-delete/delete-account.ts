@@ -9,6 +9,7 @@ import { isDeletionConfirmed } from '@/lib/account-delete-confirmation'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { endBilling, type EndedBeforeFailure } from '@/server/account-delete/billing'
+import { prepareGoogleRevoke } from '@/server/account-delete/google'
 import { clearAccountRedis } from '@/server/account-delete/redis'
 import { deleteAccountRows } from '@/server/account-delete/rows'
 
@@ -34,9 +35,10 @@ function notDeleted(
 }
 
 /**
- * Ends the person's billing, then deletes their account and everything in it.
- * The order is the contract: nothing is deleted while something could still
- * charge them, and Redis goes last because it alone cannot fail the deletion.
+ * Ends the person's billing, then deletes their account and everything in it,
+ * then their Google access. The order is the contract: nothing is deleted while
+ * something could still charge them, and Google and Redis go last because
+ * neither can fail the deletion.
  * Never throws.
  */
 export async function deleteAccount(userId: string, typed: string): Promise<DeleteAccountResult> {
@@ -59,16 +61,20 @@ export async function deleteAccount(userId: string, typed: string): Promise<Dele
     if (!billing.ok) return { status: 'billing_failed', ended: billing.ended }
     subscriptionEnded = billing.ended
 
-    // A step that needs the person's rows belongs here. It must not be able to
-    // stop the deletion; what it has to say goes into `notice`.
+    // A step that needs the person's rows reads them here. What it does with
+    // them waits until the account is gone, so a failed delete changes nothing.
+    const revokeAtGoogle = await prepareGoogleRevoke(userId)
 
     // False means the account went in the meantime, which is what was asked.
     await deleteAccountRows(userId)
+
+    // Nothing below can throw: the account is gone, and the answer must say so.
+    const notice = await revokeAtGoogle()
     await clearAccountRedis(
       userId,
       accessTokens.map(({ id }) => id),
     )
-    return { status: 'deleted' }
+    return { status: 'deleted', ...(notice !== undefined && { notice }) }
   } catch (error) {
     return notDeleted(userId, subscriptionEnded, error)
   }

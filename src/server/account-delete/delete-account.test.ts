@@ -1,17 +1,29 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { endBilling, deleteAccountRows, clearAccountRedis, findUser, tokenRows, error, order } =
-  vi.hoisted(() => ({
-    endBilling: vi.fn(),
-    deleteAccountRows: vi.fn(),
-    clearAccountRedis: vi.fn(),
-    findUser: vi.fn(),
-    tokenRows: vi.fn(),
-    error: vi.fn(),
-    order: [] as string[],
-  }))
+const {
+  endBilling,
+  prepareGoogleRevoke,
+  revokeAtGoogle,
+  deleteAccountRows,
+  clearAccountRedis,
+  findUser,
+  tokenRows,
+  error,
+  order,
+} = vi.hoisted(() => ({
+  endBilling: vi.fn(),
+  prepareGoogleRevoke: vi.fn(),
+  revokeAtGoogle: vi.fn(),
+  deleteAccountRows: vi.fn(),
+  clearAccountRedis: vi.fn(),
+  findUser: vi.fn(),
+  tokenRows: vi.fn(),
+  error: vi.fn(),
+  order: [] as string[],
+}))
 vi.mock('@/server/account-delete/billing', () => ({ endBilling }))
+vi.mock('@/server/account-delete/google', () => ({ prepareGoogleRevoke }))
 vi.mock('@/server/account-delete/rows', () => ({ deleteAccountRows }))
 vi.mock('@/server/account-delete/redis', () => ({ clearAccountRedis }))
 vi.mock('@/lib/logger', () => ({ logger: { error } }))
@@ -27,6 +39,8 @@ import { deleteAccount } from '@/server/account-delete/delete-account'
 const USER = 'user-1'
 const ROW = { username: 'ada_1', email: 'ada@example.com', stripeCustomerId: 'cus_1' }
 
+const STEPS = ['billing', 'google read', 'rows', 'google revoke', 'redis']
+
 function answer(mock: typeof endBilling, step: string, value: unknown): void {
   mock.mockReset().mockImplementation(() => {
     order.push(step)
@@ -40,21 +54,33 @@ beforeEach(() => {
   findUser.mockReset().mockResolvedValue(ROW)
   tokenRows.mockReset().mockResolvedValue([{ id: 'token-1' }, { id: 'token-2' }])
   answer(endBilling, 'billing', { ok: true, ended: false })
+  answer(prepareGoogleRevoke, 'google read', revokeAtGoogle)
+  answer(revokeAtGoogle, 'google revoke', undefined)
   answer(deleteAccountRows, 'rows', true)
   answer(clearAccountRedis, 'redis', undefined)
 })
 
 describe('deleteAccount', () => {
-  it('ends billing, deletes the rows, then clears Redis, in that order', async () => {
+  it('ends billing, reads the Google tokens, deletes the rows, then revokes and clears Redis', async () => {
     expect(await deleteAccount(USER, ' Ada_1 ')).toEqual({ status: 'deleted' })
-    expect(order).toEqual(['billing', 'rows', 'redis'])
+    expect(order).toEqual(STEPS)
     expect(endBilling).toHaveBeenCalledWith({
       id: USER,
       email: ROW.email,
       stripeCustomerId: ROW.stripeCustomerId,
     })
+    expect(prepareGoogleRevoke).toHaveBeenCalledWith(USER)
     expect(deleteAccountRows).toHaveBeenCalledWith(USER)
     expect(clearAccountRedis).toHaveBeenCalledWith(USER, ['token-1', 'token-2'])
+  })
+
+  it('deletes the account all the same when Google leaves something to say', async () => {
+    answer(revokeAtGoogle, 'google revoke', 'One more thing to do.')
+    expect(await deleteAccount(USER, 'ada_1')).toEqual({
+      status: 'deleted',
+      notice: 'One more thing to do.',
+    })
+    expect(order).toEqual(STEPS)
   })
 
   it('checks the typed text against the row before it does anything', async () => {
@@ -84,6 +110,7 @@ describe('deleteAccount', () => {
     async (ended) => {
       endBilling.mockResolvedValue({ ok: false, ended })
       expect(await deleteAccount(USER, 'ada_1')).toEqual({ status: 'billing_failed', ended })
+      expect(prepareGoogleRevoke).not.toHaveBeenCalled()
       expect(deleteAccountRows).not.toHaveBeenCalled()
       expect(clearAccountRedis).not.toHaveBeenCalled()
     },
@@ -105,6 +132,26 @@ describe('deleteAccount', () => {
       )
     },
   )
+
+  it('sends Google nothing when the delete failed, so the calendar stays connected', async () => {
+    deleteAccountRows.mockRejectedValue(new Error('DELETE failed'))
+    expect(await deleteAccount(USER, 'ada_1')).toEqual({
+      status: 'not_deleted',
+      subscriptionEnded: false,
+    })
+    expect(prepareGoogleRevoke).toHaveBeenCalledOnce()
+    expect(revokeAtGoogle).not.toHaveBeenCalled()
+  })
+
+  it('keeps the account when its Google rows cannot be read', async () => {
+    endBilling.mockResolvedValue({ ok: true, ended: true })
+    prepareGoogleRevoke.mockRejectedValue(new Error(ROW.email))
+    expect(await deleteAccount(USER, 'ada_1')).toEqual({
+      status: 'not_deleted',
+      subscriptionEnded: true,
+    })
+    expect(deleteAccountRows).not.toHaveBeenCalled()
+  })
 
   it.each([
     ['the person', findUser],
