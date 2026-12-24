@@ -1,6 +1,7 @@
 // Plain module — deliberately NO 'use server' directive: it writes event rows
 // for caller-supplied series rows with no ownership predicate, exactly like
-// `src/server/generation.ts`, its only caller. Never client-reachable.
+// `src/server/generation.ts`, its caller. `core/series.ts` borrows only
+// `chunks`. Never client-reachable.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { getTableColumns, sql, type SQL } from 'drizzle-orm'
