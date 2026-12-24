@@ -1,6 +1,7 @@
 // What a check-in on a series session changes, worked out from the rows as
 // read: no database here (src/server/session-progression.ts reads and writes).
-// One template per track, the series' own plan and each weekday plan beside it,
+// One template per track, the series' own plan and each plan one time of a
+// weekday has beside it,
 // takes the step; the upcoming sessions then take their track's items whole.
 // The rules are in docs/agents/sessions-and-check-ins.md.
 import { dropMarks, findItem, mapItems, sameItem, withoutMark } from '@/lib/edited-marks'
@@ -10,7 +11,7 @@ import {
   parseStoredDetails,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import {
   checkInResultsSchema,
   type CheckInResults,
@@ -29,6 +30,7 @@ import {
   plannedSeconds,
   progressRoute,
 } from '@/lib/session-progression'
+import { slotRunsOn, variantAt } from '@/lib/series-slots'
 import type { ProgressionInput } from './session-progression'
 
 const DAYS_PER_WEEK = 7
@@ -45,6 +47,8 @@ export interface ProgressionSeries {
   /** As stored: it may no longer read. */
   readonly details: unknown
   readonly dayVariants: readonly DayVariant[]
+  /** The extra times of a day (cybond-specs#58). */
+  readonly slots: readonly SeriesSlot[]
 }
 
 /** Another session of the series, as stored. */
@@ -70,12 +74,14 @@ export interface PlannedProgression {
   readonly sessions: readonly PlannedSession[]
 }
 
-/** The plan a session follows: its weekday's own, or the series' for the others. */
+/** The plan a session follows: the own one of its time of its weekday, or the series' for the others. */
 interface Track {
   /** Null for the series' own plan. */
   readonly weekday: number | null
+  /** Which time of the weekday it is; the series' own plan has `BASE_SLOT`. */
+  readonly slot: number
   readonly details: readonly DetailBlock[]
-  /** The length its work must fit: the shortest event among its days. */
+  /** The length its work must fit: the shortest event among its times. */
   readonly minutes: number
 }
 
@@ -117,50 +123,75 @@ function routeChanges({ details, routeId, results, previous }: ProgressionInput)
   })
 }
 
-/** The shortest event among the days that follow the series' own plan. */
-function sharedMinutes({ weekdays, durationMin, dayVariants }: ProgressionSeries): number {
-  const days = weekdays?.length ? weekdays : EVERY_WEEKDAY
-  const lengths = days.flatMap((day) => {
-    const variant = dayVariants.find(({ weekday }) => weekday === day)
-    return variant?.details === undefined ? [variant?.durationMin ?? durationMin] : []
+/** One time of a weekday, its variant read. */
+interface DayTime {
+  readonly slot: number
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly hasOwnPlan: boolean
+}
+
+/** The times the series runs on `weekday`, a day of its rule. */
+function timesOn(series: ProgressionSeries, weekday: number): DayTime[] {
+  const { startMinutes, durationMin, slots, dayVariants } = series
+  const extra = slots.filter((entry) => slotRunsOn(entry, weekday))
+  return [{ slot: BASE_SLOT, startMinutes, durationMin }, ...extra].map((time) => {
+    const variant = variantAt(dayVariants, weekday, time.slot)
+    return {
+      slot: time.slot,
+      startMinutes: variant?.startMinutes ?? time.startMinutes,
+      durationMin: variant?.durationMin ?? time.durationMin,
+      hasOwnPlan: variant?.details !== undefined,
+    }
   })
-  return Math.min(...lengths)
+}
+
+/** The shortest event among the times that follow the series' own plan. */
+function sharedMinutes(series: ProgressionSeries): number {
+  const days = series.weekdays?.length ? series.weekdays : EVERY_WEEKDAY
+  const times = days.flatMap((day) => timesOn(series, day))
+  return Math.min(...times.flatMap((time) => (time.hasOwnPlan ? [] : [time.durationMin])))
 }
 
 /**
  * Finds the track of a session by its start. In a series with several, one that
- * is not on a slot has none: the row does not say which it was dragged from, and
- * a guess from its items could move another weekday's plan.
+ * is not on a slot has none: the row does not say which weekday it was
+ * dragged from, and a guess from its items could move another one's plan.
  */
 function trackFinder(series: ProgressionSeries): (startAt: Date) => Track | null {
   const base: Track = {
     weekday: null,
+    slot: BASE_SLOT,
     details: parseStoredDetails(series.details, 'series'),
     minutes: sharedMinutes(series),
   }
-  const ofWeekdays = series.dayVariants.flatMap(({ weekday, details, durationMin }): Track[] =>
-    details === undefined
-      ? []
-      : [
-          {
-            weekday,
-            details: parseStoredDetails(details, 'series'),
-            minutes: durationMin ?? series.durationMin,
-          },
-        ],
-  )
+  const ofTimes = series.dayVariants.flatMap((variant): Track[] => {
+    const { weekday, slot = BASE_SLOT, details, durationMin } = variant
+    if (details === undefined) return []
+    const time = series.slots.find((entry) => entry.slot === slot) ?? series
+    return [
+      {
+        weekday,
+        slot,
+        details: parseStoredDetails(details, 'series'),
+        minutes: durationMin ?? time.durationMin,
+      },
+    ]
+  })
   return (startAt) => {
-    if (ofWeekdays.length === 0) return base
+    if (ofTimes.length === 0) return base
     const { year, month, day, hour, minute } = zonedWallClock(
       series.timeZone ?? DEFAULT_TIME_ZONE,
       startAt,
     )
     const weekday = localWeekday(year, month, day)
     const runs = !series.weekdays?.length || series.weekdays.includes(weekday)
-    const variant = series.dayVariants.find((one) => one.weekday === weekday)
-    const slot = variant?.startMinutes ?? series.startMinutes
-    if (!runs || hour * MINUTES_PER_HOUR + minute !== slot) return null
-    return ofWeekdays.find((track) => track.weekday === weekday) ?? base
+    if (!runs) return null
+    const start = hour * MINUTES_PER_HOUR + minute
+    // No two times of one weekday start together (`slotClash`).
+    const time = timesOn(series, weekday).find(({ startMinutes }) => startMinutes === start)
+    if (time === undefined) return null
+    return ofTimes.find((one) => one.weekday === weekday && one.slot === time.slot) ?? base
   }
 }
 
@@ -360,7 +391,9 @@ export function planProgression(
     dayVariants: isBase
       ? series.dayVariants
       : series.dayVariants.map((own) =>
-          own.weekday === track.weekday ? { ...own, details: template } : own,
+          own.weekday === track.weekday && (own.slot ?? BASE_SLOT) === track.slot
+            ? { ...own, details: template }
+            : own,
         ),
     sessions: planned,
   }
