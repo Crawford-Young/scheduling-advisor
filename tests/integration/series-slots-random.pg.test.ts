@@ -30,6 +30,7 @@ const CLOCKS = ['2027-02-28T12:00:00Z', `${MON}T08:30:00Z`, `${MON}T12:00:00Z`]
 const STARTS = [9, 10, 15, 18, 19, 21].map((hour) => hour * HOUR)
 const RUNS = 120
 const ONE_TIME_RUNS = 60
+const DRAGGED_RUNS = 60
 const SAVES = 3
 const SEED_STEP = 0x6d2b79f5
 const UINT32 = 2 ** 32
@@ -130,10 +131,15 @@ async function storedTimes(id: string): Promise<Times> {
   return { startMinutes: row!.startMinutes, slots: row!.slots as Slot[] }
 }
 
-/** A next set of times: two swap, one is narrowed to a weekday, added, removed or moved. */
-function edited({ startMinutes, slots }: Times, { below, pick }: Dice): Times {
+/**
+ * A next set of times: two swap, one is narrowed to a weekday, added, removed or
+ * moved, or the first takes its start as it moves on. A new start is often one of `old`, where a session still stands.
+ */
+function edited({ startMinutes, slots }: Times, old: number[], { below, pick }: Dice): Times {
   const taken = [startMinutes, ...slots.map((slot) => slot.startMinutes)]
-  const free = pick(STARTS.filter((start) => !taken.includes(start)))
+  const reused = old.filter((start) => !taken.includes(start))
+  const unused = STARTS.filter((start) => !taken.includes(start))
+  const free = pick(reused.length > 0 && below(2) === 0 ? reused : unused)
   const index = below(slots.length)
   const chosen = slots[index]
   const others = slots.filter((slot) => slot !== chosen)
@@ -143,7 +149,16 @@ function edited({ startMinutes, slots }: Times, { below, pick }: Dice): Times {
   )
   const added = { slot: 90, startMinutes: free, durationMin: LENGTH, title }
   if (chosen === undefined) return { startMinutes, slots: [added] }
-  const kind = pick(['swap', 'narrow', 'add', 'remove', 'move', 'move first', 'replace first'])
+  const kind = pick([
+    'swap',
+    'narrow',
+    'add',
+    'remove',
+    'move',
+    'move first',
+    'replace first',
+    'move up',
+  ])
   switch (kind) {
     case 'swap':
       return {
@@ -170,6 +185,11 @@ function edited({ startMinutes, slots }: Times, { below, pick }: Dice): Times {
       }
     case 'move first':
       return { startMinutes: free, slots }
+    case 'move up':
+      return {
+        startMinutes: chosen.startMinutes,
+        slots: slots.map((slot) => (slot === chosen ? { ...slot, startMinutes: free } : slot)),
+      }
     default:
       return { startMinutes: chosen.startMinutes, slots: others }
   }
@@ -185,25 +205,73 @@ function plannedOn(day: string, { startMinutes, slots }: Times): Map<number, num
   ])
 }
 
+function minutesOf({ startAt }: Row): number {
+  return startAt!.getUTCHours() * HOUR + startAt!.getUTCMinutes()
+}
+
+/** A session a save cannot remove: Fixed, begun, completed or checked in. */
+function stays(row: Row, checkedIn: ReadonlySet<string>, now: Date): boolean {
+  return row.fixed || row.startAt! <= now || row.status === 'completed' || checkedIn.has(row.id)
+}
+
+async function checkedInIds(): Promise<Set<string>> {
+  const rows = await db.select({ eventId: checkIns.eventId }).from(checkIns)
+  return new Set(rows.flatMap(({ eventId }) => eventId ?? []))
+}
+
+async function checkIn(eventId: string, now: Date): Promise<void> {
+  await db.insert(checkIns).values({ userId: OWNER, eventId, occurredAt: now, results: [] })
+}
+
+/** A day holds at most `most` sessions, and one still ahead at least a session a time. */
+function miscounted(
+  day: string,
+  after: readonly Row[],
+  times: number,
+  most: number,
+  now: Date,
+): string[] {
+  const count = after.filter((row) => dayOf(row) === day).length
+  const least = at(day, 0) > now ? times : 0
+  return count > most || count < least ? [`${day}: ${count} sessions, ${least} to ${most}`] : []
+}
+
 /** What a save broke, in words; empty when all holds. */
-function broken(before: readonly Row[], after: readonly Row[], times: Times, now: Date): string[] {
+function broken(
+  before: readonly Row[],
+  after: readonly Row[],
+  stored: Times,
+  times: Times,
+  checkedIn: ReadonlySet<string>,
+  now: Date,
+): string[] {
   const found: string[] = []
+  const held = (row: Row): boolean => stays(row, checkedIn, now)
   for (const day of [MON, WED]) {
     const rows = after.filter((row) => dayOf(row) === day)
     const starts = rows.map(({ startAt }) => +startAt!)
     if (new Set(starts).size !== starts.length) found.push(`${day}: two at one start`)
     const planned = plannedOn(day, times)
+    // No more than it had, or than it has times beside those that stay of a removed one.
+    const had = before.filter((row) => dayOf(row) === day)
+    const slots = [...planned.values()]
+    // Removed now, or before: then nothing planned its start when the save began.
+    const planBefore = [...plannedOn(day, stored).keys()]
+    const removed = had.filter(
+      (row) =>
+        held(row) && (!slots.includes(row.seriesSlot) || !planBefore.includes(+row.startAt!)),
+    ).length
+    const most = Math.max(had.length, planned.size + removed)
+    found.push(...miscounted(day, after, planned.size, most, now))
     for (const [start, slot] of planned) {
       if (start <= +now || starts.includes(start)) continue
-      const holds = rows.some(
-        (row) => row.seriesSlot === slot && (row.fixed || row.startAt! <= now),
-      )
+      const holds = rows.some((row) => row.seriesSlot === slot && held(row))
       if (!holds) found.push(`${new Date(start).toISOString()}: no session`)
     }
     for (const row of rows) {
-      const stays = row.fixed || row.startAt! <= now
+      const staying = held(row)
       const own = planned.get(+row.startAt!)
-      if (own === undefined && !stays) found.push(`${row.startAt!.toISOString()}: not planned`)
+      if (own === undefined && !staying) found.push(`${row.startAt!.toISOString()}: not planned`)
       if (own !== undefined && own !== row.seriesSlot) {
         found.push(`${row.startAt!.toISOString()}: #${row.seriesSlot}, planned as #${own}`)
       }
@@ -215,7 +283,7 @@ function broken(before: readonly Row[], after: readonly Row[], times: Times, now
       )
       // One that stays keeps the sharing it had.
       const same = before.find(({ id }) => id === row.id)
-      const untouched = stays && same?.visibility === row.visibility
+      const untouched = staying && same?.visibility === row.visibility
       if (looser && !untouched && row.visibility !== 'private') {
         found.push(`${row.startAt!.toISOString()} ${row.title}: looser`)
       }
@@ -242,6 +310,7 @@ describe('saves that change the times of a series', () => {
           .set({ fixed: true })
           .where(eq(events.id, roll.pick(rows).id))
       }
+      if (roll.below(3) === 0) await checkIn(roll.pick(rows).id, now)
       if (roll.below(2) === 0) {
         const { id: cut } = roll.pick(rows)
         await db.update(events).set({ visibility: 'private' }).where(eq(events.id, cut))
@@ -251,7 +320,7 @@ describe('saves that change the times of a series', () => {
         const before = await weekRows(id)
         const sent = before.flatMap((row) => (row.reminderSentAt ? [+row.startAt!] : []))
         const stored = await storedTimes(id)
-        const next = edited(stored, roll)
+        const next = edited(stored, before.map(minutesOf), roll)
         const result = await updateSeriesFor(OWNER, { id, expectedSlots: stored.slots, ...next })
         const after = await weekRows(id)
         const what = `seed ${seed}, save ${step}`
@@ -260,7 +329,14 @@ describe('saves that change the times of a series', () => {
           if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`${what}: refused`)
           continue
         }
-        const faults = broken(before, after, await storedTimes(id), now)
+        const faults = broken(
+          before,
+          after,
+          stored,
+          await storedTimes(id),
+          await checkedInIds(),
+          now,
+        )
         const again = await claimDueReminders(new Date(+now + MINUTE_MS))
         if (again.some(({ startAt }) => sent.includes(+startAt))) faults.push('reminded again')
         failures.push(...faults.map((fault) => `${what}: ${fault}`))
@@ -321,5 +397,52 @@ describe('saves of a series with one time a day', () => {
       }
     }
     await expect(`${lines.join('\n')}\n`).toMatchFileSnapshot('./__snapshots__/series-one-time.txt')
+  }, 300_000)
+})
+
+describe('saves of a series with one time a day and two sessions on one day', () => {
+  it('keep one, or those that stay', async () => {
+    const failures: string[] = []
+    for (let seed = 0; seed < DRAGGED_RUNS; seed += 1) {
+      const roll = dice(seed)
+      const id = await created([])
+      const now = new Date(roll.pick(CLOCKS.slice(0, 2)))
+      vi.setSystemTime(now)
+      const [monday, wednesday] = await weekRows(id)
+      // Wednesday's session, moved onto Monday by hand.
+      const start = at(MON, roll.pick(STARTS.slice(1)))
+      await db
+        .update(events)
+        .set({ startAt: start, endAt: new Date(+start + LENGTH * MINUTE_MS) })
+        .where(eq(events.id, wednesday!.id))
+      const marked = roll.pick([monday!, wednesday!])
+      const mark = roll.pick(['fixed', 'begun', 'none'] as const)
+      if (mark === 'fixed') {
+        await db.update(events).set({ fixed: true }).where(eq(events.id, marked.id))
+      }
+      for (let step = 0; step < SAVES; step += 1) {
+        const before = await weekRows(id)
+        const startMinutes = roll.pick([...STARTS, ...before.map(minutesOf)])
+        const result = await updateSeriesFor(OWNER, {
+          id,
+          startMinutes,
+          durationMin: LENGTH + step + 1,
+        })
+        if ('error' in result) {
+          failures.push(`seed ${seed}, save ${step}: ${String(result.error)}`)
+          continue
+        }
+        const after = await weekRows(id)
+        const held = (row: Row): boolean => row.fixed || row.startAt! <= now
+        const most = (day: string): number =>
+          Math.max(1, before.filter((row) => dayOf(row) === day && held(row)).length)
+        failures.push(
+          ...[MON, WED]
+            .flatMap((day) => miscounted(day, after, 1, most(day), now))
+            .map((fault) => `seed ${seed}, save ${step}: ${fault}`),
+        )
+      }
+    }
+    expect(failures).toEqual([])
   }, 300_000)
 })
