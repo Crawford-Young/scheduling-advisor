@@ -14,11 +14,9 @@ vi.mock('@/db', () => ({
 }))
 
 const mockTake = vi.hoisted(() => vi.fn())
-const mockConnection = vi.hoisted(() => vi.fn())
 vi.mock('@/server/connections/store', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   takeSignInCalendar: mockTake,
-  getConnection: mockConnection,
 }))
 const mockEnd = vi.hoisted(() => vi.fn())
 vi.mock('@/server/connections/google-revoke', () => ({ endStoredGrant: mockEnd }))
@@ -60,7 +58,6 @@ describe('syncGoogleAccount', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
-    mockConnection.mockResolvedValue(null)
   })
 
   it('keeps the refresh token when a sign-in brings none', async () => {
@@ -85,7 +82,7 @@ describe('syncGoogleAccount', () => {
         scope: `openid email profile ${OWNED}`,
       }),
     )
-    const setArg = mockSet.mock.calls[0]![0]
+    const setArg = mockTake.mock.calls[0]![2]
     expect(decryptToken(setArg.refresh_token)).toBe('rt2')
     expect(setArg.scope.split(' ')).toContain(OWNED)
     expect(hasCalendarScopes(setArg.scope)).toBe(true)
@@ -104,7 +101,7 @@ describe('syncGoogleAccount', () => {
         scope: `openid email profile ${EVENTS} ${OWNED}`,
       }),
     )
-    const setArg = mockSet.mock.calls[0]![0]
+    const setArg = mockTake.mock.calls[0]![2]
     expect(setArg.scope).toBe(`openid email profile ${EVENTS} ${OWNED}`)
     expect(hasCalendarScopes(setArg.scope)).toBe(true)
     expect(stripCalendarScopes(setArg.scope)).toBe('openid email profile')
@@ -130,22 +127,17 @@ describe('syncGoogleAccount', () => {
       scope: `openid email profile ${OWNED}`,
     }
 
-    // Read before the write, which can make the sign-in look like the one in use.
-    it.each([
-      ['none', null, null],
-      ['another', { providerAccountId: 'g-2' }, 'g-2'],
-    ])('becomes the one in use when the sign-in granted it, after %s', async (_case, had, was) => {
+    // Its own write too: apart, a failure between them could not be made good.
+    it('is taken in one write with the sign-in’s own tokens', async () => {
       mockFindFirst.mockResolvedValue({ userId: 'user-1', scope: 'openid', refresh_token: null })
-      mockConnection.mockResolvedValue(had)
-      await syncGoogleAccount(makeAccount(connect))
-      expect(mockTake).toHaveBeenCalledExactlyOnceWith('user-1', 'gid-1', was)
-      expect(mockConnection).toHaveBeenCalledExactlyOnceWith('user-1', 'google')
-      expect(mockConnection.mock.invocationCallOrder[0]!).toBeLessThan(
-        mockUpdate.mock.invocationCallOrder[0]!,
-      )
-      expect(mockTake.mock.invocationCallOrder[0]!).toBeGreaterThan(
-        mockWhere.mock.invocationCallOrder[0]!,
-      )
+      await syncGoogleAccount(makeAccount({ ...connect, expires_at: 1753500000 }))
+      expect(mockTake).toHaveBeenCalledExactlyOnceWith('user-1', 'gid-1', {
+        scope: connect.scope,
+        access_token: expect.stringMatching(/^v1:/) as string,
+        refresh_token: expect.stringMatching(/^v1:/) as string,
+        expires_at: 1753500000,
+      })
+      expect(mockUpdate).not.toHaveBeenCalled()
     })
 
     it.each([

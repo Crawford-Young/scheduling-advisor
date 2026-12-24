@@ -367,6 +367,8 @@ describe('writes after a read', () => {
 
 describe('takeSignInCalendar', () => {
   const returning = vi.fn()
+  const updates = { scope: 'brought' }
+  const connection = { status: 'reconnect_needed', refreshToken: null }
 
   beforeEach(() => {
     db.query.accounts.findMany.mockResolvedValue([signIn])
@@ -374,6 +376,7 @@ describe('takeSignInCalendar', () => {
     returning.mockReturnValue('forget')
     db.select.mockReturnValue({ from: () => ({ where: () => sql`select another` }) })
     db.batch.mockResolvedValue([undefined, undefined, []])
+    db.query.connections.findFirst.mockResolvedValue(undefined)
   })
 
   it('drops the connection and the calendar of every other sign-in, tokens kept', async () => {
@@ -382,17 +385,22 @@ describe('takeSignInCalendar', () => {
       { ...signIn, providerAccountId: 'google-2' },
       { ...signIn, providerAccountId: 'google-3', scope: 'openid' },
     ])
-    where.mockReturnValueOnce('strip google-2')
-    expect(await takeSignInCalendar('user-1', 'google-1', 'google-2')).toBeNull()
+    db.query.connections.findFirst.mockResolvedValue({
+      ...connection,
+      providerAccountId: 'google-2',
+    })
+    where.mockReturnValueOnce('store google-1').mockReturnValueOnce('strip google-2')
+    expect(await takeSignInCalendar('user-1', 'google-1', updates)).toBeNull()
     expect(db.batch).toHaveBeenCalledExactlyOnceWith([
       'deselect',
       'detach',
       'forget',
+      'store google-1',
       'strip google-2',
     ])
     // The calendars picked so far came from the one in use before.
     expect(stop.deselectAll).toHaveBeenCalledWith('user-1', expect.any(Date), undefined)
-    expect(set).toHaveBeenCalledExactlyOnceWith({ scope: 'openid email profile' })
+    expect(set.mock.calls).toEqual([[updates], [{ scope: 'openid email profile' }]])
     expect(dialect.sqlToQuery(where.mock.lastCall![0] as SQL).params).toEqual([
       'user-1',
       'google',
@@ -415,8 +423,13 @@ describe('takeSignInCalendar', () => {
       signIn,
       { ...signIn, providerAccountId: 'google-2', refresh_token: null },
     ])
+    // None in use: the first read of the sign-ins is the one that looks for it.
+    if (inUse === null) db.query.accounts.findMany.mockResolvedValueOnce([])
+    db.query.connections.findFirst.mockResolvedValue(
+      inUse ? { ...connection, providerAccountId: inUse } : undefined,
+    )
     db.batch.mockResolvedValue([undefined, undefined, [{ providerAccountId, token }]])
-    expect(await takeSignInCalendar('user-1', 'google-1', inUse)).toEqual(
+    expect(await takeSignInCalendar('user-1', 'google-1', updates)).toEqual(
       grant && { ...grant, token },
     )
     // The import stops only where the dropped connection was another account's,

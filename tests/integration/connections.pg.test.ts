@@ -474,6 +474,25 @@ describe('saveConnection', () => {
       await expectImport(OTHER, 'going')
     })
 
+    it.each([
+      ['a connection', () => saveConnection(other)],
+      ['a sign-in', () => signInRow({ providerAccountId: 'google-other' })],
+    ])('stop on a second try, when the first failed part-way, after %s', async (_case, given) => {
+      await given()
+      await pickCalendars()
+      await signInRow({ scope: IDENTITY_SCOPE })
+      const before = await getConnection(OWNER, 'google')
+      justBefore('update "google_import_calendars"', () => Promise.reject(new Error('unreachable')))
+      await expect(signInConnects()).rejects.toThrow()
+      expect(await getConnection(OWNER, 'google')).toEqual(before)
+      await expectImport(OWNER, 'going')
+
+      await signInConnects()
+      expect((await getConnection(OWNER, 'google'))?.providerAccountId).toBe(ACCOUNT)
+      await expectImport(OWNER, 'stopped')
+      await expectImport(OTHER, 'going')
+    })
+
     it('go on when the same account connects again', async () => {
       await saveConnection(grant)
       await pickCalendars()

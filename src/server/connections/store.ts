@@ -309,20 +309,22 @@ export async function saveAccessToken(
 }
 
 /**
- * Makes the sign-in that has just been given the calendar the person's one
- * Google calendar: an earlier connection goes, and their other Google sign-ins
- * stop counting as one. Those keep their tokens, so a disconnect still revokes them.
- * Calendars picked for import stop, as `saveConnection` stops them, only when they
- * came from another account: `inUse`, the one that was in use before the sign-in, or
- * a connection stored since.
+ * Stores what a sign-in that was given the calendar brought (`updates`), and makes it
+ * the person's one Google calendar: an earlier connection goes, and their other Google
+ * sign-ins stop counting as one. Those keep their tokens, so a disconnect still revokes them.
+ * Calendars picked for import stop, as `saveConnection` stops them, only when they came
+ * from another account: the one in use until now, or a connection stored since.
+ * One transaction: written on its own, the sign-in would be the one in use by the time
+ * a failed stop was tried again, and the other account's calendars would stay picked.
  * Answers the grant of a dropped connection to another Google account, for the
  * caller to end; the same account's is the one the sign-in now holds.
  */
 export async function takeSignInCalendar(
   userId: string,
   providerAccountId: string,
-  inUse: string | null,
+  updates: Partial<typeof accounts.$inferInsert>,
 ): Promise<RevocableGrant | null> {
+  const inUse = (await getConnection(userId, GOOGLE))?.providerAccountId ?? null
   const others = (await googleSignInsOf(userId)).filter(
     (row) => row.providerAccountId !== providerAccountId && hasCalendarScopes(row.scope),
   )
@@ -343,6 +345,7 @@ export async function takeSignInCalendar(
         providerAccountId: connections.providerAccountId,
         token: connections.refreshToken,
       }),
+      db.update(accounts).set(updates).where(isGoogleSignIn(userId, providerAccountId)),
       ...others.map((row) =>
         db
           .update(accounts)
