@@ -4,12 +4,13 @@ import { stripe } from '@/lib/stripe'
 import { reportError } from '@/lib/report-error'
 import {
   chargeableSubscriptions,
+  closeCheckoutSession,
   isMissingAtStripe,
   openCheckoutSessions,
   stripeCustomerIds,
   type StripePerson,
 } from '@/server/stripe-account'
-import { linkStripeCustomer, stripeIdOf } from '@/server/stripe-person'
+import { linkStripeCustomer } from '@/server/stripe-person'
 
 // A plain module (never 'use server'): opens a subscription checkout for one
 // person, who can have one subscription.
@@ -82,14 +83,8 @@ async function expireOthers(person: StripePerson, keep: string): Promise<string[
   const completedFor: string[] = []
   for (const { id, mode } of await openCheckoutSessions(person)) {
     if (id === keep || mode !== 'subscription') continue
-    try {
-      await stripe.checkout.sessions.expire(id)
-    } catch (error) {
-      const { status, customer } = await stripe.checkout.sessions.retrieve(id)
-      if (status === 'expired') continue
-      if (status !== 'complete' || customer === null) throw error
-      completedFor.push(stripeIdOf(customer))
-    }
+    const customer = await closeCheckoutSession(id)
+    if (customer !== null) completedFor.push(customer)
   }
   return completedFor
 }

@@ -2,8 +2,8 @@ import 'server-only'
 import Stripe from 'stripe'
 import { stripe } from '@/lib/stripe'
 
-// A plain module (never 'use server'): what one person has at Stripe. It only
-// reads. A list is complete or the call throws, so a caller never decides on
+// A plain module (never 'use server'): what one person has at Stripe, and how one
+// checkout page or subscription is ended for certain. A list is complete or the call throws, so a caller never decides on
 // part of one; every page is read by iterating (the SDK's autoPagingToArray
 // stops at its limit without saying so).
 
@@ -36,6 +36,16 @@ export function isMissingAtStripe(error: unknown): error is Stripe.errors.Stripe
   )
 }
 
+/** The id of a Stripe reference, which is an id or the expanded object. */
+export function stripeIdOf(reference: string | { readonly id: string }): string {
+  return typeof reference === 'string' ? reference : reference.id
+}
+
+/** Whether this subscription can never charge again. */
+export function hasEnded({ status }: Pick<Stripe.Subscription, 'status'>): boolean {
+  return ENDED_STATUSES.includes(status)
+}
+
 /**
  * This person's open checkout sessions, of every mode. Stripe has no filter on
  * `client_reference_id`, so it is matched here over all open sessions.
@@ -65,7 +75,7 @@ export async function stripeCustomerIds(person: StripePerson): Promise<string[]>
   })
   for await (const { client_reference_id: owner, customer } of completed) {
     if (owner !== person.id || customer === null) continue
-    ids.add(typeof customer === 'string' ? customer : customer.id)
+    ids.add(stripeIdOf(customer))
   }
   return [...ids]
 }
@@ -79,7 +89,7 @@ export async function chargeableSubscriptions(
     try {
       const all = stripe.subscriptions.list({ customer, status: 'all', limit: PAGE_SIZE })
       for await (const subscription of all) {
-        if (!ENDED_STATUSES.includes(subscription.status)) found.push(subscription)
+        if (!hasEnded(subscription)) found.push(subscription)
       }
     } catch (error) {
       // Deleting a customer cancels its subscriptions, so one that is gone has
@@ -89,4 +99,35 @@ export async function chargeableSubscriptions(
     }
   }
   return found
+}
+
+/**
+ * Closes one checkout page. Answers the customer of one that was paid before it
+ * could be closed, null when there is none. Throws when it may still be open, or
+ * when it sold a subscription that cannot be found from here.
+ */
+export async function closeCheckoutSession(id: string): Promise<string | null> {
+  try {
+    await stripe.checkout.sessions.expire(id)
+    return null
+  } catch (error) {
+    const { status, mode, customer } = await stripe.checkout.sessions.retrieve(id)
+    if (status === 'expired') return null
+    if (status !== 'complete' || (mode === 'subscription' && customer === null)) throw error
+    return customer && stripeIdOf(customer)
+  }
+}
+
+/**
+ * Ends one subscription at once. Null when it has ended, now or before; the
+ * error when Stripe refused and it goes on. Throws when that cannot be told.
+ */
+export async function endSubscription(id: string): Promise<unknown> {
+  try {
+    await stripe.subscriptions.cancel(id)
+    return null
+  } catch (error) {
+    if (isMissingAtStripe(error)) return null
+    return hasEnded(await stripe.subscriptions.retrieve(id)) ? null : error
+  }
 }

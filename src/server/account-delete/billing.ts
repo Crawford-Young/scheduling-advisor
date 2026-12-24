@@ -6,10 +6,10 @@ import 'server-only'
 import type Stripe from 'stripe'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { stripe } from '@/lib/stripe'
 import {
   chargeableSubscriptions,
-  isMissingAtStripe,
+  closeCheckoutSession,
+  endSubscription,
   openCheckoutSessions,
   stripeCustomerIds,
   type StripePerson,
@@ -43,39 +43,15 @@ function assertRunning(run: Run): void {
   if (run.stopped) throw new BillingNotEndedError('stopped')
 }
 
-/** Closes one checkout page. Answers the customer of one that was paid first. */
-async function closeSession(run: Run, id: string): Promise<string | null> {
-  assertRunning(run)
-  try {
-    await stripe.checkout.sessions.expire(id)
-    return null
-  } catch (error) {
-    const { status, customer } = await stripe.checkout.sessions.retrieve(id)
-    if (status === 'open') throw error
-    return typeof customer === 'string' ? customer : (customer?.id ?? null)
-  }
-}
-
-/** Whether a subscription whose cancel failed has ended all the same. */
-async function hasEnded(id: string): Promise<boolean> {
-  return (await stripe.subscriptions.retrieve(id)).status === 'canceled'
-}
-
 /** Ends one subscription now. Returns only once it has ended. */
 async function cancelSubscription(run: Run, { id }: Stripe.Subscription): Promise<void> {
   assertRunning(run)
   const before = run.ended
   // Unknown from here until Stripe has answered.
   run.ended = 'unsure'
-  try {
-    await stripe.subscriptions.cancel(id)
-  } catch (error) {
-    if (!isMissingAtStripe(error) && !(await hasEnded(id))) {
-      run.ended = before
-      throw error
-    }
-  }
-  run.ended = 'some'
+  const refusal = await endSubscription(id)
+  run.ended = refusal === null ? 'some' : before
+  if (refusal !== null) throw refusal
 }
 
 /**
@@ -88,7 +64,8 @@ async function endEverything(run: Run, person: StripePerson): Promise<void> {
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     const sessions = await openCheckoutSessions(person)
     for (const { id } of sessions) {
-      const customer = await closeSession(run, id)
+      assertRunning(run)
+      const customer = await closeCheckoutSession(id)
       if (customer !== null) paidMeanwhile.add(customer)
     }
     const customers = [...(await stripeCustomerIds(person)), ...paidMeanwhile]
