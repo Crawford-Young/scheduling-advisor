@@ -444,7 +444,7 @@ describe('TokensPage', () => {
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     const section = screen.getByRole('region', { name })
     const list = within(section).getByRole('list')
-    expect(list).toHaveClass('sm:grid', 'sm:grid-cols-3')
+    expect(list).toHaveClass('lg:grid', 'lg:grid-cols-3')
     const items = within(list).getAllByRole('listitem')
     expect(items.map((item) => within(item).getByRole('heading').textContent)).toEqual(offers)
     items.forEach((item) => {

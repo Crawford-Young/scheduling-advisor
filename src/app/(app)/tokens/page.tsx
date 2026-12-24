@@ -53,9 +53,9 @@ const LEDGER_TYPE_LABELS: Record<LedgerEntry['type'], string> = {
 const ROW = 'h-12'
 // Offers: hairline-separated 48px+ rows on phones; from sm a 3-up grid of
 // bordered cards (repeated comparable objects), one button each.
-const OFFER_LIST_CLASS = 'divide-border divide-y sm:grid sm:grid-cols-3 sm:gap-4 sm:divide-y-0'
+const OFFER_LIST_CLASS = 'divide-border divide-y lg:grid lg:grid-cols-3 lg:gap-4 lg:divide-y-0'
 const OFFER_CLASS =
-  'flex min-h-12 items-center justify-between gap-3 py-2 sm:flex-col sm:items-stretch sm:rounded-xl sm:border sm:bg-card sm:p-4'
+  'flex min-h-12 items-center justify-between gap-3 py-2 lg:flex-col lg:items-stretch lg:rounded-xl lg:border lg:bg-card lg:p-4'
 const CELL = 'px-3 py-0'
 
 interface TokensPageProps {
@@ -117,7 +117,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                 return (
                   <li
                     key={tier}
-                    className={cn(OFFER_CLASS, isCurrent && 'sm:ring-primary sm:ring-2')}
+                    className={cn(OFFER_CLASS, isCurrent && 'lg:ring-primary lg:ring-2')}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
@@ -133,7 +133,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                       </p>
                     </div>
                     {isCurrent ? (
-                      <BillingButton label={`Manage ${name}`} className="shrink-0 sm:w-full" />
+                      <BillingButton label={`Manage ${name}`} className="shrink-0 lg:w-full" />
                     ) : (
                       <CheckoutButton
                         payload={{ type: 'subscription', tier }}

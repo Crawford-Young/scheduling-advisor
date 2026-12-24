@@ -71,7 +71,8 @@ export function SwitchNote({ customerId }: SwitchNoteProps): React.JSX.Element {
   return (
     <Suspense
       fallback={
-        // Keeps the note's place, so its arrival moves no button below it.
+        // Keeps the note's place, so its arrival moves no button below it. Only a plan
+        // set to end, or no answer, lets that place close.
         <div aria-hidden="true" className="invisible">
           <Line>{SWITCH_NOTE}</Line>
         </div>

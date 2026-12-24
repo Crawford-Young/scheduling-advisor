@@ -48,7 +48,7 @@ describe('CheckoutButton', () => {
     render(
       <CheckoutButton payload={{ type: 'subscription', tier: 'starter' }} label="Get Starter" />,
     )
-    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'sm:w-full')
+    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'lg:w-full')
   })
 
   it('posts the correct subscription payload to /api/stripe/checkout', async () => {
@@ -328,8 +328,8 @@ describe('BillingButton', () => {
   })
 
   it('takes the size of the offer it stands in', () => {
-    render(<BillingButton label="Manage Growth" className="shrink-0 sm:w-full" />)
-    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'shrink-0', 'sm:w-full')
+    render(<BillingButton label="Manage Growth" className="shrink-0 lg:w-full" />)
+    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'shrink-0', 'lg:w-full')
   })
 
   it('renders the provided label', () => {
