@@ -6,6 +6,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import {
   and,
+  asc,
   count,
   eq,
   exists,
@@ -47,7 +48,7 @@ import {
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
-import { visibilitySchema } from '@/lib/schemas/visibility'
+import { visibilitySchema, type Visibility } from '@/lib/schemas/visibility'
 import {
   DEFAULT_TIME_ZONE,
   MINUTES_PER_HOUR,
@@ -531,6 +532,7 @@ export function sharingOpensAsRead(
   )
   const readBlocks = parseStoredDetails(read.details, 'series')
   const readIds = new Set(readBlocks.map(({ id }) => id))
+  const newIds = [...sharedIds].filter((id) => !readIds.has(id))
   return [
     ...(levels.length === 0 || levels.length === visibilitySchema.options.length
       ? []
@@ -545,13 +547,16 @@ export function sharingOpensAsRead(
         const stored = blockShared(eventSeries.details, id)
         return shared ? stored : sql`not ${stored}`
       }),
-    ...[...sharedIds]
-      .filter((id) => !readIds.has(id))
-      .map((id) =>
-        allOf(
-          or(eq(eventSeries.details, read.details), not(blockUnshared(eventSeries.details, id))),
-        ),
-      ),
+    ...(newIds.length === 0
+      ? []
+      : [
+          allOf(
+            or(
+              eq(eventSeries.details, read.details),
+              and(...newIds.map((id) => not(blockUnshared(eventSeries.details, id)))),
+            ),
+          ),
+        ]),
   ]
 }
 
@@ -1079,16 +1084,41 @@ interface StandingRow extends Omit<Sharing, 'details'> {
   readonly linked: boolean
 }
 
-/** The rows a rule edit inserts, and the ones on their days whose sharing was read for them. */
+/** What a planned row shares, as `sharingAsRead` compares a row that moved onto its day with it. */
+interface PlannedSharing {
+  /** The levels stricter than its own. */
+  readonly stricter: readonly Visibility[]
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  /** The ids of the blocks it shares. */
+  readonly shared: readonly string[]
+}
+
+/** The rows a rule edit inserts, and what was read to plan their sharing. */
 interface PlannedRows {
   readonly rows: readonly EventInsert[]
+  /** The rows on their days, whose sharing they took. */
   readonly read: readonly StandingRow[]
+  /** Where every row near them stood: its start in epoch milliseconds, by id. */
+  readonly stood: Readonly<Record<string, number>>
+  /** What they share, by the day they are planned on (`localDayOf`). */
+  readonly days: Readonly<Record<string, PlannedSharing>>
+}
+
+function plannedSharing(sharing: Sharing): PlannedSharing {
+  const { visibility, locationVisible, descriptionVisible, details } = sharing
+  return {
+    stricter: visibilitySchema.options.filter((level) => isStricter(level, visibility)),
+    locationVisible,
+    descriptionVisible,
+    shared: details.filter(({ shared }) => shared).map(({ id }) => id),
+  }
 }
 
 /** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday. */
 function localDayOf(zone: string | null, startAt: Date) {
   const { year, month, day } = zonedWallClock(zone ?? DEFAULT_TIME_ZONE, startAt)
-  return { key: `${year}-${month}-${day}`, weekday: localWeekday(year, month, day) }
+  return { key: `${year}-${month + 1}-${day}`, weekday: localWeekday(year, month, day) }
 }
 
 /**
@@ -1101,7 +1131,9 @@ function localDayOf(zone: string | null, startAt: Date) {
  * on also where the series was private, for the reason `openingCarry` leaves it.
  * A save changes no zone, so days are read in the series' own on both sides.
  *
- * `read` holds the rows a planned one took its sharing from.
+ * `read` holds the rows a planned one took its sharing from. `stood` and `days`
+ * tell a row that moves onto a planned day afterwards from one that stood
+ * elsewhere all along (`sharingAsRead`).
  */
 async function withHandCuts(
   planned: readonly EventInsert[],
@@ -1109,7 +1141,7 @@ async function withHandCuts(
   next: SeriesRow,
 ): Promise<PlannedRows> {
   const starts = planned.flatMap(({ startAt }) => startAt?.getTime() ?? [])
-  if (starts.length === 0) return { rows: planned, read: [] }
+  if (starts.length === 0) return { rows: planned, read: [], stood: {}, days: {} }
   const rowsNear: StandingRow[] = await db
     .select({
       id: events.id,
@@ -1132,15 +1164,15 @@ async function withHandCuts(
   const standing = rowsNear.flatMap((row) => {
     if (row.startAt === null) return []
     const { key, weekday } = localDayOf(current.timeZone, row.startAt)
-    return [{ row, key, before: sharingOn(current, weekday) }]
+    return [{ row, key, at: row.startAt.getTime(), before: sharingOn(current, weekday) }]
   })
   const read = new Set<StandingRow>()
+  const days: Record<string, PlannedSharing> = {}
   const rows = planned.map((row) => {
     if (!row.startAt) return row
     const day = localDayOf(current.timeZone, row.startAt)
     const sameDay = standing.filter(({ key }) => key === day.key)
-    if (sameDay.length === 0) return row
-    const { visibility, locationVisible, descriptionVisible, details } = sameDay.reduce(
+    const sharing = sameDay.reduce(
       (kept, { row: old, before }) => {
         read.add(old)
         const held = keepHandCuts({ ...old, details: storedBlockShares(old.details) }, before, kept)
@@ -1150,6 +1182,9 @@ async function withHandCuts(
       },
       sharingOn(next, day.weekday),
     )
+    days[day.key] = plannedSharing(sharing)
+    if (sameDay.length === 0) return row
+    const { visibility, locationVisible, descriptionVisible, details } = sharing
     // No mark goes along, as in generation: a rebuilt session is nobody's own edit
     // yet, and a marked dose would stand still at every check-in.
     return {
@@ -1160,21 +1195,50 @@ async function withHandCuts(
       details: dropMarks(details),
     }
   })
-  return { rows, read: [...read] }
+  const stood = Object.fromEntries(standing.map(({ row, at }) => [row.id, at]))
+  return { rows, read: [...read], stood, days }
+}
+
+/**
+ * Whether an `events` row is no longer where it stood when `withHandCuts` read
+ * the rows near the planned ones, or was not among them, and now stands on a
+ * planned day sharing less than the row planned there in any part. Starts are
+ * compared, not days, so a row that has not moved never counts, whatever it
+ * shares and wherever it stands. To the millisecond, as a `Date` holds them.
+ */
+function movedOntoStricter(zone: string, { stood, days }: PlannedRows): SQL {
+  const at = sql`floor(extract(epoch from ${events.startAt}) * 1000)::text`
+  const moved = sql`${at} is distinct from ${JSON.stringify(stood)}::jsonb ->> ${events.id}::text`
+  // The day as `localDayOf` writes its key.
+  const planned = sql`(${JSON.stringify(days)}::jsonb -> to_char(${events.startAt} at time zone ${zone}, 'FMYYYY-FMMM-FMDD'))`
+  // Unshared as `storedBlockShares` reads it: `shared` missing or anything but
+  // true. Silent, so a list that does not read is no error.
+  const unshared = sql`jsonb_path_exists(${events.details}, 'strict $[*] ? (@.id == $ids[*] && ((@.shared == true) is unknown || !(@.shared == true)))', jsonb_build_object('ids', ${planned} -> 'shared'), true)`
+  return allOf(
+    moved,
+    or(
+      sql`${planned} -> 'stricter' @> to_jsonb(${events.visibility}::text)`,
+      sql`((${planned} -> 'locationVisible')::boolean and not ${events.locationVisible})`,
+      sql`((${planned} -> 'descriptionVisible')::boolean and not ${events.descriptionVisible})`,
+      unshared,
+    ),
+  )
 }
 
 /**
  * Fails a rebuild's batch, as `ruleWriteHeld` does, when the sharing of a row
- * in `read` has changed since, so the rows planned from it are never written
- * without the change. It goes right before the DELETE and locks the rows that
- * takes (`removed`): an edit made meanwhile either is seen here or finds its
- * row gone. A row the DELETE does not take, removed or kept, passes, and so does
- * one where only a dose a check-in steps moved: a planned row takes the plan of
- * the series.
+ * `planned.read` holds has changed since, or a stricter row has moved onto a
+ * planned day (`movedOntoStricter`), so the planned rows are never written
+ * without it. It goes right before the DELETE and locks the rows that takes
+ * (`removed`): an edit made meanwhile either is seen here or finds its row gone.
+ * In id order, as a day check-in locks its events (`lockEvents`), so the two
+ * wait for each other and never deadlock over these rows. A row the DELETE does
+ * not take, removed or kept, passes, and so does one where only a dose a
+ * check-in steps moved: a planned row takes the plan of the series.
  */
-function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'pg'> {
+function sharingAsRead(removed: SQL, zone: string, planned: PlannedRows): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
-    read.map(({ id, visibility, locationVisible, descriptionVisible, details }) => [
+    planned.read.map(({ id, visibility, locationVisible, descriptionVisible, details }) => [
       id,
       { visibility, locationVisible, descriptionVisible, details },
     ]),
@@ -1186,13 +1250,18 @@ function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'p
       changed: sql<boolean>`${withoutSteppedDetails(sent)} <> ${withoutSteppedDetails(stored)}`.as(
         'changed',
       ),
+      arrived: sql<boolean>`${movedOntoStricter(zone, planned)}`.as('arrived'),
     })
     .from(events)
     .where(removed)
+    .orderBy(asc(events.id))
     .for('update')
     .as('standing')
+  // Either is null for a row it has nothing to compare with, which refuses nothing.
   return db
-    .select({ held: sql<number>`1 / (count(*) filter (where ${standing.changed}) = 0)::int` })
+    .select({
+      held: sql<number>`1 / (count(*) filter (where ${standing.changed} or ${standing.arrived}) = 0)::int`,
+    })
     .from(standing)
 }
 
@@ -1582,8 +1651,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * A row a person made stricter by hand, removed or kept, hands that part to
  * the row planned on its day (`withHandCuts`), read before the batch;
  * `sharingAsRead` fails the batch when a removed one's sharing changed in
- * between. A row updated in place is still one the DELETE's condition names, so
- * the same check covers it.
+ * between, or when a stricter one has moved onto a planned day. A row updated in
+ * place is still one the DELETE's condition names, so the same check covers it.
  */
 async function editRule(
   userId: string,
@@ -1675,12 +1744,12 @@ async function editRule(
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
-    const { rows, read } = await withHandCuts(planned, current, next)
+    const plannedRows = await withHandCuts(planned, current, next)
     // A row at a start and lead that stand is rewritten, not replaced, so a
     // reminder already pushed for it does not go out again (cybond-specs#5).
     // Split after the hand cuts, so a kept row holds them as an inserted one does.
     const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
-    const { kept, inserts } = await keepRemindedRows(rows, ownRows, now)
+    const { kept, inserts } = await keepRemindedRows(plannedRows.rows, ownRows, now)
     const replaced =
       kept.length === 0
         ? removed
@@ -1722,7 +1791,9 @@ async function editRule(
       // edited since `current` was read fails the batch here, before any
       // occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
-      ...(read.length > 0 ? [sharingAsRead(removed, read)] : []),
+      ...(Object.keys(plannedRows.days).length > 0
+        ? [sharingAsRead(removed, zone, plannedRows)]
+        : []),
       db.delete(events).where(replaced),
       ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, zone, now) : []),
       // Before the other carries, on the rows as they stood: one of them first

@@ -8,16 +8,17 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { keepHandCuts } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
-import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   at,
+  dayOf,
   FRIENDS,
   NEW_HOUR,
   NEW_START_MINUTES,
@@ -30,6 +31,7 @@ import {
   sessionsOf,
   shares,
   sharesOn,
+  START_HOUR,
   weekdayOf,
 } from './series-sharing-fixture'
 import { justBefore, restoreFetch } from './support/race'
@@ -39,6 +41,9 @@ const HAND = 10
 /** One session per level, on days after the edited one. */
 const FIRST_LEVEL_DAY = 5
 const LEVELS: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
+const DAYS_PER_WEEK = 7
+/** What a session shares when no one changed it. */
+const ALL = 'friends location description n1 n2'
 const SERIES_ROW_UPDATE = 'update "event_series"'
 
 beforeAll(resetOwner)
@@ -321,6 +326,249 @@ describe('a rule change', () => {
 
     expect(ran()).toBe(true)
     expect(await seriesRow(seriesId)).toMatchObject({ details })
+  })
+})
+
+describe('a session that moves while a rule change is on its way', () => {
+  const RETRY = { error: expect.stringContaining('Save again to retry') }
+  /** The day after `HAND`, and one the series has no session near. */
+  const OTHER = HAND + 1
+  const FAR = HAND + 3
+
+  const on = (...days: readonly number[]) => ({
+    freq: 'weekly' as const,
+    weekdays: days.map(weekdayOf).toSorted((a, b) => a - b),
+  })
+
+  /** The series on the weekdays of `days`, with no session left on `HAND` itself. */
+  async function seedWeekly(...days: readonly number[]): Promise<string> {
+    const seriesId = await seedSeries()
+    expect(await updateSeriesFor(OWNER, { id: seriesId, ...on(...days) })).toHaveProperty('data')
+    return seriesId
+  }
+
+  /** The session on `from` moved to `to` at the series' own time, and set as `values` say. */
+  async function move(
+    seriesId: string,
+    [from, to]: readonly [number, number],
+    values: Partial<(typeof events)['$inferInsert']> = {},
+  ): Promise<void> {
+    await change(seriesId, from, {
+      startAt: at(to, START_HOUR),
+      endAt: at(to, START_HOUR + 1),
+      ...values,
+    })
+  }
+
+  async function emptyDay(seriesId: string, day: number): Promise<void> {
+    await db.delete(events).where(eq(events.id, (await sessionOn(seriesId, day)).id))
+  }
+
+  /**
+   * Saves the series with `fields` while `moved` lands after its reads, and
+   * answers what the save did, with the rows as `moved` left them.
+   */
+  async function raced(
+    seriesId: string,
+    fields: Record<string, unknown>,
+    moved: () => Promise<unknown>,
+  ) {
+    const read = async () => ({
+      series: await seriesRow(seriesId),
+      rows: await sessionsOf(seriesId),
+    })
+    let left: Awaited<ReturnType<typeof read>> | undefined
+    const ran = justBefore(SERIES_ROW_UPDATE, async () => {
+      await moved()
+      left = await read()
+    })
+    const answer = await updateSeriesFor(OWNER, { id: seriesId, ...fields })
+    expect(ran()).toBe(true)
+    return { answer, left, stored: await read() }
+  }
+
+  it.each([
+    ['private', { visibility: 'private' as const }, 'private location description n1 n2'],
+    ['without its location', { locationVisible: false }, 'friends description n1 n2'],
+    ['without its description', { descriptionVisible: false }, 'friends location n1 n2'],
+    [
+      'with a block unshared',
+      { details: [note('n1', false), note('n2', true)] },
+      'friends location description n2',
+    ],
+    [
+      'with a block that has no Shared',
+      { details: [{ id: 'n1', kind: 'note', text: 'Text n1' }, note('n2', true)] as DetailBlock[] },
+      'friends location description n2',
+    ],
+  ])('onto a planned day, %s: writes nothing, and the next save keeps it', async (_, to, kept) => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+    await emptyDay(seriesId, HAND)
+
+    const { answer, left, stored } = await raced(seriesId, on(HAND), () =>
+      move(seriesId, [OTHER, HAND], to),
+    )
+
+    expect(answer).toEqual(RETRY)
+    expect(stored).toEqual(left)
+    expect(await sharesOn(seriesId, [HAND])).toEqual({ [HAND]: kept })
+
+    expect(await updateSeriesFor(OWNER, { id: seriesId, ...on(HAND) })).toHaveProperty('data')
+    expect(await sharesOn(seriesId, [HAND])).toEqual({ [HAND]: kept })
+  })
+
+  it('onto a planned day that still has its own session: writes nothing', async () => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+
+    const { answer, left, stored } = await raced(seriesId, on(HAND), () =>
+      move(seriesId, [OTHER, HAND], { visibility: 'private' }),
+    )
+
+    expect(answer).toEqual(RETRY)
+    expect(stored).toEqual(left)
+  })
+
+  it('from one planned day to another, private before: writes nothing', async () => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+    await emptyDay(seriesId, HAND)
+    await change(seriesId, OTHER, { visibility: 'private' })
+
+    const { answer, left, stored } = await raced(seriesId, { durationMin: 45 }, () =>
+      move(seriesId, [OTHER, HAND]),
+    )
+
+    expect(answer).toEqual(RETRY)
+    expect(stored).toEqual(left)
+  })
+
+  it('onto a new weekday, where the series had no session: writes nothing', async () => {
+    const seriesId = await seedWeekly(HAND)
+
+    const { answer, left, stored } = await raced(seriesId, on(FAR), () =>
+      move(seriesId, [HAND, FAR], { visibility: 'private' }),
+    )
+
+    expect(answer).toEqual(RETRY)
+    expect(stored).toEqual(left)
+  })
+
+  it('a private session added on a planned day meanwhile: writes nothing', async () => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+    const own = await sessionOn(seriesId, HAND)
+    await emptyDay(seriesId, HAND)
+
+    const { answer, left, stored } = await raced(seriesId, on(HAND), () =>
+      db.insert(events).values({ ...own, id: undefined, visibility: 'private' }),
+    )
+
+    expect(answer).toEqual(RETRY)
+    expect(stored).toEqual(left)
+  })
+
+  it('onto the weekday "Every <Weekday>" rebuilds: writes nothing', async () => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+    await emptyDay(seriesId, HAND)
+    const nextWeek = await sessionOn(seriesId, HAND + DAYS_PER_WEEK)
+    let left: unknown
+    const ran = justBefore(SERIES_ROW_UPDATE, async () => {
+      await move(seriesId, [OTHER, HAND], { visibility: 'private' })
+      left = await sessionsOf(seriesId)
+    })
+
+    expect(
+      await updateSeriesDayFor(OWNER, {
+        eventId: nextWeek.id,
+        startAt: at(HAND + DAYS_PER_WEEK, NEW_HOUR).toISOString(),
+        endAt: at(HAND + DAYS_PER_WEEK, NEW_HOUR + 1).toISOString(),
+      }),
+    ).toEqual(RETRY)
+
+    expect(ran()).toBe(true)
+    expect(await sessionsOf(seriesId)).toEqual(left)
+  })
+
+  it.each([
+    ['at the series’ sharing', {}, {}, ALL],
+    ['wider than the series', {}, { visibility: 'public' as const }, ALL],
+    [
+      'no stricter than the save',
+      { visibility: 'private', details: [note('n1', false), note('n2', true)] },
+      { visibility: 'busy' as const, details: [note('n1', false), note('n2', true)] },
+      'private location description n2',
+    ],
+    [
+      'with only a block of its own unshared',
+      {},
+      { details: [...FRIENDS.details, note('n9', false)] },
+      ALL,
+    ],
+    [
+      'with a list that does not read',
+      {},
+      { details: ['x', null, 1] as unknown as DetailBlock[] },
+      ALL,
+    ],
+    [
+      'with details that are no list',
+      {},
+      { details: { id: 'n1' } as unknown as DetailBlock[] },
+      ALL,
+    ],
+  ])('onto a planned day, %s: goes through', async (_, fields, values, shown) => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+    await emptyDay(seriesId, HAND)
+
+    const { answer } = await raced(seriesId, { ...on(HAND), ...fields }, () =>
+      move(seriesId, [OTHER, HAND], values),
+    )
+
+    expect(answer).toHaveProperty('data')
+    expect(await sharesOn(seriesId, [HAND])).toEqual({ [HAND]: shown })
+  })
+
+  it('onto a day the new rule skips, private: goes through', async () => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+
+    const { answer } = await raced(seriesId, on(HAND), () =>
+      move(seriesId, [OTHER, FAR], { visibility: 'private' }),
+    )
+
+    expect(answer).toHaveProperty('data')
+    expect((await sessionsOf(seriesId)).map(({ startAt }) => dayOf(startAt!))).not.toContain(FAR)
+  })
+
+  it('to another hour of its own planned day, private before: goes through and stays so', async () => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+    await change(seriesId, HAND, { visibility: 'private' })
+
+    const { answer } = await raced(seriesId, on(HAND), () =>
+      change(seriesId, HAND, { startAt: at(HAND, NEW_HOUR) }),
+    )
+
+    expect(answer).toHaveProperty('data')
+    expect((await sessionOn(seriesId, HAND)).visibility).toBe('private')
+  })
+
+  it('nothing moves: sessions stricter than the series, on any day, hold up no save', async () => {
+    const seriesId = await seedWeekly(HAND, OTHER)
+    const strict = { visibility: 'private' as const, details: [note('n1', false)] }
+    // One on a day the save drops, one moved by hand to a day no rule has, one on a kept day
+    // whose stored start is finer than a Date.
+    await change(seriesId, OTHER, strict)
+    await move(seriesId, [OTHER + DAYS_PER_WEEK, FAR + DAYS_PER_WEEK], strict)
+    await change(seriesId, HAND, {
+      ...strict,
+      startAt: sql`${events.startAt} + interval '7 microseconds'`,
+    } as never)
+
+    expect(
+      await updateSeriesFor(OWNER, { id: seriesId, ...on(HAND), visibility: 'public' }),
+    ).toHaveProperty('data')
+
+    expect(await sharesOn(seriesId, [HAND, HAND + DAYS_PER_WEEK])).toEqual({
+      [HAND]: 'private location description n2',
+      [HAND + DAYS_PER_WEEK]: 'public location description n1 n2',
+    })
   })
 })
 

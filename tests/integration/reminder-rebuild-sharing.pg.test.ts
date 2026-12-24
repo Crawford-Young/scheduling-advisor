@@ -42,7 +42,8 @@ import { justBefore, restoreFetch } from './support/race'
 
 const OWNER = '5e000000-0000-4000-8000-00000000015e'
 const MS_PER_MINUTE = 60_000
-const MINUTES_PER_WEEK = 7 * 24 * 60
+const MINUTES_PER_DAY = 24 * 60
+const MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY
 /** A Tuesday, hours before the 10:00 session: its reminder is not near. */
 const EARLY = new Date('2027-03-02T07:00:00Z')
 /** Five minutes before it: its reminder has opened. */
@@ -55,6 +56,9 @@ const LONGER_MIN = 60
 const TUESDAY = 2
 const WEDNESDAY = 3
 const BATCH = 'update "event_series"'
+/** The read that finds the row a planned one is written over (`keepRemindedRows`). */
+const REMINDED_READ =
+  'select "id", "series_id", "start_at", "remind_minutes_before" from "events" where'
 
 type EventRow = typeof events.$inferSelect
 type HandSet = Partial<typeof events.$inferInsert>
@@ -308,6 +312,27 @@ describe('a change that lands between the edit’s reads and its batch', () => {
       endAt: minutesAfter(START, LONGER_MIN),
       reminderSentAt: NEAR,
     })
+  })
+
+  // Matched to the planned row by its start, so it would be written over in place.
+  it('a private row moved to today between the reads is never written over: the save asks for a retry', async () => {
+    const seriesId = await dailySeries({ freq: 'weekly', weekdays: [TUESDAY, WEDNESDAY] })
+    const { id } = await rowAt(seriesId, minutesAfter(START, MINUTES_PER_DAY))
+    await db.delete(events).where(eq(events.id, (await rowAt(seriesId)).id))
+    vi.setSystemTime(NEAR)
+    const moved = {
+      startAt: START,
+      endAt: minutesAfter(START, DURATION_MIN),
+      visibility: 'private' as const,
+    }
+    const ran = justBefore(REMINDED_READ, () => setByHand(id, moved))
+
+    expect(
+      await updateSeriesFor(OWNER, { id: seriesId, weekdays: [TUESDAY], durationMin: LONGER_MIN }),
+    ).toEqual({ error: expect.stringContaining('Save again to retry') })
+
+    expect(ran()).toBe(true)
+    expect(await rowAt(seriesId)).toMatchObject({ id, ...moved })
   })
 
   const PROTECTIONS = [
