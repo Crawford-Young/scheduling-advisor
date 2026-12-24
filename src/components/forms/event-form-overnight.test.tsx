@@ -9,7 +9,7 @@ import { editTimeFields, toSeriesSubmitInput } from './event-form-submit'
 
 // #139: the dialog has one date field, so an end time before the start time
 // means the next day ("Ends the next day" under the times). An end equal to the
-// start is still refused: it would be a zero-length or a 24-hour event.
+// start is refused once typed: it would be a zero-length or a 24-hour event.
 
 const ORIGINAL_TZ = process.env['TZ']
 const NEXT_DAY_HINT = 'Ends the next day'
@@ -166,7 +166,10 @@ describe('an overnight event (#139)', () => {
   it('still refuses an end equal to the start, by the time fields', () => {
     render(
       <EventFormDialog
-        {...props({ initialValues: { title: 'X', startAt: local(15, 9), endAt: local(15, 9) } })}
+        {...props({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: local(15, 9), endAt: local(15, 9) },
+        })}
       />,
     )
     const error = screen.getByText(SAME_TIME_ERROR)
@@ -345,6 +348,107 @@ describe('a stored row the one date cannot show (#139)', () => {
       'aria-describedby',
       `${hint.id} ${error.id}`,
     )
+  })
+})
+
+// A stored row whose fields read an end equal to its start: one that ends when it
+// starts (the Google import writes such rows), or one exactly a day long.
+describe('a stored row that reads an end equal to its start', () => {
+  // Mon 15 Jun 2026, 09:00 EDT. Literal instants: `local` reads TZ, set only in beforeAll.
+  const NINE = '2026-06-15T13:00:00.000Z'
+  const ROWS = [
+    ['that ends when it starts', { start: NINE, end: NINE }],
+    ['with its seconds apart', { start: '2026-06-15T13:00:05.000Z', end: '2026-06-15T13:00:40Z' }],
+    ['exactly a day long', { start: NINE, end: '2026-06-16T13:00:00.000Z' }],
+  ] as const
+
+  function renderRow(
+    row: { readonly start: string; readonly end: string },
+    overrides: Partial<EventFormDialogProps> = {},
+  ): void {
+    render(
+      <EventFormDialog
+        {...props({
+          mode: 'edit',
+          showRecurrence: false,
+          initialValues: { title: 'Trip', startAt: row.start, endAt: row.end },
+          ...overrides,
+        })}
+      />,
+    )
+  }
+
+  function expectRefused(): void {
+    expect(screen.getByText(SAME_TIME_ERROR)).toBeInTheDocument()
+    const saveButton = screen.getByRole('button', { name: /save/i })
+    expect(saveButton).toBeDisabled()
+    expect(saveButton).toHaveAccessibleDescription('Fix the end time to save.')
+  }
+
+  it.each(ROWS)('saves a new title on a row %s, keeping its instants', async (_name, row) => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn()
+    renderRow(row, { onSubmit })
+    expect(screen.queryByText(SAME_TIME_ERROR)).toBeNull()
+    const title = screen.getByRole('textbox', { name: /title/i })
+    await user.clear(title)
+    await user.type(title, 'Renamed')
+    const payload = await save(user, onSubmit)
+    expect(payload).toMatchObject({ title: 'Renamed', startAt: row.start, endAt: row.end })
+    expect(payload).not.toHaveProperty('wallClockSlot')
+    expect(editTimeFields(payload, false, row)).toEqual({})
+  })
+
+  it('saves it with Fixed switched on, its time untouched', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn()
+    renderRow(ROWS[0][1], { onSubmit })
+    await user.click(screen.getByRole('switch', { name: FIXED_SWITCH_LABEL }))
+    expect(screen.queryByText(SAME_TIME_ERROR)).toBeNull()
+    const payload = await save(user, onSubmit)
+    expect(payload).toMatchObject({ fixed: true, startAt: NINE, endAt: NINE })
+  })
+
+  it('saves a day-long series with the length it was seeded with', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn()
+    const { start, end } = ROWS[2][1]
+    renderRow(ROWS[2][1], {
+      onSubmit,
+      showRecurrence: true,
+      initialValues: {
+        title: 'Shift',
+        startAt: start,
+        endAt: end,
+        recurrence: { freq: 'weekly', weekdays: [MON] },
+      },
+    })
+    expect(await save(user, onSubmit)).toMatchObject({ startAt: start, endAt: end })
+  })
+
+  it('refuses it once both times moved to another equal pair, and takes it back as seeded', async () => {
+    const user = userEvent.setup()
+    renderRow(ROWS[0][1])
+    await typeHour(user, 'Start time hour', '10')
+    await typeHour(user, 'End time hour', '10')
+    expectRefused()
+    await typeHour(user, 'Start time hour', '09')
+    await typeHour(user, 'End time hour', '09')
+    expect(screen.queryByText(SAME_TIME_ERROR)).toBeNull()
+    expect(screen.getByRole('button', { name: /save/i })).toBeEnabled()
+  })
+
+  it('refuses a draft moved to an equal pair, measured against the stored row', () => {
+    renderRow(ROWS[0][1], {
+      initialValues: { title: 'Trip', startAt: local(15, 10), endAt: local(15, 10) },
+      baselineValues: { title: 'Trip', startAt: local(15, 9), endAt: local(15, 10) },
+    })
+    expectRefused()
+  })
+
+  it('refuses an edit whose stored row has no end and shows the default one', () => {
+    renderRow(ROWS[0][1], { initialValues: { title: 'Trip', startAt: local(15, 10) } })
+    expectRefused()
   })
 })
 
