@@ -1787,6 +1787,24 @@ describe('generateSeriesSeeds: several times a day', () => {
     expect(brief(makeSeries(), kept('23:00'))[0]).toEqual([at(6, '10:00'), 0])
   })
 
+  it.each([
+    { name: 'every day', rule: {} },
+    {
+      name: 'a weekday at a time of its own',
+      rule: { dayVariants: [{ weekday: 2, startMinutes: 1200 }] },
+    },
+    { name: 'no zone', rule: { timeZone: null } },
+  ])('one time a day, $name: a kept occurrence of any hour holds its whole day', ({ rule }) => {
+    const series = makeSeries(rule)
+    for (const time of ['00:00', '09:59', '14:00', '23:59']) {
+      const startAt = new Date(at(6, time))
+      const wholeDay = brief(series, { keptStartAts: [startAt] })
+      expect(wholeDay).toHaveLength(2)
+      expect(brief(series, { keptSlotStarts: [{ startAt, slot: 0 }] })).toEqual(wholeDay)
+      expect(brief(series, { keptSlotStarts: [{ startAt, slot: null }] })).toEqual(wholeDay)
+    }
+  })
+
   it('makes one slot alone, on one weekday or on all, when the edit names it', () => {
     const series = makeSeries({ slots: [evening] })
     expect(brief(series, { onlySlots: [2] })).toEqual([
