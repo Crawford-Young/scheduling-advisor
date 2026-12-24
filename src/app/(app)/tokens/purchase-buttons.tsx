@@ -94,7 +94,7 @@ function SubscribedDialog({
       <AlertDialogContent className={DIALOG_GUTTER_CLASS} onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>You already have a subscription</AlertDialogTitle>
-          <AlertDialogDescription>You can change or cancel it in billing.</AlertDialogDescription>
+          <AlertDialogDescription>You can manage it in billing.</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel className="h-11" disabled={loading}>

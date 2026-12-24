@@ -265,7 +265,7 @@ describe('CheckoutButton for a person with a subscription', () => {
   it.each(['Get Pro', 'Renew Pro'])('%s says so and offers billing', async (label) => {
     await openDialog(() => answer(200, { url: PORTAL_URL }), label)
     const dialog = screen.getByRole('alertdialog', { name: 'You already have a subscription' })
-    expect(dialog).toHaveAccessibleDescription('You can change or cancel it in billing.')
+    expect(dialog).toHaveAccessibleDescription('You can manage it in billing.')
     expect(toastErrorMock).not.toHaveBeenCalled()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     // The library's action button is red, for a delete; this one is an ordinary step.

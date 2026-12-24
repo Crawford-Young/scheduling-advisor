@@ -73,7 +73,7 @@ for (const { name, ...viewport } of VIEWPORTS) {
     const opener = page.getByRole('button', { name: 'Renew Starter' })
     await opener.click()
     await expect(dialog).toBeVisible()
-    await expect(dialog).toHaveAccessibleDescription('You can change or cancel it in billing.')
+    await expect(dialog).toHaveAccessibleDescription('You can manage it in billing.')
     await settle(page)
 
     const box = (await dialog.boundingBox())!
