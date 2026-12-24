@@ -75,7 +75,10 @@ export function ruleWeekdays({ freq, weekdays }: WeekdayRule): readonly number[]
 }
 
 /** Whether an extra slot runs on a weekday of its rule: every one unless it lists its own. */
-export function slotRunsOn(slot: Pick<SeriesSlot, 'weekdays'>, weekday: number): boolean {
+export function slotRunsOn(
+  slot: { readonly weekdays?: readonly number[] },
+  weekday: number,
+): boolean {
   return slot.weekdays === undefined || slot.weekdays.includes(weekday)
 }
 
