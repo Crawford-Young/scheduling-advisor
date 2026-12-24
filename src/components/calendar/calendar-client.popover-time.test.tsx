@@ -1,0 +1,192 @@
+import * as React from 'react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { CalendarEvent as LibraryCalendarEvent } from '@crawfordyoung/ui'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CalendarClient } from './calendar-client'
+
+// The library popover's own Save can move the time before the app's dialog opens.
+// The dialog must still hold that time to its rules: "untouched" means as stored,
+// not as the popover handed it over.
+
+const updateSeriesOccurrences = vi.hoisted(() => vi.fn())
+const updateEvent = vi.hoisted(() => vi.fn())
+const refresh = vi.hoisted(() => vi.fn())
+const toastError = vi.hoisted(() => vi.fn())
+
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh, replace: vi.fn(), push: vi.fn() }),
+}))
+vi.mock('@crawfordyoung/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@crawfordyoung/ui')>()),
+  toast: { error: toastError },
+}))
+vi.mock('@/server/actions/events', () => ({
+  createEvent: vi.fn(),
+  updateEvent,
+  deleteEvent: vi.fn(),
+}))
+vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn(), createDaySeries: vi.fn() }))
+vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/server/actions/event-bulk', () => ({
+  moveEvents: vi.fn(),
+  updateSeriesOccurrences,
+  updateSeriesDay: vi.fn(),
+}))
+vi.mock('@/components/calendar/selection-toolbar', () => ({ SelectionToolbar: () => null }))
+vi.mock('@/components/calendar/calendar-navigator', () => ({
+  CalendarNavigator: ({ children }: { children: (nav: unknown) => React.ReactNode }) => (
+    <>
+      {children({
+        view: 'week',
+        anchor: new Date(2026, 0, 4),
+        picked: null,
+        goTo: vi.fn(),
+        openDay: vi.fn(),
+      })}
+    </>
+  ),
+}))
+
+// The real library chip, whose popover applies its edit to its own copy first.
+vi.mock('@/components/calendar/client-week-calendar', async () => {
+  const { CalendarEventChip } =
+    await vi.importActual<typeof import('@crawfordyoung/ui')>('@crawfordyoung/ui')
+  return {
+    ClientWeekCalendar: ({
+      events,
+      onEventEdit,
+    }: {
+      events: readonly LibraryCalendarEvent[]
+      onEventEdit: (event: LibraryCalendarEvent) => void
+    }) => {
+      const [shown, setShown] = React.useState(events[0]!)
+      return (
+        <CalendarEventChip
+          event={shown}
+          style={{}}
+          onEdit={(event: LibraryCalendarEvent) => {
+            setShown(event)
+            onEventEdit(event)
+          }}
+        />
+      )
+    },
+  }
+})
+
+const DAY_WINDOWS = Array.from({ length: 7 }, () => ({ wake: 8, sleep: 22 }))
+const NINE = new Date(2026, 0, 6, 9).toISOString()
+const TEN = new Date(2026, 0, 6, 10).toISOString()
+const NINE_NEXT_DAY = new Date(2026, 0, 7, 9).toISOString()
+const SAME_TIME = "End time can't be the same as the start time."
+
+function renderCalendar(end: string, seriesId?: string): void {
+  render(
+    <CalendarClient
+      date="2026-01-04"
+      events={[
+        {
+          id: 'evt-1',
+          title: 'Gym',
+          start: NINE,
+          end,
+          status: 'pending',
+          visibility: 'private',
+          imported: false,
+          seriesId,
+        },
+      ]}
+      wakeHour={8}
+      sleepHour={22}
+      dayWindows={DAY_WINDOWS}
+      use24h
+      defaultVisibility="private"
+    />,
+  )
+}
+
+type User = ReturnType<typeof userEvent.setup>
+
+async function typeHour(user: User, name: RegExp, hour: string): Promise<void> {
+  const field = screen.getByRole('spinbutton', { name })
+  await user.clear(field)
+  await user.type(field, hour)
+  await user.tab()
+}
+
+/** Edit in the chip's popover, type the hours, Save: the app's dialog opens. */
+async function editInPopover(
+  user: User,
+  hours: { readonly start?: string; readonly end?: string } = {},
+): Promise<HTMLElement> {
+  await user.click(screen.getByRole('button', { name: /Gym/ }))
+  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  if (hours.start !== undefined) await typeHour(user, /start hour/i, hours.start)
+  if (hours.end !== undefined) await typeHour(user, /^end.*hour/i, hours.end)
+  await user.click(screen.getByRole('button', { name: /^save$/i }))
+  return screen.findByRole('dialog', { name: 'Edit event' })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  updateEvent.mockResolvedValue({ event: { id: 'evt-1' } })
+})
+
+afterEach(cleanup)
+
+describe('CalendarClient: a time moved in the popover before the dialog opens', () => {
+  it.each([
+    ['a one-off set to end when it starts', TEN, undefined, { end: '09' }],
+    ['a session of a series set to end when it starts', TEN, 's1', { end: '09' }],
+    [
+      'a day-long event whose move left no length',
+      NINE_NEXT_DAY,
+      undefined,
+      { start: '10', end: '10' },
+    ],
+  ] as const)('refuses %s', async (_case, end, seriesId, hours) => {
+    const user = userEvent.setup()
+    renderCalendar(end, seriesId)
+
+    const dialog = await editInPopover(user, hours)
+
+    expect(within(dialog).getByText(SAME_TIME)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
+  it.each([
+    ['ends when it starts', NINE],
+    ['is a day long', NINE_NEXT_DAY],
+  ])('saves an event that %s and was left alone, without its time', async (_case, end) => {
+    const user = userEvent.setup()
+    renderCalendar(end)
+
+    const dialog = await editInPopover(user)
+    const title = within(dialog).getByLabelText(/title/i)
+    await user.clear(title)
+    await user.type(title, 'Swim')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateEvent).toHaveBeenCalledTimes(1))
+    const sent = updateEvent.mock.calls[0]![0] as Record<string, unknown>
+    expect(sent).toMatchObject({ id: 'evt-1', title: 'Swim' })
+    expect(sent).not.toHaveProperty('startAt')
+    expect(sent).not.toHaveProperty('endAt')
+  })
+
+  it('sends a time moved in the popover to a valid one', async () => {
+    const user = userEvent.setup()
+    renderCalendar(TEN)
+
+    const dialog = await editInPopover(user, { end: '11' })
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateEvent).toHaveBeenCalledTimes(1))
+    expect(updateEvent.mock.calls[0]![0]).toMatchObject({
+      startAt: NINE,
+      endAt: new Date(2026, 0, 6, 11).toISOString(),
+    })
+  })
+})

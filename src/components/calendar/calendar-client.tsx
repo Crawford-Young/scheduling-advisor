@@ -1319,8 +1319,19 @@ export function CalendarClient({
   // What the edit dialog compares with: the stored event and what the dialog
   // opened with, even under a kept draft (#49), so a resubmitted draft still
   // sends its details and Fixed.
-  const editBaseline =
+  const editOpening =
     editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
+  // Its time is the stored one: the popover's own Save may have moved the time
+  // the dialog opened with, and the dialog has to hold that move to its rules.
+  const editBaseline =
+    editOpening === undefined || editedEvent === undefined
+      ? editOpening
+      : {
+          ...editOpening,
+          startAt: editedEvent.start,
+          endAt: editedEvent.end,
+          allDay: editedEvent.allDay ?? false,
+        }
 
   return (
     <>
@@ -1385,7 +1396,7 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={{ ...editBaseline, ...editDraft }}
+          initialValues={{ ...editOpening, ...editDraft }}
           baselineValues={editBaseline}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}

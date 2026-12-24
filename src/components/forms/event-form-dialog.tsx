@@ -194,7 +194,8 @@ export interface EventFormDialogProps {
    * The STORED event or series an edit compares with, when `initialValues` is
    * not it: a draft kept after a refused save (#49) seeds the fields, but
    * details, Uses gear and Per day are sent only when they differ from this,
-   * and Fixed counts as stored (time restore, series hint) from this. Omitted,
+   * and Fixed counts as stored (time restore, series hint) from this. The time
+   * counts as untouched only while it reads as this one. Omitted,
    * `initialValues` is both.
    */
   readonly baselineValues?: Partial<EventFormValues>
@@ -305,6 +306,7 @@ const DEFAULT_COLOR: CalendarEventColor = 'default'
 // The shortest length "Per day" shows as the series' own while the end equals the start.
 const MIN_DAY_LENGTH_MIN = 1
 const MINUTES_PER_DAY = 24 * 60
+const MS_PER_MINUTE = 60_000
 const DEFAULT_VISIBILITY: Visibility = 'private'
 // Per-detail sharing applies only where a viewer can see the event in full.
 const SHARING_VISIBILITIES: ReadonlySet<Visibility> = new Set(['public', 'friends'])
@@ -1021,6 +1023,10 @@ export function EventFormDialog({
   // while it is stored fixed and stays fixed, since that save sends no time.
   const endIsStart = !allDay && endTime === startTime
   const timeOrderInvalid = !(storedFixed && fixed) && keptTime === null && endIsStart
+  const shownLengthMinutes =
+    keptTime !== null && endIsStart
+      ? (Date.parse(keptTime.endAt) - Date.parse(keptTime.startAt)) / MS_PER_MINUTE
+      : typedLengthMinutes(startTime, endTime)
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
   // one-off event is just its instants, which would land up to an hour later
@@ -1579,7 +1585,7 @@ export function EventFormDialog({
             onChange={handleDayVariantsChange}
             baseTitle={title}
             baseStartMinutes={timeStringToMinutes(startTime)}
-            baseDurationMin={Math.max(MIN_DAY_LENGTH_MIN, typedLengthMinutes(startTime, endTime))}
+            baseDurationMin={Math.max(MIN_DAY_LENGTH_MIN, shownLengthMinutes)}
             showTime={!allDay}
             timeDisabled={fixed}
             timeDescribedBy={fixed ? fixedHintId : undefined}

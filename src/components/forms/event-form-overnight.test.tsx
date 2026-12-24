@@ -249,6 +249,27 @@ describe('an overnight event (#139)', () => {
     )
   })
 
+  it("shows a day-long series' length as each Per day row's default", () => {
+    render(
+      <EventFormDialog
+        {...props({
+          mode: 'edit',
+          initialValues: {
+            title: 'On call',
+            startAt: local(15, 9),
+            endAt: local(16, 9),
+            recurrence: { freq: 'weekly', weekdays: [MON] },
+            dayVariants: [{ weekday: MON, title: 'Late' }],
+          },
+        })}
+      />,
+    )
+    expect(screen.getByRole('spinbutton', { name: 'Monday length' })).toHaveAttribute(
+      'placeholder',
+      String(24 * 60),
+    )
+  })
+
   it('has no axe violations with the next-day hint showing', async () => {
     render(
       <EventFormDialog
