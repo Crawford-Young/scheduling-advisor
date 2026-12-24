@@ -204,6 +204,27 @@ test('no notice when Google takes the revoke', async ({ page, signInAs }) => {
   expect(await userExists(person.id)).toBe(false)
 })
 
+test('a second tab with the dialog open says the session ended', async ({
+  page,
+  context,
+  signInAs,
+}) => {
+  const person = await signInAs({ plan: null })
+  const other = await context.newPage()
+  const otherDialog = await openDialog(other)
+  await otherDialog.getByRole('textbox').fill(person.username)
+  const dialog = await openDialog(page)
+  await dialog.getByRole('textbox').fill(person.username)
+  await deleteButton(dialog).click()
+  await page.waitForURL('**/login?account=deleted', { timeout: COLD_ROUTE_TIMEOUT_MS })
+
+  await deleteButton(otherDialog).click()
+  await expect(otherDialog).toBeHidden()
+  await other.getByRole('button', { name: 'Sign in again' }).click()
+  await expect(other).toHaveURL(/\/login/)
+  await other.close()
+})
+
 test('the keyboard alone opens, leaves and confirms the dialog', async ({ page, signInAs }) => {
   const person = await signInAs({ plan: null })
   const opener = await openSettings(page)

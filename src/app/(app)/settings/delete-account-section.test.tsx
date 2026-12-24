@@ -289,7 +289,7 @@ describe('when it did not work', () => {
     expect(mockToastError).not.toHaveBeenCalled()
   })
 
-  it('shows the signed-out notice alone when the session was over', async () => {
+  it('closes when the session was over, so the notice can be pressed', async () => {
     mockDelete.mockRejectedValueOnce(new Error(SIGNED_OUT_ACTION_MESSAGE))
     renderSection()
     const dialog = await confirm()
@@ -297,6 +297,7 @@ describe('when it did not work', () => {
       expect(mockToastError).toHaveBeenCalledWith(SIGNED_OUT_NOTICE, expect.anything()),
     )
     expect(within(dialog).queryByRole('alert')).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   })
 
   it('takes an error away on the next try', async () => {

@@ -122,13 +122,18 @@ function MoneyLine({ subscription, credits }: MoneyLineProps): React.JSX.Element
 // Short screens and 200% zoom: the dialog scrolls inside itself, never off the screen.
 const CONTENT_CLASS = cn(DIALOG_GUTTER_CLASS, 'max-h-[calc(100dvh-2rem)] overflow-y-auto')
 
+interface DeleteAccountDialogProps extends DeleteAccountPerson {
+  readonly onClose: () => void
+}
+
 /** The open dialog: what goes, the username to type, and how it went. */
 export function DeleteAccountDialog({
   username,
   subscription,
   credits,
   googleCalendarLinked,
-}: DeleteAccountPerson): React.JSX.Element {
+  onClose,
+}: DeleteAccountDialogProps): React.JSX.Element {
   const inputId = React.useId()
   const errorId = React.useId()
   const [typed, setTyped] = React.useState('')
@@ -153,7 +158,11 @@ export function DeleteAccountDialog({
     }
     running.current = false
     setBusy(false)
-    if (answer === NOTICED) return
+    if (answer === NOTICED) {
+      // The notice has the button to press, and an open dialog holds it out of reach.
+      onClose()
+      return
+    }
     setError(answer === null ? LOST_ANSWER : failureText(answer))
     if (answer !== null && endedSubscription(answer)) setSubscriptionEnded(true)
   }

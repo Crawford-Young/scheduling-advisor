@@ -10,6 +10,7 @@ import { SettingsSection } from './settings-section'
 export function DeleteAccountSection(person: DeleteAccountPerson): React.JSX.Element {
   // Keyed by opening: typed text and an old error don't come back.
   const [opening, setOpening] = React.useState(0)
+  const [open, setOpen] = React.useState(false)
   return (
     <SettingsSection id="delete-account" title="Delete account">
       <Row
@@ -17,8 +18,10 @@ export function DeleteAccountSection(person: DeleteAccountPerson): React.JSX.Ele
         description="You cannot undo this."
         trailing={
           <AlertDialog
-            onOpenChange={(open) => {
-              if (open) setOpening((count) => count + 1)
+            open={open}
+            onOpenChange={(next) => {
+              setOpen(next)
+              if (next) setOpening((count) => count + 1)
             }}
           >
             <AlertDialogTrigger asChild>
@@ -26,7 +29,7 @@ export function DeleteAccountSection(person: DeleteAccountPerson): React.JSX.Ele
                 Delete account
               </Button>
             </AlertDialogTrigger>
-            <DeleteAccountDialog key={opening} {...person} />
+            <DeleteAccountDialog key={opening} {...person} onClose={() => setOpen(false)} />
           </AlertDialog>
         }
       />
