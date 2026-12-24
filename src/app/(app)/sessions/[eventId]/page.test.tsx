@@ -117,7 +117,9 @@ vi.mock('@/components/sessions/session-plan-view', () => ({
     canCheckIn,
     durationMin,
     measureFields,
+    replacedBySeriesEdit,
   }: {
+    replacedBySeriesEdit: boolean
     measureFields?: readonly { id: string; inputUnit: string | null }[]
     eventId: string
     title: string
@@ -133,6 +135,7 @@ vi.mock('@/components/sessions/session-plan-view', () => ({
       data-title={title}
       data-start-at={startAt ?? ''}
       data-can-check-in={String(canCheckIn)}
+      data-replaced={String(replacedBySeriesEdit)}
       data-measures={(measureFields ?? []).map((f) => `${f.id}:${f.inputUnit}`).join('|')}
       data-route-ids={plan?.routes.map((r) => r.id).join('|') ?? 'none'}
       data-check-in={
@@ -167,6 +170,7 @@ function makeView(overrides: Record<string, unknown> = {}): Record<string, unkno
     allDay: false,
     fixed: false,
     plan: PLAN,
+    replacedBySeriesEdit: false,
     ...overrides,
   }
 }
@@ -325,6 +329,15 @@ describe('SessionPage', () => {
     render(await renderPage())
     expect(screen.getByTestId('plan-view')).toHaveAttribute('data-check-in', 'main:a')
   })
+
+  it.each([true, false])(
+    'tells the plan view whether a series change replaces the session: %s',
+    async (replaced) => {
+      getSessionForEventMock.mockResolvedValueOnce(makeView({ replacedBySeriesEdit: replaced }))
+      render(await renderPage())
+      expect(screen.getByTestId('plan-view')).toHaveAttribute('data-replaced', String(replaced))
+    },
+  )
 
   it('passes a null plan through for the empty state', async () => {
     getSessionForEventMock.mockResolvedValueOnce(makeView({ plan: null }))

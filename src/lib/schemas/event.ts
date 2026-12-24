@@ -16,7 +16,8 @@ export const MAX_DESCRIPTION_LENGTH = 2000
 
 export const eventStatusSchema = z.enum(['pending', 'completed'])
 
-const eventBaseShape = z.object({
+/** An event's fields, each on its own: `createEventSchema` without the end-after-start rule. */
+export const eventFieldsSchema = z.object({
   title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
   startAt: instantSchema.nullable().optional(),
   endAt: instantSchema.nullable().optional(),
@@ -47,20 +48,22 @@ function endAfterStart(d: {
 }
 
 // Only a create is a Duplicate: the update shapes below derive from the base.
-export const createEventSchema = eventBaseShape.extend(duplicateSourceShape).refine(endAfterStart, {
-  message: 'endAt must be after startAt',
-  path: ['endAt'],
-})
+export const createEventSchema = eventFieldsSchema
+  .extend(duplicateSourceShape)
+  .refine(endAfterStart, {
+    message: 'endAt must be after startAt',
+    path: ['endAt'],
+  })
 
 export type CreateEvent = z.infer<typeof createEventSchema>
 
 // NOTE: no cross-field refine here — a partial update can't see the stored
 // counterpart of a one-sided edit (e.g. an endAt-only payload). Cross-field
-// enforcement for updates is merge-then-validate in
-// `src/server/actions/events.ts`'s `updateEvent` (fetches the current row,
-// merges the partial input, re-validates the WHOLE merged object against
-// `createEventSchema` before writing).
-export const updateEventSchema = eventBaseShape.partial().extend({
+// enforcement for updates is merge-then-validate in `updateEventFor`
+// (`src/server/core/events.ts`): it fetches the current row, merges the
+// partial input and re-validates the WHOLE merged object before writing,
+// against `createEventSchema` when the time changes, else `eventFieldsSchema`.
+export const updateEventSchema = eventFieldsSchema.partial().extend({
   id: z.uuid(),
   status: eventStatusSchema.optional(),
   detailsSharedChanged: sharedChangedSchema.optional(),

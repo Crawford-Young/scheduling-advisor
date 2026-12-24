@@ -5571,10 +5571,11 @@ describe('CalendarClient — a save from an older build', () => {
     const dialog = await findKeptDraft('edit')
     expect(dialog.dataset.initialFixed).toBe('false')
     expect(dialog.dataset.initialStart).toBe(STUB_UNFIXED_MOVED_VALUES.startAt)
+    // evt-locked as stored, not the time the popover handed over.
     expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({
       fixed: true,
-      startAt: STUB_EDIT_LIB_EVENT.start,
-      endAt: STUB_EDIT_LIB_EVENT.end,
+      startAt: '2026-01-06T20:00:00.000Z',
+      endAt: '2026-01-06T21:00:00.000Z',
     })
   })
 

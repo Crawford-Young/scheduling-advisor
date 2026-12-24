@@ -145,6 +145,9 @@ function fitsOneWeekday(edit: SeriesScopeEdit, row: AppCalendarEvent, zone: stri
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
+/** The stored time an edit dialog opened over, in the form's own field names. */
+type OpeningTime = Pick<EventFormValues, 'startAt' | 'endAt' | 'allDay'>
+
 interface AppCalendarEvent {
   readonly id: string
   readonly title: string
@@ -486,6 +489,9 @@ export function CalendarClient({
   // `fixed: false` never lifts updateEvent's fixed guard on an event fixed since
   // then (#945), and sharing saved elsewhere since then stands.
   const [editSeed, setEditSeed] = useState<EditSeed>(() => openingSeed(undefined))
+  // The stored row's time as the edit dialog opened, which can differ from the
+  // one it shows: the popover's own Save may have moved that one already.
+  const [editStoredTime, setEditStoredTime] = useState<OpeningTime | null>(null)
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
@@ -628,6 +634,16 @@ export function CalendarClient({
     }
   }
 
+  // A row not stored here yet has no stored time: the dialog's own stands in.
+  function openingTime(persisted: AppCalendarEvent | undefined): OpeningTime | null {
+    if (persisted === undefined) return null
+    return {
+      startAt: persisted.start,
+      endAt: persisted.end,
+      allDay: persisted.allDay ?? false,
+    }
+  }
+
   // The library popover's Edit action fires onEventEdit; the app opens its own
   // EventFormDialog seeded from the event. An event carrying `recurrenceDays`
   // is the library's Shift-press "recurrence select" (cybond-specs#26), which
@@ -643,6 +659,7 @@ export function CalendarClient({
     const stored = events.find((e) => e.id === libEvent.id)
     const seed = openingSeed(stored)
     setEditSeed(seed)
+    setEditStoredTime(openingTime(stored))
     setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored, seed))
     setEditDraft(null)
     setEditTarget(libEvent)
@@ -766,6 +783,7 @@ export function CalendarClient({
       // Its own opening again, whatever dialog has opened since: what the person
       // changed is still a change on the next try.
       setEditSeed(seed)
+      setEditStoredTime(openingTime(persisted))
       setEditDraft(values)
       setEditOpenedUnsaved(true)
       setEditTarget(target)
@@ -1359,11 +1377,13 @@ export function CalendarClient({
       ? undefined
       : (name: string): Promise<SaveTemplateResult> =>
           saveEventAsTemplate({ eventId: editedEvent.id, name })
+  const editOpening =
+    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
   // What the edit dialog compares with: the stored event and what the dialog
   // opened with, even under a kept draft (#49), so a resubmitted draft still
-  // sends its details and Fixed.
-  const editBaseline =
-    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
+  // sends its details and Fixed. The time is the stored one, so the dialog holds
+  // a move made in the popover to its rules.
+  const editBaseline = editOpening && { ...editOpening, ...editStoredTime }
 
   return (
     <>
@@ -1428,7 +1448,7 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={{ ...editBaseline, ...editDraft }}
+          initialValues={{ ...editOpening, ...editDraft }}
           baselineValues={editBaseline}
           openedUnsaved={editOpenedUnsaved}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}

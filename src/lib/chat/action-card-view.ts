@@ -1,5 +1,11 @@
 import { z } from 'zod'
-import { MAX_TITLE_LENGTH, createEventSchema, eventChangeSchema } from '@/lib/schemas/event'
+import { changesTime } from '@/lib/event-time-change'
+import {
+  MAX_TITLE_LENGTH,
+  createEventSchema,
+  eventChangeSchema,
+  eventFieldsSchema,
+} from '@/lib/schemas/event'
 import { ALL_DAY_LABEL, type ContextClock } from '@/lib/chat/context-format'
 import type { ActionCardFields } from '@/lib/chat/card-signal'
 
@@ -70,7 +76,9 @@ export function invalidChange(target: ActionCardTarget, changes: ActionCardChang
   // Only a stored title is ever cut to its cap (see `merged`), never a sent one.
   const sent = eventChangeSchema.safeParse(changes)
   if (!sent.success) return z.prettifyError(sent.error)
-  const parsed = createEventSchema.safeParse(merged(target, changes))
+  // Like the write, end-after-start is checked only when the time changes.
+  const schema = changesTime(changes, target) ? createEventSchema : eventFieldsSchema
+  const parsed = schema.safeParse(merged(target, changes))
   return parsed.success ? null : z.prettifyError(parsed.error)
 }
 
