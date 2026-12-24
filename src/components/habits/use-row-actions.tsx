@@ -104,8 +104,16 @@ interface SeriesText {
   readonly color: string | null
 }
 
+/**
+ * As the dialog hands an untouched one back: trimmed, with an empty text and
+ * the default color as null. A stored "Home " would otherwise count as changed.
+ */
 function seriesText({ description, location, color }: SeriesActionsRow): SeriesText {
-  return { description, location, color }
+  return {
+    description: description?.trim() || null,
+    location: location?.trim() || null,
+    color: color === 'default' ? null : color,
+  }
 }
 
 /**
