@@ -35,7 +35,6 @@ import {
 import { justBefore, restoreFetch } from './support/race'
 
 const HOUR_MS = 3_600_000
-const NOON = 12
 /** The session an "Every <Weekday>" edit is made on; every other day named here is its weekday too. */
 const EDITED = 3
 const HAND = 10
@@ -272,9 +271,11 @@ describe('a rule change that also changes what the series shares', () => {
 
 /** Why a rule change leaves a session where it is, though it takes no day from the new rule. */
 const KEPT = [
-  { name: 'one with a check-in', seeded: { checkedIn: [HAND] }, row: {} },
-  { name: 'one linked to Google', seeded: { linked: [HAND] }, row: {} },
-  { name: 'one already completed', seeded: {}, row: { status: 'completed' as const } },
+  // `opened`: what the kept row, a private one, shares once the save opens n1 on its
+  // weekday. One linked to Google is left whole.
+  { name: 'one with a check-in', seeded: { checkedIn: [HAND] }, row: {}, opened: ' n1' },
+  { name: 'one linked to Google', seeded: { linked: [HAND] }, row: {}, opened: '' },
+  { name: 'one already completed', seeded: {}, row: { status: 'completed' as const }, opened: '' },
 ] as const
 
 /** Every session on `day`, first to last: its hour in New York and what it shares. */
@@ -284,12 +285,7 @@ async function rowsOn(seriesId: string, day: number): Promise<string[]> {
     .map((row) => `${HOUR.format(row.startAt!)}: ${shares(row)}`)
 }
 
-/** 18:00 in Berlin on the same day: noon in New York, an hour off while only one has summer time. */
-function middayInNewYork(shared: string): unknown {
-  return expect.stringMatching(new RegExp(`^1[123]: ${shared}$`))
-}
-
-describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) => {
+describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row, opened }) => {
   const strict = { visibility: 'private' as const, details: [note('n1', false), note('n2', true)] }
   const STRICT = 'private location description n2'
 
@@ -322,17 +318,7 @@ describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) =>
     expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${ALL}`, `22: ${own}`])
   })
 
-  // 22:00 in New York is 04:00 the next day in Berlin, beside that day's new session.
-  it('in a new zone: the new one on the day it has there is as private', async () => {
-    const seriesId = await seedSeries({ ...seeded, byHand: { [HAND]: { ...strict, ...row } } })
-
-    await changeRule(seriesId, { timeZone: 'Europe/Berlin' })
-
-    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([middayInNewYork(STRICT)])
-    expect(await rowsOn(seriesId, PLAIN)).toEqual([middayInNewYork(ALL)])
-  })
-
-  it('in a new zone, its weekday with its own blocks: compared with those, not the next day’s', async () => {
+  it('its weekday with its own blocks: compared with those, not the series’', async () => {
     const seriesId = await seedSeries({
       ...seeded,
       series: { details: [note('n1', true), note('n2', false)] },
@@ -351,10 +337,17 @@ describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row }) =>
       .set({ dayVariants: [{ weekday: weekdayOf(HAND), details: own }] })
       .where(eq(eventSeries.id, seriesId))
 
-    await changeRule(seriesId, { timeZone: 'Europe/Berlin', details: [...FRIENDS.details] })
+    // A bare weekday takes the series' own blocks again.
+    await changeRule(seriesId, {
+      dayVariants: [{ weekday: weekdayOf(HAND) }],
+      details: [...FRIENDS.details],
+    })
 
-    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([
-      middayInNewYork('private location description n1'),
+    expect(await rowsOn(seriesId, HAND)).toEqual([
+      // n1 was off on that weekday, so the save opens it on an upcoming row there;
+      // n2 was on, so it stays off as set by hand.
+      '18: private location description n1',
+      `22: private location description${opened}`,
     ])
   })
 })
@@ -369,68 +362,6 @@ describe('a fixed session', () => {
     await changeRule(seriesId)
 
     expect(await rowsOn(seriesId, HAND)).toEqual([OWN])
-  })
-
-  it('in a new zone it holds the day it has there, and the one on its old day is as private', async () => {
-    const seriesId = await seedSeries({ byHand })
-
-    // 22:00 in New York is the next morning in Berlin.
-    await changeRule(seriesId, { timeZone: 'Europe/Berlin' })
-
-    expect(await rowsOn(seriesId, HAND)).toEqual([
-      middayInNewYork('private location description n1 n2'),
-      OWN,
-    ])
-    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([])
-  })
-})
-
-// Etc/GMT+12 is UTC-12 and Kiritimati UTC+14, both all year: a day's 23:30 in
-// the first is 49.5 hours after its 00:00 in the second. In New York, where
-// `dayOf` reads, those are the morning after that day and the morning before.
-describe('a new zone at the far end from the old one', () => {
-  const LAST_SLOT_MINUTES = 23 * 60 + 30
-  const STRICT = 'private location description n1 n2'
-
-  /** The series at 23:30 in Etc/GMT+12, `HAND`'s session set private there; answers that session. */
-  async function seedFarWest(): Promise<{ seriesId: string; hand: Date }> {
-    const seriesId = await seedSeries()
-    await changeRule(seriesId, { startMinutes: LAST_SLOT_MINUTES, timeZone: 'Etc/GMT+12' })
-    const { id, startAt } = await sessionOn(seriesId, HAND + 1)
-    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, id))
-    return { seriesId, hand: startAt! }
-  }
-
-  it('a session hands its sharing to its day in the old zone and to its day in the new one', async () => {
-    const { seriesId } = await seedFarWest()
-
-    await changeRule(seriesId, { startMinutes: 0, timeZone: 'Pacific/Kiritimati' })
-
-    // The days `HAND` to `HAND + 3`; that session stood on `HAND + 2` here.
-    expect(await sharesOn(seriesId, [HAND - 1, HAND, HAND + 1, HAND + 2])).toEqual({
-      [HAND - 1]: STRICT,
-      [HAND]: ALL,
-      [HAND + 1]: STRICT,
-      [HAND + 2]: ALL,
-    })
-  })
-
-  it('reaches the last planned day from 49.5 hours after it', async () => {
-    const { seriesId, hand } = await seedFarWest()
-
-    await changeRule(seriesId, {
-      startMinutes: 0,
-      timeZone: 'Pacific/Kiritimati',
-      until: at(HAND - 1, NOON),
-    })
-
-    expect(await sharesOn(seriesId, [HAND - 2, HAND - 1])).toEqual({
-      [HAND - 2]: ALL,
-      [HAND - 1]: STRICT,
-    })
-    const last = (await sessionsOf(seriesId)).at(-1)!
-    expect(dayOf(last.startAt!)).toBe(HAND - 1)
-    expect((hand.getTime() - last.startAt!.getTime()) / HOUR_MS).toBe(49.5)
   })
 })
 
@@ -455,8 +386,6 @@ describe('a session kept when it was read, and removed by the save', () => {
 describe('a session removable when it was read, and kept by the save', () => {
   const STRICT = 'private location description n1 n2'
 
-  // 22:00 in New York is 17:00 the next day in Kiritimati, whose new session is
-  // at 05:00 here, on the same day.
   it.each([
     [
       'a check-in',
@@ -470,41 +399,33 @@ describe('a session removable when it was read, and kept by the save', () => {
         }),
     ],
     ['a lock', (id: string) => db.update(events).set({ fixed: true }).where(eq(events.id, id))],
-  ])(
-    '%s in between: the new one on the day it has in the new zone is as private',
-    async (_, keep) => {
-      const seriesId = await seedSeries({ byHand: { [HAND]: { visibility: 'private' } } })
-      const { id } = await sessionOn(seriesId, HAND)
-      const ran = justBefore('update "event_series"', () => keep(id, seriesId))
+  ])('%s in between: the new one beside it is as private', async (_, keep) => {
+    const seriesId = await seedSeries({ byHand: { [HAND]: { visibility: 'private' } } })
+    const { id } = await sessionOn(seriesId, HAND)
+    const ran = justBefore('update "event_series"', () => keep(id, seriesId))
 
-      await changeRule(seriesId, { startMinutes: 0, timeZone: 'Pacific/Kiritimati' })
+    await changeRule(seriesId)
 
-      expect(ran()).toBe(true)
-      expect(await rowsOn(seriesId, HAND)).toEqual([`05: ${STRICT}`, `22: ${STRICT}`])
-      expect(await rowsOn(seriesId, PLAIN)).toEqual([`05: ${ALL}`])
-    },
-  )
+    expect(ran()).toBe(true)
+    expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${STRICT}`, `22: ${STRICT}`])
+    expect(await rowsOn(seriesId, PLAIN)).toEqual([`18: ${ALL}`])
+  })
 })
 
 describe('days that are not rebuilt one for one', () => {
-  // `HAND`'s session is on a day in New York the new rule skips, and in Berlin
-  // on one it has; the save removes it, so its change there holds nothing up.
-  it('a session changed in between goes through when only its day in the new zone is planned', async () => {
+  // The save removes it, so its change there holds nothing up.
+  it('a session changed in between goes through when the new rule skips its day', async () => {
     const seriesId = await seedSeries()
     const { id } = await sessionOn(seriesId, HAND)
     const ran = justBefore('update "event_series"', () =>
       db.update(events).set({ visibility: 'private' }).where(eq(events.id, id)),
     )
 
-    await changeRule(seriesId, {
-      freq: 'weekly',
-      weekdays: [weekdayOf(DAY_AFTER)],
-      timeZone: 'Europe/Berlin',
-    })
+    await changeRule(seriesId, { freq: 'weekly', weekdays: [weekdayOf(DAY_AFTER)] })
 
     expect(ran()).toBe(true)
     expect(await rowsOn(seriesId, HAND)).toEqual([])
-    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([middayInNewYork(ALL)])
+    expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([`18: ${ALL}`])
   })
 
   it('a day the new rule no longer has goes, and its sharing reaches no other day', async () => {
@@ -516,6 +437,35 @@ describe('days that are not rebuilt one for one', () => {
     expect(upcoming.map((row) => dayOf(row.startAt!))).not.toContain(HAND)
     expect(upcoming.length).toBeGreaterThan(1)
     expect(new Set(upcoming.map((row) => row.visibility))).toEqual(new Set(['friends']))
+  })
+
+  it('the last planned session is as private as the one 22 hours after it on its day', async () => {
+    const seriesId = await seedSeries({ byHand: { [HAND]: { visibility: 'private' } } })
+
+    // Nothing is planned after 00:00 on that day, so only the reach finds its 22:00.
+    await changeRule(seriesId, { startMinutes: 0, until: at(HAND, 12) })
+
+    expect(await rowsOn(seriesId, HAND)).toEqual(['00: private location description n1 n2'])
+    expect(dayOf((await sessionsOf(seriesId)).at(-1)!.startAt!)).toBe(HAND)
+  })
+
+  it('the first planned session is as private as the one 22 hours before it on its day', async () => {
+    const seriesId = await seedSeries()
+    await changeRule(seriesId, { startMinutes: 0 })
+    const { id } = await sessionOn(seriesId, EDITED)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, id))
+
+    // Nothing is planned before 22:00 on that day, so only the reach finds its 00:00.
+    await changeRule(seriesId, {
+      freq: 'weekly',
+      weekdays: [weekdayOf(EDITED)],
+      startMinutes: 22 * 60,
+    })
+
+    expect(await rowsOn(seriesId, EDITED)).toEqual(['22: private location description n1 n2'])
+    expect(await sharesOn(seriesId, [HAND])).toEqual({ [HAND]: ALL })
+    const upcoming = (await sessionsOf(seriesId)).filter(({ startAt }) => startAt! > new Date())
+    expect(dayOf(upcoming[0]!.startAt!)).toBe(EDITED)
   })
 
   it('"Every <Weekday>" leaves the other weekdays’ sessions as they were', async () => {

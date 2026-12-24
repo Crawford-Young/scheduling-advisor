@@ -5,6 +5,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from './client-week-calendar'
+import { WeekCalendarSkeleton } from './week-calendar-skeleton'
 
 const HOUR_HEIGHT_PX = 56
 
@@ -171,6 +172,57 @@ describe('ClientWeekCalendar', () => {
 
     expect(withRow).toContain('data-testid="week-calendar-skeleton-all-day"')
     expect(withoutRow).not.toContain('data-testid="week-calendar-skeleton-all-day"')
+  })
+
+  // The library adds a row over and under the grid when the shown days hold
+  // events outside the awake hours (#819).
+  it('reserves the asleep rows only at the widths that will draw them', () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(
+      <WeekCalendarSkeleton
+        events={[]}
+        asleepRows={{
+          phone: { before: false, after: true },
+          desktop: { before: true, after: true },
+        }}
+      />,
+    )
+    const [before, after, ...rest] = holder.querySelectorAll('[data-asleep-row]')
+
+    expect(rest).toHaveLength(0)
+    expect(before).toHaveAttribute('data-asleep-row', 'before')
+    expect(before).toHaveClass('max-md:hidden', 'border-b')
+    expect(before?.nextElementSibling).toHaveAttribute('data-testid', 'week-calendar-skeleton-grid')
+    expect(after).toHaveAttribute('data-asleep-row', 'after')
+    expect(after).not.toHaveClass('max-md:hidden')
+    expect(after).not.toHaveClass('md:hidden')
+    expect(after).not.toHaveClass('border-b')
+    expect(after?.previousElementSibling).toHaveAttribute(
+      'data-testid',
+      'week-calendar-skeleton-grid',
+    )
+  })
+
+  it('hides an asleep row from md when only a phone draws it', () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(
+      <WeekCalendarSkeleton
+        events={[]}
+        asleepRows={{
+          phone: { before: true, after: false },
+          desktop: { before: false, after: false },
+        }}
+      />,
+    )
+    const rows = holder.querySelectorAll('[data-asleep-row]')
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveClass('md:hidden')
+  })
+
+  it('reserves no asleep row when the caller names none', () => {
+    const html = renderToString(<ClientWeekCalendar events={[EVENT]} />)
+    expect(html).not.toContain('data-asleep-row')
   })
 
   it('passes className through and scrolls like the library root', () => {

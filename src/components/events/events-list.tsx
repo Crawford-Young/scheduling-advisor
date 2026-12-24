@@ -223,7 +223,7 @@ function GroupSection({
       id={sectionId(group)}
       aria-labelledby={headingId}
       tabIndex={-1}
-      className="focus-visible:ring-ring scroll-mt-4 rounded-md focus-visible:ring-2 focus-visible:outline-none"
+      className="bg-card focus-visible:ring-ring scroll-mt-4 rounded-xl border px-4 py-2 shadow focus-visible:ring-2 focus-visible:outline-none"
     >
       <h2 id={headingId} className="text-sm font-semibold">
         <button
@@ -234,14 +234,16 @@ function GroupSection({
           // Spelled out: name computation would otherwise space the parts apart.
           aria-label={`${label}, ${data.count}`}
           onClick={onToggle}
-          className="hover:bg-muted focus-visible:ring-ring -mx-2 inline-flex min-h-11 items-center gap-2 rounded-md px-2 focus-visible:ring-2 focus-visible:outline-none"
+          className="group hover:bg-border/60 dark:hover:bg-border focus-visible:ring-ring -mx-2 inline-flex min-h-11 items-center gap-2 rounded-md px-2 focus-visible:ring-2 focus-visible:outline-none"
         >
           <ChevronDown
             className={cn('size-4 transition-transform', !open && '-rotate-90')}
             aria-hidden
           />
           {label}
-          <span className="text-muted-foreground font-normal tabular-nums">{data.count}</span>
+          <span className="text-muted-foreground group-hover:text-foreground font-normal tabular-nums">
+            {data.count}
+          </span>
         </button>
       </h2>
       <div id={regionId} hidden={!open} className="space-y-2">
@@ -249,7 +251,7 @@ function GroupSection({
           <div role="status" className="space-y-2">
             <span className="sr-only">Loading past events…</span>
             {PAST_SKELETON_ROWS.map((row) => (
-              <Skeleton key={row} className="h-14 w-full rounded-lg" />
+              <Skeleton key={row} className="bg-border h-14 w-full rounded-lg" />
             ))}
           </div>
         ) : (
