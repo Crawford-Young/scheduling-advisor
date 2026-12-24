@@ -130,6 +130,18 @@ describe('GoalBuilder: starting from templates', () => {
     expect(screen.queryByRole('group', { name: 'Also add' })).not.toBeInTheDocument()
   })
 
+  it('tints the picked pill, leaving the solid fill to the submit button', async () => {
+    const user = setup()
+    const blank = startFrom().getByRole('button', { name: 'Start blank' })
+    const marathon = startFrom().getByRole('button', { name: 'Marathon' })
+    expect(blank).toHaveClass('bg-accent-subtle', 'border-accent-text')
+    expect(marathon).not.toHaveClass('bg-accent-subtle')
+    expect(marathon).not.toHaveClass('hover:bg-accent')
+    await pick(user, 'Marathon')
+    expect(marathon).toHaveClass('bg-accent-subtle', 'border-accent-text')
+    expect(blank).not.toHaveClass('bg-accent-subtle')
+  })
+
   it('fills the form from Marathon and asks for the target date before saving', async () => {
     const user = setup()
     await pick(user, 'Marathon')

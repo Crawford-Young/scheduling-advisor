@@ -244,6 +244,21 @@ describe('sessionItemSchema', () => {
     delete noCues.cues
     expect(ok(sessionItemSchema, noCues)).toBe(false)
   })
+
+  it('accepts the mark of an item a person set by hand', () => {
+    expect(sessionItemSchema.parse({ ...item, edited: true })).toStrictEqual({
+      ...item,
+      edited: true,
+    })
+  })
+
+  it('leaves an item without the mark as it is: absent means not edited', () => {
+    expect(sessionItemSchema.parse(item)).not.toHaveProperty('edited')
+  })
+
+  it.each([false, null, 'true', 1])('rejects %j as the mark: it is true or absent', (edited) => {
+    expect(ok(sessionItemSchema, { ...item, edited })).toBe(false)
+  })
 })
 
 describe('sessionRouteSchema', () => {

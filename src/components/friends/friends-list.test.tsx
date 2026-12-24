@@ -35,9 +35,9 @@ describe('FriendsList', () => {
     vi.mocked(removeFriend).mockReset()
   })
 
-  it('renders the "No friends yet" empty state when friends is empty and not filtered', () => {
+  it('renders the "No friends yet." empty state when friends is empty and not filtered', () => {
     render(<FriendsList friends={[]} isFiltered={false} />)
-    expect(screen.getByText('No friends yet')).toBeInTheDocument()
+    expect(screen.getByText('No friends yet.')).toBeInTheDocument()
     expect(screen.getByText('Find people via search.')).toBeInTheDocument()
   })
 

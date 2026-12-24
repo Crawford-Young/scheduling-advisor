@@ -329,6 +329,8 @@ export function SeriesProgress({
         <>
           <span className="text-xs tabular-nums">{`${completed} of ${target}`}</span>
           <Progress
+            // The default track is the card's own colour in dark.
+            className="bg-border"
             value={fitPercent(completed, target)}
             aria-label={`${title}: ${completed} of ${target} sessions this week`}
           />

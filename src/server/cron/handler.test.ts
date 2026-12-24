@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The gate in front of every Vercel Cron job (#405). Vercel sends
+// The gate in front of every scheduled job (#405), run by Vercel Cron or by a
+// scheduler outside it. The caller sends
 // `Authorization: Bearer <CRON_SECRET>`; anything else, or no secret configured
 // at all, refuses without running the job. The secret and the header are never
 // logged or echoed back.
