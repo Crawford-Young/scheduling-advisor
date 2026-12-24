@@ -12,7 +12,13 @@ import {
 } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET } from '@/lib/schemas/tracking'
-import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
+import {
+  DEFAULT_TIME_ZONE,
+  localWeekday,
+  nextGeneratedThrough,
+  resolveGenerationWindow,
+  zonedWallClock,
+} from '@/lib/series-generation'
 import { weekdayName } from '@/lib/series-pattern-words'
 import { daySlots, nextSlotNumber, ruleWeekdays, variantAt } from '@/lib/series-slots'
 
@@ -560,6 +566,25 @@ export function mergedTargetMatches(row: MergedTargetFields, planned: MergedTarg
   return (Object.keys(planned) as (keyof MergedTarget)[])
     .filter((key) => key !== 'title')
     .every((key) => sameValue(row[key], planned[key]))
+}
+
+/** What the merged series' mark is worked out from, of each source as the merge read it. */
+export type MergeMarkRow = Pick<SeriesRow, 'until' | 'generatedThrough'>
+
+/**
+ * The mark a merge at `mergedAt` gives the merged series: the furthest any of
+ * its sources is generated to, or would be then. Every session of it up to
+ * there is one the merge moved or made, each with a record.
+ */
+export function mergeMark(sources: readonly MergeMarkRow[], mergedAt: Date): Date {
+  const window = resolveGenerationWindow(mergedAt)
+  return new Date(
+    Math.max(
+      ...sources.map((row) =>
+        nextGeneratedThrough(window, row.until, row.generatedThrough).getTime(),
+      ),
+    ),
+  )
 }
 
 /** One event of the merged series as Undo reads it, with what the merge recorded of it. */

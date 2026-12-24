@@ -87,8 +87,6 @@ describe('storeChargedReply on Postgres', () => {
 // charge are seen together or not at all, never the reply on the balance from
 // before its charge.
 describe('the reload read of the newest turn and the balance on Postgres', () => {
-  let asked: Date
-
   beforeAll(async () => {
     await resetDatabase()
     await db.insert(users).values({ id: OWNER, email: 'reply-charge-owner@example.com' })
@@ -99,11 +97,7 @@ describe('the reload read of the newest turn and the balance on Postgres', () =>
     await db.insert(tokenLedger).values({ userId: OWNER, type: 'monthly_grant', amount: GRANT })
     conversationId = randomUUID()
     await db.insert(conversations).values({ id: conversationId, userId: OWNER })
-    const [turn] = await db
-      .insert(messages)
-      .values({ conversationId, role: 'user', content: 'Plan my week' })
-      .returning({ createdAt: messages.createdAt })
-    asked = turn!.createdAt
+    await db.insert(messages).values({ conversationId, role: 'user', content: 'Plan my week' })
   })
 
   afterEach(() => restoreFetch())
@@ -114,7 +108,7 @@ describe('the reload read of the newest turn and the balance on Postgres', () =>
     const read = await getNewestTurnAndBalance(OWNER, conversationId)
     expect(sent).toHaveLength(1)
     expect(read).toEqual({
-      newestTurn: { role: 'assistant', createdAt: expect.any(Date) },
+      newestTurn: { role: 'assistant' },
       tokenBalance: GRANT - CREDITS,
     })
   })
@@ -126,9 +120,9 @@ describe('the reload read of the newest turn and the balance on Postgres', () =>
     })
     await storeChargedReply(OWNER, TOKENS, newReply(TEXT))
     expect(ran()).toBe(true)
-    expect(seen).toEqual({ newestTurn: { role: 'user', createdAt: asked }, tokenBalance: GRANT })
+    expect(seen).toEqual({ newestTurn: { role: 'user' }, tokenBalance: GRANT })
     expect(await getNewestTurnAndBalance(OWNER, conversationId)).toEqual({
-      newestTurn: { role: 'assistant', createdAt: expect.any(Date) },
+      newestTurn: { role: 'assistant' },
       tokenBalance: GRANT - CREDITS,
     })
   })

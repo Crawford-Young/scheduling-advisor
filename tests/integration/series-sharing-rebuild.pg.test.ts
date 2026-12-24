@@ -245,6 +245,90 @@ describe('a rule change that also changes what the series shares', () => {
     expect((await sessionOn(seriesId, PLAIN)).details).toEqual([note('n3', true), rewritten])
   })
 
+  describe('a block a session has unshared by hand', () => {
+    const OWN_BLOCK = 'n9'
+    const own = (shared: boolean) => note(OWN_BLOCK, shared)
+    const WITHOUT = 'friends location description'
+    const WITH = `${WITHOUT} ${OWN_BLOCK}`
+
+    it.each([
+      ['has no such block', FRIENDS.details],
+      ['has a list that cannot be read', [{ id: OWN_BLOCK, kind: 'unknown' }] as never],
+    ])('stays off where the series %s', async (_, details) => {
+      const seriesId = await seedSeries({
+        byHand: { [HAND]: { details: [own(false)] }, [HAND_TOO]: { details: [own(true)] } },
+      })
+      await db
+        .update(eventSeries)
+        .set({ details: [...details] })
+        .where(eq(eventSeries.id, seriesId))
+
+      await changeRule(seriesId, { details: [own(true)] })
+
+      expect(await sharesOn(seriesId, [HAND, PLAIN, HAND_TOO])).toEqual({
+        [HAND]: WITHOUT,
+        [PLAIN]: WITH,
+        [HAND_TOO]: WITH,
+      })
+      // The one that stays off is there with it, unshared.
+      expect((await sessionOn(seriesId, HAND)).details).toEqual([own(false)])
+    })
+
+    it('follows the series where that had it unshared too', async () => {
+      const seriesId = await seedSeries({ series: { details: [own(false)] } })
+
+      await changeRule(seriesId, { details: [own(true)] })
+
+      expect(await sharesOn(seriesId, [HAND, PLAIN])).toEqual({ [HAND]: WITH, [PLAIN]: WITH })
+    })
+
+    it('stays off when the list of the session cannot be read', async () => {
+      const seriesId = await seedSeries({
+        series: { details: [own(true)] },
+        byHand: {
+          [HAND]: { details: [{ id: OWN_BLOCK, kind: 'unknown', shared: false }] as never },
+          [HAND_TOO]: { details: [{ id: OWN_BLOCK, kind: 'unknown', shared: true }] as never },
+        },
+      })
+
+      await changeRule(seriesId)
+
+      expect(await sharesOn(seriesId, [HAND, PLAIN, HAND_TOO])).toEqual({
+        [HAND]: WITHOUT,
+        [PLAIN]: WITH,
+        [HAND_TOO]: WITH,
+      })
+    })
+  })
+
+  // Google's own private flag is stored as that level alone.
+  it.each(['busy', 'friends', 'public'] as const)(
+    'a private series set to %s: the new session beside a private one linked to Google is private',
+    async (visibility) => {
+      const seriesId = await seedSeries({
+        series: { visibility: 'private' },
+        byHand: { [HAND_TOO]: { visibility: 'busy' } },
+        linked: [HAND, HAND_TOO],
+        checkedIn: [PLAIN],
+      })
+
+      await changeRule(seriesId, { visibility })
+
+      const parts = 'location description n1 n2'
+      expect(await rowsOn(seriesId, HAND)).toEqual([`18: private ${parts}`, `22: private ${parts}`])
+      // No link holds this one, and no private flag the next.
+      expect(await rowsOn(seriesId, PLAIN)).toEqual([
+        `18: ${visibility} ${parts}`,
+        `22: ${visibility} ${parts}`,
+      ])
+      expect(await rowsOn(seriesId, HAND_TOO)).toEqual([
+        `18: ${visibility} ${parts}`,
+        `22: busy ${parts}`,
+      ])
+      expect(await rowsOn(seriesId, DAY_AFTER)).toEqual([`18: ${visibility} ${parts}`])
+    },
+  )
+
   it('a weekday with its own blocks is compared with those', async () => {
     const own = [note('w1', true), note('w2', false)]
     const seriesId = await seedSeries()
@@ -317,6 +401,19 @@ describe.each(KEPT)('a session that stays in place: $name', ({ seeded, row, open
     await changeRule(seriesId)
 
     expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${ALL}`, `22: ${own}`])
+  })
+
+  it('a block of its own, unshared: the new one beside it has it unshared', async () => {
+    const own = (shared: boolean) => [...FRIENDS.details, note('n9', shared)]
+    const seriesId = await seedSeries({
+      ...seeded,
+      byHand: { [HAND]: { details: own(false), ...row } },
+    })
+
+    await changeRule(seriesId, { details: own(true) })
+
+    expect(await rowsOn(seriesId, HAND)).toEqual([`18: ${ALL}`, `22: ${ALL}`])
+    expect(await rowsOn(seriesId, PLAIN)).toEqual([`18: ${ALL} n9`])
   })
 
   it('its weekday with its own blocks: compared with those, not the series’', async () => {

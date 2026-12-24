@@ -6,7 +6,6 @@ import {
   Button,
   ColorSwatchPicker,
   DatePicker,
-  FormDialog,
   Input,
   Label,
   NumberInput,
@@ -40,10 +39,11 @@ import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { loosensSharing } from '@/lib/sharing-strictness'
 import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 import { cn } from '@/lib/utils'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { FormSheet } from './form-sheet'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { templateEndTime, type EventTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
+import { useDiscardOnBack } from './discard-changes'
 import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
@@ -209,6 +209,12 @@ export interface EventFormDialogProps {
    * `initialValues` is both.
    */
   readonly baselineValues?: Partial<EventFormValues>
+  /**
+   * `initialValues` holds something typed that is stored nowhere: a draft kept
+   * after a refused save (#49), or an edit begun in the calendar's popover. The
+   * browser's Back then asks before it closes, with no field touched here (#799).
+   */
+  readonly openedUnsaved?: boolean
   readonly isPending?: boolean
   /** Display event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
@@ -304,6 +310,8 @@ export interface EventFormDialogProps {
    * event not yet saved: the action re-reads the event by id.
    */
   readonly onSaveAsTemplate?: (name: string) => Promise<SaveTemplateResult>
+  /** Hands focus back to what opened the editor (`useReturnFocus`), when no Radix trigger did. */
+  readonly onCloseAutoFocus?: (event: Event) => void
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -469,7 +477,7 @@ const GOOGLE_IMPORT_SERIES_NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
 /** An imported occurrence: a change to its series regenerates it, dropping the edits Google does not hold. */
 const GOOGLE_IMPORT_OCCURRENCE_NOTE =
-  'Imported from Google Calendar. A change to its series there regenerates this event, so colour, details and reminder edits are lost.'
+  'Imported from Google Calendar. A change to its series there regenerates this event, so edits made to it here can be lost.'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
 // Owner ruling: a series' Fixed change also reaches its upcoming events.
 const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
@@ -767,6 +775,7 @@ export function EventFormDialog({
   onSubmit,
   initialValues,
   baselineValues,
+  openedUnsaved = false,
   isPending = false,
   use24h = false,
   mode,
@@ -783,6 +792,7 @@ export function EventFormDialog({
   seriesLink,
   myTemplates,
   onSaveAsTemplate,
+  onCloseAutoFocus,
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
@@ -894,6 +904,41 @@ export function EventFormDialog({
     (!showTracking && baseline?.tracked === true) ||
     details.some((block) => block.kind === 'exercise') ||
     baseline?.remindMinutesBefore != null
+
+  // What the browser's Back would lose (#799): every field's value, without the
+  // parts of a repeat rule that are not in force (switching Repeat on and off
+  // again changes nothing). Compared with what the form opened on.
+  const draftKey = JSON.stringify({
+    title,
+    taskDate,
+    startTime,
+    endTime,
+    allDay,
+    color,
+    visibility,
+    location,
+    locationVisible,
+    description,
+    descriptionVisible,
+    fixed,
+    freq,
+    weekdays: freq === 'weekly' ? sortedKey(weekdays) : null,
+    monthly: freq === 'monthly' && monthlyMode === 'nth' ? [nthOrdinal, nthWeekday] : null,
+    untilDate: repeats ? untilDate : null,
+    dayVariants,
+    repeatOn,
+    tracked,
+    weeklyTarget: isHabit ? weeklyTarget : null,
+    usesGear,
+    details,
+    remindMinutesBefore,
+  })
+  const [openedDraftKey] = React.useState(draftKey)
+  const discardQuestion = useDiscardOnBack({
+    open,
+    changed: openedUnsaved || draftKey !== openedDraftKey,
+    onClose: () => onOpenChange(false),
+  })
 
   function handleDetailsChange(next: DetailBlock[]): void {
     setDetails(next)
@@ -1265,9 +1310,10 @@ export function EventFormDialog({
   }
 
   return (
-    <FormDialog
+    <FormSheet
       open={open}
       onOpenChange={onOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       onSubmit={handleSubmit}
       title={dialogTitle}
       description={
@@ -1277,10 +1323,7 @@ export function EventFormDialog({
             ? 'A repeating event with a weekly target.'
             : 'Create an event.'
       }
-      isPending={isPending}
-      className={DIALOG_GUTTER_CLASS}
-      // Own footer (same Cancel/Save pair as FormDialog's default) so a disabled
-      // Save can name its reason via aria-describedby.
+      // A disabled Save names its reason via aria-describedby.
       // One row (the library footer is flex-col-reverse with no gap, so bare
       // buttons touched on phones): the reason first, then the buttons, 12px
       // apart; on phones Save stacks over Cancel 8px apart, and from sm up the
@@ -1290,7 +1333,7 @@ export function EventFormDialog({
       // status regions are always mounted, empty until there is a line, so
       // while the notes column is empty it takes back the 12px the stacked
       // phone footer's gap would still give it.
-      footer={({ formId: dialogFormId, isPending: pending, close }) => (
+      footer={({ formId: sheetFormId, close }) => (
         <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
           {(isSeriesEdit || blockedReason !== null) && (
             <div
@@ -1322,11 +1365,11 @@ export function EventFormDialog({
             </Button>
             <Button
               type="submit"
-              form={dialogFormId}
-              disabled={blockedReason !== null || pending}
+              form={sheetFormId}
+              disabled={blockedReason !== null || isPending}
               aria-describedby={footerNoteIds}
             >
-              {pending ? 'Saving…' : 'Save'}
+              {isPending ? 'Saving…' : 'Save'}
             </Button>
           </div>
         </div>
@@ -1809,7 +1852,8 @@ export function EventFormDialog({
           <SaveAsTemplate onSave={onSaveAsTemplate} defaultName={initialValues?.title ?? ''} />
         )}
       </div>
-    </FormDialog>
+      {discardQuestion}
+    </FormSheet>
   )
 }
 

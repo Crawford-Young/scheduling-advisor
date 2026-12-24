@@ -44,6 +44,8 @@ const SATURDAY = 6
 const DAYS_PER_WEEK = 7
 /** Monday to Friday, Sunday-first. */
 const WEEKDAYS: readonly number[] = [1, 2, 3, 4, 5]
+/** Every day of the week, Sunday-first: a daily series' days. */
+export const EVERY_DAY: readonly number[] = [SUNDAY, ...WEEKDAYS, SATURDAY]
 const WEEKEND: readonly number[] = [SUNDAY, SATURDAY]
 const DAY_LIST_SEPARATOR = ', '
 
@@ -218,6 +220,26 @@ export function seriesHref(seriesId: string): string {
   return `/events?edit=${encodeURIComponent(seriesId)}`
 }
 
+/** The weekdays a rule runs on: every one when daily, its own when weekly, else none. */
+export function ruleDaysOf(
+  freq: SeriesFreq | 'none',
+  weekdays: readonly number[],
+): readonly number[] {
+  if (freq === 'daily') return EVERY_DAY
+  return freq === 'weekly' ? weekdays : []
+}
+
+/** The variants a series with this rule keeps: those on a weekday it runs on, each of its times. */
+export function variantsOnRuleDays(
+  variants: readonly DayVariant[],
+  freq: SeriesFreq | 'none',
+  weekdays: readonly number[],
+): readonly DayVariant[] {
+  const days = ruleDaysOf(freq, weekdays)
+  return variants.filter((variant) => days.includes(variant.weekday))
+}
+
+/** Each time of each weekday the rule runs on, with a weekday's own start read. */
 function dayTimes(series: SeriesLinkInput): readonly SeriesDayTime[] {
   const { startMinutes, slots = [], dayVariants = [] } = series
   return ruleWeekdays(series).flatMap((weekday) =>

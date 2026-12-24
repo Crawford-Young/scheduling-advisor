@@ -32,11 +32,13 @@ import {
   localDayStart,
   localDayKeys,
   ruleEditWindow,
+  skippedDays,
   slotEnd,
   wallClockToUtc,
   zonedWallClock,
   type GenerationWindow,
   type KeptSlotStart,
+  type KeptSpan,
 } from '@/lib/series-generation'
 import { ruleWeekdays } from '@/lib/series-slots'
 import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -156,6 +158,10 @@ export interface TargetEvent {
    * donor's target and its series' occurrences (#901).
    */
   readonly checkedIn?: boolean
+  /** The row's text, read only for an RDATE occurrence's link (`holdsFields`). */
+  readonly title?: string | null
+  readonly description?: string | null
+  readonly location?: string | null
   /**
    * The time of its series' day the row is (cybond-specs#58), read for a
    * linked series' occurrences. Absent: the series' own.
@@ -234,6 +240,13 @@ export interface SyncState {
    */
   readonly releasedKept?: ReadonlyMap<string, ReadonlySet<number>>
   /**
+   * The starts of the timed fixed rows among them (#898), by iCalUID: each holds
+   * its whole local day, as a series' own fixed row does (`skipFixedDays`).
+   */
+  readonly releasedFixed?: ReadonlyMap<string, ReadonlySet<number>>
+  /** The spans of the all-day ones, by iCalUID: each holds the slots inside it (#898). */
+  readonly releasedSpans?: ReadonlyMap<string, readonly KeptSpan[]>
+  /**
    * Link targets, the occurrences of linked series (any status, #880), and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
    */
@@ -275,6 +288,12 @@ export interface LinkWrite {
    * stands for it, which Restore keeps. Every write to `suppressed` names one.
    */
   readonly suppression?: GoogleLinkSuppression
+  /**
+   * The person edited the link's row and this run leaves it as they did (#908):
+   * the link is stamped older than the row, so a later run still reads the edit
+   * (`editedSinceSync`).
+   */
+  readonly keepsEdit?: true
 }
 
 /** A link suppressed because its row is gone (#406): Restore brings the item back. */
@@ -316,6 +335,10 @@ export interface SeriesGeneration {
   readonly window: GenerationWindow
   /** Slots Google does not hold: EXDATEs, cancelled and moved instances (epoch ms). */
   readonly skipStartAtMs: ReadonlySet<number>
+  /** Local days a released series' kept fixed rows hold (`releasedFixed`). */
+  readonly skipLocalDays?: ReadonlySet<string>
+  /** The spans its kept all-day ones hold (`releasedSpans`). */
+  readonly keptAllDaySpans?: readonly KeptSpan[]
   /**
    * Where the series' linked rows stand once the batch has run (epoch ms): the
    * rows the series clear spares, moved as this run moves them, and the
@@ -577,12 +600,17 @@ export function seriesMatchKey(series: SeriesMatchFields): string {
  * linked ones are the overrides the batch inserts, skipped by their instants.
  */
 export function generationOptions(generation: SeriesGeneration, now: Date): GenerationOptions {
-  const { skipStartAtMs, keptStartAtMs } = generation
+  const { skipStartAtMs, skipLocalDays, keptAllDaySpans, keptStartAtMs } = generation
+  const days = {
+    skipFixedDays: true,
+    ...(skipLocalDays && { skipLocalDays }),
+    ...(keptAllDaySpans && { keptAllDaySpans }),
+  }
   if (!generation.rebuild) {
-    return { skipFixedDays: true, skipStartAtMs: new Set([...skipStartAtMs, ...keptStartAtMs]) }
+    return { ...days, skipStartAtMs: new Set([...skipStartAtMs, ...keptStartAtMs]) }
   }
   return {
-    skipFixedDays: true,
+    ...days,
     skipStartAtMs,
     skipStartedDay: true,
     replacing: { after: now, keepFixed: true, keptStartAtMs },
@@ -1021,7 +1049,10 @@ function changeable(event: TargetEvent, now: Date): boolean {
   )
 }
 
-/** The columns of a series' schedule a master sets (`seriesFields`): all but its text. */
+/**
+ * The plain columns of a series' schedule a master sets (`seriesFields`).
+ * Weekdays, start and end are compared on their own, its text not at all.
+ */
 const SCHEDULE_COLUMNS = [
   'freq',
   'dayOfMonth',
@@ -1035,6 +1066,15 @@ const SCHEDULE_COLUMNS = [
 ] as const satisfies readonly (keyof SeriesFields)[]
 
 const sameInstant = (a: Date | null, b: Date | null): boolean => a?.getTime() === b?.getTime()
+
+/** Whether a row already holds what a rewrite would write; false when its text was not read. */
+const holdsFields = (row: TargetEvent, fields: EventFields): boolean =>
+  row.title === fields.title &&
+  row.description === fields.description &&
+  row.location === fields.location &&
+  row.allDay === fields.allDay &&
+  sameInstant(row.startAt, fields.startAt ?? null) &&
+  sameInstant(row.endAt, fields.endAt ?? null)
 
 /** A list as an order-free key: the same members (null for none) read the same. */
 const listKey = (list: readonly unknown[] | null): string =>
@@ -1589,11 +1629,12 @@ export function planSync(input: SyncState): SyncPlan {
       return false
     }
     if (event.editedSinceSync === true && merge.donated.has(link.googleEventId)) {
-      write(linkWrite(link, {}, etag))
+      write(linkWrite(link, { keepsEdit: true }, etag))
       return false
     }
     plan.eventUpdates.push({ id: event.id, fields: { ...fields } })
-    counts.updated++
+    // An RDATE row is rewritten with its master, changed or not: only a change counts.
+    if (etag !== RDATE_ETAG || !holdsFields(event, fields)) counts.updated++
     write(linkWrite(link, {}, etag))
     return true
   }
@@ -1660,11 +1701,16 @@ export function planSync(input: SyncState): SyncPlan {
    * `withRdates`, and the slots its adopted `instance` rows hold (`heldSlots`).
    * A link this run drops holds none (#1116): its RDATE is gone, so a rule that
    * covers the same start fills it.
+   * A detached `instance` link holds its slot on every later run too: its row
+   * is the person's, wherever they moved it, and stands in for the slot (#898).
    */
   const instanceSlots = (masterId: string, withRdates: boolean): Set<number> => {
     const slots = new Set<number>([...(heldSlots.get(masterId) ?? []), ...listedSlots(masterId)])
     for (const link of state.links.values()) {
-      const slotKind = link.kind === 'override' || link.kind === 'cancelled'
+      const slotKind =
+        link.kind === 'override' ||
+        link.kind === 'cancelled' ||
+        (link.kind === 'instance' && link.state === 'detached')
       if (!slotKind || link.recurringEventId !== masterId || !link.originalStartAt) continue
       if (plan.linkDeletes.includes(link.googleEventId)) continue
       if (withRdates || !isRdateLink(link)) slots.add(link.originalStartAt.getTime())
@@ -1732,10 +1778,17 @@ export function planSync(input: SyncState): SyncPlan {
     mapped: MappedGoogleSeries,
     rebuild: boolean,
   ): void => {
+    const fixedDays = skippedDays(
+      series.timeZone,
+      item.iCalUID ? state.releasedFixed?.get(item.iCalUID) : undefined,
+    )
+    const spans = item.iCalUID ? state.releasedSpans?.get(item.iCalUID) : undefined
     generations.push({
       series: { ...series, generatedThrough: null },
       window: ruleEditWindow(now, series),
       skipStartAtMs: skipSlots(item, mapped),
+      ...(fixedDays && { skipLocalDays: fixedDays }),
+      ...(spans && { keptAllDaySpans: spans }),
       rebuild,
     })
   }
@@ -1866,7 +1919,8 @@ export function planSync(input: SyncState): SyncPlan {
         row.startAt?.getTime() === at.getTime() &&
         (sameEnd || edited)
       if (!exact) {
-        const override = linkWrite(link, { kind: 'override' })
+        const mark = row.editedSinceSync ? ({ keepsEdit: true } as const) : {}
+        const override = linkWrite(link, { kind: 'override', ...mark })
         retagged.set(link.googleEventId, override)
         write(override)
       } else if (rdates.has(at.getTime())) {

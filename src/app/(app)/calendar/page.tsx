@@ -261,6 +261,7 @@ export default async function CalendarPage({
             the card but never mounts it on its own (cybond-specs#34). */}
         {promptDay !== null && (
           <CheckInPrompt
+            userId={userId}
             timeZone={timeZone}
             events={promptEvents}
             checkedIn={promptDay.checkedIn}

@@ -3476,6 +3476,35 @@ describe('planSync: a released series’ kept rows hold their slots in the new o
     for (const at of [FIXED, OVERRIDDEN]) expect(skipped(p).has(at)).toBe(true)
   })
 
+  it('a kept fixed row holds its local day in the series’ zone, another meeting’s does not (#898)', () => {
+    // Moved from 07:00 to 20:30 in New York, already the 9th in UTC.
+    const releasedFixed = map<ReadonlySet<number>>([
+      [GYM.iCalUID!, new Set([Date.parse('2027-01-09T01:30:00Z')])],
+      ['other@google.com', new Set([OTHER_MEETING])],
+    ])
+    // The 8th at noon in New York.
+    const EIGHTH = localDayKeys('America/New_York', [Date.parse('2027-01-08T17:00:00Z')])
+    const [generation] = planSync(state({ items: [GYM], releasedFixed })).generations
+    expect(generation!.skipLocalDays).toEqual(EIGHTH)
+    expect(generationOptions(generation!, NOW).skipLocalDays).toEqual(EIGHTH)
+    expect(generationOptions({ ...generation!, rebuild: true }, NOW).skipLocalDays).toEqual(EIGHTH)
+  })
+
+  it('a kept all-day row holds its span, another meeting’s does not (#898)', () => {
+    const span = {
+      startAt: new Date('2027-01-08T05:00:00Z'),
+      endAt: new Date('2027-01-09T04:59:00Z'),
+    }
+    const releasedSpans = map([
+      [GYM.iCalUID!, [span]],
+      ['other@google.com', [{ ...span, startAt: new Date(OTHER_MEETING) }]],
+    ])
+    const [generation] = planSync(state({ items: [GYM], releasedSpans })).generations
+    expect(generation!.keptAllDaySpans).toEqual([span])
+    for (const rebuild of [false, true])
+      expect(generationOptions({ ...generation!, rebuild }, NOW).keptAllDaySpans).toEqual([span])
+  })
+
   it('an RDATE on a kept row’s instant adds no row; one elsewhere does', () => {
     const withRdates: GoogleEvent = {
       ...GYM,
@@ -4133,6 +4162,8 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
       expect(p.eventInserts).toEqual([])
       expect(linkOf(p, googleEventId)).toMatchObject({ state: 'active', eventId, etag })
       expect(linkOf(p, googleEventId)).not.toHaveProperty('releasedAt')
+      // The link says so, or a later run reads the row as untouched (#908).
+      expect(linkOf(p, googleEventId)).toMatchObject({ keepsEdit: true })
     }
     expect(oneOff.summary).toMatchObject({ updated: 0 })
   })
@@ -4147,6 +4178,7 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     )
     expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
     expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'active', eventId: 'e1' })
+    expect(linkOf(p, 'dentist0001')).not.toHaveProperty('keepsEdit')
   })
 
   it('moves a series donor: a fixed series is detached, an unfixed one rewritten', () => {
@@ -4169,6 +4201,26 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     expect(free.seriesInserts).toEqual([])
     expect(free.seriesUpdates.map((u) => u.id)).toEqual(['s1'])
     expect(linkOf(free, 'gym0001')).toMatchObject({ state: 'active', seriesId: 's1' })
+  })
+
+  it('counts a one-off Google names as changed, though its row holds the same fields', () => {
+    // DENTIST's own fields: Google changed something Cybond does not keep.
+    const row = event('e1', {
+      title: 'Dentist',
+      description: 'Bring the insurance card',
+      location: '12 Main St',
+      startAt: DENTIST_START,
+      endAt: new Date('2027-01-07T21:15:00Z'),
+    })
+    const p = planSync(
+      later({
+        items: [{ ...DENTIST, etag: '"changed"' }],
+        links: map([[DENTIST.id!, link(DENTIST.id!, { eventId: 'e1' })]]),
+        events: map([['e1', row]]),
+      }),
+    )
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
+    expect(p.summary).toMatchObject({ created: 0, updated: 1 })
   })
 
   describe('an all-day override whose donor calendar sits in another zone (#751)', () => {
@@ -4325,6 +4377,43 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
         ).toEqual(['s1'])
         expect(p.summary, label).toMatchObject({ updated: 1 })
       }
+    })
+
+    describe('a monthly or yearly rule', () => {
+      // GYM starts Monday Nov 2, 2026, the first Monday of its month.
+      const monthDay = { freq: 'monthly', weekdays: null, dayOfMonth: 2 } as const
+      const nthDay = { freq: 'monthly', weekdays: null, nthOrdinal: 1, nthWeekday: 1 } as const
+      const yearDay = { freq: 'yearly', weekdays: null, month: 11, dayOfMonth: 2 } as const
+      const move = (rrule: string, rule: Partial<SeriesRow>) =>
+        moved(seriesRow('s1', { title: 'Gym (mine)', ...rule }), [], {
+          ...GYM,
+          recurrence: [rrule],
+        })
+
+      it.each<[string, string, Partial<SeriesRow>]>([
+        ['a month day', 'RRULE:FREQ=MONTHLY;BYMONTHDAY=2', monthDay],
+        ['an nth weekday', 'RRULE:FREQ=MONTHLY;BYDAY=1MO', nthDay],
+        ['a year day', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=2', yearDay],
+      ])('moves whole when its columns are Google’s: %s', (_, rrule, rule) => {
+        const p = move(rrule, rule)
+        expect(p.seriesClears).toEqual([])
+        expect(p.seriesUpdates).toEqual([])
+        expect(p.generations).toEqual([])
+        expect(p.summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+        expect(linkOf(p, 'gym0001')).toMatchObject({ state: 'active', seriesId: 's1' })
+      })
+
+      it.each<[string, string, Partial<SeriesRow>, Partial<SeriesRow>]>([
+        ['dayOfMonth', 'RRULE:FREQ=MONTHLY;BYMONTHDAY=2', monthDay, { dayOfMonth: 3 }],
+        ['nthOrdinal', 'RRULE:FREQ=MONTHLY;BYDAY=1MO', nthDay, { nthOrdinal: 2 }],
+        ['nthWeekday', 'RRULE:FREQ=MONTHLY;BYDAY=1MO', nthDay, { nthWeekday: 2 }],
+        ['month', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=2', yearDay, { month: 10 }],
+      ])('is rebuilt from Google when only %s differs', (_, rrule, rule, edited) => {
+        const p = move(rrule, { ...rule, ...edited })
+        expect(p.seriesClears).toEqual(['s1'])
+        expect(p.seriesUpdates).toEqual([{ id: 's1', fields: expect.objectContaining(rule) }])
+        expect(p.generations.map((g) => g.series.id)).toEqual(['s1'])
+      })
     })
 
     const withOverride = (series: SeriesRow, visibility?: string) =>
@@ -5306,6 +5395,76 @@ describe('planSync: RDATE occurrences (#756)', () => {
     })
   })
 
+  describe('a donated RDATE series Google left on its schedule (#909)', () => {
+    /** The move of the imported series, renamed in Cybond, each RDATE row read with `text`. */
+    const move = (text: Partial<TargetEvent> = {}, item: GoogleEvent = WEEKEND) => {
+      const base = imported({
+        events: MORNINGS.map((at, i) => [
+          `m${i + 2}`,
+          event(`m${i + 2}`, {
+            seriesId: 'sw',
+            startAt: at,
+            endAt: new Date(at.getTime() + HALF_HOUR_MS),
+            ...text,
+          }),
+        ]),
+      })
+      return planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          fullList: true,
+          items: [item],
+          donors: donorsOf(base),
+          events: base.events,
+          series: map([['sw', { ...base.series.get('sw')!, title: 'Stretch (mine)' }]]),
+        }),
+      )
+    }
+    const GOOGLE_TEXT = {
+      title: 'Stretch',
+      description: 'Mat by the window',
+      location: 'Living room',
+    }
+
+    it('moves whole, a new RDATE joining it: no clear, no rebuild', () => {
+      const added = nov(10, 14)
+      const recurrence = [...WEEKEND.recurrence!, 'RDATE;TZID=America/New_York:20261110T090000']
+      const p = move(GOOGLE_TEXT, { ...WEEKEND, recurrence })
+      expect(p.seriesClears).toEqual([])
+      expect(p.seriesUpdates).toEqual([])
+      expect(p.generations).toEqual([])
+      expect(p.eventDeletes).toEqual([])
+      expect(p.linkDeletes).toEqual([])
+      expect(linkOf(p, 'weekend0001')).toMatchObject({ state: 'active', seriesId: 'sw' })
+      MORNINGS.forEach((at, i) => {
+        expect(linkOf(p, instanceId(at))).toMatchObject({ state: 'active', eventId: `m${i + 2}` })
+      })
+      expect(p.eventInserts).toEqual([expect.objectContaining({ seriesId: 'sw', startAt: added })])
+      expect(linkOf(p, instanceId(added))).toMatchObject({
+        kind: 'override',
+        eventId: p.eventInserts[0]!.id,
+        etag: RDATE_ETAG,
+      })
+    })
+
+    it('counts no RDATE row the rewrite leaves as it was', () => {
+      expect(move(GOOGLE_TEXT).summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+    })
+
+    it.each<[string, Partial<TargetEvent>]>([
+      ['title', { title: 'Stretch, old' }],
+      ['description', { description: null }],
+      ['location', { location: 'Garage' }],
+      ['start', { startAt: nov(9, 14) }],
+      ['end', { endAt: nov(9, 15) }],
+      ['all-day flag', { allDay: true }],
+    ])('counts each RDATE row whose %s it changes', (_, differs) => {
+      const p = move({ ...GOOGLE_TEXT, ...differs })
+      expect(p.summary).toMatchObject({ updated: MORNINGS.length })
+    })
+  })
+
   it('a delta takes no donated RDATE-instant row as the master’s: it may be an exception', () => {
     // A delta lists what changed: an unlisted donor at an RDATE instant may be
     // Google's exception of it, so its row is left and its slot held; a later
@@ -5765,7 +5924,12 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expandedThrough: null,
       icalUid: 'twice0001@google.com',
     })
-    expect(linkOf(p, 'tw_edit')).toMatchObject({ kind: 'override', eventId: 'e_edit' })
+    // The edited row's override carries the edit on, for a later move (#908).
+    expect(linkOf(p, 'tw_edit')).toMatchObject({
+      kind: 'override',
+      eventId: 'e_edit',
+      keepsEdit: true,
+    })
     expect(linkOf(p, 'tw_ex')).toMatchObject({
       state: 'suppressed',
       eventId: null,
@@ -5882,6 +6046,20 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expect(seeds).not.toContain(feb(9).getTime())
       expect(seeds).not.toContain(feb(11).getTime())
       expect(seeds).toContain(feb(12).getTime())
+    })
+
+    it('holds the original slot of a detached instance row, and of no active one (#898)', () => {
+      const stored = afterAdoption()
+      const later = new Map([
+        ...stored.links,
+        ['tw_moved', inst('tw_moved', feb(18), 'e_ex', { state: 'detached' })],
+        ['tw_active', inst('tw_active', feb(23), 'e_exheld')],
+      ])
+      const changed = { ...TWICE, etag: '"t2"', summary: 'Renamed' }
+      const p = planSync(state({ firstSync: false, items: [changed], ...stored, links: later }))
+      const held = p.generations[0]!.skipStartAtMs
+      expect(held.has(feb(18).getTime())).toBe(true)
+      expect(held.has(feb(23).getTime())).toBe(false)
     })
   })
 

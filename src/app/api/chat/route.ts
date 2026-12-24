@@ -20,12 +20,13 @@ import {
   type ToolSet,
   type UIMessageChunk,
 } from 'ai'
-import { isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { isCardLine, isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
-import { buildChatTools, pickTools } from '@/lib/chat/tools'
+import { buildChatTools, retryNote, pickTools } from '@/lib/chat/tools'
+import { retrySince } from '@/lib/chat/retry-since'
 import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
 import { chatRequestSchema } from '@/lib/schemas/chat'
@@ -41,7 +42,7 @@ import {
 } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
-import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { createTurnTally, STOPPED_EARLY_METADATA, stepsEnding } from '@/lib/chat/turn-ending'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
@@ -60,6 +61,7 @@ import {
   weighUsage,
   type CompletedStep,
 } from '@/server/chat-settle'
+import { ProviderStreamCutError, withCutStreamsEnded } from '@/server/chat-provider-stream'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { acquireChatTurnLock, getChatTurnInFlight } from '@/server/chat-turn-lock'
 import {
@@ -79,7 +81,7 @@ const MIN_CREDITS = 1
 const INSUFFICIENT_TOKENS_ERROR = 'insufficient_tokens'
 const HTTP_PAYMENT_REQUIRED = 402
 type StreamPart = TextStreamPart<ToolSet>
-// The AI SDK's finish reason for a provider stream cut off with no error.
+// The provider's finish reason for a reply cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
 // #894 owner ruling, "cap reply length": the output cap of each provider call
 // (one per step; adaptive thinking counts toward it). A scheduling reply runs
@@ -128,6 +130,7 @@ interface StreamErrorFields {
   statusCode?: number
   isRetryable?: boolean
   errorType?: string
+  causeName?: string
 }
 
 // A finished turn's weighted usage before the tier multiplier, and whether it
@@ -262,6 +265,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   // Set under the lock, below: a line sent past a question that failed or was
   // cut off takes the paid path, so its reply answers that question too.
   let recordOnly = false
+  // The turn runs a question again whose reply was cut off, so the first try
+  // may have saved some of what it asked: a Retry that finds its message
+  // stored, or a Retry or a card line (a reasoned denial too) whose reply also
+  // answers the question before it. A message as first typed is never one,
+  // whatever its words.
+  let retrying = false
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
   // Retry whose turn ended answered (a proxy's 502 after the route had the
@@ -282,9 +291,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     // miss a turn that ended in between and spent the last credit. It still
     // runs before anything is stored or run. A read that throws refuses the
     // turn, like a store that fails below.
-    recordOnly =
-      isRecordOnlySignal(lastMessage.content) &&
-      !endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
+    const endsOnQuestion = async (): Promise<boolean> =>
+      endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
+    const pastUnanswered = isCardLine(lastMessage.content) && (await endsOnQuestion())
+    recordOnly = isRecordOnlySignal(lastMessage.content) && !pastUnanswered
     if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
@@ -297,6 +307,13 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
     }
+    // A Retry of a message refused before it was stored, sent past a question
+    // whose reply was cut off. Read before this turn's own row is stored.
+    const resentPastQuestion =
+      !pastUnanswered &&
+      trigger === 'regenerate-message' &&
+      resent === 'unstored' &&
+      (await endsOnQuestion())
     if (
       resent === 'unstored' &&
       !(await storeUserTurn(conversationId, lastMessage.content, lastMessage.id))
@@ -304,6 +321,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(MESSAGE_STORED_BODY, { status: HTTP_CONFLICT })
     }
+    retrying = resent === 'stored' || pastUnanswered || resentPastQuestion
   } catch (err) {
     await lock.release()
     throw err
@@ -366,12 +384,22 @@ export async function POST(req: NextRequest): Promise<Response> {
     // them back through the same table, so a ref means nothing to any other
     // request or user.
     const refs = createTurnRefs()
+    const contextBlock = await mode.buildContext(timeZone, refs)
+    // A Retry finishes what is missing and repeats nothing: its tools check
+    // what was saved since the question, and Cy reads what changed since, in a
+    // note after the context block. Built after it, so the context's refs keep
+    // their numbers; never in the system prompt, so the cached prefix holds.
+    const since = retrying ? retrySince(history) : undefined
+    const opening =
+      since === undefined
+        ? contextBlock
+        : `${contextBlock}\n\n${await retryNote({ userId, since, timeZone, refs })}`
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
       // cybond-specs#52: the context block, built for this request only and
       // never stored, opens the newest user turn; the reply before that turn
       // carries the history's cache breakpoint.
-      messages: buildChatMessages(toModelTurns(history), await mode.buildContext(timeZone, refs)),
+      messages: buildChatMessages(toModelTurns(history), opening),
       // The stable, cached system prompt.
       instructions: buildChatInstructions(mode.buildSystem()),
       // cybond-specs#52: updateEvent and deleteEvent write only when the turn
@@ -388,6 +416,7 @@ export async function POST(req: NextRequest): Promise<Response> {
               .filter(({ role }) => role === 'user')
               .map(({ content }) => extractText(content)),
           ),
+          ...(since !== undefined && { retry: { since } }),
         }),
         mode.toolNames,
       ),
@@ -400,12 +429,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   // part and no finish part, so onEnd then sees the last good step's finish
   // reason (e.g. 'tool-calls'), not 'error'.
   let streamErrored = false
-  // False from the start of each provider call until its finish part arrives
-  // (onLanguageModelCallEnd fires only on that part). A call still unfinished
-  // when the stream ends was cut off with no error (#352).
-  let lastCallFinished = true
-  const cutOff = (finishReason: string): boolean =>
-    finishReason === INTERRUPTED_FINISH_REASON || !lastCallFinished
+  // The connection to the model was lost before its reply had finished: the
+  // provider's stream threw or closed (a ProviderStreamCutError, src/server/
+  // chat-provider-stream.ts), or it finished 'interrupted' (#352). Such a turn
+  // stores a cut-off marker, as one its deadline cuts does, so a reload shows
+  // the same row and Retry as the page that sent it.
+  let connectionCut = false
   // Text characters the current step has streamed; a finished step's count is
   // dropped before the SDK records it, so it is never charged twice (#354).
   let stepChars = 0
@@ -429,7 +458,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   // rate-limit and auth failures can be told apart. An AI_RetryError (what a
   // call that failed after its retries throws) adds the same two from its last
   // error when that is an APICallError; an AI_StreamProviderError (a provider
-  // error mid-stream) adds only its `type`, when it is a known one (#540).
+  // error mid-stream) adds only its `type`, when it is a known one (#540); a
+  // ProviderStreamCutError adds the name of what the stream threw, if it did.
   // Never a message, body, data, code, headers, cause, url or request values
   // (provider text). The fields are read inside the guard, so a getter that
   // throws costs only these fields.
@@ -445,6 +475,11 @@ export async function POST(req: NextRequest): Promise<Response> {
         } else if (StreamProviderError.isInstance(err)) {
           const { type } = err
           if (isProviderErrorType(type)) fields.errorType = type
+        } else if (err instanceof ProviderStreamCutError && err.cause !== undefined) {
+          // The provider wraps a lost socket in an APICallError of its own.
+          const { cause } = err
+          const wrapped = APICallError.isInstance(cause) && cause.cause !== undefined
+          fields.causeName = errorName(wrapped ? cause.cause : cause)
         }
       } catch {
         // Unreadable fields: log the name alone.
@@ -494,7 +529,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   // Stores a cut turn's marker row (#894). Never throws: a failure costs
-  // only the marker, and a reload shows the question with Retry instead.
+  // only the marker, and a reload shows the question alone.
   const storeCutOff = async (): Promise<void> => {
     try {
       await db.insert(messages).values({ conversationId, role: CUT_OFF_ROLE, content: '' })
@@ -521,7 +556,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     responseMessages,
     usage,
     finishReason,
-    finalStep,
     steps,
   }: StreamTextEndEvent<ToolSet>): Promise<void> => {
     // A refusal (Anthropic stop_reason 'refusal') ends normally with this
@@ -538,6 +572,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // as our cost. When the FIRST call fails before any output, onEnd never
     // runs; a later step failing that way reaches onEnd via streamErrored.
     // A stream cut off with no error (#352) is the same: a turn not given.
+    if (finishReason === INTERRUPTED_FINISH_REASON) connectionCut = true
     // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
     // response (assistant tool-call + tool-result + optional final text);
     // storing those blocks persists a dangling tool_use that breaks replay.
@@ -563,14 +598,14 @@ export async function POST(req: NextRequest): Promise<Response> {
         return null
       }
     }
-    // cybond-specs#52: a turn that stopped at a card stores a server-built
+    // cybond-specs#52: a turn that drew a card stores a server-built
     // line naming each proposal after any text the turn had,
     // so the next request and a reload keep what the card showed. It is not
     // streamed: live, the card shows it already. A trace that cannot be built
     // costs only the trace, never the reply.
     const readTrace = (): string => {
       try {
-        return proposalTrace(finalStep)
+        return proposalTrace(steps)
       } catch (err) {
         safeLogError('Failed to name the proposal — reply stored without it', err)
         return ''
@@ -595,7 +630,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     const turnEnding = stepsEnding(steps)
     const cutShort = !refused && turnEnding === 'failed'
     const failed =
-      finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason) || cutShort
+      finishReason === FAILED_FINISH_REASON || streamErrored || connectionCut || cutShort
     const unanswered = refused || failed
 
     // v7 aggregates usage across ALL steps. Cache weighting × tier
@@ -646,6 +681,13 @@ export async function POST(req: NextRequest): Promise<Response> {
       if (!recorded) safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
     }
   }
+  // The end of a turn its deadline did not cut. One that lost its connection
+  // to the model stores its marker first, so the error part, sent once the
+  // turn has ended, never beats it. Neither step throws.
+  const endUnabortedTurn = async (): Promise<void> => {
+    if (connectionCut) await storeCutOff()
+    await endTurn()
+  }
   // A finished turn's settle (onEnd, below), once it is marked settled: its
   // reply row and charge, its usage log, then the end of the turn. #898: the
   // end runs in a finally, so a step that throws (each is guarded today)
@@ -657,12 +699,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     } catch (err) {
       safeLogError(SETTLE_FAILED, err, { conversationId })
     } finally {
-      await endTurn()
+      await endUnabortedTurn()
     }
   }
   const startTurn = () =>
     streamText({
-      model: tierConfig.model,
+      model: withCutStreamsEnded(tierConfig.model),
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
       // cybond-specs#52: a drawn proposal card is the turn's answer.
       stopWhen: [isStepCount(mode.maxSteps), stopAfterProposal, stopAfterCappedStep],
@@ -687,16 +729,11 @@ export async function POST(req: NextRequest): Promise<Response> {
         completedSteps.push(step)
         stepChars = 0
       },
-      onLanguageModelCallStart: () => {
-        lastCallFinished = false
-      },
-      onLanguageModelCallEnd: () => {
-        lastCallFinished = true
-      },
       // By name only, through the guard (#524). The SDK swallows a throw from
       // this callback; the UI stream's onError below has no such catch.
       onError: ({ error }) => {
         streamErrored = true
+        if (error instanceof ProviderStreamCutError) connectionCut = true
         safeLogStreamError('streamText error', error)
       },
       // The deadline cut the turn short (#354, #48).
@@ -730,12 +767,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   // The SDK settles a turn (onEnd or onAbort) before its stream ends, so a
   // turn still unsettled here ended with neither: a first provider call that
   // failed before any output. It settles here, uncharged: the bump and the
-  // lock release alone.
+  // lock release alone, after its cut-off marker if its connection was lost.
   const generation = (async (): Promise<void> => {
     try {
       await result.consumeStream()
     } finally {
-      if (settle()) await endTurn()
+      if (settle()) await endUnabortedTurn()
     }
   })()
   try {
@@ -767,11 +804,20 @@ export async function POST(req: NextRequest): Promise<Response> {
   const tally = createTurnTally()
   let sawError = false
   let stoppedEarly = false
+  let sentCut = false
   const finishedUnanswered = (finishReason: string): boolean =>
     finishReason !== REFUSED_FINISH_REASON &&
     finishReason !== FAILED_FINISH_REASON &&
     !sawError &&
     tally.ending() === 'failed'
+  // A turn cut short, by its deadline or by the model's connection lost: the
+  // page that sent it shows what a reload shows. useChat reads nothing after
+  // an error part, and the SDK sends a part's metadata after the part, so the
+  // cut-off metadata rides on a raw part, which sends nothing itself (#897).
+  const sendCut = (controller: TransformStreamDefaultController<StreamPart>): void => {
+    sentCut = true
+    controller.enqueue({ type: 'raw', rawValue: null })
+  }
   const toClient: Transformer<StreamPart, StreamPart> = {
     // A cut-off turn ends with a plain finish part, which useChat would show
     // as a complete answer; an error part ahead of it makes the client drop
@@ -791,8 +837,9 @@ export async function POST(req: NextRequest): Promise<Response> {
     // metadata on its finish part instead. Other parts pass straight through.
     async transform(part, controller) {
       tally.see(part)
-      if (part.type === 'finish' && cutOff(part.finishReason)) {
+      if (part.type === 'finish' && part.finishReason === INTERRUPTED_FINISH_REASON) {
         await turnEndedOrWaitOver()
+        sendCut(controller)
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
       } else if (part.type === 'finish' && finishedUnanswered(part.finishReason)) {
         await turnEndedOrWaitOver()
@@ -801,10 +848,12 @@ export async function POST(req: NextRequest): Promise<Response> {
         stoppedEarly = tally.ending() === 'stopped-early'
       } else if (part.type === 'abort') {
         await turnEndedOrWaitOver()
+        sendCut(controller)
         controller.enqueue({ type: 'error', error: new Error('chat turn deadline passed') })
       } else if (part.type === 'error') {
         sawError = true
         await turnEndedOrWaitOver()
+        if (part.error instanceof ProviderStreamCutError) sendCut(controller)
       }
       controller.enqueue(part)
     },
@@ -813,8 +862,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     stream: toUIMessageStream({
       stream: result.stream.pipeThrough(new TransformStream<StreamPart, StreamPart>(toClient)),
       // cybond-specs#60: a turn that wrote and then stopped early says so.
-      messageMetadata: ({ part }) =>
-        part.type === 'finish' && stoppedEarly ? STOPPED_EARLY_METADATA : undefined,
+      // One cut short says that, for the page that sent it (#897).
+      messageMetadata: ({ part }) => {
+        if (part.type === 'raw' && sentCut) return CUT_OFF_METADATA
+        return part.type === 'finish' && stoppedEarly ? STOPPED_EARLY_METADATA : undefined
+      },
       // The error is logged here by name only, through the guard (#524); the
       // browser gets only a fixed plain line.
       onError: (error) => {

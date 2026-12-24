@@ -12,6 +12,7 @@ import {
 } from '@/lib/chat/detail-summary'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
+  SERIES_LABEL_USE_24H,
   contextClock,
   formatContextDetailLine,
   formatContextEventLine,
@@ -21,10 +22,6 @@ import {
 } from '@/lib/chat/context-format'
 import type { TurnRefs } from '@/lib/chat/turn-refs'
 
-// `formatSeriesLabel`'s time rendering — the context block is a fixed
-// convention (not user-preference-threaded), 24h keeps it compact/unambiguous
-// for the model.
-const SERIES_LABEL_USE_24H = true
 // The whole label goes through the block's data cleaning, so typed titles may be in it.
 const SERIES_LABEL_OPTIONS = { slotTitles: true } as const
 // The repeating-series block (untracked event_series rows) has no natural time-window bound the way `eventLines` bounds itself to the

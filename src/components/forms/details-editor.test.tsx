@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -501,5 +501,19 @@ describe('DetailsEditor — My templates', () => {
       }
       document.documentElement.className = ''
     })
+  })
+})
+
+describe('DetailsEditor — icon tooltips', () => {
+  it.each([
+    ['Move Note 1 up', 'Move up'],
+    ['Move Note 1 down', 'Move down'],
+    ['Remove Note 1', 'Remove'],
+    ['Remove item 1 from Checklist 1', 'Remove item'],
+  ])('"%s" says "%s" on keyboard focus', (name, text) => {
+    render(<Harness initial={[NOTE, CHECKLIST]} />)
+    const button = screen.getByRole('button', { name })
+    act(() => button.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe(text)
   })
 })

@@ -17,7 +17,9 @@ import {
   lt,
   lte,
   ne,
+  not,
   notExists,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -45,6 +47,7 @@ import {
 import { MAPPER_VERSION, mapGoogleRecurrence } from '@/lib/google-rrule'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import type { KeptSpan } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import {
@@ -77,8 +80,10 @@ import {
 } from '@/server/google-import/plan'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
+import { allDaySpan, startsOrLastsPast } from '@/server/google-import/released-starts'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { keepRemindedRows, rewrittenRow, type KeptRow, type RowSplit } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   getGoogleEvent,
@@ -519,6 +524,10 @@ function isListedMaster(item: GoogleEvent): boolean {
 interface ReleasedKept {
   /** The instants its kept rows and its kept overrides' original slots fill, by iCalUID. */
   readonly starts: Map<string, Set<number>>
+  /** The starts of the timed fixed rows among them, by iCalUID: each holds its day (#898). */
+  readonly fixed: Map<string, Set<number>>
+  /** The spans of the all-day fixed ones (`allDaySpan`), by iCalUID (#898). */
+  readonly spans: Map<string, KeptSpan[]>
   /** The uid keys (`uidKeyOf`) of its kept override links. */
   readonly overrides: Set<string>
 }
@@ -527,12 +536,14 @@ interface ReleasedKept {
  * What a series Google's delete released (#377) still keeps for the listed
  * masters' meetings (#735), in any of the person's calendars but never a
  * deselect's (`DESELECTED_ETAG`: that series moves on whole, `withDonors`): its
- * upcoming rows the end kept, of any status (fixed or completed, or checked
+ * upcoming rows the end kept (an all-day one under way too), of any status (fixed or completed, or checked
  * in, which the end made one-offs whose check-ins still name the series), and
  * its master's override links that still own (`OWNING_STATES`, unreleased: a
  * fixed, past or completed row, or a Cybond delete). A series of the meeting
  * the run generates or rebuilds leaves their instants and the overrides'
- * original slots (`releasedKept`), and a listed child at a kept override's slot
+ * original slots (`releasedKept`), and a fixed row's whole day (`releasedFixed`,
+ * #898: the person may have moved it off its slot) or, all-day, its span
+ * (`releasedSpans`), and a listed child at a kept override's slot
  * is skipped (`withoutCopies`), so each kept row stays the one at its slot.
  * Owner-scoped; read in chunks of `INSERT_CHUNK` iCalUIDs and ids, which are
  * never logged.
@@ -542,11 +553,16 @@ async function readReleasedKept(
   items: readonly GoogleEvent[],
   now: Date,
 ): Promise<ReleasedKept> {
-  const kept: ReleasedKept = { starts: new Map(), overrides: new Set() }
-  const hold = (uid: string, at: Date): void => {
-    const starts = kept.starts.get(uid) ?? new Set<number>()
+  const kept: ReleasedKept = {
+    starts: new Map(),
+    fixed: new Map(),
+    spans: new Map(),
+    overrides: new Set(),
+  }
+  const hold = (uid: string, at: Date, into = kept.starts): void => {
+    const starts = into.get(uid) ?? new Set<number>()
     starts.add(at.getTime())
-    kept.starts.set(uid, starts)
+    into.set(uid, starts)
   }
   const uids = new Set<string>()
   for (const item of items) if (isListedMaster(item) && item.iCalUID) uids.add(item.iCalUID)
@@ -582,20 +598,28 @@ async function readReleasedKept(
         seriesId: events.seriesId,
         checkInSeriesId: checkIns.seriesId,
         startAt: events.startAt,
+        fixed: events.fixed,
+        endAt: events.endAt,
+        allDay: events.allDay,
       })
       .from(events)
       .leftJoin(checkIns, and(eq(checkIns.eventId, events.id), eq(checkIns.userId, events.userId)))
       .where(
         and(
           eq(events.userId, userId),
-          gt(events.startAt, now),
+          startsOrLastsPast(now),
           or(inArray(events.seriesId, chunk), inArray(checkIns.seriesId, chunk)),
         ),
       )
     for (const row of rows) {
       // A row in another series now is that series'; the `or` names one of the two ids.
       const uid = seriesUids.get((row.seriesId ?? row.checkInSeriesId)!)
-      if (uid !== undefined) hold(uid, row.startAt!)
+      if (uid === undefined) continue
+      hold(uid, row.startAt!)
+      if (!row.fixed) continue
+      const span = allDaySpan(row)
+      if (span === null) hold(uid, row.startAt!, kept.fixed)
+      else kept.spans.set(uid, [...(kept.spans.get(uid) ?? []), span])
     }
   }
   const masters = new Set(released.map((link) => `${link.calendarId}\u0000${link.googleEventId}`))
@@ -1203,6 +1227,20 @@ async function needsRelist(
 }
 
 /**
+ * A linked row's text, null unless the plan compares it (`holdsFields`): an RDATE
+ * occurrence's row, also under the etag a deselect gives its link (a donor's).
+ */
+function rdateText(
+  column: typeof events.title | typeof events.description | typeof events.location,
+) {
+  const isRdate = and(
+    eq(googleEventLinks.kind, 'override'),
+    inArray(googleEventLinks.etag, [RDATE_ETAG, DESELECTED_ETAG]),
+  )
+  return sql<string | null>`case when ${isRdate} then ${column} end`
+}
+
+/**
  * The rows the links `where` picks point at, each marked `editedSinceSync`.
  * Every join is on id AND user_id: a link never surfaces another person's row.
  * Both stamps say whether the person changed the row after the sync last wrote
@@ -1212,7 +1250,8 @@ async function needsRelist(
  * `released_at`, after the sync's last write; one made before #901 set
  * `updated_at` with it, so `updated_at >= released_at` marks it and the row's
  * stamp no longer tells: it reads as edited and is kept, as the #900 stopgap
- * kept it.
+ * kept it. A run that leaves an edited row as it is while writing its link
+ * keeps the mark for the next one (`beforeRowStamp`, #908).
  */
 async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
   const targets = await db
@@ -1223,6 +1262,9 @@ async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
       eventUpdatedAt: events.updatedAt,
       linkUpdatedAt: googleEventLinks.updatedAt,
       linkReleasedAt: googleEventLinks.releasedAt,
+      title: rdateText(events.title),
+      description: rdateText(events.description),
+      location: rdateText(events.location),
     })
     .from(googleEventLinks)
     .innerJoin(
@@ -1231,7 +1273,8 @@ async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
     )
     .where(where)
   return targets.map(({ eventUpdatedAt, linkUpdatedAt, linkReleasedAt, ...row }): TargetEvent => ({
-    ...(row as TargetEvent),
+    ...row,
+    checkedIn: row.checkedIn === true,
     editedSinceSync:
       eventUpdatedAt.getTime() > linkUpdatedAt.getTime() ||
       (donors && linkReleasedAt !== null && linkUpdatedAt >= linkReleasedAt),
@@ -1324,6 +1367,51 @@ function batchInstant(now: Date, lease: Date, leaseMs: number): SQL {
   return sql`(${now.toISOString()}::timestamptz + (now() - ${claimed.toISOString()}::timestamptz))`
 }
 
+/** The rows the batch may still rewrite or delete: the plan's `changeable` rule at its instant. */
+function changeableAt(now: Date, lease: Date, leaseMs: number) {
+  return [
+    eq(events.fixed, false),
+    eq(events.status, 'pending'),
+    gt(events.startAt, batchInstant(now, lease, leaseMs)),
+  ] as const
+}
+
+/** The rows the plan deletes. A checked-in row stays (#813), whatever the plan names. */
+function plannedDeletes(plan: SyncPlan) {
+  return [inArray(events.id, plan.eventDeletes), noCheckIn()] as const
+}
+
+/**
+ * The plan's event inserts, less the rebuilt rows whose reminder may already
+ * have gone out: those are written over the stored row (`keepRemindedRows`).
+ * A row the batch itself deletes or moves to another start is never such a row:
+ * the plan fills the start it leaves. That is judged by the batch's own guards,
+ * so a row they have come to spare since the plan's read (completed, fixed,
+ * started, edited) is still looked up, and gets no second row beside it. An
+ * update that keeps the start needs no rule: the plan holds that slot.
+ */
+async function splitReminded(
+  userId: string,
+  plan: SyncPlan,
+  now: Date,
+  lease: Date,
+  leaseMs: number,
+): Promise<RowSplit> {
+  if (plan.seriesClears.length === 0) return { kept: [], inserts: plan.eventInserts }
+  const movedIds = plan.eventUpdates.flatMap(({ id, fields }) => (fields.startAt ? [id] : []))
+  const leaving = and(
+    or(and(...plannedDeletes(plan)), inArray(events.id, movedIds)),
+    ...changeableAt(now, lease, leaseMs),
+    lte(events.updatedAt, now),
+  )!
+  const rebuilt = and(
+    eq(events.userId, userId),
+    inArray(events.seriesId, plan.seriesClears),
+    not(leaving),
+  )
+  return keepRemindedRows(plan.eventInserts, rebuilt, now)
+}
+
 /**
  * The run's one batch, in order. First the lease guard: the state UPDATE
  * matches only while this run still holds the lease, as a data-modifying CTE
@@ -1349,14 +1437,15 @@ function batchOf(
   leaseMs: number,
   /** Each linked series as the run read it: a series update writes only over its rule (#401 m5). */
   readSeries: ReadonlyMap<string, SeriesRule>,
+  /** The rebuilt rows written over the stored row at their start, so a reminder sent stays sent. */
+  kept: readonly KeptRow[],
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
-  // Upcoming at the batch's own instant, never at the run's `now` (#421).
-  const upcoming = gt(events.startAt, batchInstant(now, lease, leaseMs))
-  // The plan's `changeable` rule again, at that instant: one predicate for an
-  // event update and its link's detach, so the two never judge a row apart (#419).
-  const changeable = [eq(events.fixed, false), eq(events.status, 'pending'), upcoming] as const
+  // Upcoming at the batch's own instant, never at the run's `now` (#421): one
+  // predicate for an event update and its link's detach, so the two never judge
+  // a row apart (#419).
+  const changeable = changeableAt(now, lease, leaseMs)
   const guard = db.$with('guard').as(
     db
       .update(googleImportCalendars)
@@ -1471,12 +1560,34 @@ function batchOf(
   const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
   const cleared =
     plan.seriesClears.length > 0 ? inArray(events.seriesId, plan.seriesClears) : undefined
-  const removable = [eq(events.status, 'pending'), upcoming, eq(events.fixed, false), notLinked()]
+  const [free, pending, upcoming] = changeable
+  const removable = [pending, upcoming, free, notLinked()]
+  const spared = kept.map((row) => row.id)
   if (ended !== undefined || cleared !== undefined) {
     writes.push(
       db
         .delete(events)
-        .where(and(eq(events.userId, userId), or(ended, cleared), noCheckIn(), ...removable)),
+        .where(
+          and(
+            eq(events.userId, userId),
+            or(ended, cleared),
+            noCheckIn(),
+            ...removable,
+            ...(spared.length > 0 ? [notInArray(events.id, spared)] : []),
+          ),
+        ),
+    )
+  }
+  // Under the clear's own condition: a row that started, left the series, or was
+  // completed, fixed, linked or checked in since the plan's read stays as it is.
+  for (const { id, row } of kept) {
+    writes.push(
+      db
+        .update(events)
+        .set(rewrittenRow(row, now))
+        .where(
+          and(eq(events.id, id), eq(events.userId, userId), cleared, noCheckIn(), ...removable),
+        ),
     )
   }
   if (ended !== undefined) {
@@ -1492,12 +1603,10 @@ function batchOf(
       db.delete(events).where(
         and(
           eq(events.userId, userId),
-          inArray(events.id, plan.eventDeletes),
-          // A checked-in row stays (#813), whatever the plan names.
-          noCheckIn(),
-          eq(events.fixed, false),
-          eq(events.status, 'pending'),
-          upcoming,
+          ...plannedDeletes(plan),
+          ...changeable,
+          // Nor a row kept in place above: nothing else fills its start.
+          ...(spared.length > 0 ? [notInArray(events.id, spared)] : []),
           // Not edited after the run began (a move mid-run): judged by the run's
           // own `now`, the clock every sync stamp uses, not the database's.
           lte(events.updatedAt, now),
@@ -1663,7 +1772,7 @@ function batchOf(
         .insert(googleEventLinks)
         // Stamped with the run's `now`, as its rows are, so a later edit of a row shows (#733).
         .values(
-          rows.map((link) => ({
+          rows.map(({ keepsEdit, ...link }) => ({
             ...link,
             // Named on every row, so a link with none writes NULL, never `default` (#406).
             suppression: link.suppression ?? null,
@@ -1671,7 +1780,7 @@ function batchOf(
             exdates: [...link.exdates],
             userId,
             calendarId,
-            updatedAt: now,
+            updatedAt: keepsEdit ? beforeRowStamp(link.eventId!, userId, now) : now,
           })),
         )
         .onConflictDoUpdate({
@@ -1695,7 +1804,7 @@ function batchOf(
             icalUid: sql`coalesce(excluded.ical_uid, ${googleEventLinks.icalUid})`,
             // A release (a deleted series' link, #377) is never undone by a later write.
             releasedAt: sql`coalesce(excluded.released_at, ${googleEventLinks.releasedAt})`,
-            updatedAt: now,
+            updatedAt: sql`excluded.updated_at`,
           },
           // A stored link no longer active (detached by a deselect, or suppressed,
           // since the state read) keeps every column: the sync never writes it.
@@ -1807,6 +1916,17 @@ function standingSeries(seriesId: string, userId: string): SQL {
     eq(eventSeries.id, seriesId),
     eq(eventSeries.userId, userId),
   )})`
+}
+
+/**
+ * A link stamp just before its row's own (#908), so `readTargets` still reads
+ * the row as edited after the sync's last write. `now` once the row is gone.
+ */
+function beforeRowStamp(eventId: string, userId: string, now: Date): SQL {
+  return sql`coalesce((select ${events.updatedAt} - interval '1 millisecond' from ${events} where ${and(
+    eq(events.id, eventId),
+    eq(events.userId, userId),
+  )}), ${sql.param(now, googleEventLinks.updatedAt)})`
 }
 
 /**
@@ -1960,6 +2080,8 @@ async function run(
       series,
       donors: donated.donors,
       releasedKept: released.starts,
+      releasedFixed: released.fixed,
+      releasedSpans: released.spans,
       // Slot rows first, so a target they also hold keeps its mark (#901).
       events: new Map([
         ...held.map((row) => [row.id, row] as const),
@@ -2006,7 +2128,11 @@ async function run(
     }),
   )
   const generated = await at('generate', () => generate(planned, now))
-  const plan = await at('plan', async () => withGenerations(planned, generated))
+  const merged = await at('plan', async () => withGenerations(planned, generated))
+  const { kept, inserts } = await at('read', () =>
+    splitReminded(userId, merged, now, lease, leaseMs),
+  )
+  const plan = { ...merged, eventInserts: [...inserts] }
   // A list forced only by the backfill, the remap, a full adoption page or a
   // fallback master the delta brought back as a series keeps its prior token, so
   // the next run re-reads the delta since it: a change it holds is never lost to
@@ -2038,6 +2164,7 @@ async function run(
         },
         leaseMs,
         state.series,
+        kept,
       ),
     ),
   )

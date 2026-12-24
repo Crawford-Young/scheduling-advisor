@@ -158,6 +158,30 @@ describe('"All in series" with looser sharing', () => {
     expect((await seriesRow(seriesId)).details).toEqual(sent)
   })
 
+  it('a weekday with its own blocks keeps them, and a private session of it linked to Google its level', async () => {
+    const LINKED = HAND + 1
+    const SAME_WEEKDAY = OPENED + 1
+    const own = [note('w1', true), note('n1', false)]
+    const seriesId = await seedSeries({
+      series: { visibility: 'private', details: blocks(false, true) },
+      byHand: { [LINKED]: { details: own }, [SAME_WEEKDAY]: { details: own } },
+      linked: [LINKED, HAND],
+    })
+    await db
+      .update(eventSeries)
+      .set({ dayVariants: [{ weekday: weekdayOf(LINKED), details: own }] })
+      .where(eq(eventSeries.id, seriesId))
+
+    await saveAll(seriesId, { visibility: 'friends', details: blocks(true, true) })
+
+    expect(await sharesOn(seriesId, [LINKED, SAME_WEEKDAY, HAND, PLAIN])).toEqual({
+      [LINKED]: 'private location description w1',
+      [SAME_WEEKDAY]: 'friends location description w1',
+      [HAND]: 'private location description n1 n2',
+      [PLAIN]: ALL,
+    })
+  })
+
   it('leaves past and completed sessions as they were', async () => {
     const seriesId = await seedSeries()
     const before = [await sessionOn(seriesId, PAST), await sessionOn(seriesId, PAST_DONE)]

@@ -350,7 +350,7 @@ function ProposeActionResult({
         return 'done'
       }}
       onDeny={(reason: string) => {
-        append?.({ role: 'user', content: denyLine(summary, reason) })
+        append?.({ role: 'user', content: denyLine(summary, reason), reason })
       }}
     />
   )

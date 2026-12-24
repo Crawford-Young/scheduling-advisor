@@ -59,3 +59,27 @@ describe('MeLoading', () => {
     expect(gear?.compareDocumentPosition(account as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 })
+
+describe('MeLoading profile card', () => {
+  it('draws the avatar and the friend counts inside one card, the rest flat', () => {
+    const { container } = render(<MeLoading />)
+    const card = container
+      .querySelector('.size-12.rounded-full')!
+      .closest('.bg-card.border-border.rounded-xl.border')
+    expect(card).not.toBeNull()
+    expect(card).toHaveClass('p-4', 'sm:p-6')
+    expect(card!.querySelector('.h-11')).not.toBeNull()
+    expect(card!.querySelector('.h-15, .h-12, [data-skeleton="gear"]')).toBeNull()
+  })
+
+  it('draws every placeholder in the card a step lighter than the card, so it shows', () => {
+    const { container } = render(<MeLoading />)
+    const card = container.querySelector('.size-12.rounded-full')!.closest('.bg-card')!
+    const placeholders = card.querySelectorAll('.rounded-md, .rounded-full')
+    expect(placeholders).toHaveLength(5)
+    for (const placeholder of placeholders) {
+      expect(placeholder).toHaveClass('bg-surface-raised')
+      expect(placeholder).not.toHaveClass('bg-surface')
+    }
+  })
+})

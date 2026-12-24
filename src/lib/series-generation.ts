@@ -28,7 +28,8 @@ const LAST_ORDINAL = -1
 const BISECT = 2
 
 // Sliding-window horizon: how far past `now` a generation sweep fans a series
-// out.
+// out. Raising it closes Undo early for merges still open at that release: their
+// mark is worked out again with this value (`src/lib/series-merge.ts`), not stored.
 export const HORIZON_WEEKS = 8
 
 // Zone used when a series has no `timeZone` — recurrence wall-clock is read as

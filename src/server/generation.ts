@@ -16,7 +16,12 @@ import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { mergeRoots } from '@/lib/series-merge'
 import { hasCheckIn } from '@/server/check-in-kept'
-import { importedSkipSlots, keptInstanceStarts } from '@/server/google-import/skip-slots'
+import {
+  importedAllDaySpans,
+  importedFixedRows,
+  importedSkipSlots,
+  keptInstanceStarts,
+} from '@/server/google-import/skip-slots'
 import { writeGuardedGenerations, type GuardedWrite } from '@/server/guarded-generation'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
@@ -125,12 +130,15 @@ export interface GenerationOptions {
    * instant, so no second occurrence lands on it, and, unless it is kept as
    * fixed, holds no day, as a kept linked row does.
    *
-   * `keptStartAtMs` (#416): the instants, as epoch milliseconds, of the rows
-   * that DELETE keeps for a reason the read here cannot see. A rule edit keeps
-   * every event a Google link points at (`linkedStartsAfter`,
+   * `keptStartAtMs` (#416): the instants, as epoch milliseconds, taken for a
+   * reason the read here cannot see. A rule edit's DELETE keeps every event a
+   * Google link points at (`linkedStartsAfter`,
    * src/server/google-import/skip-slots.ts), and so does a sync's series clear
-   * (`keptStartAtMs` in src/server/google-import/plan.ts, #475). Each still takes its own instant,
-   * so no new occurrence lands on it, and holds no day.
+   * (`keptStartAtMs` in src/server/google-import/plan.ts, #475). Both add the
+   * off-rule rows an adoption kept outside the series (#904), and a rule edit
+   * what an ended copy of the meeting still fills (#900, `keptInstanceStarts`),
+   * which a sync has in `skipStartAtMs`. No new occurrence lands on one, and
+   * from here none holds a day.
    */
   readonly replacing?: {
     readonly after: Date
@@ -141,7 +149,12 @@ export interface GenerationOptions {
    * An imported series' slots Google does not hold (cybond-specs#44): its
    * EXDATEs and the original slots of its cancelled and overridden instances,
    * as epoch milliseconds. A slot exactly on one gets no occurrence. Read from
-   * `google_event_links` by `importedSkipSlots` for the sweep, and by the sync.
+   * `google_event_links` by `importedSkipSlots` for the sweep and a rule edit,
+   * and by the sync. A caller with no `replacing` adds its kept starts here: the
+   * sweep those of `keptInstanceStarts` (#900, #904), a sync's new series its
+   * `keptStartAtMs`. `importedSkipSlots` also has the original slots of detached
+   * `instance` links (#898) and what an ended copy of the meeting kept (#900):
+   * its overrides' original slots and the starts of its timed fixed rows.
    */
   readonly skipStartAtMs?: ReadonlySet<number>
   /**
@@ -149,8 +162,11 @@ export interface GenerationOptions {
    * `localDayKeys` keys (`skippedDays`), of the slots Google does not hold. A
    * slot on one gets no occurrence whatever its time, so a new time never
    * fills a day Google skips, nor stands beside an override on its original
-   * day. A rule edit's rebuild and the sweep pass both (#569); the sync, which
-   * writes the series from Google, passes `skipStartAtMs` alone.
+   * day. A rule edit's rebuild and the sweep pass both (#569), from every slot
+   * of `importedSkipSlots`, so those of detached `instance` links and of an
+   * ended copy hold their whole day too. The sync writes the series from Google,
+   * so its own slots hold instants alone: it passes only the days of the timed
+   * fixed rows an ended series of the meeting left (#898).
    */
   readonly skipLocalDays?: ReadonlySet<string>
   /**
@@ -160,6 +176,13 @@ export interface GenerationOptions {
    * (cybond-specs#58).
    */
   readonly keptSlotStarts?: readonly KeptSlotStart[]
+  /**
+   * The spans of the fixed all-day rows an ended copy of the meeting left (#898),
+   * out of this series, so the read here cannot see them: held as the series' own
+   * are, by the instants inside. From `importedAllDaySpans` for the sweep and a
+   * rule edit, and from the sync's own read.
+   */
+  readonly keptAllDaySpans?: readonly KeptSpan[]
   /**
    * A weekday-scoped rule edit (cybond-specs#46): only this weekday's days
    * (0 = Sunday, in the series' zone) are planned; the rest keep their rows.
@@ -279,7 +302,7 @@ function planFromRows(
     if (row.allDay) keptStartAts.push(startAt)
     else keptSlotStarts.push(keptSlotStart(series, row, startAt))
   }
-  const keptAllDaySpans: KeptSpan[] = []
+  const keptAllDaySpans: KeptSpan[] = [...(options.keptAllDaySpans ?? [])]
   for (const row of existingRows) {
     if (row.startAt === null) continue
     if (
@@ -455,10 +478,12 @@ export async function generateEvents(
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
-  const [windowRows, skipSlots, kept] = await Promise.all([
+  const fixedRows = importedFixedRows(userId)
+  const [windowRows, skipSlots, kept, spans] = await Promise.all([
     seriesWindowRows(userId, window, mergeRoots(rows)),
-    importedSkipSlots(userId),
+    importedSkipSlots(userId, fixedRows),
     keptInstanceStarts(userId),
+    importedAllDaySpans(fixedRows),
   ])
 
   const writes: GuardedWrite[] = []
@@ -468,6 +493,7 @@ export async function generateEvents(
     const options: GenerationOptions = {
       skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
       skipLocalDays: skippedDays(series.timeZone, slots),
+      keptAllDaySpans: spans.get(series.id),
     }
     const plan = planFromRows(series, window, options, windowRows.get(series.id) ?? [], undefined)
     if (changesNothing(series, plan)) continue

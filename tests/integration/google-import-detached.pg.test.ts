@@ -41,7 +41,7 @@ import {
 } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
 import { setImportCalendarSelected } from '@/server/google-import/manage'
-import { importedSkipSlots } from '@/server/google-import/skip-slots'
+import { importedFixedRows, importedSkipSlots } from '@/server/google-import/skip-slots'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -496,14 +496,14 @@ describe('the sweep and a rule edit agree on a detached master’s series (#482)
 
   it('skips only a standing override’s slot for a detached master', async () => {
     const { id } = await seedSweep(SWEEPER, 'skip-detached', 'detached')
-    expect((await importedSkipSlots(SWEEPER)).get(id)).toEqual(
+    expect((await importedSkipSlots(SWEEPER, importedFixedRows(SWEEPER))).get(id)).toEqual(
       new Set([SWEEP_OVERRIDE_SLOT.getTime()]),
     )
   })
 
   it('skips every slot Google does not hold for an active master, as before', async () => {
     const { id } = await seedSweep(SWEEPER, 'skip-active', 'active')
-    expect((await importedSkipSlots(SWEEPER)).get(id)).toEqual(
+    expect((await importedSkipSlots(SWEEPER, importedFixedRows(SWEEPER))).get(id)).toEqual(
       new Set([
         SWEEP_EXDATE.getTime(),
         SWEEP_CANCELLED.getTime(),

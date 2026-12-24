@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { axe } from 'jest-axe'
 import { EventProposalCard } from './event-proposal-card'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import { localDayRange } from '@/lib/chat/day-range'
@@ -418,14 +418,14 @@ describe('EventProposalCard', () => {
     expect(screen.getByRole('button', { name: 'Deny: Standup' })).toBeInTheDocument()
   })
 
-  it('gives Confirm and Deny a 40px hit area without growing their 32px circles', () => {
+  it('gives Confirm and Deny a 44px hit area without growing their 32px circles', () => {
     render(<EventProposalCard {...baseProps()} />)
     for (const name of ['Confirm: Standup', 'Deny: Standup']) {
       const button = screen.getByRole('button', { name })
-      expect(button).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+      expect(button).toHaveClass('h-8', 'w-8', ...HIT_AREA_44_CLASS.split(' '))
     }
-    // 8px apart, so the two 4px overhangs meet without overlapping.
-    expect(screen.getByRole('button', { name: 'Deny: Standup' }).parentElement).toHaveClass('gap-2')
+    // 12px apart, so the two 6px overhangs meet without overlapping.
+    expect(screen.getByRole('button', { name: 'Deny: Standup' }).parentElement).toHaveClass('gap-3')
   })
 
   it('marks an added proposal in the accent-subtle tone and a declined one in the destructive text tone', async () => {
@@ -577,6 +577,7 @@ describe('EventProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Standup — 2026-06-02 09:00–10:00 reason: wrong slot',
+      reason: 'wrong slot',
     })
     expect(props.onDenied).toHaveBeenCalledWith('wrong slot')
     expect(screen.getByText(/declined/i)).toBeInTheDocument()
@@ -591,6 +592,7 @@ describe('EventProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Standup — 2026-06-02 09:00–10:00',
+      reason: '',
     })
     expect(props.onDenied).toHaveBeenCalledWith('')
   })
@@ -603,6 +605,7 @@ describe('EventProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Standup — 2026-06-02 09:00–10:00 (recurring)',
+      reason: '',
     })
   })
 
@@ -948,6 +951,93 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
       },
     })
     expect(seeds[0]!.startAt.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+  })
+
+  // The tool refuses these in the viewer zone the server knows (the tz cookie);
+  // a browser in another zone still never sends a create that fails every time.
+  describe('a one-off time the spring change skips (2027-03-14 in New York)', () => {
+    function renderSkipped(start: string, end: string) {
+      const props = { ...baseProps(), date: '2027-03-14', dayRange: localDayRange('2027-03-14') }
+      render(<EventProposalCard {...props} start={start} end={end} />)
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      return props
+    }
+
+    beforeEach(() => {
+      createEventMock.mockReset()
+      createEventMock.mockResolvedValue({
+        data: { id: 'event-1', title: 'Standup' },
+      } as CreateEventResult)
+    })
+
+    it('says the start does not exist, creates nothing and offers no Confirm or Retry', async () => {
+      const props = renderSkipped('02:30', '03:30')
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        "02:30 doesn't exist on 2027-03-14 because the clocks change that night. " +
+          'Deny this and ask Cy for another time.',
+      )
+      expect(createEventMock).not.toHaveBeenCalled()
+      expect(props.onConfirmed).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: /confirm/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /deny/i })).toBeInTheDocument()
+    })
+
+    it('moves focus to Deny when Confirm goes away', async () => {
+      renderSkipped('02:30', '03:30')
+      await screen.findByRole('alert')
+      expect(screen.getByRole('button', { name: /deny/i })).toHaveFocus()
+    })
+
+    it('has no axe violations once the skipped time is said', async () => {
+      const props = { ...baseProps(), date: '2027-03-14', dayRange: localDayRange('2027-03-14') }
+      render(
+        <main>
+          <EventProposalCard {...props} start="02:30" end="03:30" />
+        </main>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await screen.findByRole('alert')
+      expect(await axe(document.body)).toHaveNoViolations()
+    })
+
+    it('names an end in the skipped hour', async () => {
+      renderSkipped('01:30', '02:30')
+      expect(await screen.findByRole('alert')).toHaveTextContent(/^02:30 doesn't exist/)
+      expect(createEventMock).not.toHaveBeenCalled()
+    })
+
+    it('still creates a one-off either side of the gap', async () => {
+      renderSkipped('01:00', '03:00')
+      await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    })
+  })
+
+  describe.each(['UTC', 'America/New_York'])('a one-off ending at midnight (%s)', (zone) => {
+    // The outer describe restores the original zone after every test.
+    beforeEach(() => {
+      process.env['TZ'] = zone
+      createEventMock.mockReset()
+      createEventMock.mockResolvedValue({
+        data: { id: 'event-1', title: 'Standup' },
+      } as CreateEventResult)
+    })
+    afterEach(() => {
+      process.env['TZ'] = 'America/New_York'
+    })
+
+    it('creates 23:00 to 24:00, ending at the next midnight', async () => {
+      render(<EventProposalCard {...baseProps()} start="23:00" end="24:00" />)
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await screen.findByText('Added')
+      expect(createEventMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startAt: new Date(2026, 5, 2, 23, 0).toISOString(),
+          endAt: new Date(2026, 5, 3, 0, 0).toISOString(),
+        }),
+      )
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
   })
 
   describe('a gap that ends the day (Nuuk, 23:15 on Sat 2026-03-28)', () => {

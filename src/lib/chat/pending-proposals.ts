@@ -28,7 +28,17 @@ const pendingProposalSchema = z.object({
   details: detailBlocksSchema.optional(),
   color: z.string().nullable().optional(),
   templateName: z.string().optional(),
+  unfinished: z.boolean().optional(),
+  questionId: z.string().optional(),
 })
+
+/** A card carried to /chat. One without the mark (an older hand-off) counts as answered. */
+export interface CarriedProposal extends EventProposal {
+  /** Its reply was still coming: if that fails, a Retry draws the card again. */
+  readonly unfinished?: boolean
+  /** The id of the user turn whose reply drew it. */
+  readonly questionId?: string
+}
 
 const pendingProposalsSchema = z.array(pendingProposalSchema).readonly()
 
@@ -39,7 +49,7 @@ function storageKey(conversationId: string): string {
 /** Serialize unresolved proposals for `conversationId`. No-op under SSR or when empty. */
 export function writePendingProposals(
   conversationId: string,
-  proposals: readonly EventProposal[],
+  proposals: readonly CarriedProposal[],
 ): void {
   if (typeof window === 'undefined') return
   if (proposals.length === 0) return
@@ -47,7 +57,7 @@ export function writePendingProposals(
 }
 
 /** Read the carried proposals for `conversationId`. Returns [] under SSR, absent key, or invalid data. Does NOT delete. */
-export function readPendingProposals(conversationId: string): readonly EventProposal[] {
+export function readPendingProposals(conversationId: string): readonly CarriedProposal[] {
   if (typeof window === 'undefined') return []
   const raw = window.sessionStorage.getItem(storageKey(conversationId))
   if (raw === null) return []

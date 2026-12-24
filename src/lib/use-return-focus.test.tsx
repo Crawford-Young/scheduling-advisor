@@ -40,8 +40,7 @@ describe('useReturnFocus', () => {
     expect(close(result.current).defaultPrevented).toBe(false)
   })
 
-  // A dialog whose content takes no onCloseAutoFocus (the library FormDialog)
-  // is refocused from code once it has closed.
+  // The calendar's questions can end with no dialog open, so it hands focus back itself.
   it('restores focus to the remembered opener without a close event, once', () => {
     render(<button type="button">restored</button>)
     const opener = screen.getByRole('button', { name: 'restored' })

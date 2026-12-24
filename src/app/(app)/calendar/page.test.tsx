@@ -991,6 +991,7 @@ describe('CalendarPage', () => {
       })
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(promptProps()).toEqual({
+        userId: 'user-1',
         timeZone: 'America/New_York',
         events: [
           { start: '2026-12-07T14:00:00.000Z', end: '2026-12-07T15:00:00.000Z' },

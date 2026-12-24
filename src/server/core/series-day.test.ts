@@ -29,6 +29,8 @@ vi.mock('@/server/google-import/skip-slots', async () => {
   const { sql } = await import('drizzle-orm')
   return {
     importedSkipSlots: vi.fn(async () => new Map()),
+    importedFixedRows: vi.fn(async () => []),
+    importedAllDaySpans: vi.fn(async () => new Map()),
     linkedStartsAfter: vi.fn(async () => new Set()),
     notLinked: () => sql.raw('not linked'),
     linked: () => sql.raw('linked'),
@@ -107,9 +109,6 @@ const ON_WEEKDAY = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
 /** The rows of the edited time of that weekday (cybond-specs#58). */
 const IN_SLOTS = '"events"."series_slot" in (?)'
 const ON_WEEKDAY_SLOTS = `(${ON_WEEKDAY} and ${IN_SLOTS})`
-/** A series' future pending rows. */
-const UPCOMING =
-  '("events"."series_id" = ? and "events"."user_id" = ? and "events"."status" = ? and "events"."start_at" > ?)'
 const AT_WEEKDAY_SLOT = `(${ON_WEEKDAY} and "events"."series_slot" = ?)`
 /** The edited row, or a future pending row on its weekday in the series' zone. */
 const DAY_TARGETS = [
@@ -529,6 +528,24 @@ describe('updateSeriesDayFor: a time change', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
+  it('locks the upcoming rows of every weekday in id order before it removes that weekday’s', async () => {
+    vi.mocked(planSeriesGeneration).mockResolvedValue({
+      rows: [{ userId: USER, title: 'Gym', startAt: new Date('2026-01-19T09:00:00.000Z') }],
+      generatedThrough: PLANNED_MARK,
+    })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+    const check = proxy.calls.find((call) => call.sql.startsWith('select 1 / (count(*)'))!
+    const [columns, locked] = shape(check.sql).split(' from "events" where ')
+    // Which rows count is read on the row as locked, not in the WHERE that picks them.
+    expect(columns).toContain(` and ${ON_WEEKDAY_SLOTS}) as "changed"`)
+    expect(locked).not.toContain('extract(dow')
+    expect(locked).toMatch(/ order by "events"\."id" asc for update\) "standing"$/)
+    const deleted = writes().find((call) => call.sql.startsWith('delete'))!
+    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY_SLOTS}`)
+  })
+
   it('a new length is the wall-clock minutes from the new start', async () => {
     await updateSeriesDayFor(USER, {
       eventId: EVENT,
@@ -702,9 +719,10 @@ describe('updateSeriesDayFor: a time change', () => {
       startAt: new Date(at),
       endAt: new Date(Date.parse(at) + SLOT_MS),
     }))
-    /** The edited row's own UPDATE: its new times, the reminder re-armed, then the fill. */
+    /** The edited row's own UPDATE: its new times, the reminder re-armed if the start changed, then the fill. */
     const EDITED_UPDATE = [
-      'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" = ?,',
+      'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" =',
+      ' case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end,',
       ' "updated_at" = ? where ("events"."id" = ? and "events"."user_id" = ?',
       ' and "events"."series_id" = ?)',
     ].join('')
@@ -727,12 +745,10 @@ describe('updateSeriesDayFor: a time change', () => {
       const removable = shape(deleted.sql)
         .slice('delete from "events" where '.length)
         .replace(` and ${ON_WEEKDAY_SLOTS}`, '')
-        // The read names the edited time next to the upcoming condition instead.
-        .replace(UPCOMING, `${UPCOMING} and ${IN_SLOTS}`)
       expect(removable).toContain('"events"."fixed" = ?')
       expect(removable).toContain('not linked')
       expect(removable).toContain('not exists (select')
-      expect(shape(read().sql)).toContain(`${removable} or ${EDITED_ROW}`)
+      expect(shape(read().sql)).toContain(`(${removable} and ${IN_SLOTS}) or ${EDITED_ROW}`)
       expect(read().params.slice(-3)).toEqual([EVENT, USER, SERIES])
     })
 
@@ -785,7 +801,7 @@ describe('updateSeriesDayFor: a time change', () => {
         'Legs',
         MOVED.startAt,
         MOVED.endAt,
-        null,
+        new Date(MOVED.startAt),
         NOW.toISOString(),
         EVENT,
         USER,

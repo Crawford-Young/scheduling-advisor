@@ -13,6 +13,7 @@ import {
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
+import { useBackCloses } from '@/lib/use-back-closes'
 
 /**
  * "This event", "Every <Weekday>, <time>" (this one and the series' upcoming
@@ -107,6 +108,9 @@ export function useSeriesScope(): SeriesScopeAsk {
   }, [])
 
   React.useEffect(() => () => resolveRef.current?.(null), [])
+
+  // The browser's Back answers as Cancel does (#799).
+  useBackCloses(open, () => settle(null))
 
   const dialog = (
     <AlertDialog open={open} onOpenChange={(next) => !next && settle(null)}>

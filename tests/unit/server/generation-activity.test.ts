@@ -11,6 +11,8 @@ vi.mock('@/server/guarded-generation', () => ({ writeGuardedGenerations: m.write
 // It builds a query of its own, which would take one of the reads below.
 vi.mock('@/server/check-in-kept', () => ({ hasCheckIn: () => 'hasCheckIn' }))
 vi.mock('@/server/google-import/skip-slots', () => ({
+  importedAllDaySpans: async () => new Map(),
+  importedFixedRows: vi.fn(async () => []),
   importedSkipSlots: async () => new Map(),
   keptInstanceStarts: async () => new Map(),
 }))

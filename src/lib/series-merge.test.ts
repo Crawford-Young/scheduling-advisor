@@ -9,9 +9,11 @@ import {
   mergeRefusals,
   mergedSlotFor,
   mergedTargetMatches,
+  mergeMark,
   planMergeUndo,
   planSeriesMerge,
   suggestedMergeName,
+  type MergeMarkRow,
   type MergeSourceRow,
 } from './series-merge'
 
@@ -532,6 +534,23 @@ describe('mergedTargetMatches', () => {
     )
     expect(stored).not.toEqual([])
     expect(mergedTargetMatches({ ...row, dayVariants: stored }, target)).toBe(true)
+  })
+})
+
+describe('mergeMark', () => {
+  const HORIZON = new Date('2026-04-27T12:00:00.000Z')
+  const AHEAD = new Date('2026-05-20T00:00:00.000Z')
+  const row = (until: Date | null, generatedThrough: Date | null): MergeMarkRow => ({
+    until,
+    generatedThrough,
+  })
+
+  it.each([
+    ['eight weeks on, a source behind it', [row(null, NOW), row(null, null)], HORIZON],
+    ['the furthest source’s own mark', [row(null, NOW), row(null, AHEAD)], AHEAD],
+    ['the last end when each source ends before', [row(NOW, NOW), row(EARLIER, NOW)], NOW],
+  ])('is %s', (_name, rows, mark) => {
+    expect(mergeMark(rows, NOW)).toEqual(mark)
   })
 })
 

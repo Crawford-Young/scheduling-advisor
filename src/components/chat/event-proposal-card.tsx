@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, TriangleAlert, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { createEvent } from '@/server/actions/events'
@@ -10,6 +11,7 @@ import type { DayRange } from '@/lib/chat/day-range'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
+import { skippedProposalTime } from '@/lib/chat/proposal-date'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
 import { localEndOfDay } from '@/lib/local-end-of-day'
@@ -36,6 +38,8 @@ export type { RecurrenceFrequency }
 export interface ChatAppendMessage {
   readonly role: 'user'
   readonly content: string
+  /** What the person typed on a declined card, as `content` also quotes it. */
+  readonly reason?: string
 }
 
 // Smallest run of consecutive weekdays rendered as a "First–Last" range rather
@@ -280,7 +284,10 @@ export function EventProposalCard({
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
+  // A one-off time the spring change skips in this browser's zone: a create would land at the wrong time.
+  const [skippedTime, setSkippedTime] = React.useState<string | null>(null)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
+  const denyRef = React.useRef<HTMLButtonElement>(null)
   // Every line this card sends names the proposal (cybond-specs#52).
   const summary = eventCardSummary({ title, date, start, end, recurring: Boolean(recurrence) })
 
@@ -298,6 +305,12 @@ export function EventProposalCard({
   )
 
   async function handleConfirm(): Promise<void> {
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const skipped = skippedProposalTime(browserZone, { date, start, end, recurrence })
+    if (skipped !== null) {
+      setSkippedTime(skipped)
+      return
+    }
     setSubmitting(true)
     const anchorStart = localDateTime(date, start)
     const anchorEnd = localDateTime(date, end)
@@ -360,6 +373,8 @@ export function EventProposalCard({
     )
   }
 
+  const confirm = useTrackedSave(handleConfirm)
+
   function handleDenyClick(): void {
     setState('denying')
   }
@@ -371,7 +386,7 @@ export function EventProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: denyLine(summary, reason) })
+    append?.({ role: 'user', content: denyLine(summary, reason), reason })
     onDenied(reason)
   }
 
@@ -402,6 +417,11 @@ export function EventProposalCard({
     if (overlapDismissed) confirmRef.current?.focus()
   }, [overlapDismissed])
 
+  // A skipped time unmounts the Confirm button just pressed; hand focus to Deny.
+  React.useEffect(() => {
+    if (skippedTime !== null) denyRef.current?.focus()
+  }, [skippedTime])
+
   return (
     <Card className="shadow-sm">
       <CardContent className="pt-4">
@@ -419,14 +439,14 @@ export function EventProposalCard({
           </div>
 
           {showActions ? (
-            <div className="flex shrink-0 items-center gap-2">
-              {!checkingDay && !warnFixed && (
+            <div className="flex shrink-0 items-center gap-3">
+              {!checkingDay && !warnFixed && skippedTime === null && (
                 <Button
                   ref={confirmRef}
                   variant="ghost"
                   size="icon"
                   aria-label={`Confirm: ${title}`}
-                  onClick={handleConfirm}
+                  onClick={confirm}
                   disabled={submitting}
                   className={CONFIRM_BUTTON_CLASS}
                 >
@@ -434,6 +454,7 @@ export function EventProposalCard({
                 </Button>
               )}
               <Button
+                ref={denyRef}
                 variant="ghost"
                 size="icon"
                 aria-label={`Deny: ${title}`}
@@ -457,7 +478,7 @@ export function EventProposalCard({
               variant="outline"
               size="sm"
               aria-label="Retry"
-              onClick={handleConfirm}
+              onClick={confirm}
               disabled={submitting}
               className="shrink-0"
             >
@@ -496,6 +517,12 @@ export function EventProposalCard({
         </div>
 
         {preview && <div className="mt-3">{preview}</div>}
+
+        {showActions && skippedTime !== null && (
+          <p role="alert" className="text-destructive-text mt-2 text-sm">
+            {`${skippedTime} doesn't exist on ${date} because the clocks change that night. Deny this and ask Cy for another time.`}
+          </p>
+        )}
 
         {state === 'error' && (
           <p role="alert" className="text-destructive-text mt-2 text-sm">

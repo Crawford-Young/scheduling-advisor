@@ -63,12 +63,14 @@ describe('createActivityNoter', () => {
 })
 
 describe('notingActivity', () => {
+  const resetUsedTokens = vi.fn<(identifier: string) => Promise<void>>()
+
   it('answers as the limiter does, once the activity is noted too', async () => {
     let noted: () => void = () => {}
     const note = vi.fn(() => new Promise<void>((resolve) => (noted = resolve)))
     const limit = vi.fn().mockResolvedValue({ success: false, reason: 'cacheBlock' })
     const settled = vi.fn()
-    const answer = notingActivity({ limit }, note).limit('user-1')
+    const answer = notingActivity({ limit, resetUsedTokens }, note).limit('user-1')
     void answer.then(settled)
 
     // Both start at once: the note adds no wait of its own.
@@ -83,7 +85,16 @@ describe('notingActivity', () => {
   it('passes a limiter failure through to the guard', async () => {
     const limit = vi.fn().mockRejectedValue(new Error('down'))
     await expect(
-      notingActivity({ limit }, () => Promise.resolve()).limit('user-1'),
+      notingActivity({ limit, resetUsedTokens }, () => Promise.resolve()).limit('user-1'),
     ).rejects.toThrow('down')
+  })
+
+  // A reset clears a person's keys; nobody is active because of it.
+  it('resets a key as the limiter does, and notes nothing', async () => {
+    const note = vi.fn(() => Promise.resolve())
+    const reset = vi.fn((identifier: string) => Promise.reject(new Error(`no ${identifier}`)))
+    const limiter = notingActivity({ limit: vi.fn(), resetUsedTokens: reset }, note)
+    await expect(limiter.resetUsedTokens('user-1')).rejects.toThrow('no user-1')
+    expect(note).not.toHaveBeenCalled()
   })
 })

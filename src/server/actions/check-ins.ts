@@ -1,13 +1,14 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
+import { currentSeriesId, lockSeriesOfEvents } from '@/server/check-in-writes'
 import { progressUpcomingSessions, type RouteResults } from '@/server/session-progression'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import {
@@ -125,8 +126,9 @@ async function readPrevious(userId: string, eventId: string): Promise<RouteResul
 
 /**
  * Saves the caller's check-in for one of their own sessions: one row per event,
- * a later save updates it (createdAt kept). The event's series and start time
- * are copied onto the row so the weekly measure survives the event's deletion.
+ * a later save updates it (createdAt kept). The event's start time, and the
+ * series it is in when the row is written, are copied onto the row so the weekly
+ * measure survives the event's deletion.
  * The event becomes `completed` when any item was done or partly done, and
  * `pending` when every item was skipped.
  */
@@ -166,7 +168,6 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   const now = new Date()
   const status = results.some((r) => r.status !== 'skipped') ? 'completed' : 'pending'
   const fields = {
-    seriesId: event.seriesId,
     routeId: route.id,
     occurredAt: event.startAt,
     results,
@@ -191,16 +192,27 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   }
   let failed = false
   try {
-    const written = await db
-      .insert(checkIns)
-      .values({ userId, eventId, ...fields, createdAt: now, updatedAt: now })
-      .onConflictDoUpdate({
-        target: checkIns.eventId,
-        set: { ...fields, updatedAt: now },
-        // Belt and braces: the event read already proved ownership.
-        setWhere: eq(checkIns.userId, userId),
-      })
-      .returning({ id: checkIns.id })
+    // The series is locked before the insert locks the event: Undo's order.
+    const [, written] = await db.batch([
+      lockSeriesOfEvents(userId, [eventId]),
+      db
+        .insert(checkIns)
+        .values({
+          userId,
+          eventId,
+          seriesId: currentSeriesId(userId, eventId),
+          ...fields,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: checkIns.eventId,
+          set: { seriesId: sql.raw('excluded.series_id'), ...fields, updatedAt: now },
+          // Belt and braces: the event read already proved ownership.
+          setWhere: eq(checkIns.userId, userId),
+        })
+        .returning({ id: checkIns.id }),
+    ])
     if (written.length === 0) return { error: SAVE_FAILED }
 
     await db

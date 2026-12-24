@@ -13,7 +13,7 @@ export function TargetCard({ target }: TargetCardProps): React.JSX.Element {
   return (
     <article aria-labelledby={headingId} className="bg-card space-y-3 rounded-lg border p-4">
       <div className="space-y-1">
-        <h2 id={headingId} className="text-base font-semibold">
+        <h2 id={headingId} className="text-base font-semibold wrap-anywhere">
           {target.label}
         </h2>
         <GoalStatusLine

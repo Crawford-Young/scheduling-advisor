@@ -30,7 +30,7 @@ vi.mock('@/lib/ui', () => ({
         data-resync-token={String(props.resyncToken ?? '')}
         data-hour-start={String(props.hourStart ?? '')}
         data-hour-count={String(props.hourCount ?? '')}
-        data-use24h={String('use24h' in props)}
+        data-use24h={String(props.use24h ?? false)}
         data-has-event-edit={String('onEventEdit' in props)}
         data-has-event-delete={String('onEventDelete' in props)}
         data-has-event-toggle-complete={String('onEventToggleComplete' in props)}
@@ -311,7 +311,13 @@ describe('ProfileWeekView', () => {
     expect(scroller?.contains(guard)).toBe(true)
   })
 
-  it('does not thread use24h (viewer default)', () => {
+  it("draws times in the viewer's 24-hour preference", () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" use24h />)
+
+    expect(screen.getByTestId('week-calendar-view')).toHaveAttribute('data-use24h', 'true')
+  })
+
+  it('draws 12-hour times by default', () => {
     render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     expect(screen.getByTestId('week-calendar-view')).toHaveAttribute('data-use24h', 'false')

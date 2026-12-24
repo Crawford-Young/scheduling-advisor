@@ -1,8 +1,10 @@
-import { isValidElement } from 'react'
+import { isValidElement, useState } from 'react'
 import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
+import { STARTER_PROMPTS } from './starter-prompts'
 import { APICallError, type UIMessage } from 'ai'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
@@ -32,7 +34,8 @@ vi.mock('@/lib/login-callback', async (importOriginal) => ({
   redirectToLogin: redirectToLoginMock,
 }))
 
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
   Textarea: ({
     value,
     onChange,
@@ -117,6 +120,118 @@ function tokens(element: Element): string[] {
 }
 
 describe('ChatMessagesPanel', () => {
+  describe('starter prompts', () => {
+    const handleSubmit = vi.fn()
+    const append = vi.fn()
+
+    beforeEach(() => {
+      handleSubmit.mockClear()
+      append.mockClear()
+    })
+
+    /** The panel with a live composer, as ChatSurface holds it. */
+    function Harness({
+      initialInput = '',
+      ...overrides
+    }: Partial<React.ComponentProps<typeof ChatMessagesPanel>> & {
+      readonly initialInput?: string
+    }): React.JSX.Element {
+      const [input, setInput] = useState(initialInput)
+      return (
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          input={input}
+          setInput={setInput}
+          handleSubmit={handleSubmit}
+          append={append}
+          showStarters
+          {...overrides}
+        />
+      )
+    }
+
+    function starters(): readonly (string | null)[] {
+      return STARTER_PROMPTS.map((name) => screen.queryByRole('button', { name })).map(
+        (button) => button?.textContent ?? null,
+      )
+    }
+
+    const NONE = STARTER_PROMPTS.map(() => null)
+
+    it('offers three short prompts under the greeting, each a 44px button that wraps', () => {
+      render(<Harness />)
+      expect(STARTER_PROMPTS).toHaveLength(3)
+      expect(starters()).toEqual(STARTER_PROMPTS)
+      const group = screen.getByRole('group', { name: 'Things to ask Cy' })
+      expect(group).toHaveClass('flex-wrap')
+      for (const button of within(group).getAllByRole('button')) {
+        expect(button).toHaveAttribute('type', 'button')
+        expect(button).toHaveClass('min-h-11')
+      }
+      expect(screen.getByText('Ask me anything about your schedule.')).toBeInTheDocument()
+    })
+
+    it('puts a pressed prompt in the composer and focuses it, sending nothing', async () => {
+      const user = userEvent.setup()
+      render(<Harness />)
+      await user.click(screen.getByRole('button', { name: STARTER_PROMPTS[1] }))
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      expect(composer).toHaveValue(STARTER_PROMPTS[1])
+      expect(composer).toHaveFocus()
+      expect(handleSubmit).not.toHaveBeenCalled()
+      expect(append).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    })
+
+    it('lets the person swap one prompt for another until they edit it', async () => {
+      const user = userEvent.setup()
+      render(<Harness />)
+      await user.click(screen.getByRole('button', { name: STARTER_PROMPTS[0] }))
+      await user.click(screen.getByRole('button', { name: STARTER_PROMPTS[2] }))
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      expect(composer).toHaveValue(STARTER_PROMPTS[2])
+      await user.type(composer, ' Early')
+      expect(composer).toHaveValue(`${STARTER_PROMPTS[2]} Early`)
+      expect(starters()).toEqual(NONE)
+    })
+
+    it('goes away once the person types, so no draft is ever overwritten', async () => {
+      const user = userEvent.setup()
+      render(<Harness />)
+      await user.type(screen.getByRole('textbox', { name: 'Message Cy' }), 'M')
+      expect(starters()).toEqual(NONE)
+      await user.clear(screen.getByRole('textbox', { name: 'Message Cy' }))
+      expect(starters()).toEqual(STARTER_PROMPTS)
+    })
+
+    it.each([
+      ['there is a message', { messages: [textMessage('1', 'user', 'Hello')] }],
+      ['a reply is awaited', { isLoading: true }],
+      ['something replaces the composer', { inputReplacement: <p>Top up</p> }],
+      ['the host does not ask for them', { showStarters: false }],
+      ['a draft is already there', { initialInput: 'Move my run' }],
+    ])('shows none while %s', (_, overrides) => {
+      render(<Harness {...overrides} />)
+      expect(starters()).toEqual(NONE)
+    })
+
+    it('has no axe violations', async () => {
+      const { container } = render(<Harness />)
+      expect(await axe(container)).toHaveNoViolations()
+    })
+  })
+
+  describe('icon tooltips', () => {
+    it('names Send in a tooltip on hover, once there is something to send', async () => {
+      const user = userEvent.setup()
+      render(<ChatMessagesPanel messages={[]} {...noopFns} input="Hello" />)
+      const send = screen.getByRole('button', { name: 'Send' })
+      await user.hover(send)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Send')
+    })
+  })
+
   describe('Cy avatar (cybond-specs#12)', () => {
     it('centres a medium Cy directly above the empty-state greeting', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} />)
@@ -440,7 +555,10 @@ describe('ChatMessagesPanel', () => {
     const batches = screen.getAllByTestId('card-batch')
     expect(batches).toHaveLength(1)
     expect(within(batches[0]!).getByTestId('tool-result')).toBeInTheDocument()
-    expect(capturedBatchProps?.append).toBe(append)
+    // The line reaches the caller with the id of the reply its card came from.
+    const line = { role: 'user', content: '[CONFIRMED] Delete Gym' }
+    ;(capturedBatchProps?.append as (message: object) => void)(line)
+    expect(append).toHaveBeenCalledWith(line, '2')
     expect(capturedBatchProps?.onItemConfirmed).toBe(onItemConfirmed)
   })
 
@@ -1208,11 +1326,36 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
   })
 
+  it('names the jump button in a tooltip on hover', async () => {
+    const user = userEvent.setup()
+    renderAtBottom()
+    scrollTo(0)
+    await user.hover(screen.getByRole('button', JUMP))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Jump to latest message')
+  })
+
+  // The browser's own shift for a card growing above the view fights the smooth
+  // scroll to the end, and the drop after it reads as the person moving up.
+  it('lets the browser hold the view in place only while the person is scrolled up', () => {
+    renderAtBottom()
+    const log = screen.getByTestId('chat-scroll')
+    expect(log).toHaveClass('[overflow-anchor:none]')
+    scrollTo(100)
+    expect(log).not.toHaveClass('[overflow-anchor:none]')
+    scrollTo(BOTTOM)
+    expect(log).toHaveClass('[overflow-anchor:none]')
+  })
+
   it('names the log, which takes focus after a jump', () => {
     renderAtBottom()
     expect(screen.getByRole('region', { name: 'Chat messages' })).toBe(
       screen.getByTestId('chat-scroll'),
     )
+  })
+
+  it('is a Tab stop, so a keyboard can scroll it', () => {
+    renderAtBottom()
+    expect(screen.getByTestId('chat-scroll')).toHaveAttribute('tabindex', '0')
   })
 
   // Content that shrinks can leave the person at the end with no scroll event.
@@ -1342,6 +1485,108 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     scrollTo(100)
     expect(screen.getByRole('button', JUMP)).toHaveAttribute('type', 'button')
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  // Cards load their day preview after the scroll, so the log's content grows
+  // with no new message.
+  describe('content that grows after the scroll', () => {
+    const GROWTH = 500
+    let resize: () => void
+    let observed: Element[]
+
+    beforeEach(() => {
+      observed = []
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = () => act(() => callback())
+          }
+          observe(target: Element): void {
+            observed.push(target)
+          }
+          disconnect(): void {}
+        },
+      )
+    })
+
+    function measure(name: 'scrollHeight' | 'clientHeight' | 'scrollTop', value: number): void {
+      Object.defineProperty(screen.getByTestId('chat-scroll'), name, { configurable: true, value })
+    }
+
+    it('watches the messages themselves, not only the log box', () => {
+      renderAtBottom()
+      const log = screen.getByTestId('chat-scroll')
+      const content = log.firstElementChild!
+      expect(content).toContainElement(screen.getByText('hello'))
+      expect(log.children).toHaveLength(1)
+      expect(observed).toEqual([log, content])
+    })
+
+    it('keeps the end in view while following, with no jump button and no focus move', () => {
+      renderAtBottom()
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      composer.focus()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+      expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'smooth' })
+      expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+      expect(composer).toHaveFocus()
+    })
+
+    it('catches up when the growth lands while a scroll is still on its way down', () => {
+      render(<ChatMessagesPanel messages={history} {...props} />)
+      scrollTo(100)
+      scrollTo(300)
+      scrollSpy.mockClear()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the end in view when the log box gets shorter', () => {
+      renderAtBottom()
+      measure('clientHeight', CLIENT_HEIGHT - 100)
+      resize()
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('follows without animation under reduced motion', () => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+      }))
+      renderAtBottom()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'auto' })
+    })
+
+    it('does not scroll while the end is already in view', () => {
+      renderAtBottom()
+      resize()
+      // A fraction of a pixel short is the end too (a zoomed phone).
+      measure('scrollTop', BOTTOM - 0.5)
+      resize()
+      expect(scrollSpy).not.toHaveBeenCalled()
+    })
+
+    it('never moves a person who has scrolled up, and keeps the button', () => {
+      renderAtBottom()
+      scrollTo(100)
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', JUMP)).toBeInTheDocument()
+    })
+
+    it('leaves an upward move alone before its scroll event has arrived', () => {
+      renderAtBottom()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      measure('scrollTop', 100)
+      resize()
+      expect(scrollSpy).not.toHaveBeenCalled()
+    })
   })
 
   it('draws no bubble for the confirm signal, live or replayed', () => {

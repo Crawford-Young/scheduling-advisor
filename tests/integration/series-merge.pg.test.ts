@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Merging series against a real Postgres (cybond-specs#57, slice 2,
 // docs/agents/series-and-habits.md): the preview, the merge's one batch and
@@ -102,6 +102,10 @@ beforeAll(async () => {
     accessRole: 'owner',
     selected: true,
   })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 beforeEach(async () => {
@@ -679,6 +683,15 @@ async function regenerated(seriesId: string): Promise<EventRow[]> {
   return (await eventsOf(seriesId)).filter((row) => row.startAt! > cut)
 }
 
+/** Generation on a visit some weeks later: the sessions it adds past the series' mark. */
+async function madeLater(seriesId: string): Promise<EventRow[]> {
+  const before = new Set((await eventsOf(seriesId)).map((row) => row.id))
+  const later = Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY
+  vi.useFakeTimers({ toFake: ['Date'], now: later })
+  await generateEvents(OWNER)
+  return (await eventsOf(seriesId)).filter((row) => !before.has(row.id))
+}
+
 /** An "All in series" visibility change through one of the series' rows. */
 async function setAllVisibility(
   seriesId: string,
@@ -953,7 +966,7 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
   it('holds a done session the merged series made to the source it goes back to', async () => {
     const { push, pull } = await seedPair(PUBLIC_SHOWN, PRIVATE_SHOWN)
     const { id, mergeId } = await merged([push, pull])
-    const made = await regenerated(id)
+    const made = await madeLater(id)
     await setAllVisibility(id, 'friends')
     const done = made.slice(0, 2).map((row) => row.id)
     await db.update(events).set({ status: 'completed' }).where(inArray(events.id, done))
@@ -975,7 +988,7 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
   it('holds a done session opened up by itself to its source, with no sharing set since', async () => {
     const { push, pull } = await seedPair(FRIENDS_NO_PLACE, PRIVATE_SHOWN)
     const { id, mergeId } = await merged([push, pull])
-    const made = await regenerated(id)
+    const made = await madeLater(id)
     const monday = made.find((row) => zonedWeekday(row.startAt!) === MONDAY)!
     const tuesday = made.find((row) => zonedWeekday(row.startAt!) === TUESDAY)!
     for (const row of [monday, tuesday]) {
@@ -994,7 +1007,7 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
     const [opened] = await eventsOf(push)
     await editAlone(opened!.id, PUBLIC_SHOWN)
     const { id, mergeId } = await merged([push, pull])
-    const made = await regenerated(id)
+    const made = await madeLater(id)
     const monday = made.find((row) => zonedWeekday(row.startAt!) === MONDAY)!
     await editAlone(monday.id, PUBLIC_SHOWN)
     await db.update(events).set({ status: 'completed' }).where(eq(events.id, monday.id))

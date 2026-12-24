@@ -14,6 +14,7 @@ import {
 import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import {
   checkInResultsSchema,
+  type CheckInResult,
   type CheckInResults,
   type SessionItem,
   type SessionRoute,
@@ -25,6 +26,7 @@ import {
   zonedWallClock,
 } from '@/lib/series-generation'
 import {
+  hasAmounts,
   isRecorded,
   isWithinOneStep,
   plannedSeconds,
@@ -104,8 +106,12 @@ interface RouteSteps extends RouteChange {
   readonly next: readonly SessionItem[]
 }
 
+function resultOf(results: CheckInResults, itemId: string): CheckInResult | undefined {
+  return results.find((result) => result.itemId === itemId)
+}
+
 function hasRecorded(results: CheckInResults, itemId: string): boolean {
-  return isRecorded(results.find((result) => result.itemId === itemId))
+  return isRecorded(resultOf(results, itemId))
 }
 
 /** The route of this save, and the one an earlier save was on, whose step is taken back. */
@@ -318,6 +324,8 @@ function movedItems(
         const isTheirs = sameItem(item, current)
         const wasMoved = wasRecorded && !sameItem(reached[at]!, item)
         const isWhereItLed = wasMoved && sameItem(reached[at]!, current)
+        // With no amounts there is nothing to go by: only a step of its own can go back.
+        if (!wasMoved && !hasAmounts(item, resultOf(after, item.id))) return []
         const mayMove = current.edited
           ? // Set by hand since this check-in moved it: it stands.
             isTheirs && !wasMoved

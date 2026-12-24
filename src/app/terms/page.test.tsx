@@ -33,6 +33,17 @@ describe('TermsPage', () => {
     expect(contacts[0]).toHaveAttribute('href', 'mailto:hello@crawfordyoung.dev')
   })
 
+  it('says to delete an account in Settings first, by email second', () => {
+    render(<TermsPage />)
+    const text = screen
+      .getByRole('heading', { name: 'Termination' })
+      .parentElement!.textContent!.replace(/\s+/g, ' ')
+    expect(text).toContain(
+      'You may stop using Cybond at any time and delete your account and its content in Settings, under Delete account, or by emailing',
+    )
+    expect(screen.getByText(/Effective December 24, 2026/)).toBeInTheDocument()
+  })
+
   it('passes axe accessibility check', async () => {
     const { container } = render(<TermsPage />)
     expect(await axe(container)).toHaveNoViolations()

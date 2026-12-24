@@ -84,6 +84,14 @@ describe('AdUnit', () => {
     )
   })
 
+  it('shows nothing AdSense puts inside before it is filled, however that styles itself', () => {
+    const { container } = render(<AdUnit slot="2520849293" />)
+    // The iframe sets itself visible; it cannot undo its parent's opacity.
+    expect(adSlot(container).className.split(/\s+/)).toContain(
+      'not-data-[ad-status=filled]:opacity-0',
+    )
+  })
+
   it('takes no taps until AdSense marks it filled', () => {
     const { container } = render(<AdUnit slot="2520849293" />)
     expect(adSlot(container).className.split(/\s+/)).toContain(
