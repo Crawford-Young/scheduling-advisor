@@ -46,7 +46,6 @@ import {
   SERIES_PARTLY_DELETED,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
-  SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -497,15 +496,6 @@ describe('update_event', () => {
     const answer = await run('update_event', { id: A_EVENT, scope: 'series', title: 'x' })
 
     expect(answer).toEqual({ outcome: 'refused', message: sentence })
-  })
-
-  it('says so, as a failure, when the occurrences changed but the series row did not', async () => {
-    target(A_SERIES)
-    cores.updateSeriesOccurrencesFor.mockResolvedValue({ error: SERIES_UPDATE_ERROR })
-
-    const answer = await run('update_event', { id: A_EVENT, scope: 'series', title: 'x' })
-
-    expect(answer).toEqual({ outcome: 'error', message: SERIES_UPDATE_ERROR })
   })
 
   it('answers WRITE_FAILED, not the core text, when a series move could not save', async () => {

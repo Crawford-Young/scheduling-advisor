@@ -301,7 +301,7 @@ function IntroRow(): React.JSX.Element {
       }
     >
       {saveFailed && (
-        <p role="alert" className="text-destructive-text text-xs">
+        <p role="alert" className="text-destructive-text text-sm">
           Could not save this choice in your browser.
         </p>
       )}

@@ -2,6 +2,7 @@ import * as React from 'react'
 import { render, screen } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import type { AsleepRowsByWidth } from '@/lib/calendar-asleep-rows'
 import { CalendarClient } from './calendar-client'
 
 vi.mock('next/navigation', () => ({
@@ -66,7 +67,7 @@ vi.mock('@/lib/ui', () => ({
   TooltipContent: () => null,
 }))
 
-function calendar(): React.JSX.Element {
+function calendar(asleepRows?: AsleepRowsByWidth): React.JSX.Element {
   return (
     <CalendarClient
       date="2026-01-04"
@@ -76,6 +77,7 @@ function calendar(): React.JSX.Element {
       dayWindows={Array.from({ length: 7 }, () => ({ wake: 8, sleep: 22 }))}
       use24h={false}
       defaultVisibility="private"
+      asleepRows={asleepRows}
     />
   )
 }
@@ -124,5 +126,14 @@ describe('CalendarClient at phone width', () => {
     expect(controls).toHaveClass('h-11', 'max-md:hidden')
     expect(header?.nextElementSibling).toHaveAttribute('data-testid', 'week-calendar-skeleton')
     expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toBeNull()
+  })
+
+  // #819: the page works the rows out; the skeleton draws them.
+  it('server-renders the asleep rows the page names', () => {
+    const rows = { before: true, after: false }
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(calendar({ phone: rows, desktop: rows }))
+    const drawn = [...holder.querySelectorAll('[data-asleep-row]')]
+    expect(drawn.map((row) => row.getAttribute('data-asleep-row'))).toEqual(['before'])
   })
 })

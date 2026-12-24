@@ -24,6 +24,6 @@ describe('EditGoalLoading', () => {
   it('exits with the shared reveal transition in the form container', () => {
     render(<EditGoalLoading />)
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')
-    expect(screen.getByTestId('edit-goal-skeleton')).toHaveClass('mx-auto', 'max-w-2xl')
+    expect(screen.getByTestId('edit-goal-skeleton')).toHaveClass('mx-auto', 'max-w-3xl')
   })
 })

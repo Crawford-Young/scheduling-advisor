@@ -71,6 +71,25 @@ describe('webPushService', () => {
     expect(mockDelete).not.toHaveBeenCalled()
   })
 
+  it('reports a push the service took as sent', async () => {
+    await expect(webPushService.sendPush(sub, { title: 'Hi', body: '' })).resolves.toBe('sent')
+  })
+
+  it('carries the tag, and hands the delivery options to web-push', async () => {
+    const options = { TTL: 900, urgency: 'high', topic: 'abc', timeout: 10_000 } as const
+    await webPushService.sendPush(
+      sub,
+      { title: 'Hi', body: '', url: '/x', tag: 'event-1' },
+      options,
+    )
+
+    expect(mockSendNotification).toHaveBeenCalledWith(
+      { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+      JSON.stringify({ title: 'Hi', body: '', url: '/x', tag: 'event-1' }),
+      options,
+    )
+  })
+
   it('includes custom url in payload when provided', async () => {
     await webPushService.sendPush(sub, {
       title: 'Check-in',
@@ -175,9 +194,9 @@ describe('webPushService on a failed send', () => {
     async (statusCode) => {
       mockSendNotification.mockRejectedValueOnce(pushServiceError(statusCode))
 
-      await expect(
-        webPushService.sendPush(sub, { title: 'Gone', body: 'Gone' }),
-      ).resolves.toBeUndefined()
+      await expect(webPushService.sendPush(sub, { title: 'Gone', body: 'Gone' })).resolves.toBe(
+        'gone',
+      )
 
       expect(mockDelete).toHaveBeenCalledWith(pushSubscriptions)
       expect(mockWhereDelete).toHaveBeenCalledWith({
@@ -235,7 +254,7 @@ describe('webPushService on an endpoint that is not a supported push service', (
   ])('deletes exactly the stored row and sends nothing (%s)', async (_name, endpoint, pushHost) => {
     await expect(
       webPushService.sendPush({ ...sub, endpoint }, { title: 'No', body: 'No' }),
-    ).resolves.toBeUndefined()
+    ).resolves.toBe('gone')
 
     expect(mockSendNotification).not.toHaveBeenCalled()
     expect(mockDelete).toHaveBeenCalledTimes(1)

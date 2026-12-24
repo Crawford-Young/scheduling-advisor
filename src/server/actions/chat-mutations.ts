@@ -4,10 +4,12 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { dropMarks } from '@/lib/edited-marks'
 import { logger } from '@/lib/logger'
 import { createEventSchema } from '@/lib/schemas/event'
 import { z } from 'zod'
 import { getSharingDefaults, resolveSharing } from '@/server/sharing-defaults'
+import { capAtSources } from '@/server/duplicate-sharing'
 
 type EventRow = (typeof events)['$inferSelect']
 interface EventsCreated {
@@ -52,9 +54,20 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
   // description flags follow the same defaults as createEvent (cybond-specs#8).
   const defaults = await getSharingDefaults(userId)
 
-  const rows = parsed.data.events.map((event) => ({
+  // A Duplicate's copies (the calendar's several-day Duplicate) are then capped
+  // at their source's current sharing, in one read for the batch.
+  const capped = await capAtSources(
     userId,
-    ...resolveSharing(event, defaults),
+    parsed.data.events.map((event) => ({
+      event,
+      sharing: resolveSharing(event, defaults),
+      duplicateOf: event.duplicateOf,
+    })),
+  )
+
+  const rows = capped.map(({ event, sharing }) => ({
+    userId,
+    ...sharing,
     title: event.title,
     description: event.description ?? null,
     location: event.location ?? null,
@@ -67,7 +80,7 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
     fixed: event.fixed ?? false,
     remindMinutesBefore: event.remindMinutesBefore ?? null,
     // Strictly validated per row above; one invalid list rejects the batch.
-    details: event.details ?? [],
+    details: dropMarks(event.details ?? []),
   }))
 
   const inserted = await db.insert(events).values(rows).returning()

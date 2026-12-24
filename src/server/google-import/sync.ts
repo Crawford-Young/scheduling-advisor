@@ -944,6 +944,21 @@ const eventColumns = {
 }
 
 /**
+ * A linked series' occurrence as the plan reads it: `checkedIn`, the row a
+ * rebuild's series clear keeps (#771, as `noCheckIn()` spares it), and the
+ * row's own sharing, the floor of the row the rebuild writes on its day
+ * (`SharingFloor`).
+ */
+const occurrenceColumns = {
+  ...eventColumns,
+  checkedIn: hasCheckIn(),
+  visibility: events.visibility,
+  locationVisible: events.locationVisible,
+  descriptionVisible: events.descriptionVisible,
+  details: events.details,
+}
+
+/**
  * The rows at each listed override's slot on its linked series (#420), of any
  * status and age: at every instant `applyChild` may find the occurrence at
  * (`seriesOccurrenceStarts`, which holds `movedSeriesStarts`). Only for a child
@@ -1038,7 +1053,7 @@ async function readDonors(
         .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
     )
     const rows = await db
-      .select({ ...eventColumns, checkedIn: hasCheckIn() })
+      .select(occurrenceColumns)
       .from(events)
       .where(
         and(
@@ -1234,9 +1249,8 @@ async function readState(userId: string, calendarId: string, now: Date) {
     seriesIds.length === 0
       ? []
       : await db
-          // `checkedIn`: the row a rebuild's series clear keeps (#771), as `noCheckIn()` spares it.
           // Any status: the clear keeps a completed row too, so no RDATE lands beside it (#880).
-          .select({ ...eventColumns, checkedIn: hasCheckIn() })
+          .select(occurrenceColumns)
           .from(events)
           .where(
             and(
