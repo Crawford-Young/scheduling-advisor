@@ -184,6 +184,17 @@ describe('sharing a person made stricter', () => {
     expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '19:00 #2 Evening private'])
   })
 
+  it('passes from a removed time’s session to the moved time that has it', async () => {
+    const id = await seed()
+    await setRow(id, MON, NINE, { fixed: true })
+    await setRow(id, MON, SIX_PM, { visibility: 'private' })
+
+    expect(await save(id, { startMinutes: NINE + HOUR, slots: [] })).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #0 Stretch friends', '10:00 #0 Stretch private'])
+    expect(await day(id, WED)).toEqual(['10:00 #0 Stretch friends'])
+  })
+
   it('holds for the title and for the start when two times swap', async () => {
     const id = await seed()
     await setRow(id, MON, SIX_PM, { visibility: 'private' })
