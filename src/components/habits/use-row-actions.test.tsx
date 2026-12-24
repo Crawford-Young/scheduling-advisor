@@ -1682,6 +1682,15 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
     ])
   })
 
+  it('names them on the one time of the weekday they changed at', async () => {
+    const [seriesBlock] = SERIES_DETAILS
+    const flipped = { ...seriesBlock!, shared: !seriesBlock!.shared }
+    const evening = { weekday: 3, slot: 1, details: [flipped] }
+    const payload = await savePerDay((seeded) => [...seeded, evening])
+    expect(payload.dayVariants).toEqual([evening])
+    expect(payload.dayVariantsSharedChanged).toEqual([{ weekday: 3, slot: 1, ids: [flipped.id] }])
+  })
+
   it('compares a weekday’s first own blocks with the series’, and names none without details', async () => {
     const [seriesBlock] = SERIES_DETAILS
     const flipped = { ...seriesBlock!, shared: !seriesBlock!.shared }

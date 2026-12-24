@@ -662,7 +662,10 @@ describe('series schemas — details', () => {
     const update = { id: '11111111-1111-4111-8111-111111111111', details }
     const changed = {
       detailsSharedChanged: ['n1'],
-      dayVariantsSharedChanged: [{ weekday: 1, ids: ['n1'] }],
+      dayVariantsSharedChanged: [
+        { weekday: 1, ids: ['n1'] },
+        { weekday: 1, slot: 1, ids: ['n2'] },
+      ],
     }
     const r = updateSeriesSchema.safeParse({ ...update, ...changed })
     expect(r.success && r.data).toMatchObject(changed)

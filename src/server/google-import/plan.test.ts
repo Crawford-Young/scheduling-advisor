@@ -2537,6 +2537,34 @@ describe('a Google update never loosens a session', () => {
       expect(reversed.eventInserts.slice(plan.eventInserts.length)).toEqual([nextDay, sameUtcDay])
     })
 
+    it('floors each time of a day on its own', () => {
+      const plan = zoneChanged([
+        s1('morning', '2027-01-13T14:00:00Z', { ...shared, visibility: 'private' }),
+        s1('evening', '2027-01-13T20:00:00Z', { ...shared, seriesSlot: 1 }),
+      ])
+      const rows = [
+        generated('2027-01-13T14:00:00Z'),
+        { ...generated('2027-01-13T20:00:00Z'), seriesSlot: 1 },
+      ]
+      const out = withGenerations(plan, new Map([['s1', { rows, ...mark }]]))
+      expect(out.eventInserts.slice(plan.eventInserts.length).map((row) => row.visibility)).toEqual(
+        ['private', 'public'],
+      )
+    })
+
+    it('holds back only the row of a kept row’s own time of the day', () => {
+      // Off the rule's days in New York, as above, at the series' extra time.
+      const checked = '2027-01-15T02:00:00Z'
+      const plan = zoneChanged([
+        s1('checked', checked, { ...shared, checkedIn: true, seriesSlot: 1 }),
+      ])
+      expect(plan.generations[0]!.offRuleKept).toEqual([{ startAt: at(checked), slot: 1 }])
+      const nearest = generated('2027-01-15T00:30:00Z')
+      const ownTime = { ...generated('2027-01-15T12:00:00Z'), seriesSlot: 1 }
+      const out = withGenerations(plan, new Map([['s1', { rows: [nearest, ownTime], ...mark }]]))
+      expect(out.eventInserts.slice(plan.eventInserts.length)).toEqual([nearest])
+    })
+
     it('reads an ended rule as repeating on no day', () => {
       const checked = '2027-01-14T02:00:00Z'
       const plan = planSync(

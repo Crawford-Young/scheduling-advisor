@@ -176,6 +176,30 @@ describe('a rule change and the sessions it replaces', () => {
     expect(inserted.filter((value) => value === JSON.stringify([note(false)]))).toHaveLength(1)
   })
 
+  it('hands a cut made by hand to the planned row of its own time of the day alone', async () => {
+    proxy.respond = answers([[STANDING_ID, STANDING_START, 'private', true, true, [note(true)], 1]])
+    const planned = (seriesSlot: number, startAt: Date) => ({
+      userId: USER,
+      title: `Time ${seriesSlot}`,
+      startAt,
+      seriesSlot,
+      ...SHARED,
+    })
+    vi.mocked(planSeriesGeneration).mockResolvedValue({
+      // The same New York day, twice.
+      rows: [planned(0, new Date('2026-01-06T15:00:00.000Z')), planned(1, PLANNED_START)],
+      generatedThrough: NEXT_DAY,
+    } as Awaited<ReturnType<typeof planSeriesGeneration>>)
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
+
+    const { params } = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
+    const [morning, evening] = [params.indexOf('Time 0'), params.indexOf('Time 1')]
+    expect(params.slice(morning, evening)).toContain('friends')
+    expect(params.slice(morning, evening)).not.toContain('private')
+    expect(params.slice(evening)).toContain('private')
+  })
+
   it('locks the rows and compares their sharing with what was read, before the DELETE', async () => {
     proxy.respond = answers([PRIVATE_ROW])
     plans(PLANNED_START)
