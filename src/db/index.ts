@@ -1,6 +1,7 @@
 import { neon } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { env } from '@/env'
+import { redactQueryErrors } from './query-errors'
 import * as schema from './schema'
 
 // Every `db.batch` is one transaction at READ COMMITTED, whatever the
@@ -9,5 +10,8 @@ import * as schema from './schema'
 // relies on it: its insert takes a fresh snapshot after waiting on the
 // person's row lock, and REPEATABLE READ would keep the one from before.
 const sql = neon(env.DATABASE_URL, { isolationLevel: 'ReadCommitted' })
+
+// A failed statement rethrows without its bound values (src/db/query-errors.ts).
+redactQueryErrors()
 
 export const db = drizzle(sql, { schema })

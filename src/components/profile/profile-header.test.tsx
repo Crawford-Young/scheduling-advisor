@@ -161,3 +161,18 @@ describe('ProfileHeader', () => {
     expect(screen.getByTestId('header-action')).toBeInTheDocument()
   })
 })
+
+describe('ProfileHeader: one long unbroken word', () => {
+  it('may break the bio and username anywhere, beside an action too', () => {
+    const word = 'w'.repeat(160)
+    render(
+      <ProfileHeader
+        identity={makeIdentity({ bio: word })}
+        action={<button type="button">Add friend</button>}
+      />,
+    )
+    expect(screen.getByTestId('profile-bio')).toHaveClass('wrap-anywhere')
+    expect(screen.getByText('@ada')).toHaveClass('wrap-anywhere')
+    expect(screen.getByTestId('profile-bio').parentElement).toHaveClass('min-w-0')
+  })
+})

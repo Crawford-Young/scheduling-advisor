@@ -385,11 +385,12 @@ export function ChatMessagesPanel({
       <div className="relative min-h-0 flex-1">
         <div
           ref={logRef}
-          tabIndex={-1}
+          // A Tab stop, so a keyboard can scroll the log.
+          tabIndex={0}
           role="region"
           aria-label={LOG_LABEL}
           onScroll={onScroll}
-          className="h-full space-y-4 overflow-y-auto p-4"
+          className="focus-visible:ring-ring h-full space-y-4 overflow-y-auto p-4 focus-visible:ring-2 focus-visible:ring-inset"
           data-testid="chat-scroll"
         >
           {messages.length === 0 && (

@@ -213,13 +213,29 @@ const monthDayYear = new Intl.DateTimeFormat(LOCALE, {
   year: 'numeric',
 })
 
-/** The header title: the day, the range (each month and year named once) or the month. */
-export function rangeTitle(view: CalendarView, anchor: Date): string {
+/** `Dec 27, ’26`: a year in two digits, for a narrow header. */
+const monthDayShortYear = new Intl.DateTimeFormat(LOCALE, {
+  month: 'short',
+  day: 'numeric',
+  year: '2-digit',
+})
+
+function withShortYear(date: Date): string {
+  return monthDayShortYear.format(date).replace(', ', ', ’')
+}
+
+/**
+ * The header title: the day, the range (each month and year named once) or the
+ * month. `narrow` shortens the years of a range across New Year, the one title
+ * too long for a phone.
+ */
+export function rangeTitle(view: CalendarView, anchor: Date, narrow = false): string {
   if (view === 'day') return dayTitle.format(anchor)
   if (view === 'month') return monthTitle.format(anchor)
   const { start, end } = viewRange(view, anchor)
   if (start.getFullYear() !== end.getFullYear()) {
-    return `${monthDayYear.format(start)} – ${monthDayYear.format(end)}`
+    const format = narrow ? withShortYear : (date: Date) => monthDayYear.format(date)
+    return `${format(start)} – ${format(end)}`
   }
   const tail = start.getMonth() === end.getMonth() ? String(end.getDate()) : monthDay.format(end)
   return `${monthDay.format(start)} – ${tail}, ${end.getFullYear()}`

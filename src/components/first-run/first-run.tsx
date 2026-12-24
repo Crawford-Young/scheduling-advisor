@@ -17,7 +17,11 @@ import { setCalendarWindow } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
 import { FIRST_RUN_STEP_COUNT, isAwakeWindowValid } from '@/lib/first-run'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
-import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
+import {
+  isUsernameFieldError,
+  mapUsernameError,
+  USERNAME_ERROR_FALLBACK,
+} from '@/lib/username-errors'
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -32,6 +36,10 @@ const HOURS_ORDER_ERROR = 'Pick a wind-down time after your wake-up time.'
 const HOURS_ERROR = 'Could not save your hours. Try again.'
 const FINISH_ERROR = "Couldn't finish setup. Try again."
 const HEADING_ID = 'first-run-step-heading'
+const ERROR_ID = 'first-run-error'
+const USERNAME_HELP_ID = 'first-run-username-help'
+
+type ErrorField = 'username' | 'name' | 'hours'
 
 export interface FirstRunProps {
   readonly profile: FirstRunProfile
@@ -51,6 +59,26 @@ export interface FirstRunProps {
 interface StepError {
   readonly id: number
   readonly text: string
+  /** The field whose value is wrong; null when the save itself failed. */
+  readonly field: ErrorField | null
+}
+
+interface FieldErrorAria {
+  readonly 'aria-invalid'?: true
+  readonly 'aria-describedby'?: string
+}
+
+/** Ties the alert to a field it is about, after the field's own help text. */
+function fieldErrorAria(
+  error: StepError | null,
+  field: ErrorField,
+  helpId?: string,
+): FieldErrorAria {
+  if (error?.field !== field) return { 'aria-describedby': helpId }
+  return {
+    'aria-invalid': true,
+    'aria-describedby': helpId === undefined ? ERROR_ID : `${helpId} ${ERROR_ID}`,
+  }
 }
 
 /**
@@ -93,8 +121,8 @@ export function FirstRun({
     if (movedRef.current) headingRef.current?.focus()
   }, [step])
 
-  function fail(text: string): void {
-    setError((current) => ({ id: (current?.id ?? 0) + 1, text }))
+  function fail(text: string, field: ErrorField | null = null): void {
+    setError((current) => ({ id: (current?.id ?? 0) + 1, text, field }))
   }
 
   function goTo(next: number): void {
@@ -119,7 +147,7 @@ export function FirstRun({
   function saveIdentity(): void {
     const trimmedName = name.trim()
     if (trimmedName === '') {
-      fail(NAME_REQUIRED)
+      fail(NAME_REQUIRED, 'name')
       return
     }
     startTransition(async () => {
@@ -127,7 +155,10 @@ export function FirstRun({
         const result = await setUsername(username).catch(noticeElse(null))
         if (result === NOTICED) return
         if (result === null) return fail(USERNAME_ERROR_FALLBACK)
-        if ('error' in result) return fail(mapUsernameError(result.error))
+        if ('error' in result) {
+          const field = isUsernameFieldError(result.error) ? 'username' : null
+          return fail(mapUsernameError(result.error), field)
+        }
         setSavedUsername(username)
         setRenamed(true)
       }
@@ -148,7 +179,7 @@ export function FirstRun({
     const workingHoursStart = timeStringToMinutes(wake)
     const workingHoursEnd = timeStringToMinutes(sleep)
     if (!isAwakeWindowValid(workingHoursStart, workingHoursEnd)) {
-      fail(HOURS_ORDER_ERROR)
+      fail(HOURS_ORDER_ERROR, 'hours')
       return
     }
     startTransition(async () => {
@@ -184,7 +215,7 @@ export function FirstRun({
         {STEP_TITLES[step]}
       </h2>
 
-      <div className="mt-4 flex flex-col gap-4">
+      <div className="bg-card border-border mt-4 flex flex-col gap-4 rounded-xl border p-4 sm:p-6">
         {step === 0 && (
           <>
             <div className="flex items-center gap-3">
@@ -194,7 +225,9 @@ export function FirstRun({
                   alt=""
                   {...{ [FEEDBACK_WIDGET_ATTR]: '' }}
                 />
-                <AvatarFallback>{(name || username || 'U')[0]!.toUpperCase()}</AvatarFallback>
+                <AvatarFallback className="bg-surface-raised">
+                  {(name || username || 'U')[0]!.toUpperCase()}
+                </AvatarFallback>
               </Avatar>
               <p className="text-muted-foreground text-sm">Photo from your Google account</p>
             </div>
@@ -204,13 +237,13 @@ export function FirstRun({
                 id="first-run-username"
                 value={username}
                 readOnly={!canRename}
-                aria-describedby="first-run-username-help"
+                {...fieldErrorAria(error, 'username', USERNAME_HELP_ID)}
                 autoCapitalize="none"
                 autoComplete="username"
                 className="min-h-11"
                 onChange={(e) => setUsernameDraft(e.target.value)}
               />
-              <p id="first-run-username-help" className="text-muted-foreground text-sm">
+              <p id={USERNAME_HELP_ID} className="text-muted-foreground text-sm">
                 {canRename
                   ? `Your profile link is /u/${username}. After a change, the next one waits ${USERNAME_RENAME_WINDOW_DAYS} days.`
                   : 'You changed it recently; you can change it again later in Settings.'}
@@ -220,6 +253,7 @@ export function FirstRun({
               <Label htmlFor="first-run-name">Name</Label>
               <Input
                 id="first-run-name"
+                {...fieldErrorAria(error, 'name')}
                 value={name}
                 autoComplete="name"
                 className="min-h-11"
@@ -235,6 +269,7 @@ export function FirstRun({
               <Label htmlFor="first-run-wake">I&apos;m usually up</Label>
               <TimeInput
                 id="first-run-wake"
+                {...fieldErrorAria(error, 'hours')}
                 label="I'm usually up"
                 size="md"
                 use24h={use24h}
@@ -246,6 +281,7 @@ export function FirstRun({
               <Label htmlFor="first-run-sleep">I wind down</Label>
               <TimeInput
                 id="first-run-sleep"
+                {...fieldErrorAria(error, 'hours')}
                 label="I wind down"
                 size="md"
                 use24h={use24h}
@@ -272,7 +308,7 @@ export function FirstRun({
         )}
 
         {/* Always mounted so it is a live region before text arrives. */}
-        <p role="alert" className="text-destructive-text text-sm empty:hidden">
+        <p id={ERROR_ID} role="alert" className="text-destructive-text text-sm empty:hidden">
           {error !== null && <span key={error.id}>{error.text}</span>}
         </p>
 
@@ -318,7 +354,13 @@ export function FirstRun({
               </Button>
             )}
             {step === 2 && (
-              <Button type="button" className="min-h-11" onClick={skip} disabled={isPending}>
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-11"
+                onClick={skip}
+                disabled={isPending}
+              >
                 Skip
               </Button>
             )}
