@@ -35,7 +35,7 @@ import { generateEvents } from '@/server/generation'
 import { createMcpServer } from '@/server/mcp/server'
 import { connectTo, type ToolCallReply } from '../mocks/mcp-connection'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, restoreFetch } from './support/race'
+import { justBefore, restoreFetch, statementsOf } from './support/race'
 
 const OWNER = '64000000-0000-4000-8000-000000000064'
 const CALENDAR = 'cal-replaced'
@@ -1063,6 +1063,65 @@ describe('"Every <Weekday>" reaching past the stored mark for a session with its
       new Set([AFTERNOON_HOUR]),
     )
     expect((await seriesRow(seriesId)).generatedThrough).toEqual(mark)
+  })
+
+  describe('through a mark years out', () => {
+    const FAR_WEEKS = 4000
+    const FAR_TIMEOUT_MS = 90_000
+    const EVENTS_INSERT = 'insert into "events"'
+
+    /** How many `events` inserts each request that has one carries. */
+    function countInsertStatements(): number[] {
+      const counts: number[] = []
+      const send = globalThis.fetch
+      globalThis.fetch = (input, init) => {
+        const inserts = statementsOf(init).filter((text) => text.startsWith(EVENTS_INSERT))
+        if (inserts.length > 0) counts.push(inserts.length)
+        return send(input, init)
+      }
+      return counts
+    }
+
+    it(
+      'writes every week in one batch, keeps the edited plan, and saves again',
+      async () => {
+        atHourToday(12)
+        const seriesId = await addSeries()
+        const sessions = await upcoming(seriesId)
+        const source = sessions[0]!
+        const edited = sessions[7]!
+        await writeByHand(edited.id)
+        const mark = inDays(FAR_WEEKS * 7)
+        await db
+          .update(eventSeries)
+          .set({ generatedThrough: mark })
+          .where(eq(eventSeries.id, seriesId))
+        const counts = countInsertStatements()
+        /** The hour of each session of the saved weekday, one per date. */
+        const hoursOfTheWeekday = async (): Promise<number[]> => {
+          const starts = (await storedRows(seriesId))
+            .map((row) => row.startAt!)
+            .filter((at) => at >= source.startAt && at.getUTCDay() === source.startAt.getUTCDay())
+          expect(new Set(starts.map(dateOf)).size).toBe(starts.length)
+          return starts.map((at) => at.getUTCHours())
+        }
+
+        for (const hour of [AFTERNOON_HOUR, AFTERNOON_HOUR + 1]) {
+          await moveWeekdayOf(seriesId, dateOf(source.startAt), hour)
+
+          const hours = await hoursOfTheWeekday()
+          expect(hours.length).toBeGreaterThanOrEqual(FAR_WEEKS - 1)
+          expect(new Set(hours)).toEqual(new Set([hour]))
+          expect(await namesOn(seriesId, dateOf(edited.startAt))).toEqual(KEPT)
+        }
+        expect(counts).toHaveLength(2)
+        expect(Math.min(...counts)).toBeGreaterThan(1)
+        expect((await seriesRow(seriesId)).generatedThrough!.getTime()).toBeGreaterThanOrEqual(
+          mark.getTime(),
+        )
+      },
+      FAR_TIMEOUT_MS,
+    )
   })
 
   it('writes no session and keeps a mark that is in the past', async () => {

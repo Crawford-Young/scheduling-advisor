@@ -89,6 +89,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration } from '@/server/generation'
+import { chunks } from '@/server/guarded-generation'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
   importedAllDaySpans,
@@ -1936,7 +1937,12 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(inserts.length > 0 ? [db.insert(events).values([...inserts])] : []),
+      // A far mark plans more rows than one statement binds: they go in runs, in
+      // this batch, so the save still lands whole. A row binds at most one value
+      // per key.
+      ...chunks(inserts, (row) => Object.keys(row).length).map((run) =>
+        db.insert(events).values(run),
+      ),
       // The edited row moves whatever kept it from the DELETE: fixed (the
       // caller's allowFixed), linked, checked in or past (cybond-specs#46).
       ...(edited === undefined

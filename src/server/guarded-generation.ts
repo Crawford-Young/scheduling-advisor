@@ -115,22 +115,19 @@ function rowKeys(writes: readonly GuardedWrite[]): EventColumnKey[] {
   return Object.keys(writes[0]?.plan.rows[0] ?? {}) as EventColumnKey[]
 }
 
-/** Writes in order, cut into runs that each bind at most the budget. */
-function chunks(
-  writes: readonly GuardedWrite[],
-  cost: (write: GuardedWrite) => number,
-): GuardedWrite[][] {
-  const runs: GuardedWrite[][] = []
-  let run: GuardedWrite[] = []
+/** Items in order, cut into runs that each bind at most the budget. */
+export function chunks<Item>(items: readonly Item[], cost: (item: Item) => number): Item[][] {
+  const runs: Item[][] = []
+  let run: Item[] = []
   let spent = 0
-  for (const write of writes) {
-    const price = cost(write)
+  for (const item of items) {
+    const price = cost(item)
     if (run.length > 0 && spent + price > MAX_STATEMENT_PARAMS) {
       runs.push(run)
       run = []
       spent = 0
     }
-    run.push(write)
+    run.push(item)
     spent += price
   }
   if (run.length > 0) runs.push(run)

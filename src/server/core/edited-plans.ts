@@ -237,13 +237,22 @@ export async function carryEditedPlans(edit: RuleEdit): Promise<Refused | Carrie
   const blocks = new Map(own.map(({ row, block }) => [row.id, block]))
   const rows = [...planned]
   const taken = new Set<number>()
+  // Where the planned rows of each local date stand: a far mark plans thousands.
+  const onDate = new Map<string, number[]>()
+  planned.forEach(({ startAt }, at) => {
+    if (!startAt) return
+    const date = localDate(zone, startAt)
+    const found = onDate.get(date)
+    if (found) found.push(at)
+    else onDate.set(date, [at])
+  })
 
   /** Takes a free planned row on the session's day, putting its own plan there. */
   const takes = (session: (typeof read)[number]): boolean => {
-    const date = localDate(zone, session.startAt!)
     const block = blocks.get(session.id)
-    const free = rows.flatMap((next, at) => {
-      if (taken.has(at) || !next.startAt || localDate(zone, next.startAt) !== date) return []
+    const free = (onDate.get(localDate(zone, session.startAt!)) ?? []).flatMap((at) => {
+      if (taken.has(at)) return []
+      const next = rows[at]!
       if (block === undefined) return [{ at, next }]
       const details = carriedDetails(next.details ?? [], block)
       return details === null ? [] : [{ at, next: { ...next, details } }]
