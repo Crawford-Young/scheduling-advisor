@@ -1,4 +1,5 @@
 import 'server-only'
+import { cache } from 'react'
 import type Stripe from 'stripe'
 import { inTime } from '@/lib/in-time'
 import { reportError } from '@/lib/report-error'
@@ -50,13 +51,14 @@ async function readSchedule(customerId: string): Promise<PlanSchedule | null> {
 
 /**
  * What comes next for this customer's plan. Null when Stripe names no date
- * ahead, fails (reported) or takes too long. It never throws.
+ * ahead, fails (reported) or takes too long. It never throws. One page asks
+ * Stripe once, however many of its lines read this.
  */
-export async function planSchedule(customerId: string): Promise<PlanSchedule | null> {
+export const planSchedule = cache(async (customerId: string): Promise<PlanSchedule | null> => {
   try {
     return await inTime(readSchedule(customerId), STRIPE_TIME_LIMIT_MS)
   } catch (error) {
     reportError(error)
     return null
   }
-}
+})

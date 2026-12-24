@@ -140,10 +140,13 @@ vi.mock('./plan-line', () => ({
   PlanLine: (props: { planName: string; customerId: string | null; timeZone: string }) => (
     <p data-testid="plan-line">{JSON.stringify(props)}</p>
   ),
+  SwitchNote: ({ customerId }: { customerId: string }) => (
+    <p data-testid="switch-note">{customerId}</p>
+  ),
 }))
 
 vi.mock('@/server/viewer-zone', () => ({
-  getViewerTimeZone: async () => 'America/New_York',
+  getKnownViewerTimeZone: async () => 'America/New_York',
 }))
 
 vi.mock('./redeem-form', () => ({
@@ -381,20 +384,22 @@ describe('TokensPage', () => {
     expect(screen.queryByText(/January/)).not.toBeInTheDocument()
   })
 
-  const SWITCH_NOTE = "If you switch plans, the new plan's tokens arrive with your next renewal."
-
-  it('says when the tokens of a new plan arrive, beside the plans', async () => {
+  it("hands the note on switching plans the row's own customer, beside the plans", async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     const plans = screen.getByRole('region', { name: 'Monthly subscriptions' })
-    expect(within(plans).getByText(SWITCH_NOTE)).toBeInTheDocument()
+    expect(within(plans).getByTestId('switch-note')).toHaveTextContent(/^cus_test$/)
   })
 
-  it.each([null, 'comped'])('says nothing of a switch to the plan %j', async (plan) => {
-    mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan, stripeCustomerId: 'cus_test' })
+  it.each([
+    [null, 'cus_test'],
+    ['comped', 'cus_test'],
+    ['growth', null],
+  ])('says nothing of a switch with the plan %j and customer %j', async (plan, customer) => {
+    mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan, stripeCustomerId: customer })
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.queryByText(SWITCH_NOTE)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('switch-note')).not.toBeInTheDocument()
   })
 
   it('shows empty ledger message when no entries', async () => {

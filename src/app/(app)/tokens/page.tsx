@@ -21,8 +21,8 @@ import { ReceiptText } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
-import { getViewerTimeZone } from '@/server/viewer-zone'
-import { PlanLine } from './plan-line'
+import { getKnownViewerTimeZone } from '@/server/viewer-zone'
+import { PlanLine, SwitchNote } from './plan-line'
 import { BillingButton, CheckoutButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
 import { RedeemForm } from './redeem-form'
@@ -71,7 +71,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
     getTokenBalance(session.user.id),
     getTokenLedger(session.user.id),
     db.query.users.findFirst({ where: eq(users.id, session.user.id) }),
-    getViewerTimeZone(),
+    getKnownViewerTimeZone(),
   ])
   // Undefined without a plan and for a comp, which has no renewal.
   const paidTier = TIERS.find(({ tier }) => tier === user?.plan)
@@ -144,14 +144,10 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                 )
               })}
             </ul>
-            {paidTier && (
-              <p className="text-muted-foreground mt-4 text-sm">
-                If you switch plans, the new plan&apos;s tokens arrive with your next renewal.
-              </p>
-            )}
             {user?.stripeCustomerId && (
-              <div className="mt-4">
+              <div className="mt-4 space-y-2">
                 <BillingButton label="Billing and receipts" />
+                {paidTier && <SwitchNote customerId={user.stripeCustomerId} />}
               </div>
             )}
           </section>

@@ -6,8 +6,8 @@ interface PlanLineProps {
   readonly planName: string
   /** From the signed-in person's own row. */
   readonly customerId: string | null
-  /** The viewer's IANA zone (`getViewerTimeZone`). */
-  readonly timeZone: string
+  /** The viewer's IANA zone, or null when it is not known: then no date, which could be a day off. */
+  readonly timeZone: string | null
 }
 
 function Line({ children }: { readonly children: string }): React.JSX.Element {
@@ -21,6 +21,7 @@ function EitherWay({ planName }: Pick<PlanLineProps, 'planName'>): React.JSX.Ele
 
 interface PlanDatesProps extends PlanLineProps {
   readonly customerId: string
+  readonly timeZone: string
 }
 
 export async function PlanDates({
@@ -43,10 +44,40 @@ export async function PlanDates({
 /** What comes next for a paid plan. The page never waits for Stripe's answer. */
 export function PlanLine({ planName, customerId, timeZone }: PlanLineProps): React.JSX.Element {
   const eitherWay = <EitherWay planName={planName} />
-  if (customerId === null) return eitherWay
+  if (customerId === null || timeZone === null) return eitherWay
   return (
     <Suspense fallback={eitherWay}>
       <PlanDates planName={planName} customerId={customerId} timeZone={timeZone} />
+    </Suspense>
+  )
+}
+
+const SWITCH_NOTE = "If you switch plans, the new plan's tokens arrive with your next renewal."
+
+interface SwitchNoteProps {
+  /** From the signed-in person's own row. */
+  readonly customerId: string
+}
+
+export async function RenewingSwitchNote({
+  customerId,
+}: SwitchNoteProps): Promise<React.JSX.Element | null> {
+  const schedule = await planSchedule(customerId)
+  return schedule?.next === 'tokens' ? <Line>{SWITCH_NOTE}</Line> : null
+}
+
+/** Only for a plan known to renew: one that is set to end has no next renewal. */
+export function SwitchNote({ customerId }: SwitchNoteProps): React.JSX.Element {
+  return (
+    <Suspense
+      fallback={
+        // Keeps the note's place, so its arrival moves no button below it.
+        <div aria-hidden="true" className="invisible">
+          <Line>{SWITCH_NOTE}</Line>
+        </div>
+      }
+    >
+      <RenewingSwitchNote customerId={customerId} />
     </Suspense>
   )
 }
