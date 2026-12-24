@@ -1,7 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
+import { BillingButton, CheckoutButton } from './purchase-buttons'
 
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
@@ -44,11 +44,11 @@ describe('CheckoutButton', () => {
     expect(screen.getByRole('button', { name: /get starter/i })).toBeInTheDocument()
   })
 
-  it('is a 44px control, full width only from sm, so an offer row stays compact on phones', () => {
+  it('is a 44px control, full width only from lg, so an offer row stays compact on phones', () => {
     render(
       <CheckoutButton payload={{ type: 'subscription', tier: 'starter' }} label="Get Starter" />,
     )
-    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'sm:w-full')
+    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'lg:w-full')
   })
 
   it('posts the correct subscription payload to /api/stripe/checkout', async () => {
@@ -262,7 +262,7 @@ describe('CheckoutButton for a person with a subscription', () => {
     await screen.findByRole('alertdialog')
   }
 
-  it.each(['Get Pro', 'Renew Pro'])('%s says so and offers billing', async (label) => {
+  it.each(['Get Pro', 'Switch to Pro'])('%s says so and offers billing', async (label) => {
     await openDialog(() => answer(200, { url: PORTAL_URL }), label)
     const dialog = screen.getByRole('alertdialog', { name: 'You already have a subscription' })
     expect(dialog).toHaveAccessibleDescription('You can manage it in billing.')
@@ -321,15 +321,20 @@ describe('CheckoutButton for a person with a subscription', () => {
   })
 })
 
-describe('ManageSubscriptionButton', () => {
+describe('BillingButton', () => {
   it('is a 44px tap target on phones', () => {
-    render(<ManageSubscriptionButton />)
-    expect(screen.getByRole('button', { name: /manage subscription/i })).toHaveClass('min-h-11')
+    render(<BillingButton label="Manage Growth" />)
+    expect(screen.getByRole('button', { name: 'Manage Growth' })).toHaveClass('min-h-11')
   })
 
-  it('renders manage subscription label', () => {
-    render(<ManageSubscriptionButton />)
-    expect(screen.getByRole('button', { name: /manage subscription/i })).toBeInTheDocument()
+  it('takes the size of the offer it stands in', () => {
+    render(<BillingButton label="Manage Growth" className="shrink-0 lg:w-full" />)
+    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'shrink-0', 'lg:w-full')
+  })
+
+  it('renders the provided label', () => {
+    render(<BillingButton label="Manage Growth" />)
+    expect(screen.getByRole('button', { name: 'Manage Growth' })).toBeInTheDocument()
   })
 
   it('calls /api/stripe/portal on click', async () => {
@@ -338,7 +343,7 @@ describe('ManageSubscriptionButton', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<ManageSubscriptionButton />)
+    render(<BillingButton label="Manage Growth" />)
     fireEvent.click(screen.getByRole('button'))
 
     await vi.waitFor(() => {
@@ -353,7 +358,7 @@ describe('ManageSubscriptionButton', () => {
       }),
     )
 
-    render(<ManageSubscriptionButton />)
+    render(<BillingButton label="Manage Growth" />)
     fireEvent.click(screen.getByRole('button'))
 
     await vi.waitFor(() => {
@@ -371,7 +376,7 @@ describe('ManageSubscriptionButton', () => {
       }),
     )
 
-    render(<ManageSubscriptionButton />)
+    render(<BillingButton label="Manage Growth" />)
     fireEvent.click(screen.getByRole('button'))
 
     await vi.waitFor(() => expect(redirectToLoginMock).toHaveBeenCalledExactlyOnceWith())
@@ -388,7 +393,7 @@ describe('ManageSubscriptionButton', () => {
       }),
     )
 
-    render(<ManageSubscriptionButton />)
+    render(<BillingButton label="Manage Growth" />)
     fireEvent.click(screen.getByRole('button'))
 
     await vi.waitFor(() => {
@@ -406,13 +411,13 @@ describe('ManageSubscriptionButton', () => {
       }),
     )
 
-    render(<ManageSubscriptionButton />)
+    render(<BillingButton label="Manage Growth" />)
     fireEvent.click(screen.getByRole('button'))
 
     await vi.waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith('Could not open billing. Try again.')
     })
-    expect(screen.getByRole('button', { name: /manage subscription/i })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Manage Growth' })).not.toBeDisabled()
   })
 
   it('shows loading state while fetching', async () => {
@@ -426,7 +431,7 @@ describe('ManageSubscriptionButton', () => {
       }),
     )
 
-    render(<ManageSubscriptionButton />)
+    render(<BillingButton label="Manage Growth" />)
     fireEvent.click(screen.getByRole('button'))
 
     expect(await screen.findByRole('button', { name: /redirecting/i })).toBeDisabled()
