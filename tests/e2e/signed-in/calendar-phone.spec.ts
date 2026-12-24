@@ -1,9 +1,24 @@
-import type { Locator, Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { openAfterFirstLoad } from '../support/first-load'
 import { axeViolations } from '../support/axe'
-import { seedCalendarWeekChips, seededEventStart } from '../support/database'
-import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
+import {
+  REFLECTION_EVENT_TITLES,
+  createSession,
+  deleteUser,
+  eventsOfUser,
+  seedCalendarWeekChips,
+  seedHoursUser,
+  seedReflectionUser,
+  seededEventStart,
+} from '../support/database'
+import { expandAnswers } from '../support/day-answers'
+import {
+  E2E_TIMEZONE,
+  SEEDED_TODAY_EVENT_TITLE,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+} from '../support/e2e-config'
 
 // The calendar's Day / 3 days / Week / Month views (cybond-specs#18), the
 // phone's one-row header and the one "+" Add menu (company-ops#31 track 1b).
@@ -15,11 +30,13 @@ const TABLET_VIEWPORT = { width: 800, height: 900 }
 const MIN_WEEK_GRID_PX = 640
 const MIN_TAP_TARGET_PX = 44
 // cybond-specs#18: on a phone the grid starts well within the screen's first
-// half; one header row puts it inside the first quarter.
-const PHONE_GRID_TOP_MAX_PX = PHONE_VIEWPORT.height / 4
+// half; one header row with no quote line above it puts it inside the first sixth.
+const PHONE_GRID_TOP_MAX_PX = PHONE_VIEWPORT.height / 6
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAYS_PER_WEEK = 7
+// The accent bar under a joined group's chosen button.
+const MARK_BAR_WIDTH = '2px'
 const DAY_MS = 86_400_000
 const THEMES = ['light', 'dark'] as const
 const VIEWS = ['day', '3day', 'week', 'month'] as const
@@ -28,6 +45,15 @@ const SWIPE_PX = 160
 const DRAG_STEPS = 8
 // The middle of a 3-day range that crosses a year, so its title is the longest one.
 const LONGEST_TITLE_DATE = '2027-01-01'
+// A Monday, for the per-day override.
+const OVERRIDE_MONDAY = '2027-03-15'
+const HOURS_PER_DAY = 24
+const MINUTES_PER_HOUR = 60
+// Band edges are compared to a tenth of an hour.
+const BAND_PRECISION = 10
+// Whole hours: the user's own day, unlike the app's 7 to 23, and their Mondays.
+const SAVED_HOURS = { wake: 8, sleep: 22 } as const
+const MONDAY_HOURS = { wake: 10, sleep: 20 } as const
 
 type View = (typeof VIEWS)[number]
 type Theme = (typeof THEMES)[number]
@@ -314,6 +340,20 @@ interface Box {
   readonly height: number
 }
 
+interface ButtonPaint {
+  /** The button's own background colour. */
+  readonly fill: string
+  /** The width of the bar drawn along its foot. */
+  readonly bar: string
+}
+
+async function paintOf(button: Locator): Promise<ButtonPaint> {
+  return button.evaluate((el) => ({
+    fill: getComputedStyle(el).backgroundColor,
+    bar: getComputedStyle(el, '::after').borderBottomWidth,
+  }))
+}
+
 async function boxOf(target: Locator, label: string): Promise<Box> {
   const box = await target.boundingBox()
   if (box === null) throw new Error(`${label} has no box`)
@@ -330,6 +370,19 @@ function overlaps(a: Box, b: Box): boolean {
     a.y + a.height > b.y + EDGE_TOLERANCE_PX &&
     b.y + b.height > a.y + EDGE_TOLERANCE_PX
   )
+}
+
+/** Joined buttons touch but never overlap, which would take a pixel off a 44px target. */
+async function expectJoinedWithoutOverlap(group: Locator, label: string): Promise<void> {
+  const boxes = await group
+    .locator(':scope > button')
+    .evaluateAll((buttons) => buttons.map((el) => el.getBoundingClientRect().toJSON() as Box))
+  expect(boxes.length, `${label}: buttons`).toBeGreaterThan(1)
+  for (const [i, box] of boxes.slice(1).entries()) {
+    const before = boxes[i]!
+    const gap = Math.abs(box.x - (before.x + before.width))
+    expect(gap, `${label}: gap after button ${i + 1}`).toBeLessThan(EDGE_TOLERANCE_PX)
+  }
 }
 
 function contains(outer: Box, inner: Box): boolean {
@@ -369,6 +422,7 @@ test.describe('at 375px', () => {
           'Next',
           true,
         )
+        await expectJoinedWithoutOverlap(previous.locator('..'), 'the steps')
         await expectTapTarget(titleButton(page), 'the title')
         await expectTapTarget(viewMenu(page), 'the view menu')
         await expect(viewMenu(page)).toHaveAccessibleName(`Calendar view, ${VIEW_LABELS[view]}`)
@@ -869,6 +923,50 @@ test.describe('at 1280px', () => {
     }
   }
 
+  test('Add is the header’s one accent fill; the view showing and a pressed Today take a bar', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'week', { theme: 'dark' })
+    const add = page.getByRole('button', { name: 'Add', exact: true })
+    const switcher = page.getByRole('radiogroup', { name: 'Calendar view' })
+    const today = page.getByRole('button', { name: 'Today', exact: true })
+    const next = page.getByRole('button', { name: /^Next / })
+
+    await today.click()
+    // Hovering a step paints the marked fill, never Add's accent; it also takes
+    // the pointer off Today, whose fill is then its pressed one.
+    await next.hover()
+    // Both sides are read on every try: either colour may still be fading in.
+    await expect
+      .poll(async () => {
+        const week = await paintOf(switcher.getByRole('radio', { name: 'Week' }))
+        const month = await paintOf(switcher.getByRole('radio', { name: 'Month' }))
+        const previous = await paintOf(page.getByRole('button', { name: /^Previous / }))
+        const pressed = await paintOf(today)
+        const hovered = await paintOf(next)
+        const accent = (await paintOf(add)).fill
+        return {
+          weekBar: week.bar,
+          todayBar: pressed.bar,
+          plainBars: [month, previous].filter(({ bar }) => bar === MARK_BAR_WIDTH).length,
+          sameFill: pressed.fill === week.fill && hovered.fill === week.fill,
+          plainDiffers: month.fill !== week.fill && previous.fill !== pressed.fill,
+          otherAccents: [week, month, previous, pressed, hovered].filter(
+            ({ fill }) => fill === accent,
+          ).length,
+        }
+      })
+      .toEqual({
+        weekBar: MARK_BAR_WIDTH,
+        todayBar: MARK_BAR_WIDTH,
+        plainBars: 0,
+        sameFill: true,
+        plainDiffers: true,
+        otherAccents: 0,
+      })
+  })
+
   test('a day picked in the title month calendar moves the range there', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const date = await openView(page, 'day')
@@ -1007,17 +1105,19 @@ test.describe('at 800px', () => {
 // once wrapped to three lines between 768 and ~900 px). Since #803 the header
 // is ONE row at every width: under a 43rem header (768-900 px beside the
 // sidebar) the switcher and the sleeping-hours switch fold into the view menu;
-// from 43rem (1024, 1280, 1440 px) they sit in the row.
+// from 43rem (1024 px up) they sit in the row, and from 53rem (1152 px up) Add
+// spells its name beside its icon.
 const HEADER_TIERS = [
-  { width: 768, folded: true },
-  { width: 800, folded: true },
-  { width: 900, folded: true },
-  { width: 1024, folded: false },
-  { width: 1280, folded: false },
-  { width: 1440, folded: false },
+  { width: 768, folded: true, addLabel: false },
+  { width: 800, folded: true, addLabel: false },
+  { width: 900, folded: true, addLabel: false },
+  { width: 1024, folded: false, addLabel: false },
+  { width: 1152, folded: false, addLabel: true },
+  { width: 1280, folded: false, addLabel: true },
+  { width: 1440, folded: false, addLabel: true },
 ] as const
 
-for (const { width, folded } of HEADER_TIERS) {
+for (const { width, folded, addLabel } of HEADER_TIERS) {
   test.describe(`at ${width}px with the sidebar expanded`, () => {
     test.use({ viewport: { width, height: TABLET_VIEWPORT.height } })
 
@@ -1048,7 +1148,14 @@ for (const { width, folded } of HEADER_TIERS) {
           await expect(sleep).toBeHidden()
         } else {
           await expect(viewMenu(page)).toBeHidden()
+          await expectJoinedWithoutOverlap(switcher, `${view}: the view switcher`)
         }
+        await expectJoinedWithoutOverlap(
+          row.getByRole('button', { name: /^Previous / }).locator('..'),
+          `${view}: the steps`,
+        )
+        const add = page.getByRole('button', { name: 'Add', exact: true })
+        await expect(add.getByText('Add')).toBeVisible({ visible: addLabel })
         const title = await boxOf(titleButton(page), 'the title')
         const parts: Record<string, Box> = {
           steps: await boxOf(
@@ -1062,7 +1169,7 @@ for (const { width, folded } of HEADER_TIERS) {
                 switcher: await boxOf(switcher, 'switcher'),
                 sleep: await boxOf(sleep.locator('..'), 'the sleeping-hours switch'),
               }),
-          add: await boxOf(page.getByRole('button', { name: 'Add', exact: true }), 'Add'),
+          add: await boxOf(add, 'Add'),
         }
         const entries = Object.entries(parts)
         for (const [name, box] of entries) {
@@ -1084,3 +1191,115 @@ for (const { width, folded } of HEADER_TIERS) {
     })
   })
 }
+
+// These write data, so each signs in as its own fresh user; the seeded user's
+// hours and events, which the tests above measure, are never touched.
+test.describe('saved data on the phone calendar at 375px', () => {
+  test.use({ viewport: PHONE_VIEWPORT })
+
+  /** Swaps the fixture's seeded-user cookie for `userId`'s own session. */
+  async function signInAs(
+    context: BrowserContext,
+    baseURL: string | undefined,
+    userId: string,
+  ): Promise<void> {
+    const token = await createSession(userId)
+    await context.addCookies([
+      { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+    ])
+  }
+
+  /**
+   * The hours the Day view's two sleeping-hours bands cover, measured against
+   * the day column: [midnight to wake, bedtime to midnight] as [wake, bedtime].
+   */
+  async function bandHours(page: Page): Promise<number[]> {
+    const column = viewRegion(page, 'day').locator('div:has(> [data-drag-cell])')
+    return column.evaluate(
+      (el, { hoursPerDay, precision }) => {
+        const day = el.getBoundingClientRect()
+        const [morning, night] = [...el.querySelectorAll('[data-testid="sleep-region"]')].map(
+          (band) => band.getBoundingClientRect(),
+        )
+        if (morning === undefined || night === undefined) return []
+        const hourAt = (y: number): number =>
+          Math.round(((y - day.top) / day.height) * hoursPerDay * precision) / precision
+        return [hourAt(morning.bottom), hourAt(night.top)]
+      },
+      { hoursPerDay: HOURS_PER_DAY, precision: BAND_PRECISION },
+    )
+  }
+
+  test('a day override moves that day’s sleeping-hours band and not the next day’s', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    // Day overrides are keyed by weekday: "1" is Monday.
+    const userId = await seedHoursUser({
+      workingHoursStart: SAVED_HOURS.wake * MINUTES_PER_HOUR,
+      workingHoursEnd: SAVED_HOURS.sleep * MINUTES_PER_HOUR,
+      dayOverrides: {
+        '1': {
+          wake: MONDAY_HOURS.wake * MINUTES_PER_HOUR,
+          sleep: MONDAY_HOURS.sleep * MINUTES_PER_HOUR,
+        },
+      },
+    })
+    try {
+      await signInAs(context, baseURL, userId)
+      await page.clock.setFixedTime(new Date(`${OVERRIDE_MONDAY}T12:20:00Z`))
+      await openAfterFirstLoad(page, `/calendar?view=day&date=${OVERRIDE_MONDAY}`)
+      await viewMenu(page).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Show sleeping hours' }).click()
+
+      await expect.poll(() => bandHours(page)).toEqual([MONDAY_HOURS.wake, MONDAY_HOURS.sleep])
+
+      await page.getByRole('button', { name: 'Next day', exact: true }).click()
+      await expectUrlAt(page, 'day', addDays(OVERRIDE_MONDAY, 1))
+      await expect.poll(() => bandHours(page)).toEqual([SAVED_HOURS.wake, SAVED_HOURS.sleep])
+    } finally {
+      await deleteUser(userId)
+    }
+  })
+
+  test('a saved check-in strikes its event through on the Day view', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const { walk, read } = REFLECTION_EVENT_TITLES
+    const user = await seedReflectionUser()
+    try {
+      await signInAs(context, baseURL, user.id)
+      const start = (await eventsOfUser(user.id)).find((event) => event.id === user.walkId)?.startAt
+      if (!start) throw new Error('the walk has no start')
+      const url = `/calendar?view=day&date=${start.toISOString().slice(0, 10)}`
+      const title = (name: string): Locator =>
+        viewRegion(page, 'day').getByText(name, { exact: true })
+
+      await openAfterFirstLoad(page, url)
+      await expect(title(walk)).toHaveCSS('text-decoration-line', 'none')
+
+      await page.goto('/check-in')
+      await expandAnswers(page)
+      await page
+        .getByRole('radiogroup', { name: `Did you do it? ${walk}` })
+        .getByRole('radio', { name: 'Did', exact: true })
+        .click()
+      await page.getByRole('button', { name: 'Save check-in' }).click()
+      await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
+
+      await page.goto(url)
+      await title(walk).scrollIntoViewIfNeeded()
+      await expect(title(walk)).toBeInViewport({ ratio: 1 })
+      await expect(title(walk)).toHaveCSS('text-decoration-line', 'line-through')
+      // The event with no check-in is the control.
+      await expect(title(read)).toHaveCSS('text-decoration-line', 'none')
+    } finally {
+      await deleteUser(user.id)
+    }
+  })
+})

@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, Request } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { openAfterFirstLoad } from '../support/first-load'
 import { axeViolations } from '../support/axe'
@@ -30,6 +30,8 @@ const MINUTES_PER_HOUR = 60
 // Every title this spec seeds starts with it.
 const TITLE_SCOPE = 'E2E scope'
 const DRAG_STEPS = 10
+// Past the window in which the reminders card skips a focus read.
+const REFOCUS_LATER_MS = 5_000
 // A press this far in from a chip's left edge lands on its title, below the
 // quick-action cluster across the chip's top.
 const CHIP_GRIP_INSET_PX = 12
@@ -62,6 +64,8 @@ const WEEKS = {
   axe: 5,
   popoverAxe: 7,
   everyDay: 9,
+  // Far out: the offsets just past everyDay are other specs' weeks.
+  heldRead: 60,
 } as const
 
 interface SeededSeries {
@@ -241,6 +245,53 @@ async function dragOneDayOneHourLater(page: Page, region: Locator, title: string
 }
 
 type MarkedWindow = Record<string, unknown>
+
+/** Whether this request is the app shell's due reminders read, sent either way. */
+function isDueReminderRead(request: Request): boolean {
+  if (new URL(request.url()).pathname === '/api/reminders/due') return true
+  // As a server action it was the only call on this page with no arguments. It
+  // is still matched so that a return to an action holds it, and fails.
+  return request.headers()['next-action'] !== undefined && request.postData() === '[]'
+}
+
+interface HeldReads {
+  /** How many reads are waiting. */
+  readonly count: () => number
+  readonly release: () => void
+}
+
+/** Holds every due reminders read the page sends from now on, until released. */
+async function holdDueReminderReads(page: Page): Promise<HeldReads> {
+  let held = 0
+  let release = (): void => undefined
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/*', async (route) => {
+    if (!isDueReminderRead(route.request())) return route.fallback()
+    held += 1
+    await released
+    await route.continue()
+  })
+  return { count: () => held, release: () => release() }
+}
+
+/**
+ * Makes the app shell read the due reminders, as coming back to the window
+ * does. The card skips a focus read just after another, so the clock is read
+ * as later than that for the length of the event.
+ */
+async function refocusLater(page: Page): Promise<void> {
+  await page.evaluate((laterMs) => {
+    const now = Date.now
+    Date.now = () => now() + laterMs
+    try {
+      window.dispatchEvent(new Event('focus'))
+    } finally {
+      Date.now = now
+    }
+  }, REFOCUS_LATER_MS)
+}
 
 /** Marks the page's document, so a reload is told apart from a same-document navigation. */
 async function markDocument(page: Page): Promise<void> {
@@ -466,6 +517,41 @@ test.describe('at 1280px', () => {
     // Fill fields reach the series row too; nothing moved.
     expect((await seriesRow(seeded.seriesId))?.title).toBe(renamed)
     expect(await timesById(prefix)).toEqual(before)
+  })
+
+  // #822: Next sends server actions one at a time, so a background read sent as
+  // one holds the drop's move in the browser, and a reload then loses it.
+  test('a drop is stored while the due reminders read is still unanswered', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix(TITLE_SCOPE, 'held read')
+    const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.heldRead)
+    const start = sunday + TUESDAY * DAY_MS + MORNING_HOUR_UTC * HOUR_MS
+    await seedUserEvents([
+      { title: prefix, startAt: new Date(start), endAt: new Date(start + HOUR_MS) },
+    ])
+    const before = await timesById(prefix)
+    const [eventId] = Object.keys(before)
+    if (eventId === undefined) throw new Error(`${prefix} was not seeded`)
+    const region = await openWeek(page, sunday)
+    const reads = await holdDueReminderReads(page)
+
+    try {
+      await refocusLater(page)
+      await expect.poll(reads.count, { timeout: SETTLE_TIMEOUT_MS }).toBeGreaterThan(0)
+
+      await dragUntilSent(page, weekUrl(sunday), eventId, () =>
+        dragOneDayOneHourLater(page, region, prefix),
+      )
+
+      await expect
+        .poll(() => timesById(prefix), {
+          timeout: SETTLE_TIMEOUT_MS,
+          message: 'the move is not stored while the reminders read is held',
+        })
+        .toEqual(shifted(before, [eventId], SHIFT_MS))
+    } finally {
+      reads.release()
+    }
   })
 
   test('dragging a one-off event asks nothing', async ({ page }) => {

@@ -25,7 +25,7 @@ export function LifeBalanceView({ categories }: LifeBalanceViewProps) {
   return (
     <Card>
       <CardHeader>
-        <p className="font-medium">Life Balance</p>
+        <p className="font-medium">Life balance</p>
         <p className="text-muted-foreground text-sm">How your time is spent this week</p>
       </CardHeader>
       <CardContent>

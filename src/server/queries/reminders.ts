@@ -21,7 +21,7 @@ const MS_PER_MINUTE = 60_000
 /**
  * The session user's due in-app reminders (cybond-specs#5, phase A). Plain
  * module, never `'use server'`: identity comes from `auth()` here, and the
- * client reaches it only through `fetchDueReminders`, which takes no input.
+ * client reaches it only through `GET /api/reminders/due`, which takes no input.
  *
  * SQL keeps the session user's own rows with the Reminders switch on
  * (`calendar_prefs.reminders_enabled`), pending, timed (not all-day, a

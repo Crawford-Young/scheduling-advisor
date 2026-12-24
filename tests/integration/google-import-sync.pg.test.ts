@@ -497,6 +497,38 @@ describe('incremental sync', () => {
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, firstSyncedAt: NOW })
   })
 
+  // The stamp is "already reminded": as in the app's own moves, only a changed start clears it.
+  for (const [why, edit, rearmed] of [
+    ['moves the start', {}, true],
+    [
+      'changes only the title and the end',
+      {
+        summary: 'Dentist (new room)',
+        start: { dateTime: DENTIST_START.toISOString() },
+        end: { dateTime: new Date(DENTIST_START.getTime() + HOUR_MS).toISOString() },
+      },
+      false,
+    ],
+  ] as const) {
+    it(`${rearmed ? 're-arms' : 'keeps'} the reminder of a row when Google ${why}`, async () => {
+      await firstSync()
+      const { eventId } = (await linkOf('dentist0001'))!
+      const sentAt = new Date(NOW.getTime() - HOUR_MS)
+      await db.update(events).set({ reminderSentAt: sentAt }).where(eq(events.id, eventId!))
+      const before = await eventById(eventId)
+      const listedEdit = { ...INCREMENTAL.find((i) => i.id === 'dentist0001')!, ...edit }
+      read.listGoogleEvents.mockResolvedValueOnce(listed([listedEdit], TOKEN_2))
+
+      expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+      const after = await eventById(eventId)
+      // The update did write the row; only the start decides the stamp.
+      expect(after!.endAt).not.toEqual(before!.endAt)
+      expect(after!.startAt!.getTime() !== before!.startAt!.getTime()).toBe(rearmed)
+      expect(after!.reminderSentAt).toEqual(rearmed ? null : sentAt)
+    })
+  }
+
   // #545: a new series takes the columns' UTC default, as every other series
   // insert does, never the run's clock (NOW stands weeks from the real one).
   it('stamps a new series with the database’s clock, not the run’s', async () => {

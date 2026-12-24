@@ -30,7 +30,7 @@ export function BottomTabBar({ tabs }: BottomTabBarProps): React.JSX.Element {
   return (
     <nav
       aria-label="Main"
-      className="bg-background border-border fixed inset-x-0 bottom-0 z-40 h-(--tab-bar-clearance) border-t pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="vt-cy-tab-bar bg-background border-border fixed inset-x-0 bottom-0 z-40 h-(--tab-bar-clearance) border-t pb-[env(safe-area-inset-bottom)] md:hidden"
     >
       <ul className="grid h-full" style={{ gridTemplateColumns: `repeat(${tabs.length}, 1fr)` }}>
         {tabs.map((tab) => {

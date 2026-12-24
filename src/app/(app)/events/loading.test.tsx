@@ -7,6 +7,7 @@ import EventsLoading from './loading'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }))
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn(), deleteSeries: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn(), deleteEvent: vi.fn() }))
+vi.mock('@/server/actions/series-merge', () => ({ undoSeriesMerge: vi.fn() }))
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -41,11 +42,14 @@ describe('EventsLoading', () => {
     expect(busy?.firstElementChild).toHaveClass('space-y-4')
   })
 
-  it('shapes the header as one 44px row: the title and New habit', () => {
+  it('shapes the header as one 44px row: the title, Merge series and New habit', () => {
     const { container } = render(<EventsLoading />)
     const header = container.querySelector('[data-skeleton="header"]')
     expect(header).toHaveClass('flex', 'min-h-11', 'items-center')
-    expect(header?.children).toHaveLength(2)
+    expect(header?.children).toHaveLength(3)
+    // Merge series (cybond-specs#57): a 44px outline button between the two.
+    expect(header?.children[1]).toHaveAttribute('data-skeleton', 'merge')
+    expect(header?.children[1]).toHaveClass('h-11', 'w-36')
   })
 
   it('shapes the toolbar as 44px controls: search, then the Type, Tracking and Sort filters', () => {
@@ -130,7 +134,7 @@ describe('EventsLoading', () => {
         expect(entry).toHaveClass(
           'grid',
           'grid-cols-[minmax(0,1fr)_auto]',
-          'sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto]',
+          'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto]',
           'border-b',
           'border-border',
         )

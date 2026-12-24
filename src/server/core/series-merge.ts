@@ -1,0 +1,836 @@
+import { randomUUID } from 'node:crypto'
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+import {
+  and,
+  count,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNull,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
+import type { BatchItem } from 'drizzle-orm/batch'
+import { alias, type PgColumn } from 'drizzle-orm/pg-core'
+import { db } from '@/db'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  goalSeriesLinks,
+  seriesMergeEvents,
+  seriesMerges,
+} from '@/db/schema'
+import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
+import { logger } from '@/lib/logger'
+import { NOT_FOUND } from '@/lib/refusals'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { nextGeneratedThrough, resolveGenerationWindow } from '@/lib/series-generation'
+import {
+  MAX_MERGE_SOURCES,
+  MIN_MERGE_SOURCES,
+  inWeekOrder,
+  mergedTargetMatches,
+  mergeRefusals,
+  planMergeUndo,
+  planSeriesMerge,
+  suggestedMergeName,
+  type MergeDay,
+  type MergedSharing,
+  type SeriesMergePlan,
+} from '@/lib/series-merge'
+import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { planSeriesGeneration } from '@/server/generation'
+import { googleLinkedSeries } from '@/server/google-import/links'
+import {
+  eventSharingBack,
+  hasSharingRecord,
+  madeEventsHeld,
+  moveWithSharing,
+  sourceSharingKept,
+} from '@/server/core/series-merge-sharing'
+import { SERIES_STAMP } from '@/server/series-stamp'
+
+// Merging series (cybond-specs#57, slice 2, docs/agents/series-and-habits.md):
+// the preview, the merge and its Undo. A PLAIN module, never 'use server' and
+// never client-reachable: every function takes the caller's `userId` as an
+// argument, so it must only be called with an id already derived from a
+// verified identity (`auth()` in src/server/actions/series-merge.ts). Every
+// statement binds `user_id = userId`. The plan itself is pure
+// (src/lib/series-merge.ts). tests/unit/server-core-boundary.test.ts
+// enforces the boundary. There is no MCP or Cy tool for it.
+
+type SeriesRow = (typeof eventSeries)['$inferSelect']
+type EventInsert = (typeof events)['$inferInsert']
+type MergeEventInsert = (typeof seriesMergeEvents)['$inferInsert']
+
+/** A planned row's window is exclusive at its end; the mark is inclusive. */
+const INCLUSIVE_END_MS = 1
+
+/** The merge's guard: the sources changed (or were merged) since they were read. */
+const MERGE_STALE_MARKER = 'series_merge_stale'
+/** Undo's guard: the merge was undone, or its series or their events changed, since it was read. */
+const UNDO_STALE_MARKER = 'series_merge_undo_stale'
+/** SQLSTATE invalid_text_representation: a guard's marker cast to an integer. */
+const INVALID_TEXT_REPRESENTATION = '22P02'
+/** SQLSTATE deadlock_detected: Postgres aborted this batch to free another statement. */
+const DEADLOCK_DETECTED = '40P01'
+
+export const SERIES_MERGE_STALE = 'These series changed since you looked. Try the merge again.'
+export const SERIES_MERGE_UNDO_CLOSED =
+  'This merge can no longer be undone: the merged series was changed since.'
+/** Undo's guard refused: something it read changed before its batch, so a retry reads again. */
+export const SERIES_MERGE_UNDO_MOVED = 'This merge changed while undoing. Try again.'
+
+const seriesIdsSchema = z
+  .array(z.uuid())
+  .min(MIN_MERGE_SOURCES)
+  .max(MAX_MERGE_SOURCES)
+  .refine((ids) => new Set(ids).size === ids.length, 'Each series once')
+const previewSchema = z.strictObject({ seriesIds: seriesIdsSchema })
+const mergeSchema = z.strictObject({
+  seriesIds: seriesIdsSchema,
+  title: z.string().trim().min(1).max(MAX_TITLE_LENGTH),
+})
+const undoSchema = z.strictObject({ mergeId: z.uuid() })
+
+interface Failure {
+  readonly error: unknown
+}
+
+/** What the merge dialog shows before the person confirms. */
+export interface SeriesMergePreview {
+  /** The suggested name: the titles' common start. */
+  readonly name: string
+  /** The source whose time, length, colour, place and reminder the merge keeps. */
+  readonly baseTitle: string
+  readonly days: readonly MergeDay[]
+  /** Who sees the merged series' events: the strictest source's sharing. */
+  readonly sharing: MergedSharing
+  /** The sources' untouched upcoming events, which move to the merged series. */
+  readonly moving: number
+  /** How many of those are fixed: the person confirms their move in the preview. */
+  readonly fixedMoving: number
+  /** Why the merge is refused; empty when it is not. */
+  readonly refusals: readonly string[]
+}
+
+interface SeriesMergePreviewed {
+  readonly data: SeriesMergePreview
+}
+/** The merged series and the merge record that can undo it. */
+interface SeriesMerged {
+  readonly seriesId: string
+  readonly mergeId: string
+}
+interface SeriesMergeDone {
+  readonly data: SeriesMerged
+}
+/** The sources the undo restored. */
+interface SeriesMergeUndone {
+  readonly seriesIds: string[]
+}
+interface SeriesMergeUndoDone {
+  readonly data: SeriesMergeUndone
+}
+
+export type SeriesMergePreviewResult = SeriesMergePreviewed | Failure
+export type SeriesMergeResult = SeriesMergeDone | Failure
+export type SeriesMergeUndoResult = SeriesMergeUndoDone | Failure
+
+/** A value bound and cast as its column stores it. */
+function bound(value: unknown, column: PgColumn): SQL {
+  return sql`${sql.param(value, column)}::${sql.raw(column.getSQLType())}`
+}
+
+/** `column` holds `value` to the millisecond, which is all a `Date` read back carries. */
+function sameMillisecond(column: PgColumn, value: Date | null): SQL {
+  return sql`date_trunc('milliseconds', ${column}) is not distinct from ${bound(value, column)}`
+}
+
+/** A guard statement: refuses the batch with `marker` unless `ok` holds over `cte`. */
+function guardSelect(marker: string, ok: SQL): SQL<null> {
+  return sql<null>`(case when ${ok} then null else ${sql.raw(`'${marker}'`)} end)::int`
+}
+
+/** A second name for the events table, for the fingerprint's own scan inside a read of it. */
+const fingerprinted = alias(events, 'fingerprinted')
+/** Joins a fingerprinted event's parts, and the events in one fingerprint. */
+const PART_SEPARATOR = '|'
+const EVENT_SEPARATOR = ','
+
+/**
+ * What Undo plans from, of the merged series' events, as one value: each
+ * event's id, status, start (in epoch milliseconds, so the session's time
+ * zone does not matter) and whether a check-in names it, in id order, hashed;
+ * null when it has none. Read in the same statement as the events Undo plans
+ * with, and compared again in its guard, so a write to any of them in between
+ * (one completed, checked in, moved, added or deleted) refuses the batch.
+ */
+function undoFingerprint(userId: string, targetId: string): SQL<string | null> {
+  const parts = sql`concat_ws(${PART_SEPARATOR}, ${fingerprinted.id}, ${fingerprinted.status}, coalesce((extract(epoch from ${fingerprinted.startAt}) * 1000)::bigint::text, ${''}), ${exists(
+    db.select({ id: checkIns.id }).from(checkIns).where(eq(checkIns.eventId, fingerprinted.id)),
+  )})`
+  // Nested, so the select list keeps the column's table name: `id` alone would be ambiguous.
+  const byId = sql`${fingerprinted.id}`
+  // Drizzle puts the subquery in brackets.
+  return sql<string | null>`${db
+    .select({ fingerprint: sql`md5(string_agg(${parts}, ${EVENT_SEPARATOR} order by ${byId}))` })
+    .from(fingerprinted)
+    .where(and(eq(fingerprinted.userId, userId), eq(fingerprinted.seriesId, targetId)))}`
+}
+
+/** Whether the batch was refused by `marker`'s guard; drizzle may wrap the driver's error. */
+function isGuardRefusal(error: unknown, marker: string): boolean {
+  const refused = (e: unknown): boolean => {
+    const fields = e as { code?: unknown; message?: unknown } | null
+    return (
+      fields?.code === INVALID_TEXT_REPRESENTATION &&
+      typeof fields.message === 'string' &&
+      fields.message.includes(`"${marker}"`)
+    )
+  }
+  return refused(error) || refused((error as { cause?: unknown } | null)?.cause)
+}
+
+/** The caller's series named by `ids`, or null when any is missing or someone else's. */
+async function readSources(userId: string, ids: readonly string[]): Promise<SeriesRow[] | null> {
+  const rows = await db
+    .select()
+    .from(eventSeries)
+    .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...ids])))
+  return rows.length === ids.length ? inWeekOrder(rows) : null
+}
+
+/**
+ * The sources' events a merge moves: upcoming, still pending and with no
+ * check-in. Past, done and checked-in ones keep their series and roll up
+ * through `merged_into_id`.
+ */
+function movable(userId: string, sourceIds: readonly string[], now: Date): SQL {
+  return and(
+    eq(events.userId, userId),
+    inArray(events.seriesId, [...sourceIds]),
+    eq(events.status, 'pending'),
+    gt(events.startAt, now),
+    noCheckIn(),
+  )!
+}
+
+/**
+ * Why the sources cannot merge, read with what refuses a merge: each
+ * source's Google Calendar links.
+ */
+async function refusalsOf(
+  userId: string,
+  sources: readonly SeriesRow[],
+  now: Date,
+): Promise<string[]> {
+  const googleLinked = await googleLinkedSeries(
+    userId,
+    sources.map((row) => row.id),
+  )
+  return mergeRefusals(sources, { now, googleLinked })
+}
+
+/**
+ * What merging `userId`'s series `seriesIds` would do, and what refuses it:
+ * the suggested name, the merged week, and how many upcoming events (and how
+ * many fixed ones) move. Writes nothing.
+ */
+export async function previewSeriesMergeFor(
+  userId: string,
+  input: unknown,
+): Promise<SeriesMergePreviewResult> {
+  const parsed = previewSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const sources = await readSources(userId, parsed.data.seriesIds)
+  if (sources === null) return { error: NOT_FOUND }
+
+  const now = new Date()
+  const sourceIds = sources.map((row) => row.id)
+  const [refusals, [counted]] = await Promise.all([
+    refusalsOf(userId, sources, now),
+    db
+      .select({
+        moving: count(),
+        fixedMoving: sql<number>`count(*) filter (where ${events.fixed})`.mapWith(Number),
+      })
+      .from(events)
+      .where(movable(userId, sourceIds, now)),
+  ])
+  const name = suggestedMergeName(sources.map((row) => row.title))
+  const { days, sharing } = planSeriesMerge(sources, name)
+  return {
+    data: {
+      name,
+      baseTitle: sources[0]!.title,
+      days,
+      sharing,
+      moving: counted!.moving,
+      fixedMoving: counted!.fixedMoving,
+      refusals,
+    },
+  }
+}
+
+interface CatchUp {
+  readonly rows: (EventInsert & { readonly id: string })[]
+  readonly records: MergeEventInsert[]
+  readonly generatedThrough: Date
+}
+
+/**
+ * The occurrences a source generated behind the others has not made yet, up
+ * to the furthest source's mark, written onto the merged series so every day
+ * of it stands generated through one mark, with its sharing. Each is
+ * recorded as `inserted`, for Undo.
+ */
+async function catchUp(
+  sources: readonly SeriesRow[],
+  now: Date,
+  targetId: string,
+  mergeId: string,
+  { visibility, locationVisible, descriptionVisible }: MergedSharing,
+): Promise<CatchUp> {
+  const window = resolveGenerationWindow(now)
+  const generatedThrough = new Date(
+    Math.max(
+      ...sources.map((row) =>
+        nextGeneratedThrough(window, row.until, row.generatedThrough).getTime(),
+      ),
+    ),
+  )
+  const reach = { from: now, to: new Date(generatedThrough.getTime() + INCLUSIVE_END_MS) }
+  const plans = await Promise.all(sources.map((row) => planSeriesGeneration(row, now, reach)))
+  const rows: CatchUp['rows'] = []
+  const records: MergeEventInsert[] = []
+  plans.forEach((plan, index) => {
+    for (const row of plan.rows) {
+      const id = randomUUID()
+      rows.push({
+        ...row,
+        id,
+        seriesId: targetId,
+        visibility,
+        locationVisible,
+        descriptionVisible,
+      })
+      records.push({ mergeId, eventId: id, fromSeriesId: sources[index]!.id, kind: 'inserted' })
+    }
+  })
+  return { rows, records, generatedThrough }
+}
+
+/**
+ * Merges `userId`'s series `seriesIds` into a new series named `title`: each
+ * source's days become that weekday of it. The sources end now, point at it
+ * (`merged_into_id`) and stop generating; their untouched upcoming events
+ * move to it; their past, done and checked-in events stay and roll up.
+ *
+ * ONE `db.batch`, which neon-http sends as one transaction, so the merge
+ * applies fully or not at all, and a retry starts from the sources as they
+ * were. In order:
+ *   1. the merged series, marked generated through the furthest source's mark;
+ *   2. the guard: the sources end and point at it, only where each is still
+ *      unmerged with the `updated_at` and mark read here, or the batch is
+ *      refused (a sweep or an edit in between would otherwise double rows);
+ *   3. the merge record, holding each source's end and stamp before;
+ *   4. one record per untouched upcoming event of the sources, then
+ *   5. those events moved onto the merged series by those records, taking its
+ *      sharing where it is stricter than their own, which the merge record
+ *      keeps for Undo (`moveWithSharing`);
+ *   6. the catch-up rows (`catchUp`) and their records;
+ *   7. the sources' goal links copied onto the merged series.
+ */
+export async function mergeSeriesFor(userId: string, input: unknown): Promise<SeriesMergeResult> {
+  const parsed = mergeSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const sources = await readSources(userId, parsed.data.seriesIds)
+  if (sources === null) return { error: NOT_FOUND }
+
+  const now = new Date()
+  const refusals = await refusalsOf(userId, sources, now)
+  if (refusals.length > 0) return { error: refusals.join(' ') }
+
+  const { target, sharing } = planSeriesMerge(sources, parsed.data.title)
+  const sourceIds = sources.map((row) => row.id)
+  const targetId = randomUUID()
+  const mergeId = randomUUID()
+  const caughtUp = await catchUp(sources, now, targetId, mergeId, sharing)
+
+  const ended = db.$with('ended').as(
+    db
+      .update(eventSeries)
+      .set({ mergedIntoId: targetId, until: now, updatedAt: SERIES_STAMP })
+      .where(
+        and(
+          eq(eventSeries.userId, userId),
+          isNull(eventSeries.mergedIntoId),
+          or(
+            ...sources.map((row) =>
+              and(
+                eq(eventSeries.id, row.id),
+                sameMillisecond(eventSeries.updatedAt, row.updatedAt),
+                sameMillisecond(eventSeries.generatedThrough, row.generatedThrough),
+              ),
+            ),
+          ),
+        ),
+      )
+      .returning({ id: eventSeries.id }),
+  )
+
+  const statements: BatchItem<'pg'>[] = [
+    db.insert(eventSeries).values({
+      ...target,
+      id: targetId,
+      userId,
+      weekdays: [...target.weekdays],
+      dayVariants: [...target.dayVariants],
+      generatedThrough: caughtUp.generatedThrough,
+    }),
+    db
+      .with(ended)
+      .select({ matched: guardSelect(MERGE_STALE_MARKER, sql`count(*) = ${sources.length}`) })
+      .from(ended),
+    db.insert(seriesMerges).values({
+      id: mergeId,
+      userId,
+      targetSeriesId: targetId,
+      targetCreated: true,
+      sources: sources.map((row) => ({
+        seriesId: row.id,
+        untilBefore: row.until?.toISOString() ?? null,
+        updatedAtBefore: row.updatedAt.toISOString(),
+      })),
+      mergedAt: now,
+    }),
+    db.insert(seriesMergeEvents).select(
+      db
+        .select({
+          mergeId: sql<string>`${mergeId}::uuid`.as('merge_id'),
+          eventId: events.id,
+          fromSeriesId: events.seriesId,
+          kind: sql<'reparented'>`'reparented'`.as('kind'),
+        })
+        .from(events)
+        .where(movable(userId, sourceIds, now)),
+    ),
+    ...moveWithSharing(userId, mergeId, targetId, sharing),
+    db
+      .insert(goalSeriesLinks)
+      .select(
+        db
+          .select({
+            goalId: goalSeriesLinks.goalId,
+            userId: goalSeriesLinks.userId,
+            seriesId: sql<string>`${targetId}::uuid`.as('series_id'),
+            promptMeasureId: goalSeriesLinks.promptMeasureId,
+            createdAt: sql<Date>`now()`.as('created_at'),
+          })
+          .from(goalSeriesLinks)
+          .where(
+            and(eq(goalSeriesLinks.userId, userId), inArray(goalSeriesLinks.seriesId, sourceIds)),
+          ),
+      )
+      .onConflictDoNothing(),
+  ]
+  if (caughtUp.rows.length > 0) {
+    statements.push(
+      db.insert(events).values(caughtUp.rows),
+      db.insert(seriesMergeEvents).values(caughtUp.records),
+    )
+  }
+
+  try {
+    await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]])
+  } catch (error) {
+    if (isGuardRefusal(error, MERGE_STALE_MARKER)) return { error: SERIES_MERGE_STALE }
+    throw error
+  }
+  revalidatePath('/calendar')
+  revalidatePath('/events')
+  logger.info({ userId, seriesId: targetId, mergeId, sources: sources.length }, 'Series merged')
+  return { data: { seriesId: targetId, mergeId } }
+}
+
+type MergeRow = (typeof seriesMerges)['$inferSelect']
+
+/** A second name for the goal links table, for a subquery on the same table. */
+const otherLink = alias(goalSeriesLinks, 'other_link')
+
+/**
+ * Undo's goal links: the merged series' links follow the sources back, so a
+ * goal linked or unlinked on it since the merge is not lost when it is
+ * deleted. A goal no longer linked to it leaves every source; a goal linked
+ * to it and to no source goes to each, with its prompt measure. A goal on a
+ * source and still on it stays as it was, its measure included. Every row
+ * read or written is the caller's own.
+ */
+function goalLinksBack(
+  userId: string,
+  targetId: string,
+  sourceIds: readonly string[],
+): BatchItem<'pg'>[] {
+  const lost = db.delete(goalSeriesLinks).where(
+    and(
+      eq(goalSeriesLinks.userId, userId),
+      inArray(goalSeriesLinks.seriesId, [...sourceIds]),
+      notExists(
+        db
+          .select({ goalId: otherLink.goalId })
+          .from(otherLink)
+          .where(
+            and(
+              eq(otherLink.userId, userId),
+              eq(otherLink.seriesId, targetId),
+              eq(otherLink.goalId, goalSeriesLinks.goalId),
+            ),
+          ),
+      ),
+    ),
+  )
+  // ONE statement for every source: a second one would see the first's links.
+  const gained = db
+    .insert(goalSeriesLinks)
+    .select(
+      db
+        .select({
+          goalId: goalSeriesLinks.goalId,
+          userId: goalSeriesLinks.userId,
+          seriesId: eventSeries.id,
+          promptMeasureId: goalSeriesLinks.promptMeasureId,
+          createdAt: sql<Date>`now()`.as('created_at'),
+        })
+        .from(goalSeriesLinks)
+        .innerJoin(
+          eventSeries,
+          and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...sourceIds])),
+        )
+        .where(
+          and(
+            eq(goalSeriesLinks.userId, userId),
+            eq(goalSeriesLinks.seriesId, targetId),
+            notExists(
+              db
+                .select({ goalId: otherLink.goalId })
+                .from(otherLink)
+                .where(
+                  and(
+                    eq(otherLink.userId, userId),
+                    inArray(otherLink.seriesId, [...sourceIds]),
+                    eq(otherLink.goalId, goalSeriesLinks.goalId),
+                  ),
+                ),
+            ),
+          ),
+        ),
+    )
+    .onConflictDoNothing()
+  return [lost, gained]
+}
+
+/** What Undo restores: the sources as they were, and the plan of their merge. */
+interface UndoPlan {
+  readonly restored: readonly SeriesRow[]
+  readonly plan: SeriesMergePlan
+}
+
+/**
+ * The sources as Undo would restore them, with the plan of their merge, or
+ * null when Undo is closed: the merge did not create `target`, it was merged
+ * on, a source is gone or was taken out, or `target` was changed since in
+ * anything but its name (the plan of the restored sources no longer matches).
+ */
+function undoPlanOf(
+  merge: MergeRow,
+  target: SeriesRow,
+  sources: readonly SeriesRow[],
+): UndoPlan | null {
+  if (
+    !merge.targetCreated ||
+    target.mergedIntoId !== null ||
+    sources.length !== merge.sources.length ||
+    sources.some((row) => row.mergedIntoId !== target.id)
+  ) {
+    return null
+  }
+  const restored = sources.map((row) => {
+    const before = merge.sources.find((source) => source.seriesId === row.id)!
+    return {
+      ...row,
+      until: before.untilBefore === null ? null : new Date(before.untilBefore),
+      mergedIntoId: null,
+    }
+  })
+  const plan = planSeriesMerge(restored, target.title)
+  return mergedTargetMatches(target, plan.target) ? { restored, plan } : null
+}
+
+/**
+ * Of the caller's series among `seriesIds`, those a merge made whose Undo is
+ * still open, each with its merge's id: what the Events page offers "Undo
+ * merge" on. Two reads, both bound to the caller.
+ */
+export async function undoableMergesFor(
+  userId: string,
+  seriesIds: readonly string[],
+): Promise<Map<string, string>> {
+  const undoable = new Map<string, string>()
+  if (seriesIds.length === 0) return undoable
+  const merges = await db
+    .select()
+    .from(seriesMerges)
+    .where(
+      and(
+        eq(seriesMerges.userId, userId),
+        isNull(seriesMerges.undoneAt),
+        inArray(seriesMerges.targetSeriesId, [...seriesIds]),
+      ),
+    )
+  if (merges.length === 0) return undoable
+  const ids = new Set(
+    merges.flatMap((merge) => [
+      merge.targetSeriesId,
+      ...merge.sources.map((source) => source.seriesId),
+    ]),
+  )
+  const rows = await db
+    .select()
+    .from(eventSeries)
+    .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...ids])))
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  for (const merge of merges) {
+    const target = byId.get(merge.targetSeriesId)
+    const sources = merge.sources.flatMap((source) => byId.get(source.seriesId) ?? [])
+    if (target !== undefined && undoPlanOf(merge, target, sources) !== null) {
+      undoable.set(merge.targetSeriesId, merge.id)
+    }
+  }
+  return undoable
+}
+
+/**
+ * Undoes `userId`'s merge `mergeId`: every source stands again exactly as it
+ * was (its end restored, `merged_into_id` cleared), takes back the events the
+ * merge moved and any the merged series has kept since (done, checked in or
+ * past, by the day they fall on), and the merged series is deleted with its
+ * own untouched upcoming rows, which the sources generate again.
+ *
+ * Undo stays open while the merged series stands as the merge wrote it, its
+ * name aside (`mergedTargetMatches`): an edit to its days, times, settings or
+ * end, a later merge of it, or its delete closes it, so Undo never throws a
+ * series-level edit away. It does delete the untouched upcoming rows
+ * (pending, in the future, no check-in) the merged series made itself, at the
+ * merge or since; the sources generate those days again. An occurrence fixed
+ * or edited on its own after the merge is still removed by Undo when it is
+ * one of those. One the merge moved over goes back to its source instead,
+ * with its edits.
+ *
+ * Sharing goes back too, never looser than the person last set it: a moved
+ * event untouched since has its own again (`eventSharingBack`), a source
+ * and its moved events are held to the merged series' only when it was set
+ * through that series since (`sourceSharingKept`), and an event the merged
+ * series made is held to the source it goes to (`madeEventsHeld`). A merge
+ * recorded without its events' sharing undoes without any of these.
+ *
+ * ONE `db.batch`, so it applies fully or not at all. In order: the merged
+ * series' row locked (`for update`), first, as a generation claim and a
+ * series edit take it before its events, so an in-flight claim commits
+ * before the guard reads and neither deadlocks with Undo; its events locked,
+ * so none changes before the end; the guard (the merge record marked undone,
+ * only while it was not and the merged series still has the stamp and the
+ * events' fingerprint read here); the moved events' sharing back; the events
+ * moved back; their check-ins after them; the merged series' untouched
+ * upcoming rows deleted; the sources restored, then their sharing where it was
+ * set since; the kept events the merged series made held to their source's;
+ * the sources' goal links brought in line with the merged series'
+ * (`goalLinksBack`); the merged series deleted, which takes the merge record,
+ * its event records and its own goal links with it.
+ *
+ * A refused guard, or a deadlock Postgres breaks by aborting this batch (a
+ * first check-in locks its event, then its series), answers
+ * `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads again.
+ */
+export async function undoSeriesMergeFor(
+  userId: string,
+  input: unknown,
+): Promise<SeriesMergeUndoResult> {
+  const parsed = undoSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const [merge] = await db
+    .select()
+    .from(seriesMerges)
+    .where(
+      and(
+        eq(seriesMerges.id, parsed.data.mergeId),
+        eq(seriesMerges.userId, userId),
+        isNull(seriesMerges.undoneAt),
+      ),
+    )
+  if (merge === undefined) return { error: NOT_FOUND }
+
+  const sourceIds = merge.sources.map((source) => source.seriesId)
+  const [[target], sources] = await Promise.all([
+    db
+      .select()
+      .from(eventSeries)
+      .where(and(eq(eventSeries.id, merge.targetSeriesId), eq(eventSeries.userId, userId))),
+    db
+      .select()
+      .from(eventSeries)
+      .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, sourceIds))),
+  ])
+  const undo = target === undefined ? null : undoPlanOf(merge, target, sources)
+  if (target === undefined || undo === null) return { error: SERIES_MERGE_UNDO_CLOSED }
+  const { restored, plan } = undo
+
+  const now = new Date()
+  const states = await db
+    .select({
+      id: events.id,
+      startAt: events.startAt,
+      status: events.status,
+      checkedIn: sql<boolean>`${hasCheckIn()}`,
+      kind: seriesMergeEvents.kind,
+      fromSeriesId: seriesMergeEvents.fromSeriesId,
+      fingerprint: undoFingerprint(userId, target.id),
+    })
+    .from(events)
+    .leftJoin(
+      seriesMergeEvents,
+      and(eq(seriesMergeEvents.mergeId, merge.id), eq(seriesMergeEvents.eventId, events.id)),
+    )
+    .where(and(eq(events.userId, userId), eq(events.seriesId, target.id)))
+  const fallback = plan.days[0]!.sourceId
+  const { moves, deletes } = planMergeUndo(
+    states.map((row) => ({
+      id: row.id,
+      startAt: row.startAt,
+      status: row.status,
+      checkedIn: row.checkedIn,
+      record: row.kind === null ? null : { kind: row.kind, fromSeriesId: row.fromSeriesId },
+    })),
+    {
+      now,
+      timeZone: target.timeZone,
+      owners: new Map(plan.days.map((day) => [day.weekday, day.sourceId])),
+      fallback,
+    },
+  )
+
+  // The fingerprint every row carries, as read with them; none when there are none.
+  const read = states[0]?.fingerprint ?? null
+  const onTarget = and(eq(events.userId, userId), eq(events.seriesId, target.id))
+  const claimed = db.$with('claimed').as(
+    db
+      .update(seriesMerges)
+      .set({ undoneAt: now })
+      .where(
+        and(
+          eq(seriesMerges.id, merge.id),
+          eq(seriesMerges.userId, userId),
+          isNull(seriesMerges.undoneAt),
+          exists(
+            db
+              .select({ id: eventSeries.id })
+              .from(eventSeries)
+              .where(
+                and(
+                  eq(eventSeries.id, target.id),
+                  eq(eventSeries.userId, userId),
+                  isNull(eventSeries.mergedIntoId),
+                  sameMillisecond(eventSeries.updatedAt, target.updatedAt),
+                  sql`${undoFingerprint(userId, target.id)} is not distinct from ${read}`,
+                ),
+              ),
+          ),
+        ),
+      )
+      .returning({ id: seriesMerges.id }),
+  )
+  const recorded = hasSharingRecord(merge.sources)
+  // The merged series' own events that Undo keeps: every one it moves that the merge did not.
+  const reparented = new Set(states.filter((row) => row.kind === 'reparented').map((row) => row.id))
+  const made = [...moves.values()].flat().filter((id) => !reparented.has(id))
+  const statements: BatchItem<'pg'>[] = [
+    db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(and(eq(eventSeries.id, target.id), eq(eventSeries.userId, userId)))
+      .for('update'),
+    db.select({ id: events.id }).from(events).where(onTarget).for('update'),
+    db
+      .with(claimed)
+      .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })
+      .from(claimed),
+    ...(recorded ? [eventSharingBack(userId, merge.id, target.id)] : []),
+    ...[...moves].map(([seriesId, ids]) =>
+      db
+        .update(events)
+        .set({ seriesId })
+        .where(and(onTarget, inArray(events.id, ids))),
+    ),
+    db
+      .update(checkIns)
+      .set({ seriesId: sql`${events.seriesId}` })
+      .from(events)
+      .where(
+        and(
+          eq(checkIns.userId, userId),
+          eq(checkIns.seriesId, target.id),
+          eq(events.id, checkIns.eventId),
+          eq(events.userId, userId),
+        ),
+      ),
+    db
+      .update(checkIns)
+      .set({ seriesId: fallback })
+      .where(and(eq(checkIns.userId, userId), eq(checkIns.seriesId, target.id))),
+    db
+      .delete(events)
+      .where(and(onTarget, eq(events.status, 'pending'), gt(events.startAt, now), noCheckIn())),
+    ...restored.map((row) =>
+      db
+        .update(eventSeries)
+        .set({ until: row.until, mergedIntoId: null, updatedAt: SERIES_STAMP })
+        .where(
+          and(
+            eq(eventSeries.id, row.id),
+            eq(eventSeries.userId, userId),
+            eq(eventSeries.mergedIntoId, target.id),
+          ),
+        ),
+    ),
+    ...(recorded ? sourceSharingKept(userId, merge.id, sourceIds, plan.sharing) : []),
+    ...(recorded && made.length > 0 ? [madeEventsHeld(userId, made)] : []),
+    ...goalLinksBack(userId, target.id, sourceIds),
+    db
+      .delete(eventSeries)
+      .where(and(eq(eventSeries.id, target.id), eq(eventSeries.userId, userId))),
+  ]
+
+  try {
+    await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]])
+  } catch (error) {
+    if (
+      isGuardRefusal(error, UNDO_STALE_MARKER) ||
+      sqlStateOf(unwrapQueryError(error)) === DEADLOCK_DETECTED
+    ) {
+      return { error: SERIES_MERGE_UNDO_MOVED }
+    }
+    throw error
+  }
+  revalidatePath('/calendar')
+  revalidatePath('/events')
+  logger.info(
+    { userId, seriesId: target.id, mergeId: merge.id, removed: deletes.length },
+    'Series merge undone',
+  )
+  return { data: { seriesIds: sourceIds } }
+}

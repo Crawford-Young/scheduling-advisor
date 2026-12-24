@@ -1,6 +1,7 @@
 'use server'
 import { reportError } from '@/lib/report-error'
 import { auth } from '@/auth'
+import { noteReminderActivity } from '@/lib/redis'
 import { generateEvents } from '@/server/generation'
 
 /**
@@ -18,7 +19,7 @@ export async function safeGenerateEvents(): Promise<void> {
   try {
     const session = await auth()
     if (!session?.user?.id) return
-    await generateEvents(session.user.id)
+    await generateEvents(session.user.id, noteReminderActivity)
   } catch (err) {
     reportError(err)
   }

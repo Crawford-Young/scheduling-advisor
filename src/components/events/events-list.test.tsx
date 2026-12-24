@@ -33,6 +33,7 @@ vi.mock('@/server/actions/events', () => ({
   updateEvent: vi.fn(),
   deleteEvent: vi.fn(),
 }))
+vi.mock('@/server/actions/series-merge', () => ({ undoSeriesMerge: vi.fn() }))
 
 function groups(patch: Partial<EventGroupsData> = {}): EventGroupsData {
   return {
@@ -129,6 +130,17 @@ describe('EventsList — groups', () => {
     expect(within(upcoming).getByRole('heading', { level: 3, name: 'Dentist' })).toBeVisible()
     const recurring = screen.getByRole('list', { name: 'Recurring, 1' })
     expect(within(recurring).getByRole('heading', { name: 'Morning run' })).toBeVisible()
+  })
+
+  it('draws each group as a card', () => {
+    render(<EventsList {...props()} />)
+    for (const heading of screen.getAllByRole('heading', { level: 2 })) {
+      expect(heading.closest('section')).toHaveClass('bg-card', 'rounded-xl', 'border', 'shadow')
+      const button = within(heading).getByRole('button')
+      expect(button).toHaveClass('group', 'hover:bg-border/60', 'dark:hover:bg-border')
+      // Muted text on the light hover fill is below AA, so the count darkens with it.
+      expect(within(button).getByText(/^\d+$/)).toHaveClass('group-hover:text-foreground')
+    }
   })
 
   it('leaves out a group with nothing in it', () => {
@@ -326,6 +338,11 @@ describe('EventsList — Past', () => {
   it('says it is loading while its rows are on their way', () => {
     render(<EventsList {...props({}, { past: true })} />)
     expect(announced()).toEqual(['Loading past events…'])
+    // Placeholder rows stand in for the entries, beside the sr-only sentence.
+    const status = screen.getByText('Loading past events…').parentElement
+    const rows = [...(status?.querySelectorAll('div') ?? [])]
+    expect(rows.length).toBeGreaterThan(1)
+    for (const row of rows) expect(row).toHaveClass('h-14', 'bg-border')
   })
 })
 
@@ -635,6 +652,7 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
     render(<EventsList {...props({ groups: groups({ recurring }) })} />)
 
     for (const name of [/^Events, Morning run$/, /^Events, Evening swim$/]) {
+      expect(toggle(name)).toHaveClass('hover:bg-border/60', 'dark:hover:bg-border')
       expect(toggle(name)).toHaveAttribute('aria-expanded', 'false')
       expect(listOf(name)).not.toBeVisible()
     }
