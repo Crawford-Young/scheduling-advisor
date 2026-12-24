@@ -4,10 +4,12 @@ import { eq } from 'drizzle-orm'
 import { applyCheckoutPlan, periodEndDate, syncSubscriptionPlan } from '@/server/stripe-plan'
 import { stripe } from '@/lib/stripe'
 import { db } from '@/db'
-import { users, tokenLedger } from '@/db/schema'
+import { users } from '@/db/schema'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
-import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
+import { creditTokens } from '@/server/stripe-credit'
+import { renewalPriceIds } from '@/server/stripe-invoice'
+import { ACCOUNT_GONE, isMissingAccount, subscriptionUser } from '@/server/stripe-subscription-user'
 
 type CheckoutTier = 'starter' | 'growth' | 'pro'
 type Plan = CheckoutTier | 'comped'
@@ -61,21 +63,6 @@ function tierForPrice(priceId: string | undefined): CheckoutTier | undefined {
   return priceId && Object.hasOwn(tierByPrice, priceId) ? tierByPrice[priceId] : undefined
 }
 
-// Stripe delivers an event at least once and can resend it, so the credit's
-// ledger id comes from the event id: a second delivery hits the same primary
-// key and inserts nothing. Each event pays out at most one credit.
-async function creditTokens(
-  eventId: string,
-  userId: string,
-  amount: number,
-  type: 'monthly_grant' | 'purchase',
-): Promise<void> {
-  await db
-    .insert(tokenLedger)
-    .values({ id: stripeEventLedgerId(eventId), userId, type, amount })
-    .onConflictDoNothing({ target: tokenLedger.id })
-}
-
 function isPaid(session: Stripe.Checkout.Session, eventId: string): boolean {
   if (CREDITABLE_PAYMENT_STATUSES.includes(session.payment_status)) return true
   logger.warn(
@@ -100,14 +87,13 @@ async function getUserByCustomerId(
   return user
 }
 
-// The price the invoice itself billed (its first line). The pinned API version
-// carries it under `pricing.price_details`, older webhook versions as `price`.
-function invoicePriceId(invoice: Stripe.Invoice): string | undefined {
-  const line = invoice.lines?.data[0] as
-    (Stripe.InvoiceLineItem & { readonly price?: { readonly id: string } | null }) | undefined
-  const ref = line?.pricing?.price_details?.price ?? line?.price
-  if (!ref) return undefined
-  return typeof ref === 'string' ? ref : ref.id
+// The tier an invoice renewed. One that renewed more than one known plan was paid
+// for each of them, so its one grant is the largest of theirs.
+async function billedTier(invoice: Stripe.Invoice): Promise<CheckoutTier | undefined> {
+  const tiers = (await renewalPriceIds(invoice)).map(tierForPrice)
+  return tiers
+    .filter((tier) => tier !== undefined)
+    .sort((a, b) => TIER_CREDITS[b] - TIER_CREDITS[a])[0]
 }
 
 // The webhook endpoint's API version decides the payload shape: basil and
@@ -167,16 +153,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       )
 
       // The first period's grant, at the tier this checkout bought. Keyed on
-      // the event id, so a resend never pays it twice.
+      // the session, so a resend never pays it twice.
       if (isPaid(session, event.id)) {
-        await creditTokens(event.id, userId, TIER_CREDITS[tier], 'monthly_grant')
+        await creditTokens(event, userId, TIER_CREDITS[tier], 'monthly_grant')
       }
     }
 
     if (session.mode === 'payment' && metadata?.credits) {
       const credits = parseInt(metadata.credits, 10)
       if (credits > 0 && isPaid(session, event.id)) {
-        await creditTokens(event.id, userId, credits, 'purchase')
+        await creditTokens(event, userId, credits, 'purchase')
       }
     }
   }
@@ -195,8 +181,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       else logger.info(fields, message)
       return NextResponse.json({ received: true })
     }
-    const customerId = invoice.customer as string
-    const user = await getUserByCustomerId(customerId)
+    const subscriptionId = invoiceSubscriptionId(invoice)
+    const subscription = subscriptionId
+      ? await stripe.subscriptions.retrieve(subscriptionId)
+      : undefined
+    const goneFields = {
+      event: 'stripe_invoice_account_gone',
+      stripeEventId: event.id,
+      subscriptionId,
+    }
+    const goneMessage = 'Invoice paid for an account that no longer exists; not credited'
+
+    const linked = await getUserByCustomerId(invoice.customer as string)
+    const user = linked ?? (await subscriptionUser(subscription))
+    if (user === ACCOUNT_GONE) {
+      logger.warn(goneFields, goneMessage)
+      return NextResponse.json({ received: true })
+    }
     if (!user) {
       logger.warn(
         { event: 'stripe_invoice_no_account', stripeEventId: event.id },
@@ -205,19 +206,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    // The tier the invoice billed decides the grant: a renewal can be paid
+    // The tier the invoice renewed decides the grant: a renewal can be paid
     // late, after an upgrade, and past_due clears users.plan before a retried
-    // renewal is paid. Then the subscription's current price, then users.plan
-    // for a price this deployment does not know. A comped account keeps its
-    // comped grant.
-    const subscriptionId = invoiceSubscriptionId(invoice)
-    const item = subscriptionId
-      ? (await stripe.subscriptions.retrieve(subscriptionId)).items.data[0]
-      : undefined
+    // renewal is paid. Then the subscription's current price, for an invoice
+    // with no renewal line on a known price, then users.plan of the linked
+    // customer; another person's plan says nothing about this subscription. A
+    // comped account keeps its comped grant.
+    const item = subscription?.items.data[0]
     const plan =
       user.plan === COMPED_PLAN
         ? COMPED_PLAN
-        : (tierForPrice(invoicePriceId(invoice)) ?? tierForPrice(item?.price?.id) ?? user.plan)
+        : ((await billedTier(invoice)) ??
+          tierForPrice(item?.price?.id) ??
+          (linked ? user.plan : null))
     if (plan === null || !isPlan(plan)) {
       logger.warn(
         { event: 'stripe_unknown_plan', plan, stripeEventId: event.id },
@@ -226,13 +227,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    await creditTokens(event.id, user.id, TIER_CREDITS[plan], 'monthly_grant')
+    try {
+      await creditTokens(event, user.id, TIER_CREDITS[plan], 'monthly_grant')
+    } catch (error) {
+      if (!isMissingAccount(error)) throw error
+      logger.warn(goneFields, goneMessage)
+      return NextResponse.json({ received: true })
+    }
 
     // An invoice paid after its subscription ended (an open invoice settled
     // late) still credits the period it paid for, but never moves the reset
-    // date into the past.
+    // date into the past. The date is the linked customer's own.
     const resetAt = periodEndDate(item)
-    if (resetAt && resetAt.getTime() > Date.now()) {
+    if (linked && resetAt && resetAt.getTime() > Date.now()) {
       await db.update(users).set({ tokenResetAt: resetAt }).where(eq(users.id, user.id))
     }
   }
