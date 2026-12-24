@@ -28,6 +28,11 @@ export interface SeriesScopeContext {
    * per-day variants; it adds the "Every <Weekday>" choice.
    */
   readonly weekday?: string
+  /**
+   * The save shares more than the series does now; the dialog then adds that
+   * sessions that are more private stay that way.
+   */
+  readonly loosens?: boolean
 }
 
 export interface SeriesScopeAsk {
@@ -91,7 +96,12 @@ export function useSeriesScope(): SeriesScopeAsk {
       >
         <AlertDialogHeader>
           <AlertDialogTitle>This event repeats</AlertDialogTitle>
-          <AlertDialogDescription>{asked === null ? '' : question(asked)}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {asked === null ? '' : question(asked)}
+            {asked?.loosens === true && (
+              <span className="block">Sessions that are more private stay that way.</span>
+            )}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>

@@ -684,8 +684,8 @@ describe('CalendarPage', () => {
 
   // cybond-specs#46: the popover and the edit dialog say how a series repeats.
   // Only the words, the link, whether some weekday has its own title or time,
-  // the series' zone and its rule days reach the client, from the session
-  // user's own series.
+  // the series' zone, its rule days and what it shares (its blocks by id, no
+  // text) reach the client, from the session user's own series.
   it("gives the calendar each of the session user's series in words, with its link", async () => {
     getSeriesForUserMock.mockResolvedValue([
       {
@@ -699,6 +699,10 @@ describe('CalendarPage', () => {
         month: null,
         timeZone: 'Europe/Berlin',
         dayVariants: [{ weekday: 1, title: 'Long walk' }],
+        visibility: 'friends',
+        locationVisible: true,
+        descriptionVisible: false,
+        details: [{ id: 'n1', kind: 'note', text: 'Bring water', shared: true }],
       },
       {
         id: 'series-10',
@@ -710,6 +714,10 @@ describe('CalendarPage', () => {
         nthWeekday: null,
         month: null,
         dayVariants: [],
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [],
       },
     ])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
@@ -721,6 +729,12 @@ describe('CalendarPage', () => {
         hasVariants: true,
         timeZone: 'Europe/Berlin',
         ruleDays: [1, 3, 5],
+        sharing: {
+          visibility: 'friends',
+          locationVisible: true,
+          descriptionVisible: false,
+          details: [{ id: 'n1', shared: true }],
+        },
       },
       'series-10': {
         pattern: 'Monthly on the 3rd',
@@ -728,6 +742,12 @@ describe('CalendarPage', () => {
         hasVariants: false,
         timeZone: 'UTC',
         ruleDays: [],
+        sharing: {
+          visibility: 'private',
+          locationVisible: false,
+          descriptionVisible: false,
+          details: [],
+        },
       },
     })
   })

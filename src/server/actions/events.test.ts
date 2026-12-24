@@ -803,6 +803,21 @@ describe('updateEvent', () => {
       expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details: DETAILS }))
     })
 
+    it('keeps the stored Shared of a block the save does not name as changed', async () => {
+      const [block] = DETAILS
+      mockSelectLimit.mockResolvedValue([
+        eventRow({ details: [{ ...block, label: 'Old', shared: false }] }),
+      ])
+      await updateEvent({ id: VALID_ID, details: DETAILS, detailsSharedChanged: [] })
+
+      const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(written.details).toEqual([{ ...block, shared: false }])
+      expect(written).not.toHaveProperty('detailsSharedChanged')
+
+      await updateEvent({ id: VALID_ID, details: DETAILS, detailsSharedChanged: ['c1'] })
+      expect(mockUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining({ details: DETAILS }))
+    })
+
     it('clears the list when given an empty one', async () => {
       await updateEvent({ id: VALID_ID, details: [] })
 
