@@ -326,6 +326,36 @@ describe('"All in series" and what the other sessions keep', () => {
     ])
   })
 
+  it('a looser level than a private series: a private row a Google link names keeps it', async () => {
+    stored({ series: { visibility: 'private' } })
+    await save({ visibility: 'friends' })
+
+    expect(sets()).toEqual([
+      `"visibility" = ${ON_EDITED} ? ELSE CASE WHEN ("events"."visibility" = ? and linked) THEN "events"."visibility" ELSE ? END END`,
+    ])
+    expect(occurrenceUpdates()[0]!.call.params.slice(0, 4)).toEqual([
+      EVENT,
+      'friends',
+      'private',
+      'friends',
+    ])
+  })
+
+  it.each([
+    ['does not have', []],
+    ['has in a list that cannot be read', [{ id: 'n1', kind: 'unknown' }] as never],
+  ])('a block sent as shared that the series %s: a row keeps its own off', async (_, details) => {
+    stored({ series: { details } })
+    await save({ details: [note(true)] })
+
+    const [{ set, call }] = occurrenceUpdates() as [{ set: string; call: Call }]
+    const edited = `"details" = ${ON_EDITED} ${asSent(aroundOwnPlan())} ELSE coalesce((select `
+    expect(set.slice(0, edited.length)).toBe(edited)
+    const sent = [note(true)]
+    const values = [EVENT, ...asSentValues(sent, sent), JSON.stringify(['n1'])]
+    expect(call.params.slice(0, values.length)).toEqual(values)
+  })
+
   it('blocks sent as shared: the new list, a block a row has unshared staying so', async () => {
     stored({ series: { details: [note(true), note(false, 'n2')] } })
     const sent = [note(true), note(true, 'n2'), note(false, 'n3')]
@@ -336,7 +366,7 @@ describe('"All in series" and what the other sessions keep', () => {
     const edited = `"details" = ${ON_EDITED} ${asSent(own)} ELSE coalesce((select jsonb_agg(`
     expect(set.slice(0, edited.length)).toBe(edited)
     expect(set).toContain(`from jsonb_array_elements(${own}) with ordinality`)
-    // Only the block the series shared before can be off by hand.
+    // The one the series had unshared moves with it.
     const cut = JSON.stringify(['n3'])
     const values = [
       EVENT,
@@ -416,7 +446,9 @@ describe('"All in series" and what the other sessions keep', () => {
   })
 
   it('writes the plain value where no row can have a stricter one of its own', async () => {
-    stored({ series: { locationVisible: false, descriptionVisible: false, details: [] } })
+    stored({
+      series: { locationVisible: false, descriptionVisible: false, details: [note(false)] },
+    })
     await save({
       visibility: 'private',
       locationVisible: true,
