@@ -19,6 +19,12 @@ const TTL_MARGIN_MS = 10_000
 
 const LOCK_NAME = 'chat turn lock'
 
+// An Upstash error can carry the command it failed on (the key, so the user
+// id): only the class name of what was thrown is logged.
+function logFailure(error: unknown, step: 'read' | 'clear'): void {
+  logger.error({ errorName: errorName(error) }, `${LOCK_NAME}: ${step} failed`)
+}
+
 /** How long an unreleased lock lasts: just over the reply-pending window. */
 export const CHAT_TURN_LOCK_TTL_MS = REPLY_PENDING_WINDOW_MS + TTL_MARGIN_MS
 
@@ -59,8 +65,20 @@ export async function getChatTurnInFlight(userId: string): Promise<string | null
     const [conversationId] = value.split(VALUE_SEPARATOR, 1) as [string]
     return conversationId
   } catch (error) {
-    // An Upstash error can carry the key, so the user id: only its class name is logged.
-    logger.error({ errorName: errorName(error) }, `${LOCK_NAME}: read failed`)
+    logFailure(error, 'read')
     return null
+  }
+}
+
+/**
+ * Drops the user's turn lock whatever turn holds it: only for an account that
+ * has just been deleted, whose turns can store nothing more. Never throws; a
+ * lock left behind frees itself at its TTL.
+ */
+export async function clearChatTurnLock(userId: string): Promise<void> {
+  try {
+    await redis.del(lockKey(userId))
+  } catch (error) {
+    logFailure(error, 'clear')
   }
 }

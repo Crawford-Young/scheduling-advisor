@@ -3,7 +3,11 @@ import { and, eq, exists, isNull, ne, or, sql, type AnyColumn, type SQL } from '
 import { db } from '@/db'
 import { accounts, connections } from '@/db/schema'
 import type { ConnectionProvider, ConnectionStatus } from '@/lib/connections'
-import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
+import {
+  hasAnyCalendarScope,
+  hasCalendarScopes,
+  stripCalendarScopes,
+} from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { TokenDecryptError, decryptToken, encryptToken } from '@/lib/token-crypto'
 import { deselectAll, detachAll } from '@/server/google-import/stop'
@@ -359,7 +363,7 @@ export async function takeSignInCalendar(
 /** One Google account's grant, for a caller to end at Google. */
 export interface RevocableGrant {
   readonly providerAccountId: string
-  /** The refresh token. */
+  /** The refresh token, or the access token where that is all there is: either ends the grant. */
   readonly token: string
 }
 
@@ -370,6 +374,40 @@ interface DroppedConnection {
 
 const grantOf = ({ providerAccountId, token }: DroppedConnection): RevocableGrant | null =>
   token ? { providerAccountId, token } : null
+
+export interface HeldGoogleGrant extends RevocableGrant {
+  /** Whether it is, or ever was, a calendar's, rather than a plain sign-in's. */
+  readonly hasCalendar: boolean
+}
+
+/**
+ * Every Google grant of `userId`, one per Google account, the tokens as stored: for
+ * deleting an account, which ends them at Google once these rows are gone. Changes
+ * nothing, so a deletion that fails leaves the calendar connected.
+ */
+export async function readGoogleGrants(userId: string): Promise<readonly HeldGoogleGrant[]> {
+  const [signIns, connected] = await Promise.all([
+    googleSignInsOf(userId),
+    run(db.query.connections.findFirst({ where: ownedBy(userId, GOOGLE) })),
+  ])
+  const grants = new Map<string, HeldGoogleGrant>()
+  for (const { providerAccountId, refresh_token, access_token, scope } of signIns) {
+    // An empty one is a calendar that was disconnected.
+    const token = refresh_token || access_token
+    if (token) {
+      grants.set(providerAccountId, {
+        providerAccountId,
+        token,
+        hasCalendar: hasAnyCalendarScope(scope),
+      })
+    }
+  }
+  if (connected?.refreshToken) {
+    const { providerAccountId, refreshToken } = connected
+    grants.set(providerAccountId, { providerAccountId, token: refreshToken, hasCalendar: true })
+  }
+  return [...grants.values()]
+}
 
 /**
  * Drops every Google grant of `userId`, the connection's and those of their

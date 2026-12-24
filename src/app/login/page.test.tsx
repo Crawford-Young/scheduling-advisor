@@ -53,6 +53,27 @@ describe('LoginPage', () => {
     expect(tokens).not.toContain('min-h-screen')
   })
 
+  // Where Settings → Delete account ends.
+  describe('after an account was deleted', () => {
+    const DELETED = 'Your account is deleted.'
+
+    it('says so to a signed-out visitor, beside the sign-in button', async () => {
+      const { container } = render(await loginPage({ account: 'deleted' }))
+      expect(screen.getByRole('status')).toHaveTextContent(DELETED)
+      expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('does not say so to someone signed in, or on any other visit', async () => {
+      const { unmount } = render(await loginPage({ account: 'other' }))
+      expect(screen.queryByText(DELETED)).toBeNull()
+      unmount()
+      signedIn({ name: 'Ada' })
+      render(await loginPage({ account: 'deleted' }))
+      expect(screen.queryByText(DELETED)).toBeNull()
+    })
+  })
+
   // cybond-specs#16: the page says what the app is before asking for anything.
   it('shows the brand crest beside the wordmark', async () => {
     const { container } = render(await loginPage())

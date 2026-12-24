@@ -21,7 +21,7 @@ import {
 import {
   FAKE_GOOGLE_ACCOUNT_COOKIE,
   FAKE_GOOGLE_ASK_COOKIE,
-  FAKE_GOOGLE_KEPT_TOKEN,
+  FAKE_GOOGLE_REFUSED_TOKEN,
   FAKE_GOOGLE_REVOKED_TOKEN,
 } from '../support/fake-google.mjs'
 import { test as base, expect } from '../support/test'
@@ -35,7 +35,7 @@ const PLAIN_SIGN_IN: Seed = { scope: 'openid email profile', refreshToken: null 
 /** A calendar connected, then taken away in the Google account. */
 const REVOKED: Seed = { refreshToken: FAKE_GOOGLE_REVOKED_TOKEN, expired: true }
 /** A calendar connected, whose grant Google cannot end when asked. */
-const KEPT_AT_GOOGLE: Seed = { refreshToken: FAKE_GOOGLE_KEPT_TOKEN }
+const KEPT_AT_GOOGLE: Seed = { refreshToken: FAKE_GOOGLE_REFUSED_TOKEN }
 
 const test = base.extend<{ readonly seed: Seed; readonly userId: string }>({
   timezoneId: E2E_TIMEZONE,

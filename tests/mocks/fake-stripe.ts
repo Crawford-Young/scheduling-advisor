@@ -24,6 +24,7 @@ export interface FakeSubscription {
   readonly object: 'subscription'
   readonly created: number
   readonly customer: string
+  readonly metadata: Readonly<Record<string, string>>
   status: string
   cancel_at_period_end: boolean
   cancel_at: number | null
@@ -144,6 +145,7 @@ export class FakeStripe {
       object: 'subscription',
       created: this.nextCreated(),
       customer,
+      metadata: {},
       status,
       cancel_at_period_end: false,
       cancel_at: null,
@@ -222,7 +224,9 @@ export class FakeStripe {
     const [resource, ...rest] = call.path.split('/')
     if (resource === 'checkout') return this.checkout(call, rest[1], rest[2])
     if (resource === 'subscriptions') {
-      return rest[0] === undefined ? this.listSubscriptions(call) : this.subscription(rest[0])
+      return rest[0] === undefined
+        ? this.listSubscriptions(call)
+        : this.oneSubscription(call, rest[0])
     }
     if (resource === 'customers') return this.customer(call, rest[0])
     if (resource === 'billing_portal') {
@@ -241,6 +245,7 @@ export class FakeStripe {
         this.sessions.filter(
           (s) =>
             (params.status === undefined || s.status === params.status) &&
+            (params.subscription === undefined || s.subscription === params.subscription) &&
             (email === undefined || s.customer_details?.email === email),
         ),
       )
@@ -268,12 +273,6 @@ export class FakeStripe {
     return session
   }
 
-  private subscription(id: string): FakeSubscription {
-    const subscription = this.subscriptions.find((s) => s.id === id)
-    if (!subscription) throw noSuch('subscription', id, 'id', NOT_FOUND)
-    return subscription
-  }
-
   private listSubscriptions(call: StripeCall): unknown {
     const { customer, status } = call.params
     this.liveCustomer(customer!)
@@ -286,6 +285,17 @@ export class FakeStripe {
             (status === undefined ? s.status !== 'canceled' : s.status === status)),
       ),
     )
+  }
+
+  /** Reads one, or cancels it with a DELETE. An ended one cannot be cancelled again. */
+  private oneSubscription(call: StripeCall, id: string): FakeSubscription {
+    const subscription = this.subscriptions.find((s) => s.id === id)
+    const canceling = call.method === 'DELETE'
+    if (!subscription || (canceling && subscription.status === 'canceled')) {
+      throw noSuch('subscription', id, 'id', NOT_FOUND)
+    }
+    if (canceling) subscription.status = 'canceled'
+    return subscription
   }
 
   private customer(call: StripeCall, id?: string): unknown {

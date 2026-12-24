@@ -124,7 +124,10 @@ describe('endStoredGrant', () => {
   it('leaves one whose token cannot be read', async () => {
     expect(await endStoredGrant('user-1', { ...refused, token: 'v1:AAAA:AAAA:AAAA' })).toBe('left')
     expect(lockGoogleAccount).not.toHaveBeenCalled()
-    expect(logged()).not.toContain('AAAA')
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { event: 'google_revoke_failed', userId: 'user-1', errorName: 'TokenDecryptError' },
+      'Google token not revoked',
+    )
   })
 
   it.each([
@@ -155,8 +158,8 @@ describe('endStoredGrant', () => {
     send.mockResolvedValue(response())
     expect(await endStoredGrant('user-1', forgotten)).toBe('left')
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(
-      { status: 400, userId: 'user-1' },
-      'Google refused a token revoke',
+      { event: 'google_revoke_failed', userId: 'user-1', status: 400 },
+      'Google token not revoked',
     )
     expect(markGoogleAccountEnded).not.toHaveBeenCalled()
     expect(release).toHaveBeenCalledOnce()

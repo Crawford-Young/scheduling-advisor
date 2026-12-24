@@ -36,6 +36,7 @@ import {
   isGoogleCalendarInUse,
   markGoogleAccountEnded,
   markReconnectNeeded,
+  readGoogleGrants,
   saveAccessToken,
   saveConnection,
   takeSignInCalendar,
@@ -466,6 +467,55 @@ describe('markGoogleAccountEnded', () => {
     for (const [condition] of where.mock.calls as [SQL][]) {
       expect(dialect.sqlToQuery(condition).params).toContain('google-1')
     }
+  })
+})
+
+describe('readGoogleGrants', () => {
+  const connection = { providerAccountId: 'google-1', refreshToken: 'v1:connection' }
+  const LEGACY = 'https://www.googleapis.com/auth/calendar.events'
+
+  it.each([
+    ['nothing', [], undefined],
+    ['a sign-in with no token', [signIn], undefined],
+    ['a connection that needs a reconnect', [], { ...connection, refreshToken: null }],
+  ])('is empty for %s', async (_case, signIns, connected) => {
+    db.query.accounts.findMany.mockResolvedValue(signIns)
+    db.query.connections.findFirst.mockResolvedValue(connected)
+    expect(await readGoogleGrants('user-1')).toEqual([])
+  })
+
+  it.each([
+    ['the refresh token', { refresh_token: 'rt', access_token: 'at' }, 'rt'],
+    ['the access token when there is no other', { access_token: 'at' }, 'at'],
+    ['the access token beside an emptied one', { refresh_token: '', access_token: 'at' }, 'at'],
+  ])('answers %s of a sign-in, as stored, and changes nothing', async (_case, tokens, token) => {
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, ...tokens }])
+    expect(await readGoogleGrants('user-1')).toEqual([
+      { providerAccountId: 'google-1', token, hasCalendar: true },
+    ])
+    expect(db.update).not.toHaveBeenCalled()
+    expect(db.batch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['openid email profile', false],
+    [null, false],
+    [`openid ${LEGACY}`, true],
+  ])('tells whether scope %s was a calendar’s', async (scope, hasCalendar) => {
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, scope, refresh_token: 'rt' }])
+    expect(await readGoogleGrants('user-1')).toMatchObject([{ hasCalendar }])
+  })
+
+  it('answers one per Google account, the connection’s in front of its sign-in’s', async () => {
+    db.query.accounts.findMany.mockResolvedValue([
+      { ...signIn, scope: 'openid', access_token: 'at' },
+      { ...signIn, providerAccountId: 'google-2', scope: 'openid', access_token: 'at-2' },
+    ])
+    db.query.connections.findFirst.mockResolvedValue(connection)
+    expect(await readGoogleGrants('user-1')).toEqual([
+      { providerAccountId: 'google-1', token: 'v1:connection', hasCalendar: true },
+      { providerAccountId: 'google-2', token: 'at-2', hasCalendar: false },
+    ])
   })
 })
 

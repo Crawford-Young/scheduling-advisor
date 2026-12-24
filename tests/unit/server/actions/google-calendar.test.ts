@@ -364,8 +364,8 @@ describe('google-calendar actions', () => {
       mockFetch.mockResolvedValueOnce({ ok: false, status: 503 })
       expect(await disconnectGoogleCalendar()).toEqual({ leftAtGoogle: true, unfinished: null })
       expect(logger.error).toHaveBeenCalledExactlyOnceWith(
-        { status: 503, userId: 'u1' },
-        'Google refused a token revoke',
+        { event: 'google_revoke_failed', userId: 'u1', status: 503 },
+        'Google token not revoked',
       )
       expect(mockDisconnectImport).toHaveBeenCalled()
     })

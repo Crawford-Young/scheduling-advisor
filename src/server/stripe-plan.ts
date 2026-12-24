@@ -55,7 +55,7 @@ export function periodEndDate(item: PeriodItem | undefined): Date | null {
   return item?.current_period_end != null ? new Date(item.current_period_end * MS_PER_SECOND) : null
 }
 
-function isLive({ status }: Stripe.Subscription): boolean {
+export function isLive({ status }: Stripe.Subscription): boolean {
   return LIVE_STATUSES.includes(status)
 }
 
@@ -118,18 +118,22 @@ async function settlePlan(
   throw new Error('The plan at Stripe kept changing')
 }
 
-/** Handles `customer.subscription.updated` and `.deleted`; `subscription` is the event's. */
+/**
+ * Handles `customer.subscription.updated` and `.deleted`; `subscription` is the
+ * event's. Answers whether an account has its customer.
+ */
 export async function syncSubscriptionPlan(
   subscription: Stripe.Subscription,
   tierForPrice: TierForPrice,
-): Promise<void> {
+): Promise<boolean> {
   const [account] = await db
     .select({ plan: users.plan })
     .from(users)
     .where(eq(users.stripeCustomerId, stripeIdOf(subscription.customer)))
     .limit(1)
-  if (!account || account.plan === COMPED_PLAN) return
-  await settlePlan(subscription, account.plan, tierForPrice)
+  if (!account) return false
+  if (account.plan !== COMPED_PLAN) await settlePlan(subscription, account.plan, tierForPrice)
+  return true
 }
 
 /** Links an account that has no customer yet, so its billing portal and later invoices find it. */
@@ -193,7 +197,8 @@ export async function applyCheckoutPlan(
     )
     await linkIfNone(userId, customerId)
     // An earlier delivery can have set the plan and failed after that.
-    return syncSubscriptionPlan(subscription, tierForPrice)
+    await syncSubscriptionPlan(subscription, tierForPrice)
+    return
   }
 
   // A session opened without a customer made its own, so its event can come after

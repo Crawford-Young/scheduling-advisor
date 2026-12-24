@@ -1,3 +1,4 @@
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { decryptToken } from '@/lib/token-crypto'
 import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
@@ -44,6 +45,13 @@ async function isGoneAlready(response: Response): Promise<boolean> {
   return typeof body === 'object' && body !== null && 'error' in body && body.error === GRANT_GONE
 }
 
+type RevokeFailure = { readonly status: number } | { readonly errorName: string }
+
+/** By status or class name only: what was thrown could carry the token. */
+function logFailed(userId: string, failure: RevokeFailure): void {
+  logger.error({ event: 'google_revoke_failed', userId, ...failure }, 'Google token not revoked')
+}
+
 async function revoke(userId: string, token: string): Promise<RevokeAnswer> {
   try {
     // Token travels in the POST body — request URLs are not secret-safe.
@@ -55,10 +63,10 @@ async function revoke(userId: string, token: string): Promise<RevokeAnswer> {
     })
     if (response.ok) return 'ended'
     if (response.status === BAD_REQUEST && (await isGoneAlready(response))) return 'gone'
-    logger.error({ status: response.status, userId }, 'Google refused a token revoke')
+    logFailed(userId, { status: response.status })
     return response.status === BAD_REQUEST ? 'refused' : 'unclear'
   } catch (err) {
-    logger.error({ err, userId }, 'Google token revoke failed')
+    logFailed(userId, { errorName: errorName(err) })
     return 'unclear'
   }
 }
@@ -106,7 +114,7 @@ async function endGrant(
 }
 
 /**
- * Ends the grant of a connection Cybond has forgotten, its token as stored, unless
+ * Ends a grant whose rows Cybond has dropped or deleted, its token as stored, unless
  * someone else has that Google account's calendar connected. Never throws.
  */
 export async function endStoredGrant(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
@@ -114,7 +122,7 @@ export async function endStoredGrant(userId: string, grant: RevocableGrant): Pro
   try {
     token = decryptToken(grant.token)
   } catch (err) {
-    logger.error({ err, userId }, 'A forgotten Google token cannot be read: it was not revoked')
+    logFailed(userId, { errorName: errorName(err) })
     return 'left'
   }
   return endGrant(userId, { ...grant, token }, isGoogleCalendarInUse)

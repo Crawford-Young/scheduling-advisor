@@ -11,12 +11,16 @@
 //   GET  /authorize                            agrees at once: back to redirect_uri;
 //                                              with the "ask" cookie, a page to agree on
 //   POST /token                                code (PKCE checked) and refresh
-//   POST /revoke                               200 (disconnect), or 503 for one token
+//   POST /revoke                               200 (disconnect, account delete);
+//                                              500 for FAKE_GOOGLE_REFUSED_TOKEN
 //   GET  /                                     200 (Playwright's readiness probe)
 // Anything else is a 404, so a new call the app makes fails loudly.
 import { createHash, randomUUID } from 'node:crypto'
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
+
+/** Revoking this token fails, so a spec can seed a grant Google does not end. */
+export const FAKE_GOOGLE_REFUSED_TOKEN = 'e2e-refused-refresh-token'
 
 export const FAKE_GOOGLE_PRIMARY = {
   id: 'e2e-import@example.test',
@@ -54,8 +58,6 @@ const SYNC_TOKEN = 'e2e-sync-token'
 export const FAKE_GOOGLE_ACCOUNT_COOKIE = 'fake-google-account'
 /** Google refuses this refresh token: the person took Cybond's access away. */
 export const FAKE_GOOGLE_REVOKED_TOKEN = 'e2e-revoked-refresh-token'
-/** Google cannot end this grant right now. */
-export const FAKE_GOOGLE_KEPT_TOKEN = 'e2e-kept-refresh-token'
 /** Set to anything, the consent page waits for its "Allow" link to be pressed. */
 export const FAKE_GOOGLE_ASK_COOKIE = 'fake-google-ask'
 const DEFAULT_ACCOUNT = 'e2e-google-account'
@@ -170,8 +172,10 @@ async function handle(req, res) {
     return token(res, new URLSearchParams(await bodyOf(req)))
   }
   if (req.method === 'POST' && url.pathname === '/revoke') {
-    const kept = new URLSearchParams(await bodyOf(req)).get('token') === FAKE_GOOGLE_KEPT_TOKEN
-    return kept ? json(res, 503, { error: 'backend_error' }) : json(res, 200, {})
+    const token = new URLSearchParams(await bodyOf(req)).get('token')
+    return token === FAKE_GOOGLE_REFUSED_TOKEN
+      ? json(res, 500, { error: 'server_error' })
+      : json(res, 200, {})
   }
   if (req.method === 'GET' && url.pathname === '/calendar/v3/users/me/calendarList') {
     return json(res, 200, { kind: 'calendar#calendarList', items: CALENDAR_LIST })
