@@ -301,6 +301,24 @@ describe('MergeSeriesButton', () => {
     expect(screen.queryAllByText(/ at check-in/).map((line) => line.textContent)).toEqual(lines)
   })
 
+  it('lists two series on one weekday apart', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const [push, pull] = PREVIEW.days
+    vi.mocked(previewSeriesMerge).mockResolvedValue({
+      data: { ...PREVIEW, days: [push!, { ...pull!, weekday: MONDAY }] },
+    })
+    const user = renderButton()
+    await preview(user)
+    const week = screen.getByRole('list', { name: 'The merged week' })
+    expect(
+      within(week)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(['Monday: Gym push, 6:00 PM · 60m', 'Monday: Gym pull, 7:30 AM · 45m'])
+    expect(errors).not.toHaveBeenCalled()
+    errors.mockRestore()
+  })
+
   it('says plainly what the merged series shares when the series differ', async () => {
     vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
       data: {

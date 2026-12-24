@@ -25,6 +25,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { waitForFirstLoadSettled } from '../support/first-load'
 
 // cybond-specs#30, #53, #802: /events lists every series and one-off in one
 // scrolling list of three groups (Recurring, Upcoming, Past), each under an h2
@@ -168,17 +169,10 @@ async function openEvents(page: Page, path = '/events'): Promise<void> {
   })
   // The group toggles are client components: a press before React wires them is lost.
   await waitForHydration(page, 'h2 > button[aria-expanded]')
-  // A fresh context re-reads the page once for its time zone. Landing after a
-  // jump, that refresh puts back the address it started from, without the hash.
-  await expect(page.locator('html[data-tz-sync="settled"]')).toBeAttached({
-    timeout: PAGE_READY_TIMEOUT_MS,
-  })
-  // The refresh can start a view transition, and a press during one hits <html> (#822).
-  await page.waitForFunction(
-    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
-    undefined,
-    { timeout: SETTLE_TIMEOUT_MS },
-  )
+  // A first load refreshes once for the time zone, and that commit writes the
+  // page's own address back: a jump made before it loses its hash.
+  // The refresh may still be on its way, so the test's own budget bounds it.
+  await waitForFirstLoadSettled(page, COLD_ROUTE_TIMEOUT_MS)
 }
 
 /** Picks a toolbar Select option, retried until hydration makes the trigger live. */

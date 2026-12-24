@@ -85,6 +85,8 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
@@ -792,9 +794,10 @@ describe('updateSeries', () => {
 
       expect(await updateSeries({ id: VALID_ID, ...sent })).toHaveProperty('data')
 
-      expect(mockBatch.mock.calls).toEqual([
-        [[expect.anything(), { op: 'mark', userId: 'user-123', seriesId: VALID_ID }]],
-      ])
+      // The series row, its commit point, the sessions it opens, then the mark.
+      const mark = { op: 'mark', userId: 'user-123', seriesId: VALID_ID }
+      const write = expect.not.objectContaining({ op: 'mark' })
+      expect(mockBatch.mock.calls).toEqual([[[write, write, write, mark]]])
     },
   )
 
@@ -946,7 +949,7 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, fixed: true })
 
       expect(mockBatch).toHaveBeenCalledTimes(1)
-      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
       expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
         expect.objectContaining({ fixed: true, updatedAt: SERIES_STAMP }),
       )
@@ -966,7 +969,7 @@ describe('updateSeries', () => {
         'Series occurrences update failed',
       )
       expect(reportError).not.toHaveBeenCalled()
-      // The batch's two statements only: no reverting series write after it.
+      // The batch's two UPDATEs only: no reverting series write after it.
       expect(mockUpdate).toHaveBeenCalledTimes(2)
       expect(revalidatePath).not.toHaveBeenCalled()
     })
@@ -1092,7 +1095,7 @@ describe('updateSeries', () => {
       const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 60 })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
-      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
       expect(logger.error).toHaveBeenCalledWith(
         { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error', ruleChanged: false },
         'Series occurrences update failed',
@@ -1126,7 +1129,6 @@ describe('updateSeries', () => {
       ['freq', { freq: 'daily' }],
       ['duration', { durationMin: 45 }],
       ['until', { until: new Date('2026-12-31T23:59:59.999Z') }],
-      ['time zone', { timeZone: 'America/Chicago' }],
     ])('refuses a %s change on a fixed series', async (_name, change) => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
 
@@ -1229,6 +1231,47 @@ describe('updateSeries', () => {
     )
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+  })
+
+  it('keeps the stored Shared of the blocks the save does not name, a weekday’s own too', async () => {
+    const note = (id: string, shared: boolean) => ({ id, kind: 'note', text: id, shared })
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        freq: 'daily',
+        weekdays: null,
+        details: [note('n1', false), note('n2', false)],
+        dayVariants: [{ weekday: 1, details: [note('n1', true), note('n2', false)] }],
+      }),
+    ])
+    const sent = [note('n1', true), note('n2', true)]
+
+    await updateSeries({
+      id: VALID_ID,
+      details: sent,
+      detailsSharedChanged: ['n2'],
+      dayVariants: [
+        { weekday: 1, details: [note('n1', false), note('n2', true)] },
+        { weekday: 2, details: sent },
+        { weekday: 3, details: sent },
+        { weekday: 4, title: 'Swim' },
+      ],
+      dayVariantsSharedChanged: [
+        { weekday: 1, ids: [] },
+        { weekday: 2, ids: ['n1'] },
+      ],
+    })
+
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    // Worked out in SQL: `tests/integration/series-sharing-open-form.pg.test.ts`.
+    expect(written.details).toMatchObject({ op: 'sql' })
+    expect(written.dayVariants).toEqual([
+      { weekday: 1, details: [note('n1', true), note('n2', false)] },
+      { weekday: 2, details: [note('n1', true), note('n2', false)] },
+      { weekday: 3, details: [note('n1', false), note('n2', false)] },
+      { weekday: 4, title: 'Swim' },
+    ])
+    expect(written).not.toHaveProperty('detailsSharedChanged')
+    expect(written).not.toHaveProperty('dayVariantsSharedChanged')
   })
 
   it('leaves the stored details untouched (not written) when the payload omits them', async () => {
@@ -1381,7 +1424,6 @@ describe('updateSeries', () => {
       dayOfMonth: 15,
       startMinutes: 600,
       durationMin: 15,
-      timeZone: 'America/New_York',
       until: '2027-01-01T00:00:00.000Z',
     }
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(fullEdit)])
@@ -1401,7 +1443,6 @@ describe('updateSeries', () => {
         dayOfMonth: 15,
         startMinutes: 600,
         durationMin: 15,
-        timeZone: 'America/New_York',
         until: new Date('2027-01-01T00:00:00.000Z'),
       }),
     )
@@ -1465,6 +1506,8 @@ describe('updateSeries', () => {
   it('rule edit (weekdays change) sends the rule, the future-pending DELETE and the rebuilt rows in ONE batch (#295)', async () => {
     const current = seriesRow({ weekdays: [1, 3, 5] })
     mockSelectLimit.mockResolvedValueOnce([current])
+    // The second read, of the rows the DELETE is about to remove, finds none.
+    mockSelectWhere.mockReturnValueOnce({ limit: mockSelectLimit }).mockReturnValueOnce([])
     const updatedRow = seriesRow({ weekdays: [2, 4] })
     mockUpdateReturning.mockResolvedValueOnce([updatedRow])
     const rebuilt = [{ seriesId: VALID_ID, startAt: new Date('2026-03-03T09:00:00.000Z') }]

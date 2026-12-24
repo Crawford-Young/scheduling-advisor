@@ -943,6 +943,101 @@ describe('sessions behind the plan of the series', () => {
   })
 })
 
+// Two tabs: one saves a new time while the other's save, or a check-in, lands
+// between its read and its write.
+describe('a plan changed while a new time is on its way', () => {
+  const SQUAT: SessionItem = { ...plankItem(40), id: 'squat', name: 'Wall sit' }
+  const added = details({ extra: [SQUAT] })
+  const removed = details().map((block) =>
+    block.kind === 'exercise'
+      ? { ...block, plan: { routes: [{ id: 'main', name: 'Main', items: [plankItem(30)] }] } }
+      : block,
+  ) as DetailBlock[]
+  const itemIds = (list: readonly DetailBlock[]): string[] => itemsOf(list).map(({ id }) => id)
+
+  /** "All in series" with a new plan, from the session `eventId`. */
+  async function editAll(eventId: string, list: DetailBlock[]): Promise<void> {
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, { eventId, fields: { details: list } }),
+    ).toHaveProperty('data')
+  }
+  const moveSeries = (seriesId: string) =>
+    updateSeriesFor(OWNER, { id: seriesId, startMinutes: 10 * 60 })
+  const moveAll = (eventId: string, day: number) =>
+    updateSeriesOccurrencesFor(OWNER, {
+      eventId,
+      startAt: new Date(startOf(day).getTime() + MS_PER_HOUR).toISOString(),
+      endAt: new Date(startOf(day).getTime() + 2 * MS_PER_HOUR).toISOString(),
+    })
+
+  const EDITS = [
+    ['an exercise added on the Events page', added, 'form'],
+    ['an exercise removed on the Events page', removed, 'form'],
+    ['an exercise added by "All in series"', added, 'all'],
+    ['an exercise removed by "All in series"', removed, 'all'],
+  ] as const
+
+  it.each(EDITS)(
+    'from the Events page: %s refuses it, and it writes nothing',
+    async (_, to, by) => {
+      const { seriesId, ids } = await seed()
+      vi.useFakeTimers({ toFake: ['Date'], now: startOf(0) })
+      let written: unknown
+      const ran = justBefore(SERIES_WRITE, async () => {
+        await (by === 'form' ? editSeries(seriesId, to) : editAll(ids[1]!, to))
+        written = await snapshot('')
+      })
+
+      expect(await moveSeries(seriesId)).toEqual({
+        error: expect.stringContaining('Save again to retry'),
+      })
+
+      expect(ran()).toBe(true)
+      expect(await snapshot('')).toEqual(written)
+
+      expect(await moveSeries(seriesId)).toHaveProperty('data')
+      const wanted = itemIds(to)
+      expect(itemIds(await templateOf(seriesId))).toEqual(wanted)
+      const upcoming = await idsAfter(seriesId, new Date())
+      expect(upcoming.length).toBeGreaterThan(0)
+      for (const id of upcoming) expect(itemIds((await rowOf(id)).details)).toEqual(wanted)
+    },
+  )
+
+  it.each(EDITS)('from "All in series": %s stands in every session', async (_, to, by) => {
+    const { seriesId, ids } = await seed()
+    vi.useFakeTimers({ toFake: ['Date'], now: startOf(0) })
+    const ran = justBefore(SERIES_WRITE, () =>
+      by === 'form' ? editSeries(seriesId, to) : editAll(ids[2]!, to),
+    )
+    const before = await Promise.all(ids.map(async (id) => itemIds((await rowOf(id)).details)))
+
+    expect(await moveAll(ids[1]!, DAYS[1]!)).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect(itemIds(await templateOf(seriesId))).toEqual(itemIds(to))
+    // A plan saved on the Events page never reaches the sessions that stand.
+    for (const [index, id] of ids.entries()) {
+      if (index === 0) continue
+      expect(itemIds((await rowOf(id)).details)).toEqual(
+        by === 'form' ? before[index] : itemIds(to),
+      )
+    }
+  })
+
+  it('from "All in series": goes through beside a check-in that steps the plan', async () => {
+    const { seriesId, ids } = await seed()
+    vi.useFakeTimers({ toFake: ['Date'], now: startOf(0) })
+    const ran = justBefore(SERIES_WRITE, () => save(ids[0]!, MET))
+
+    expect(await moveAll(ids[1]!, DAYS[1]!)).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect(await templateOf(seriesId)).toEqual(details({ plank: 33, press: '22.5 lb' }))
+    expect(await planks(ids.slice(1))).toEqual(ids.slice(1).map(() => 33))
+  })
+})
+
 describe('the length of the event', () => {
   const runs = (minutes: number): DetailBlock[] => {
     const dose = { kind: 'duration', minutes } as const

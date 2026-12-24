@@ -54,6 +54,11 @@ vi.mock('@/db/schema', () => ({
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
@@ -862,6 +867,22 @@ describe('updateEvent', () => {
 
         expect(written).toStrictEqual(planOf(plank(45)))
       })
+    })
+
+    // What it comes to: `tests/integration/series-sharing-open-form.pg.test.ts`.
+    it('works out the Shared of a block it does not name as changed in SQL', async () => {
+      const [block] = DETAILS
+      mockSelectLimit.mockResolvedValue([
+        eventRow({ details: [{ ...block, label: 'Old', shared: false }] }),
+      ])
+      await updateEvent({ id: VALID_ID, details: DETAILS, detailsSharedChanged: [] })
+
+      const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(written.details).toMatchObject({ op: 'sql' })
+      expect(written).not.toHaveProperty('detailsSharedChanged')
+
+      await updateEvent({ id: VALID_ID, details: DETAILS, detailsSharedChanged: ['c1'] })
+      expect(mockUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining({ details: DETAILS }))
     })
 
     it('clears the list when given an empty one', async () => {
