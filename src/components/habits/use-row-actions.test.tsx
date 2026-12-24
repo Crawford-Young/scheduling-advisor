@@ -569,11 +569,12 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
 /** Host exposing the one-off-event hook's controls as buttons. */
 function EventHarness(props: {
   event: EventActionsRow
+  tracked?: boolean
   use24h?: boolean
   shareDetailsByDefault?: boolean
 }): React.JSX.Element {
   const { isComplete, completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
-    useEventActions(props)
+    useEventActions({ tracked: false, ...props })
   return (
     <>
       <span data-testid="is-complete">{String(isComplete)}</span>
@@ -653,7 +654,7 @@ describe('useEventActions (one-off events)', () => {
     render(<EventHarness event={makeEvent()} />)
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
     expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('default')
-    expect(screen.getByTestId('evt-tracked')).toHaveTextContent('')
+    expect(screen.getByTestId('evt-tracked')).toHaveTextContent('false')
   })
 
   // Gear is filed under a series (#758): a one-off's edit dialog has no "Uses gear" switch.

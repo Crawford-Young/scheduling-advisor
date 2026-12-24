@@ -2128,6 +2128,7 @@ export interface TemplateSourceEventSeed {
   readonly endAt: Date
   readonly color: string
   readonly details: readonly DetailBlock[]
+  readonly tracked?: boolean
 }
 
 /** A stored event with its details, as the templates spec reads it back. */

@@ -107,7 +107,7 @@ const STORED_EVENT = {
   details: [NOTE, EXERCISE],
 }
 // The pages that read templates; /settings only links to /templates (#828).
-const TEMPLATE_READERS = [['/calendar'], ['/templates']]
+const TEMPLATE_READERS = [['/calendar'], ['/events'], ['/templates']]
 
 function expectTemplatesRevalidated(): void {
   expect(vi.mocked(revalidatePath).mock.calls).toEqual(TEMPLATE_READERS)

@@ -210,6 +210,24 @@ html:has([data-intro-splash]) [class*='vt-cy-'],
   }
 }
 
+/* A form sheet (`FormSheet`) has its Save in the corner toasts use, and stays open when
+   a save is refused: they rise over its footer, which stacks up to two note lines and
+   its two buttons below `sm`. */
+:root {
+  --form-sheet-footer: 11.5rem;
+}
+body:has([data-form-sheet]) [data-sonner-toaster][data-y-position='bottom'][data-x-position] {
+  bottom: calc(var(--form-sheet-footer) + env(safe-area-inset-bottom));
+}
+@media (width >= 40rem) {
+  :root {
+    --form-sheet-footer: 5.5rem;
+  }
+  body:has([data-form-sheet]) [data-sonner-toaster][data-y-position='bottom'][data-x-position] {
+    bottom: max(var(--form-sheet-footer), calc(var(--reminder-dock-top, 0px) + 0.5rem));
+  }
+}
+
 /* In-page anchor navs (Settings section tabs) scroll AppShell's <main>, not the
    document — the shell root is fixed to the viewport with overflow hidden.
    <main> is rendered by the library and takes no className from the app, so the
