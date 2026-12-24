@@ -482,6 +482,16 @@ describe('a series whose own sharing changed while the save was on its way', () 
       set: { details: [note('n1', false), note('n2', false)] },
       sent: { details: [note('n1', false), note('n2', true)] },
     },
+    {
+      name: 'a block it did not have, added unshared',
+      set: { details: [...CLOSED.details, note('n9', false)] },
+      sent: { details: [...CLOSED.details, note('n9', true)] },
+    },
+    {
+      name: 'a block it did not have, added unshared, and one the save says it switched on',
+      set: { details: [...CLOSED.details, note('n9', false)] },
+      sent: { details: [...CLOSED.details, note('n9', true)], detailsSharedChanged: ['n9'] },
+    },
   ]
   const SAVES = [
     {
@@ -524,6 +534,36 @@ describe('a series whose own sharing changed while the save was on its way', () 
       expect(ran()).toBe(true)
       expect(await seriesRow(seriesId)).toMatchObject(set)
       expect(await sessionsOf(seriesId)).toEqual(sessions)
+    },
+  )
+
+  const NEW_BLOCK = [...CLOSED.details, note('n9', true)]
+
+  it.each(SAVES)('$path: a block it did not have, added shared, goes through', async ({ send }) => {
+    const seriesId = await seedSeries({ series: CLOSED })
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db.update(eventSeries).set({ details: NEW_BLOCK }).where(eq(eventSeries.id, seriesId)),
+    )
+
+    expect(await send(seriesId, { details: NEW_BLOCK })).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect(shares(await seriesRow(seriesId))).toBe('busy n2 n9')
+  })
+
+  // It reads as empty, so no save could name what it holds.
+  it.each(SAVES)(
+    '$path: a list that cannot be read stops no save, whatever it holds',
+    async ({ send }) => {
+      const seriesId = await seedSeries({ series: CLOSED })
+      await db
+        .update(eventSeries)
+        .set({ details: [{ id: 'n9', kind: 'unknown', shared: false }] as never })
+        .where(eq(eventSeries.id, seriesId))
+
+      expect(await send(seriesId, { details: NEW_BLOCK })).toHaveProperty('data')
+
+      expect(shares(await seriesRow(seriesId))).toBe('busy n2 n9')
     },
   )
 
