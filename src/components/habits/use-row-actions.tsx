@@ -97,6 +97,33 @@ function changedTitle(title: string, shown: string): TitleField {
   return title === shown ? {} : { title }
 }
 
+/** The description, location and color a series dialog is seeded with when it opens. */
+interface SeriesText {
+  readonly description: string | null
+  readonly location: string | null
+  readonly color: string | null
+}
+
+function seriesText({ description, location, color }: SeriesActionsRow): SeriesText {
+  return { description, location, color }
+}
+
+/**
+ * The description, location and color of a series save, each present only when
+ * the person changed it from the one the dialog showed, so one saved elsewhere
+ * since the dialog opened stands. A cleared one is sent as null.
+ */
+function changedText(values: EventFormValues, shown: SeriesText): Partial<SeriesText> {
+  const description = values.description ?? null
+  const location = values.location ?? null
+  const color = values.color ?? null
+  return {
+    ...(description === shown.description ? {} : { description }),
+    ...(location === shown.location ? {} : { location }),
+    ...(color === shown.color ? {} : { color }),
+  }
+}
+
 const TITLE_TOO_LONG = `A title can be up to ${MAX_TITLE_LENGTH} characters`
 
 /** True when a save was refused for its title (a field error from the schema). */
@@ -776,6 +803,8 @@ export function useSeriesActions({
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
   // The title as the dialog showed it: a save sends it only when it changed (#423).
   const [seededTitle, setSeededTitle] = useState(() => series.title)
+  // The description, location and color the same way.
+  const [seededText, setSeededText] = useState(() => seriesText(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
@@ -860,9 +889,7 @@ export function useSeriesActions({
       const result = await updateSeries({
         id: series.id,
         ...changedTitle(values.title, seededTitle),
-        description: values.description ?? null,
-        location: values.location ?? null,
-        color: values.color ?? null,
+        ...changedText(values, seededText),
         ...rule,
         ...changedSharing(values, seededSharing),
         // Present only when the dialog's list changed; absent leaves it stored.
@@ -921,10 +948,10 @@ export function useSeriesActions({
             title: seededTitle,
             ...seed,
             allDay: false,
-            color: series.color ?? undefined,
+            color: seededText.color ?? undefined,
             ...seededSharing,
-            location: series.location ?? undefined,
-            description: series.description ?? undefined,
+            location: seededText.location ?? undefined,
+            description: seededText.description ?? undefined,
             details: seededDetails,
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
@@ -955,6 +982,7 @@ export function useSeriesActions({
       setSeededVariants(series.dayVariants)
       setSeededTarget(shownWeeklyTarget(series))
       setSeededTitle(series.title)
+      setSeededText(seriesText(series))
       setEditOpen(true)
     },
     openDelete: () => {

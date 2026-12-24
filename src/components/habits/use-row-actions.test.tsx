@@ -420,6 +420,19 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
           onClick={() =>
             onSubmit({
               ...untouchedSubmit(seeded),
+              description: undefined,
+              location: undefined,
+              color: undefined,
+            })
+          }
+        >
+          save-cleared-text
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSubmit({
+              ...untouchedSubmit(seeded),
               recurrence: { ...seeded!.recurrence!, until: '2026-12-31' },
             })
           }
@@ -1832,9 +1845,19 @@ describe('useSeriesActions', () => {
 
   it('saves a weekly edit via updateSeries with mapped startMinutes/durationMin/rule fields', async () => {
     const user = userEvent.setup()
-    // Every part of the rule differs from the fixture's, so each one is sent.
+    // The text, color and every part of the rule differ from the fixture's, so
+    // each one is sent.
     render(
-      <SeriesHarness series={makeSeries({ weekdays: [2], startMinutes: 480, durationMin: 60 })} />,
+      <SeriesHarness
+        series={makeSeries({
+          description: 'old notes',
+          location: 'Park',
+          color: 'green',
+          weekdays: [2],
+          startMinutes: 480,
+          durationMin: 60,
+        })}
+      />,
     )
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
@@ -2285,6 +2308,65 @@ describe('a title stored past the cap (#423)', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ title: 'Edited stretch' })
+  })
+
+  const NEWER_TEXT = { description: 'new notes', location: 'Park', color: 'red' }
+
+  it('a series save leaves out the text and color the person did not change', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    // Changed elsewhere while the dialog showed the old ones.
+    rerender(<SeriesHarness series={makeSeries(NEWER_TEXT)} />)
+    await user.click(screen.getByRole('button', { name: 'series-save-colour-only' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    const payload = updateSeriesMock.mock.calls[0]![0]
+    expect(payload).toMatchObject({ id: 'series-1', color: 'green' })
+    expect(payload).not.toHaveProperty('description')
+    expect(payload).not.toHaveProperty('location')
+  })
+
+  it('an untouched series save sends no text or color, set or empty', async () => {
+    const user = userEvent.setup()
+    const empty = { description: null, location: null, color: null }
+    for (const text of [{}, empty]) {
+      updateSeriesMock.mockClear()
+      const view = render(<SeriesHarness series={makeSeries(text)} />)
+      await user.click(screen.getByRole('button', { name: 'edit-series' }))
+      view.rerender(<SeriesHarness series={makeSeries(NEWER_TEXT)} />)
+      await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+      await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+      const payload = updateSeriesMock.mock.calls[0]![0]
+      for (const key of Object.keys(NEWER_TEXT)) expect(payload).not.toHaveProperty(key)
+      view.unmount()
+    }
+  })
+
+  it('a series save sends a cleared description, location and color as null', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'save-cleared-text' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      description: null,
+      location: null,
+      color: null,
+    })
+  })
+
+  it('a series dialog opened again starts from the newer text and color', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={makeSeries()} />)
+    rerender(<SeriesHarness series={makeSeries(NEWER_TEXT)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      description: 'daily notes',
+      location: 'Home',
+      color: 'blue',
+    })
   })
 
   it('a refused title says so, and keeps the dialog open', async () => {
