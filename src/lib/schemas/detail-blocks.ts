@@ -203,6 +203,16 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** The Shared of each block in a stored `details` value, also in one `parseStoredDetails` cannot read. */
+export function storedBlockShares(value: unknown): Pick<DetailBlock, 'id' | 'shared'>[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((block: unknown) =>
+    isRecord(block) && typeof block.id === 'string'
+      ? [{ id: block.id, shared: block.shared === true }]
+      : [],
+  )
+}
+
 /**
  * Parses a model-written block list (and, via `parseStoredDetails`, a stored
  * one). Each exercise block's plan first goes through `dropInvalidDiagrams`,
