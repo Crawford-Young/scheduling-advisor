@@ -1729,20 +1729,24 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       )
     })
 
-    it('a stored mark past the window plans the whole window', async () => {
+    it('a stored mark past the window is planned through, and stays', async () => {
+      const mark = new Date('2027-01-01T00:00:00.000Z')
       mockSelectLimit.mockReset().mockResolvedValueOnce([
         seriesRow({
           timeZone: 'Europe/Berlin',
           dayVariants: STORED_VARIANTS,
-          generatedThrough: new Date('2027-01-01T00:00:00.000Z'),
+          generatedThrough: mark,
         }),
       ])
+      // The generator's mark is its window's end.
+      const windowEnd = new Date(mark.getTime() + 1)
+      mockPlanSeriesGeneration.mockResolvedValueOnce({ rows: [], generatedThrough: windowEnd })
 
       await updateSeriesFor(USER_B, EDIT)
 
-      expect(planned().window).toEqual(FULL_WINDOW)
+      expect(planned().window).toEqual({ from: NOW, to: windowEnd })
       expect(mockUpdateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ generatedThrough: PLANNED_MARK }),
+        expect.objectContaining({ generatedThrough: mark }),
       )
     })
 
