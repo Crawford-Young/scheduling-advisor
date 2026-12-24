@@ -31,7 +31,7 @@ import type { CheckInResult, CheckInResults, SessionItem } from '@/lib/schemas/s
 import { saveCheckIn } from '@/server/actions/check-ins'
 import { updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
-import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
   SERIES_MERGE_UNDO_CLOSED,
@@ -1035,6 +1035,122 @@ describe('a plan changed while a new time is on its way', () => {
     expect(ran()).toBe(true)
     expect(await templateOf(seriesId)).toEqual(details({ plank: 33, press: '22.5 lb' }))
     expect(await planks(ids.slice(1))).toEqual(ids.slice(1).map(() => 33))
+  })
+
+  // Friday has a plan of its own, and its first session's check-in steps it.
+  describe('on a weekday with its own plan', () => {
+    const own = details({ alt: 45 })
+    const stepped = details({ plank: 33, press: '22.5 lb', alt: 45 })
+    const [, , FIRST_FRIDAY] = DAYS
+    const hourLater = (day: number) => ({
+      startAt: new Date(startOf(day).getTime() + MS_PER_HOUR).toISOString(),
+      endAt: new Date(startOf(day).getTime() + 2 * MS_PER_HOUR).toISOString(),
+    })
+    const storedDay = async (seriesId: string, weekday: number) =>
+      (await seriesOf(seriesId)).dayVariants.find((variant) => variant.weekday === weekday)
+
+    const SAVES: [string, (seeded: Seeded) => Promise<unknown>, 'gone'?][] = [
+      ['a new time on the Events page', ({ seriesId }: Seeded) => moveSeries(seriesId)],
+      ['a new time for "All in series"', ({ ids }: Seeded) => moveAll(ids[3]!, DAYS[3]!)],
+      [
+        'a new name for "All in series"',
+        ({ ids }: Seeded) =>
+          updateSeriesOccurrencesFor(OWNER, { eventId: ids[3]!, fields: { title: 'Training' } }),
+      ],
+      [
+        'a new time for "Every Monday"',
+        ({ ids }: Seeded) =>
+          updateSeriesDayFor(OWNER, { eventId: ids[3]!, ...hourLater(DAYS[3]!) }),
+      ],
+      [
+        'a new time for "Every Friday"',
+        ({ ids }: Seeded) =>
+          updateSeriesDayFor(OWNER, { eventId: ids[5]!, ...hourLater(DAYS[5]!) }),
+      ],
+      [
+        'a new name for "Every Friday"',
+        ({ ids }: Seeded) => updateSeriesDayFor(OWNER, { eventId: ids[5]!, title: 'Long day' }),
+      ],
+      [
+        "that day's new name on the Events page",
+        ({ seriesId }: Seeded) =>
+          updateSeriesFor(OWNER, {
+            id: seriesId,
+            dayVariants: [{ weekday: FRIDAY, title: 'Long day', keepDetails: true }],
+          }),
+      ],
+      [
+        "another day's own plan on the Events page",
+        ({ seriesId }: Seeded) =>
+          updateSeriesFor(OWNER, {
+            id: seriesId,
+            dayVariants: [{ weekday: MONDAY, details: details({ plank: 50 }) }],
+          }),
+      ],
+      [
+        "that day's own plan given up on the Events page",
+        ({ seriesId }: Seeded) =>
+          updateSeriesFor(OWNER, { id: seriesId, dayVariants: [{ weekday: FRIDAY }] }),
+        'gone',
+      ],
+    ]
+
+    it.each(SAVES)('%s goes through beside a check-in that steps it', async (_, saveIt, gone) => {
+      const seeded = await seed({ friday: own })
+      const { seriesId, ids } = seeded
+      vi.useFakeTimers({ toFake: ['Date'], now: startOf(FIRST_FRIDAY!) })
+      const ran = justBefore(SERIES_WRITE, async () => {
+        await save(ids[2]!, MET)
+        expect(await fridayOf(seriesId)).toEqual(stepped)
+      })
+
+      expect(await saveIt(seeded)).toHaveProperty('data')
+
+      expect(ran()).toBe(true)
+      if (gone) expect(await storedDay(seriesId, FRIDAY)).toBeUndefined()
+      else expect(await fridayOf(seriesId)).toEqual(stepped)
+      expect(await templateOf(seriesId)).toEqual(details())
+    })
+
+    it.each([
+      ['an exercise added to it', details({ alt: 45, extra: [SQUAT] }), undefined],
+      ['its name changed', own, 'Long day'],
+    ])('%s refuses a new time, which writes nothing', async (_, list, title) => {
+      const { seriesId } = await seed({ friday: own })
+      vi.useFakeTimers({ toFake: ['Date'], now: startOf(0) })
+      let written: unknown
+      const ran = justBefore(SERIES_WRITE, async () => {
+        const change = { weekday: FRIDAY, title, details: list }
+        expect(
+          await updateSeriesFor(OWNER, { id: seriesId, dayVariants: [change] }),
+        ).toHaveProperty('data')
+        written = await snapshot('')
+      })
+
+      expect(await moveSeries(seriesId)).toEqual({
+        error: expect.stringContaining('Save again to retry'),
+      })
+
+      expect(ran()).toBe(true)
+      expect(await snapshot('')).toEqual(written)
+    })
+
+    it('a save that writes its plan is refused beside the check-in, and keeps the step', async () => {
+      const { seriesId, ids } = await seed({ friday: own })
+      vi.useFakeTimers({ toFake: ['Date'], now: startOf(FIRST_FRIDAY!) })
+      const ran = justBefore(SERIES_WRITE, () => save(ids[2]!, MET))
+
+      expect(
+        await updateSeriesFor(OWNER, {
+          id: seriesId,
+          startMinutes: 10 * 60,
+          dayVariants: [{ weekday: FRIDAY, details: details({ plank: 50, alt: 45 }) }],
+        }),
+      ).toEqual({ error: expect.stringContaining('Save again to retry') })
+
+      expect(ran()).toBe(true)
+      expect(await fridayOf(seriesId)).toEqual(stepped)
+    })
   })
 })
 

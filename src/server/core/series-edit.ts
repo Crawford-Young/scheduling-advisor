@@ -62,6 +62,7 @@ import {
   sharingCarries,
   type DayFill,
   type SeriesRow,
+  variantsWrite,
   whileHeld,
 } from '@/server/core/series'
 import {
@@ -1037,10 +1038,23 @@ export async function updateSeriesOccurrencesFor(
     others: listedWith(sentAs.others, seriesBlocks),
     series: listedWith(sentAs.series, eventSeries.details),
   }
+  // What this save shares less than the series or the edited row did.
+  const cut = sentCut(looserOf(seriesSharing, editedSharing), {
+    ...fields,
+    ...(fields.details === undefined
+      ? {}
+      : { details: fields.details.filter(({ id }) => !keptIds.includes(id)) }),
+  })
+  // Over the variants a new time or length has already rewritten.
+  const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
+  const variantsOut = variantsWrite(
+    series.dayVariants,
+    dayVariants ?? ('dayVariants' in rule ? ruleVariants : undefined),
+  )
   // The rule as read, and the sharing where this save opens it: the rows below
   // are compared with the series as read.
   const seriesAsRead = whileHeld(
-    ruleAsRead(series),
+    ruleAsRead(series, variantsOut.planDays),
     sharingOpensAsRead(seriesSharing, fields, detailsSharedChanged),
   )
   const occurrences = db
@@ -1058,21 +1072,12 @@ export async function updateSeriesOccurrencesFor(
     })
     .where(writable)
     .returning({ id: events.id })
-  // What this save shares less than the series or the edited row did.
-  const cut = sentCut(looserOf(seriesSharing, editedSharing), {
-    ...fields,
-    ...(fields.details === undefined
-      ? {}
-      : { details: fields.details.filter(({ id }) => !keptIds.includes(id)) }),
-  })
-  // Over the variants a new time or length has already rewritten.
-  const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
   const everyDay = cut?.blockIds.length ? [{ blockIds: cut.blockIds, weekdays: WEEKDAYS }] : []
   const seriesValues = {
     ...fields,
     ...(lists === undefined ? {} : { details: lists.series }),
     ...rule,
-    ...(dayVariants === null ? {} : { dayVariants }),
+    ...variantsOut.set,
   }
   // Sharing set through a merged series is marked on its merge, last in the batch (cybond-specs#57).
   const sharingSent =
@@ -1340,7 +1345,10 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
     })
     if ('error' in rebuilt) return rebuilt
   } else {
-    const dayVariants = withVariant(series.dayVariants, editedVariant(series, weekday, fill))
+    const written = variantsWrite(
+      series.dayVariants,
+      withVariant(series.dayVariants, editedVariant(series, weekday, fill)),
+    )
     const now = new Date()
     const targets = and(
       eq(events.userId, userId),
@@ -1356,11 +1364,11 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       // its rows before the occurrences' UPDATE reads, so they take the fill.
       // Written only while it holds the rule as read (#851): `ruleWriteHeld`
       // fails the batch before the fill when another edit changed it.
-      const [written] = await db.batch([
+      const [named] = await db.batch([
         db
           .update(eventSeries)
-          .set({ dayVariants, updatedAt: SERIES_STAMP })
-          .where(and(seriesWhere, ruleAsRead(series)))
+          .set({ ...written.set, updatedAt: SERIES_STAMP })
+          .where(and(seriesWhere, ruleAsRead(series, written.planDays)))
           .returning({ id: eventSeries.id }),
         ruleWriteHeld(seriesId, userId),
         db
@@ -1370,7 +1378,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
           .returning({ id: events.id }),
       ])
       // Gone since the read: its delete took or unlinked its rows, so nothing changed.
-      if (written.length === 0) return { error: NOT_FOUND }
+      if (named.length === 0) return { error: NOT_FOUND }
     } catch (err) {
       logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'Series day update failed')
       return { error: SERIES_EDIT_FAILED }

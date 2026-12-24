@@ -91,11 +91,14 @@ vi.mock('drizzle-orm', () => ({
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   count: vi.fn(() => ({ op: 'count' })),
-  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
-    op: 'sql',
-    text: strings.join('?'),
-    values,
-  })),
+  sql: Object.assign(
+    vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+      op: 'sql',
+      text: strings.join('?'),
+      values,
+    })),
+    { raw: (text: string) => ({ op: 'raw', text }) },
+  ),
 }))
 
 vi.mock('@/server/core/series-merge-sharing', () => ({
@@ -1307,6 +1310,13 @@ describe('updateSeries', () => {
       },
     ]
 
+    /** Every list a mocked `sql` value sends as JSON, at any depth. */
+    const listsIn = (value: unknown): unknown[] => {
+      if (typeof value === 'string' && value.startsWith('[')) return [JSON.parse(value)]
+      const { values = [] } = (value ?? {}) as { values?: unknown[] }
+      return values.flatMap(listsIn)
+    }
+
     async function save(
       stored: Record<string, unknown>,
       sent: Record<string, unknown>,
@@ -1342,7 +1352,8 @@ describe('updateSeries', () => {
         { dayVariants: [{ weekday: 1, details: planOf(plank(45)) }] },
       )
 
-      expect(written.dayVariants).toStrictEqual([
+      // Wednesday's plan is written as the row holds it, over the list the save made.
+      expect(listsIn(written.dayVariants)).toContainEqual([
         { weekday: 1, details: planOf(marked(45)) },
         wednesday,
       ])
