@@ -27,7 +27,7 @@ import {
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
 import { PUSH_UP_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import type { CheckInResult, CheckInResults, SessionItem } from '@/lib/schemas/session-plan'
 import { saveCheckIn } from '@/server/actions/check-ins'
 import { updateEventFor } from '@/server/core/events'
@@ -154,6 +154,7 @@ interface SeriesSeed {
   readonly durationMin?: number
   readonly weekdays?: number[]
   readonly startMinutes?: number
+  readonly slots?: readonly SeriesSlot[]
   readonly userId?: string
 }
 
@@ -169,13 +170,18 @@ async function addRow(
   seriesId: string | null,
   startAt: Date,
   rowDetails: DetailBlock[],
-  extra: { readonly userId?: string; readonly status?: 'pending' | 'completed' } = {},
+  extra: {
+    readonly userId?: string
+    readonly status?: 'pending' | 'completed'
+    readonly slot?: number
+  } = {},
 ): Promise<string> {
   const [row] = await db
     .insert(events)
     .values({
       userId: extra.userId ?? OWNER,
       seriesId,
+      seriesSlot: extra.slot ?? 0,
       title: 'Gym',
       startAt,
       endAt: new Date(startAt.getTime() + MS_PER_HOUR),
@@ -203,6 +209,7 @@ async function addSeries(options: SeriesSeed = {}): Promise<string> {
       timeZone: options.timeZone === undefined ? ZONE : options.timeZone,
       details: template,
       dayVariants: options.dayVariants ?? ownFriday,
+      slots: options.slots ?? [],
       // The seeded rows are generated: a sweep adds only what comes after them.
       generatedThrough: startOf(DAYS.at(-1)!),
       createdAt: LONG_AGO,
@@ -1301,6 +1308,56 @@ describe('which plan a session follows', () => {
     )
     expect((await seriesOf(seriesId)).dayVariants).toEqual(own)
   })
+})
+
+describe('several times a day', () => {
+  const EVENING = { slot: 1, startMinutes: 18 * 60, durationMin: 60 }
+  /** From the 09:00 session to the 18:00 one of the same day. */
+  const TO_EVENING = 9 * MS_PER_HOUR
+  const START = details()
+  const STEPPED = details({ plank: 33, press: '22.5 lb' })
+
+  // Both times of Friday hold the same plan, so only the start of the session
+  // tells which one a check-in moves.
+  it.each([
+    { time: 'evening', morning: START, evening: STEPPED },
+    { time: 'morning', morning: STEPPED, evening: START },
+  ] as const)(
+    'a check-in on Friday $time moves the plan of that time alone',
+    async ({ time, ...plans }) => {
+      const template = details({ plank: 20 })
+      const { seriesId, ids } = await seed({
+        template,
+        friday: START,
+        slots: [EVENING],
+        dayVariants: [
+          { weekday: FRIDAY, details: START },
+          { weekday: FRIDAY, slot: EVENING.slot, details: START },
+        ],
+      })
+      const mornings = fridays(ids)
+      const evenings: string[] = []
+      for (const id of mornings) {
+        const startAt = new Date((await rowOf(id)).startAt!.getTime() + TO_EVENING)
+        evenings.push(await addRow(seriesId, startAt, START, { slot: EVENING.slot }))
+      }
+
+      await save((time === 'evening' ? evenings : mornings)[0]!, MET)
+
+      expect((await seriesOf(seriesId)).dayVariants).toEqual([
+        { weekday: FRIDAY, details: plans.morning },
+        { weekday: FRIDAY, slot: EVENING.slot, details: plans.evening },
+      ])
+      expect(await templateOf(seriesId)).toEqual(template)
+      for (const id of mornings.slice(1)) {
+        expect((await rowOf(id)).details).toEqual(plans.morning)
+      }
+      for (const id of evenings.slice(1)) {
+        expect((await rowOf(id)).details).toEqual(plans.evening)
+      }
+      for (const id of others(ids)) expect((await rowOf(id)).details).toEqual(template)
+    },
+  )
 })
 
 describe('a series with no time zone', () => {

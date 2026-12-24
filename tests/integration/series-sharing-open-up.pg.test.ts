@@ -13,6 +13,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
 import type { Sharing } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
@@ -48,7 +49,6 @@ const PLAIN = 17
 const HAND_TOO = 24
 const LEAD_MINUTES = 10
 const SERIES_ROW_UPDATE = 'update "event_series"'
-const SAVE_AGAIN = expect.stringMatching(/again/i)
 
 /** A series that shares little: every part can open. */
 const CLOSED = {
@@ -382,7 +382,8 @@ describe('a series whose own sharing changed while the save was on its way', () 
     {
       path: 'the series form',
       send: (seriesId: string, sent: object) => updateSeriesFor(OWNER, { id: seriesId, ...sent }),
-      error: SAVE_AGAIN,
+      // The dialog that sent it still holds the old sharing (cybond-specs#58).
+      error: SERIES_CHANGED,
     },
     {
       path: '"All in series"',
@@ -406,7 +407,7 @@ describe('a series whose own sharing changed while the save was on its way', () 
   ]
 
   it.each(SAVES.flatMap((path) => AWAY.map((away) => ({ ...path, ...away }))))(
-    '$path, $name: writes nothing and says to save again',
+    '$path, $name: writes nothing and says why',
     async ({ send, error, series, set, sent }) => {
       const seriesId = await seedSeries({ series: { ...CLOSED, ...series } })
       const sessions = await sessionsOf(seriesId)
