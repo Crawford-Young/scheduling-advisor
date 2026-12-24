@@ -2,7 +2,7 @@
 // rows and makes new ones (`editRule`, ./series.ts). A plain module, never
 // 'use server': it takes a series row the caller read for its owner.
 // The rules are in docs/agents/series-and-habits.md.
-import { and, asc, gte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, gte, lte, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
@@ -19,6 +19,7 @@ import {
   DEFAULT_TIME_ZONE,
   localDayStart,
   localWeekday,
+  onStoredSlot,
   wallClockToUtc,
   zonedWallClock,
   type GenerationWindow,
@@ -86,27 +87,41 @@ function withOwnPlans<Row extends { readonly startAt: Date | null; readonly deta
   })
 }
 
+/** The last millisecond of the local day of `at`. */
+function localDayEnd(zone: string, at: Date): Date {
+  const { year, month, day } = zonedWallClock(zone, at)
+  return new Date(wallClockToUtc(zone, year, month, day + 1, 0, 0, 0, 0).getTime() - 1)
+}
+
 /**
  * `window`, reaching to the end of the local day of the last session of
  * `removed` with a plan of its own where that is past it: a save that moves the
- * session later that day still makes it again, to take the plan. The series'
- * end date still stops the generation.
+ * session later that day still makes it again, to take the plan. It never
+ * reaches past the local day of `horizon`: a session further out is not on the
+ * new schedule, so the save names it. The series' end date still stops the
+ * generation.
  */
 export async function reachingOwnPlans(
   current: SeriesRow,
   removed: SQL,
   window: GenerationWindow,
+  horizon: Date,
 ): Promise<GenerationWindow> {
   const zone = current.timeZone ?? DEFAULT_TIME_ZONE
   const read = await db
     .select({ startAt: events.startAt, details: events.details })
     .from(events)
-    .where(and(removed, gte(events.startAt, localDayStart(zone, window.to))))
+    .where(
+      and(
+        removed,
+        gte(events.startAt, localDayStart(zone, window.to)),
+        lte(events.startAt, localDayEnd(zone, horizon)),
+      ),
+    )
   const starts = withOwnPlans(current, read).map(({ row }) => row.startAt!.getTime())
   if (starts.length === 0) return window
-  const { year, month, day } = zonedWallClock(zone, new Date(Math.max(...starts)))
-  const nextDay = wallClockToUtc(zone, year, month, day + 1, 0, 0, 0, 0)
-  return { from: window.from, to: new Date(Math.max(window.to.getTime(), nextDay.getTime() - 1)) }
+  const reached = localDayEnd(zone, new Date(Math.max(...starts)))
+  return { from: window.from, to: new Date(Math.max(window.to.getTime(), reached.getTime())) }
 }
 
 /**
@@ -161,8 +176,9 @@ interface PlansRead {
  * Fails the batch when a plan this edit takes is not as read: a row with a plan
  * of its own has changed or moved, or another one the edit takes has lost,
  * gained or reordered an exercise, holds a mark it did not, or is newly
- * recorded as its own. A check-in that
- * steps a dose passes. It locks what the DELETE could take, in id order, as
+ * recorded as its own. A row the read did
+ * not name (un-fixed since, say) fails it when it is recorded as its own or
+ * holds a mark. A check-in that steps a dose passes. It locks what the DELETE could take, in id order, as
  * `sharingAsRead` does.
  */
 function plansAsRead({ goes, removable }: RuleEdit, read: PlansRead): BatchItem<'pg'> {
@@ -171,7 +187,7 @@ function plansAsRead({ goes, removable }: RuleEdit, read: PlansRead): BatchItem<
   const now = handParts()
   const changed = sql<boolean>`case when ${own} is not null then ${stamp()} <> ${own}
     else ${goes} and (${other} -> 'ids' <> ${now} -> 'ids'
-      or ${other} -> 'own' <> ${now} -> 'own' or exists (
+      or coalesce(${other} -> 'own', '[]'::jsonb) <> ${now} -> 'own' or exists (
       select 1 from jsonb_array_elements(${now} -> 'marked') as mark(item)
       where not coalesce(${other} -> 'marked', '[]'::jsonb) @> jsonb_build_array(mark.item)))
     end`
@@ -194,8 +210,10 @@ interface Refused {
 
 /**
  * Gives each planned row the edited plan of a removed session on its local day,
- * its marks included, one session each. Answers the refusal instead when a
- * session would go with its edited plan and the edit does not agree to it.
+ * its marks included, one session each. Sessions standing where the rule makes
+ * them take their day's row first, edited or not, so one moved by hand onto that
+ * day gets only a row none of them stands for. Answers the refusal instead when
+ * a session would go with its edited plan and the edit does not agree to it.
  */
 export async function carryEditedPlans(edit: RuleEdit): Promise<Refused | Carried> {
   const { current, planned, goes, agreed } = edit
@@ -204,6 +222,8 @@ export async function carryEditedPlans(edit: RuleEdit): Promise<Refused | Carrie
       id: events.id,
       title: events.title,
       startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
       details: events.details,
       seriesSlot: events.seriesSlot,
       stamp: stamp(),
@@ -213,35 +233,49 @@ export async function carryEditedPlans(edit: RuleEdit): Promise<Refused | Carrie
     .where(goes)
     .orderBy(asc(events.startAt), asc(events.id))
   const zone = current.timeZone ?? DEFAULT_TIME_ZONE
+  const own = withOwnPlans(current, read)
+  const blocks = new Map(own.map(({ row, block }) => [row.id, block]))
   const rows = [...planned]
   const taken = new Set<number>()
-  const lost: EditedPlansRefusal['editedPlans'][number][] = []
-  const own = withOwnPlans(current, read)
-  for (const { row, block } of own) {
-    const date = localDate(zone, row.startAt!)
-    const sameDay = rows.flatMap((next, at) => {
+
+  /** Takes a free planned row on the session's day, putting its own plan there. */
+  const takes = (session: (typeof read)[number]): boolean => {
+    const date = localDate(zone, session.startAt!)
+    const block = blocks.get(session.id)
+    const free = rows.flatMap((next, at) => {
       if (taken.has(at) || !next.startAt || localDate(zone, next.startAt) !== date) return []
+      if (block === undefined) return [{ at, next }]
       const details = carriedDetails(next.details ?? [], block)
-      return details === null ? [] : [{ at, next, details }]
+      return details === null ? [] : [{ at, next: { ...next, details } }]
     })
-    const to = sameDay.find(({ next }) => next.seriesSlot === row.seriesSlot) ?? sameDay[0]
-    if (to === undefined) {
-      lost.push({ id: row.id, title: row.title, date })
-      continue
-    }
+    const to = free.find(({ next }) => next.seriesSlot === session.seriesSlot) ?? free[0]
+    if (to === undefined) return false
     taken.add(to.at)
-    rows[to.at] = { ...to.next, details: to.details }
+    rows[to.at] = to.next
+    return true
   }
+
+  const standing = read.filter((row) => onStoredSlot(current, row))
+  // At one time, the session without a plan of its own goes first.
+  const claims = [
+    ...standing.filter((row) => !blocks.has(row.id)),
+    ...standing.filter((row) => blocks.has(row.id)),
+  ]
+  const placed = new Set(claims.filter(takes).map((row) => row.id))
+  const lost = own.flatMap(({ row }) =>
+    placed.has(row.id) || takes(row)
+      ? []
+      : [{ id: row.id, title: row.title, date: localDate(zone, row.startAt!) }],
+  )
 
   const agreedIds = new Set(agreed)
   if (lost.some(({ id }) => !agreedIds.has(id))) {
     return { refusal: { error: EDITED_PLANS_ERROR, editedPlans: lost } }
   }
-  const ownIds = new Set(own.map(({ row }) => row.id))
   const asRead: PlansRead = {
     own: Object.fromEntries(own.map(({ row }) => [row.id, row.stamp])),
     others: Object.fromEntries(
-      read.filter((row) => !ownIds.has(row.id)).map((row) => [row.id, row.parts]),
+      read.filter((row) => !blocks.has(row.id)).map((row) => [row.id, row.parts]),
     ),
   }
   return { rows, held: [plansAsRead(edit, asRead)] }

@@ -62,6 +62,11 @@ describe('missingDetails', () => {
     expect(missingDetails(saved, [exercise('a', 'q', 8)])).toHaveLength(1)
   })
 
+  it('knows a plan recorded as saved on the session', () => {
+    const saved = [{ ...exercise('x', 'p', 5), ownPlan: true } as DetailBlock]
+    expect(missingDetails(saved, [exercise('a', 'q', 5)])).toEqual([])
+  })
+
   it('keeps the requested blocks that are missing, as they were given and in order', () => {
     const requested = [note('a', 'One'), note('b', 'Two'), note('c', 'Three')]
     expect(missingDetails([note('x', 'Two')], requested)).toEqual([requested[0], requested[2]])

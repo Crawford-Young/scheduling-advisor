@@ -714,3 +714,155 @@ describe('the last session, moved past the generation window the same day', () =
     expect(editedPlansOf(refused)).toHaveLength(1)
   })
 })
+
+const HORIZON_WEEKS_AHEAD = 8
+
+/** The first instant past the local day the 8-week horizon ends on. */
+function pastHorizonDay(): Date {
+  const end = inDays(HORIZON_WEEKS_AHEAD * 7 + 1)
+  return new Date(`${dateOf(end)}T00:00:00.000Z`)
+}
+
+/** Saves `plan` on a session, moving it to `startAt`, as the event dialog does. */
+async function moveWithPlan(eventId: string, startAt: Date, plan = HAND_PLAN): Promise<void> {
+  const saved = await updateEventFor(OWNER, {
+    id: eventId,
+    startAt: startAt.toISOString(),
+    endAt: new Date(startAt.getTime() + MS_PER_HOUR).toISOString(),
+    details: exercise(plan),
+  })
+  expect(saved).toHaveProperty('data')
+}
+
+const pastTheHorizon = async (seriesId: string) =>
+  (await storedRows(seriesId)).filter((row) => row.startAt! >= pastHorizonDay())
+
+describe('a session with its own plan, moved past the 8-week horizon', () => {
+  it.each([140, 701, 4000])('%i days ahead is asked about, and adds no row', async (days) => {
+    const seriesId = await addSeries()
+    const [far] = await upcoming(seriesId)
+    const startAt = new Date(far!.startAt.getTime() + days * MS_PER_DAY)
+    await moveWithPlan(far!.id, startAt)
+
+    const change = { startMinutes: LATER_START_MINUTES }
+    const refused = await save(seriesId, change)
+
+    expect(editedPlansOf(refused)).toEqual([{ id: far!.id, title: TITLE, date: dateOf(startAt) }])
+    const agreed = await save(seriesId, { ...change, replaceEditedPlans: [far!.id] })
+    expect(agreed).toHaveProperty('data')
+    expect(await pastTheHorizon(seriesId)).toEqual([])
+    expect((await seriesRow(seriesId)).generatedThrough!.getTime()).toBeLessThan(
+      pastHorizonDay().getTime(),
+    )
+  })
+
+  it('leaves a session deleted afterwards deleted', async () => {
+    const seriesId = await addSeries()
+    const [far] = await upcoming(seriesId)
+    await moveWithPlan(far!.id, new Date(far!.startAt.getTime() + 140 * MS_PER_DAY))
+    const change = { startMinutes: LATER_START_MINUTES, replaceEditedPlans: [far!.id] }
+    expect(await save(seriesId, change)).toHaveProperty('data')
+    const last = (await upcoming(seriesId)).at(-1)!
+
+    await db.delete(events).where(eq(events.id, last.id))
+    vi.useFakeTimers({ toFake: ['Date'], now: inDays(7) })
+    await generateEvents(OWNER)
+
+    expect(await onDate(seriesId, dateOf(last.startAt))).toEqual([])
+  })
+
+  it('is asked about by "Every <Weekday>" too', async () => {
+    const seriesId = await addSeries()
+    const rows = await upcoming(seriesId)
+    const far = rows[0]!
+    await moveWithPlan(far.id, new Date(far.startAt.getTime() + 140 * MS_PER_DAY))
+    const { generatedThrough } = await seriesRow(seriesId)
+    const start = rows[7]!.startAt.getTime() + MS_PER_HOUR
+    const input = {
+      eventId: rows[7]!.id,
+      startAt: new Date(start).toISOString(),
+      endAt: new Date(start + MS_PER_HOUR).toISOString(),
+    }
+
+    const refused = await updateSeriesDayFor(OWNER, input)
+
+    expect(editedPlansOf(refused)?.map(({ id }) => id)).toEqual([far.id])
+    const agreed = await updateSeriesDayFor(OWNER, { ...input, replaceEditedPlans: [far.id] })
+    expect(agreed).toHaveProperty('data')
+    expect(await pastTheHorizon(seriesId)).toEqual([])
+    expect((await seriesRow(seriesId)).generatedThrough).toEqual(generatedThrough)
+  })
+})
+
+describe('a session moved by hand onto the day of another', () => {
+  const MOVED_HERE = planOf({ ...PLANK, name: 'Moved here' }, BRIDGE)
+  const STAYS = planOf({ ...PLANK, name: 'Stays' }, BRIDGE)
+
+  /** The first of two sessions on neighbouring days, dragged onto the second's day. */
+  async function dragged(dayVariants: (second: Session) => DayVariant[], offsetMs: number) {
+    const probe = await addSeries()
+    const day = (await upcoming(probe))[1]!
+    await db.delete(events).where(eq(events.userId, OWNER))
+    const seriesId = await addSeries(exercise(SERIES_PLAN), dayVariants(day))
+    const [first, second] = await upcoming(seriesId)
+    await moveWithPlan(first!.id, new Date(second!.startAt.getTime() + offsetMs), MOVED_HERE)
+    return { seriesId, first: first!, second: second! }
+  }
+
+  it.each([
+    ['earlier that day', -2 * MS_PER_HOUR],
+    ['later that day', 2 * MS_PER_HOUR],
+    ['at its very time', 0],
+  ])('%s, the one that stood there keeps its plan on its day', async (_name, offsetMs) => {
+    const { seriesId, first, second } = await dragged(() => [], offsetMs)
+    if (offsetMs !== 0) await writeByHand(second.id, STAYS)
+    const stays = offsetMs === 0 ? 'Plank' : 'Stays*'
+
+    const change = { startMinutes: LATER_START_MINUTES }
+    const refused = await save(seriesId, change)
+
+    expect(editedPlansOf(refused)?.map(({ id }) => id)).toEqual([first.id])
+    const agreed = await save(seriesId, { ...change, replaceEditedPlans: [first.id] })
+    expect(agreed).toHaveProperty('data')
+    expect(await namesOn(seriesId, dateOf(second.startAt))).toEqual([stays, 'Bridge'])
+    expect(await namesOn(seriesId, dateOf(first.startAt))).toEqual(PLAIN)
+  })
+
+  it('that was not edited, it takes none of its plan', async () => {
+    const squat = planOf(item('squat', 'Squat'))
+    const variant = (day: Session): DayVariant[] => [
+      { weekday: day.startAt.getUTCDay(), details: exercise(squat) },
+    ]
+    const { seriesId, first, second } = await dragged(variant, 0)
+
+    const change = { startMinutes: LATER_START_MINUTES }
+    const refused = await save(seriesId, change)
+
+    expect(editedPlansOf(refused)?.map(({ id }) => id)).toEqual([first.id])
+    const agreed = await save(seriesId, { ...change, replaceEditedPlans: [first.id] })
+    expect(agreed).toHaveProperty('data')
+    expect(await namesOn(seriesId, dateOf(second.startAt))).toEqual(['Squat'])
+  })
+})
+
+describe('a session un-fixed between the read and the write fails the save', () => {
+  it.each([
+    ['its exercises reordered', planOf(BRIDGE, PLANK), ['Bridge', 'Plank']],
+    ['one removed', planOf(PLANK), ['Plank']],
+  ])('with %s, which leaves no mark', async (_name, plan, names) => {
+    const seriesId = await addSeries()
+    const [edited] = await upcoming(seriesId)
+    await writeByHand(edited!.id, plan)
+    await db.update(events).set({ fixed: true }).where(eq(events.id, edited!.id))
+    const ran = justBefore(SERIES_UPDATE, () =>
+      db.update(events).set({ fixed: false }).where(eq(events.id, edited!.id)),
+    )
+
+    const answer = await save(seriesId, { startMinutes: LATER_START_MINUTES })
+
+    expect(ran()).toBe(true)
+    expect(answer).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+    expect((await seriesRow(seriesId)).startMinutes).toBe(MOVED_START_MINUTES)
+    expect(await namesOn(seriesId, dateOf(edited!.startAt))).toEqual(names)
+  })
+})

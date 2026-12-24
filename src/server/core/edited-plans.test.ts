@@ -59,7 +59,8 @@ const BY_HAND = [exercise([BY_HAND_ITEM, { id: 'b' }])]
 const at = (day: number, hour = 9): Date => new Date(Date.UTC(2026, 0, day, hour))
 
 function row(id: string, day: number, details: unknown, seriesSlot: number | null = null) {
-  return { id, title: `Session ${id}`, startAt: at(day), details, seriesSlot, stamp: id, parts: {} }
+  const times = { startAt: at(day), endAt: at(day, 10), allDay: false }
+  return { id, title: `Session ${id}`, ...times, details, seriesSlot, stamp: id, parts: {} }
 }
 
 function planned(day: number, details?: DetailBlock[], seriesSlot: number | null = null) {
@@ -84,6 +85,11 @@ function carry(
       timeZone: 'UTC',
       details: SERIES_PLAN,
       dayVariants: [],
+      // No row the helper makes stands on this rule.
+      freq: 'daily',
+      weekdays: null,
+      startMinutes: 0,
+      durationMin: 60,
       ...series,
     } as never,
     planned: rows,
@@ -212,6 +218,36 @@ describe('carryEditedPlans', () => {
     expect(result.rows.map((next) => next.details)).toEqual([SERIES_PLAN, BY_HAND])
   })
 
+  /** A row standing at 09:00, where the rule generates it, or moved off it. */
+  const stored = (id: string, hour: number, details: unknown) => ({
+    ...row(id, 6, details),
+    startAt: at(6, hour),
+    endAt: at(6, hour + 1),
+    allDay: false,
+  })
+  const RULE = { freq: 'daily', weekdays: null, startMinutes: 540, durationMin: 60 }
+
+  it.each([
+    ['one with no plan of its own', SERIES_PLAN, SERIES_PLAN],
+    ['one with a plan of its own', BY_HAND, BY_HAND],
+  ])('gives the day’s row first to the session standing on it, %s', async (_, theirs, kept) => {
+    queued.push([stored('moved', 7, BY_HAND), stored('standing', 9, theirs)])
+
+    const result = await carried([planned(6, SERIES_PLAN)], ['moved'], RULE)
+
+    expect(result.rows[0]!.details).toEqual(kept)
+  })
+
+  it('names the moved session when the standing one has no plan of its own', async () => {
+    queued.push([stored('moved', 7, BY_HAND), stored('standing', 9, SERIES_PLAN)])
+
+    const result = await carry([planned(6, SERIES_PLAN)], undefined, RULE)
+
+    expect(result).toHaveProperty('refusal.editedPlans', [
+      { id: 'moved', title: 'Session moved', date: '2026-01-06' },
+    ])
+  })
+
   it('names each session with no planned row for its plan, writing nothing', async () => {
     // The second on Jan 6 finds its only row taken; Jan 8 has none. A row with
     // no start takes no plan. A null stored zone reads as UTC.
@@ -263,6 +299,7 @@ describe('reachingOwnPlans', () => {
       { id: 'ser', timeZone, details: SERIES_PLAN, dayVariants: [] } as never,
       sql`true`,
       window,
+      at(20),
     )
   }
 

@@ -55,14 +55,12 @@ import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
 import { visibilitySchema, type Visibility } from '@/lib/schemas/visibility'
 import {
   DEFAULT_TIME_ZONE,
-  MINUTES_PER_HOUR,
   localDayKeys,
   localWeekday,
+  onStoredSlot,
   resolveGenerationWindow,
   ruleEditWindow,
   skippedDays,
-  slotEnd,
-  wallClockToUtc,
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
@@ -958,13 +956,6 @@ export interface WeekdayRebuild extends DayEdit {
   readonly replaceEditedPlans?: readonly string[] | undefined
 }
 
-/** Where an upcoming row stands, as the weekday-scoped rebuild reads it first. */
-interface StoredSlot {
-  readonly startAt: Date | null
-  readonly endAt: Date | null
-  readonly allDay: boolean
-}
-
 interface SeriesSlot {
   readonly startMinutes: number
   readonly durationMin: number
@@ -1371,27 +1362,6 @@ function sharingAsRead(
       held: sql<number>`1 / (count(*) filter (where ${standing.changed} or ${standing.arrived}) = 0)::int`,
     })
     .from(standing)
-}
-
-/**
- * Whether `row` stands where the stored rule generates it (cybond-specs#46): a
- * timed row on one of the rule's days, at that weekday's slot (its variant's
- * start and length, else the series'), resolved as generation resolves it
- * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
- */
-function onStoredSlot(series: SeriesRow, row: StoredSlot): boolean {
-  if (row.startAt === null || row.endAt === null || row.allDay) return false
-  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const day = zonedWallClock(zone, row.startAt)
-  const weekday = localWeekday(day.year, day.month, day.day)
-  if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
-  const variant = series.dayVariants.find((v) => v.weekday === weekday)
-  const startMinutes = variant?.startMinutes ?? series.startMinutes
-  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-  const minute = startMinutes % MINUTES_PER_HOUR
-  const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
-  const end = slotEnd(zone, day, hour, minute, variant?.durationMin ?? series.durationMin, start)
-  return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
 }
 
 /**
@@ -1831,7 +1801,8 @@ async function editRule(
     ])
     // The other weekdays keep their rows, so a scoped rebuild plans no further
     // than the stored mark and never moves it past: the sweep still owes every
-    // weekday what lies beyond it, and plans this one there with the rest.
+    // weekday what lies beyond it, and plans this one there with the rest. Only
+    // the day of a session with its own plan reaches further (`reachingOwnPlans`).
     const stored = scoped ? current.generatedThrough : null
     const bounded =
       stored === null
@@ -1842,7 +1813,7 @@ async function editRule(
               Math.min(editWindow.to.getTime(), stored.getTime() + MARK_INCLUSIVE_OFFSET_MS),
             ),
           }
-    const window = await reachingOwnPlans(current, removed, bounded)
+    const window = await reachingOwnPlans(current, removed, bounded, editWindow.to)
     const plan = await planSeriesGeneration(next, now, window, {
       skipFixedDays: true,
       skipStartedDay: true,
