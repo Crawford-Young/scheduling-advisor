@@ -11,7 +11,8 @@ export type { ModelTier }
 
 export interface ModelTierConfig {
   readonly tier: ModelTier
-  readonly model: LanguageModel
+  // A model object, not a gateway id: the chat route wraps it (chat-provider-stream.ts).
+  readonly model: Exclude<LanguageModel, string>
   readonly multiplier: number
   readonly label: string
 }

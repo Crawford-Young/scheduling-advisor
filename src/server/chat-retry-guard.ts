@@ -32,7 +32,6 @@ import {
 // requested change is there; anything less is still proposed.
 
 const MINUTES_PER_HOUR = 60
-const MS_PER_MINUTE = 60_000
 
 /** The turn a check runs in. `since` is when the question it retries was asked. */
 export interface RetryTurn {
@@ -51,35 +50,26 @@ export interface ProposedEventFields {
   readonly recurrenceDays?: readonly DayOfWeek[]
 }
 
-/** The proposal's calendar day, the start it names and the instants the card saves. */
+/** The proposal's calendar day, and the start it names. */
 interface ProposedStart {
   /** The day at midnight UTC: read its parts with the getUTC methods. */
   readonly day: Date
   readonly startMinutes: number
-  readonly eventStart: Date
-  /** Where a series puts its first start, stored as its anchor. */
-  readonly anchor: Date
+  readonly startsAt: Date
 }
 
 /**
- * The instants the event card saves for a date and time, worked out as it does
- * (event-proposal-card.tsx). They differ only for a time the clocks skip that
- * day: one event lands past the gap by as much as it was typed into it, a
- * series on the first instant after it.
+ * The instant the event card saves for a date and time. A time the clocks skip
+ * that day names the first instant after the gap, where a series puts its
+ * anchor; a one-off proposal of such a time is refused before this runs.
  */
 function proposedStart({ date, start }: ProposedEventFields, timeZone: string): ProposedStart {
   const [year, month, dayOfMonth] = date.split('-').map(Number)
   const [hour, minute] = start.split(':').map(Number)
-  const startMinutes = hour! * MINUTES_PER_HOUR + minute!
-  const instant = (h: number, m: number): Date =>
-    wallClockToUtc(timeZone, year!, month! - 1, dayOfMonth!, h, m, 0, 0)
-  const anchor = instant(hour!, minute!)
-  const skipped = contextClock(anchor, timeZone).formatTime(anchor) !== start
   return {
     day: new Date(Date.UTC(year!, month! - 1, dayOfMonth!)),
-    startMinutes,
-    eventStart: skipped ? new Date(instant(0, 0).getTime() + startMinutes * MS_PER_MINUTE) : anchor,
-    anchor,
+    startMinutes: hour! * MINUTES_PER_HOUR + minute!,
+    startsAt: wallClockToUtc(timeZone, year!, month! - 1, dayOfMonth!, hour!, minute!, 0, 0),
   }
 }
 
@@ -93,16 +83,16 @@ async function savedEvent(
   { userId, since, timeZone, refs }: RetryTurn,
   proposal: ProposedEventFields,
 ): Promise<AlreadyDone | null> {
-  const { eventStart } = proposedStart(proposal, timeZone)
+  const { startsAt } = proposedStart(proposal, timeZone)
   const saved = await savedEventSince(userId, since, {
     title: proposal.title,
-    startAt: eventStart,
+    startAt: startsAt,
   })
   // A proposed event always has a time, so an all-day one is another event.
   if (saved === null || saved.allDay) return null
   const end = saved.endAt === null ? '' : ` to ${startLabel(saved.endAt, timeZone)}`
   return alreadyDone(
-    `Already on the calendar: [${refs.events.refFor(saved.id)}] ${contextData(saved.title)} · ${startLabel(eventStart, timeZone)}${end}. ${NOT_AGAIN} If the person asked for another end, propose that change to this event.`,
+    `Already on the calendar: [${refs.events.refFor(saved.id)}] ${contextData(saved.title)} · ${startLabel(startsAt, timeZone)}${end}. ${NOT_AGAIN} If the person asked for another end, propose that change to this event.`,
   )
 }
 
@@ -111,7 +101,7 @@ async function savedSeries(
   proposal: ProposedEventFields,
   freq: RecurrenceFrequency,
 ): Promise<AlreadyDone | null> {
-  const { day, startMinutes, anchor } = proposedStart(proposal, timeZone)
+  const { day, startMinutes, startsAt } = proposedStart(proposal, timeZone)
   const named = (proposal.recurrenceDays ?? []).map((token) => WEEKDAY_ORDER.indexOf(token))
   const weekdays = named.length > 0 ? named : [day.getUTCDay()]
   const saved = await savedSeriesSince(userId, since, {
@@ -121,12 +111,12 @@ async function savedSeries(
     // The card's monthly series is by day of the month, never by nth weekday.
     dayOfMonth: freq === 'monthly' ? day.getUTCDate() : null,
     startMinutes,
-    startsAt: anchor,
+    startsAt,
   })
   if (saved === null) return null
   const label = formatSeriesLabel(saved, SERIES_LABEL_USE_24H)
   return alreadyDone(
-    `Already on the calendar: the series [${refs.series.refFor(saved.id)}] ${contextData(saved.title)} — ${contextData(label)}, first on ${startLabel(anchor, timeZone)}. ${NOT_AGAIN} If its length or its end is not what the person asked for, tell them.`,
+    `Already on the calendar: the series [${refs.series.refFor(saved.id)}] ${contextData(saved.title)} — ${contextData(label)}, first on ${startLabel(startsAt, timeZone)}. ${NOT_AGAIN} If its length or its end is not what the person asked for, tell them.`,
   )
 }
 

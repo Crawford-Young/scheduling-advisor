@@ -59,6 +59,8 @@ const { store, model, afterTasks } = vi.hoisted(() => ({
   afterTasks: [] as unknown[],
 }))
 const ABORT = 'ABORT'
+// The connection to the model lost there: the provider stream itself throws.
+const DROP = 'DROP'
 
 // An in-memory db: the conversation guard always finds the caller's live
 // conversation; every limited messages read returns the newest rows first, as
@@ -234,6 +236,20 @@ vi.mock('@/lib/chat/model-tiers', async () => {
       const step = model.plan[model.calls++]!
       if (step.throws) throw step.throws
       const parts = step.parts as LanguageModelV4StreamPart[]
+      const drop = parts.indexOf('DROP' as never)
+      if (drop !== -1) {
+        // One part per read: an errored stream drops what it still has queued.
+        const sent = parts.slice(0, drop)
+        return {
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            pull(controller) {
+              const next = sent.shift()
+              if (next) controller.enqueue(next)
+              else controller.error(new TypeError('terminated'))
+            },
+          }),
+        }
+      }
       const cut = parts.indexOf('ABORT' as never)
       if (cut === -1) return { stream: convertArrayToReadableStream(parts) }
       return {
@@ -1275,6 +1291,42 @@ describe('POST /api/chat the guard on a Retry of a cut-off reply', () => {
     expect(sentContext()).toContain('[e1] Swim · 2026-06-09 07:00 — added')
     // The model gets its next step, and says what is done.
     expect(retried.body).toContain('Here is your plan.')
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Here is your plan.' })
+    expect(charges).toHaveBeenCalledOnce()
+  })
+
+  // The first step draws the card and goes on (its sibling was refused); the
+  // connection to the model is lost in the next one. The card is confirmed.
+  it('the model connection lost after a card: its Retry draws no second card, charged once', async () => {
+    const id = randomUUID()
+    model.plan = [
+      step(['proposeEvent', SWIM], ['proposeEvent', { ...LUNCH, end: LUNCH.start }]),
+      {
+        parts: [
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 't1' },
+          { type: 'text-delta', id: 't1', delta: 'The swim is' },
+          DROP,
+        ],
+      },
+      step(['proposeEvent', SWIM]),
+      ANSWERED,
+    ]
+    const first = await send(QUESTION, 'submit-message', id)
+    expect(outputs(first)[0]).toMatchObject({ title: 'Swim' })
+    expect(model.calls).toBe(2)
+    expect(stored()).toEqual([
+      { role: 'user', content: QUESTION },
+      { role: 'cut_off', content: '' },
+    ])
+    expect(charges).not.toHaveBeenCalled()
+    expect(lockRelease).toHaveBeenCalledOnce()
+    save(SWIM)
+
+    const retried = await send(QUESTION, 'regenerate-message', id)
+
+    expect(outputs(retried)).toEqual([DONE])
+    expect(sentContext()).toContain(NOTE)
     expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Here is your plan.' })
     expect(charges).toHaveBeenCalledOnce()
   })

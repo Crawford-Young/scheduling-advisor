@@ -203,6 +203,7 @@ describe('MeasureProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Log 79.4 kg for Body weight on 2027-02-14 reason: it was 80.1',
+      reason: 'it was 80.1',
     })
     expect(logMeasureEntryMock).not.toHaveBeenCalled()
   })
@@ -215,6 +216,7 @@ describe('MeasureProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Log 79.4 kg for Body weight on 2027-02-14',
+      reason: '',
     })
     expect(logMeasureEntryMock).not.toHaveBeenCalled()
   })

@@ -189,14 +189,17 @@ describe('proposeEvent on a Retry: one event', () => {
     expect(text).toContain('[e3] Swim · 2026-06-09 07:00.')
   })
 
-  it('repeat: a start the clocks skip is looked up where the card saved it', async () => {
-    // New York, 2026-03-08: 02:30 does not exist, and the card saves 03:30.
-    await onRetry('proposeEvent', { ...SWIM, date: '2026-03-08', start: '02:30', end: '04:00' })
-
-    expect(savedEventSince).toHaveBeenCalledWith(USER, SINCE, {
-      title: 'Swim',
-      startAt: new Date('2026-03-08T07:30:00Z'),
+  it('a start the clocks skip is refused before the lookup, as on any turn', async () => {
+    // New York, 2026-03-08: 02:30 does not exist, so no card ever saved it.
+    const result = await onRetry('proposeEvent', {
+      ...SWIM,
+      date: '2026-03-08',
+      start: '02:30',
+      end: '04:00',
     })
+
+    expect(result).toEqual({ error: expect.stringContaining('02:30') })
+    expect(savedEventSince).not.toHaveBeenCalled()
   })
 
   it('different: another event still draws its card', async () => {

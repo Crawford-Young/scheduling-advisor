@@ -71,6 +71,12 @@ describe('pending-proposals', () => {
       expect(readPendingProposals(CONVERSATION_A)).toEqual([templatedProposal])
     })
 
+    it('preserves the mark of a reply that was still coming', () => {
+      const marked = [{ ...singleProposal, unfinished: true }, recurringProposal]
+      writePendingProposals(CONVERSATION_A, marked)
+      expect(readPendingProposals(CONVERSATION_A)).toEqual(marked)
+    })
+
     it('serializes under the conversation-scoped storage key', () => {
       writePendingProposals(CONVERSATION_A, [singleProposal])
       expect(window.sessionStorage.getItem(STORAGE_KEY_A)).toBe(JSON.stringify([singleProposal]))

@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, TriangleAlert, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { createEvent } from '@/server/actions/events'
@@ -37,6 +38,8 @@ export type { RecurrenceFrequency }
 export interface ChatAppendMessage {
   readonly role: 'user'
   readonly content: string
+  /** What the person typed on a declined card, as `content` also quotes it. */
+  readonly reason?: string
 }
 
 // Smallest run of consecutive weekdays rendered as a "First–Last" range rather
@@ -370,6 +373,8 @@ export function EventProposalCard({
     )
   }
 
+  const confirm = useTrackedSave(handleConfirm)
+
   function handleDenyClick(): void {
     setState('denying')
   }
@@ -381,7 +386,7 @@ export function EventProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: denyLine(summary, reason) })
+    append?.({ role: 'user', content: denyLine(summary, reason), reason })
     onDenied(reason)
   }
 
@@ -441,7 +446,7 @@ export function EventProposalCard({
                   variant="ghost"
                   size="icon"
                   aria-label={`Confirm: ${title}`}
-                  onClick={handleConfirm}
+                  onClick={confirm}
                   disabled={submitting}
                   className={CONFIRM_BUTTON_CLASS}
                 >
@@ -473,7 +478,7 @@ export function EventProposalCard({
               variant="outline"
               size="sm"
               aria-label="Retry"
-              onClick={handleConfirm}
+              onClick={confirm}
               disabled={submitting}
               className="shrink-0"
             >
