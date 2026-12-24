@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/lib/ui'
 import { EmptyPanel } from '@/components/common/empty-panel'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { removeFriend } from '@/server/actions/friends'
 import { FriendRow, friendDisplayName } from './friend-row'
 import {
@@ -37,18 +38,20 @@ function FriendRowItem({ friend }: FriendRowItemProps): React.JSX.Element {
     <FriendRow user={friend}>
       <div className="flex flex-col items-end gap-1">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-11"
-              aria-label={`Options for ${friendDisplayName(friend)}`}
-              disabled={isPending}
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
+          <IconTooltip label="Options">
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-11"
+                aria-label={`Options for ${friendDisplayName(friend)}`}
+                disabled={isPending}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+          </IconTooltip>
           {/* min-w-0 drops the library's min-w-[8rem]: with one short item the
               slack all lands on the right and reads as uncentered text. */}
           <DropdownMenuContent align="end" className="min-w-0">

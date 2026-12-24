@@ -4,6 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { X } from 'lucide-react'
 import { Button } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { LinkPendingReporter } from '@/components/layout/nav-progress'
 import { RatingPickFields } from '@/components/day-ratings/rating-pick-fields'
 import { useRatingPick } from '@/components/day-ratings/use-rating-pick'
@@ -162,16 +163,18 @@ export function CheckInPrompt({
           <LinkPendingReporter />
         </Link>
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="size-11 shrink-0"
-        aria-label="Dismiss the check-in reminder for today"
-        onClick={dismiss}
-      >
-        <X aria-hidden="true" className="size-4" />
-      </Button>
+      <IconTooltip label="Dismiss">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-11 shrink-0"
+          aria-label="Dismiss the check-in reminder for today"
+          onClick={dismiss}
+        >
+          <X aria-hidden="true" className="size-4" />
+        </Button>
+      </IconTooltip>
       {/* Its own full-width row, so the card wraps rather than overflows at 375px. */}
       <RatingPickFields
         pick={pick}

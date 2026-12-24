@@ -183,6 +183,15 @@ describe('GoalPage', () => {
     expect(screen.queryByText('Archived')).not.toBeInTheDocument()
   })
 
+  it('makes the way back a 44px target with a focus ring', async () => {
+    await renderPage()
+    expect(screen.getByRole('link', { name: 'Goals' })).toHaveClass(
+      'min-h-11',
+      'focus-visible:ring-ring',
+      'focus-visible:ring-2',
+    )
+  })
+
   it('links an active goal to its edit page, and an archived one nowhere', async () => {
     const { unmount } = await renderPage()
     expect(screen.getByRole('link', { name: 'Edit' })).toHaveAttribute(

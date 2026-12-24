@@ -17,8 +17,6 @@ import { NOTICED, noticeElse } from '@/lib/action-error-notice'
 const LINK_FAILED = 'Could not link the habit. Try again.'
 const UNLINK_FAILED = 'Could not unlink the habit. Try again.'
 const CHOOSE_HABIT = 'Choose a habit to link.'
-/** The form's selects at a 44px target; `cn` drops SELECT_CLASS's h-10. */
-const LINK_SELECT_CLASS = cn(SELECT_CLASS, 'h-11')
 
 interface Option {
   readonly id: string
@@ -157,7 +155,7 @@ export function LinkedHabits({
             {(aria) => (
               <select
                 {...aria}
-                className={LINK_SELECT_CLASS}
+                className={SELECT_CLASS}
                 value={seriesId}
                 onChange={(e) => setSeriesId(e.target.value)}
               >
@@ -174,7 +172,7 @@ export function LinkedHabits({
             {(aria) => (
               <select
                 {...aria}
-                className={LINK_SELECT_CLASS}
+                className={SELECT_CLASS}
                 value={measureId}
                 onChange={(e) => setMeasureId(e.target.value)}
               >
@@ -227,7 +225,7 @@ export function LinkedHabits({
                 {!archived && (
                   <select
                     aria-label={`Check-in measure for ${link.title}`}
-                    className={cn(SELECT_CLASS, 'h-11 w-auto')}
+                    className={cn(SELECT_CLASS, 'w-auto')}
                     value={link.promptMeasureId ?? ''}
                     disabled={pending}
                     onChange={(e) =>

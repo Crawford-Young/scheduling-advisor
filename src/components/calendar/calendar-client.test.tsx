@@ -1000,6 +1000,10 @@ vi.mock('@/lib/ui', () => {
         </button>
       )
     },
+    TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipContent: () => null,
     // A stateful stand-in for the Radix menu: the trigger toggles it, an item
     // fires onSelect and closes it.
     DropdownMenu: ({ children }: { children: React.ReactNode }) => {

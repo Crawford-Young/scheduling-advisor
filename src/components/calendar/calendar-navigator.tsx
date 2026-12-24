@@ -43,6 +43,7 @@ import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
@@ -121,13 +122,6 @@ const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
  * `expandedDate` day counts. Day and Month keep a plain Today.
  */
 const TODAY_WIDENS: ReadonlySet<CalendarView> = new Set<CalendarView>(['3day', 'week'])
-
-/**
- * A phone's step buttons: 44px tall but narrower, and (with no gap beside
- * Today and a tighter Today and title padding) they leave the title ~104px,
- * two lines of the longest range ("Dec 31, 2026 – Jan 2, 2027") at 375px.
- */
-const STEP_PHONE_WIDTH = 'w-9'
 
 /**
  * A mouse hovering the title opens the month calendar after this pause, and
@@ -511,22 +505,31 @@ export function CalendarNavigator({
       <div className="@container flex min-w-0 grow flex-col">
         {/* One row at every width (#803): the steps, the title, the view
             controls and Add. */}
-        <div className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'gap-2')}>
-          <div className={cn('flex shrink-0 items-center', JOINED_GROUP, MARKED_IN_GROUP)}>
+        <div className={cn('mb-4 flex items-center', phone ? 'gap-0.5' : 'gap-2')}>
+          <div
+            role="group"
+            aria-label="Move the date"
+            className={cn('flex shrink-0 items-center', JOINED_GROUP, MARKED_IN_GROUP)}
+          >
+            <IconTooltip label={`Previous ${noun}`}>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-11 w-11"
+                aria-label={`Previous ${noun}`}
+                onClick={() => navigate(view, stepAnchor(view, anchor, -1))}
+              >
+                <ChevronLeft className="size-5" aria-hidden="true" />
+              </Button>
+            </IconTooltip>
             <Button
               type="button"
               variant="outline"
-              size="icon"
-              className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
-              aria-label={`Previous ${noun}`}
-              onClick={() => navigate(view, stepAnchor(view, anchor, -1))}
-            >
-              <ChevronLeft className="size-5" aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className={cn('h-11', phone && 'px-2')}
+              // Tighter than the button's own padding, for the title's room: two
+              // lines of the longest range ("Dec 31, 2026 – Jan 2, 2027") at
+              // 375px, and ~140px at 53rem beside Add's word.
+              className={cn('h-11', phone ? 'px-1.5' : 'px-3')}
               // A toggle only where Today widens a column (#762), pressed only
               // while today is the wide column: a held header click wins, and a
               // day left widened past midnight is not today (#784).
@@ -537,16 +540,18 @@ export function CalendarNavigator({
             >
               Today
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
-              aria-label={`Next ${noun}`}
-              onClick={() => navigate(view, stepAnchor(view, anchor, 1))}
-            >
-              <ChevronRight className="size-5" aria-hidden="true" />
-            </Button>
+            <IconTooltip label={`Next ${noun}`}>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-11 w-11"
+                aria-label={`Next ${noun}`}
+                onClick={() => navigate(view, stepAnchor(view, anchor, 1))}
+              >
+                <ChevronRight className="size-5" aria-hidden="true" />
+              </Button>
+            </IconTooltip>
           </div>
           {/* A zero-basis slot: a long title wraps inside its 44px button
               instead of taking a row of its own. Each width tier (WIDE_ONLY)
@@ -630,17 +635,19 @@ export function CalendarNavigator({
             {title}
           </span>
           <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className={cn('h-11 w-11 shrink-0', !phone && NARROW_ONLY)}
-                aria-label={`Calendar view, ${VIEW_LABELS[view]}`}
-              >
-                <CalendarDays className="size-5" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
+            <IconTooltip label="Calendar view">
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={cn('h-11 w-11 shrink-0', !phone && NARROW_ONLY)}
+                  aria-label={`Calendar view, ${VIEW_LABELS[view]}`}
+                >
+                  <CalendarDays className="size-5" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+            </IconTooltip>
             <DropdownMenuContent align="end">
               <DropdownMenuRadioGroup value={view}>
                 {VIEW_ORDER.map((item) => (

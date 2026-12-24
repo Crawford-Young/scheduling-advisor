@@ -15,6 +15,7 @@ import {
   Input,
   Textarea,
 } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import {
   MAX_CHECKLIST_ITEMS,
   MAX_CHECKLIST_ITEM_LENGTH,
@@ -105,39 +106,45 @@ function BlockActions({
       {canMove && (
         <>
           {/* aria-disabled, not disabled: a natively disabled button drops focus. */}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            ref={moveButtonRef('up')}
-            aria-label={`Move ${name} up`}
-            aria-disabled={isFirst}
-            onClick={() => !isFirst && onMove(-STEP)}
-          >
-            <ArrowUp aria-hidden="true" className={ICON_CLASS} />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            ref={moveButtonRef('down')}
-            aria-label={`Move ${name} down`}
-            aria-disabled={isLast}
-            onClick={() => !isLast && onMove(STEP)}
-          >
-            <ArrowDown aria-hidden="true" className={ICON_CLASS} />
-          </Button>
+          <IconTooltip label="Move up">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              ref={moveButtonRef('up')}
+              aria-label={`Move ${name} up`}
+              aria-disabled={isFirst}
+              onClick={() => !isFirst && onMove(-STEP)}
+            >
+              <ArrowUp aria-hidden="true" className={ICON_CLASS} />
+            </Button>
+          </IconTooltip>
+          <IconTooltip label="Move down">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              ref={moveButtonRef('down')}
+              aria-label={`Move ${name} down`}
+              aria-disabled={isLast}
+              onClick={() => !isLast && onMove(STEP)}
+            >
+              <ArrowDown aria-hidden="true" className={ICON_CLASS} />
+            </Button>
+          </IconTooltip>
         </>
       )}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label={`Remove ${name}`}
-        onClick={onRemove}
-      >
-        <Trash2 aria-hidden="true" className={ICON_CLASS} />
-      </Button>
+      <IconTooltip label="Remove">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={`Remove ${name}`}
+          onClick={onRemove}
+        >
+          <Trash2 aria-hidden="true" className={ICON_CLASS} />
+        </Button>
+      </IconTooltip>
     </div>
   )
 }
@@ -261,15 +268,17 @@ function ChecklistFields({
                 onChange={(e) => setItem(index, { text: e.target.value })}
               />
               {removable && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Remove item ${index + FIRST_ORDINAL} from ${name}`}
-                  onClick={() => removeItem(index)}
-                >
-                  <X aria-hidden="true" className={ICON_CLASS} />
-                </Button>
+                <IconTooltip label="Remove item">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Remove item ${index + FIRST_ORDINAL} from ${name}`}
+                    onClick={() => removeItem(index)}
+                  >
+                    <X aria-hidden="true" className={ICON_CLASS} />
+                  </Button>
+                </IconTooltip>
               )}
             </li>
           )
