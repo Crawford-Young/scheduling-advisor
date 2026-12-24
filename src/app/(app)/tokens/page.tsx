@@ -21,6 +21,8 @@ import { ReceiptText } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+import { PlanLine } from './plan-line'
 import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
 import { RedeemForm } from './redeem-form'
@@ -65,11 +67,14 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
   if (!session?.user?.id) redirectToLoginAt('/tokens')
   const { success, canceled } = await searchParams
 
-  const [balance, ledger, user] = await Promise.all([
+  const [balance, ledger, user, timeZone] = await Promise.all([
     getTokenBalance(session.user.id),
     getTokenLedger(session.user.id),
     db.query.users.findFirst({ where: eq(users.id, session.user.id) }),
+    getViewerTimeZone(),
   ])
+  // Undefined without a plan and for a comp, which has no renewal.
+  const paidTier = TIERS.find(({ tier }) => tier === user?.plan)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -88,14 +93,12 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
               </h2>
               <TokenChip balance={balance} className="text-2xl" />
             </div>
-            {user?.tokenResetAt && user?.plan && (
-              <p className="text-muted-foreground text-sm">
-                Monthly tokens reset on{' '}
-                {new Date(user.tokenResetAt).toLocaleDateString(undefined, {
-                  month: 'long',
-                  day: 'numeric',
-                })}
-              </p>
+            {paidTier && (
+              <PlanLine
+                planName={paidTier.name}
+                customerId={user?.stripeCustomerId ?? null}
+                timeZone={timeZone}
+              />
             )}
             <p className="text-muted-foreground text-sm">
               Tokens pay for chats with Cy. The rest of the app is free to use.
@@ -109,7 +112,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
             </h2>
             <ul className={OFFER_LIST_CLASS}>
               {TIERS.map(({ tier, name, price, credits }) => {
-                const isCurrent = user?.plan === tier
+                const isCurrent = paidTier?.tier === tier
                 return (
                   <li
                     key={tier}

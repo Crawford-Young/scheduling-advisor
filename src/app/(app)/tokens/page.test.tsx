@@ -136,6 +136,16 @@ vi.mock('./token-banners', () => ({
   ),
 }))
 
+vi.mock('./plan-line', () => ({
+  PlanLine: (props: { planName: string; customerId: string | null; timeZone: string }) => (
+    <p data-testid="plan-line">{JSON.stringify(props)}</p>
+  ),
+}))
+
+vi.mock('@/server/viewer-zone', () => ({
+  getViewerTimeZone: async () => 'America/New_York',
+}))
+
 vi.mock('./redeem-form', () => ({
   RedeemForm: () => <form data-testid="redeem-form" aria-label="Redeem" />,
 }))
@@ -323,6 +333,33 @@ describe('TokensPage', () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     expect(screen.queryByTestId('manage-subscription-button')).not.toBeInTheDocument()
+  })
+
+  it("hands the plan line the plan, the row's own customer and the viewer's zone", async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const line = within(screen.getByRole('region', { name: 'Your balance' })).getByTestId(
+      'plan-line',
+    )
+    expect(JSON.parse(line.textContent)).toEqual({
+      planName: 'Growth',
+      customerId: 'cus_test',
+      timeZone: 'America/New_York',
+    })
+  })
+
+  // A comp is given once: no date of its own, even beside one left from an older plan.
+  it.each([null, 'comped'])('shows no plan line to a person with the plan %j', async (plan) => {
+    mockFindFirst.mockResolvedValueOnce({
+      id: 'user-1',
+      plan,
+      tokenResetAt: new Date('2027-01-23'),
+      stripeCustomerId: 'cus_test',
+    })
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByTestId('plan-line')).not.toBeInTheDocument()
+    expect(screen.queryByText(/January/)).not.toBeInTheDocument()
   })
 
   it('shows empty ledger message when no entries', async () => {
