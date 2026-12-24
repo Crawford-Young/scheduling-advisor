@@ -1,4 +1,5 @@
-import { test as base, expect, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { test as base, expect } from '../support/test'
 import { expandAnswers } from '../support/day-answers'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'

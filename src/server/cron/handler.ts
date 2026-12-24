@@ -2,8 +2,9 @@ import 'server-only'
 import { timingSafeEqual } from 'node:crypto'
 import { reportError } from '@/lib/report-error'
 
-// The gate in front of every Vercel Cron route (#405, docs/agents/hosting-and-errors.md).
-// A plain server-only module, never 'use server'. Vercel sends
+// The gate in front of every scheduled route (#405, docs/agents/hosting-and-errors.md):
+// the reminder sender's is for a scheduler outside Vercel, the rest are Vercel Cron's.
+// A plain server-only module, never 'use server'. The caller sends
 // `Authorization: Bearer <CRON_SECRET>`; the route runs its job only on that
 // exact header. No secret configured fails CLOSED. Neither the secret nor the
 // header is ever logged or echoed back.

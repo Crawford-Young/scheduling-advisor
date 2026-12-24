@@ -1,9 +1,13 @@
 import { z } from 'zod'
 import { instantSchema } from '@/lib/schemas/instant'
-import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
+import {
+  detailVisibilityShape,
+  duplicateSourceShape,
+  visibilitySchema,
+} from '@/lib/schemas/visibility'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
-import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
+import { detailBlocksSchema, sharedChangedSchema } from '@/lib/schemas/detail-blocks'
 
 export const MAX_TITLE_LENGTH = 200
 export const MAX_COLOR_LENGTH = 32
@@ -42,7 +46,8 @@ function endAfterStart(d: {
   return new Date(d.endAt).getTime() > new Date(d.startAt).getTime()
 }
 
-export const createEventSchema = eventBaseShape.refine(endAfterStart, {
+// Only a create is a Duplicate: the update shapes below derive from the base.
+export const createEventSchema = eventBaseShape.extend(duplicateSourceShape).refine(endAfterStart, {
   message: 'endAt must be after startAt',
   path: ['endAt'],
 })
@@ -58,12 +63,13 @@ export type CreateEvent = z.infer<typeof createEventSchema>
 export const updateEventSchema = eventBaseShape.partial().extend({
   id: z.uuid(),
   status: eventStatusSchema.optional(),
+  detailsSharedChanged: sharedChangedSchema.optional(),
 })
 
 export type UpdateEvent = z.infer<typeof updateEventSchema>
 
 /** The caps and formats an update holds each sent field to, before it merges them (updateEventFor). */
-export const eventChangeSchema = updateEventSchema.omit({ id: true })
+export const eventChangeSchema = updateEventSchema.omit({ id: true, detailsSharedChanged: true })
 
 export const deleteEventSchema = z.object({
   id: z.uuid(),

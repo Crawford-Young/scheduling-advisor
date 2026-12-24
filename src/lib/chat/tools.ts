@@ -198,26 +198,30 @@ function cardForModel(output: unknown, ref: string): JSONValue {
 }
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
-const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
+/** A date, or a date and time; group 4 is the time's own zone, when it names one. */
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/
 
 /**
- * The viewer-zone week holding `weekStart`: a bare `YYYY-MM-DD` is a day on
- * the viewer's own calendar, anything else an instant. Null when it is neither,
- * including a day that does not exist (2026-02-30), which would otherwise roll over.
+ * The viewer-zone week holding `weekStart`: a date is a day on the viewer's own
+ * calendar, with or without a time, unless the time names its zone, which makes
+ * it an instant. Null for any other form, and for a day that does not exist
+ * (2026-02-30), which `Date` would otherwise roll over.
  */
 function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
-  const date = DATE_ONLY.exec(weekStart)
-  if (date !== null) {
-    const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
-    const probe = new Date(Date.UTC(day.year, day.month, day.day))
-    const exists =
-      probe.getUTCFullYear() === day.year &&
-      probe.getUTCMonth() === day.month &&
-      probe.getUTCDate() === day.day
-    return exists ? zonedWeekBoundsForDay(timeZone, day) : null
-  }
-  const instant = new Date(weekStart)
-  return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)
+  const iso = weekStart.trim().toUpperCase()
+  const date = ISO_DATE.exec(iso)
+  const instant = new Date(iso)
+  if (date === null || Number.isNaN(instant.getTime())) return null
+  const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
+  const probe = new Date(Date.UTC(day.year, day.month, day.day))
+  const exists =
+    probe.getUTCFullYear() === day.year &&
+    probe.getUTCMonth() === day.month &&
+    probe.getUTCDate() === day.day
+  if (!exists) return null
+  return date[4] === undefined
+    ? zonedWeekBoundsForDay(timeZone, day)
+    : zonedWeekBounds(instant, timeZone)
 }
 
 /** The caller's target: the event's id and its stored row. */

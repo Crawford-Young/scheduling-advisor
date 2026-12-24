@@ -1,8 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The device cap on a real Postgres (docs/agents/testing-and-qa.md, "Postgres
-// integration tests"): which rows a save evicts is decided by the batch's own
-// SQL, so only the session and the limiter are mocked.
+// The device cap and the device check on a real Postgres
+// (docs/agents/testing-and-qa.md, "Postgres integration tests"): which rows a
+// save evicts, and which the check joins, is decided by their own SQL, so only
+// the session and the limiter are mocked.
 
 const session = vi.hoisted(() => ({ userId: '' }))
 vi.mock('@/auth', () => ({ auth: async () => ({ user: { id: session.userId } }) }))
@@ -10,9 +11,13 @@ vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: async () => 'ok' }))
 
 import { asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { pushSubscriptions, users } from '@/db/schema'
+import { calendarPrefs, pushSubscriptions, users } from '@/db/schema'
 import { MAX_PUSH_DEVICES } from '@/lib/schemas/push-subscription'
-import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
+import {
+  pushDeviceStatus,
+  subscribeToPush,
+  unsubscribeFromPush,
+} from '@/server/actions/push-subscriptions'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '5a000000-0000-4000-8000-00000000005a'
@@ -188,5 +193,57 @@ describe('the push device cap on Postgres', () => {
 
     expect(await unsubscribeFromPush(old)).toEqual({ data: { success: true } })
     expect(await devicesOf(OWNER)).toEqual([kept])
+  })
+})
+
+describe('the push device check on Postgres', () => {
+  const NOT_SAVED = { data: { saved: false, remindersEnabled: true } }
+
+  beforeAll(async () => {
+    await resetDatabase()
+    await db.insert(users).values([
+      { id: OWNER, email: 'push-owner@example.com' },
+      { id: OTHER, email: 'push-other@example.com' },
+    ])
+  })
+
+  beforeEach(async () => {
+    await db.delete(pushSubscriptions)
+    await db.delete(calendarPrefs)
+    await db.insert(calendarPrefs).values({ userId: OWNER, remindersEnabled: true })
+    session.userId = OWNER
+  })
+
+  it('finds the device among the others the person saved', async () => {
+    const [, second] = await plantDevices(OWNER, 'own', 3)
+    expect(await pushDeviceStatus(second!)).toEqual({
+      data: { saved: true, remindersEnabled: true },
+    })
+  })
+
+  it('answers not saved for an endpoint no one holds, whatever else the person saved', async () => {
+    await plantDevices(OWNER, 'own', 2)
+    expect(await pushDeviceStatus(endpointOf('gone'))).toEqual(NOT_SAVED)
+  })
+
+  it("answers another person's endpoint exactly as one no one holds", async () => {
+    await db.insert(calendarPrefs).values({ userId: OTHER, remindersEnabled: false })
+    const [theirs] = await plantDevices(OTHER, 'other', 1)
+    expect(await pushDeviceStatus(theirs!)).toEqual(NOT_SAVED)
+    expect(await devicesOf(OTHER)).toEqual([theirs])
+  })
+
+  it("reads the person's own reminders flag, off by default", async () => {
+    const [own] = await plantDevices(OWNER, 'own', 1)
+    await db.insert(calendarPrefs).values({ userId: OTHER, remindersEnabled: true })
+
+    await db
+      .update(calendarPrefs)
+      .set({ remindersEnabled: false })
+      .where(eq(calendarPrefs.userId, OWNER))
+    expect(await pushDeviceStatus(own!)).toEqual({ data: { saved: true, remindersEnabled: false } })
+
+    await db.delete(calendarPrefs).where(eq(calendarPrefs.userId, OWNER))
+    expect(await pushDeviceStatus(own!)).toEqual({ data: { saved: true, remindersEnabled: false } })
   })
 })

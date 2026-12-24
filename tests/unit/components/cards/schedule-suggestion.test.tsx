@@ -64,7 +64,7 @@ describe('ScheduleSuggestion', () => {
     render(<ScheduleSuggestion {...baseProps} />)
     await userEvent.click(screen.getAllByText('Accept')[0]!)
     const status = await screen.findByRole('status')
-    expect(status).toHaveTextContent('Scheduled! Added to your calendar.')
+    expect(status).toHaveTextContent('Scheduled. Added to your calendar.')
     expect(status).toHaveClass('text-success-text')
   })
 

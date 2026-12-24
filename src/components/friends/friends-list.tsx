@@ -18,7 +18,7 @@ import {
 import type { FriendUser } from '@/server/queries/friends'
 
 const NO_MATCHES = 'No matches.'
-const NO_FRIENDS = 'No friends yet'
+const NO_FRIENDS = 'No friends yet.'
 const NO_FRIENDS_HINT = 'Find people via search.'
 
 interface FriendRowItemProps {

@@ -323,8 +323,8 @@ function ChartTable({ label, chart }: TargetChartProps): React.JSX.Element {
         <tbody>
           {chart.points.map((p, i) => (
             <tr key={`${p.start}-${i}`} className="border-b last:border-0">
-              <td className={cell}>{p.label}</td>
-              <td className={cell}>{p.value}</td>
+              <td className={cn(cell, 'font-mono')}>{p.label}</td>
+              <td className={cn(cell, 'font-mono')}>{p.value}</td>
               {judged && <td className={cell}>{resultText(chart, p)}</td>}
             </tr>
           ))}

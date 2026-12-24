@@ -18,10 +18,11 @@ import {
 
 // The Google import tables are OWNER-ONLY (docs/agents/google-import.md): no
 // friend, profile, search, Cy or MCP shape reads `google_event_links` or
-// `google_import_calendars`. This file holds that with an ALLOW-LIST OF
-// READERS over every source file under src, on the model of
-// gear-privacy.test.ts: only the files in TABLE_READERS may name either table
-// in code (a drizzle identifier, a schema property, or raw SQL in a string).
+// `google_import_calendars`. Cy's context block asks `links.ts` for the
+// person's own row ids, only to leave those rows out (#429). This file holds
+// that with an ALLOW-LIST OF READERS over every source file under src, on the
+// model of gear-privacy.test.ts: only the files in TABLE_READERS may name
+// either table in code (a drizzle identifier, a schema property, or raw SQL in a string).
 // A comment is not a read. A later slice that gives the tables another reader
 // edits the list on purpose, in the change that adds it. It also holds that
 // src/server/google-import stays plain server-only: no 'use server' directive,
@@ -46,6 +47,8 @@ const TABLE_READERS = [
   'src/server/google-import/runs.ts',
   // Which of the person's own rows the import still writes (#444): ids only,
   // owner-scoped by its userId argument, for the edit dialog's overwrite note.
+  // Also their calendar colours (#674), and every linked row id, for the rows
+  // Cy's context block leaves out (#429), and the linked series a merge refuses.
   'src/server/google-import/links.ts',
   // The collapse of stored duplicates (#377): one person's links that share a
   // uid key across calendars, owner-scoped by its userId argument; it logs ids
