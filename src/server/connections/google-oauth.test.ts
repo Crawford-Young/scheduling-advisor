@@ -60,7 +60,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-// Compared with the address in Google's settings before GOOGLE_OWN_CONNECT is turned on.
+// Has to match an authorized redirect URI of the Google OAuth client, character for character.
 describe('googleRedirectUri', () => {
   afterEach(() => {
     mockEnv.NEXT_PUBLIC_APP_URL = 'https://app.example.test'
@@ -71,6 +71,11 @@ describe('googleRedirectUri', () => {
     ['https://app.example.test/', REDIRECT_URI],
     ['https://app.example.test/some/path?x=1', REDIRECT_URI],
     ['http://localhost:3000', 'http://localhost:3000/api/connect/google/callback'],
+    // Production.
+    [
+      'https://cybond.crawfordyoung.dev',
+      'https://cybond.crawfordyoung.dev/api/connect/google/callback',
+    ],
   ])('is the callback on the origin of %s, and what Google is sent', (appUrl, expected) => {
     mockEnv.NEXT_PUBLIC_APP_URL = appUrl
     expect(googleRedirectUri()).toBe(expected)
