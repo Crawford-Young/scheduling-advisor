@@ -105,7 +105,7 @@ describe('IncomingRequestsList', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(ERROR_MESSAGE)
-    expect(alert).toHaveClass('text-destructive-text')
+    expect(alert).toHaveClass('text-destructive-text', 'max-w-28', 'text-right')
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
@@ -188,7 +188,7 @@ describe('OutgoingRequestsList', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(ERROR_MESSAGE)
-    expect(alert).toHaveClass('text-destructive-text')
+    expect(alert).toHaveClass('text-destructive-text', 'max-w-28', 'text-right')
     expect(refreshMock).not.toHaveBeenCalled()
   })
 

@@ -1,8 +1,10 @@
-import { isValidElement } from 'react'
+import { isValidElement, useState } from 'react'
 import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
+import { STARTER_PROMPTS } from './starter-prompts'
 import { APICallError, type UIMessage } from 'ai'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
@@ -32,7 +34,8 @@ vi.mock('@/lib/login-callback', async (importOriginal) => ({
   redirectToLogin: redirectToLoginMock,
 }))
 
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
   Textarea: ({
     value,
     onChange,
@@ -117,6 +120,118 @@ function tokens(element: Element): string[] {
 }
 
 describe('ChatMessagesPanel', () => {
+  describe('starter prompts', () => {
+    const handleSubmit = vi.fn()
+    const append = vi.fn()
+
+    beforeEach(() => {
+      handleSubmit.mockClear()
+      append.mockClear()
+    })
+
+    /** The panel with a live composer, as ChatSurface holds it. */
+    function Harness({
+      initialInput = '',
+      ...overrides
+    }: Partial<React.ComponentProps<typeof ChatMessagesPanel>> & {
+      readonly initialInput?: string
+    }): React.JSX.Element {
+      const [input, setInput] = useState(initialInput)
+      return (
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          input={input}
+          setInput={setInput}
+          handleSubmit={handleSubmit}
+          append={append}
+          showStarters
+          {...overrides}
+        />
+      )
+    }
+
+    function starters(): readonly (string | null)[] {
+      return STARTER_PROMPTS.map((name) => screen.queryByRole('button', { name })).map(
+        (button) => button?.textContent ?? null,
+      )
+    }
+
+    const NONE = STARTER_PROMPTS.map(() => null)
+
+    it('offers three short prompts under the greeting, each a 44px button that wraps', () => {
+      render(<Harness />)
+      expect(STARTER_PROMPTS).toHaveLength(3)
+      expect(starters()).toEqual(STARTER_PROMPTS)
+      const group = screen.getByRole('group', { name: 'Things to ask Cy' })
+      expect(group).toHaveClass('flex-wrap')
+      for (const button of within(group).getAllByRole('button')) {
+        expect(button).toHaveAttribute('type', 'button')
+        expect(button).toHaveClass('min-h-11')
+      }
+      expect(screen.getByText('Ask me anything about your schedule.')).toBeInTheDocument()
+    })
+
+    it('puts a pressed prompt in the composer and focuses it, sending nothing', async () => {
+      const user = userEvent.setup()
+      render(<Harness />)
+      await user.click(screen.getByRole('button', { name: STARTER_PROMPTS[1] }))
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      expect(composer).toHaveValue(STARTER_PROMPTS[1])
+      expect(composer).toHaveFocus()
+      expect(handleSubmit).not.toHaveBeenCalled()
+      expect(append).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    })
+
+    it('lets the person swap one prompt for another until they edit it', async () => {
+      const user = userEvent.setup()
+      render(<Harness />)
+      await user.click(screen.getByRole('button', { name: STARTER_PROMPTS[0] }))
+      await user.click(screen.getByRole('button', { name: STARTER_PROMPTS[2] }))
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      expect(composer).toHaveValue(STARTER_PROMPTS[2])
+      await user.type(composer, ' Early')
+      expect(composer).toHaveValue(`${STARTER_PROMPTS[2]} Early`)
+      expect(starters()).toEqual(NONE)
+    })
+
+    it('goes away once the person types, so no draft is ever overwritten', async () => {
+      const user = userEvent.setup()
+      render(<Harness />)
+      await user.type(screen.getByRole('textbox', { name: 'Message Cy' }), 'M')
+      expect(starters()).toEqual(NONE)
+      await user.clear(screen.getByRole('textbox', { name: 'Message Cy' }))
+      expect(starters()).toEqual(STARTER_PROMPTS)
+    })
+
+    it.each([
+      ['there is a message', { messages: [textMessage('1', 'user', 'Hello')] }],
+      ['a reply is awaited', { isLoading: true }],
+      ['something replaces the composer', { inputReplacement: <p>Top up</p> }],
+      ['the host does not ask for them', { showStarters: false }],
+      ['a draft is already there', { initialInput: 'Move my run' }],
+    ])('shows none while %s', (_, overrides) => {
+      render(<Harness {...overrides} />)
+      expect(starters()).toEqual(NONE)
+    })
+
+    it('has no axe violations', async () => {
+      const { container } = render(<Harness />)
+      expect(await axe(container)).toHaveNoViolations()
+    })
+  })
+
+  describe('icon tooltips', () => {
+    it('names Send in a tooltip on hover, once there is something to send', async () => {
+      const user = userEvent.setup()
+      render(<ChatMessagesPanel messages={[]} {...noopFns} input="Hello" />)
+      const send = screen.getByRole('button', { name: 'Send' })
+      await user.hover(send)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Send')
+    })
+  })
+
   describe('Cy avatar (cybond-specs#12)', () => {
     it('centres a medium Cy directly above the empty-state greeting', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} />)
@@ -1208,11 +1323,24 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
   })
 
+  it('names the jump button in a tooltip on hover', async () => {
+    const user = userEvent.setup()
+    renderAtBottom()
+    scrollTo(0)
+    await user.hover(screen.getByRole('button', JUMP))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Jump to latest message')
+  })
+
   it('names the log, which takes focus after a jump', () => {
     renderAtBottom()
     expect(screen.getByRole('region', { name: 'Chat messages' })).toBe(
       screen.getByTestId('chat-scroll'),
     )
+  })
+
+  it('is a Tab stop, so a keyboard can scroll it', () => {
+    renderAtBottom()
+    expect(screen.getByTestId('chat-scroll')).toHaveAttribute('tabindex', '0')
   })
 
   // Content that shrinks can leave the person at the end with no scroll event.

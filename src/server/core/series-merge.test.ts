@@ -74,14 +74,20 @@ const NOW = new Date('2026-03-02T12:00:00.000Z')
 const MARK = new Date('2026-04-27T12:00:00.000Z')
 const LATER = new Date('2026-09-01T00:00:00.000Z')
 const STAMP = '2026-03-01 00:00:00'
+const MERGED_AT = new Date('2026-03-01T00:00:00.000Z')
 const MONDAY = 1
 const TUESDAY = 2
 const START = 540
 /** A past Monday, 09:00 UTC. */
 const PAST_MONDAY = '2026-02-23T09:00:00.000Z'
 const NEXT_TUESDAY = '2026-03-03T09:00:00.000Z'
+const LATE_TUESDAY = '2026-03-10T09:00:00.000Z'
 const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
+/** A merged event's title, notes, sharing, blocks and whether it was edited, as Undo reads them. */
+const UNEDITED = ['Gym', null, 'private', false, false, [], false]
+/** Where a row Undo reads has its blocks. */
+const BLOCKS_AT = 11
 /** What Undo read of the merged series' events, as its fingerprint. */
 const FINGERPRINT = 'fingerprint-as-read'
 const MARKER_MESSAGE = (marker: string): string =>
@@ -424,9 +430,9 @@ describe('undoSeriesMergeFor', () => {
       }
       if (sql.startsWith('select') && sql.includes('left join "series_merge_events"')) {
         return [
-          [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL, FINGERPRINT],
-          [MADE, NEXT_TUESDAY, 'pending', false, null, null, FINGERPRINT],
-          [KEPT, PAST_MONDAY, 'completed', true, null, null, FINGERPRINT],
+          [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL, ...UNEDITED, FINGERPRINT],
+          [MADE, NEXT_TUESDAY, 'pending', false, null, null, ...UNEDITED, FINGERPRINT],
+          [KEPT, PAST_MONDAY, 'completed', true, null, null, ...UNEDITED, FINGERPRINT],
         ]
       }
       if (sql.startsWith('with "claimed"')) return [[null]]
@@ -469,7 +475,7 @@ describe('undoSeriesMergeFor', () => {
     expect(seriesLock!.params).toEqual([TARGET, USER])
     // Then its events, so none changes between the guard and the end.
     expect(shape(lock!.sql)).toBe(
-      'select "id" from "events" where ("events"."user_id" = ? and "events"."series_id" = ?) for update',
+      'select "id" from "events" where ("events"."user_id" = ? and "events"."series_id" = ?) order by "events"."id" for update',
     )
     expect(lock!.params).toEqual([USER, TARGET])
     // The goal links follow what the merged series holds now: one it lost
@@ -618,6 +624,8 @@ describe('undoSeriesMergeFor', () => {
     const fingerprint =
       '(select md5(string_agg(concat_ws(?, "fingerprinted"."id", "fingerprinted"."status", ' +
       'coalesce((extract(epoch from "fingerprinted"."start_at") * 1000)::bigint::text, ?), ' +
+      'extract(epoch from "fingerprinted"."updated_at"), "fingerprinted"."visibility", ' +
+      '"fingerprinted"."location_visible", "fingerprinted"."description_visible", ' +
       'exists (select "id" from "check_ins" where "check_ins"."event_id" = "fingerprinted"."id")), ' +
       '? order by "fingerprinted"."id")) from "events" "fingerprinted" ' +
       'where ("fingerprinted"."user_id" = ? and "fingerprinted"."series_id" = ?))'
@@ -626,6 +634,161 @@ describe('undoSeriesMergeFor', () => {
     const guard = batched().find((call) => call.sql.startsWith('with "claimed"'))
     expect(shape(guard!.sql)).toContain(`${fingerprint} is not distinct from ?`)
     expect(guard!.params).toEqual(expect.arrayContaining([USER, TARGET, FINGERPRINT]))
+  })
+
+  /** The merged series, generated through `MARK`. */
+  const standing = targetOf([push({ until: LATER }), pull({ until: LATER })], {
+    generatedThrough: MARK,
+  })
+
+  /** The late Tuesday's row as `PULL`'s plan has it, a week past the kept days. */
+  const lateRow = (startAt: string): Row => ({
+    userId: USER,
+    seriesId: PULL,
+    title: 'Gym - pull',
+    description: null,
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [],
+    startAt: new Date(startAt),
+    endAt: new Date(startAt),
+  })
+
+  /** The merged series' own session of `startAt`, private, edited or not. */
+  function madeAt(startAt: string | null, edited: boolean): unknown[] {
+    const sharing = ['Gym - pull', null, 'private', true, true, []]
+    return [
+      MADE,
+      startAt,
+      'pending',
+      false,
+      null,
+      null,
+      ...sharing,
+      edited,
+      ...UNEDITED,
+      FINGERPRINT,
+    ]
+  }
+
+  function madeRows(...rows: unknown[][]): void {
+    const respond = proxy.respond
+    proxy.respond = (call) =>
+      call.sql.includes('left join "series_merge_events"') ? rows : respond(call)
+  }
+
+  const written = (): Call | undefined =>
+    batched().find((call) => call.sql.startsWith('insert into "events"'))
+
+  it('makes a series’ late sessions itself when one was edited stricter, from its own mark', async () => {
+    stored({ target: standing })
+    madeRows(madeAt(NEXT_TUESDAY, true), madeAt(LATE_TUESDAY, false))
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows:
+        series.id === PULL ? ([PAST_MONDAY, NEXT_TUESDAY, LATE_TUESDAY].map(lateRow) as never) : [],
+      generatedThrough: MARK,
+    }))
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(planSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PULL, mergedIntoId: null }),
+      NOW,
+      { from: MARK, to: new Date(MARK.getTime() + 1) },
+    )
+    const { sql, params } = written()!
+    expect(sql).toContain('"events"')
+    expect(params.filter((value) => value === 'private' || value === 'public')).toEqual([
+      'private',
+      'public',
+    ])
+    expect(params).not.toContain(PAST_MONDAY)
+    const restores = batched().filter((call) => call.sql.startsWith('update "event_series" set'))
+    expect(restores.map((call) => call.sql.includes('"generated_through"'))).toEqual([false, true])
+    const statements = batched().map((call) => call.sql)
+    expect(statements.indexOf(sql)).toBeGreaterThan(statements.indexOf(restores[1]!.sql))
+  })
+
+  it.each([
+    ['its own mark', MARK.toISOString(), MARK],
+    ['the merge, its mark being older', '2026-02-01T00:00:00.000Z', MERGED_AT],
+    ['the merge, without a mark', null, MERGED_AT],
+  ])('plans a source’s late sessions from %s', async (_name, generatedThrough, from) => {
+    stored({
+      target: standing,
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET }),
+        pull({ until: NOW, mergedIntoId: TARGET, generatedThrough }),
+      ],
+    })
+    madeRows(madeAt(NEXT_TUESDAY, true))
+
+    await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    expect(planSeriesGeneration).toHaveBeenCalledWith(expect.objectContaining({ id: PULL }), NOW, {
+      from,
+      to: new Date(MARK.getTime() + 1),
+    })
+  })
+
+  it.each([
+    ['nothing was edited', madeAt(NEXT_TUESDAY, false), {}],
+    ['the merged series never generated', madeAt(NEXT_TUESDAY, true), { generatedThrough: null }],
+  ])('leaves every series to its own generation when %s', async (_name, row, target) => {
+    stored({
+      target: { ...standing, ...target },
+    })
+    madeRows(row)
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(planSeriesGeneration).not.toHaveBeenCalled()
+    expect(written()).toBeUndefined()
+  })
+
+  it('takes one made again as edited while it shares less than its weekday does', async () => {
+    const block = (shared: boolean): Row => ({ id: KEPT, kind: 'note', text: 'Mat', shared })
+    const details = [block(true)]
+    stored({
+      target: targetOf([push({ until: LATER }), pull({ until: LATER, details })], {
+        generatedThrough: MARK,
+      }),
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET }),
+        pull({ until: NOW, mergedIntoId: TARGET, details }),
+      ],
+    })
+    const again = madeAt(NEXT_TUESDAY, false)
+    madeRows(again.with(BLOCKS_AT, [block(false)]))
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: series.id === PULL ? ([{ ...lateRow(NEXT_TUESDAY), details }] as never) : [],
+      generatedThrough: MARK,
+    }))
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(written()!.params).toContain(JSON.stringify([block(false)]))
+  })
+
+  it('adds none where a session going back already starts, nor on a series never generated', async () => {
+    stored({
+      target: standing,
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET, generatedThrough: null }),
+        pull({ until: NOW, mergedIntoId: TARGET }),
+      ],
+    })
+    const [, ...rest] = madeAt(LATE_TUESDAY, true)
+    madeRows(madeAt(null, true), [MOVED, ...rest.slice(0, 3), 'reparented', PULL, ...rest.slice(5)])
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: series.id === PULL ? ([NEXT_TUESDAY, LATE_TUESDAY].map(lateRow) as never) : [],
+      generatedThrough: MARK,
+    }))
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(written()!.params.filter((value) => value === 'private')).toHaveLength(1)
   })
 
   it('compares with no events when the merged series had none as read', async () => {
@@ -659,8 +822,8 @@ describe('undoSeriesMergeFor', () => {
     await expect(undoSeriesMergeFor(USER, { mergeId: MERGE })).rejects.toThrow()
   })
 
-  // A first check-in on an occurrence locks its event and then its series, the
-  // other way round from Undo, so Postgres may abort Undo to free the two.
+  // The expiry sweep deletes several events in one statement, locked in no set
+  // order, so Postgres may abort Undo to free the two.
   const driverError = (code: string): Error =>
     Object.assign(new Error('the batch failed'), { code })
 

@@ -9,9 +9,7 @@ import { db } from '@/db'
 import { accounts } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit } from '@/lib/redis'
-import { logger } from '@/lib/logger'
 import { sameOriginPathOr } from '@/lib/same-origin-path'
-import { decryptToken } from '@/lib/token-crypto'
 import {
   CALENDAR_CONNECT_SCOPE,
   CALENDAR_IMPORT_CONNECT_SCOPE,
@@ -20,7 +18,7 @@ import {
 import { disconnectImportSchema } from '@/lib/google-import'
 import { disconnectImport } from '@/server/google-import/manage'
 import { GOOGLE_CONNECT_COOKIE } from '@/server/google-link-refusal'
-import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
+import { readGoogleToken, revokeGoogleGrant } from '@/server/google-revoke'
 
 // Not exported: a 'use server' file exports only its async actions.
 // `redirectTo` is the client's value, so only its type is checked here; which
@@ -86,18 +84,9 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
     where: and(eq(accounts.userId, userId), eq(accounts.provider, 'google')),
   })
 
-  if (account?.refresh_token) {
-    try {
-      // Token travels in the POST body — request URLs are not secret-safe.
-      await fetch(googleRevokeUrl(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ token: decryptToken(account.refresh_token) }),
-      })
-    } catch (err) {
-      logger.error({ err, userId }, 'Google token revoke failed; clearing local tokens anyway')
-    }
-  }
+  // Whatever comes of it, the stored tokens go: a failed revoke is only logged.
+  const token = account?.refresh_token ? readGoogleToken(userId, account.refresh_token) : null
+  if (token !== null) await revokeGoogleGrant(userId, token)
 
   await db
     .update(accounts)

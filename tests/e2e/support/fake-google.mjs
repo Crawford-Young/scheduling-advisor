@@ -8,11 +8,15 @@
 //                                              its colour (#674)
 //   GET  /calendar/v3/calendars/:id/events     the Team calendar's one-offs;
 //                                              with a syncToken, no changes
-//   POST /revoke                               200 (disconnect)
+//   POST /revoke                               200 (disconnect, account delete);
+//                                              500 for FAKE_GOOGLE_REFUSED_TOKEN
 //   GET  /                                     200 (Playwright's readiness probe)
 // Anything else is a 404, so a new call the app makes fails loudly.
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
+
+/** Revoking this token fails, so a spec can seed a grant Google does not end. */
+export const FAKE_GOOGLE_REFUSED_TOKEN = 'e2e-refused-refresh-token'
 
 export const FAKE_GOOGLE_PRIMARY = {
   id: 'e2e-import@example.test',
@@ -78,10 +82,18 @@ function json(res, status, body) {
 
 const EVENTS_PATH = /^\/calendar\/v3\/calendars\/([^/]+)\/events$/
 
+/** Answers a revoke, whose token is in the form body. */
+async function revoke(req, res) {
+  let body = ''
+  for await (const chunk of req) body += chunk
+  const refused = new URLSearchParams(body).get('token') === FAKE_GOOGLE_REFUSED_TOKEN
+  return refused ? json(res, 500, { error: 'server_error' }) : json(res, 200, {})
+}
+
 function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   if (req.method === 'GET' && url.pathname === '/') return json(res, 200, { ok: true })
-  if (req.method === 'POST' && url.pathname === '/revoke') return json(res, 200, {})
+  if (req.method === 'POST' && url.pathname === '/revoke') return revoke(req, res)
   if (req.method === 'GET' && url.pathname === '/calendar/v3/users/me/calendarList') {
     return json(res, 200, { kind: 'calendar#calendarList', items: CALENDAR_LIST })
   }

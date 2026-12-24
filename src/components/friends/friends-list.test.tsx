@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
@@ -98,7 +98,7 @@ describe('FriendsList', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(ERROR_MESSAGE)
-    expect(alert).toHaveClass('text-destructive-text')
+    expect(alert).toHaveClass('text-destructive-text', 'max-w-28', 'text-right')
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
@@ -137,5 +137,20 @@ describe('FriendsList', () => {
     resolveAction({ data: { success: true } })
 
     await vi.waitFor(() => expect(trigger).not.toBeDisabled())
+  })
+})
+
+describe('FriendsList options tooltip', () => {
+  it('says "Options" on keyboard focus and still opens the menu', async () => {
+    const user = userEvent.setup()
+    render(<FriendsList friends={[makeFriend()]} isFiltered={false} />)
+    const trigger = screen.getByRole('button', { name: 'Options for Ada Lovelace' })
+
+    act(() => trigger.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe('Options')
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
   })
 })

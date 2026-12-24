@@ -42,7 +42,7 @@ export function ProfileHeader({ identity, action }: ProfileHeaderProps): React.J
   // Avatar beside the name pair only; bio and member-since run the full width
   // under it, so a phone doesn't lose 64px to an empty column.
   const content = (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3">
       <div className="flex items-center gap-4">
         <Avatar size="lg">
           {identity.image !== null && (
@@ -52,11 +52,11 @@ export function ProfileHeader({ identity, action }: ProfileHeaderProps): React.J
         </Avatar>
         <div className="min-w-0">
           <h1 className="text-foreground text-2xl font-semibold wrap-anywhere">{displayName}</h1>
-          <p className="text-muted-foreground text-sm">@{identity.username}</p>
+          <p className="text-muted-foreground text-sm wrap-anywhere">@{identity.username}</p>
         </div>
       </div>
       {identity.bio !== null && (
-        <p className="text-sm" data-testid="profile-bio">
+        <p className="text-sm wrap-anywhere" data-testid="profile-bio">
           {identity.bio}
         </p>
       )}

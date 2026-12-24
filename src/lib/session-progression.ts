@@ -346,6 +346,15 @@ export function isRecorded(result: CheckInResult | undefined): result is CheckIn
   return result !== undefined && result.status !== 'skipped'
 }
 
+/** True when a result holds amounts that can be read beside the item's plan. */
+export function hasAmounts(item: SessionItem, result: CheckInResult | undefined): boolean {
+  return (
+    isRecorded(result) &&
+    result.actual !== undefined &&
+    recordedAgainst(item.dose, result.actual) !== null
+  )
+}
+
 /**
  * The item the next session takes: harder when the plan was met, easier when it
  * was badly missed, otherwise the SAME reference. Only the dose changes, or the

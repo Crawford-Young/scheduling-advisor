@@ -134,3 +134,20 @@ describe('GoalList: a milestone', () => {
     expect(screen.queryByText('Met')).not.toBeInTheDocument()
   })
 })
+
+describe('GoalList: one long unbroken word', () => {
+  const word = 'w'.repeat(120)
+
+  it('may break a title, a target line and the habit names anywhere', () => {
+    render(
+      <GoalList
+        goals={[
+          { ...GOALS[0]!, title: word, habits: [word], targets: [{ ...TARGET, label: word }] },
+        ]}
+      />,
+    )
+    expect(screen.getByRole('heading', { level: 2 })).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(`Habits: ${word}`)).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(`${word}: ${TARGET.reading}`)).toHaveClass('wrap-anywhere')
+  })
+})

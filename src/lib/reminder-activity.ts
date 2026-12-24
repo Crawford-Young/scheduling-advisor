@@ -46,12 +46,21 @@ export function createActivityNoter(store: ActivityStore): () => Promise<void> {
   }
 }
 
+/** A limiter whose count for one identifier can be cleared, as an account deletion does. */
+export interface ResettableLimiter extends RateLimiter {
+  resetUsedTokens(identifier: string): Promise<void>
+}
+
 /** `limiter`, noting activity alongside each check, so no request waits on a second round trip. */
-export function notingActivity(limiter: RateLimiter, note: () => Promise<void>): RateLimiter {
+export function notingActivity(
+  limiter: ResettableLimiter,
+  note: () => Promise<void>,
+): ResettableLimiter {
   return {
     async limit(identifier) {
       const [answer] = await Promise.all([limiter.limit(identifier), note()])
       return answer
     },
+    resetUsedTokens: (identifier) => limiter.resetUsedTokens(identifier),
   }
 }

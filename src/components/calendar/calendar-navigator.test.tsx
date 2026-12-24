@@ -1980,3 +1980,77 @@ describe('CalendarNavigator — follows the URL', () => {
     )
   })
 })
+
+describe('CalendarNavigator: a title across New Year', () => {
+  it('shows short years where narrow, full ones where wide and in the button name', () => {
+    renderNavigator({ view: 'week', date: '2026-12-31' })
+    const button = screen.getByRole('button', { name: /^Choose date/ })
+    // The name holds whichever title shows (WCAG 2.5.3).
+    expect(button).toHaveAccessibleName(
+      'Choose date, Dec 31, 2026 – Jan 6, 2027 (Dec 31, ’26 – Jan 6, ’27)',
+    )
+    expect(within(button).getByText('Dec 31, ’26 – Jan 6, ’27')).toHaveClass('@min-[43rem]:hidden')
+    expect(within(button).getByText('Dec 31, 2026 – Jan 6, 2027')).toHaveClass(
+      '@max-[43rem]:hidden',
+    )
+  })
+})
+
+describe('CalendarNavigator — step control', () => {
+  function stepGroup(): HTMLElement {
+    return screen.getByRole('group', { name: 'Move the date' })
+  }
+
+  it.each([false, true])('names the joined steps as one group (phone: %s)', (phone) => {
+    stubPhone(phone)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    const group = stepGroup()
+    const buttons = within(group).getAllByRole('button')
+    expect(buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
+      'Previous week',
+      'Today',
+      'Next week',
+    ])
+    // Direct children, or the joined look's `[&>button]` rules miss them.
+    expect([...group.children]).toEqual(buttons)
+    // Clipping would cut the focus ring; the focused button is raised instead.
+    expect(group).not.toHaveClass('overflow-hidden')
+  })
+
+  it.each([false, true])('names the steps in tooltips (phone: %s)', (phone) => {
+    stubPhone(phone)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    for (const name of ['Previous week', 'Next week']) {
+      const button = screen.getByRole('button', { name })
+      act(() => button.focus())
+      expect(screen.getByRole('tooltip')).toHaveTextContent(name)
+      act(() => button.blur())
+    }
+  })
+
+  it('gives the view menu trigger a tooltip', () => {
+    stubPhone(true)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    act(() => screen.getByRole('button', { name: /^Calendar view/ }).focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Calendar view/)
+  })
+
+  it('makes the phone steps 44px wide', () => {
+    stubPhone(true)
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    for (const name of ['Previous 3 days', 'Next 3 days']) {
+      const tokens = screen.getByRole('button', { name }).className.split(' ')
+      expect(tokens).toContain('w-11')
+      expect(tokens).not.toContain('w-9')
+    }
+  })
+
+  it('has no axe violations with the joined control', async () => {
+    stubPhone(true)
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    expect(stepGroup()).toBeInTheDocument()
+    // `region` is a page rule; a component on its own has no landmarks.
+    const results = await axe(document.body, { rules: { region: { enabled: false } } })
+    expect(results).toHaveNoViolations()
+  })
+})

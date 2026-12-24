@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -70,5 +70,14 @@ describe('SharedToggle disabled treatment', () => {
       document.documentElement.className = theme
       expect(await axe(document.body)).toHaveNoViolations()
     }
+  })
+})
+
+describe('SharedToggle tooltip', () => {
+  it.each([null, HINT_ID])('shows on keyboard focus (hint: %s)', (hint) => {
+    const toggle = renderToggle(hint)
+    act(() => toggle.focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Share/)
+    expect(toggle).toHaveAccessibleName('Share location')
   })
 })

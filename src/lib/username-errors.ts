@@ -24,3 +24,8 @@ export function mapUsernameError(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'formErrors' in error) return INVALID_FORMAT
   return USERNAME_ERROR_FALLBACK
 }
+
+/** Whether a `setUsername` error is about the name typed, rather than the request or the session. */
+export function isUsernameFieldError(error: unknown): boolean {
+  return error !== 'Too many requests' && mapUsernameError(error) !== USERNAME_ERROR_FALLBACK
+}

@@ -3,6 +3,7 @@ import { test, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { GEAR_OTHER_LABEL, MAX_GEAR_ITEMS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import { axeViolations } from '../support/axe'
+import { backGuardGone } from '../support/back-guard'
 import { waitForHydration } from '../support/hydration'
 import { settle } from '../support/settle'
 import {
@@ -179,6 +180,7 @@ for (const viewport of VIEWPORTS) {
       await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
       await expect.poll(() => seriesUsesGear(seriesId), { timeout: SETTLE_TIMEOUT_MS }).toBe(true)
 
+      await backGuardGone(page)
       await openMe(page)
       await expect(section(page, TRAIL).getByRole('heading', { level: 3 })).toHaveText(TRAIL)
       await expect(section(page, TRAIL).getByText('Nothing yet')).toBeVisible()

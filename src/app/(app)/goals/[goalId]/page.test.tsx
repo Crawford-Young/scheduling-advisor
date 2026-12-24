@@ -164,6 +164,11 @@ describe('GoalPage', () => {
     expect(getGoalMock).toHaveBeenCalledWith('nope')
   })
 
+  it('breaks a long unbroken measure name anywhere', async () => {
+    await renderPage()
+    expect(screen.getByRole('heading', { level: 2, name: 'Distance' })).toHaveClass('wrap-anywhere')
+  })
+
   it('heads the page with the goal, its derived status and a way back', async () => {
     await renderPage()
     expect(getGoalMock).toHaveBeenCalledWith(GOAL_ID)
@@ -176,6 +181,15 @@ describe('GoalPage', () => {
     expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
     expect(screen.queryByText('Archived')).not.toBeInTheDocument()
+  })
+
+  it('makes the way back a 44px target with a focus ring', async () => {
+    await renderPage()
+    expect(screen.getByRole('link', { name: 'Goals' })).toHaveClass(
+      'min-h-11',
+      'focus-visible:ring-ring',
+      'focus-visible:ring-2',
+    )
   })
 
   it('links an active goal to its edit page, and an archived one nowhere', async () => {

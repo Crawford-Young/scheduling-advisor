@@ -207,12 +207,19 @@ test('a pending unit AdSense has sized but not filled shows nothing', async ({ p
   await openPage(page, '/events')
   const slot = page.locator(AD_SLOT)
   await expect(slot).toHaveCount(1)
+  // The push comes from the slot's effect: the page has hydrated.
+  await expect
+    .poll(() => page.evaluate(() => (window.adsbygoogle as unknown[] | undefined)?.length))
+    .toBe(1)
   await slot.evaluate((ins) => {
     ins.style.height = '280px'
   })
   await expect(slot).toHaveCSS('visibility', 'hidden')
+  // The iframe sets itself visible, which undoes hidden but not opacity.
+  await expect(slot).toHaveCSS('opacity', '0')
   await slot.evaluate((ins) => ins.setAttribute('data-ad-status', 'filled'))
   await expect(slot).toHaveCSS('visibility', 'visible')
+  await expect(slot).toHaveCSS('opacity', '1')
 })
 
 // The iframe AdSense drops into a pending slot sets itself visible, so the

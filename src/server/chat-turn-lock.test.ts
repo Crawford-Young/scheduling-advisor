@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/redis', () => ({
-  redis: { set: vi.fn(), eval: vi.fn(), get: vi.fn() },
+  redis: { set: vi.fn(), eval: vi.fn(), get: vi.fn(), del: vi.fn() },
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 
@@ -12,7 +12,12 @@ import {
   CHAT_TURN_LOCK_TTL_MS,
   REPLY_PENDING_WINDOW_MS,
 } from '@/lib/chat/reply-pending'
-import { acquireChatTurnLock, getChatTurnInFlight, type ChatTurnLock } from './chat-turn-lock'
+import {
+  acquireChatTurnLock,
+  clearChatTurnLock,
+  getChatTurnInFlight,
+  type ChatTurnLock,
+} from './chat-turn-lock'
 
 const USER = 'user-1'
 const CONVO = '6f1c2a9e-3b7d-4e21-9c5a-1d2e3f4a5b6c'
@@ -212,6 +217,19 @@ describe('the chat turn lock (cybond-specs#48)', () => {
       vi.mocked(redis.get).mockRejectedValueOnce(upstashDown())
       expect(await getChatTurnInFlight(USER)).toBeNull()
       expectLoggedNameOnly('chat turn lock: read failed')
+    })
+  })
+
+  describe('clearing it for an account that is gone', () => {
+    it('drops the key whatever turn holds it', async () => {
+      await clearChatTurnLock(USER)
+      expect(redis.del).toHaveBeenCalledExactlyOnceWith(KEY)
+    })
+
+    it('never throws, and logs by name only, when Redis throws', async () => {
+      vi.mocked(redis.del).mockRejectedValueOnce(upstashDown())
+      await expect(clearChatTurnLock(USER)).resolves.toBeUndefined()
+      expectLoggedNameOnly('chat turn lock: clear failed')
     })
   })
 })

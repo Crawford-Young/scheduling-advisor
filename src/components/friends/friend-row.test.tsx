@@ -108,3 +108,15 @@ describe('FriendRow', () => {
     expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
   })
 })
+
+describe('FriendRow: one long unbroken word', () => {
+  it('lets the name column shrink and break the name and username anywhere', () => {
+    const word = 'w'.repeat(80)
+    render(<FriendRow user={makeUser({ name: word, username: word })} />)
+    const name = screen.getByText(word)
+    expect(name).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(`@${word}`)).toHaveClass('wrap-anywhere')
+    expect(name.parentElement).toHaveClass('min-w-0')
+    expect(name.parentElement?.parentElement).toHaveClass('min-w-0')
+  })
+})

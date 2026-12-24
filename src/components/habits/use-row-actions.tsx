@@ -19,6 +19,7 @@ import {
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
+import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
@@ -29,7 +30,7 @@ import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { OCCURRENCES_UPDATE_ERROR, SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { SeriesFreq, UpdateSeries } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -267,6 +268,8 @@ export interface EventActionsRow {
 
 export interface UseEventActionsArgs {
   readonly event: EventActionsRow
+  /** Tracked as the row shows it now; the edit dialog offers Remind me to a tracked event. */
+  readonly tracked: boolean
   /** Display event times as 24-hour in the event dialog. */
   readonly use24h?: boolean
   /** Account default for the Shared flag of blocks added in the edit dialog. */
@@ -291,6 +294,7 @@ export interface UseEventActionsResult {
  */
 export function useEventActions({
   event,
+  tracked,
   use24h,
   shareDetailsByDefault,
 }: UseEventActionsArgs): UseEventActionsResult {
@@ -310,6 +314,7 @@ export function useEventActions({
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
   const returnFocus = useReturnFocus()
+  const { myTemplates, saveEventAsTemplate } = useEventTemplates()
 
   const isComplete = event.status === 'completed'
   const completeLabel = isComplete ? 'Mark pending' : 'Mark complete'
@@ -403,11 +408,18 @@ export function useEventActions({
           open
           mode="edit"
           onOpenChange={setEditOpen}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
           shareDetailsByDefault={shareDetailsByDefault}
+          myTemplates={myTemplates}
+          onSaveAsTemplate={
+            saveEventAsTemplate === undefined
+              ? undefined
+              : (name) => saveEventAsTemplate({ eventId: event.id, name })
+          }
           imported={importNoteApplies(event.imported, event.startAt)}
           initialValues={{
             title: event.title,
@@ -420,6 +432,7 @@ export function useEventActions({
             description: event.description ?? undefined,
             fixed: seededFixed,
             details: seededDetails,
+            tracked,
             remindMinutesBefore: event.remindMinutesBefore,
           }}
         />
@@ -442,6 +455,7 @@ export function useEventActions({
     completeLabel,
     handleComplete,
     openEdit: () => {
+      returnFocus.remember()
       setSeededFixed(event.fixed)
       setSeededSharing(sharingSeed(event))
       setSeededDetails(event.details)
@@ -723,6 +737,8 @@ function ConfirmDeleteSeriesDialog({
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
   if (error === SERIES_FIXED) return SERIES_FIXED
+  // Nothing was written, and saving again is the fix.
+  if (error === OCCURRENCES_UPDATE_ERROR) return OCCURRENCES_UPDATE_ERROR
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
 
@@ -891,6 +907,7 @@ export function useSeriesActions({
           open
           mode="edit"
           onOpenChange={setEditOpen}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
@@ -930,6 +947,7 @@ export function useSeriesActions({
   return {
     isPending,
     openEdit: () => {
+      returnFocus.remember()
       setSeed(buildSeriesSeed(series))
       setSeededFlags(seriesFlags(series))
       setSeededSharing(sharingSeed(series))
