@@ -73,6 +73,7 @@ vi.mock('@/lib/stripe', () => ({
   stripe: {
     webhooks: { constructEvent: mockConstructEvent },
     subscriptions: { retrieve: mockRetrieveSubscription },
+    checkout: { sessions: { list: async () => ({ data: [] }) } },
   },
 }))
 
@@ -1111,6 +1112,7 @@ describe('POST /api/stripe/webhook', () => {
 
       it('no account for the customer: credits nothing and warns without naming it', async () => {
         account(undefined)
+        mockRetrieveSubscription.mockResolvedValue({ metadata: {}, items: { data: [] } })
         await deliver(invoice('evt_renewal', 'subscription_cycle'))
         expect(ledger).toEqual([])
         expect(mockUpdate).not.toHaveBeenCalled()

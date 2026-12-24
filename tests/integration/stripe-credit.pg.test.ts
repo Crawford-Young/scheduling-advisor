@@ -27,7 +27,7 @@ import { env } from '@/env'
 import { stripe } from '@/lib/stripe'
 import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
 import { resetDatabase } from '../e2e/support/database'
-import { restoreFetch } from './support/race'
+import { justBefore, restoreFetch } from './support/race'
 
 const PERSON = 'stripe-credit-person'
 const CUSTOMER = 'cus_linked'
@@ -165,5 +165,29 @@ describe('one credit per payment on Postgres', () => {
     )
     expect(answers.map((answer) => answer.status)).toEqual(answers.map(() => OK))
     expect(await credits()).toEqual([GROWTH])
+  })
+})
+
+describe('a renewal whose customer is on no account, on Postgres', () => {
+  const unlinked = renewal('evt_a', 'in_1', 'cus_elsewhere')
+
+  beforeEach(() => {
+    stripeReads.sessions.mockResolvedValue({ data: [{ client_reference_id: PERSON }] })
+  })
+
+  it('credits the person and leaves their account as it was', async () => {
+    const before = await db.select().from(users).where(eq(users.id, PERSON))
+    expect((await deliver(unlinked)).status).toBe(OK)
+    expect(await credits()).toEqual([GROWTH])
+    expect(await db.select().from(users).where(eq(users.id, PERSON))).toEqual(before)
+  })
+
+  it('an account deleted just before the credit: 200, no row', async () => {
+    const ran = justBefore('insert into "token_ledger"', () =>
+      db.delete(users).where(eq(users.id, PERSON)),
+    )
+    expect((await deliver(unlinked)).status).toBe(OK)
+    expect(ran()).toBe(true)
+    expect(await credits()).toEqual([])
   })
 })

@@ -8,6 +8,7 @@ import { env } from '@/env'
 import { logger } from '@/lib/logger'
 import { creditTokens } from '@/server/stripe-credit'
 import { renewalPriceIds } from '@/server/stripe-invoice'
+import { ACCOUNT_GONE, isMissingAccount, subscriptionUser } from '@/server/stripe-subscription-user'
 
 type CheckoutTier = 'starter' | 'growth' | 'pro'
 type Plan = CheckoutTier | 'comped'
@@ -230,8 +231,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       else logger.info(fields, message)
       return NextResponse.json({ received: true })
     }
-    const customerId = invoice.customer as string
-    const user = await getUserByCustomerId(customerId)
+    const subscriptionId = invoiceSubscriptionId(invoice)
+    const subscription = subscriptionId
+      ? await stripe.subscriptions.retrieve(subscriptionId)
+      : undefined
+    const goneFields = {
+      event: 'stripe_invoice_account_gone',
+      stripeEventId: event.id,
+      subscriptionId,
+    }
+    const goneMessage = 'Invoice paid for an account that no longer exists; not credited'
+
+    const linked = await getUserByCustomerId(invoice.customer as string)
+    const user = linked ?? (await subscriptionUser(subscription))
+    if (user === ACCOUNT_GONE) {
+      logger.warn(goneFields, goneMessage)
+      return NextResponse.json({ received: true })
+    }
     if (!user) {
       logger.warn(
         { event: 'stripe_invoice_no_account', stripeEventId: event.id },
@@ -244,12 +260,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // late, after an upgrade, and past_due clears users.plan before a retried
     // renewal is paid. Then the subscription's current price, for an invoice
     // with no renewal line, then users.plan for a price this deployment does
-    // not know. A comped account keeps its
-    // comped grant.
-    const subscriptionId = invoiceSubscriptionId(invoice)
-    const item = subscriptionId
-      ? (await stripe.subscriptions.retrieve(subscriptionId)).items.data[0]
-      : undefined
+    // not know. A comped account keeps its comped grant.
+    const item = subscription?.items.data[0]
     const plan =
       user.plan === COMPED_PLAN
         ? COMPED_PLAN
@@ -262,13 +274,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    await creditTokens(event, user.id, TIER_CREDITS[plan], 'monthly_grant')
+    try {
+      await creditTokens(event, user.id, TIER_CREDITS[plan], 'monthly_grant')
+    } catch (error) {
+      if (!isMissingAccount(error)) throw error
+      logger.warn(goneFields, goneMessage)
+      return NextResponse.json({ received: true })
+    }
 
     // An invoice paid after its subscription ended (an open invoice settled
     // late) still credits the period it paid for, but never moves the reset
-    // date into the past.
+    // date into the past. The date is the linked customer's own.
     const resetAt = periodEndDate(item)
-    if (resetAt && resetAt.getTime() > Date.now()) {
+    if (linked && resetAt && resetAt.getTime() > Date.now()) {
       await db.update(users).set({ tokenResetAt: resetAt }).where(eq(users.id, user.id))
     }
   }

@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   retrieve: vi.fn(),
   listLineItems: vi.fn(),
+  listSessions: vi.fn(),
   warn: vi.fn(),
   info: vi.fn(),
 }))
@@ -37,6 +38,7 @@ vi.mock('@/lib/stripe', () => ({
     webhooks: { constructEvent: mocks.constructEvent },
     subscriptions: { retrieve: mocks.retrieve },
     invoices: { listLineItems: mocks.listLineItems },
+    checkout: { sessions: { list: mocks.listSessions } },
   },
 }))
 vi.mock('@/lib/logger', () => ({ logger: { warn: mocks.warn, info: mocks.info } }))
@@ -173,5 +175,142 @@ describe('the plan a renewal invoice credits', () => {
     await deliver(renewal({ lines: { data: [line('starter')], has_more: true } }))
     expect(credited()).toEqual([1500])
     expect(mocks.listLineItems).not.toHaveBeenCalled()
+  })
+})
+
+describe('a renewal whose customer is on no account', () => {
+  /** The accounts there are, by id; none has the invoice's customer. */
+  function accounts(plans: Readonly<Record<string, string | null>>): void {
+    proxy.respond = ({ sql, params }) => {
+      if (!sql.startsWith('select') || !sql.includes('"users"."id" =')) return []
+      const id = String(params[0])
+      return id in plans ? [[id, plans[id]]] : []
+    }
+  }
+  function subscription(metadata: Record<string, string>): void {
+    mocks.retrieve.mockResolvedValue({
+      id: 'sub_1',
+      metadata,
+      items: { data: [{ current_period_end: 4_102_444_800, price: { id: 'price_growth' } }] },
+    })
+  }
+  const updates = (): Call[] => proxy.calls.filter(({ sql }) => sql.startsWith('update'))
+  const insertParams = (): readonly unknown[] =>
+    proxy.calls.find(({ sql }) => sql.startsWith('insert'))?.params ?? []
+
+  beforeEach(() => {
+    mocks.listSessions.mockResolvedValue({ data: [] })
+  })
+
+  it("credits the person in the subscription's metadata and changes nothing else on them", async () => {
+    accounts({ 'user-2': null })
+    subscription({ userId: 'user-2' })
+    expect((await deliver(renewal())).status).toBe(200)
+    expect(credited()).toEqual([CREDITS.growth])
+    expect(insertParams()).toContain('user-2')
+    expect(updates()).toEqual([])
+    expect(mocks.listSessions).not.toHaveBeenCalled()
+    expect(mocks.warn).not.toHaveBeenCalled()
+  })
+
+  it('credits the person of the checkout session that made the subscription', async () => {
+    accounts({ 'user-3': 'starter' })
+    subscription({})
+    mocks.listSessions.mockResolvedValue({ data: [{ client_reference_id: 'user-3' }] })
+    expect((await deliver(renewal())).status).toBe(200)
+    expect(mocks.listSessions).toHaveBeenCalledExactlyOnceWith({ subscription: 'sub_1' })
+    expect(credited()).toEqual([CREDITS.growth])
+    expect(insertParams()).toContain('user-3')
+    expect(updates()).toEqual([])
+  })
+
+  it('a comped person keeps the comped grant', async () => {
+    accounts({ 'user-2': 'comped' })
+    subscription({ userId: 'user-2' })
+    await deliver(renewal())
+    expect(credited()).toEqual([1500])
+    expect(updates()).toEqual([])
+  })
+
+  it.each(['metadata', 'session'])(
+    'an id (%s) whose account no longer exists: 200, one line with Stripe ids, no credit',
+    async (source) => {
+      accounts({ 'user-3': 'pro' })
+      subscription(source === 'metadata' ? { userId: 'user-gone' } : {})
+      const reference = source === 'metadata' ? 'user-3' : 'user-gone'
+      mocks.listSessions.mockResolvedValue({ data: [{ client_reference_id: reference }] })
+      expect((await deliver(renewal())).status).toBe(200)
+      expect(credited()).toEqual([])
+      expect(mocks.warn.mock.calls.map(([fields]) => fields as unknown)).toEqual([
+        { event: 'stripe_invoice_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
+      ])
+    },
+  )
+
+  it.each([
+    ['no session', []],
+    ['a session with no reference', [{ client_reference_id: null }]],
+  ])('no user id anywhere (%s): 200 and the no-account warning', async (_label, data) => {
+    accounts({ 'user-2': 'pro' })
+    subscription({})
+    mocks.listSessions.mockResolvedValue({ data })
+    expect((await deliver(renewal())).status).toBe(200)
+    expect(credited()).toEqual([])
+    expect(mocks.warn.mock.calls.map(([fields]) => fields as unknown)).toEqual([
+      { event: 'stripe_invoice_no_account', stripeEventId: 'evt_1' },
+    ])
+  })
+
+  it('an invoice with no subscription: 200 and the no-account warning, nothing read', async () => {
+    accounts({})
+    expect((await deliver(renewal({ parent: null }))).status).toBe(200)
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      { event: 'stripe_invoice_no_account', stripeEventId: 'evt_1' },
+      expect.any(String),
+    )
+    expect(mocks.retrieve).not.toHaveBeenCalled()
+    expect(mocks.listSessions).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the subscription', () => mocks.retrieve.mockRejectedValue(new Error('try later'))],
+    ['the session', () => mocks.listSessions.mockRejectedValue(new Error('try later'))],
+  ])('%s cannot be read: the delivery fails, so Stripe sends it again', async (_label, fail) => {
+    accounts({ 'user-2': 'pro' })
+    subscription({})
+    fail()
+    await expect(deliver(renewal())).rejects.toThrow('try later')
+    expect(credited()).toEqual([])
+  })
+
+  it('the account cannot be read: the delivery fails', async () => {
+    subscription({ userId: 'user-2' })
+    proxy.respond = ({ sql }) => {
+      if (sql.includes('"users"."id" =')) throw new Error('connection lost')
+      return []
+    }
+    await expect(deliver(renewal())).rejects.toThrow()
+    expect(credited()).toEqual([])
+  })
+
+  it.each([
+    ['is gone by the time of the credit: 200 and one line', '23503', 200],
+    ['cannot be credited for another reason: the delivery fails', '57014', undefined],
+  ])('an account that %s', async (_label, code, status) => {
+    subscription({ userId: 'user-2' })
+    proxy.respond = ({ sql }) => {
+      if (sql.startsWith('insert')) throw Object.assign(new Error('refused'), { code })
+      return sql.includes('"users"."id" =') ? [['user-2', 'pro']] : []
+    }
+    const answer = deliver(renewal())
+    if (status === undefined) {
+      await expect(answer).rejects.toThrow()
+      expect(mocks.warn).not.toHaveBeenCalled()
+      return
+    }
+    expect((await answer).status).toBe(status)
+    expect(mocks.warn.mock.calls.map(([fields]) => fields as unknown)).toEqual([
+      { event: 'stripe_invoice_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
+    ])
   })
 })
