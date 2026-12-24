@@ -55,10 +55,12 @@ let credits: number[]
 
 function matches(where: string, params: readonly unknown[]): boolean {
   const equal = [...where.matchAll(/"users"\."(\w+)" = \$(\d+)/g)]
+  const distinct = [...where.matchAll(/"users"\."(\w+)" is distinct from \$(\d+)/g)]
   const empty = [...where.matchAll(/"users"\."(\w+)" is null/g)]
   return (
     equal.every(([, column, n]) => row[column!] === params[Number(n) - 1]) &&
-    empty.every(([, column]) => row[column!] === null)
+    empty.every(([, column]) => row[column!] === null) &&
+    distinct.every(([, column, n]) => row[column!] !== params[Number(n) - 1])
   )
 }
 
@@ -220,9 +222,28 @@ describe('a subscription event', () => {
     expect(row.plan).toBeNull()
   })
 
-  // `comped` is given in the app: a checkout nobody finished says nothing about it.
+  // A checkout nobody finished says nothing about the plan.
   it.each(['incomplete', 'incomplete_expired', 'unpaid'])(
     'of a subscription that is %s leaves the plan alone',
+    async (status) => {
+      await deliver(updated(subscribed('pro', status)))
+      expect(row.plan).toBe('pro')
+      expect(writes).toBe(0)
+    },
+  )
+
+  it('of an active subscription on an unknown price leaves the plan alone and warns', async () => {
+    const sub = subscribed('pro', 'active', 'price_unknown')
+    await deliver(updated(sub))
+    expect(writes).toBe(0)
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith(
+      { event: 'stripe_subscription_unknown_price', subscriptionId: sub.id },
+      expect.any(String),
+    )
+  })
+
+  it.each(['active', 'canceled', 'past_due', 'paused'])(
+    'that is %s leaves a comped plan alone',
     async (status) => {
       await deliver(updated(subscribed('comped', status)))
       expect(row.plan).toBe('comped')
@@ -230,9 +251,14 @@ describe('a subscription event', () => {
     },
   )
 
-  it('of an active subscription on an unknown price leaves the plan alone', async () => {
-    await deliver(updated(subscribed('pro', 'active', 'price_unknown')))
-    expect(writes).toBe(0)
+  it('leaves a comped plan alone that was given while Stripe was read', async () => {
+    const sub = subscribed('pro', 'canceled')
+    fake.after = (call) => {
+      if (call.path === 'subscriptions') row.plan = 'comped'
+      fake.after = () => undefined
+    }
+    await deliver(deleted(sub))
+    expect(row.plan).toBe('comped')
   })
 
   it('of a subscription with no items leaves the plan alone', async () => {
@@ -403,6 +429,21 @@ describe('checkout.session.completed for a subscription', () => {
     const newer = fake.addSubscription(fake.addCustomer())
     await deliver(checkoutOf(newer, 'pro'))
     expect(row).toMatchObject({ plan: 'pro', stripe_customer_id: newer.customer })
+  })
+
+  // The end of the subscription came while no account had the customer yet, and
+  // the read after the write failed: nothing else will clear the plan.
+  it('sent again after its subscription ended leaves no plan', async () => {
+    const sub = fake.addSubscription(fake.addCustomer())
+    fake.before = () => {
+      if (row.plan !== null) throw new FakeApiError(500, { type: 'api_error', message: 'down' })
+    }
+    await expect(deliver(checkoutOf(sub, 'pro'))).rejects.toThrow()
+    expect(row.plan).toBe('pro')
+    fake.before = () => undefined
+    sub.status = 'canceled'
+    await deliver(checkoutOf(sub, 'pro'))
+    expect(row.plan).toBeNull()
   })
 
   it.each(['active', 'trialing'])(

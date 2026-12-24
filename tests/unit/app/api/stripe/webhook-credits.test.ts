@@ -178,6 +178,42 @@ describe('the plan a renewal invoice credits', () => {
   })
 })
 
+describe('a renewal of a linked customer that stops half way', () => {
+  beforeEach(() => {
+    mocks.retrieve.mockResolvedValue({
+      id: 'sub_1',
+      metadata: {},
+      items: { data: [{ current_period_end: 4_102_444_800, price: { id: 'price_growth' } }] },
+    })
+  })
+
+  it('credited, then the date fails: the next delivery has the same credit and writes the date', async () => {
+    let failing = true
+    proxy.respond = ({ sql }) => {
+      if (sql.startsWith('update') && failing) throw new Error('connection lost')
+      return sql.includes('"stripe_customer_id" =') ? [['user-1', 'growth']] : []
+    }
+    await expect(deliver(renewal())).rejects.toThrow()
+    failing = false
+    expect((await deliver(renewal())).status).toBe(200)
+    const inserts = proxy.calls.filter(({ sql }) => sql.startsWith('insert'))
+    expect(inserts).toHaveLength(2)
+    expect(inserts[1]!.params).toEqual(inserts[0]!.params)
+    expect(proxy.calls.at(-1)!.sql).toMatch(/^update "users"/)
+  })
+
+  it('the account goes before the credit: 200 and one line', async () => {
+    proxy.respond = ({ sql }) => {
+      if (sql.startsWith('insert')) throw Object.assign(new Error('refused'), { code: '23503' })
+      return sql.includes('"stripe_customer_id" =') ? [['user-1', 'growth']] : []
+    }
+    expect((await deliver(renewal())).status).toBe(200)
+    expect(mocks.warn.mock.calls.map(([fields]) => fields as unknown)).toEqual([
+      { event: 'stripe_invoice_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
+    ])
+  })
+})
+
 describe('a renewal whose customer is on no account', () => {
   /** The accounts there are, by id; none has the invoice's customer. */
   function accounts(plans: Readonly<Record<string, string | null>>): void {
@@ -230,6 +266,22 @@ describe('a renewal whose customer is on no account', () => {
     await deliver(renewal())
     expect(credited()).toEqual([1500])
     expect(updates()).toEqual([])
+  })
+
+  it('a price nobody here knows: their own plan is of another subscription, no credit', async () => {
+    accounts({ 'user-2': 'pro' })
+    mocks.retrieve.mockResolvedValue({
+      id: 'sub_1',
+      metadata: { userId: 'user-2' },
+      items: { data: [{ price: { id: 'price_other' } }] },
+    })
+    const lines = { data: [{ ...line('growth'), pricing: null }], has_more: false }
+    expect((await deliver(renewal({ lines }))).status).toBe(200)
+    expect(credited()).toEqual([])
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      { event: 'stripe_unknown_plan', plan: null, stripeEventId: 'evt_1' },
+      expect.any(String),
+    )
   })
 
   it.each(['metadata', 'session'])(
