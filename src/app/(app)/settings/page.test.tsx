@@ -84,6 +84,14 @@ vi.mock('@/server/oauth/store', () => ({
 }))
 const balanceMock = vi.hoisted(() => vi.fn(async () => 0))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: balanceMock }))
+const feedbackMock = vi.hoisted(() => ({
+  configured: vi.fn(() => false),
+  admin: vi.fn<(email: string | null | undefined) => boolean>(() => false),
+}))
+vi.mock('@/server/feedback', () => ({
+  isFeedbackConfigured: feedbackMock.configured,
+  isFeedbackAdmin: feedbackMock.admin,
+}))
 vi.mock('@/server/actions/account', () => ({ deleteMyAccount: vi.fn() }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
@@ -340,22 +348,66 @@ describe('SettingsPage', () => {
     expect(sections[sections.length - 1]).toHaveAccessibleName('Delete account')
   })
 
-  it.each([
-    ['starter', 0, /Your subscription ends now\. There's/],
-    ['pro', 40, /Your subscription ends now\. Your 40 unused credits are lost\./],
-    [null, 40, /undo this\.\s*Your 40 unused credits are lost\./],
-    // A plan that was given, not paid for, is no subscription.
-    ['comped', 0, /undo this\.$/],
-    [null, 0, /undo this\.$/],
-  ])('says in the delete dialog what applies on plan %s with %i credits', async (plan, n, text) => {
-    balanceMock.mockResolvedValueOnce(n)
-    await renderPage({ plan })
-    expect(balanceMock).toHaveBeenCalledWith('user-1')
+  async function openDeleteDialog(): Promise<HTMLElement> {
     fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
-    const dialog = await screen.findByRole('alertdialog')
-    expect(dialog).toHaveAccessibleDescription(text)
-    expect(within(dialog).getByRole('textbox', { name: 'Type ada to confirm' })).toBeVisible()
-  })
+    return screen.findByRole('alertdialog')
+  }
+
+  const CUSTOMER = 'cus_1'
+  it.each([
+    ['starter', CUSTOMER, 0, /Your subscription ends now\. There's/],
+    ['pro', CUSTOMER, 40, /Your subscription ends now\. Your 40 unused credits are lost\./],
+    [null, null, 40, /undo this\.\s*Your 40 unused credits are lost\./],
+    // A failed payment or an ended plan leaves the customer and no plan.
+    [null, CUSTOMER, 0, /undo this\.\s*Any subscription you still have ends now\. There's/],
+    // A plan that was given, not paid for, is no subscription.
+    ['comped', null, 0, /undo this\.$/],
+    ['comped', CUSTOMER, 0, /undo this\.\s*Any subscription you still have ends now\./],
+    [null, null, 0, /undo this\.$/],
+  ])(
+    'says in the delete dialog what applies on plan %s, customer %s, %i credits',
+    async (plan, stripeCustomerId, credits, text) => {
+      balanceMock.mockResolvedValueOnce(credits)
+      await renderPage({ plan, stripeCustomerId })
+      expect(balanceMock).toHaveBeenCalledWith('user-1')
+      const dialog = await openDeleteDialog()
+      expect(dialog).toHaveAccessibleDescription(text)
+      expect(within(dialog).getByRole('textbox', { name: 'Type ada to confirm' })).toBeVisible()
+    },
+  )
+
+  it.each([
+    ['connected', false, true],
+    // Disconnected, with a calendar still picked for import.
+    ['not_connected', true, true],
+    ['not_connected', false, false],
+  ])(
+    'says that Google events stay: %s, still importing %s -> %s',
+    async (status, stillImporting, says) => {
+      connectionMock.mockResolvedValueOnce(status)
+      // Read only while not connected.
+      if (status === 'not_connected') hasSelectedMock.mockResolvedValueOnce(stillImporting)
+      await renderPage()
+      const text = (await openDeleteDialog()).textContent!
+      expect(text.includes('Events in your Google Calendar stay there.')).toBe(says)
+    },
+  )
+
+  it.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false],
+  ])(
+    'names the Report button only to who has it: set up %s, admin %s -> %s',
+    async (configured, admin, says) => {
+      feedbackMock.configured.mockReturnValueOnce(configured)
+      if (configured) feedbackMock.admin.mockReturnValueOnce(admin)
+      balanceMock.mockResolvedValueOnce(3)
+      await renderPage({ email: 'ada@example.test' })
+      if (configured) expect(feedbackMock.admin).toHaveBeenCalledWith('ada@example.test')
+      expect((await openDeleteDialog()).textContent!.includes('the Report button')).toBe(says)
+    },
+  )
 
   it('titles each section one level under the page heading', async () => {
     await renderPage()

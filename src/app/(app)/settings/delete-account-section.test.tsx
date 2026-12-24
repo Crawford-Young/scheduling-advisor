@@ -26,12 +26,22 @@ type Props = React.ComponentProps<typeof DeleteAccountSection>
 const GOES =
   'This deletes your profile, calendar, check-ins, goals, friends, chats with Cy and connected apps. You will be signed out on every device. You cannot undo this.'
 const SUBSCRIPTION = 'Your subscription ends now.'
+const ANY_SUBSCRIPTION = 'Any subscription you still have ends now.'
 const NO_REFUND = "There's no automatic refund."
+const GOOGLE_STAYS = 'Events in your Google Calendar stay there.'
+const FEEDBACK = 'Questions? Send feedback with the Report button before you delete.'
 const mockAssign = vi.fn()
 
 function renderSection(props: Partial<Props> = {}): ReturnType<typeof render> {
   return render(
-    <DeleteAccountSection username="ada_1" hasSubscription={false} credits={0} {...props} />,
+    <DeleteAccountSection
+      username="ada_1"
+      subscription="none"
+      credits={0}
+      googleCalendarLinked={false}
+      canSendFeedback={false}
+      {...props}
+    />,
   )
 }
 
@@ -57,29 +67,44 @@ beforeEach(() => {
 })
 
 describe('what the dialog says', () => {
-  it('names what goes, and no money to someone with none at stake', async () => {
-    renderSection()
+  it('names what goes, and no money or Google to someone with neither', async () => {
+    renderSection({ canSendFeedback: true })
     const dialog = await openDialog()
     expect(dialog).toHaveAccessibleDescription(GOES)
-    expect(dialog).not.toHaveTextContent(/subscription|credit|refund|@/)
+    expect(dialog).not.toHaveTextContent(/subscription|credit|refund|Google|Questions|@/)
   })
 
-  it.each([
-    [{ hasSubscription: true, credits: 0 }, `${SUBSCRIPTION} ${NO_REFUND}`],
+  it.each<[Partial<Props>, string]>([
+    [{ subscription: 'active' }, SUBSCRIPTION],
     [
-      { hasSubscription: true, credits: 1200 },
-      `Your subscription ends now. Your 1,200 unused credits are lost. ${NO_REFUND}`,
+      { subscription: 'active', credits: 1200 },
+      `${SUBSCRIPTION} Your 1,200 unused credits are lost.`,
     ],
-    [{ hasSubscription: false, credits: 1 }, `Your 1 unused credit is lost. ${NO_REFUND}`],
+    [{ credits: 1 }, 'Your 1 unused credit is lost.'],
+    // A payment that failed, or a plan that ended: a customer, and no paid plan.
+    [{ subscription: 'possible' }, ANY_SUBSCRIPTION],
+    [
+      { subscription: 'possible', credits: 5 },
+      `${ANY_SUBSCRIPTION} Your 5 unused credits are lost.`,
+    ],
   ])('says what money is involved for %j', async (props, text) => {
     renderSection(props)
     const dialog = await openDialog()
-    expect(dialog).toHaveAccessibleDescription(
-      `${GOES} ${text} Questions? Email hello@crawfordyoung.dev`,
+    expect(dialog).toHaveAccessibleDescription(`${GOES} ${text} ${NO_REFUND}`)
+    expect(within(dialog).queryByRole('link')).toBeNull()
+  })
+
+  it('points someone with the Report button to it, next to the money', async () => {
+    renderSection({ subscription: 'active', canSendFeedback: true })
+    expect(await openDialog()).toHaveAccessibleDescription(
+      `${GOES} ${SUBSCRIPTION} ${NO_REFUND} ${FEEDBACK}`,
     )
-    expect(within(dialog).getByRole('link', { name: 'hello@crawfordyoung.dev' })).toHaveAttribute(
-      'href',
-      'mailto:hello@crawfordyoung.dev',
+  })
+
+  it('says that events in a linked Google Calendar stay there', async () => {
+    renderSection({ googleCalendarLinked: true, credits: 2 })
+    expect(await openDialog()).toHaveAccessibleDescription(
+      `${GOES} ${GOOGLE_STAYS} Your 2 unused credits are lost. ${NO_REFUND}`,
     )
   })
 
@@ -89,7 +114,12 @@ describe('what the dialog says', () => {
   })
 
   it('has no accessibility violations, closed and open', async () => {
-    const { container } = renderSection({ hasSubscription: true, credits: 5 })
+    const { container } = renderSection({
+      subscription: 'active',
+      credits: 5,
+      googleCalendarLinked: true,
+      canSendFeedback: true,
+    })
     expect(await axe(container)).toHaveNoViolations()
     expect(await axe(await openDialog())).toHaveNoViolations()
   })
@@ -247,14 +277,15 @@ describe('when it did not work', () => {
   })
 
   it.each([
-    { status: 'not_deleted', subscriptionEnded: true },
-    { status: 'billing_failed', ended: 'some' },
-  ])('stops saying the subscription ends now after %j', async (answer) => {
+    ['active', { status: 'not_deleted', subscriptionEnded: true }],
+    ['active', { status: 'billing_failed', ended: 'some' }],
+    ['possible', { status: 'not_deleted', subscriptionEnded: true }],
+  ] as const)('stops saying that a subscription (%s) ends now after %j', async (held, answer) => {
     mockDelete.mockResolvedValueOnce(answer)
-    renderSection({ hasSubscription: true })
+    renderSection({ subscription: held })
     const dialog = await confirm()
     await within(dialog).findByRole('alert')
-    expect(dialog).not.toHaveTextContent(SUBSCRIPTION)
+    expect(dialog).not.toHaveTextContent(/ends now/)
     expect(dialog).toHaveTextContent(NO_REFUND)
   })
 

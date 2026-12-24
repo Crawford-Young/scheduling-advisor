@@ -24,7 +24,6 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { deleteMyAccount } from '@/server/actions/account'
 
-const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const DELETED_PATH = '/login?account=deleted'
 /** The longest the way out waits for the browser: the account is gone either way. */
 const LEAVE_TIMEOUT_MS = 3000
@@ -33,11 +32,20 @@ const NOT_DELETED = 'Your account could not be deleted. It is still here. Try ag
 const LOST_ANSWER =
   'We lost the connection and cannot tell if your account was deleted. Reload the page to check.'
 
+/**
+ * `active` is a paid plan of their own; a plan given to them is not one.
+ * `possible` is a Stripe customer without a paid plan (a payment that failed, a
+ * plan that ended): what is left there is ended too, so the dialog says so.
+ */
+export type HeldSubscription = 'active' | 'possible' | 'none'
+
 export interface DeleteAccountPerson {
   readonly username: string | null
-  /** A paid plan of their own; a plan given to them is not one. */
-  readonly hasSubscription: boolean
+  readonly subscription: HeldSubscription
   readonly credits: number
+  readonly googleCalendarLinked: boolean
+  /** Whether the app shows this person the Report button. */
+  readonly canSendFeedback: boolean
 }
 
 type Answer = Awaited<ReturnType<typeof deleteMyAccount>>
@@ -88,24 +96,29 @@ async function leave(): Promise<void> {
   window.location.assign(DELETED_PATH)
 }
 
-interface MoneyLineProps {
-  readonly showSubscription: boolean
-  readonly credits: number
+const SUBSCRIPTION_TEXT: Readonly<Record<HeldSubscription, string>> = {
+  active: 'Your subscription ends now. ',
+  possible: 'Any subscription you still have ends now. ',
+  none: '',
 }
 
-/** Shown only to someone with a subscription or credits. */
-function MoneyLine({ showSubscription, credits }: MoneyLineProps): React.JSX.Element {
+interface MoneyLineProps {
+  readonly subscription: HeldSubscription
+  readonly credits: number
+  readonly canSendFeedback: boolean
+}
+
+/** Shown only to someone who has, or may have, a subscription or credits. */
+function MoneyLine({ subscription, credits, canSendFeedback }: MoneyLineProps): React.JSX.Element {
   const count = credits.toLocaleString('en-US')
   const lost =
     credits === 1 ? 'Your 1 unused credit is lost. ' : `Your ${count} unused credits are lost. `
   return (
     <p className="text-foreground">
-      {showSubscription && 'Your subscription ends now. '}
+      {SUBSCRIPTION_TEXT[subscription]}
       {credits > 0 && lost}
-      {"There's no automatic refund. Questions? Email "}
-      <a className="underline underline-offset-4" href={`mailto:${CONTACT_EMAIL}`}>
-        {CONTACT_EMAIL}
-      </a>
+      {"There's no automatic refund."}
+      {canSendFeedback && ' Questions? Send feedback with the Report button before you delete.'}
     </p>
   )
 }
@@ -116,8 +129,10 @@ const CONTENT_CLASS = cn(DIALOG_GUTTER_CLASS, 'max-h-[calc(100dvh-2rem)] overflo
 /** The open dialog: what goes, the username to type, and how it went. */
 export function DeleteAccountDialog({
   username,
-  hasSubscription,
+  subscription,
   credits,
+  googleCalendarLinked,
+  canSendFeedback,
 }: DeleteAccountPerson): React.JSX.Element {
   const inputId = React.useId()
   const errorId = React.useId()
@@ -179,7 +194,7 @@ export function DeleteAccountDialog({
     )
   }
 
-  const hasMoney = hasSubscription || credits > 0
+  const hasMoney = subscription !== 'none' || credits > 0
   return (
     <AlertDialogContent
       className={CONTENT_CLASS}
@@ -195,10 +210,12 @@ export function DeleteAccountDialog({
               This deletes your profile, calendar, check-ins, goals, friends, chats with Cy and
               connected apps. You will be signed out on every device. You cannot undo this.
             </p>
+            {googleCalendarLinked && <p>Events in your Google Calendar stay there.</p>}
             {hasMoney && (
               <MoneyLine
-                showSubscription={hasSubscription && !subscriptionEnded}
+                subscription={subscriptionEnded ? 'none' : subscription}
                 credits={credits}
+                canSendFeedback={canSendFeedback}
               />
             )}
           </div>

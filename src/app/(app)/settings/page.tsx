@@ -23,6 +23,7 @@ import {
   hasGoogleImportScopes,
 } from '@/server/queries/google-calendar-connection'
 import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
+import { isFeedbackAdmin, isFeedbackConfigured } from '@/server/feedback'
 import { listConnections } from '@/server/oauth/store'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -78,6 +79,7 @@ export default async function SettingsPage({
     getTokenBalance(session.user.id),
   ])
   const plan = user?.plan ?? null
+  const hasStripeCustomer = Boolean(user?.stripeCustomerId)
   // The stored zone the MCP reads (#362), not the browser's `tz` cookie.
   const storedTimeZone = settingsTimeZone(user?.timezone)
 
@@ -151,8 +153,20 @@ export default async function SettingsPage({
           <DeleteAccountSection
             username={user?.username ?? null}
             // A comped plan was given, so there is no subscription behind it.
-            hasSubscription={plan !== null && plan !== 'comped'}
+            subscription={
+              plan !== null && plan !== 'comped'
+                ? 'active'
+                : hasStripeCustomer
+                  ? 'possible'
+                  : 'none'
+            }
             credits={credits}
+            // Deleting asks Google nothing, so imported events and the ones Cybond
+            // added are still there. Also said to someone whose connection ended
+            // with a calendar still picked for import.
+            googleCalendarLinked={googleConnected || importWithoutConnection}
+            // Who has the Report button (FeedbackSlot).
+            canSendFeedback={isFeedbackConfigured() && isFeedbackAdmin(user?.email)}
           />
         </SettingsForm>
       </div>
