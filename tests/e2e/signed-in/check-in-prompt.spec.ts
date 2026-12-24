@@ -149,7 +149,10 @@ test.beforeEach(() => {
 test.describe('at 1280px', () => {
   test.use({ viewport: DESKTOP })
 
-  test('shows in the evening; Dismiss hides it for the day, across a reload', async ({ page }) => {
+  test('shows in the evening; Dismiss hides it for the day, across a reload', async ({
+    page,
+    checkInUser,
+  }) => {
     await openCalendar(page)
     await expect(card(page)).toBeVisible()
     await expect(card(page).getByText('How did your day go?')).toBeVisible()
@@ -163,7 +166,7 @@ test.describe('at 1280px', () => {
     expect(
       await page.evaluate(
         (key) => window.localStorage.getItem(key),
-        checkInPromptDismissedKey(today()),
+        checkInPromptDismissedKey(checkInUser.id, today()),
       ),
     ).not.toBeNull()
 

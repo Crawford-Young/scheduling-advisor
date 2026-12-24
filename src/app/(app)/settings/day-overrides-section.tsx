@@ -82,8 +82,9 @@ export function DayOverridesSection({
                   <Row
                     label={name}
                     htmlFor={id}
+                    stackTrailing
                     trailing={
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         <TimeRangeInput
                           id={id}
                           label={name}

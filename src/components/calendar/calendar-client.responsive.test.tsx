@@ -61,6 +61,10 @@ vi.mock('@/lib/ui', () => ({
   DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   DropdownMenuContent: () => null,
   DropdownMenuItem: () => null,
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  TooltipContent: () => null,
 }))
 
 function calendar(asleepRows?: AsleepRowsByWidth): React.JSX.Element {

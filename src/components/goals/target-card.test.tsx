@@ -111,3 +111,11 @@ describe('TargetCard', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 })
+
+describe('TargetCard: one long unbroken word', () => {
+  it('breaks the target label anywhere', () => {
+    const label = 'w'.repeat(80)
+    render(<TargetCard target={{ ...WEEKLY, label }} />)
+    expect(screen.getByRole('heading', { level: 2 })).toHaveClass('wrap-anywhere')
+  })
+})

@@ -72,6 +72,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
+import { linked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
@@ -293,7 +294,11 @@ const listSql = (list: BlockList): SQL => (Array.isArray(list) ? jsonbSql(list) 
 // The sharing in `fields` as the occurrences take it: `keepHandCuts` in SQL,
 // row by row. The edited row takes what was sent. Another row a person made
 // stricter by hand, against the series' own sharing `before` the save, keeps
-// that part. A value no row can hold back from is written plain. A block the
+// that part. So does one private as its series was, once a Google link names it:
+// Google's own private flag is stored as that level alone (`openingCarry`,
+// src/server/core/series.ts). A block that the series does not have, or whose
+// list there cannot be read, stays off on a row that has it off: only the row
+// can tell. A value no row can hold back from is written plain. A block the
 // save did not change the Shared of (`keptIds`) keeps each row's own flag, the
 // edited row's too, and that of `lists` (what the rows take of the sent list,
 // `sentLists`) on a row that has no such block.
@@ -308,10 +313,14 @@ function sharingFill(
   if (visibility !== undefined) {
     // Stricter than both, so the stricter of the two is the row's own.
     const stricterSide = stricterOf(before.visibility, visibility)
-    const kept = visibilitySchema.options.filter((level) => isStricter(level, stricterSide))
+    const kept: (SQL | undefined)[] = visibilitySchema.options
+      .filter((level) => isStricter(level, stricterSide))
+      .map((level) => eq(events.visibility, level))
+    if (before.visibility === 'private' && visibility !== 'private') {
+      kept.push(and(eq(events.visibility, 'private'), linked()))
+    }
     if (kept.length > 0) {
-      const stricter = or(...kept.map((level) => eq(events.visibility, level)))
-      const own = sql`CASE WHEN ${stricter} THEN ${events.visibility} ELSE ${visibility} END`
+      const own = sql`CASE WHEN ${or(...kept)} THEN ${events.visibility} ELSE ${visibility} END`
       fill.visibility = onEditedRow(eventId, sql`${visibility}`, own)
     }
   }
@@ -321,17 +330,17 @@ function sharingFill(
   if (descriptionVisible === true && before.descriptionVisible) {
     fill.descriptionVisible = onEditedRow(eventId, sql`true`, events.descriptionVisible)
   }
-  const wasShared = new Set(before.details.filter((block) => block.shared).map(({ id }) => id))
-  const stillShared = details
-    .filter(({ id, shared }) => shared && wasShared.has(id))
+  const wasUnshared = new Set(before.details.filter((block) => !block.shared).map(({ id }) => id))
+  const offByHand = details
+    .filter(({ id, shared }) => shared && !wasUnshared.has(id))
     .map(({ id }) => id)
-  if (lists !== undefined && stillShared.length + keptIds.length > 0) {
+  if (lists !== undefined && offByHand.length + keptIds.length > 0) {
     fill.details = onEditedRow(
       eventId,
       keptIds.length === 0
         ? listSql(lists.edited)
         : orEmpty(withStoredShared(listSql(lists.edited), events.details, keptIds)),
-      orEmpty(withStoredShared(listSql(lists.others), events.details, keptIds, stillShared)),
+      orEmpty(withStoredShared(listSql(lists.others), events.details, keptIds, offByHand)),
     )
   } else if (lists !== undefined) {
     fill.details = lists.edited
@@ -682,15 +691,17 @@ async function goneAnswer(
  * that would take another weekday's own start, or the series', past midnight
  * (`SERIES_VARIANT_SLOT_ERROR`).
  * Sharing: the edited row and the series take what was sent, and so does every
- * other target, except for a part a person made stricter on it by hand
- * (`sharingFill`). What the save shares less than the series or the edited row
- * did also reaches the series' other rows, past and completed ones included,
- * in their sharing alone (`sharingCarries`), and a block it switches off goes off
- * in every weekday variant's own copy (`variantsUnshared`). When the save names
- * the blocks whose Shared it changed (`detailsSharedChanged`), the others keep
- * the flag each row and the series have stored. The series row is written only
- * while its stored sharing is one this save may write over
- * (`sharingOpensAsRead`), so a series made stricter since the read stays so.
+ * other target, except for a part a person made stricter on it by hand, a block
+ * it has off that the series does not have, and the level of a private one
+ * linked to Google (`sharingFill`). What the save shares less than the series or
+ * the edited row did also reaches the series' other rows, past and completed
+ * ones included, in their sharing alone (`sharingCarries`), and a block it
+ * switches off goes off in every weekday variant's own copy
+ * (`variantsUnshared`). When the save names the blocks whose Shared it changed
+ * (`detailsSharedChanged`), the others keep the flag each row and the series
+ * have stored. The series row is written only while its stored sharing is one
+ * this save may write over (`sharingOpensAsRead`), so a series made stricter
+ * since the read stays so.
  * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
  * transaction: all or nothing), the series row first, so a generation sweep
  * cannot put old-time occurrences beside the moved ones (#446). A batch that
@@ -1030,7 +1041,7 @@ export async function updateSeriesOccurrencesFor(
   // are compared with the series as read.
   const seriesAsRead = whileHeld(
     ruleAsRead(series),
-    sharingOpensAsRead(seriesSharing, fields, detailsSharedChanged),
+    sharingOpensAsRead(series, fields, detailsSharedChanged),
   )
   const occurrences = db
     .update(events)

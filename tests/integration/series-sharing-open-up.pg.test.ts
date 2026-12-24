@@ -72,10 +72,24 @@ async function save(seriesId: string, change: Record<string, unknown>): Promise<
   expect(await updateSeriesFor(OWNER, { id: seriesId, ...change })).toHaveProperty('data')
 }
 
-async function saveAll(seriesId: string, fields: Change): Promise<void> {
-  const { id: eventId } = await sessionOn(seriesId, EDITED)
-  expect(await updateSeriesOccurrencesFor(OWNER, { eventId, fields })).toHaveProperty('data')
+/** "All in series" from the session on `day`. */
+async function saveAll(
+  seriesId: string,
+  fields: Change,
+  options: Parameters<typeof updateSeriesOccurrencesFor>[2] = {},
+  day = EDITED,
+): Promise<void> {
+  const { id: eventId } = await sessionOn(seriesId, day)
+  expect(await updateSeriesOccurrencesFor(OWNER, { eventId, fields }, options)).toHaveProperty(
+    'data',
+  )
 }
+
+/** Its two modes: the app's, and the guarded one MCP and Cy use. */
+const ALL_IN_SERIES = [
+  { name: '"All in series"', options: {} },
+  { name: '"All in series" that refuses fixed sessions', options: { unlessFixed: true } },
+] as const
 
 /** The two places a person opens a series up, and the guarded mode MCP and Cy use. */
 const PATHS = [
@@ -85,16 +99,10 @@ const PATHS = [
     open: (seriesId: string, change: Change) =>
       save(seriesId, { ...change, title: 'Night walk', remindMinutesBefore: LEAD_MINUTES }),
   },
-  { name: '"All in series"', open: saveAll },
-  {
-    name: '"All in series" that refuses fixed sessions',
-    open: async (seriesId: string, fields: Change) => {
-      const { id: eventId } = await sessionOn(seriesId, EDITED)
-      expect(
-        await updateSeriesOccurrencesFor(OWNER, { eventId, fields }, { unlessFixed: true }),
-      ).toHaveProperty('data')
-    },
-  },
+  ...ALL_IN_SERIES.map(({ name, options }) => ({
+    name,
+    open: (seriesId: string, change: Change) => saveAll(seriesId, change, options),
+  })),
 ] as const
 
 /** Every session on `day`, first to last. */
@@ -326,6 +334,103 @@ describe('opening a series up through the series form', () => {
   })
 })
 
+// The save knows the series and the edited session. What another session has of
+// its own, neither of them can tell: each row answers for itself.
+describe.each(ALL_IN_SERIES)('what each session keeps through $name', ({ options }) => {
+  const OWN_BLOCK = 'n9'
+  const own = (shared: boolean) => note(OWN_BLOCK, shared)
+
+  it.each([
+    ['has no such block', CLOSED.details],
+    ['has a list that cannot be read', [{ id: OWN_BLOCK, kind: 'unknown' }] as never],
+  ])('a block unshared on a session, where the series %s', async (_, details) => {
+    const seriesId = await seedSeries({ series: CLOSED })
+    await db.update(eventSeries).set({ details }).where(eq(eventSeries.id, seriesId))
+    for (const [day, shared] of [
+      [EDITED, false],
+      [HAND, false],
+      [HAND_TOO, true],
+    ] as const) {
+      const { id } = await sessionOn(seriesId, day)
+      await db
+        .update(events)
+        .set({ details: [own(shared)] })
+        .where(eq(events.id, id))
+    }
+
+    await saveAll(seriesId, { details: [own(true)] }, options)
+
+    expect(shares(await seriesRow(seriesId))).toBe(`busy ${OWN_BLOCK}`)
+    expect(await sharesOn(seriesId, [EDITED, HAND, HAND_TOO, PLAIN])).toEqual({
+      [EDITED]: `busy ${OWN_BLOCK}`,
+      [HAND]: 'busy',
+      [HAND_TOO]: `busy ${OWN_BLOCK}`,
+      [PLAIN]: `busy ${OWN_BLOCK}`,
+    })
+    // The one that stays off is there with it, unshared.
+    expect((await sessionOn(seriesId, HAND)).details).toEqual([own(false)])
+  })
+
+  it('a block unshared while the save was on its way', async () => {
+    const seriesId = await seedSeries({
+      series: CLOSED,
+      byHand: { [EDITED]: { details: [own(false)] }, [HAND]: { details: [own(true)] } },
+    })
+    const { id } = await sessionOn(seriesId, HAND)
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db
+        .update(events)
+        .set({ details: [own(false)] })
+        .where(eq(events.id, id)),
+    )
+
+    await saveAll(seriesId, { details: [own(true)] }, options)
+
+    expect(ran()).toBe(true)
+    expect(await sharesOn(seriesId, [HAND, PLAIN])).toEqual({
+      [HAND]: 'busy',
+      [PLAIN]: `busy ${OWN_BLOCK}`,
+    })
+  })
+
+  // Google's own private flag is stored as that level alone, as on the form's path.
+  it.each(['busy', 'friends', 'public'] as const)(
+    'keeps the level of a private session linked to Google, on a private series set to %s',
+    async (visibility) => {
+      const seriesId = await seedSeries({
+        series: { ...CLOSED, visibility: 'private' },
+        byHand: { [CHECKED_IN]: { visibility: 'busy' } },
+        linked: [LINKED, CHECKED_IN],
+      })
+
+      await saveAll(seriesId, { ...OPEN, visibility }, options)
+
+      const opened = `${visibility} location description n1 n2`
+      expect(shares(await seriesRow(seriesId))).toBe(opened)
+      expect(await sharesOn(seriesId, [LINKED, PLAIN, CHECKED_IN])).toEqual({
+        [LINKED]: 'private location description n1 n2',
+        [PLAIN]: opened,
+        [CHECKED_IN]: opened,
+      })
+    },
+  )
+
+  it('gives the edited session the level sent, linked to Google or not', async () => {
+    const seriesId = await seedSeries({
+      series: { ...CLOSED, visibility: 'private' },
+      linked: [LINKED, PLAIN],
+    })
+
+    await saveAll(seriesId, { visibility: 'friends' }, options, LINKED)
+
+    expect(await sharesOn(seriesId, [LINKED, PLAIN, HAND])).toEqual({
+      [LINKED]: 'friends n2',
+      [PLAIN]: 'private n2',
+      [HAND]: 'friends n2',
+    })
+  })
+})
+
 // The level is compared with the one stored when the save is written, never
 // with the one the save read or the form showed.
 describe('a series whose own sharing changed while the save was on its way', () => {
@@ -377,6 +482,16 @@ describe('a series whose own sharing changed while the save was on its way', () 
       set: { details: [note('n1', false), note('n2', false)] },
       sent: { details: [note('n1', false), note('n2', true)] },
     },
+    {
+      name: 'a block it did not have, added unshared',
+      set: { details: [...CLOSED.details, note('n9', false)] },
+      sent: { details: [...CLOSED.details, note('n9', true)] },
+    },
+    {
+      name: 'a block it did not have, added unshared, and one the save says it switched on',
+      set: { details: [...CLOSED.details, note('n9', false)] },
+      sent: { details: [...CLOSED.details, note('n9', true)], detailsSharedChanged: ['n9'] },
+    },
   ]
   const SAVES = [
     {
@@ -419,6 +534,36 @@ describe('a series whose own sharing changed while the save was on its way', () 
       expect(ran()).toBe(true)
       expect(await seriesRow(seriesId)).toMatchObject(set)
       expect(await sessionsOf(seriesId)).toEqual(sessions)
+    },
+  )
+
+  const NEW_BLOCK = [...CLOSED.details, note('n9', true)]
+
+  it.each(SAVES)('$path: a block it did not have, added shared, goes through', async ({ send }) => {
+    const seriesId = await seedSeries({ series: CLOSED })
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db.update(eventSeries).set({ details: NEW_BLOCK }).where(eq(eventSeries.id, seriesId)),
+    )
+
+    expect(await send(seriesId, { details: NEW_BLOCK })).toHaveProperty('data')
+
+    expect(ran()).toBe(true)
+    expect(shares(await seriesRow(seriesId))).toBe('busy n2 n9')
+  })
+
+  // It reads as empty, so no save could name what it holds.
+  it.each(SAVES)(
+    '$path: a list that cannot be read stops no save, whatever it holds',
+    async ({ send }) => {
+      const seriesId = await seedSeries({ series: CLOSED })
+      await db
+        .update(eventSeries)
+        .set({ details: [{ id: 'n9', kind: 'unknown', shared: false }] as never })
+        .where(eq(eventSeries.id, seriesId))
+
+      expect(await send(seriesId, { details: NEW_BLOCK })).toHaveProperty('data')
+
+      expect(shares(await seriesRow(seriesId))).toBe('busy n2 n9')
     },
   )
 

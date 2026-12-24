@@ -137,7 +137,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                 )
               })}
             </ul>
-            {user?.plan && user.plan !== 'comped' && (
+            {user?.stripeCustomerId && (
               <div className="mt-4">
                 <ManageSubscriptionButton />
               </div>

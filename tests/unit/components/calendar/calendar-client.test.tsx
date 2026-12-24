@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import React from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -457,5 +457,38 @@ describe('CalendarClient (unit tree)', () => {
     ;(capturedProps.onCreateRequestDismiss as () => void)()
     await vi.waitFor(() => expect(capturedProps.createRequest ?? null).toBeNull())
     expect(mockRefresh).toHaveBeenCalled()
+  })
+})
+
+describe('CalendarClient — the Add trigger', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('shows an "Add" tooltip while its word is hidden, and still opens its menu', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(0)
+    const user = userEvent.setup()
+    renderClient()
+    const trigger = screen.getByRole('button', { name: 'Add' })
+
+    act(() => trigger.focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Add')
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByRole('menuitem', { name: 'Event' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Habit' })).toBeInTheDocument()
+  })
+
+  it('adds no tooltip while its word is shown', () => {
+    renderClient()
+    const trigger = screen.getByRole('button', { name: 'Add' })
+    const word = within(trigger).getByText('Add')
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this === word ? 1 : 0
+    })
+
+    act(() => trigger.focus())
+    expect(trigger).toHaveFocus()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 })
