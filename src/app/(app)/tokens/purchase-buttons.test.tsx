@@ -1,21 +1,13 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { axe } from 'jest-axe'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
 
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('@/lib/ui', () => ({
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
-  Button: ({
-    children,
-    onClick,
-    disabled,
-    ...rest
-  }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button onClick={onClick} disabled={disabled} {...rest}>
-      {children}
-    </button>
-  ),
 }))
 
 // The real module but for the navigation itself, which a test must not run.
@@ -245,6 +237,83 @@ describe('CheckoutButton', () => {
     const btn = await screen.findByRole('button', { name: /redirecting/i })
     expect(btn).toBeDisabled()
     resolveJson({ url: undefined })
+  })
+})
+
+// The checkout route answers 409 to a person who has a subscription.
+describe('CheckoutButton for a person with a subscription', () => {
+  const PORTAL_URL = 'https://billing.stripe.com/p/session/1'
+  const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<unknown>>()
+
+  const answer = (status: number, body: unknown): Promise<unknown> =>
+    Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) })
+
+  /** Presses the plan button; checkout answers 409 and the portal route `portal`. */
+  async function openDialog(portal: () => Promise<unknown>, label = 'Get Pro'): Promise<void> {
+    fetchMock.mockReset()
+    fetchMock.mockImplementation((url) =>
+      url === '/api/stripe/portal' ? portal() : answer(409, { error: 'Already subscribed' }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<CheckoutButton payload={{ type: 'subscription', tier: 'pro' }} label={label} />)
+    const opener = screen.getByRole('button', { name: label })
+    opener.focus()
+    fireEvent.click(opener)
+    await screen.findByRole('alertdialog')
+  }
+
+  it.each(['Get Pro', 'Renew Pro'])('%s says so and offers billing', async (label) => {
+    await openDialog(() => answer(200, { url: PORTAL_URL }), label)
+    const dialog = screen.getByRole('alertdialog', { name: 'You already have a subscription' })
+    expect(dialog).toHaveAccessibleDescription('You can change or cancel it in billing.')
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(await axe(dialog)).toHaveNoViolations()
+  })
+
+  it('opens the billing portal and holds the dialog until it answers', async () => {
+    let arrive!: (answer: unknown) => void
+    await openDialog(() => new Promise((resolve) => (arrive = resolve)))
+    fireEvent.click(screen.getByRole('button', { name: 'Open billing' }))
+    expect(await screen.findByRole('button', { name: 'Redirecting…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Not now' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' })
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+
+    arrive({ ok: true, status: 200, json: () => Promise.resolve({ url: PORTAL_URL }) })
+    await waitFor(() => expect(window.location.href).toBe(PORTAL_URL))
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/stripe/portal', { method: 'POST' })
+  })
+
+  it.each([
+    ['Not now', () => fireEvent.click(screen.getByRole('button', { name: 'Not now' }))],
+    ['Escape', () => fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' })],
+  ])('closes on %s, opens nothing and gives focus back', async (_label, close) => {
+    await openDialog(() => answer(200, { url: PORTAL_URL }))
+    close()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Get Pro' })).toHaveFocus())
+  })
+
+  it('closes and says to try again when billing does not open', async () => {
+    await openDialog(() => answer(503, { error: 'Unavailable' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open billing' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not open billing. Try again.'),
+    )
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(window.location.href).toBe('')
+  })
+
+  it('shows the try-again message, not the dialog, when checkout answers 503', async () => {
+    vi.stubGlobal('fetch', () => answer(503, { error: 'Unavailable' }))
+    render(<CheckoutButton payload={{ type: 'subscription', tier: 'pro' }} label="Get Pro" />)
+    fireEvent.click(screen.getByRole('button'))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not start checkout. Try again.'),
+    )
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 })
 
