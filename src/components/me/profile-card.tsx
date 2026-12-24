@@ -23,7 +23,7 @@ interface ProfileCardProps {
  * The top of the Me tab (cybond-specs#17): avatar, name with Edit, the
  * handle with a copy-link button, bio, and "Preview as a friend sees it".
  * Editing happens in Settings' Profile section, the one place those fields
- * are saved. Flat, no card chrome; every target is 44px.
+ * are saved. The page draws the card around it; every target is 44px.
  */
 export function ProfileCard({ name, username, image, bio }: ProfileCardProps): React.JSX.Element {
   const displayName = name ?? (username ? `@${username}` : 'Your profile')
@@ -33,7 +33,9 @@ export function ProfileCard({ name, username, image, bio }: ProfileCardProps): R
       <div className="flex items-center gap-4">
         <Avatar size="lg">
           {image !== null && <AvatarImage src={image} alt={displayName} data-feedback-widget="" />}
-          <AvatarFallback>{computeInitials(name, username ?? '')}</AvatarFallback>
+          <AvatarFallback className="bg-surface-raised">
+            {computeInitials(name, username ?? '')}
+          </AvatarFallback>
         </Avatar>
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-3">

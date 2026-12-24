@@ -1215,6 +1215,11 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     )
   })
 
+  it('is a Tab stop, so a keyboard can scroll it', () => {
+    renderAtBottom()
+    expect(screen.getByTestId('chat-scroll')).toHaveAttribute('tabindex', '0')
+  })
+
   // Content that shrinks can leave the person at the end with no scroll event.
   it('drops the jump button once the content shrinks to the end', async () => {
     const view = renderAtBottom()

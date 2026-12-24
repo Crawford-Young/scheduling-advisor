@@ -148,7 +148,7 @@ describe('AddFriendDialog', () => {
 
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Something went wrong. Try again.')
-    expect(alert).toHaveClass('text-destructive-text')
+    expect(alert).toHaveClass('text-destructive-text', 'max-w-28', 'text-right')
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getAllByRole('button', { name: 'Add' })).toHaveLength(2)
   })

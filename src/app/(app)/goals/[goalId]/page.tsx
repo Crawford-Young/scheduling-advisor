@@ -53,7 +53,7 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
         <section className="space-y-4">
           <Link
             href="/goals"
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm"
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex min-h-11 items-center gap-1 rounded-sm text-sm focus-visible:ring-2 focus-visible:outline-none"
           >
             <ArrowLeft aria-hidden="true" className="size-4" />
             Goals
@@ -114,7 +114,7 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             aria-labelledby={`measure-${measure.id}`}
             className="bg-card space-y-4 rounded-lg border p-4"
           >
-            <h2 id={`measure-${measure.id}`} className="text-base font-semibold">
+            <h2 id={`measure-${measure.id}`} className="text-base font-semibold wrap-anywhere">
               {measure.name}
             </h2>
             {/* Capped so the Date column ends well left of the Cy fab's corner (#277). */}
