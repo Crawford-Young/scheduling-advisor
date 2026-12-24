@@ -11,7 +11,7 @@ vi.mock('@/lib/stripe', async () => {
 })
 
 import { randomUUID } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, connections, users } from '@/db/schema'
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
@@ -44,7 +44,7 @@ const REDIS_ANSWERS: Readonly<Record<RedisState, (batch: Batch) => Promise<Respo
 }
 
 let revoked: string[] = []
-let googleAnswer: (token: string) => Response
+let googleAnswer: (token: string) => Response | Promise<Response>
 
 function answerWith(redis: RedisState): void {
   const send = globalThis.fetch
@@ -57,6 +57,26 @@ function answerWith(redis: RedisState): void {
     }
     if (url.hostname !== 'integration.upstash.invalid') return send(input, init)
     return REDIS_ANSWERS[redis](JSON.parse(String(init?.body)) as Batch)
+  }
+}
+
+/**
+ * Runs `change` while Postgres refuses to delete any account. The trigger's name
+ * sorts after the cascades', so it raises once they have removed the person's rows.
+ */
+async function whileDeletesFail(change: () => Promise<void>): Promise<void> {
+  await db.execute(sql`
+    create function refuse_user_delete() returns trigger language plpgsql as $$
+    begin
+      raise exception 'refused by the test';
+    end $$`)
+  try {
+    await db.execute(sql`
+      create trigger refuse_user_delete after delete on users
+      for each row execute function refuse_user_delete()`)
+    await change()
+  } finally {
+    await db.execute(sql`drop function refuse_user_delete() cascade`)
   }
 }
 
@@ -143,6 +163,46 @@ describe('ending what a deleted person allowed at Google', () => {
       expect(await isGone(ada)).toBe(true)
     },
   )
+
+  it('keeps every token and revokes nothing when the delete fails, and a second try ends it', async () => {
+    const ada = await seedUser()
+    await connect(ada.id, 'google-kept')
+    await signIn(ada.id, 'google-kept', { refresh: encryptToken('sign-in') })
+    const readTokens = async (): Promise<unknown> => [
+      await db.select().from(connections).where(eq(connections.userId, ada.id)),
+      await db.select().from(accounts).where(eq(accounts.userId, ada.id)),
+    ]
+    const before = await readTokens()
+    answerWith('up')
+    await whileDeletesFail(async () => {
+      await expect(remove(ada)).resolves.toEqual({
+        status: 'not_deleted',
+        subscriptionEnded: false,
+      })
+    })
+    expect(revoked).toEqual([])
+    expect(await isGone(ada)).toBe(false)
+    expect(await readTokens()).toEqual(before)
+
+    await expect(remove(ada)).resolves.toEqual(DELETED)
+    expect(revoked).toEqual([`calendar-${ada.id}`])
+    expect(await isGone(ada)).toBe(true)
+  })
+
+  it('deletes the account and says what is left when the revoke fails after it', async () => {
+    const ada = await seedUser()
+    await connect(ada.id, 'google-unrevoked')
+    let wasGone = false
+    googleAnswer = async () => {
+      wasGone = await isGone(ada)
+      return new Response(null, { status: 503 })
+    }
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED_BUT_LISTED)
+    expect(revoked).toEqual([`calendar-${ada.id}`])
+    expect(wasGone).toBe(true)
+    expect(await isGone(ada)).toBe(true)
+  })
 
   it('leaves a Google account someone else still uses, until they are deleted too', async () => {
     const [ada, ben] = [await seedUser(), await seedUser()]
