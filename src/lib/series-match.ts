@@ -61,6 +61,28 @@ function groupByDay<T extends { readonly day: string }>(items: readonly T[]): Ma
   return days
 }
 
+/**
+ * The free session `time` can have when its own is another time's: one of that
+ * time's number, or, where that is taken as well, of the number of the time that
+ * has it, and so on. One the rebuild removes comes first.
+ */
+function sessionLeftFor(
+  time: PlannedTime,
+  pairs: ReadonlyMap<PlannedTime, StoredSession>,
+  free: ReadonlySet<StoredSession>,
+): StoredSession | undefined {
+  const seen = new Set<number>()
+  let slot: number | undefined = time.slot
+  while (slot !== undefined && !seen.has(slot)) {
+    seen.add(slot)
+    const own = [...free].filter((session) => session.slot === slot)
+    const session = own.find(({ deletable }) => deletable) ?? own.find(({ holdsTime }) => holdsTime)
+    if (session !== undefined) return session
+    slot = [...pairs].find(([, taken]) => taken.slot === slot)?.[0].slot
+  }
+  return undefined
+}
+
 /** One day's times and sessions, each paired once at most: the pairs, and whether they are clear. */
 function pairDay(
   times: readonly PlannedTime[],
@@ -99,6 +121,14 @@ function pairDay(
     if (session !== undefined && session === staying && !time.past) held.push(time)
   }
 
+  // A time whose session another took at its start: the one that other left behind, and so on.
+  for (const time of times) {
+    if (pairs.has(time) || time.past) continue
+    const session = sessionLeftFor(time, pairs, free)
+    pair(time, session)
+    if (session?.deletable === false) held.push(time)
+  }
+
   // A session that stays gives its moved time up to one that would go without any.
   const leftover = [...free].find(({ deletable }) => deletable)
   const [time, ...others] = held
@@ -110,11 +140,13 @@ function pairDay(
 /**
  * Pairs each local day's sessions with its planned times, one to one: first by
  * the same start (the same slot before another), then by the same slot, a time
- * that moved. On a series with several times a day a session that cannot be
- * deleted takes no moved time while a deletable one that day has none: that one
- * is paired instead. With one time a day a session that stays for the whole day
- * is that day's, before one at the time's start. A time that is removed is
- * nobody's: its session, Fixed or already begun too, takes no other.
+ * that moved. A time whose session another one took at its start has the session
+ * that other left behind, so a day keeps as many. On a series with several times
+ * a day a session that cannot be deleted takes no moved time while a deletable
+ * one that day has none: that one is paired instead. With one time a day a
+ * session that stays for the whole day is that day's, before one at the time's
+ * start. A time that is removed is nobody's: its session, Fixed or already begun
+ * too, takes no other.
  */
 export function pairSessions(
   times: readonly PlannedTime[],

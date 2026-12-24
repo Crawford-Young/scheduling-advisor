@@ -111,6 +111,48 @@ describe('pairSessions', () => {
     expect(result.unclear).toBe(true)
   })
 
+  it('pairs a time whose session another took with the one that other left', () => {
+    const result = pairSessions(
+      [time(18, 0), time(21, 1)],
+      [session('fixed', 9, 0, stays), session('six', 18, 1)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['18: six', '21: fixed'])
+    expect(result).toMatchObject({ unpaired: [], unclear: false })
+  })
+
+  it('follows that over several times, to a deletable session before one that stays', () => {
+    const result = pairSessions(
+      [time(12, 0), time(18, 1), time(21, 2)],
+      [
+        session('fixed', 7, 0, stays),
+        session('nine', 9, 0),
+        session('noon', 12, 1),
+        session('six', 18, 2),
+      ],
+      true,
+    )
+    expect(pairs(result)).toEqual(['12: noon', '18: six', '21: nine'])
+    expect(left(result)).toEqual(['fixed'])
+  })
+
+  it('leaves such a time without one when none is left, or it holds its start alone', () => {
+    const six = session('six', 18, 1)
+    const done = session('done', 9, 0, { deletable: false, holdsTime: false })
+    const times = [time(18, 0), time(21, 1)]
+    expect(pairs(pairSessions(times, [six], true))).toEqual(['18: six'])
+    expect(pairs(pairSessions(times, [six, done], true))).toEqual(['18: six'])
+  })
+
+  it('leaves two times that took each other’s sessions, and one with none, as they are', () => {
+    const result = pairSessions(
+      [time(9, 1), time(18, 0), time(21, 2)],
+      [session('nine', 9, 0), session('six', 18, 1)],
+      true,
+    )
+    expect(pairs(result)).toEqual(['9: nine', '18: six'])
+  })
+
   it('leaves a time already begun with the session that stays', () => {
     const result = pairSessions(
       [time(8, 0, { past: true })],
