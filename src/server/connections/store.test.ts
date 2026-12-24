@@ -572,6 +572,20 @@ describe('dropGoogleGrants', () => {
     ])
   })
 
+  it('adds the access token of a sign-in with a grant to end, and leaves a plain sign-in alone', async () => {
+    db.batch.mockResolvedValue([[DROPPED]])
+    db.query.accounts.findMany.mockResolvedValue([
+      { ...signIn, access_token: 'at-sign-in' },
+      { ...signIn, providerAccountId: 'google-2', access_token: 'at-plain' },
+    ])
+    expect(await dropGoogleGrants('user-1')).toEqual([
+      {
+        providerAccountId: 'google-1',
+        tokens: [{ token: 'rt-connection' }, { token: 'at-sign-in', isAccessToken: true }],
+      },
+    ])
+  })
+
   it('answers nothing for an empty token, or a connection that had stopped working', async () => {
     db.batch.mockResolvedValue([[{ ...DROPPED, token: null }]])
     db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: '' }])

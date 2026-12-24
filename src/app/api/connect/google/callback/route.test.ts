@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -25,7 +25,10 @@ vi.mock('@/server/connections/google-oauth', () => ({
   exchangeGoogleCode: mocks.exchange,
   isGrantLive: mocks.isGrantLive,
 }))
-vi.mock('@/server/connections/google-account-lock', () => ({ lockGoogleAccount: mocks.lock }))
+vi.mock('@/server/connections/google-account-lock', () => ({
+  GOOGLE_ACCOUNT_LOCK_TTL_MS: 60_000,
+  lockGoogleAccount: mocks.lock,
+}))
 vi.mock('@/server/connections/google-revoke', () => ({ returnGrant: mocks.returnGrant }))
 vi.mock('@/server/connections/store', () => ({
   getConnection: mocks.getConnection,
@@ -91,6 +94,10 @@ beforeEach(() => {
   mocks.lock.mockResolvedValue({ status: 'held', release: mocks.release })
 })
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('GET /api/connect/google/callback', () => {
   it('stores the grant for the signed-in person and returns where they started', async () => {
     const ticket = newTicket()
@@ -151,6 +158,29 @@ describe('GET /api/connect/google/callback', () => {
     mocks.lock.mockResolvedValue({ status: 'unavailable' })
     expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'busy')
     expect(mocks.isGrantLive).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the wait for the lock', mocks.lock, { status: 'held', release: mocks.release }],
+    ['Google’s answer', mocks.isGrantLive, true],
+  ])('stores nothing when %s used up half the lock’s life', async (_case, step, answer) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    step.mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 30_001)
+      return answer
+    })
+    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'busy')
+    expect(mocks.release).toHaveBeenCalledBefore(mocks.returnGrant)
+  })
+
+  it('stores a grant that is just in time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    mocks.isGrantLive.mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 30_000)
+      return true
+    })
+    await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(mocks.saveConnection).toHaveBeenCalledOnce()
   })
 
   it('refuses a signed-out caller before anything else', async () => {

@@ -388,6 +388,16 @@ function onePerAccount(held: readonly HeldToken[]): readonly RevocableGrant[] {
   return [...grants].map(([providerAccountId, tokens]) => ({ providerAccountId, tokens }))
 }
 
+/** A Google sign-in's own tokens, the one that lasts first. */
+const tokensOf = ({
+  providerAccountId,
+  refresh_token,
+  access_token,
+}: AccountRow): readonly HeldToken[] => [
+  { providerAccountId, token: refresh_token },
+  { providerAccountId, token: access_token, isAccessToken: true },
+]
+
 /**
  * Every Google grant of `userId`, one per Google account, the tokens as stored: for
  * deleting an account, which ends them at Google once these rows are gone. Changes
@@ -402,10 +412,7 @@ export async function readGoogleGrants(userId: string): Promise<readonly Revocab
     ...(connected
       ? [{ providerAccountId: connected.providerAccountId, token: connected.refreshToken }]
       : []),
-    ...signIns.flatMap(({ providerAccountId, refresh_token, access_token }): HeldToken[] => [
-      { providerAccountId, token: refresh_token },
-      { providerAccountId, token: access_token, isAccessToken: true },
-    ]),
+    ...signIns.flatMap(tokensOf),
   ])
 }
 
@@ -444,13 +451,10 @@ export async function dropGoogleGrants(userId: string): Promise<readonly Revocab
       ),
     ]),
   )
-  return onePerAccount([
-    ...dropped,
-    ...signIns.map(({ providerAccountId, refresh_token }) => ({
-      providerAccountId,
-      token: refresh_token,
-    })),
-  ])
+  // An access token alone is a plain sign-in's, which a disconnect leaves at Google.
+  return onePerAccount([...dropped, ...signIns.flatMap(tokensOf)]).filter(({ tokens }) =>
+    tokens.some(({ isAccessToken }) => !isAccessToken),
+  )
 }
 
 /**
