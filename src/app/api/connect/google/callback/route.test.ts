@@ -43,7 +43,7 @@ import {
   newConnectTicket,
   sealConnect,
 } from '@/server/connections/connect-cookie'
-import { GET } from './route'
+import { GET, maxDuration } from './route'
 
 const ORIGIN = 'https://app.example.test'
 const COOKIE = connectCookieName('google')
@@ -228,10 +228,38 @@ describe('GET /api/connect/google/callback', () => {
 
   it('is rate limited, and leaves the connect open', async () => {
     mocks.checkRateLimit.mockResolvedValue('limited')
-    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    const response = await call({ ticket: newTicket(), query: { error: 'access_denied' } })
     expectRefused(response, 'failed')
     expect(response.headers.get('set-cookie')).toBeNull()
     expect(mocks.exchange).not.toHaveBeenCalled()
+  })
+
+  // They have agreed at Google by then, and nothing here hands that grant back.
+  it('says Google may still list Cybond when a rate limited answer carries a code', async () => {
+    mocks.checkRateLimit.mockResolvedValue('limited')
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.headers.get('location')).toBe(
+      `${ORIGIN}/settings?connect=failed&left=1#integrations`,
+    )
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(mocks.exchange).not.toHaveBeenCalled()
+    expect(mocks.returnGrant).not.toHaveBeenCalled()
+  })
+
+  it('says Google may still list Cybond when the exchange left no account to hand back', async () => {
+    mocks.exchange.mockResolvedValue({ refused: 'failed', mayRemain: true })
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.headers.get('location')).toBe(
+      `${ORIGIN}/settings?connect=failed&left=1#integrations`,
+    )
+    expect(response.headers.get('set-cookie')).toMatch(CLEARED)
+    expect(mocks.returnGrant).not.toHaveBeenCalled()
+  })
+
+  // The exchange and the lock's wait run well past a platform's short default.
+  it('pins its maxDuration to 60 seconds', () => {
+    const SIXTY_SECONDS = 60
+    expect(maxDuration).toBe(SIXTY_SECONDS)
   })
 
   it('passes on why the exchange was refused', async () => {

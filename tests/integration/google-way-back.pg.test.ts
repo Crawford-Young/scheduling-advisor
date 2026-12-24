@@ -266,6 +266,43 @@ describe.each([
   })
 })
 
+// The Auth.js connect takes only an account they sign in with, so these are the ways out.
+describe('a connection to another Google account that waits for a reconnect, the switch off', () => {
+  beforeEach(async () => {
+    await connectOwn(OTHER)
+    await pickCalendar()
+    world.ownConnect = false
+    await markReconnectNeeded(await asRead())
+    await expect(getCalendarConnection(USER)).resolves.toBe('reconnect_needed')
+  })
+
+  it('disconnects', async () => {
+    await expect(disconnectGoogleCalendar()).resolves.toEqual({
+      leftAtGoogle: false,
+      unfinished: null,
+    })
+
+    await expect(getCalendarConnection(USER)).resolves.toBe('not_connected')
+    expect(await ownRows()).toEqual([])
+    expect(await picked()).toEqual([false])
+  })
+
+  it('gives way to the sign-in’s account, and the other account’s import stops', async () => {
+    await expectSignInConnect()
+
+    await signInWithCalendar(SIGN_IN)
+
+    expect(await ownRows()).toEqual([])
+    await expect(getConnection(USER, 'google')).resolves.toMatchObject({
+      id: null,
+      providerAccountId: SIGN_IN,
+      status: 'active',
+    })
+    await expect(getCalendarConnection(USER)).resolves.toBe('connected')
+    expect(await picked()).toEqual([false])
+  })
+})
+
 describe('a change of the switch', () => {
   it('lets a consent that began with it on finish once it is off', async () => {
     const consent = await startOwnConnect()

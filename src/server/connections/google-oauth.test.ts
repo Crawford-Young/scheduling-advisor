@@ -174,7 +174,7 @@ describe('exchangeGoogleCode', () => {
     ['nobody', { sub: '' }],
   ])('refuses an ID token for %s', async (_case, change) => {
     send.mockResolvedValue(Response.json({ ...answer, id_token: idToken(change) }))
-    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed' })
+    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed', mayRemain: true })
     expect(logger.error).toHaveBeenCalledWith(
       { fault: 'id-token', httpStatus: 200 },
       'Google Calendar connect failed',
@@ -192,7 +192,8 @@ describe('exchangeGoogleCode', () => {
     ['malformed', 200, () => Promise.resolve(Response.json({ access_token: 'the-access-token' }))],
   ])('fails on a %s fault (%s), logging no secret', async (fault, httpStatus, respond) => {
     send.mockImplementation(respond)
-    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed' })
+    const mayRemain = fault === 'malformed' ? { mayRemain: true } : {}
+    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed', ...mayRemain })
     expect(vi.mocked(logger.error).mock.calls).toEqual([
       [{ fault, httpStatus }, 'Google Calendar connect failed'],
     ])
