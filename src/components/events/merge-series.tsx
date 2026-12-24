@@ -115,7 +115,7 @@ function sharingLine(sharing: MergedSharing): string {
       ? ` (place ${shown(sharing.locationVisible)}, description ${shown(sharing.descriptionVisible)})`
       : ''
   const why = sharing.mixed ? 'the strictest of each setting' : 'as in each series'
-  return `Sharing for upcoming sessions: ${label}${details}, ${why}. A session with stricter sharing keeps it.`
+  return `Sharing for sessions that move and new ones: ${label}${details}, ${why}. A session with stricter sharing keeps it.`
 }
 
 /** Whether nothing on the page has focus, as when the focused control left it. */
@@ -160,7 +160,7 @@ export interface UndoMergeButtonProps {
 /**
  * A merged series' "Undo merge", on its row while the merge can still be
  * undone. It asks first: sessions the merge moved go back with their changes
- * (looser sharing aside), and the merged series' own upcoming ones are made
+ * (looser sharing and flags the merge turned on aside), and the merged series' own upcoming ones are made
  * again without theirs, unless done or checked in. Gear
  * filed under the merged series shows under Other once the undo deletes it.
  */
@@ -200,9 +200,10 @@ export function UndoMergeButton({
           <AlertDialogTitle>{`Undo merge of “${title}”?`}</AlertDialogTitle>
           <AlertDialogDescription>
             The series you merged come back. Sessions moved in the merge go back to their own series
-            with your changes. One you changed keeps the stricter of its sharing now and before the
-            merge. Upcoming sessions the merged series made are made again without your changes,
-            unless done or checked in. Check-ins go back with their sessions.
+            with your changes, but tracking and fixed turn off again where the merge turned them on.
+            Sharing you changed since the merge can come back stricter than before it. Upcoming
+            sessions the merged series made are made again without your changes, unless done or
+            checked in. Check-ins go back with their sessions.
             {usesGear && ` Gear you added to “${title}” moves to Other.`}
           </AlertDialogDescription>
         </AlertDialogHeader>

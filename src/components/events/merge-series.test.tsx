@@ -229,7 +229,9 @@ describe('MergeSeriesButton', () => {
       ),
     ).toBeInTheDocument()
     expect(
-      screen.getByText(`Sharing for upcoming sessions: Private, as in each series. ${KEEPS}`),
+      screen.getByText(
+        `Sharing for sessions that move and new ones: Private, as in each series. ${KEEPS}`,
+      ),
     ).toBeInTheDocument()
     expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
       'Check the merged series, then merge. You can undo it until you change it, or a check-in ' +
@@ -335,7 +337,7 @@ describe('MergeSeriesButton', () => {
     await preview(user)
     expect(
       screen.getByText(
-        `Sharing for upcoming sessions: Private, the strictest of each setting. ${KEEPS}`,
+        `Sharing for sessions that move and new ones: Private, the strictest of each setting. ${KEEPS}`,
       ),
     ).toBeInTheDocument()
 
@@ -354,7 +356,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
       await screen.findByText(
-        `Sharing for upcoming sessions: Friends (place hidden, description shown), the strictest of each setting. ${KEEPS}`,
+        `Sharing for sessions that move and new ones: Friends (place hidden, description shown), the strictest of each setting. ${KEEPS}`,
       ),
     ).toBeInTheDocument()
 
@@ -373,7 +375,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
       await screen.findByText(
-        `Sharing for upcoming sessions: Public (place shown, description hidden), as in each series. ${KEEPS}`,
+        `Sharing for sessions that move and new ones: Public (place shown, description hidden), as in each series. ${KEEPS}`,
       ),
     ).toBeInTheDocument()
 
@@ -384,7 +386,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
       await screen.findByText(
-        `Sharing for upcoming sessions: Busy (time only), the strictest of each setting. ${KEEPS}`,
+        `Sharing for sessions that move and new ones: Busy (time only), the strictest of each setting. ${KEEPS}`,
       ),
     ).toBeInTheDocument()
   })
@@ -745,8 +747,9 @@ describe('UndoMergeButton', () => {
     const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
-        'series with your changes. One you changed keeps the stricter of its sharing now and ' +
-        'before the merge. Upcoming sessions the merged series made are made again without your ' +
+        'series with your changes, but tracking and fixed turn off again where the merge turned ' +
+        'them on. Sharing you changed since the merge can come back stricter than before it. ' +
+        'Upcoming sessions the merged series made are made again without your ' +
         'changes, unless done or checked in. Check-ins go back ' +
         'with their sessions.',
     )
@@ -762,8 +765,9 @@ describe('UndoMergeButton', () => {
     const confirm = await screen.findByRole('alertdialog', { name: 'Undo merge of “Gym”?' })
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
-        'series with your changes. One you changed keeps the stricter of its sharing now and ' +
-        'before the merge. Upcoming sessions the merged series made are made again without your ' +
+        'series with your changes, but tracking and fixed turn off again where the merge turned ' +
+        'them on. Sharing you changed since the merge can come back stricter than before it. ' +
+        'Upcoming sessions the merged series made are made again without your ' +
         'changes, unless done or checked in. Check-ins go back ' +
         'with their sessions. Gear you added to “Gym” moves to Other.',
     )
