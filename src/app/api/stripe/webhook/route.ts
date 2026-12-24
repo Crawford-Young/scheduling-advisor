@@ -209,13 +209,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // The tier the invoice renewed decides the grant: a renewal can be paid
     // late, after an upgrade, and past_due clears users.plan before a retried
     // renewal is paid. Then the subscription's current price, for an invoice
-    // with no renewal line, then users.plan for a price this deployment does
-    // not know. A comped account keeps its comped grant.
+    // with no renewal line on a known price, then users.plan of the linked
+    // customer; another person's plan says nothing about this subscription. A
+    // comped account keeps its comped grant.
     const item = subscription?.items.data[0]
     const plan =
       user.plan === COMPED_PLAN
         ? COMPED_PLAN
-        : ((await billedTier(invoice)) ?? tierForPrice(item?.price?.id) ?? user.plan)
+        : ((await billedTier(invoice)) ??
+          tierForPrice(item?.price?.id) ??
+          (linked ? user.plan : null))
     if (plan === null || !isPlan(plan)) {
       logger.warn(
         { event: 'stripe_unknown_plan', plan, stripeEventId: event.id },

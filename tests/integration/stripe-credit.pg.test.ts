@@ -51,7 +51,15 @@ function renewal(eventId: string, invoiceId: string, customer = CUSTOMER): Event
         billing_reason: 'subscription_cycle',
         parent: { subscription_details: { subscription: 'sub_1' } },
         lines: {
-          data: [{ pricing: { price_details: { price: env.STRIPE_PRICE_ID_GROWTH } } }],
+          data: [
+            {
+              parent: {
+                type: 'subscription_item_details',
+                subscription_item_details: { proration: false },
+              },
+              pricing: { price_details: { price: env.STRIPE_PRICE_ID_GROWTH } },
+            },
+          ],
           has_more: false,
         },
       },
