@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   GOOGLE_CALENDAR_SCOPES,
   CALENDAR_CONNECT_SCOPE,
+  hasAnyCalendarScope,
   hasCalendarScopes,
   stripCalendarScopes,
   mergeScopes,
@@ -32,6 +33,15 @@ describe('google-calendar-scopes', () => {
     expect(hasCalendarScopes(`openid ${FREEBUSY}`)).toBe(false)
     expect(hasCalendarScopes(null)).toBe(false)
     expect(hasCalendarScopes(undefined)).toBe(false)
+  })
+  it.each([OWNED, EVENTS, FREEBUSY, EVENTS_READ, LIST_READ, OWNED.replace('.events.owned', '')])(
+    'hasAnyCalendarScope counts %s on its own',
+    (scope) => expect(hasAnyCalendarScope(`openid ${scope}`)).toBe(true),
+  )
+  it('hasAnyCalendarScope is false for a plain sign-in', () => {
+    expect(hasAnyCalendarScope('openid email profile')).toBe(false)
+    expect(hasAnyCalendarScope(null)).toBe(false)
+    expect(hasAnyCalendarScope(undefined)).toBe(false)
   })
   it('an old calendar.events-only grant reads as not connected', () => {
     expect(hasCalendarScopes(`openid email profile ${EVENTS}`)).toBe(false)

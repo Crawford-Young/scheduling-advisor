@@ -84,6 +84,16 @@ vi.mock('@/lib/stripe', () => ({
   },
 }))
 
+// The person of a checkout has an account; webhook-gone.test.ts is about one who has none.
+vi.mock('@/server/stripe-person', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/stripe-person')>()),
+  loadStripePerson: async (id: string) => ({
+    id,
+    email: 'person@example.com',
+    stripeCustomerId: null,
+  }),
+}))
+
 const mockLoggerWarn = vi.hoisted(() => vi.fn())
 const mockLoggerInfo = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/logger', () => ({ logger: { warn: mockLoggerWarn, info: mockLoggerInfo } }))
