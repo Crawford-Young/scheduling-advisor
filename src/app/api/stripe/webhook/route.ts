@@ -7,9 +7,15 @@ import { db } from '@/db'
 import { users } from '@/db/schema'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
+import {
+  creditUnlessGone,
+  endForGoneAccount,
+  handleUnlinkedSubscription,
+  isAccountGone,
+} from '@/server/stripe-account-gone'
 import { creditTokens } from '@/server/stripe-credit'
 import { renewalPriceIds } from '@/server/stripe-invoice'
-import { ACCOUNT_GONE, isMissingAccount, subscriptionUser } from '@/server/stripe-subscription-user'
+import { ACCOUNT_GONE, subscriptionUser } from '@/server/stripe-subscription-user'
 
 type CheckoutTier = 'starter' | 'growth' | 'pro'
 type Plan = CheckoutTier | 'comped'
@@ -126,9 +132,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const session = event.data.object as Stripe.Checkout.Session
     const userId = session.client_reference_id
     const customerId = session.customer as string | null
+    const subscriptionId = session.subscription as string | null
     const { metadata } = session
 
-    if (!userId) return NextResponse.json({ received: true })
+    if (!userId) {
+      logger.warn(
+        { event: 'stripe_checkout_no_account', stripeEventId: event.id },
+        'Stripe checkout that names no account; ignored',
+      )
+      return NextResponse.json({ received: true })
+    }
+
+    // Before anything the session sold: a subscription ends whatever its tier.
+    const subject = { stripeEventId: event.id, subscriptionId }
+    if (await isAccountGone(userId)) {
+      await endForGoneAccount(subject)
+      return NextResponse.json({ received: true })
+    }
 
     if (session.mode === 'subscription' && metadata?.tier) {
       const { tier } = metadata
@@ -144,7 +164,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         {
           userId,
           customerId,
-          subscriptionId: session.subscription as string | null,
+          subscriptionId,
           tier,
           paid: CREDITABLE_PAYMENT_STATUSES.includes(session.payment_status),
           stripeEventId: event.id,
@@ -155,14 +175,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       // The first period's grant, at the tier this checkout bought. Keyed on
       // the session, so a resend never pays it twice.
       if (isPaid(session, event.id)) {
-        await creditTokens(event, userId, TIER_CREDITS[tier], 'monthly_grant')
+        await creditUnlessGone(userId, subject, () =>
+          creditTokens(event, userId, TIER_CREDITS[tier], 'monthly_grant'),
+        )
       }
     }
 
     if (session.mode === 'payment' && metadata?.credits) {
       const credits = parseInt(metadata.credits, 10)
       if (credits > 0 && isPaid(session, event.id)) {
-        await creditTokens(event, userId, credits, 'purchase')
+        await creditUnlessGone(userId, subject, () =>
+          creditTokens(event, userId, credits, 'purchase'),
+        )
       }
     }
   }
@@ -185,17 +209,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const subscription = subscriptionId
       ? await stripe.subscriptions.retrieve(subscriptionId)
       : undefined
-    const goneFields = {
-      event: 'stripe_invoice_account_gone',
-      stripeEventId: event.id,
-      subscriptionId,
-    }
-    const goneMessage = 'Invoice paid for an account that no longer exists; not credited'
+    const subject = { stripeEventId: event.id, subscriptionId: subscriptionId ?? null }
 
     const linked = await getUserByCustomerId(invoice.customer as string)
     const user = linked ?? (await subscriptionUser(subscription))
     if (user === ACCOUNT_GONE) {
-      logger.warn(goneFields, goneMessage)
+      await endForGoneAccount(subject)
       return NextResponse.json({ received: true })
     }
     if (!user) {
@@ -227,13 +246,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    try {
-      await creditTokens(event, user.id, TIER_CREDITS[plan], 'monthly_grant')
-    } catch (error) {
-      if (!isMissingAccount(error)) throw error
-      logger.warn(goneFields, goneMessage)
-      return NextResponse.json({ received: true })
-    }
+    const credited = await creditUnlessGone(user.id, subject, () =>
+      creditTokens(event, user.id, TIER_CREDITS[plan], 'monthly_grant'),
+    )
+    if (!credited) return NextResponse.json({ received: true })
 
     // An invoice paid after its subscription ended (an open invoice settled
     // late) still credits the period it paid for, but never moves the reset
@@ -248,7 +264,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     event.type === 'customer.subscription.updated' ||
     event.type === 'customer.subscription.deleted'
   ) {
-    await syncSubscriptionPlan(event.data.object, tierForPrice)
+    const subscription = event.data.object
+    const linked = await syncSubscriptionPlan(subscription, tierForPrice)
+    if (!linked) await handleUnlinkedSubscription(subscription, event.id)
   }
 
   return NextResponse.json({ received: true })

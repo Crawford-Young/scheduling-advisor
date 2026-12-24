@@ -24,6 +24,7 @@ export interface FakeSubscription {
   readonly object: 'subscription'
   readonly created: number
   readonly customer: string
+  readonly metadata: Readonly<Record<string, string>>
   status: string
   cancel_at_period_end: boolean
   cancel_at: number | null
@@ -144,6 +145,7 @@ export class FakeStripe {
       object: 'subscription',
       created: this.nextCreated(),
       customer,
+      metadata: {},
       status,
       cancel_at_period_end: false,
       cancel_at: null,
@@ -243,6 +245,7 @@ export class FakeStripe {
         this.sessions.filter(
           (s) =>
             (params.status === undefined || s.status === params.status) &&
+            (params.subscription === undefined || s.subscription === params.subscription) &&
             (email === undefined || s.customer_details?.email === email),
         ),
       )

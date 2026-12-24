@@ -28,6 +28,7 @@ vi.mock('@/db', async () => {
 const mocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   retrieve: vi.fn(),
+  cancel: vi.fn(),
   listLineItems: vi.fn(),
   listSessions: vi.fn(),
   warn: vi.fn(),
@@ -36,7 +37,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/stripe', () => ({
   stripe: {
     webhooks: { constructEvent: mocks.constructEvent },
-    subscriptions: { retrieve: mocks.retrieve },
+    subscriptions: { retrieve: mocks.retrieve, cancel: mocks.cancel },
     invoices: { listLineItems: mocks.listLineItems },
     checkout: { sessions: { list: mocks.listSessions } },
   },
@@ -209,8 +210,9 @@ describe('a renewal of a linked customer that stops half way', () => {
     }
     expect((await deliver(renewal())).status).toBe(200)
     expect(mocks.warn.mock.calls.map(([fields]) => fields as unknown)).toEqual([
-      { event: 'stripe_invoice_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
+      { event: 'stripe_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
     ])
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('sub_1')
   })
 })
 
@@ -294,8 +296,9 @@ describe('a renewal whose customer is on no account', () => {
       expect((await deliver(renewal())).status).toBe(200)
       expect(credited()).toEqual([])
       expect(mocks.warn.mock.calls.map(([fields]) => fields as unknown)).toEqual([
-        { event: 'stripe_invoice_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
+        { event: 'stripe_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
       ])
+      expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('sub_1')
     },
   )
 
@@ -350,9 +353,13 @@ describe('a renewal whose customer is on no account', () => {
     ['cannot be credited for another reason: the delivery fails', '57014', undefined],
   ])('an account that %s', async (_label, code, status) => {
     subscription({ userId: 'user-2' })
+    let there = true
     proxy.respond = ({ sql }) => {
-      if (sql.startsWith('insert')) throw Object.assign(new Error('refused'), { code })
-      return sql.includes('"users"."id" =') ? [['user-2', 'pro']] : []
+      if (sql.startsWith('insert')) {
+        there = false
+        throw Object.assign(new Error('refused'), { code })
+      }
+      return there && sql.includes('"users"."id" =') ? [['user-2', 'pro']] : []
     }
     const answer = deliver(renewal())
     if (status === undefined) {
@@ -362,7 +369,8 @@ describe('a renewal whose customer is on no account', () => {
     }
     expect((await answer).status).toBe(status)
     expect(mocks.warn.mock.calls.map(([fields]) => fields as unknown)).toEqual([
-      { event: 'stripe_invoice_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
+      { event: 'stripe_account_gone', stripeEventId: 'evt_1', subscriptionId: 'sub_1' },
     ])
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('sub_1')
   })
 })

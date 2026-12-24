@@ -140,9 +140,11 @@ function checkoutOf(sub: FakeSubscription, tier: string, over: object = {}): str
 const lists = (): number => fake.calls.filter((call) => call.path === 'subscriptions').length
 
 describe('a subscription event', () => {
-  it('for a customer of no account asks Stripe nothing and writes nothing', async () => {
-    const sub = fake.addSubscription(fake.addCustomer())
+  // What happens to that subscription is in webhook-gone.test.ts.
+  it('for a customer of no account writes nothing, and reads no plan', async () => {
+    const sub = fake.addSubscription(fake.addCustomer(), 'active', { metadata: { userId: ME } })
     await deliver(updated(sub))
+    sub.status = 'canceled'
     await deliver(deleted(sub))
     expect(fake.calls).toEqual([])
     expect(writes).toBe(0)

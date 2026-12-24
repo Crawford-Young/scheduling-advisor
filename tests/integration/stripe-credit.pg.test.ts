@@ -2,18 +2,22 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 // One credit per payment, on a real Postgres: signed events through the
 // webhook's own route, over the neon-http driver (docs/agents/testing-and-qa.md,
-// "Postgres integration tests"). Only Stripe's reads are played.
+// "Postgres integration tests"). Only Stripe's own answers are played.
 
 vi.mock('server-only', () => ({}))
 
-const stripeReads = vi.hoisted(() => ({ retrieve: vi.fn(), sessions: vi.fn() }))
+const stripeCalls = vi.hoisted(() => ({
+  retrieve: vi.fn(),
+  cancel: vi.fn(),
+  sessions: vi.fn(),
+}))
 vi.mock('@/lib/stripe', async () => {
   const { default: Stripe } = await import('stripe')
   return {
     stripe: {
       webhooks: new Stripe('sk_test_integration').webhooks,
-      subscriptions: { retrieve: stripeReads.retrieve },
-      checkout: { sessions: { list: stripeReads.sessions } },
+      subscriptions: { retrieve: stripeCalls.retrieve, cancel: stripeCalls.cancel },
+      checkout: { sessions: { list: stripeCalls.sessions } },
     },
   }
 })
@@ -116,12 +120,13 @@ beforeEach(async () => {
     plan: 'growth',
     stripeCustomerId: CUSTOMER,
   })
-  stripeReads.retrieve.mockReset().mockResolvedValue({
+  stripeCalls.retrieve.mockReset().mockResolvedValue({
     id: 'sub_1',
     metadata: {},
     items: { data: [{ current_period_end: NEXT_PERIOD_END }] },
   })
-  stripeReads.sessions.mockReset().mockResolvedValue({ data: [] })
+  stripeCalls.sessions.mockReset().mockResolvedValue({ data: [] })
+  stripeCalls.cancel.mockReset().mockResolvedValue({ id: 'sub_1', status: 'canceled' })
 })
 
 afterEach(() => restoreFetch())
@@ -180,7 +185,7 @@ describe('a renewal whose customer is on no account, on Postgres', () => {
   const unlinked = renewal('evt_a', 'in_1', 'cus_elsewhere')
 
   beforeEach(() => {
-    stripeReads.sessions.mockResolvedValue({ data: [{ client_reference_id: PERSON }] })
+    stripeCalls.sessions.mockResolvedValue({ data: [{ client_reference_id: PERSON }] })
   })
 
   it('credits the person and leaves their account as it was', async () => {
@@ -188,14 +193,51 @@ describe('a renewal whose customer is on no account, on Postgres', () => {
     expect((await deliver(unlinked)).status).toBe(OK)
     expect(await credits()).toEqual([GROWTH])
     expect(await db.select().from(users).where(eq(users.id, PERSON))).toEqual(before)
+    expect(stripeCalls.cancel).not.toHaveBeenCalled()
   })
 
-  it('an account deleted just before the credit: 200, no row', async () => {
+  it('an account deleted just before the credit: 200, no row, the subscription ends', async () => {
     const ran = justBefore('insert into "token_ledger"', () =>
       db.delete(users).where(eq(users.id, PERSON)),
     )
     expect((await deliver(unlinked)).status).toBe(OK)
     expect(ran()).toBe(true)
     expect(await credits()).toEqual([])
+    expect(stripeCalls.cancel).toHaveBeenCalledExactlyOnceWith('sub_1')
+  })
+})
+
+describe('a checkout whose account is deleted just before the credit, on Postgres', () => {
+  const subscription: Event = {
+    ...pack('evt_a', 'cs_1'),
+    data: {
+      object: {
+        ...pack('evt_a', 'cs_1').data.object,
+        mode: 'subscription',
+        subscription: 'sub_1',
+        metadata: { tier: 'growth' },
+      },
+    },
+  }
+
+  it.each([
+    ['a subscription: it ends', subscription, ['sub_1']],
+    ['a pack: nothing to end', pack('evt_a', 'cs_1'), []],
+  ])('%s, 200, no row', async (_label, event, ended) => {
+    stripeCalls.retrieve.mockResolvedValue({
+      id: 'sub_1',
+      status: 'active',
+      customer: CUSTOMER,
+      created: 1,
+      metadata: {},
+      items: { data: [{ current_period_end: NEXT_PERIOD_END }] },
+    })
+    const ran = justBefore('insert into "token_ledger"', () =>
+      db.delete(users).where(eq(users.id, PERSON)),
+    )
+    expect((await deliver(event)).status).toBe(OK)
+    expect(ran()).toBe(true)
+    expect(await credits()).toEqual([])
+    expect(stripeCalls.cancel.mock.calls).toEqual(ended.map((id) => [id]))
   })
 })
