@@ -1165,6 +1165,16 @@ function plannedSharing(sharing: Sharing): PlannedSharing {
   }
 }
 
+/** What at least one of `days` shares: a row that shares no less than this shares no less than any. */
+function sharedOnAnyOf(days: readonly PlannedSharing[]): PlannedSharing {
+  return {
+    stricter: [...new Set(days.flatMap(({ stricter }) => stricter))],
+    locationVisible: days.some(({ locationVisible }) => locationVisible),
+    descriptionVisible: days.some(({ descriptionVisible }) => descriptionVisible),
+    shared: [...new Set(days.flatMap(({ shared }) => shared))],
+  }
+}
+
 /** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday. */
 function localDayOf(zone: string | null, startAt: Date) {
   const { year, month, day } = zonedWallClock(zone ?? DEFAULT_TIME_ZONE, startAt)
@@ -1249,23 +1259,12 @@ async function withHandCuts(
   return { rows, read: [...read], stood, days }
 }
 
-/**
- * Whether an `events` row is no longer where it stood when `withHandCuts` read
- * the rows near the planned ones, or was not among them, and now stands on a
- * planned day sharing less than the row planned there in any part. Starts are
- * compared, not days, so a row that has not moved never counts, whatever it
- * shares and wherever it stands. To the millisecond, as a `Date` holds them.
- */
-function movedOntoStricter(zone: string, { stood, days }: PlannedRows): SQL {
-  const at = sql`floor(extract(epoch from ${events.startAt}) * 1000)::text`
-  const moved = sql`${at} is distinct from ${JSON.stringify(stood)}::jsonb ->> ${events.id}::text`
-  // The day as `localDayOf` writes its key.
-  const planned = sql`(${JSON.stringify(days)}::jsonb -> to_char(${events.startAt} at time zone ${zone}, 'FMYYYY-FMMM-FMDD'))`
+/** Whether an `events` row shares less in any part than `planned`, a `PlannedSharing` as jsonb. */
+function sharesLess(planned: SQL): SQL {
   // Unshared as `storedBlockShares` reads it: `shared` missing or anything but
   // true. Silent, so a list that does not read is no error.
   const unshared = sql`jsonb_path_exists(${events.details}, 'strict $[*] ? (@.id == $ids[*] && ((@.shared == true) is unknown || !(@.shared == true)))', jsonb_build_object('ids', ${planned} -> 'shared'), true)`
   return allOf(
-    moved,
     or(
       sql`${planned} -> 'stricter' @> to_jsonb(${events.visibility}::text)`,
       sql`((${planned} -> 'locationVisible')::boolean and not ${events.locationVisible})`,
@@ -1276,17 +1275,44 @@ function movedOntoStricter(zone: string, { stood, days }: PlannedRows): SQL {
 }
 
 /**
+ * Whether an `events` row is no longer where it stood when `withHandCuts` read
+ * the rows near the planned ones, or was not among them, and now stands on a
+ * planned day sharing less than the row planned there in any part. Starts are
+ * compared, not days, so a row that has not moved never counts, whatever it
+ * shares and wherever it stands. To the millisecond, as a `Date` holds them.
+ * A CASE, for its order: the day is read only for a moved row that shares less
+ * than some planned day, so a stored zone Postgres refuses stops no other save.
+ */
+function movedOntoStricter(zone: string, { stood, days }: PlannedRows): SQL {
+  const at = sql`floor(extract(epoch from ${events.startAt}) * 1000)::text`
+  const moved = sql`${at} is distinct from ${JSON.stringify(stood)}::jsonb ->> ${events.id}::text`
+  const onSomeDay = sql`${JSON.stringify(sharedOnAnyOf(Object.values(days)))}::jsonb`
+  // The day as `localDayOf` writes its key.
+  const planned = sql`(${JSON.stringify(days)}::jsonb -> to_char(${events.startAt} at time zone ${zone}, 'FMYYYY-FMMM-FMDD'))`
+  return sql`case when ${moved} and ${sharesLess(onSomeDay)} then ${sharesLess(planned)} end`
+}
+
+/**
  * Fails a rebuild's batch, as `ruleWriteHeld` does, when the sharing of a row
  * `planned.read` holds has changed since, or a stricter row has moved onto a
  * planned day (`movedOntoStricter`), so the planned rows are never written
- * without it. It goes right before the DELETE and locks the rows that takes
- * (`removed`): an edit made meanwhile either is seen here or finds its row gone.
+ * without it. It goes right before the DELETE, which takes the `removable` rows
+ * that match `scope`, and locks every `removable` one: an edit made meanwhile
+ * either is seen here or waits for the save. Not `scope` alone: a row it leaves
+ * out, unlocked, could still move into it before the DELETE looks. Each row is
+ * compared as locked, so an edit the lock waited for counts. A planned day is
+ * always in `scope`, so only a changed row is held against it.
  * In id order, as a day check-in locks its events (`lockEvents`), so the two
  * wait for each other and never deadlock over these rows. A row the DELETE does
  * not take, removed or kept, passes, and so does one where only a dose a
  * check-in steps moved: a planned row takes the plan of the series.
  */
-function sharingAsRead(removed: SQL, zone: string, planned: PlannedRows): BatchItem<'pg'> {
+function sharingAsRead(
+  removable: SQL,
+  scope: readonly (SQL | undefined)[],
+  zone: string,
+  planned: PlannedRows,
+): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
     planned.read.map(({ id, visibility, locationVisible, descriptionVisible, details }) => [
       id,
@@ -1295,15 +1321,14 @@ function sharingAsRead(removed: SQL, zone: string, planned: PlannedRows): BatchI
   )
   const sent = sql`${JSON.stringify(asRead)}::jsonb -> ${events.id}::text`
   const stored = sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible}, 'details', ${events.details})`
+  const changed = sql`${withoutSteppedDetails(sent)} <> ${withoutSteppedDetails(stored)}`
   const standing = db
     .select({
-      changed: sql<boolean>`${withoutSteppedDetails(sent)} <> ${withoutSteppedDetails(stored)}`.as(
-        'changed',
-      ),
+      changed: sql<boolean>`${allOf(changed, ...scope)}`.as('changed'),
       arrived: sql<boolean>`${movedOntoStricter(zone, planned)}`.as('arrived'),
     })
     .from(events)
-    .where(removed)
+    .where(removable)
     .orderBy(asc(events.id))
     .for('update')
     .as('standing')
@@ -1745,10 +1770,11 @@ async function editRule(
     // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
     const unlocked = current.fixed ? [notLinked()] : [eq(events.fixed, false), notLinked()]
     const unkept = [...unlocked, noCheckIn()]
+    const removable = allOf(upcoming, ...unkept, ...spared)
     const scoped =
       weekday !== undefined &&
       current.generatedThrough !== null &&
-      (await upcomingOnPattern(current, userId, allOf(upcoming, ...unkept, ...spared), edited))
+      (await upcomingOnPattern(current, userId, removable, edited))
     const scope = scoped ? dayScope : []
     const removed = allOf(upcoming, ...unkept, ...scope, ...spared)
     const stale =
@@ -1843,7 +1869,7 @@ async function editRule(
       // occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
       ...(Object.keys(plannedRows.days).length > 0
-        ? [sharingAsRead(removed, zone, plannedRows)]
+        ? [sharingAsRead(removable, scope, zone, plannedRows)]
         : []),
       db.delete(events).where(replaced),
       ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, zone, now) : []),

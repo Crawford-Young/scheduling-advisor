@@ -34,7 +34,7 @@ import {
   START_HOUR,
   weekdayOf,
 } from './series-sharing-fixture'
-import { justBefore, restoreFetch } from './support/race'
+import { HOLD_STATEMENT, holdAfter, justBefore, restoreFetch } from './support/race'
 
 const EDITED = 3
 const HAND = 10
@@ -45,6 +45,9 @@ const DAYS_PER_WEEK = 7
 /** What a session shares when no one changed it. */
 const ALL = 'friends location description n1 n2'
 const SERIES_ROW_UPDATE = 'update "event_series"'
+/** An offset: a zone the app reads and Postgres refuses, as a series may still store one. */
+const REFUSED_ZONE = '-0500'
+const HELD_POLL = { timeout: 5000, interval: 20 }
 
 beforeAll(resetOwner)
 afterEach(restoreFetch)
@@ -485,6 +488,118 @@ describe('a session that moves while a rule change is on its way', () => {
 
     expect(ran()).toBe(true)
     expect(await sessionsOf(seriesId)).toEqual(left)
+  })
+
+  describe('while "Every <Weekday>" waits for a session of its weekday', () => {
+    /** In the order the save locks them. */
+    const FIRST_ID = '5a000000-0000-4000-8000-000000001201'
+    const SECOND_ID = '5a000000-0000-4000-8000-000000001202'
+
+    /**
+     * Saves the weekday of `HAND`, whose session there another transaction holds.
+     * Once the save waits for it, that transaction moves the session on `from` to
+     * `to`, private, and ends. Answers the save, with the rows as they were left.
+     */
+    async function heldAndMoved(seriesId: string, from: number, to: number) {
+      await change(seriesId, HAND, { id: FIRST_ID })
+      await change(seriesId, OTHER, { id: SECOND_ID })
+      const nextWeek = await sessionOn(seriesId, HAND + DAYS_PER_WEEK)
+      const { refused } = holdAfter('select "id"', () => true)
+      const holding = db
+        .batch([
+          db.select({ id: events.id }).from(events).where(eq(events.id, FIRST_ID)).for('update'),
+          db
+            .update(events)
+            .set({
+              startAt: at(to, START_HOUR),
+              endAt: at(to, START_HOUR + 1),
+              visibility: 'private',
+            })
+            .where(eq(events.id, from === HAND ? FIRST_ID : SECOND_ID)),
+        ])
+        .then(() => sessionsOf(seriesId))
+      await vi.waitUntil(async () => {
+        const { rows } = await db.execute(
+          sql`select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state = 'active' and starts_with(ltrim(query), ${HOLD_STATEMENT})`,
+        )
+        return rows.length > 0
+      }, HELD_POLL)
+
+      const [answer] = await Promise.all([
+        updateSeriesDayFor(OWNER, {
+          eventId: nextWeek.id,
+          startAt: at(HAND + DAYS_PER_WEEK, NEW_HOUR).toISOString(),
+          endAt: at(HAND + DAYS_PER_WEEK, NEW_HOUR + 1).toISOString(),
+        }),
+        holding,
+      ])
+      return { answer, refused }
+    }
+
+    it('one from another weekday moves onto it, private: writes nothing', async () => {
+      const seriesId = await seedWeekly(HAND, OTHER)
+      const series = await seriesRow(seriesId)
+      const before = await sessionsOf(seriesId)
+
+      const { answer, refused } = await heldAndMoved(seriesId, OTHER, HAND)
+
+      expect(answer).toEqual(RETRY)
+      // The check's own refusal, not a deadlock.
+      expect(refused).toEqual(['22012'])
+      expect(await seriesRow(seriesId)).toEqual(series)
+      const stored = await sessionsOf(seriesId)
+      expect(stored).toHaveLength(before.length)
+      const moved = stored.find(({ id }) => id === SECOND_ID)
+      expect(moved).toMatchObject({ startAt: at(HAND, START_HOUR), visibility: 'private' })
+    })
+
+    it.each([
+      ['one from another weekday moves to a third', OTHER, FAR, SECOND_ID],
+      ['its own session moves to another weekday', HAND, FAR, FIRST_ID],
+    ])('%s, private: goes through, and leaves it there', async (_, from, to, id) => {
+      const seriesId = await seedWeekly(HAND, OTHER)
+
+      const { answer, refused } = await heldAndMoved(seriesId, from, to)
+
+      expect(answer).toHaveProperty('data')
+      expect(refused).toEqual([])
+      expect(await sessionOn(seriesId, to)).toMatchObject({ id, visibility: 'private' })
+      expect((await sessionOn(seriesId, HAND)).startAt).toEqual(at(HAND, NEW_HOUR))
+    })
+  })
+
+  describe('in a series whose stored zone Postgres refuses', () => {
+    async function seedRefusedZone(): Promise<string> {
+      const seriesId = await seedWeekly(HAND, OTHER)
+      await emptyDay(seriesId, HAND)
+      await db
+        .update(eventSeries)
+        .set({ timeZone: REFUSED_ZONE })
+        .where(eq(eventSeries.id, seriesId))
+      return seriesId
+    }
+
+    it('onto a planned day, at the series’ sharing: goes through', async () => {
+      const seriesId = await seedRefusedZone()
+
+      const { answer } = await raced(seriesId, { durationMin: 45 }, () =>
+        move(seriesId, [OTHER, HAND]),
+      )
+
+      expect(answer).toHaveProperty('data')
+      expect(await sharesOn(seriesId, [HAND, OTHER])).toEqual({ [HAND]: ALL, [OTHER]: ALL })
+    })
+
+    it('onto a planned day, private: writes nothing', async () => {
+      const seriesId = await seedRefusedZone()
+
+      const { answer, left, stored } = await raced(seriesId, { durationMin: 45 }, () =>
+        move(seriesId, [OTHER, HAND], { visibility: 'private' }),
+      )
+
+      expect(answer).toEqual(RETRY)
+      expect(stored).toEqual(left)
+    })
   })
 
   it.each([

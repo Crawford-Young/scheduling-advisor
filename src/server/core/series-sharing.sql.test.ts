@@ -257,6 +257,16 @@ describe('a rule change and the sessions it replaces', () => {
         },
       }),
     )
+    // Read first, with no zone: what a row may lack to share less on some planned day.
+    expect(sql).toContain('case when floor(')
+    expect(params).toContain(
+      JSON.stringify({
+        stricter: ['busy', 'private'],
+        locationVisible: true,
+        descriptionVisible: true,
+        shared: ['n1'],
+      }),
+    )
   })
 
   it('writes nothing to events when that sharing has changed since', async () => {
