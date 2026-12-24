@@ -198,10 +198,27 @@ function timesWords(startMinutes: number, slots: readonly PatternSlot[], use24h:
 }
 
 /**
+ * How many times each day of the rule has, when they all have the same number;
+ * nothing to say when they differ, or when no day has more than one.
+ */
+function sharedTimeCount(
+  series: SeriesPatternInput,
+  slots: readonly PatternSlot[],
+): number | undefined {
+  const counts = new Set(
+    ruleWeekdays(series).map(
+      (weekday) => 1 + slots.filter((slot) => slotRunsOn(slot, weekday)).length,
+    ),
+  )
+  const [count = 1] = counts
+  return counts.size === 1 && count > 1 ? count : undefined
+}
+
+/**
  * The series' pattern in words: "Every day", "Every weekday", "Weekends",
  * "Every Tuesday", "Mon, Wed, Fri", "Monthly on the 3rd", "Monthly on the last
  * Sunday", "Yearly on March 5"; with several times a day, " at 9:00, 18:00"
- * (": 2 times" with no `clock`); with per-day variants, ": N variants" last.
+ * (": 2 times" with no `clock`, where every day has that many); with per-day variants, ": N variants" last.
  */
 export function describeSeriesPattern(series: SeriesPatternInput, clock?: PatternClock): string {
   const { slots = [], startMinutes } = series
@@ -209,7 +226,8 @@ export function describeSeriesPattern(series: SeriesPatternInput, clock?: Patter
   const named = several && clock !== undefined && startMinutes !== undefined
   const times = named ? timesWords(startMinutes, slots, clock.use24h) : ''
   const words = `${ruleWords(series)}${times}`
-  const notes = several && !named ? [`${slots.length + 1} times`] : []
+  const count = named ? undefined : sharedTimeCount(series, slots)
+  const notes = count === undefined ? [] : [`${count} times`]
   const variants = series.dayVariants?.length ?? 0
   if (variants > 0) notes.push(`${variants} ${variants === 1 ? 'variant' : 'variants'}`)
   return notes.length === 0 ? words : `${words}: ${notes.join(DAY_LIST_SEPARATOR)}`

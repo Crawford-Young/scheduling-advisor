@@ -384,13 +384,33 @@ describe('describeSeriesPattern: several times a day', () => {
   })
 
   it('counts the times when no clock is given, and puts the variants last', () => {
-    expect(describeSeriesPattern(twice)).toBe('Mon, Wed: 3 times')
-    expect(describeSeriesPattern({ ...twice, dayVariants: [{}] })).toBe(
-      'Mon, Wed: 3 times, 1 variant',
+    const everyDay = { ...twice, slots: [slots[1]!] }
+    expect(describeSeriesPattern(everyDay)).toBe('Mon, Wed: 2 times')
+    expect(describeSeriesPattern({ ...everyDay, dayVariants: [{}] })).toBe(
+      'Mon, Wed: 2 times, 1 variant',
     )
     expect(describeSeriesPattern({ ...twice, dayVariants: [{}, {}] }, { use24h: true })).toBe(
       'Mon, Wed at 9:00, 12:00, 18:00 (Mon): 2 variants',
     )
+  })
+
+  it('counts no times when the listed days do not all have the same number', () => {
+    expect(describeSeriesPattern(twice)).toBe('Mon, Wed')
+    expect(describeSeriesPattern({ ...twice, dayVariants: [{}] })).toBe('Mon, Wed: 1 variant')
+  })
+
+  it('counts what each day has, not every time the series lists', () => {
+    const alternating: readonly SeriesSlot[] = [
+      { slot: 1, startMinutes: 1080, durationMin: 30, weekdays: [MON] },
+      { slot: 2, startMinutes: 720, durationMin: 30, weekdays: [WED] },
+    ]
+    expect(describeSeriesPattern({ ...twice, slots: alternating })).toBe('Mon, Wed: 2 times')
+  })
+
+  it('counts a daily series by every day of the week', () => {
+    const daily = { ...twice, freq: 'daily' as const, weekdays: null }
+    expect(describeSeriesPattern({ ...daily, slots: [slots[1]!] })).toBe('Every day: 2 times')
+    expect(describeSeriesPattern(daily)).toBe('Every day')
   })
 
   it('names no time for a series with one a day', () => {
