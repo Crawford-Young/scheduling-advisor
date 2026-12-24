@@ -472,7 +472,15 @@ describe('"All in series" on a series with several times a day', () => {
   })
 
   it('keeps a title a time or its weekday has of its own', async () => {
-    stores({ series: { day_variants: [{ weekday: MONDAY, title: 'Legs' }] } })
+    // Edited: the series' own time on a Wednesday, which has no title of its own.
+    stores({
+      series: { day_variants: [{ weekday: MONDAY, title: 'Legs' }] },
+      edited: {
+        start_at: '2026-01-07 09:00:00+00',
+        end_at: '2026-01-07 09:30:00+00',
+        series_slot: 0,
+      },
+    })
 
     const result = await updateSeriesOccurrencesFor(USER, {
       eventId: EVENT,
@@ -489,6 +497,53 @@ describe('"All in series" on a series with several times a day', () => {
       ].join(' '),
     )
     expect(fill!.params).toEqual(expect.arrayContaining(['UTC', MONDAY, 0, evening.slot]))
+  })
+  it('drops the own title of the edited time, and of each day that has the same one', async () => {
+    const legs = { weekday: MONDAY, title: 'Legs' }
+    const day = { weekday: MONDAY, slot: 1, title: 'Evening', description: 'Slow' }
+    const late = { weekday: WEDNESDAY, slot: 1, title: 'Late' }
+    stores({
+      series: { day_variants: [legs, day, late] },
+      edited: { start_at: '2026-01-05 18:00:00+00', end_at: '2026-01-05 18:30:00+00' },
+    })
+
+    await updateSeriesOccurrencesFor(USER, { eventId: EVENT, fields: { title: 'Mobility' } })
+
+    const untitled = { slot: 1, startMinutes: SIX_PM, durationMin: LENGTH }
+    expect(writtenJson('slots')).toEqual([untitled])
+    expect(writtenJson('day_variants')).toEqual([
+      legs,
+      { weekday: MONDAY, slot: 1, description: 'Slow' },
+      late,
+    ])
+  })
+
+  it('names a row kept from a removed time in a series with one time a day again', async () => {
+    stores({
+      series: { slots: [], day_variants: [{ weekday: WEDNESDAY, title: 'Legs' }] },
+      edited: { series_slot: 7 },
+    })
+
+    await updateSeriesOccurrencesFor(USER, { eventId: EVENT, fields: { title: 'Mobility' } })
+
+    // Only the series' own time on a Wednesday keeps "Legs", not every Wednesday row.
+    const own = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    expect(sent('update "events"')[0]!.sql).toContain(
+      `"title" = CASE WHEN (${own} and "events"."series_slot" = ?) THEN "events"."title" ELSE ? END`,
+    )
+  })
+
+  it('changes no title a row kept from a removed time stands beside', async () => {
+    stores({
+      series: { day_variants: [{ weekday: WEDNESDAY, title: 'Legs' }] },
+      edited: { series_slot: 7 },
+    })
+
+    await updateSeriesOccurrencesFor(USER, { eventId: EVENT, fields: { title: 'Mobility' } })
+
+    const [write] = sent('update "event_series"')
+    expect(write!.sql).toContain('"title" = ?')
+    expect(write!.sql.split(' where ')[0]).not.toMatch(/"slots" =|"day_variants" =/)
   })
 })
 

@@ -7,6 +7,7 @@ import {
   slotClash,
   slotRunsOn,
   slotsOnRuleDays,
+  titleDropped,
   variantAt,
   type SlotRule,
 } from '@/lib/series-slots'
@@ -145,5 +146,61 @@ describe('nextSlotNumber', () => {
     expect(nextSlotNumber([])).toBe(1)
     expect(nextSlotNumber([0])).toBe(1)
     expect(nextSlotNumber([1, 4, 2])).toBe(5)
+  })
+})
+
+describe('titleDropped', () => {
+  const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
+  const evening = { slot: 1, startMinutes: SIX_PM, durationMin: 30, title: 'Evening' }
+  const lunch = { slot: 2, startMinutes: NOON, durationMin: 30, title: 'Lunch' }
+  const untitled = { slot: 1, startMinutes: SIX_PM, durationMin: 30 }
+
+  it('is null for a time with no title of its own', () => {
+    const series = rule({ slots: [lunch], dayVariants: [{ weekday: MONDAY, title: 'Legs' }] })
+    expect(titleDropped(series, { weekday: WEDNESDAY, slot: 0 })).toBeNull()
+    expect(titleDropped(series, { weekday: MONDAY, slot: 9 })).toBeNull()
+  })
+
+  it('takes a time’s title off that time alone, on every day', () => {
+    const series = rule({ slots: [evening, lunch] })
+    expect(titleDropped(series, { weekday: MONDAY, slot: 1 })).toEqual({
+      weekdays: EVERY_DAY,
+      slots: [untitled, lunch],
+      dayVariants: [],
+    })
+  })
+
+  it('takes a day’s title off each day of the series’ own time that has the same one', () => {
+    const dayVariants = [
+      { weekday: MONDAY, title: 'Legs', startMinutes: NOON },
+      { weekday: MONDAY, slot: 2, title: 'Legs' },
+      { weekday: WEDNESDAY, title: 'Legs' },
+      { weekday: 5, title: 'Arms' },
+    ]
+    const series = rule({ weekdays: [MONDAY, WEDNESDAY, 5], slots: [lunch], dayVariants })
+    expect(titleDropped(series, { weekday: MONDAY, slot: 0 })).toEqual({
+      weekdays: [MONDAY, WEDNESDAY],
+      slots: [lunch],
+      dayVariants: [
+        { weekday: MONDAY, startMinutes: NOON },
+        { weekday: MONDAY, slot: 2, title: 'Legs' },
+        { weekday: 5, title: 'Arms' },
+      ],
+    })
+  })
+
+  it('leaves the time’s title on its other days when the edited day had another', () => {
+    const slot = { ...evening, weekdays: [MONDAY, WEDNESDAY] as [number, ...number[]] }
+    const series = rule({
+      freq: 'daily',
+      weekdays: null,
+      slots: [slot],
+      dayVariants: [{ weekday: MONDAY, slot: 1, title: 'Late' }],
+    })
+    expect(titleDropped(series, { weekday: MONDAY, slot: 1 })).toEqual({
+      weekdays: [MONDAY],
+      slots: [{ ...untitled, weekdays: [MONDAY, WEDNESDAY] }],
+      dayVariants: [{ weekday: WEDNESDAY, slot: 1, title: 'Evening' }],
+    })
   })
 })

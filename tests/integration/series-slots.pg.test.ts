@@ -427,9 +427,10 @@ describe('editing one event of a series with two times a day', () => {
   })
 
   it('"All in series" leaves a new title off the time that has its own', async () => {
-    const { id, edited } = await seedTwo()
+    const { id } = await seedTwo()
+    const morning = (await rowsOf(id)).find((row) => row.seriesSlot === 0)!
 
-    await updateSeriesOccurrencesFor(OWNER, { eventId: edited.id, fields: { title: 'Yoga' } })
+    await updateSeriesOccurrencesFor(OWNER, { eventId: morning.id, fields: { title: 'Yoga' } })
 
     expect(shape(await rowsOf(id))).toEqual([
       `${MONDAY} ${SIX_PM} #1 Evening`,
@@ -437,6 +438,59 @@ describe('editing one event of a series with two times a day', () => {
       `${WEDNESDAY} ${SIX_PM} #1 Evening`,
       `${WEDNESDAY} ${NINE} #0 Yoga`,
     ])
+    expect(await storedSeries(id)).toMatchObject({ slots: [evening] })
+  })
+
+  it('"All in series" from a time with its own title renames that time too, not another', async () => {
+    const { id, edited } = await seedTwo()
+    const noon = { slot: 2, startMinutes: NOON, durationMin: LENGTH, title: 'Lunch' }
+    expect(await save(id, { slots: [evening, noon] })).toEqual({})
+
+    await updateSeriesOccurrencesFor(OWNER, { eventId: edited.id, fields: { title: 'Yoga' } })
+
+    const renamed = (title: string): string[] => [
+      `${MONDAY} ${SIX_PM} #1 ${title}`,
+      `${MONDAY} ${NINE} #0 ${title}`,
+      `${MONDAY} ${NOON} #2 Lunch`,
+      `${WEDNESDAY} ${SIX_PM} #1 ${title}`,
+      `${WEDNESDAY} ${NINE} #0 ${title}`,
+      `${WEDNESDAY} ${NOON} #2 Lunch`,
+    ]
+    expect(shape(await rowsOf(id))).toEqual(renamed('Yoga'))
+    expect(await storedSeries(id)).toEqual({
+      slots: [{ slot: 1, startMinutes: SIX_PM, durationMin: LENGTH }, noon],
+      dayVariants: [],
+    })
+    // The time follows the series from now on.
+    expect(await save(id, { title: 'Mobility' })).toEqual({})
+    expect(shape(await rowsOf(id))).toEqual(renamed('Mobility'))
+  })
+
+  it('"All in series" from a day’s own title of a time leaves the time’s title on its other days', async () => {
+    const { id, edited } = await seedTwo()
+    await updateSeriesDayFor(OWNER, { eventId: edited.id, title: 'Late' })
+
+    await updateSeriesOccurrencesFor(OWNER, {
+      ...movedBy(edited, HOUR),
+      fields: { title: 'Yoga' },
+    })
+
+    const expected = [
+      `${MONDAY} ${SIX_PM + HOUR} #1 Yoga`,
+      `${MONDAY} ${NINE + HOUR} #0 Yoga`,
+      `${WEDNESDAY} ${SIX_PM + HOUR} #1 Evening`,
+      `${WEDNESDAY} ${NINE + HOUR} #0 Yoga`,
+    ]
+    expect(shape(await rowsOf(id))).toEqual(expected)
+    expect(await storedSeries(id)).toEqual({
+      slots: [{ slot: 1, startMinutes: SIX_PM + HOUR, durationMin: LENGTH }],
+      dayVariants: [{ weekday: WEDNESDAY, slot: 1, title: 'Evening' }],
+    })
+    // Generated again from the stored rule, every row reads the same.
+    await db.delete(events).where(eq(events.seriesId, id))
+    await db.update(eventSeries).set({ generatedThrough: null }).where(eq(eventSeries.id, id))
+    await generateEvents(OWNER)
+    expect(shape(await rowsOf(id))).toEqual(expected)
   })
 
   it('"Every <Weekday>" moves and names that weekday’s edited time alone', async () => {

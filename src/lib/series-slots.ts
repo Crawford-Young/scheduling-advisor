@@ -1,4 +1,10 @@
-import { BASE_SLOT, MAX_WEEKDAY, MIN_WEEKDAY, type SeriesSlot } from '@/lib/schemas/series-variants'
+import {
+  BASE_SLOT,
+  MAX_WEEKDAY,
+  MIN_WEEKDAY,
+  type DayVariant,
+  type SeriesSlot,
+} from '@/lib/schemas/series-variants'
 
 // Several times a day in one series (cybond-specs#58). A series' own start and
 // length are slot 0; `event_series.slots` holds the others, each numbered. A
@@ -132,6 +138,61 @@ export function ownsAField(variant: object): boolean {
   return Object.entries(variant).some(
     ([key, value]) => key !== 'weekday' && key !== 'slot' && value !== undefined,
   )
+}
+
+/** A series once one of its times has given up a title of its own. */
+export interface TitleDropped {
+  /** The weekdays, on the rule or not, whose sessions of that time had the title. */
+  readonly weekdays: readonly number[]
+  readonly slots: readonly SeriesSlot[]
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/**
+ * `series` without the title one time has of its own on `weekday`, on every
+ * weekday where that time has the same one, so it follows the series' title
+ * there. A weekday where the time is called something else keeps that: where it
+ * was the time's own title, which goes with the edited day's, the weekday takes
+ * it as its own. Null when the time has no title of its own on `weekday`.
+ */
+export function titleDropped(
+  series: WeekdayRule & {
+    readonly slots: readonly SeriesSlot[]
+    readonly dayVariants: readonly DayVariant[]
+  },
+  { weekday, slot }: Required<VariantKey>,
+): TitleDropped | null {
+  const time = series.slots.find((entry) => entry.slot === slot)
+  const titleOn = (day: number): string | undefined =>
+    variantAt(series.dayVariants, day, slot)?.title ?? time?.title
+  const own = titleOn(weekday)
+  if (own === undefined) return null
+  const weekdays = ALL_WEEKDAYS.filter((day) => titleOn(day) === own)
+  const others = series.dayVariants.filter((variant) => (variant.slot ?? BASE_SLOT) !== slot)
+  const ofTime = ALL_WEEKDAYS.flatMap((day) => {
+    const variant: DayVariant = {
+      ...(variantAt(series.dayVariants, day, slot) ?? {
+        weekday: day,
+        ...(slot === BASE_SLOT ? {} : { slot }),
+      }),
+    }
+    const runs = time !== undefined && slotRunsOn(time, day) && ruleWeekdays(series).includes(day)
+    if (weekdays.includes(day)) delete variant.title
+    else if (runs) variant.title = titleOn(day)
+    return ownsAField(variant) ? [variant] : []
+  })
+  return {
+    weekdays,
+    slots: series.slots.map((entry) => {
+      if (entry.slot !== slot) return entry
+      const untitled: SeriesSlot = { ...entry }
+      delete untitled.title
+      return untitled
+    }),
+    dayVariants: [...others, ...ofTime].sort(
+      (a, b) => a.weekday - b.weekday || (a.slot ?? BASE_SLOT) - (b.slot ?? BASE_SLOT),
+    ),
+  }
 }
 
 /** When one time of the day starts and how long it is. */

@@ -457,7 +457,7 @@ describe('updateSeriesOccurrencesFor on a row whose end a spring-forward gap swa
 })
 
 describe('updateSeriesOccurrencesFor with day variants — fields', () => {
-  it('names every weekday that keeps its own title, and reads each weekday at its own slot', async () => {
+  it('drops the edited weekday’s own title, and reads each weekday at its own slot', async () => {
     reads([
       { weekday: MONDAY, title: 'Legs', startMinutes: 600 },
       { weekday: WEDNESDAY, title: 'Arms', startMinutes: 570 },
@@ -472,7 +472,7 @@ describe('updateSeriesOccurrencesFor with day variants — fields', () => {
 
     const set = occurrenceSet()
     expect(render(set.title)).toBe(
-      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title WHEN 3::int THEN events.title ELSE Training END',
+      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title ELSE Training END',
     )
     expect(render(set.startAt)).toContain(
       'WHEN 1::int THEN 600::int WHEN 3::int THEN 570::int ELSE 540::int END',
@@ -482,9 +482,24 @@ describe('updateSeriesOccurrencesFor with day variants — fields', () => {
       startMinutes: 600,
       dayVariants: [
         { weekday: MONDAY, title: 'Legs', startMinutes: 660 },
-        { weekday: WEDNESDAY, title: 'Arms', startMinutes: 630 },
+        { weekday: WEDNESDAY, startMinutes: 630 },
       ],
     })
+  })
+
+  it('names every weekday that keeps its own title when the edited one has none', async () => {
+    const own = [
+      { weekday: MONDAY, title: 'Legs' },
+      { weekday: 5, title: 'Arms' },
+    ]
+    reads(own, { weekdays: [MONDAY, WEDNESDAY, 5] })
+
+    await updateSeriesOccurrencesFor(USER, { eventId: EVENT_ID, fields: { title: 'Training' } })
+
+    expect(render(occurrenceSet().title)).toBe(
+      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title WHEN 5::int THEN events.title ELSE Training END',
+    )
+    expect(seriesSet()).not.toHaveProperty('dayVariants')
   })
 
   it("keeps a weekday's own title and details on its rows; the series takes the new ones", async () => {

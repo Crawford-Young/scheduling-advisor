@@ -43,7 +43,13 @@ import {
   zonedWallClock,
 } from '@/lib/series-generation'
 import { shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
-import { daySlots, slotClash, variantAt, type StartAndLength } from '@/lib/series-slots'
+import {
+  daySlots,
+  slotClash,
+  titleDropped,
+  variantAt,
+  type StartAndLength,
+} from '@/lib/series-slots'
 import {
   isStricter,
   sharingCut,
@@ -438,36 +444,58 @@ function variantsUnshared(
 }
 
 // `fields` as the occurrences take them (cybond-specs#46): on a weekday whose
-// variant names its own title, description or details, the row keeps its own.
-// `sharing` is what `sharingFill` gives each row, its details list included.
+// variant names its own title, description or details, the row keeps its own;
+// but the `edited` time takes the title where it gives its own up
+// (`titleDropped`). `sharing` is what `sharingFill` gives each row, its
+// details list included.
 const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
+
+/** The edited row's time, and the weekdays it gives its own title up on. */
+interface EditedTime {
+  readonly slot: number
+  readonly renamedOn: readonly number[]
+}
 
 function occurrenceFill(
   fields: SeriesOccurrenceFields,
   zone: string,
   series: SeriesTimes,
   sharing: PgUpdateSetSource<typeof events>,
+  edited: EditedTime,
 ): PgUpdateSetSource<typeof events> {
   const fill: PgUpdateSetSource<typeof events> = { ...fields, ...sharing }
   for (const key of VARIANT_FILL_KEYS) {
     const value = fill[key]
-    const owners = series.dayVariants.filter((variant) => variant[key] !== undefined)
+    const givesUp = ({ weekday, slot = BASE_SLOT }: DayVariant): boolean =>
+      key === 'title' && slot === edited.slot && edited.renamedOn.includes(weekday)
+    const owners = series.dayVariants.filter(
+      (variant) => variant[key] !== undefined && !givesUp(variant),
+    )
     const named = key === 'title' ? series.slots.filter(({ title }) => title !== undefined) : []
     if (value === undefined || owners.length + named.length === 0) continue
     const given = Array.isArray(value) ? jsonbSql(value) : sql`${value}`
     const joined = (whens: readonly SQL[]): SQL => whens.reduce((all, when) => sql`${all}${when}`)
-    if (series.slots.length === 0) {
+    // A row kept from a removed time is no other time's, so it takes them.
+    if (series.slots.length === 0 && edited.slot === BASE_SLOT) {
       const whens = owners.map(({ weekday }) => sql` WHEN ${weekday}::int THEN ${events[key]}`)
       fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${joined(whens)} ELSE ${given} END`
       continue
     }
     // Several times a day (cybond-specs#58): the variant of the row's own
-    // time, or that time's own title, is what keeps it.
+    // time, or that time's own title, is what keeps it. The edited time comes
+    // first, so its own title keeps a row on its other weekdays alone.
     const kept = [
       ...owners.map(({ weekday, slot = BASE_SLOT }) => atWeekdaySlot(zone, { weekday, slot })),
       ...named.map(({ slot }) => eq(events.seriesSlot, slot)),
     ]
-    const whens = kept.map((own) => sql` WHEN ${own} THEN ${events[key]}`)
+    const taken =
+      key === 'title'
+        ? edited.renamedOn.map((weekday) => atWeekdaySlot(zone, { weekday, slot: edited.slot }))
+        : []
+    const whens = [
+      ...taken.map((own) => sql` WHEN ${own} THEN ${given}`),
+      ...kept.map((own) => sql` WHEN ${own} THEN ${events[key]}`),
+    ]
     fill[key] = sql`CASE${joined(whens)} ELSE ${given} END`
   }
   return fill
@@ -733,7 +761,9 @@ async function goneAnswer(
  * With day variants (cybond-specs#46) each row is read at its own weekday's
  * slot, every variant's start moves with the series' (`shiftVariantRule`), a
  * length change clears the variants' lengths, a title, description or details
- * leaves the rows of a weekday whose variant names its own, and a move is
+ * leaves the rows of a weekday whose variant names its own, except that a title
+ * reaches the edited row's own time, which gives its own title up on every
+ * weekday that has the same one (`titleDropped`, cybond-specs#58), and a move is
  * refused before anything is written: to another day
  * (`SERIES_VARIANT_DAYS_ERROR`), or, the edited row staying on its day, one
  * that would take another weekday's own start, or the series', past midnight
@@ -874,6 +904,7 @@ export async function updateSeriesOccurrencesFor(
   let time: TimeValues = {}
   let rule: PgUpdateSetSource<typeof eventSeries> = {}
   let ruleVariants: readonly DayVariant[] = series.dayVariants
+  let ruleSlots = series.slots
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
@@ -1010,7 +1041,10 @@ export async function updateSeriesOccurrencesFor(
       if (allowFixed === true && fields.fixed !== false && !series.fixed) {
         time = heldOnOtherFixed(time, eventId, fields.remindMinutesBefore)
       }
-      if ('dayVariants' in rulePatch) ruleVariants = rulePatch.dayVariants
+      if ('dayVariants' in rulePatch) {
+        ruleVariants = rulePatch.dayVariants
+        ruleSlots = rulePatch.slots
+      }
       rule = {
         ...rulePatch,
         // The series' first start and its high-water mark move with the
@@ -1108,11 +1142,21 @@ export async function updateSeriesOccurrencesFor(
       ? {}
       : { details: fields.details.filter(({ id }) => !keptIds.includes(id)) }),
   })
-  // Over the variants a new time or length has already rewritten.
-  const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
+  // A new title reaches the edited row's time even where it has one of its own
+  // (cybond-specs#58), so the row the person renamed takes the name.
+  const dropped =
+    fields.title === undefined || edited.startAt === null
+      ? null
+      : titleDropped(
+          { ...series, slots: ruleSlots, dayVariants: ruleVariants },
+          { weekday: wallClockDay(zone, edited.startAt).weekday, slot: edited.seriesSlot },
+        )
+  // Over the variants a new time, length or title has already rewritten.
+  const newVariants = dropped?.dayVariants ?? ruleVariants
+  const unshared = cut === null ? null : variantsUnshared(newVariants, cut.blockIds)
   const variantsOut = variantsWrite(
     series.dayVariants,
-    dayVariants ?? ('dayVariants' in rule ? ruleVariants : undefined),
+    unshared ?? (newVariants === series.dayVariants ? undefined : newVariants),
   )
   // The rule as read, and the sharing where this save opens it: the rows below
   // are compared with the series as read.
@@ -1128,6 +1172,7 @@ export async function updateSeriesOccurrencesFor(
         zone,
         series,
         sharingFill(fields, eventId, seriesSharing, keptIds, lists),
+        { slot: edited.seriesSlot, renamedOn: dropped?.weekdays ?? [] },
       ),
       ...time,
       ...rearm,
@@ -1140,6 +1185,7 @@ export async function updateSeriesOccurrencesFor(
     ...fields,
     ...(lists === undefined ? {} : { details: lists.series }),
     ...rule,
+    ...(dropped === null ? {} : { slots: [...dropped.slots] }),
     ...variantsOut.set,
   }
   // Sharing set through a merged series is marked on its merge, last in the batch (cybond-specs#57).
