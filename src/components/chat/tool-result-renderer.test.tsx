@@ -425,6 +425,7 @@ describe('ToolResultRenderer', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Run daily reason: wrong time',
+      reason: 'wrong time',
     })
   })
 
@@ -447,6 +448,7 @@ describe('ToolResultRenderer', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Move the standup · 2027-01-05 · 10:00 · One hour later',
+      reason: '',
     })
   })
 

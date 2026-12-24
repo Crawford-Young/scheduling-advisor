@@ -2,10 +2,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import type { OwnerGoal, OwnerGoals, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 
-vi.mock('@/server/queries/goals', () => ({ getGoals: vi.fn(), getMeasureList: vi.fn() }))
+vi.mock('@/server/queries/goals', () => ({
+  getEntriesLoggedSince: vi.fn(),
+  getGoals: vi.fn(),
+  getMeasureList: vi.fn(),
+  getUnitPrefs: vi.fn(),
+}))
 
-import { getGoals, getMeasureList } from '@/server/queries/goals'
-import { MAX_CY_GOALS, getCyGoals, getCyMeasure } from './cy-goals'
+import {
+  getEntriesLoggedSince,
+  getGoals,
+  getMeasureList,
+  getUnitPrefs,
+} from '@/server/queries/goals'
+import { MAX_CY_GOALS, getCyEntriesSince, getCyGoals, getCyMeasure } from './cy-goals'
 
 const TODAY = '2027-02-15'
 
@@ -290,5 +300,28 @@ describe('getCyMeasure', () => {
   it('is null when signed out: the session-bound list is empty', async () => {
     vi.mocked(getMeasureList).mockResolvedValue([])
     await expect(getCyMeasure(OWN_ID)).resolves.toBeNull()
+  })
+})
+
+describe('getCyEntriesSince', () => {
+  const SINCE = new Date('2027-02-15T12:00:00Z')
+
+  it('words each amount in the caller’s own units', async () => {
+    const entry = { measureId: 'm1', measureName: 'Body weight', value: 80, localDate: TODAY }
+    vi.mocked(getEntriesLoggedSince).mockResolvedValue([
+      { ...entry, dimension: 'mass', freeUnit: null },
+    ])
+    vi.mocked(getUnitPrefs).mockResolvedValue({ ...DEFAULT_UNIT_PREFS, massUnit: 'kg' })
+
+    expect(await getCyEntriesSince(SINCE)).toEqual([{ ...entry, amount: '80.0 kg' }])
+    expect(getEntriesLoggedSince).toHaveBeenCalledWith(SINCE)
+  })
+
+  it('reads no units when nothing was logged', async () => {
+    vi.mocked(getEntriesLoggedSince).mockResolvedValue([])
+    vi.mocked(getUnitPrefs).mockClear()
+
+    expect(await getCyEntriesSince(SINCE)).toEqual([])
+    expect(getUnitPrefs).not.toHaveBeenCalled()
   })
 })

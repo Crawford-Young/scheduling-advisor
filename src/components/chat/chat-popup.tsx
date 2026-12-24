@@ -6,12 +6,14 @@ import {
   Button,
   ChatFab,
   ChatPanel,
+  Spinner,
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
+import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import { CyAvatar } from '@/components/chat/cy-avatar'
@@ -21,9 +23,14 @@ import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
-import { writePendingProposals } from '@/lib/chat/pending-proposals'
+import { openSavesSettled } from '@/lib/chat/open-saves'
+import { saveComposerDraft } from '@/lib/chat/composer-draft'
+import { clearPendingProposals, writePendingProposals } from '@/lib/chat/pending-proposals'
 import { setChatOpen } from '@/lib/chat/chat-open'
-import type { EventProposal } from '@/components/chat/tool-result-renderer'
+import {
+  CONVERSATION_DELETED_EVENT,
+  type ConversationDeletedDetail,
+} from '@/lib/chat/conversation-deleted'
 import {
   createConversation,
   getConversationMessagesAction,
@@ -39,6 +46,8 @@ import type { SignupDeal } from '@/lib/signup-deal'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { isTabHidden } from '@/lib/chat/tab-hidden'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { openCards } from '@/lib/chat/open-cards'
+import { reportError } from '@/lib/report-error'
 
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
@@ -80,6 +89,15 @@ const PANEL_CLOSE_CLASS = cn(
   '[&>div:first-child>div:last-child>button:last-child]:after:-translate-y-1/2',
   "[&>div:first-child>div:last-child>button:last-child]:after:content-['']",
 )
+const EXPANDING_NOTE = 'Opening the full chat…'
+const EXPAND_FAILED = "The full chat didn't open. Try again."
+
+/** The panel's composer; null while it loads, or when there are no tokens left. */
+function composerIn(panel: HTMLElement | null): HTMLTextAreaElement | null {
+  return (
+    panel?.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ?? null
+  )
+}
 
 interface PopupConversation {
   readonly id: string
@@ -93,6 +111,10 @@ interface OpenChatEventDetail {
 export interface ChatPopupProps {
   /** The active signup deal for the out-of-tokens note (cybond-specs#21). */
   readonly signupDeal?: SignupDeal | null
+}
+
+interface CreatedConversation {
+  readonly id: string
 }
 
 export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX.Element | null {
@@ -110,9 +132,9 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // #899, #872: the latest conversation's reply was still being generated
   // when the panel loaded (a reload mid-reply, cybond-specs#48).
   const [awaitingReply, setAwaitingReply] = React.useState(false)
-  // Unresolved proposals keyed by toolCallId — a ref (no re-render needed; read
-  // only at expand time to hand off to /chat via sessionStorage).
-  const pendingProposalsRef = React.useRef<Map<string, EventProposal>>(new Map())
+  // The page was /chat while the panel stayed open: this chat may have gone on
+  // there, so its messages are read again before they are shown.
+  const [visitedChat, setVisitedChat] = React.useState(false)
   const { fabStyle, panelStyle, handlers: fabHandlers, consumeDrag } = useFabPosition()
   const fabWrapperRef = React.useRef<HTMLDivElement>(null)
   const wasOpenRef = React.useRef(false)
@@ -134,14 +156,22 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   React.useEffect(() => {
     isPhoneRef.current = isPhone
   }, [isPhone])
+  // Set for the one remount that follows a delete while the person is outside
+  // the panel, which must not pull focus away from where they are.
+  const keepFocusRef = React.useRef(false)
   React.useEffect(() => {
+    const keepFocus = keepFocusRef.current
+    if (!isLoading) keepFocusRef.current = false
     if (isOpen) {
       wasOpenRef.current = true
-      if (isLoading) return
+      if (isLoading || keepFocus) return
       const panel = document.getElementById(PANEL_ID)
-      const composer = panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`)
-      if (composer) composer.focus()
-      else if (!panel?.contains(document.activeElement)) {
+      const composer = composerIn(panel)
+      if (composer) {
+        composer.focus()
+        // A draft carried over goes on where it stopped.
+        composer.setSelectionRange(composer.value.length, composer.value.length)
+      } else if (!panel?.contains(document.activeElement)) {
         panel?.querySelector<HTMLElement>(`button[aria-label="${CLOSE_LABEL}"]`)?.focus()
       }
       return
@@ -171,10 +201,13 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   const surfaceSeedRef = React.useRef<{ readonly key: number; readonly balance: number } | null>(
     null,
   )
+  // Deleted since this page loaded: a read made before the delete may still land.
+  const deletedIdsRef = React.useRef(new Set<string>())
   const loadLatest = React.useCallback(async () => {
     loadTokenRef.current += 1
     const token = loadTokenRef.current
     setIsLoading(true)
+    setVisitedChat(false)
     try {
       const [latest, balance] = await Promise.all([
         getLatestConversation(),
@@ -194,9 +227,11 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         if (seeded && seeded.balance < MIN_TOKEN_BALANCE) setSurfaceKey((key) => key + 1)
         return
       }
-      if (latest) {
-        const latestMessages = await getConversationMessagesAction(latest.id)
-        if (token !== loadTokenRef.current) return
+      const latestMessages = latest ? await getConversationMessagesAction(latest.id) : []
+      if (token !== loadTokenRef.current) return
+      if (latest && !deletedIdsRef.current.has(latest.id)) {
+        // A hand-off /chat never took. This tab still knows which cards are open.
+        clearPendingProposals(latest.id)
         setConversation(latest)
         setMessages(latestMessages)
         setModel(normalizeTier(latest.model))
@@ -224,7 +259,15 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // fails waits for the next. Closing the panel, a New chat or a /chat route
   // (where the popup renders nothing and /chat polls itself) stops it.
   const onChatRoute = pathname.startsWith(CHAT_ROUTE_PREFIX)
-  const surfaceMounted = isOpen && !isLoading && !onChatRoute
+  if (onChatRoute && isOpen && conversation !== null && !visitedChat) setVisitedChat(true)
+  const isStale = visitedChat && !onChatRoute
+  React.useEffect(() => {
+    if (!isOpen || !isStale) return
+    keepFocusRef.current = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the read itself
+    void loadLatest()
+  }, [isOpen, isStale, loadLatest])
+  const surfaceMounted = isOpen && !isLoading && !onChatRoute && !isStale
   React.useEffect(() => {
     if (!surfaceMounted) {
       surfaceSeedRef.current = null
@@ -233,6 +276,12 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     if (surfaceSeedRef.current?.key === surfaceKey) return
     surfaceSeedRef.current = { key: surfaceKey, balance: tokenBalance }
   }, [surfaceMounted, surfaceKey, tokenBalance])
+  // The event cards the mounted surface has drawn.
+  const drawnCardsRef = React.useRef(new Set<string>())
+  React.useEffect(() => {
+    const drawn = drawnCardsRef.current
+    return () => drawn.clear()
+  }, [surfaceMounted, surfaceKey])
   const pendingConversationId =
     awaitingReply && isOpen && !onChatRoute ? conversation?.id : undefined
   React.useEffect(() => {
@@ -296,11 +345,27 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     return () => window.removeEventListener('open-chat', handleOpenChat)
   }, [openPanel])
 
-  const ensureConversation = React.useCallback(async () => {
-    const created = await createConversation('general', model)
-    setConversation({ id: created.id, title: null })
-    return created
-  }, [model])
+  // One creation at a time: a first send and an Expand share it. New chat and a
+  // load move the token on, and a chat created before that is not shown.
+  const creatingRef = React.useRef<{
+    readonly token: number
+    readonly created: ReturnType<typeof createConversation>
+  } | null>(null)
+  const ensureConversation = React.useCallback(async (): Promise<CreatedConversation> => {
+    if (conversation) return conversation
+    const token = loadTokenRef.current
+    const running = creatingRef.current
+    if (running?.token === token) return running.created
+    const creating = { token, created: createConversation('general', model) }
+    creatingRef.current = creating
+    try {
+      const { id } = await creating.created
+      if (token === loadTokenRef.current) setConversation({ id, title: null })
+      return { id }
+    } finally {
+      if (creatingRef.current === creating) creatingRef.current = null
+    }
+  }, [conversation, model])
 
   // A title only exists for a created conversation; the surface reports it
   // after the first exchange, so the header and the surface both see it.
@@ -308,35 +373,98 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     setConversation((current) => (current ? { ...current, title } : current))
   }, [])
 
-  function handleNewChat(): void {
+  // The empty new chat, its composer holding `draft` when one is given.
+  const resetToNewChat = React.useCallback((draft?: string): void => {
     // Cancel a latest-conversation load still in flight (#179).
     loadTokenRef.current += 1
     setIsLoading(false)
     setConversation(null)
     setMessages([])
     setAwaitingReply(false)
-    setPrefill(undefined)
+    setPrefill(draft)
     // A New chat abandons any pending proposal from the prior conversation.
-    pendingProposalsRef.current = new Map()
     setSurfaceKey((key) => key + 1)
+  }, [])
+
+  function handleNewChat(): void {
+    resetToNewChat()
   }
+
+  // A deleted conversation refuses the next send (403), so a popup showing it
+  // moves on to a new chat, taking what was typed with it.
+  const shownConversationId = conversation?.id
+  React.useEffect(() => {
+    function handleDeleted(event: Event): void {
+      const { conversationId } = (event as CustomEvent<ConversationDeletedDetail>).detail
+      deletedIdsRef.current.add(conversationId)
+      if (conversationId !== shownConversationId) return
+      const panel = document.getElementById(PANEL_ID)
+      const composer = composerIn(panel)
+      // Someone typing in the panel goes on typing, and a panel still loading
+      // takes focus once it shows, as after any load.
+      keepFocusRef.current = !isLoading && !panel?.contains(document.activeElement)
+      // With no composer yet, what the panel was opened with still stands.
+      resetToNewChat(composer ? composer.value || undefined : prefill)
+    }
+    window.addEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
+    return () => window.removeEventListener(CONVERSATION_DELETED_EVENT, handleDeleted)
+  }, [shownConversationId, isLoading, prefill, resetToNewChat])
+
+  // The Expand on its way, if any: it can wait for a card's save. Closing the
+  // popup, another chat in it, another page or unmounting calls it off.
+  const expandRef = React.useRef<symbol | null>(null)
+  const [isExpanding, setIsExpanding] = React.useState(false)
+  const [expandFailed, setExpandFailed] = React.useState(false)
+  const endExpand = React.useCallback((): void => {
+    expandRef.current = null
+    setIsExpanding(false)
+    setExpandFailed(false)
+  }, [])
+  React.useEffect(() => endExpand, [isOpen, surfaceKey, pathname, endExpand])
 
   async function handleExpand(): Promise<void> {
-    const id = conversation?.id ?? (await createConversation('general', model)).id
-    // Hand the still-unresolved proposals off to /chat before navigating; the
-    // reloaded conversation is text-only, so /chat re-renders these as cards.
-    writePendingProposals(id, [...pendingProposalsRef.current.values()])
-    setIsOpen(false)
-    router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
+    if (expandRef.current !== null) return
+    const expand = Symbol('expand')
+    expandRef.current = expand
+    setIsExpanding(true)
+    setExpandFailed(false)
+    try {
+      const id = (await ensureConversation()).id
+      // A card carried while its save is open could be confirmed a second time.
+      await openSavesSettled(id)
+      if (expandRef.current !== expand) return
+      // What is on screen, and no more: an unfinished card drawn on an earlier
+      // visit is not shown. /chat may load as a new page, which starts without
+      // this tab's record, so the cards go through the storage.
+      writePendingProposals(
+        id,
+        openCards(id).filter(
+          (card) => !card.unfinished || drawnCardsRef.current.has(card.toolCallId),
+        ),
+      )
+      // Its surface keeps no text for a conversation created just now.
+      const composer = composerIn(document.getElementById(PANEL_ID))
+      if (composer) saveComposerDraft(id, composer.value)
+      setIsOpen(false)
+      router.push(`${CHAT_ROUTE_PREFIX}/${id}`)
+      endExpand()
+    } catch (error) {
+      if (!noticeActionError(error)) reportError(error)
+      if (expandRef.current !== expand) return
+      endExpand()
+      setExpandFailed(true)
+    }
   }
 
-  function handleEventProposed(proposal: EventProposal): void {
-    pendingProposalsRef.current.set(proposal.toolCallId, proposal)
-  }
-
-  function handleEventResolved(toolCallId: string): void {
-    pendingProposalsRef.current.delete(toolCallId)
-  }
+  // The prefill is used once: the next surface must not start with it again. An
+  // older note about Expand is not about this send.
+  const handleSent = React.useCallback((): void => {
+    setPrefill(undefined)
+    setExpandFailed(false)
+  }, [])
+  const handleEventProposed = React.useCallback(({ toolCallId }: EventProposal): void => {
+    drawnCardsRef.current.add(toolCallId)
+  }, [])
 
   function handleModelChange(tier: ModelTier): void {
     setModel(tier)
@@ -444,34 +572,53 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
               variant="ghost"
               size="icon"
               aria-label={EXPAND_LABEL}
+              // aria-disabled, not disabled: a natively disabled button drops its focus.
+              aria-busy={isExpanding || undefined}
+              aria-disabled={isExpanding || undefined}
               onClick={() => void handleExpand()}
-              className={HEADER_ICON_BUTTON_CLASS}
+              className={cn(HEADER_ICON_BUTTON_CLASS, 'aria-disabled:cursor-not-allowed')}
             >
-              <Maximize2 className="h-4 w-4" aria-hidden="true" />
+              {isExpanding ? (
+                <Spinner size="sm" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+              )}
             </Button>
           </IconTooltip>
+          <span role="status" className="sr-only">
+            {isExpanding ? EXPANDING_NOTE : ''}
+          </span>
         </>
       }
     >
-      {isLoading ? (
-        <ChatPopupSkeleton />
-      ) : (
-        <ChatSurface
-          key={surfaceKey}
-          conversation={conversation}
-          initialMessages={messages}
-          initialTokenBalance={tokenBalance}
-          prefill={prefill}
-          onEnsureConversation={ensureConversation}
-          onEventProposed={handleEventProposed}
-          onEventResolved={handleEventResolved}
-          onTitleGenerated={handleTitleGenerated}
-          inlineDayPreview
-          showStarters
-          signupDeal={signupDeal}
-          awaitingReply={awaitingReply}
-        />
-      )}
+      <div className="flex h-full min-h-0 flex-col">
+        {expandFailed && (
+          <p role="alert" className="text-destructive-text px-4 py-2 text-sm">
+            {EXPAND_FAILED}
+          </p>
+        )}
+        <div className="min-h-0 flex-1">
+          {isLoading || isStale ? (
+            <ChatPopupSkeleton />
+          ) : (
+            <ChatSurface
+              key={surfaceKey}
+              conversation={conversation}
+              initialMessages={messages}
+              initialTokenBalance={tokenBalance}
+              prefill={prefill}
+              onEnsureConversation={ensureConversation}
+              onPrefillSent={handleSent}
+              onEventProposed={handleEventProposed}
+              onTitleGenerated={handleTitleGenerated}
+              inlineDayPreview
+              showStarters
+              signupDeal={signupDeal}
+              awaitingReply={awaitingReply}
+            />
+          )}
+        </div>
+      </div>
     </ChatPanel>
   )
 }

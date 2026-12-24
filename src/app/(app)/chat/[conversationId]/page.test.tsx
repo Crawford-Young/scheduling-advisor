@@ -12,7 +12,11 @@ const inFlightMock = vi.hoisted(() => vi.fn())
 const titlesMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: () => authMock() }))
+const refreshMock = vi.hoisted(() => vi.fn())
+const router = vi.hoisted(() => ({ refresh: refreshMock }))
+vi.mock('../loading', () => ({ default: () => <div data-testid="skeleton" /> }))
 vi.mock('next/navigation', () => ({
+  useRouter: () => router,
   redirect: vi.fn(() => {
     throw new Error('REDIRECT')
   }),
@@ -342,6 +346,25 @@ describe('ChatPage', () => {
       whereMock.mockResolvedValue([{ ...row('general'), id: OTHER_ID }])
       rerender(await pageElement(undefined, OTHER_ID))
       expect(layoutMounts.count).toBe(2)
+    })
+
+    // On Back, Next draws the payload it kept, whatever its age. The chat reads
+    // its messages once, at mount, so an old payload must never reach it.
+    it('waits for a new payload when the browser draws one it already showed', async () => {
+      refreshMock.mockReset()
+      const kept = await pageElement()
+      render(kept).unmount()
+      expect(refreshMock).not.toHaveBeenCalled()
+
+      const { rerender } = render(kept)
+      expect(screen.queryByTestId('layout')).not.toBeInTheDocument()
+      expect(screen.getByTestId('skeleton')).toBeInTheDocument()
+      expect(refreshMock).toHaveBeenCalledTimes(1)
+
+      balanceMock.mockResolvedValue(0)
+      rerender(await pageElement())
+      expect(screen.getByTestId('layout')).toHaveAttribute('data-balance', '0')
+      expect(refreshMock).toHaveBeenCalledTimes(1)
     })
 
     it('is not pending in an empty conversation', async () => {

@@ -555,7 +555,10 @@ describe('ChatMessagesPanel', () => {
     const batches = screen.getAllByTestId('card-batch')
     expect(batches).toHaveLength(1)
     expect(within(batches[0]!).getByTestId('tool-result')).toBeInTheDocument()
-    expect(capturedBatchProps?.append).toBe(append)
+    // The line reaches the caller with the id of the reply its card came from.
+    const line = { role: 'user', content: '[CONFIRMED] Delete Gym' }
+    ;(capturedBatchProps?.append as (message: object) => void)(line)
+    expect(append).toHaveBeenCalledWith(line, '2')
     expect(capturedBatchProps?.onItemConfirmed).toBe(onItemConfirmed)
   })
 
@@ -1331,6 +1334,18 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Jump to latest message')
   })
 
+  // The browser's own shift for a card growing above the view fights the smooth
+  // scroll to the end, and the drop after it reads as the person moving up.
+  it('lets the browser hold the view in place only while the person is scrolled up', () => {
+    renderAtBottom()
+    const log = screen.getByTestId('chat-scroll')
+    expect(log).toHaveClass('[overflow-anchor:none]')
+    scrollTo(100)
+    expect(log).not.toHaveClass('[overflow-anchor:none]')
+    scrollTo(BOTTOM)
+    expect(log).toHaveClass('[overflow-anchor:none]')
+  })
+
   it('names the log, which takes focus after a jump', () => {
     renderAtBottom()
     expect(screen.getByRole('region', { name: 'Chat messages' })).toBe(
@@ -1470,6 +1485,108 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     scrollTo(100)
     expect(screen.getByRole('button', JUMP)).toHaveAttribute('type', 'button')
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  // Cards load their day preview after the scroll, so the log's content grows
+  // with no new message.
+  describe('content that grows after the scroll', () => {
+    const GROWTH = 500
+    let resize: () => void
+    let observed: Element[]
+
+    beforeEach(() => {
+      observed = []
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = () => act(() => callback())
+          }
+          observe(target: Element): void {
+            observed.push(target)
+          }
+          disconnect(): void {}
+        },
+      )
+    })
+
+    function measure(name: 'scrollHeight' | 'clientHeight' | 'scrollTop', value: number): void {
+      Object.defineProperty(screen.getByTestId('chat-scroll'), name, { configurable: true, value })
+    }
+
+    it('watches the messages themselves, not only the log box', () => {
+      renderAtBottom()
+      const log = screen.getByTestId('chat-scroll')
+      const content = log.firstElementChild!
+      expect(content).toContainElement(screen.getByText('hello'))
+      expect(log.children).toHaveLength(1)
+      expect(observed).toEqual([log, content])
+    })
+
+    it('keeps the end in view while following, with no jump button and no focus move', () => {
+      renderAtBottom()
+      const composer = screen.getByRole('textbox', { name: 'Message Cy' })
+      composer.focus()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+      expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'smooth' })
+      expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+      expect(composer).toHaveFocus()
+    })
+
+    it('catches up when the growth lands while a scroll is still on its way down', () => {
+      render(<ChatMessagesPanel messages={history} {...props} />)
+      scrollTo(100)
+      scrollTo(300)
+      scrollSpy.mockClear()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the end in view when the log box gets shorter', () => {
+      renderAtBottom()
+      measure('clientHeight', CLIENT_HEIGHT - 100)
+      resize()
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('follows without animation under reduced motion', () => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+      }))
+      renderAtBottom()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'auto' })
+    })
+
+    it('does not scroll while the end is already in view', () => {
+      renderAtBottom()
+      resize()
+      // A fraction of a pixel short is the end too (a zoomed phone).
+      measure('scrollTop', BOTTOM - 0.5)
+      resize()
+      expect(scrollSpy).not.toHaveBeenCalled()
+    })
+
+    it('never moves a person who has scrolled up, and keeps the button', () => {
+      renderAtBottom()
+      scrollTo(100)
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      resize()
+      expect(scrollSpy).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', JUMP)).toBeInTheDocument()
+    })
+
+    it('leaves an upward move alone before its scroll event has arrived', () => {
+      renderAtBottom()
+      measure('scrollHeight', SCROLL_HEIGHT + GROWTH)
+      measure('scrollTop', 100)
+      resize()
+      expect(scrollSpy).not.toHaveBeenCalled()
+    })
   })
 
   it('draws no bubble for the confirm signal, live or replayed', () => {
