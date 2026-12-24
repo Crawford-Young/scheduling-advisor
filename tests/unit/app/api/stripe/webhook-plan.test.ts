@@ -222,12 +222,12 @@ describe('a subscription event', () => {
     expect(row.plan).toBeNull()
   })
 
-  // `comped` is given in the app: a checkout nobody finished says nothing about it.
+  // A checkout nobody finished says nothing about the plan.
   it.each(['incomplete', 'incomplete_expired', 'unpaid'])(
     'of a subscription that is %s leaves the plan alone',
     async (status) => {
-      await deliver(updated(subscribed('comped', status)))
-      expect(row.plan).toBe('comped')
+      await deliver(updated(subscribed('pro', status)))
+      expect(row.plan).toBe('pro')
       expect(writes).toBe(0)
     },
   )
