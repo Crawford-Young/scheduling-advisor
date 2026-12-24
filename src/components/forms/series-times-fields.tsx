@@ -4,7 +4,7 @@
 // daily or weekly series, listed under "Per day". The start and end above them
 // are time 1; each extra time has its own start and length and may have its own
 // title. The dialog sends the whole list as `slots`.
-import { useId, useRef } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { Button } from '@/lib/ui'
 import { SERIES_SLOTS_IMPORTED } from '@/lib/refusals'
 import { MAX_SERIES_SLOTS, type SeriesSlot } from '@/lib/schemas/series-variants'
@@ -53,9 +53,20 @@ export function SeriesTimesFields({
 }: SeriesTimesFieldsProps): React.JSX.Element {
   const headingId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
+  const listRef = useRef<HTMLOListElement>(null)
+  // Set by the add that takes its own button away.
+  const focusNewTime = useRef(false)
   const listed = slotsOnRuleDays(slots, ruleDays)
 
+  useEffect(() => {
+    if (!focusNewTime.current) return
+    focusNewTime.current = false
+    // A new time has the highest number, so its row is the last.
+    listRef.current?.lastElementChild?.querySelector('input')?.focus()
+  }, [slots])
+
   function add(): void {
+    focusNewTime.current = slots.length + 1 === MAX_SERIES_SLOTS
     onChange([
       ...slots,
       {
@@ -81,14 +92,14 @@ export function SeriesTimesFields({
         id={headingId}
         ref={headingRef}
         tabIndex={-1}
-        className="text-sm leading-none font-medium outline-none"
+        className="focus-visible:ring-ring rounded-sm text-sm leading-none font-medium focus-visible:ring-2 focus-visible:outline-none"
       >
         Times a day
       </h3>
       {listed.length > 0 && (
         <>
           <p className="text-muted-foreground text-sm">Time 1 is the start and end above.</p>
-          <ol className="flex flex-col gap-4">
+          <ol ref={listRef} className="flex flex-col gap-4">
             {listed.map(({ slot, weekdays }) => {
               const name = slotName(listed, slot)
               return (

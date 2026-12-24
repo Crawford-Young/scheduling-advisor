@@ -222,6 +222,36 @@ describe('EventFormDialog: several times a day (cybond-specs#58)', () => {
     none()
   })
 
+  it('moves focus to the new time when adding it takes the button away', async () => {
+    const user = userEvent.setup()
+    open({
+      slots: Array.from({ length: MAX_SERIES_SLOTS - 1 }, (_, i) => ({
+        slot: i + 1,
+        startMinutes: i,
+        durationMin: 1,
+      })),
+    })
+    await user.click(addTime())
+    expect(screen.queryByRole('button', { name: 'Add a time' })).not.toBeInTheDocument()
+    const last = `Time ${MAX_SERIES_SLOTS + 1}`
+    expect(screen.getByRole('textbox', { name: `${last} title` })).toHaveFocus()
+  })
+
+  it('leaves focus on the button while another time can still be added', async () => {
+    const user = userEvent.setup()
+    open()
+    await user.click(addTime())
+    expect(addTime()).toHaveFocus()
+  })
+
+  it('shows the focus ring on the heading a removal moves focus to', () => {
+    open({ slots: [EVENING] })
+    expect(screen.getByRole('heading', { name: 'Times a day' })).toHaveClass(
+      'focus-visible:ring-2',
+      'focus-visible:ring-ring',
+    )
+  })
+
   it('says why a series from Google Calendar takes no second time', () => {
     open({}, { imported: true })
     expect(screen.getByText(SERIES_SLOTS_IMPORTED)).toBeInTheDocument()
