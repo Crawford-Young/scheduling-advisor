@@ -443,7 +443,7 @@ describe('a title that passes to another time', () => {
     expect(await day(id, MON)).toContain('10:00 #1 Read private')
   })
 
-  it('takes the level a save opens the series to, but for a stricter session', async () => {
+  it('keeps the level its title had that day in a save that opens the series', async () => {
     const id = await fourTimes()
 
     expect(await save(id, { visibility: 'public', slots: [...exchanged, late] })).toBeNull()
@@ -451,15 +451,75 @@ describe('a title that passes to another time', () => {
     expect(await day(id, MON)).toContain('09:00 #1 Read private')
     expect(await day(id, WED)).toEqual([
       '08:00 #0 Stretch public',
-      '09:00 #1 Read public',
-      '18:00 #2 Run public',
+      '09:00 #1 Read friends',
+      '18:00 #2 Run friends',
       '21:00 #3 Late public',
     ])
   })
 })
 
+describe('a series back to one time a day, two of its sessions on one day', () => {
+  it.each([
+    ['the whole series', (id: string) => save(id, { title: 'Therapy' })],
+    [
+      '“All in series”',
+      (_: string, eventId: string) =>
+        updateSeriesOccurrencesFor(OWNER, { eventId, fields: { title: 'Therapy' } }),
+    ],
+    [
+      '“Every Monday”',
+      (_: string, eventId: string) => updateSeriesDayFor(OWNER, { eventId, title: 'Therapy' }),
+    ],
+  ])('takes the sharing its new title had that day: a rename of %s', async (_what, rename) => {
+    const run = { ...evening, title: 'Run' }
+    const id = await seed([run], { title: 'Therapy', startMinutes: EIGHT_AM })
+    await setRow(id, MON, EIGHT_AM, { visibility: 'private' })
+    const { id: eventId } = await rowAt(id, MON, SIX_PM)
+    await db.update(events).set({ fixed: true }).where(eq(events.id, eventId))
+    vi.setSystemTime(NOON)
+    expect(await save(id, { title: 'Run', startMinutes: SIX_PM, slots: [] })).toBeNull()
+    expect(await day(id, MON)).toEqual(['08:00 #0 Therapy private', '18:00 #0 Run friends'])
+
+    await rename(id, eventId)
+
+    expect(await day(id, MON)).toEqual(['08:00 #0 Therapy private', '18:00 #0 Therapy private'])
+    expect((await day(id, WED)).filter((line) => line.endsWith('private'))).toEqual([])
+  })
+})
+
+describe('a save that opens a series', () => {
+  const therapy = { ...evening, title: 'Therapy' }
+  const closed = { title: 'Run', visibility: 'private' }
+
+  it('leaves a session as strict as the ones that had its new title', async () => {
+    const id = await seed([therapy], closed)
+    await setRow(id, MON, SIX_PM, { fixed: true })
+
+    const titles = { title: 'Therapy', slots: [{ ...therapy, title: 'Run' }] }
+    expect(await save(id, { visibility: 'friends', ...titles })).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #0 Therapy private', '18:00 #1 Run private'])
+  })
+
+  it.each([
+    ['keeps its titles', {}, 'Run', 'Therapy'],
+    ['takes a title no session had', { title: 'Walk' }, 'Walk', 'Therapy'],
+  ])('opens each session when it %s', async (_what, fields, first, second) => {
+    const id = await seed([therapy], closed)
+
+    expect(await save(id, { visibility: 'friends', ...fields })).toBeNull()
+
+    for (const key of [MON, WED]) {
+      expect(await day(id, key)).toEqual([
+        `09:00 #0 ${first} friends`,
+        `18:00 #1 ${second} friends`,
+      ])
+    }
+  })
+})
+
 describe('a series of one time a day', () => {
-  it('keeps each session’s own sharing through a rename', async () => {
+  it('keeps each session’s own sharing through a rename, but for a stricter one of the title', async () => {
     const id = await seed([])
     await setRow(id, MON, NINE, { visibility: 'private' })
     // Moved here by hand under the name the series takes next.
@@ -476,7 +536,7 @@ describe('a series of one time a day', () => {
     expect(await save(id, { title: 'Walk' })).toBeNull()
 
     expect(await day(id, MON)).toEqual(['09:00 #0 Walk private', '18:00 #0 Walk busy'])
-    expect(await day(id, WED)).toEqual(['10:00 #0 Walk friends', '18:00 #0 Walk private'])
+    expect(await day(id, WED)).toEqual(['10:00 #0 Walk private', '18:00 #0 Walk private'])
   })
 })
 

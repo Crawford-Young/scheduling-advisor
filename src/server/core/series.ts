@@ -144,7 +144,7 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
 export type SeriesRow = (typeof eventSeries)['$inferSelect']
-/** A series as an edit reads it, with whether it holds a session of a removed time. */
+/** A series as an edit reads it, with whether a title may pass between its sessions (`holdsLeftTime`). */
 interface TimedSeries extends SeriesRow {
   readonly leftTime: boolean
 }
@@ -224,8 +224,6 @@ interface OccurrenceChange extends CarriedChange {
   /** The day variants the save writes, when it changes them. */
   readonly dayVariants?: readonly DayVariant[]
   readonly fills: SaveFills
-  /** The level the save leaves the series at. */
-  readonly level: Visibility
   readonly zone: string
   /** What must still hold of the series row for the sharing sent, opened or closed. */
   readonly sharingHeld: readonly SQL[]
@@ -2104,7 +2102,7 @@ async function fixedInTheWay(userId: string, startAtMs: number, zone: string): P
  * between, or when a stricter one has moved onto a planned day. A row updated in
  * place is still one the DELETE's condition names, so the same check covers it.
  * Last, a row whose title is new to it is as strict as the ones that had that
- * title that day (`titleSharing`), on a series with several times a day.
+ * title that day (`titleSharing`), unless the series has one session a day alone.
  */
 async function editRule(
   userId: string,
@@ -2265,7 +2263,6 @@ async function editRule(
       userId,
       seriesId,
       before: current,
-      level: next.visibility,
       passes: severalTimes || current.leftTime,
       zone,
       now,
@@ -2426,8 +2423,9 @@ async function editRule(
  * carry, or a changed level or location or description share, reads neither and
  * lands beside such an edit. Sharing sent is written only while `sharingHeld`
  * holds, so a series made stricter since the read stays so, and one opened since
- * is not left open by a save that sends it closed. A new title on a series with
- * several times a day brings the sharing it had that day (`titleSharing`).
+ * is not left open by a save that sends it closed. A new title brings the
+ * sharing it had that day (`titleSharing`), unless the series has one session a
+ * day alone.
  */
 async function carryToOccurrences(
   userId: string,
@@ -2482,7 +2480,6 @@ async function carryToOccurrences(
       userId,
       seriesId,
       before: read,
-      level: change.level,
       passes: renames && (read.slots.length > 0 || read.leftTime),
       zone: change.zone,
       now,
@@ -2834,7 +2831,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
         tracked: trackedChanged ? merged.tracked : undefined,
         fills,
-        level: merged.visibility,
         sharingHeld,
         zone: current.timeZone ?? DEFAULT_TIME_ZONE,
         onRuleChanged,

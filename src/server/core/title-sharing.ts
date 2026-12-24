@@ -4,11 +4,9 @@ import { db } from '@/db'
 import { events } from '@/db/schema'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { BASE_SLOT, type DayVariant } from '@/lib/schemas/series-variants'
-import type { Visibility } from '@/lib/schemas/visibility'
 import { ALL_WEEKDAYS, daySlots, type SlotTimes } from '@/lib/series-slots'
-import { isStricter, LOOSEST_FIRST } from '@/lib/sharing-strictness'
+import { LOOSEST_FIRST } from '@/lib/sharing-strictness'
 import { isOneOfSql, withBlocksUnshared } from '@/server/core/shared-blocks'
-import { linked } from '@/server/google-import/skip-slots'
 
 // Sharing follows the title (cybond-specs#58, docs/agents/series-and-habits.md,
 // "Slots"). A PLAIN module like the rest of the core (docs/agents/mcp-core.md),
@@ -22,7 +20,6 @@ const STOOD_SETTING = 'cybond.titles_stood'
 
 /** The series as read before the save. */
 interface SharedSeries extends SlotTimes {
-  readonly visibility: Visibility
   readonly locationVisible: boolean
   readonly descriptionVisible: boolean
   readonly details: unknown
@@ -33,8 +30,6 @@ interface TitledSave {
   readonly userId: string
   readonly seriesId: string
   readonly before: SharedSeries
-  /** The level the save leaves the series at. */
-  readonly level: Visibility
   /** Whether the save may bring a session a title another had: see `holdsLeftTime`. */
   readonly passes: boolean
   /** The zone days are read in, the series' own. */
@@ -52,13 +47,22 @@ interface TitleSharing {
 }
 
 /**
- * Whether a series still holds a session numbered for a time beside its base
- * one, as it may after the last of those times is removed. Read with the series:
- * one with neither such a time nor such a session has one time a day alone, so
- * its titles never pass and it is sent none of the statements below.
+ * Whether a series holds a session numbered for a time beside its base one, or
+ * two sessions on one local day, as it may after the last of its extra times is
+ * removed or a session is moved by hand. The number alone does not tell: a
+ * rebuild gives a session that stays the number of the time now at its start, so
+ * both of a day may be numbered 0. Read with the series: one with neither, and no
+ * extra time, is sent none of the statements below.
+ *
+ * Every save of a series reads this, so a stored zone Postgres refuses (an older
+ * offset such as `-0500`) must not stop it: only a zone written as a name is read,
+ * and a series in any other counts its session numbers alone.
  */
 export function holdsLeftTime(seriesId: string, userId: string): SQL<boolean> {
-  return sql<boolean>`exists (select from events as other where other.series_id = ${seriesId} and other.user_id = ${userId} and other.series_slot <> ${BASE_SLOT})`
+  // 'UTC' is `DEFAULT_TIME_ZONE`, and the pattern is `ZONE_NAME_START`.
+  const zone = sql`coalesce(event_series.time_zone, 'UTC')`
+  const day = sql`case when ${zone} ~ '^[A-Za-z]' then (other.start_at at time zone ${zone})::date end`
+  return sql<boolean>`exists (select from events as other where other.series_id = ${seriesId} and other.user_id = ${userId} group by ${day} having count(${day}) > 1 or bool_or(other.series_slot <> ${BASE_SLOT}))`
 }
 
 /** The blocks the series has unshared, by weekday and time for each that has its own, else under `series`. */
@@ -88,8 +92,7 @@ function titlesBefore(before: SlotTimes): SQL {
  * anew. A session of the title counts Fixed, begun or checked in too. Its blocks
  * and its location and description count where a person switched them off by
  * hand, as `keepHandCuts` tells: one the series itself did not share is no such
- * cut. Where the save opens the series, a session at the old level counts at the
- * new one, as it does there.
+ * cut. A session counts at the level it stood at, one the save itself opens too.
  *
  * The first locks the series' sessions in id order, as `sharingAsRead` does, and
  * keeps how they stood in a setting of the transaction, since a batch hands
@@ -105,7 +108,6 @@ export function titleSharing({
   userId,
   seriesId,
   before,
-  level,
   passes,
   zone,
   now,
@@ -130,9 +132,6 @@ export function titleSharing({
     ),
   )
   const levels = sql`${`{${LOOSEST_FIRST.join()}}`}::text[]`
-  const opened = isStricter(before.visibility, level)
-    ? sql`case when ${events.visibility} = ${before.visibility} and not (${events.visibility} = 'private' and ${linked()}) then ${level} else ${events.visibility} end`
-    : sql`${events.visibility}`
   const known = unsharedBefore(before)
   const time = sql`(extract(dow from ${dayOf}) || '#' || ${events.seriesSlot})`
   const wasUnshared = sql`coalesce(${known} -> ${time}, ${known} -> 'series')`
@@ -144,7 +143,7 @@ export function titleSharing({
         'slot', ${events.seriesSlot},
         'title', ${events.title},
         'own', ${events.title} = ${titlesBefore(before)} ->> ${time},
-        'level', array_position(${levels}, ${opened}),
+        'level', array_position(${levels}, ${events.visibility}),
         'locationOff', ${before.locationVisible}::boolean and not ${events.locationVisible},
         'descriptionOff', ${before.descriptionVisible}::boolean and not ${events.descriptionVisible},
         'unshared', jsonb_path_query_array(${events.details}, 'strict $[*] ? ((@.shared == true) is unknown || !(@.shared == true)).id ? (!(@ == $known[*]))', jsonb_build_object('known', ${wasUnshared}), true)
