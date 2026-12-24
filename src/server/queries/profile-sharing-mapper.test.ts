@@ -159,6 +159,24 @@ describe('toSharedBlock (via getProfileWeekEvents, raw blocks)', () => {
     expect(out).toEqual([{ id: 'n1', kind: 'note', text: 'kept' }])
   })
 
+  it('sends a shared plan without the marks of items set by hand', async () => {
+    const item = {
+      id: 'sq',
+      name: 'Squat',
+      dose: { kind: 'duration', minutes: 5 },
+      cues: ['Slow'],
+    }
+    const planOf = (stored: unknown) => ({
+      routes: [{ id: 'main', name: 'Main', items: [stored] }],
+    })
+
+    const out = await details([
+      { id: 'x1', kind: 'exercise', plan: planOf({ ...item, edited: true }), shared: true },
+    ])
+
+    expect(out).toStrictEqual([{ id: 'x1', kind: 'exercise', plan: planOf(item) }])
+  })
+
   it('a hostile extra key deep inside a plan item is not forwarded', async () => {
     const plan = {
       routes: [

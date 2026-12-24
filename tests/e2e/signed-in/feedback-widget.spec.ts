@@ -1,7 +1,9 @@
-import { test as plain, expect as plainExpect, type Locator } from '@playwright/test'
+import type { Locator } from '@playwright/test'
+import { test as plain, expect as plainExpect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
 import { axeViolations } from '../support/axe'
+import { openAfterFirstLoad } from '../support/first-load'
 import {
   createSession,
   deleteSession,
@@ -170,7 +172,11 @@ plain(
     })
 
     try {
-      await page.goto(`/calendar?view=week&date=${DENSE_WEEK.start}`)
+      // After the first load's refresh has committed: the avatar is a client-side image, and a
+      // refresh landing mid-capture re-renders the week the capture is cloning.
+      await openAfterFirstLoad(page, `/calendar?view=week&date=${DENSE_WEEK.start}`, {
+        origin: baseURL,
+      })
       await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
       // The heading comes from the server; the avatar only once 140 chips have hydrated.
       await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible({

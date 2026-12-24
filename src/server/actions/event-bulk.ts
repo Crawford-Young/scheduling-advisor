@@ -6,7 +6,12 @@ import { db } from '@/db'
 import { events } from '@/db/schema'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
-import { deleteEventsSchema, editEventsSchema, moveEventsSchema } from '@/lib/schemas/event-bulk'
+import {
+  deleteEventsSchema,
+  editEventsSchema,
+  moveEventsSchema,
+  shownSeriesIdSchema,
+} from '@/lib/schemas/event-bulk'
 import {
   updateSeriesDayFor,
   updateSeriesOccurrencesFor,
@@ -144,11 +149,21 @@ export async function deleteEvents(input: unknown): Promise<Result<{ readonly co
   return { data: { count: deleted.length } }
 }
 
-/** "All in series": the wrapper over updateSeriesOccurrencesFor (src/server/core/series-edit.ts). */
-export async function updateSeriesOccurrences(input: unknown): Promise<SeriesEditResult> {
+/**
+ * "All in series": the wrapper over updateSeriesOccurrencesFor
+ * (src/server/core/series-edit.ts). `shownSeriesId` is the series the page
+ * showed the event in: a save the Undo of a merge got ahead of is refused
+ * instead of reaching one of the series that were merged (cybond-specs#57).
+ */
+export async function updateSeriesOccurrences(
+  input: unknown,
+  shownSeriesId?: unknown,
+): Promise<SeriesEditResult> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
-  return updateSeriesOccurrencesFor(userId, input)
+  const shown = shownSeriesIdSchema.safeParse(shownSeriesId)
+  if (!shown.success) return { error: z.flattenError(shown.error) }
+  return updateSeriesOccurrencesFor(userId, input, { shownSeriesId: shown.data })
 }
 
 /** "Every <Weekday>": the wrapper over updateSeriesDayFor (src/server/core/series-edit.ts, cybond-specs#46). */

@@ -72,6 +72,7 @@ const PUBLIC_PATHS = [
   // CRON_SECRET bearer itself, so the proxy's 401 would only break the job.
   '/api/cron/oauth-sweep',
   '/api/cron/cleanup-conversations',
+  '/api/cron/send-reminders',
 ]
 
 const PROTECTED_PATHS = [

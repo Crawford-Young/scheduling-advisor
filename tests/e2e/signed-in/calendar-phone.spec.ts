@@ -30,11 +30,13 @@ const TABLET_VIEWPORT = { width: 800, height: 900 }
 const MIN_WEEK_GRID_PX = 640
 const MIN_TAP_TARGET_PX = 44
 // cybond-specs#18: on a phone the grid starts well within the screen's first
-// half; one header row puts it inside the first quarter.
-const PHONE_GRID_TOP_MAX_PX = PHONE_VIEWPORT.height / 4
+// half; one header row with no quote line above it puts it inside the first sixth.
+const PHONE_GRID_TOP_MAX_PX = PHONE_VIEWPORT.height / 6
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAYS_PER_WEEK = 7
+// The accent bar under a joined group's chosen button.
+const MARK_BAR_WIDTH = '2px'
 const DAY_MS = 86_400_000
 const THEMES = ['light', 'dark'] as const
 const VIEWS = ['day', '3day', 'week', 'month'] as const
@@ -338,6 +340,20 @@ interface Box {
   readonly height: number
 }
 
+interface ButtonPaint {
+  /** The button's own background colour. */
+  readonly fill: string
+  /** The width of the bar drawn along its foot. */
+  readonly bar: string
+}
+
+async function paintOf(button: Locator): Promise<ButtonPaint> {
+  return button.evaluate((el) => ({
+    fill: getComputedStyle(el).backgroundColor,
+    bar: getComputedStyle(el, '::after').borderBottomWidth,
+  }))
+}
+
 async function boxOf(target: Locator, label: string): Promise<Box> {
   const box = await target.boundingBox()
   if (box === null) throw new Error(`${label} has no box`)
@@ -354,6 +370,19 @@ function overlaps(a: Box, b: Box): boolean {
     a.y + a.height > b.y + EDGE_TOLERANCE_PX &&
     b.y + b.height > a.y + EDGE_TOLERANCE_PX
   )
+}
+
+/** Joined buttons touch but never overlap, which would take a pixel off a 44px target. */
+async function expectJoinedWithoutOverlap(group: Locator, label: string): Promise<void> {
+  const boxes = await group
+    .locator(':scope > button')
+    .evaluateAll((buttons) => buttons.map((el) => el.getBoundingClientRect().toJSON() as Box))
+  expect(boxes.length, `${label}: buttons`).toBeGreaterThan(1)
+  for (const [i, box] of boxes.slice(1).entries()) {
+    const before = boxes[i]!
+    const gap = Math.abs(box.x - (before.x + before.width))
+    expect(gap, `${label}: gap after button ${i + 1}`).toBeLessThan(EDGE_TOLERANCE_PX)
+  }
 }
 
 function contains(outer: Box, inner: Box): boolean {
@@ -393,6 +422,7 @@ test.describe('at 375px', () => {
           'Next',
           true,
         )
+        await expectJoinedWithoutOverlap(previous.locator('..'), 'the steps')
         await expectTapTarget(titleButton(page), 'the title')
         await expectTapTarget(viewMenu(page), 'the view menu')
         await expect(viewMenu(page)).toHaveAccessibleName(`Calendar view, ${VIEW_LABELS[view]}`)
@@ -893,6 +923,50 @@ test.describe('at 1280px', () => {
     }
   }
 
+  test('Add is the header’s one accent fill; the view showing and a pressed Today take a bar', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'week', { theme: 'dark' })
+    const add = page.getByRole('button', { name: 'Add', exact: true })
+    const switcher = page.getByRole('radiogroup', { name: 'Calendar view' })
+    const today = page.getByRole('button', { name: 'Today', exact: true })
+    const next = page.getByRole('button', { name: /^Next / })
+
+    await today.click()
+    // Hovering a step paints the marked fill, never Add's accent; it also takes
+    // the pointer off Today, whose fill is then its pressed one.
+    await next.hover()
+    // Both sides are read on every try: either colour may still be fading in.
+    await expect
+      .poll(async () => {
+        const week = await paintOf(switcher.getByRole('radio', { name: 'Week' }))
+        const month = await paintOf(switcher.getByRole('radio', { name: 'Month' }))
+        const previous = await paintOf(page.getByRole('button', { name: /^Previous / }))
+        const pressed = await paintOf(today)
+        const hovered = await paintOf(next)
+        const accent = (await paintOf(add)).fill
+        return {
+          weekBar: week.bar,
+          todayBar: pressed.bar,
+          plainBars: [month, previous].filter(({ bar }) => bar === MARK_BAR_WIDTH).length,
+          sameFill: pressed.fill === week.fill && hovered.fill === week.fill,
+          plainDiffers: month.fill !== week.fill && previous.fill !== pressed.fill,
+          otherAccents: [week, month, previous, pressed, hovered].filter(
+            ({ fill }) => fill === accent,
+          ).length,
+        }
+      })
+      .toEqual({
+        weekBar: MARK_BAR_WIDTH,
+        todayBar: MARK_BAR_WIDTH,
+        plainBars: 0,
+        sameFill: true,
+        plainDiffers: true,
+        otherAccents: 0,
+      })
+  })
+
   test('a day picked in the title month calendar moves the range there', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const date = await openView(page, 'day')
@@ -1031,17 +1105,19 @@ test.describe('at 800px', () => {
 // once wrapped to three lines between 768 and ~900 px). Since #803 the header
 // is ONE row at every width: under a 43rem header (768-900 px beside the
 // sidebar) the switcher and the sleeping-hours switch fold into the view menu;
-// from 43rem (1024, 1280, 1440 px) they sit in the row.
+// from 43rem (1024 px up) they sit in the row, and from 53rem (1152 px up) Add
+// spells its name beside its icon.
 const HEADER_TIERS = [
-  { width: 768, folded: true },
-  { width: 800, folded: true },
-  { width: 900, folded: true },
-  { width: 1024, folded: false },
-  { width: 1280, folded: false },
-  { width: 1440, folded: false },
+  { width: 768, folded: true, addLabel: false },
+  { width: 800, folded: true, addLabel: false },
+  { width: 900, folded: true, addLabel: false },
+  { width: 1024, folded: false, addLabel: false },
+  { width: 1152, folded: false, addLabel: true },
+  { width: 1280, folded: false, addLabel: true },
+  { width: 1440, folded: false, addLabel: true },
 ] as const
 
-for (const { width, folded } of HEADER_TIERS) {
+for (const { width, folded, addLabel } of HEADER_TIERS) {
   test.describe(`at ${width}px with the sidebar expanded`, () => {
     test.use({ viewport: { width, height: TABLET_VIEWPORT.height } })
 
@@ -1072,7 +1148,14 @@ for (const { width, folded } of HEADER_TIERS) {
           await expect(sleep).toBeHidden()
         } else {
           await expect(viewMenu(page)).toBeHidden()
+          await expectJoinedWithoutOverlap(switcher, `${view}: the view switcher`)
         }
+        await expectJoinedWithoutOverlap(
+          row.getByRole('button', { name: /^Previous / }).locator('..'),
+          `${view}: the steps`,
+        )
+        const add = page.getByRole('button', { name: 'Add', exact: true })
+        await expect(add.getByText('Add')).toBeVisible({ visible: addLabel })
         const title = await boxOf(titleButton(page), 'the title')
         const parts: Record<string, Box> = {
           steps: await boxOf(
@@ -1086,7 +1169,7 @@ for (const { width, folded } of HEADER_TIERS) {
                 switcher: await boxOf(switcher, 'switcher'),
                 sleep: await boxOf(sleep.locator('..'), 'the sleeping-hours switch'),
               }),
-          add: await boxOf(page.getByRole('button', { name: 'Add', exact: true }), 'Add'),
+          add: await boxOf(add, 'Add'),
         }
         const entries = Object.entries(parts)
         for (const [name, box] of entries) {
