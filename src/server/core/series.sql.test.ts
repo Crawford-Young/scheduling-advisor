@@ -58,6 +58,7 @@ vi.mock('@/db', async () => {
 
 import { getTableColumns } from 'drizzle-orm'
 import { eventSeries } from '@/db/schema'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
   createDaySeriesFor,
   createSeriesFor,
@@ -834,6 +835,50 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'update "series_merges"',
     ])
   })
+
+  // What each does on a database: tests/integration/series-sharing-open-up.pg.test.ts.
+  it.each([
+    { sent: 'a block sent closed', day: { details: [note(false)] }, held: true },
+    {
+      sent: 'a block it says it closed',
+      day: { details: [note(false)] },
+      changed: [{ weekday: 1, ids: ['n1'] }],
+      held: true,
+    },
+    {
+      sent: 'a block it names under another weekday alone',
+      day: { details: [note(false)] },
+      changed: [{ weekday: 2, ids: ['n1'] }],
+      held: false,
+    },
+    { sent: 'a block sent open', day: { details: [note(true)] }, held: false },
+    { sent: 'no list of its own', day: { title: 'Swim' }, held: true },
+    {
+      sent: 'its list left as it is',
+      day: { title: 'Swim', keepDetails: true },
+      read: { title: 'Swim', details: [note(false)] },
+      held: false,
+    },
+  ])(
+    'a weekday sent as it was read, with $sent: writes over the lists read alone: $held',
+    async ({ day, changed, read = day, held }) => {
+      const dayVariants = [{ weekday: 1, ...read }] as DayVariant[]
+      proxy.respond = ruleChangeOf({ ...SHARED, details: [], dayVariants })
+
+      await updateSeriesFor(USER, {
+        id: SERIES,
+        color: 'red',
+        dayVariants: [{ weekday: 1, ...day }],
+        dayVariantsSharedChanged: changed,
+      })
+
+      const series = proxy.calls.find((call) => call.sql.startsWith('update "event_series"'))!
+      const [set, where] = shape(series.sql).split(' where ') as [string, string]
+      expect(set).toContain('"color" = ?')
+      expect(where.includes('"event_series"."day_variants" = ?')).toBe(held)
+      expect(series.params.includes(JSON.stringify(dayVariants))).toBe(held)
+    },
+  )
 })
 
 describe('deleteSeriesFor’s DELETEs (#291)', () => {
