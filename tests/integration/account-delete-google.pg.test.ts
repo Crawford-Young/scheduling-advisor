@@ -186,7 +186,8 @@ describe('ending what a deleted person allowed at Google', () => {
     expect(await readTokens()).toEqual(before)
 
     await expect(remove(ada)).resolves.toEqual(DELETED)
-    expect(revoked).toEqual([`calendar-${ada.id}`, 'sign-in'])
+    // Two Google accounts are ended side by side, in either order.
+    expect(revoked.toSorted()).toEqual([`calendar-${ada.id}`, 'sign-in'])
     expect(await isGone(ada)).toBe(true)
   })
 
