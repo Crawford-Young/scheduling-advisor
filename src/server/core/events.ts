@@ -173,7 +173,16 @@ async function undeletedReason(userId: string, id: string, options: WriteOptions
   return row.fixed ? FIXED_EVENT_ERROR : GOAL_DONE_EVENT_ERROR
 }
 
-/** Validates `input` and inserts one standalone event owned by `userId`. */
+async function ownEvent(userId: string, id: string): Promise<EventRow | undefined> {
+  const [row] = await db.select().from(events).where(ownedEvent(userId, id)).limit(1)
+  return row
+}
+
+/**
+ * Validates `input` and inserts one standalone event owned by `userId`. Under
+ * the client's own `id` a repeat inserts nothing and answers with the event the
+ * first one made, when `userId` owns it; another user's row is never read.
+ */
 export async function createEventFor(userId: string, input: unknown): Promise<EventResult> {
   const parsed = createEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -188,9 +197,10 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
   // No server-side seeding here — a created event is a standalone/one-off
   // original; only planSeriesGeneration (src/server/generation.ts) plans
   // events from an event series' rule.
-  const [event] = await db
+  const [inserted] = await db
     .insert(events)
     .values({
+      ...(data.id !== undefined && { id: data.id }),
       userId,
       title: data.title,
       description: data.description ?? null,
@@ -208,12 +218,15 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
       details: dropMarks(data.details ?? []),
       remindMinutesBefore: data.remindMinutesBefore ?? null,
     })
+    .onConflictDoNothing({ target: events.id })
     .returning()
 
+  // Nothing inserted: the id is taken, by this same create when its answer was lost.
+  const event = inserted ?? (data.id === undefined ? undefined : await ownEvent(userId, data.id))
   if (!event) return { error: INSERT_FAILED }
 
   revalidateEventPages()
-  logger.info({ userId, eventId: event.id }, 'Event created')
+  logger.info({ userId, eventId: event.id }, inserted ? 'Event created' : 'Event create repeated')
   return { data: event }
 }
 

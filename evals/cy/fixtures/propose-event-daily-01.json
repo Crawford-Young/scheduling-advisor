@@ -4,7 +4,7 @@
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],
-  "userTurn": "Add a 20 minute meditation every day at 21:30 for two weeks, starting today.",
+  "userTurn": "Add a 20 minute visit to give my neighbour's cat its medicine every day at 21:30 for two weeks, starting today.",
   "context": {
     "now": "2031-09-14T01:35:00.000Z",
     "timeZone": "Asia/Kolkata",

@@ -26,7 +26,7 @@ const COLD_ROUTE_TIMEOUT_MS = 90_000
 const MIN_TAP_TARGET_PX = 44
 const EDGE_TOLERANCE_PX = 1
 const GOOGLE_NOTICE =
-  "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
+  "Google may still list Cybond. To remove it, open your Google Account's third-party access."
 const BILLING_FAILURE = 'We could not check your billing, so nothing was deleted. Try again.'
 
 type Seed = Parameters<typeof seedDeletableUser>[0]

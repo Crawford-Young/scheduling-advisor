@@ -14,6 +14,7 @@ import { ToolResultRenderer } from './tool-result-renderer'
 vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
 // The other cards the renderer draws are not under test here.
 vi.mock('@/components/chat/event-proposal-card', () => ({ EventProposalCard: () => null }))
+vi.mock('@/components/chat/habit-proposal-card', () => ({ HabitProposalCard: () => null }))
 vi.mock('@/components/chat/measure-proposal-card', () => ({ MeasureProposalCard: () => null }))
 vi.mock('@/components/cards/schedule-suggestion', () => ({ ScheduleSuggestion: () => null }))
 vi.mock('@/server/actions/chat-action', () => ({

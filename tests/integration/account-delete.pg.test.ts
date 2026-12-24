@@ -7,9 +7,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 // until SHARED_TABLES says why it holds no person's rows.
 
 const holder = vi.hoisted(() => ({ client: undefined as unknown as Stripe }))
-const { clearAccountRedis, revokeGoogleGrant } = vi.hoisted(() => ({
+const { clearAccountRedis, endStoredGrant } = vi.hoisted(() => ({
   clearAccountRedis: vi.fn(),
-  revokeGoogleGrant: vi.fn(),
+  endStoredGrant: vi.fn(),
 }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/stripe', () => ({
@@ -18,11 +18,8 @@ vi.mock('@/lib/stripe', () => ({
   },
 }))
 vi.mock('@/server/account-delete/redis', () => ({ clearAccountRedis }))
-// The request itself: no test here talks to Google.
-vi.mock('@/server/google-revoke', async (original) => ({
-  ...(await original<object>()),
-  revokeGoogleGrant,
-}))
+// The lock and the request: no test here talks to Redis or Google.
+vi.mock('@/server/connections/google-revoke', () => ({ endStoredGrant }))
 
 import { randomUUID } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
@@ -30,6 +27,7 @@ import type Stripe from 'stripe'
 import { db } from '@/db'
 import {
   accounts,
+  connections,
   conversations,
   events,
   messages,
@@ -38,8 +36,8 @@ import {
   verificationTokens,
 } from '@/db/schema'
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
+import { decryptToken } from '@/lib/token-crypto'
 import { deleteAccount } from '@/server/account-delete/delete-account'
-import { GOOGLE_REVOKE_TIMEOUT_MS } from '@/server/account-delete/google'
 import { deleteAccountRows } from '@/server/account-delete/rows'
 import { resetDatabase } from '../e2e/support/database'
 import { FakeStripe } from '../mocks/fake-stripe'
@@ -148,7 +146,7 @@ describe('deleting an account', () => {
     fake = new FakeStripe()
     holder.client = fake.client
     clearAccountRedis.mockReset()
-    revokeGoogleGrant.mockReset().mockResolvedValue(true)
+    endStoredGrant.mockReset().mockResolvedValue('ended')
     await db.execute(sql`DELETE FROM users WHERE id = ${leaving.id}`)
     await db.execute(
       sql`DELETE FROM verification_tokens WHERE lower(identifier) = ${leaving.email.toLowerCase()}`,
@@ -188,9 +186,15 @@ describe('deleting an account', () => {
     })
 
     expect(fake.subscriptions.map((s) => s.status)).toEqual(['canceled', 'active'])
-    expect(revokeGoogleGrant).toHaveBeenCalledExactlyOnceWith(leaving.id, `refresh-${leaving.id}`, {
-      timeoutMs: GOOGLE_REVOKE_TIMEOUT_MS,
-    })
+    const ended = endStoredGrant.mock.calls.map(([userId, { providerAccountId, tokens }]) => [
+      userId,
+      providerAccountId,
+      decryptToken(tokens[0]!.token),
+    ])
+    expect(ended).toEqual([
+      [leaving.id, `calendar-${leaving.id}`, `calendar-refresh-${leaving.id}`],
+      [leaving.id, `google-${leaving.id}`, `refresh-${leaving.id}`],
+    ])
     expect(clearAccountRedis).toHaveBeenCalledWith(
       leaving.id,
       accessTokens.map((row) => row.id),
@@ -214,32 +218,34 @@ describe('deleting an account', () => {
       status: 'billing_failed',
       ended: 'none',
     })
-    expect(revokeGoogleGrant).not.toHaveBeenCalled()
+    expect(endStoredGrant).not.toHaveBeenCalled()
     expect(await readDatabase()).toEqual(before)
   })
 
   it.each([
-    ['throws', () => revokeGoogleGrant.mockRejectedValue(new Error('unexpected'))],
-    ['is refused', () => revokeGoogleGrant.mockResolvedValue(false)],
-  ])('asks Google once the person is gone, and stays deleted when that %s', async (_, fail) => {
-    await seedPerson(leaving, shared)
-    await db
-      .update(accounts)
-      .set({ scope: CALENDAR_CONNECT_SCOPE })
-      .where(eq(accounts.userId, leaving.id))
-    fail()
-    const left: number[] = []
-    const refuse = revokeGoogleGrant.getMockImplementation()!
-    revokeGoogleGrant.mockImplementation(async () => {
-      left.push(await db.$count(accounts, eq(accounts.userId, leaving.id)))
-      return refuse() as unknown
-    })
-    await expect(deleteAccount(leaving.id, leaving.username!)).resolves.toEqual({
-      status: 'deleted',
-      notice: expect.stringContaining('To remove it at Google too') as string,
-    })
-    expect(left).toEqual([0])
-  })
+    ['a sign-in', accounts, `google-${leaving.id}`],
+    ['its own connection', connections, `calendar-${leaving.id}`],
+  ])(
+    'asks Google once the rows are gone, and tells of a calendar left there by %s',
+    async (_, table, account) => {
+      await seedPerson(leaving, shared)
+      await db
+        .update(accounts)
+        .set({ scope: CALENDAR_CONNECT_SCOPE })
+        .where(eq(accounts.userId, leaving.id))
+      const left: number[] = []
+      endStoredGrant.mockImplementation(async (_userId, { providerAccountId }) => {
+        if (providerAccountId !== account) return 'ended'
+        left.push(await db.$count(table, eq(table.userId, leaving.id)))
+        return 'left'
+      })
+      await expect(deleteAccount(leaving.id, leaving.username!)).resolves.toEqual({
+        status: 'deleted',
+        notice: expect.stringContaining('To remove it, open') as string,
+      })
+      expect(left).toEqual([0])
+    },
+  )
 
   it('is one statement, and says when there was no such account', async () => {
     await seedPerson(leaving, shared)

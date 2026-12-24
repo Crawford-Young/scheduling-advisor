@@ -87,7 +87,10 @@ function insertedMany(): Record<string, unknown>[] {
 beforeEach(() => {
   vi.clearAllMocks()
   mockInsertReturning.mockResolvedValue([{ id: 'row-1' }])
-  mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
+  mockInsertValues.mockReturnValue({
+    returning: mockInsertReturning,
+    onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+  })
   mockInsert.mockReturnValue({ values: mockInsertValues })
   mockSourceWhere.mockResolvedValue([])
   // The prefs read ends in `.limit(1)`; the source read is the WHERE itself.

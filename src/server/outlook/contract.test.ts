@@ -19,7 +19,7 @@ import {
   FAKE_OUTLOOK_TEAM,
   createFakeMicrosoft,
 } from '../../../tests/e2e/support/fake-microsoft.mjs'
-import { newConnectTicket } from './connect-cookie'
+import { newConnectTicket } from '@/server/connections/connect-cookie'
 import {
   getOutlookEvent,
   listOutlookCalendars,
@@ -54,7 +54,11 @@ afterAll(async () => {
 
 async function agree() {
   const now = new Date()
-  const ticket = newConnectTicket('user-1', Math.floor(now.getTime() / 1000))
+  const ticket = newConnectTicket({
+    userId: 'user-1',
+    returnTo: '/settings',
+    nowSeconds: Math.floor(now.getTime() / 1000),
+  })
   const back = await fetch(connectUrl(credentials.clientId, ticket), { redirect: 'manual' })
   const location = new URL(back.headers.get('location')!)
   expect(location.pathname).toBe('/api/connect/outlook/callback')

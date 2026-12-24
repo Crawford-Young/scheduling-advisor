@@ -5,9 +5,11 @@ import { isAlreadyDone } from '@/lib/chat/already-done'
 import {
   actionCardSummary,
   eventCardSummary,
+  habitCardSummary,
   measureCardSummary,
   proposedLine,
 } from '@/lib/chat/card-signal'
+import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { changeProposalSummaries } from '@/lib/chat/change-proposal'
 
@@ -105,6 +107,10 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
   if (toolName === 'proposeAction') {
     const action = actionProposalSchema.safeParse(output)
     return action.success ? [actionCardSummary(action.data)] : []
+  }
+  if (toolName === 'proposeHabit') {
+    const habit = parseHabitProposal(output)
+    return habit === null ? [] : [habitCardSummary(habit)]
   }
   const measure = parseMeasureProposal(output)
   return measure === null ? [] : [measureCardSummary(measure, false)]

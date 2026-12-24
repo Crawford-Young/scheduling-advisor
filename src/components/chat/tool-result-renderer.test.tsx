@@ -76,6 +76,7 @@ vi.mock('@/lib/action-error-notice', async (importOriginal) => ({
   noticeActionError: vi.fn(),
 }))
 const noticeActionErrorMock = vi.mocked(noticeActionError)
+vi.mock('@/components/chat/habit-proposal-card', () => ({ HabitProposalCard: () => null }))
 vi.mock('@/components/chat/measure-proposal-card', () => ({
   MeasureProposalCard: ({
     proposal,
@@ -825,7 +826,11 @@ describe('ToolResultRenderer', () => {
         />,
       )
       expect(onEventProposed).toHaveBeenCalledTimes(1)
-      expect(onEventProposed).toHaveBeenCalledWith({ toolCallId: 'tc1', ...proposal })
+      expect(onEventProposed).toHaveBeenCalledWith({
+        toolCallId: 'tc1',
+        createId: expect.any(String),
+        ...proposal,
+      })
     })
 
     it('renders the EventProposalCard with the proposed title', () => {
@@ -928,7 +933,11 @@ describe('ToolResultRenderer', () => {
           onEventProposed={onEventProposed}
         />,
       )
-      expect(onEventProposed).toHaveBeenCalledWith({ toolCallId: 'tc1', ...recurringProposal })
+      expect(onEventProposed).toHaveBeenCalledWith({
+        toolCallId: 'tc1',
+        createId: expect.any(String),
+        ...recurringProposal,
+      })
     })
 
     it('threads the description into onEventProposed', () => {
@@ -974,7 +983,11 @@ describe('ToolResultRenderer', () => {
           onEventProposed={onEventProposed}
         />,
       )
-      expect(onEventProposed).toHaveBeenCalledWith({ toolCallId: 'tc1', ...templated })
+      expect(onEventProposed).toHaveBeenCalledWith({
+        toolCallId: 'tc1',
+        createId: expect.any(String),
+        ...templated,
+      })
     })
 
     it('draws no card and proposes nothing for a tool error', () => {

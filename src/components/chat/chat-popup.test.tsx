@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
 import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
+import { readPendingProposals, type PendingHabit } from '@/lib/chat/pending-proposals'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { announceConversationDeleted } from '@/lib/chat/conversation-deleted'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
@@ -52,6 +53,17 @@ const PROPOSAL_B: MockProposal = {
   end: '09:15',
 }
 
+const HABIT: PendingHabit = {
+  toolCallId: 'call-h',
+  seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+  proposal: {
+    title: 'Evening reading',
+    date: '2026-01-05',
+    weeklyTarget: 1,
+    sessions: [{ day: 'Mon', date: '2026-01-05', start: '21:00', end: '21:20', minutes: 20 }],
+  },
+}
+
 let chatSurfaceMountCount = 0
 
 vi.mock('@/components/chat/chat-surface', () => ({
@@ -88,6 +100,8 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => keepOpenCard(conversation!.id, PROPOSAL_A)}>propose-a</button>
         <button onClick={() => keepOpenCard(conversation!.id, PROPOSAL_B)}>propose-b</button>
         <button onClick={() => closeCard(conversation!.id, 'call-a')}>resolve-a</button>
+        <button onClick={() => keepOpenCard(conversation!.id, HABIT)}>propose-habit</button>
+        <button onClick={() => closeCard(conversation!.id, 'call-h')}>decide-habit</button>
         <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
         {prefill === 'decoy' && <textarea aria-label="Not the composer" />}
@@ -1192,6 +1206,9 @@ describe('ChatPopup', () => {
         target: { value: 'hi' },
       })
       expect(screen.getByTestId('cs-token-balance')).toHaveTextContent('30')
+      // This surface is drawn when the load answers, outside act, so on a busy machine
+      // its composer can be found before the passive effect that counts its mount.
+      await waitFor(() => expect(chatSurfaceMountCount).toBe(1))
       const mounts = chatSurfaceMountCount
       await act(async () => {
         deliverOld(null)
@@ -1362,19 +1379,22 @@ describe('ChatPopup', () => {
       expect(window.sessionStorage.getItem(KEY_CONV_1)).toBeNull()
     })
 
-    it('clears the pending set on New chat, so a later expand writes nothing', async () => {
+    it('carries an undecided habit with its series id, beside an event', async () => {
       await openWithConversation()
-
       fireEvent.click(screen.getByRole('button', { name: 'propose-a' }))
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
-      // New chat drops the conversation; expand lazily creates 'new-conv'.
+      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
       fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
+      await waitFor(() => expect(pushMock).toHaveBeenCalled())
+      expect(readPendingProposals('conv-1')).toEqual([PROPOSAL_A, HABIT])
+    })
 
-      await waitFor(() => {
-        expect(pushMock).toHaveBeenCalledWith('/chat/new-conv')
-      })
-      expect(window.sessionStorage.getItem('chat-pending-proposals:new-conv')).toBeNull()
-      expect(window.sessionStorage.getItem(KEY_CONV_1)).toBeNull()
+    it('does not carry a habit decided before expand', async () => {
+      await openWithConversation()
+      fireEvent.click(screen.getByRole('button', { name: 'propose-habit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'decide-habit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Expand to full chat' }))
+      await waitFor(() => expect(pushMock).toHaveBeenCalled())
+      expect(readPendingProposals('conv-1')).toEqual([])
     })
   })
 
@@ -1404,6 +1424,18 @@ describe('ChatPopup', () => {
       openFab()
       await screen.findByTestId('chat-surface')
       await waitFor(() => expect(composer()).toHaveFocus())
+    })
+
+    it('opens and closes when no HTML element had focus', async () => {
+      const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(null)
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      active.mockRestore()
+      await screen.findByTestId('chat-surface')
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      await waitFor(() => expect(fab()).toHaveFocus())
     })
 
     it('moves focus into the composer when opened by an open-chat event', async () => {

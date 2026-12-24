@@ -6,7 +6,8 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { FullPageChatLayout } from './full-page-chat-layout'
 import type { ConversationRow } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
-import type { AppEvent, EventProposal, CreatedEvent } from './tool-result-renderer'
+import type { AppEvent, CreatedEvent, EventProposal } from './tool-result-renderer'
+import type { CarriedProposal } from '@/lib/chat/pending-proposals'
 import type { ScheduleState } from './schedule-panel'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
@@ -80,7 +81,7 @@ let capturedOnEventProposed: ((proposal: EventProposal) => void) | undefined
 let capturedOnEventResolved:
   | ((toolCallId: string, outcome: 'confirmed' | 'denied', created?: CreatedEvent) => void)
   | undefined
-let capturedCarriedProposals: readonly EventProposal[] | undefined
+let capturedCarriedProposals: readonly CarriedProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
 let capturedOnEnsureConversation: (() => Promise<{ id: string }>) | undefined
 let capturedSignupDeal: { readonly label: string; readonly tokens: number } | null | undefined
@@ -119,7 +120,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
       outcome: 'confirmed' | 'denied',
       created?: CreatedEvent,
     ) => void
-    carriedProposals?: readonly EventProposal[]
+    carriedProposals?: readonly CarriedProposal[]
     inlineDayPreview?: boolean
     onTitleGenerated?: (title: string) => void
     onEnsureConversation?: () => Promise<{ id: string }>
@@ -319,7 +320,7 @@ describe('FullPageChatLayout', () => {
 
   describe('carried proposal hydration', () => {
     const KEY_CONV_1 = 'chat-pending-proposals:conv-1'
-    const carried: EventProposal = {
+    const carried: CarriedProposal = {
       toolCallId: 'call-1',
       title: 'Dentist',
       date: '2026-06-03',
@@ -332,6 +333,22 @@ describe('FullPageChatLayout', () => {
       renderLayout()
       expect(capturedCarriedProposals).toEqual([carried])
       expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-carried-count', '1')
+    })
+
+    it('passes a carried habit to the ChatSurface', () => {
+      const habit: CarriedProposal = {
+        toolCallId: 'call-h',
+        seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+        proposal: {
+          title: 'Reading',
+          date: '2027-01-04',
+          weeklyTarget: 1,
+          sessions: [{ day: 'Mon', date: '2027-01-04', start: '21:00', end: '21:20', minutes: 20 }],
+        },
+      }
+      window.sessionStorage.setItem(KEY_CONV_1, JSON.stringify([habit]))
+      renderLayout()
+      expect(capturedCarriedProposals).toEqual([habit])
     })
 
     it('clears the sessionStorage key once hydrated (one-shot handoff)', () => {

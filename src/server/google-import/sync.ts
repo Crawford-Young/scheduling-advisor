@@ -82,6 +82,7 @@ import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { allDaySpan, startsOrLastsPast } from '@/server/google-import/released-starts'
 import { notLinked } from '@/server/google-import/skip-slots'
+import { lockPerson } from '@/server/person-lock'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow, type KeptRow, type RowSplit } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -146,7 +147,7 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 /**
  * Postgres' SQLSTATE for division_by_zero: only the lease guard's `1 / count(*)`
- * with no row, the batch's first statement, raises it.
+ * with no row, in front of every write of the batch, raises it.
  */
 const DIVISION_BY_ZERO = '22012'
 /**
@@ -1413,10 +1414,11 @@ async function splitReminded(
 }
 
 /**
- * The run's one batch, in order. First the lease guard: the state UPDATE
- * matches only while this run still holds the lease, as a data-modifying CTE
- * whose SELECT divides by the rows it returned, so a lost lease raises
- * `division_by_zero` and nothing below applies (src/server/goal-writes.ts).
+ * The run's one batch, in order: the person's lock (`lockPerson`), then the
+ * lease guard, in front of every write. The state UPDATE matches only while
+ * this run still holds the lease, as a data-modifying CTE whose SELECT divides
+ * by the rows it returned, so a lost lease raises `division_by_zero` and
+ * nothing below applies (src/server/goal-writes.ts).
  */
 function batchOf(
   userId: string,
@@ -1899,6 +1901,7 @@ function batchOf(
     )
   }
   return [
+    lockPerson(userId),
     db
       .with(guard)
       .select({ matched: sql<number>`1 / count(*)` })
@@ -2203,7 +2206,9 @@ async function run(
  * reader (runs.ts); alone, the run reads calendarList at most once. `leaseMs`
  * is how long the claim holds: a round's time left, whole milliseconds, at
  * least one and never more than `SYNC_LEASE_MS` (#407, #411). A run that
- * outlives it writes nothing and records `SYNC_LEASE_EXPIRED_ERROR`.
+ * outlives it before its batch starts writes nothing and records
+ * `SYNC_LEASE_EXPIRED_ERROR`; a batch that then waits for a lock is still judged
+ * at its start.
  */
 export async function syncGoogleCalendar(
   userId: string,

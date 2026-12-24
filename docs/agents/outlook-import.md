@@ -1,6 +1,6 @@
 # Outlook calendar import
 
-Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read and the mapping, as plain modules with no caller. There is no route, action, table or Settings row yet, so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "Before wiring it up" says otherwise. Retiring rows is one of the exceptions.
+Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-in client, the Graph read and the mapping, as plain modules with no caller. There is no route, action or Settings row yet, and nothing writes an `outlook` row to `connections` (`docs/agents/auth-and-google.md`), so nothing here runs in production. Read `docs/agents/google-import.md` first: Outlook reuses its planner, so what is there about links and fallbacks holds, except where "Before wiring it up" says otherwise. Retiring rows is one of the exceptions.
 
 ## The pieces
 
@@ -9,10 +9,10 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 - **Scopes:** `openid email offline_access` and Graph's `Calendars.Read`. Never a write scope. `$select` is built from the schema in `src/lib/outlook-events.ts`: guests, the organizer, the full body and meeting links are never asked for, so do not add them to that schema.
 - **Server-only.** `src/server/outlook/*` returns live tokens: never `'use server'`, and only the files listed in `tests/unit/outlook-boundary.test.ts` may import it. `tests/unit/server-core-boundary.test.ts` holds `src/server/signed-ticket.ts` to the server too.
 
-## Sign-in (`oauth.ts`, `connect-cookie.ts`)
+## Sign-in (`oauth.ts`, `src/server/connections/connect-cookie.ts`)
 
 - Code flow with PKCE, outside Auth.js: connecting a calendar never signs anyone in or links a login.
-- `newConnectTicket` draws the state, nonce and verifier; `sealConnect` signs them with the user's id into the `__Host-cy_outlook` cookie (10 minutes). The callback calls `openConnect` with the id from `auth()` and must **clear the cookie on every outcome**. The cookie is signed, not encrypted: its holder can read the verifier, which is useless without the client secret. `src/server/signed-ticket.ts` is shared with the MCP consent cookie; each use has its own key label and MAC context. `connect-cookie.ts` also takes `randomToken` and `pkceChallengeOf` from `@/server/oauth/crypto`, the MCP OAuth server's module: a known coupling, so a change to either function changes this sign-in too.
+- `newConnectTicket` draws the state, nonce and verifier; `sealConnect` signs them with the user's id into the `__Host-cy_outlook` cookie (10 minutes). Google's connect flow uses the same module; a ticket for one provider never opens for the other. The callback calls `openConnect` with the id from `auth()` and must **clear the cookie on every outcome**. The cookie is signed, not encrypted: its holder can read the verifier, which is useless without the client secret. `src/server/signed-ticket.ts` is shared with the MCP consent cookie; each use has its own key label and MAC context. `connect-cookie.ts` also takes `randomToken` and `pkceChallengeOf` from `@/server/oauth/crypto`, the MCP OAuth server's module: a known coupling, so a change to either function changes this sign-in too.
 - `exchangeCode` returns `connected` or `refused` with a reason to show. `refreshTokens` returns `refreshed` or `reconnect`. A thrown `OutlookError` is our fault or Microsoft's: keep the connection and try later.
 - **Save both tokens after every refresh.** Microsoft replaces the refresh token each time. `src/server/services/impl/google-calendar.ts` saves only the access token and its expiry: do not copy that. Encrypt both with `encryptToken` before they are stored.
 - The account id is `<tid>.<sub>`. The email is for display only: it can change hands.

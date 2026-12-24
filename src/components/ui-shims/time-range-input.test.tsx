@@ -23,6 +23,7 @@ describe('formatTimeOfDay', () => {
   it('writes midnight and noon as 12', () => {
     expect(formatTimeOfDay('00:30', false)).toBe('12:30 AM')
     expect(formatTimeOfDay('12:00', false)).toBe('12:00 PM')
+    expect(formatTimeOfDay('24:00', false)).toBe('12:00 AM')
   })
 
   it('writes a 24-hour time as HH:MM', () => {

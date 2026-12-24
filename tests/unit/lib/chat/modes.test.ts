@@ -58,6 +58,7 @@ describe('mode registry (habits model)', () => {
     const expectedTools = CHAT_TOOL_NAMES.filter((t) => t !== 'createEvent' && t !== 'createEvents')
     expect([...m.toolNames].sort()).toEqual([...expectedTools].sort())
     expect(m.toolNames).toContain('proposeEvent')
+    expect(m.toolNames).toContain('proposeHabit')
     expect(m.toolNames).toContain('getGoals')
     expect(m.toolNames).toContain('getTemplates')
     expect(m.toolNames).toContain('proposeMeasureEntry')

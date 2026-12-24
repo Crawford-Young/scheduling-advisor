@@ -1,0 +1,41 @@
+{
+  "id": "propose-event-weekly-04",
+  "notes": "Tuesday 2031-07-08 in Madrid; tomorrow is Wednesday. A set of days within one week is too short for a habit card, so it is one weekly proposal with a count of 1, never one call per day. Days, time and length are given and journaling needs no level, so nothing is left to ask. system-prompt.ts §'## Confirmation rule' (one week only goes to proposeEvent); system-prompt.ts §'**Propose tools**' (recurrenceCount 1 is the 7 days from date).",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "I want to try out a journaling habit, just for this week: Wednesday, Friday and Saturday at 21:00, 15 minutes each time.",
+  "context": {
+    "now": "2031-07-08T07:10:00.000Z",
+    "timeZone": "Europe/Madrid",
+    "credits": 700,
+    "events": [
+      {
+        "id": "5b0d8a3e-2f64-4c19-9a7b-61d2e8f04c35",
+        "title": "Choir rehearsal",
+        "startAt": "2031-07-10T17:00:00.000Z",
+        "endAt": "2031-07-10T18:30:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          { "path": "title", "contains": "journal" },
+          { "path": "date", "localDate": "2031-07-09" },
+          { "path": "start", "localTime": "21:00" },
+          { "path": "start", "until": "end", "durationMinutes": 15 },
+          { "path": "recurrence", "equals": "weekly" },
+          { "path": "recurrenceDays", "sameMembers": ["Wed", "Fri", "Sat"] },
+          { "path": "recurrenceCount", "equals": 1 }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeHabit", "proposeAction"]
+  }
+}

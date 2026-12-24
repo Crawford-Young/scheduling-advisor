@@ -297,7 +297,7 @@ interface CalendarClientProps {
    * dialog here.
    */
   readonly shareDetailsByDefault?: boolean
-  /** Google Calendar is already connected, so the empty cue suggests no connect. */
+  /** Google Calendar is connected, or was and needs a reconnect: the empty cue suggests no connect. */
   readonly calendarConnected?: boolean
   /**
    * Event id → one-line session-plan summary, for events whose own or series
