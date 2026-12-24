@@ -129,7 +129,9 @@ function withVariantStart(series: MovedSeries, moved: number): number {
  * whose variant has its own start lands at that start (#854).
  */
 export function movedSeriesSlot(series: MovedSeries, slot: Date): Date {
-  const variantStarts = series.dayVariants?.some((variant) => variant.startMinutes !== undefined)
+  const variantStarts = series.dayVariants?.some(
+    ({ slot = BASE_SLOT, startMinutes }) => slot === BASE_SLOT && startMinutes !== undefined,
+  )
   if (series.importOffsetMin === 0 && !variantStarts) return slot
   const timeZone = series.timeZone ?? DEFAULT_SERIES_TIME_ZONE
   const shift = series.importOffsetMin * MS_PER_MINUTE

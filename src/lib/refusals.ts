@@ -30,4 +30,4 @@ export const SERIES_TIMES_UNCLEAR =
   "Several sessions on one day are Fixed, checked in or already begun, so it isn't clear which times the others move to. Your changes weren't saved. Change one time at a time."
 /** An edit of a series' extra times opened before they changed elsewhere (cybond-specs#58). */
 export const SERIES_TIMES_CHANGED =
-  'This series changed since you opened it; reopen to see the latest times.'
+  "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest times."

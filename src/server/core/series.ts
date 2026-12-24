@@ -1650,8 +1650,9 @@ function movedOntoStricter(
  * to one meanwhile either is seen here or waits for the save. Not `scope` alone:
  * a row it leaves out, unlocked, could still move into it before the DELETE
  * looks. A row that turns `removable` only later is not compared. Each row is
- * compared as locked, so an edit the lock waited for counts. A planned day is
- * always in `scope`, so only a changed row is held against it.
+ * compared as locked, so an edit the lock waited for counts. A changed row counts
+ * only in `scope`; one that moved onto a planned day counts whether `scope` has it
+ * or not, since it can stand beside a planned row of another time.
  * In id order, as a day check-in locks its events (`lockEvents`), so the two
  * wait for each other and never deadlock over these rows. A row the DELETE does
  * not take, removed or kept, passes, and so does one where only a dose a
