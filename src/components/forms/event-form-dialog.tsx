@@ -36,6 +36,7 @@ import {
 } from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
+import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { loosensSharing } from '@/lib/sharing-strictness'
 import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
@@ -306,7 +307,6 @@ const DEFAULT_COLOR: CalendarEventColor = 'default'
 // The shortest length "Per day" shows as the series' own while the end equals the start.
 const MIN_DAY_LENGTH_MIN = 1
 const MINUTES_PER_DAY = 24 * 60
-const MS_PER_MINUTE = 60_000
 const DEFAULT_VISIBILITY: Visibility = 'private'
 // Per-detail sharing applies only where a viewer can see the event in full.
 const SHARING_VISIBILITIES: ReadonlySet<Visibility> = new Set(['public', 'friends'])
@@ -1025,7 +1025,7 @@ export function EventFormDialog({
   const timeOrderInvalid = !(storedFixed && fixed) && keptTime === null && endIsStart
   const shownLengthMinutes =
     keptTime !== null && endIsStart
-      ? (Date.parse(keptTime.endAt) - Date.parse(keptTime.startAt)) / MS_PER_MINUTE
+      ? localWallClockMinutes(keptTime.startAt, keptTime.endAt)
       : typedLengthMinutes(startTime, endTime)
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a

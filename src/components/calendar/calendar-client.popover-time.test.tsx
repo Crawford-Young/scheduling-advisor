@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import type { CalendarEvent as LibraryCalendarEvent } from '@crawfordyoung/ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { CalendarClient } from './calendar-client'
 
 // The library popover's own Save can move the time before the app's dialog opens.
@@ -80,10 +81,15 @@ const DAY_WINDOWS = Array.from({ length: 7 }, () => ({ wake: 8, sleep: 22 }))
 const NINE = new Date(2026, 0, 6, 9).toISOString()
 const TEN = new Date(2026, 0, 6, 10).toISOString()
 const NINE_NEXT_DAY = new Date(2026, 0, 7, 9).toISOString()
+const SEVEN_NEXT_DAY = new Date(2026, 0, 7, 7).toISOString()
+const NEXT_DAY = 'Ends the next day'
 const SAME_TIME = "End time can't be the same as the start time."
 
-function renderCalendar(end: string, seriesId?: string): void {
-  render(
+function calendar(
+  end: string,
+  more: { readonly seriesId?: string; readonly fixed?: boolean } = {},
+): React.ReactNode {
+  return (
     <CalendarClient
       date="2026-01-04"
       events={[
@@ -95,7 +101,7 @@ function renderCalendar(end: string, seriesId?: string): void {
           status: 'pending',
           visibility: 'private',
           imported: false,
-          seriesId,
+          ...more,
         },
       ]}
       wakeHour={8}
@@ -103,7 +109,7 @@ function renderCalendar(end: string, seriesId?: string): void {
       dayWindows={DAY_WINDOWS}
       use24h
       defaultVisibility="private"
-    />,
+    />
   )
 }
 
@@ -148,7 +154,7 @@ describe('CalendarClient: a time moved in the popover before the dialog opens', 
     ],
   ] as const)('refuses %s', async (_case, end, seriesId, hours) => {
     const user = userEvent.setup()
-    renderCalendar(end, seriesId)
+    render(calendar(end, { seriesId }))
 
     const dialog = await editInPopover(user, hours)
 
@@ -161,7 +167,7 @@ describe('CalendarClient: a time moved in the popover before the dialog opens', 
     ['is a day long', NINE_NEXT_DAY],
   ])('saves an event that %s and was left alone, without its time', async (_case, end) => {
     const user = userEvent.setup()
-    renderCalendar(end)
+    render(calendar(end))
 
     const dialog = await editInPopover(user)
     const title = within(dialog).getByLabelText(/title/i)
@@ -178,7 +184,7 @@ describe('CalendarClient: a time moved in the popover before the dialog opens', 
 
   it('sends a time moved in the popover to a valid one', async () => {
     const user = userEvent.setup()
-    renderCalendar(TEN)
+    render(calendar(TEN))
 
     const dialog = await editInPopover(user, { end: '11' })
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
@@ -188,5 +194,71 @@ describe('CalendarClient: a time moved in the popover before the dialog opens', 
       startAt: NINE,
       endAt: new Date(2026, 0, 6, 11).toISOString(),
     })
+  })
+
+  it('sends an end moved before the start as one on the next day, and says so', async () => {
+    const user = userEvent.setup()
+    render(calendar(TEN))
+
+    const dialog = await editInPopover(user, { end: '07' })
+    expect(within(dialog).getByText(NEXT_DAY)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateEvent).toHaveBeenCalledTimes(1))
+    expect(updateEvent.mock.calls[0]![0]).toMatchObject({ startAt: NINE, endAt: SEVEN_NEXT_DAY })
+  })
+
+  it('sends no time for an event that ends when it starts, moved and put back', async () => {
+    const user = userEvent.setup()
+    render(calendar(NINE))
+
+    const dialog = await editInPopover(user, { end: '11' })
+    const end = within(dialog).getByRole('spinbutton', { name: 'End time hour' })
+    await user.clear(end)
+    await user.type(end, '09')
+    await user.tab()
+    expect(within(dialog).queryByText(SAME_TIME)).toBeNull()
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateEvent).toHaveBeenCalledTimes(1))
+    expect(updateEvent.mock.calls[0]![0]).not.toHaveProperty('endAt')
+  })
+
+  it('refuses it once all-day is off again, and not while it is on', async () => {
+    const user = userEvent.setup()
+    render(calendar(TEN))
+
+    const dialog = await editInPopover(user, { end: '09' })
+    const allDay = within(dialog).getByRole('switch', { name: 'All day' })
+    await user.click(allDay)
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeEnabled()
+    await user.click(allDay)
+
+    expect(within(dialog).getByText(SAME_TIME)).toBeInTheDocument()
+  })
+
+  it('puts a fixed event back to its stored time when Fixed goes off and on', async () => {
+    const user = userEvent.setup()
+    render(calendar(TEN, { fixed: true }))
+
+    const dialog = await editInPopover(user, { end: '09' })
+    const fixed = within(dialog).getByRole('switch', { name: FIXED_SWITCH_LABEL })
+    await user.click(fixed)
+    expect(within(dialog).getByText(SAME_TIME)).toBeInTheDocument()
+    await user.click(fixed)
+
+    expect(within(dialog).queryByText(SAME_TIME)).toBeNull()
+    expect(within(dialog).getByRole('spinbutton', { name: 'End time hour' })).toHaveValue('10')
+  })
+
+  it('keeps describing the time it opened with when the stored event changes meanwhile', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(calendar(SEVEN_NEXT_DAY))
+
+    const dialog = await editInPopover(user)
+    expect(within(dialog).getByText(NEXT_DAY)).toBeInTheDocument()
+    rerender(calendar(TEN))
+
+    expect(within(dialog).getByText(NEXT_DAY)).toBeInTheDocument()
   })
 })

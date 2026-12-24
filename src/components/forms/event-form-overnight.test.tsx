@@ -270,6 +270,31 @@ describe('an overnight event (#139)', () => {
     )
   })
 
+  // The clock goes forward at 02:00 on Sun 8 Mar 2026 and back on Sun 1 Nov.
+  it.each([
+    ['forward', 2, 7],
+    ['back', 9, 31],
+  ])('shows it as a day on the night the clock goes %s', (_way, month, day) => {
+    render(
+      <EventFormDialog
+        {...props({
+          mode: 'edit',
+          initialValues: {
+            title: 'On call',
+            startAt: new Date(2026, month, day, 9).toISOString(),
+            endAt: new Date(2026, month, day + 1, 9).toISOString(),
+            recurrence: { freq: 'weekly', weekdays: [MON] },
+            dayVariants: [{ weekday: MON, title: 'Late' }],
+          },
+        })}
+      />,
+    )
+    expect(screen.getByRole('spinbutton', { name: 'Monday length' })).toHaveAttribute(
+      'placeholder',
+      String(24 * 60),
+    )
+  })
+
   it('has no axe violations with the next-day hint showing', async () => {
     render(
       <EventFormDialog
