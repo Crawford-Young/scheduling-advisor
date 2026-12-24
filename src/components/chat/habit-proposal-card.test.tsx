@@ -225,6 +225,14 @@ describe('habit proposal card: the plan', () => {
     expect(within(sessionRow('Wed, Jan 7')).queryByRole('button')).not.toBeInTheDocument()
   })
 
+  it('heads the card with the habit, one level above the names in an open plan', async () => {
+    const user = userEvent.setup()
+    draw()
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Strength basics')
+    await user.click(within(sessionRow('Wed, Jan 7')).getByRole('button', { name: /show plan/i }))
+    expect(screen.getByRole('heading', { level: 3, name: 'Incline push-up' })).toBeInTheDocument()
+  })
+
   it('says once, at the end, that the plans are not medical advice, open or closed', async () => {
     const user = userEvent.setup()
     draw()

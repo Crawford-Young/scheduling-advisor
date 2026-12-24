@@ -195,7 +195,7 @@ export function HabitProposalCard({
       summary={habitCardSummary(proposal)}
       heading={
         <>
-          <p className="text-card-foreground text-sm font-medium break-words">{title}</p>
+          <h2 className="text-card-foreground text-sm font-medium break-words">{title}</h2>
           <p className="text-muted-foreground mt-0.5 text-xs">
             {`Habit · ${formatWeekdays(sessions.map(({ day }) => day))} · ${weeklyTarget}\u00a0a\u00a0week`}
           </p>
