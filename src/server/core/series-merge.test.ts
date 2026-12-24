@@ -85,6 +85,8 @@ const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
 /** A merged event's title, notes, sharing, blocks and whether it was edited, as Undo reads them. */
 const UNEDITED = ['Gym', null, 'private', false, false, [], false]
+/** Where a row Undo reads has its blocks. */
+const BLOCKS_AT = 11
 /** What Undo read of the merged series' events, as its fingerprint. */
 const FINGERPRINT = 'fingerprint-as-read'
 const MARKER_MESSAGE = (marker: string): string =>
@@ -680,7 +682,7 @@ describe('undoSeriesMergeFor', () => {
 
   it('makes a series’ late sessions itself when one was edited stricter, from its own mark', async () => {
     stored({ target: standing })
-    madeRows(madeAt(NEXT_TUESDAY, true))
+    madeRows(madeAt(NEXT_TUESDAY, true), madeAt(LATE_TUESDAY, false))
     vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
       rows:
         series.id === PULL ? ([PAST_MONDAY, NEXT_TUESDAY, LATE_TUESDAY].map(lateRow) as never) : [],
@@ -720,6 +722,30 @@ describe('undoSeriesMergeFor', () => {
 
     expect(planSeriesGeneration).not.toHaveBeenCalled()
     expect(written()).toBeUndefined()
+  })
+
+  it('takes one made again as edited while it shares less than its weekday does', async () => {
+    const block = (shared: boolean): Row => ({ id: KEPT, kind: 'note', text: 'Mat', shared })
+    const details = [block(true)]
+    stored({
+      target: targetOf([push({ until: LATER }), pull({ until: LATER, details })], {
+        generatedThrough: MARK,
+      }),
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET }),
+        pull({ until: NOW, mergedIntoId: TARGET, details }),
+      ],
+    })
+    const again = madeAt(NEXT_TUESDAY, false)
+    madeRows(again.with(BLOCKS_AT, [block(false)]))
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: series.id === PULL ? ([{ ...lateRow(NEXT_TUESDAY), details }] as never) : [],
+      generatedThrough: MARK,
+    }))
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(written()!.params).toContain(JSON.stringify([block(false)]))
   })
 
   it('adds none where a session going back already starts, nor on a series never generated', async () => {

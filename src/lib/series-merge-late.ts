@@ -1,6 +1,11 @@
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { DEFAULT_TIME_ZONE, zonedWallClock } from '@/lib/series-generation'
-import { stricterOf, type SharedParts, type Sharing } from '@/lib/sharing-strictness'
+import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
+import {
+  loosensSharing,
+  stricterOf,
+  type SharedParts,
+  type Sharing,
+} from '@/lib/sharing-strictness'
 
 // Undo of a series merge, the late sessions (cybond-specs#57,
 // docs/agents/series-and-habits.md): those the merged series made itself, past
@@ -20,27 +25,57 @@ export interface MadeSession extends SharedParts {
   readonly startAt: Date | null
   readonly title: string
   readonly description: string | null
-  /** Changed since it was made: only then is its sharing anyone's choice. */
+  /** Changed since it was made (`markEdited`): only then is its sharing anyone's choice. */
   readonly edited: boolean
 }
 
-function localDay(timeZone: string | null, instant: Date): string {
+/** What the merged series shares, a weekday's own blocks in place of its own. */
+export interface MergedSharing extends SharedParts {
+  readonly timeZone: string | null
+  readonly dayVariants: readonly {
+    readonly weekday: number
+    readonly details?: SharedParts['details']
+  }[]
+}
+
+function localDate(
+  timeZone: string | null,
+  instant: Date,
+): { readonly key: string; readonly weekday: number } {
   const { year, month, day } = zonedWallClock(timeZone ?? DEFAULT_TIME_ZONE, instant)
-  return `${year}-${month}-${day}`
+  return { key: `${year}-${month}-${day}`, weekday: localWeekday(year, month, day) }
+}
+
+/**
+ * `made`, with every session that shares less than `merged` does on its
+ * weekday counted as edited too. The merged series never makes one stricter
+ * than itself, so a person did: a change of its rule makes its sessions again,
+ * with their stamps new and their sharing kept.
+ */
+export function markEdited(
+  made: readonly MadeSession[],
+  merged: MergedSharing,
+): readonly MadeSession[] {
+  return made.map((row) => {
+    if (row.edited || row.startAt === null) return row
+    const { weekday } = localDate(merged.timeZone, row.startAt)
+    const variant = merged.dayVariants.find((each) => each.weekday === weekday)
+    const own = { ...merged, details: variant?.details ?? merged.details }
+    return { ...row, edited: loosensSharing(row, own) }
+  })
 }
 
 function blockIds(blocks: readonly Pick<DetailBlock, 'id'>[]): string {
   return blocks.map((block) => block.id).join()
 }
 
-/** Whether `row` can only be the session made for `slot`: never edited, or edited but in no way moved. */
-function madeFor(row: MadeSession, slot: LateSlot): boolean {
+/** Whether `row` stands on `slot` with its title, description and blocks. */
+function standsAs(row: MadeSession, slot: LateSlot): boolean {
   return (
     row.startAt?.getTime() === slot.startAt.getTime() &&
-    (!row.edited ||
-      (row.title === slot.title &&
-        row.description === slot.description &&
-        blockIds(row.details) === blockIds(slot.details)))
+    row.title === slot.title &&
+    row.description === slot.description &&
+    blockIds(row.details) === blockIds(slot.details)
   )
 }
 
@@ -71,12 +106,13 @@ function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): 
 
 /**
  * The late slots, each sharing no more than the edited sessions that may have
- * been made for it. Nothing stores the slot a session was made for, so when
+ * been made for it. Nothing stores the slot a session was made for, so where
  * that is unsure the stricter sharing wins:
- *   - an edited session holds the slot on its own local day;
- *   - one that may have been moved (it stands on no slot, or on one it does
- *     not match by title, description and blocks) also holds every slot that
- *     no session made for it is left on, as it may have come from any of them.
+ *   - an edited session holds every slot on its own local day;
+ *   - a slot no unedited session stands on is open: any edited one may have
+ *     come from it, whatever slot it stands on now, so all of them hold it.
+ *     Only when the edited sessions fill the open slots one to one, each as
+ *     its slot would have it, has none of them moved.
  * A slot nothing holds is returned as it is, the same object.
  */
 export function holdLateSlots<T extends LateSlot>(
@@ -85,17 +121,16 @@ export function holdLateSlots<T extends LateSlot>(
   timeZone: string | null,
 ): readonly T[] {
   const edited = made.filter((row) => row.edited)
-  const moved = edited.filter((row) => !slots.some((slot) => madeFor(row, slot)))
+  const untouched = new Set(made.flatMap((row) => (row.edited ? [] : row.startAt?.getTime())))
+  const open = slots.filter((slot) => !untouched.has(slot.startAt.getTime()))
+  const unmoved =
+    open.length === edited.length && open.every((slot) => edited.some((row) => standsAs(row, slot)))
   return slots.map((slot) => {
-    const day = localDay(timeZone, slot.startAt)
-    const empty = !made.some((row) => madeFor(row, slot))
+    if (!unmoved && open.includes(slot)) return heldToRows(slot, edited)
+    const day = localDate(timeZone, slot.startAt).key
     return heldToRows(
       slot,
-      edited.filter(
-        (row) =>
-          (row.startAt !== null && localDay(timeZone, row.startAt) === day) ||
-          (empty && moved.includes(row)),
-      ),
+      edited.filter((row) => row.startAt !== null && localDate(timeZone, row.startAt).key === day),
     )
   })
 }

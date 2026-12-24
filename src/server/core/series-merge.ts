@@ -44,7 +44,7 @@ import {
   type MergedSharing,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
-import { holdLateSlots, type LateSlot, type MadeSession } from '@/lib/series-merge-late'
+import { holdLateSlots, markEdited, type LateSlot, type MadeSession } from '@/lib/series-merge-late'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planSeriesGeneration } from '@/server/generation'
 import { googleLinkedSeries } from '@/server/google-import/links'
@@ -487,12 +487,21 @@ async function lateSessionsOf(
   merge: MergeRow,
   target: SeriesRow,
   restored: readonly SeriesRow[],
-  made: readonly MadeSession[],
+  sessions: readonly MadeSession[],
   { now, taken }: { readonly now: Date; readonly taken: ReadonlyMap<string, ReadonlySet<number>> },
 ): Promise<LateSessions> {
   const none: LateSessions = { rows: [], sourceIds: new Set() }
   const through = target.generatedThrough
-  if (through === null || !made.some((row) => row.edited)) return none
+  if (through === null) return none
+  const made = markEdited(sessions, {
+    ...target,
+    details: storedBlockShares(target.details),
+    dayVariants: target.dayVariants.map(({ weekday, details }) => ({
+      weekday,
+      ...(details !== undefined && { details: storedBlockShares(details) }),
+    })),
+  })
+  if (!made.some((row) => row.edited)) return none
   const to = new Date(through.getTime() + INCLUSIVE_END_MS)
   // From each source's own mark, not from now: a session made for a slot since past is at its place.
   const plans = await Promise.all(

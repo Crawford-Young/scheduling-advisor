@@ -12,17 +12,21 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 
 import { and, asc, eq, gt } from 'drizzle-orm'
+import type { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries, seriesMerges, users } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { updateEventSchema } from '@/lib/schemas/event'
 import { localWeekday, zonedWallClock } from '@/lib/series-generation'
-import { createSeriesFor } from '@/server/core/series'
+import { updateEventFor } from '@/server/core/events'
+import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { mergeSeriesFor, undoSeriesMergeFor } from '@/server/core/series-merge'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 
 type EventRow = (typeof events)['$inferSelect']
+type UpdateEventInput = Omit<z.input<typeof updateEventSchema>, 'id'>
 type Sharing = Pick<EventRow, 'visibility' | 'locationVisible' | 'descriptionVisible'>
 
 const OWNER = '57000000-0000-4000-8000-000000000157'
@@ -126,12 +130,20 @@ async function mergePair(push: string, pull: string): Promise<Merged> {
   }
 }
 
-/** Changes one session by itself, as its own edit would: the stamp moves on. */
-async function edit(row: EventRow, values: Partial<EventRow>): Promise<void> {
-  await db
-    .update(events)
-    .set({ ...values, updatedAt: new Date(Date.now() + MS_PER_HOUR) })
-    .where(eq(events.id, row.id))
+/** Changes one session by itself, as the app does. */
+async function edit(row: EventRow, values: UpdateEventInput): Promise<void> {
+  expect(await updateEventFor(OWNER, { id: row.id, ...values })).toHaveProperty('data')
+}
+
+/** Changes the merged series, then changes it back, which makes its sessions again twice. */
+async function changedAndBack(
+  { target }: Merged,
+  field: 'startMinutes' | 'durationMin',
+  [changed, back]: readonly [number, number],
+): Promise<void> {
+  for (const value of [changed, back]) {
+    expect(await updateSeriesFor(OWNER, { id: target, [field]: value })).toHaveProperty('data')
+  }
 }
 
 async function undone({ mergeId }: Merged): Promise<void> {
@@ -148,10 +160,13 @@ async function sessionAt(seriesId: string, row: EventRow): Promise<EventRow> {
   return found[0]!
 }
 
-function shiftedBy(row: EventRow, ms: number): Pick<EventRow, 'startAt' | 'endAt'> {
+function shiftedBy(
+  row: EventRow,
+  ms: number,
+): { readonly startAt: string; readonly endAt: string } {
   return {
-    startAt: new Date(row.startAt!.getTime() + ms),
-    endAt: new Date(row.endAt!.getTime() + ms),
+    startAt: new Date(row.startAt!.getTime() + ms).toISOString(),
+    endAt: new Date(row.endAt!.getTime() + ms).toISOString(),
   }
 }
 
@@ -181,7 +196,7 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     const push = await seed('Push', MONDAY, SHOWN, [block(true)])
     const m = await mergePair(push, await seed('Pull', TUESDAY))
     const [row, next] = m.latePush
-    await edit(row!, { details: [block(false)] })
+    await edit(row!, { details: [block(false)], detailsSharedChanged: [BLOCK] })
 
     await undone(m)
 
@@ -230,8 +245,8 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
     const [push, nextPush] = m.latePush
     const [pull, nextPull] = m.latePull
-    await edit(push!, { visibility: 'private', startAt: pull!.startAt, endAt: pull!.endAt })
-    await edit(pull!, { startAt: push!.startAt, endAt: push!.endAt })
+    await edit(push!, { visibility: 'private', ...shiftedBy(pull!, 0) })
+    await edit(pull!, shiftedBy(push!, 0))
 
     await undone(m)
 
@@ -241,16 +256,86 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     expect((await sessionAt(m.pull, nextPull!)).visibility).toBe('public')
   })
 
-  it('leaves a deleted one’s day to its series while a kept day is held', async () => {
+  it('holds the empty day of one moved by exactly a week, onto the next one', async () => {
     const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
-    const [row, gone] = m.latePush
+    const [row, next, ...rest] = m.latePush
+    await edit(row!, { visibility: 'private', ...shiftedBy(next!, 0) })
+
+    await undone(m)
+
+    expect((await sessionAt(m.push, row!)).visibility).toBe('private')
+    expect((await sessionAt(m.push, next!)).visibility).toBe('private')
+    for (const other of rest) expect((await sessionAt(m.push, other)).visibility).toBe('public')
+    for (const other of m.latePull) {
+      expect((await sessionAt(m.pull, other)).visibility).toBe('public')
+    }
+  })
+
+  it('holds the empty day of one moved onto a day of the other series, their titles alike', async () => {
+    const m = await mergePair(await seed('Gym', MONDAY), await seed('Gym', TUESDAY))
+    const [row, next] = m.latePush
+    const [pull, nextPull] = m.latePull
+    await edit(row!, { visibility: 'private', ...shiftedBy(pull!, 0) })
+
+    await undone(m)
+
+    expect((await sessionAt(m.push, row!)).visibility).toBe('private')
+    expect((await sessionAt(m.pull, pull!)).visibility).toBe('private')
+    expect((await sessionAt(m.push, next!)).visibility).toBe('public')
+    expect((await sessionAt(m.pull, nextPull!)).visibility).toBe('public')
+  })
+
+  it('holds the day of one moved away when another was moved into its place', async () => {
+    const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
+    const [row, next, ...rest] = m.latePush
+    await edit(row!, { visibility: 'private', ...shiftedBy(row!, 2 * MS_PER_DAY) })
+    await edit(next!, shiftedBy(row!, 0))
+
+    await undone(m)
+
+    expect((await sessionAt(m.push, row!)).visibility).toBe('private')
+    expect((await sessionAt(m.push, next!)).visibility).toBe('private')
+    for (const other of rest) expect((await sessionAt(m.push, other)).visibility).toBe('public')
+  })
+
+  it.each([
+    ['time', 'startMinutes', [START_MINUTES + 60, START_MINUTES]],
+    ['length', 'durationMin', [DURATION_MIN + 15, DURATION_MIN]],
+  ] as const)(
+    'holds the day of one made again when the merged series’ %s changed and changed back',
+    async (_name, field, values) => {
+      const push = await seed('Push', MONDAY, SHOWN, [block(true)])
+      const m = await mergePair(push, await seed('Pull', TUESDAY))
+      const [closed, unshared, noPlace, next] = m.latePush
+      await edit(closed!, { visibility: 'private' })
+      await edit(unshared!, { details: [block(false)], detailsSharedChanged: [BLOCK] })
+      await edit(noPlace!, { locationVisible: false })
+      await changedAndBack(m, field, values)
+
+      await undone(m)
+
+      expect((await sessionAt(push, closed!)).visibility).toBe('private')
+      const held = await sessionAt(push, unshared!)
+      expect(held.details[0]).toMatchObject({ shared: false })
+      expect((await sessionAt(push, noPlace!)).locationVisible).toBe(false)
+      const own = await sessionAt(push, next!)
+      expect(own).toMatchObject(SHOWN)
+      expect(own.details[0]).toMatchObject({ shared: true })
+    },
+  )
+
+  it('holds a deleted one’s day too while an edited one is kept, but no untouched day', async () => {
+    const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
+    const [row, gone, ...rest] = m.latePush
     await edit(row!, { visibility: 'private' })
     await db.delete(events).where(eq(events.id, gone!.id))
 
     await undone(m)
 
+    // Nothing says which of the two days the kept one was made for.
     expect((await sessionAt(m.push, row!)).visibility).toBe('private')
-    expect((await sessionAt(m.push, gone!)).visibility).toBe('public')
+    expect((await sessionAt(m.push, gone!)).visibility).toBe('private')
+    for (const other of rest) expect((await sessionAt(m.push, other)).visibility).toBe('public')
   })
 
   it('holds the empty day of a done one that had moved', async () => {
@@ -262,7 +347,7 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     await undone(m)
 
     expect((await sessionAt(m.push, row!)).visibility).toBe('private')
-    expect(await sessionAt(m.push, { ...row!, ...moved })).toMatchObject({
+    expect(await sessionAt(m.push, { ...row!, startAt: new Date(moved.startAt) })).toMatchObject({
       id: row!.id,
       status: 'completed',
       visibility: 'private',
@@ -275,7 +360,7 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     const early = (await rowsOf(m.target)).find((event) => event.title === 'Push')!
     await edit(row!, { visibility: 'private' })
     await db.delete(events).where(eq(events.id, taken!.id))
-    await edit(early, { startAt: taken!.startAt, endAt: taken!.endAt })
+    await edit(early, shiftedBy(taken!, 0))
 
     await undone(m)
 
@@ -299,20 +384,23 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
   })
 
   it('takes what was set through the merged series since on those it makes', async () => {
-    const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
+    const set: Sharing = { ...SHOWN, visibility: 'friends', descriptionVisible: false }
+    const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY, set))
     const [row, ...rest] = m.latePush
     expect(
       await updateSeriesOccurrencesFor(OWNER, {
         eventId: row!.id,
-        fields: { visibility: 'public', descriptionVisible: true },
+        fields: { visibility: 'friends', descriptionVisible: false },
       }),
     ).toHaveProperty('data')
     await edit(row!, { visibility: 'private' })
 
     await undone(m)
 
-    expect((await sessionAt(m.push, row!)).visibility).toBe('private')
-    for (const other of rest) expect((await sessionAt(m.push, other)).visibility).toBe('public')
+    expect(await sessionAt(m.push, row!)).toMatchObject({ ...set, visibility: 'private' })
+    for (const other of rest) {
+      expect(await sessionAt(m.push, other)).toMatchObject(set)
+    }
   })
 
   it('keeps it for a merge recorded without its events’ sharing', async () => {

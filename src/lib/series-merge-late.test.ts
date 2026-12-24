@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { holdLateSlots, type LateSlot, type MadeSession } from '@/lib/series-merge-late'
+import {
+  holdLateSlots,
+  markEdited,
+  type LateSlot,
+  type MadeSession,
+  type MergedSharing,
+} from '@/lib/series-merge-late'
 
 // Which late sessions Undo of a merge brings back stricter (cybond-specs#57).
 // Invented fixtures.
@@ -81,25 +87,17 @@ describe('holdLateSlots', () => {
   it('takes the strictest of all edited sessions on the slot’s local day', () => {
     const late = new Date('2026-04-07T03:30:00.000Z') // still Monday in New York
     const rows = [
-      made(push, { visibility: 'friends' }),
-      made(nextPush, { startAt: late, visibility: 'busy', locationVisible: false }),
-      made(pull),
-      made(nextPush),
-      made(nextPull),
+      ...slots.map((each) => made(each)),
+      made(push, { startAt: late, visibility: 'busy' }),
+      made(push, { startAt: late, visibility: 'friends', locationVisible: false }),
     ]
 
-    expect(holdLateSlots(slots, rows, ZONE)[0]).toMatchObject({
-      visibility: 'busy',
-      locationVisible: false,
-      descriptionVisible: true,
-    })
+    const held = holdLateSlots(slots, rows, ZONE)
+
+    expect(levels(held)).toEqual(['busy', 'public', 'public', 'public'])
+    expect(held[0]).toMatchObject({ locationVisible: false, descriptionVisible: true })
     // The same instant falls on Tuesday in UTC, the zone of a series without one.
-    expect(levels(holdLateSlots(slots, rows, null))).toEqual([
-      'friends',
-      'busy',
-      'public',
-      'public',
-    ])
+    expect(levels(holdLateSlots(slots, rows, null))).toEqual(['public', 'busy', 'public', 'public'])
   })
 
   it.each([
@@ -139,14 +137,103 @@ describe('holdLateSlots', () => {
     ])
   })
 
-  it('leaves a day whose session was deleted while every edited one is at its place', () => {
+  it('holds the week left and the one landed on, when one moved by exactly a week', () => {
+    const moved = made(push, { startAt: nextPush.startAt, visibility: 'private' })
+
+    expect(levels(holdLateSlots(slots, [moved, ...others], ZONE))).toEqual([
+      'private',
+      'public',
+      'private',
+      'public',
+    ])
+  })
+
+  it('holds a day whose session moved off, though another edited one now stands there', () => {
+    const rows = [
+      made(push, { startAt: new Date('2026-04-09T13:00:00.000Z'), visibility: 'private' }),
+      made(nextPush, { startAt: push.startAt }),
+      made(pull),
+      made(nextPull),
+    ]
+
+    expect(levels(holdLateSlots(slots, rows, ZONE))).toEqual([
+      'private',
+      'public',
+      'private',
+      'public',
+    ])
+  })
+
+  it('leaves each edited session its own day while they fill every open one', () => {
+    const rows = [
+      made(push, { visibility: 'private' }),
+      made(pull, { locationVisible: false }),
+      made(nextPush, { visibility: 'friends' }),
+      made(nextPull),
+    ]
+
+    const held = holdLateSlots(slots, rows, ZONE)
+
+    expect(levels(held)).toEqual(['private', 'public', 'friends', 'public'])
+    expect(held.map((row) => row.locationVisible)).toEqual([true, false, true, true])
+  })
+
+  it('holds a day whose session was deleted to every edited one, and no untouched day', () => {
     const rows = [made(push, { visibility: 'private' }), made(pull)]
 
     expect(levels(holdLateSlots(slots, rows, ZONE))).toEqual([
       'private',
       'public',
-      'public',
-      'public',
+      'private',
+      'private',
     ])
+  })
+})
+
+describe('markEdited', () => {
+  const merged: MergedSharing = {
+    timeZone: ZONE,
+    visibility: 'friends',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [note('a', true)],
+    dayVariants: [{ weekday: 1, details: [note('a', false), note('b', true)] }, { weekday: 3 }],
+  }
+  const same = { visibility: 'friends', details: [note('a', true)] } as const
+  const tuesday = made(slot('Pull', TUESDAY, same))
+  const monday = made(
+    slot('Push', MONDAY, { ...same, details: [note('a', false), note('b', true)] }),
+  )
+  const wednesday = made(slot('Legs', '2026-04-08T13:00:00.000Z', same))
+
+  it('leaves a session sharing what the merged series does on its weekday, or more', () => {
+    const rows = [tuesday, monday, wednesday, { ...tuesday, visibility: 'public' as const }]
+
+    expect(markEdited(rows, merged).map((row) => row.edited)).toEqual([false, false, false, false])
+  })
+
+  it.each([
+    ['level', { ...tuesday, visibility: 'busy' }],
+    ['place', { ...tuesday, locationVisible: false }],
+    ['description', { ...tuesday, descriptionVisible: false }],
+    ['block', { ...tuesday, details: [note('a', false)] }],
+    ['block of a weekday’s own', { ...monday, details: [note('a', false), note('b', false)] }],
+    ['block on a weekday without its own', { ...wednesday, details: [note('a', false)] }],
+  ] as const)('counts one with a stricter %s as edited', (_name, row) => {
+    expect(markEdited([row], merged)[0]).toEqual({ ...row, edited: true })
+  })
+
+  it('reads the weekday in UTC for a series without a zone', () => {
+    const late = { ...monday, startAt: new Date('2026-04-07T03:30:00.000Z') } // Monday in New York
+
+    expect(markEdited([late], merged)[0]!.edited).toBe(false)
+    expect(markEdited([late], { ...merged, timeZone: null })[0]!.edited).toBe(true)
+  })
+
+  it('keeps one already edited, or without a time, as it is', () => {
+    const edited = made(push, {})
+    const untimed = { ...tuesday, startAt: null, visibility: 'private' as const }
+
+    expect(markEdited([edited, untimed], merged)).toEqual([edited, untimed])
   })
 })
