@@ -23,7 +23,7 @@ import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { PlanLine } from './plan-line'
-import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
+import { BillingButton, CheckoutButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
 import { RedeemForm } from './redeem-form'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
@@ -131,18 +131,26 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                         {price} · {credits} tokens / month
                       </p>
                     </div>
-                    <CheckoutButton
-                      payload={{ type: 'subscription', tier }}
-                      label={isCurrent ? `Renew ${name}` : `Get ${name}`}
-                      variant={isCurrent ? 'outline' : 'default'}
-                    />
+                    {isCurrent ? (
+                      <BillingButton label={`Manage ${name}`} className="shrink-0 sm:w-full" />
+                    ) : (
+                      <CheckoutButton
+                        payload={{ type: 'subscription', tier }}
+                        label={paidTier ? `Switch to ${name}` : `Get ${name}`}
+                      />
+                    )}
                   </li>
                 )
               })}
             </ul>
+            {paidTier && (
+              <p className="text-muted-foreground mt-4 text-sm">
+                If you switch plans, the new plan&apos;s tokens arrive with your next renewal.
+              </p>
+            )}
             {user?.stripeCustomerId && (
               <div className="mt-4">
-                <ManageSubscriptionButton />
+                <BillingButton label="Billing and receipts" />
               </div>
             )}
           </section>

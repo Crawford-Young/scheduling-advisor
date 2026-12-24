@@ -121,14 +121,9 @@ type CheckoutPayload =
 interface CheckoutButtonProps {
   readonly payload: CheckoutPayload
   readonly label: string
-  readonly variant?: 'default' | 'outline'
 }
 
-export function CheckoutButton({
-  payload,
-  label,
-  variant = 'default',
-}: CheckoutButtonProps): React.JSX.Element {
+export function CheckoutButton({ payload, label }: CheckoutButtonProps): React.JSX.Element {
   const [loading, setLoading] = useState(false)
   const [subscribed, setSubscribed] = useState(false)
   const { remember, onCloseAutoFocus } = useReturnFocus()
@@ -154,12 +149,7 @@ export function CheckoutButton({
     <>
       {/* A 44px control that hugs its label in a phone offer row and fills the
           card from sm. */}
-      <Button
-        variant={variant}
-        onClick={handleClick}
-        disabled={loading}
-        className="min-h-11 shrink-0 sm:w-full"
-      >
+      <Button onClick={handleClick} disabled={loading} className="min-h-11 shrink-0 sm:w-full">
         {loading ? 'Redirecting…' : label}
       </Button>
       <SubscribedDialog
@@ -171,18 +161,29 @@ export function CheckoutButton({
   )
 }
 
-export function ManageSubscriptionButton(): React.JSX.Element {
+interface BillingButtonProps {
+  readonly label: string
+  readonly className?: string
+}
+
+/** Opens the billing portal at once. */
+export function BillingButton({ label, className }: BillingButtonProps): React.JSX.Element {
   const [loading, setLoading] = useState(false)
 
-  async function handleManage(): Promise<void> {
+  async function handleClick(): Promise<void> {
     setLoading(true)
     await openBilling()
     setLoading(false)
   }
 
   return (
-    <Button variant="outline" className="min-h-11" onClick={handleManage} disabled={loading}>
-      {loading ? 'Redirecting…' : 'Manage subscription'}
+    <Button
+      variant="outline"
+      className={cn('min-h-11', className)}
+      onClick={handleClick}
+      disabled={loading}
+    >
+      {loading ? 'Redirecting…' : label}
     </Button>
   )
 }

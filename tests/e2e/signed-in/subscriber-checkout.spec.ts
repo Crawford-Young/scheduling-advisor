@@ -70,7 +70,7 @@ for (const { name, ...viewport } of VIEWPORTS) {
     await openTokens(page)
 
     const dialog = page.getByRole('alertdialog', { name: 'You already have a subscription' })
-    const opener = page.getByRole('button', { name: 'Renew Starter' })
+    const opener = page.getByRole('button', { name: 'Switch to Growth' })
     await opener.click()
     await expect(dialog).toBeVisible()
     await expect(dialog).toHaveAccessibleDescription('You can manage it in billing.')
@@ -93,8 +93,16 @@ for (const { name, ...viewport } of VIEWPORTS) {
     await expect(dialog).toBeHidden()
     await expect(opener).toBeFocused()
 
-    await page.getByRole('button', { name: 'Get Pro' }).click()
+    await page.getByRole('button', { name: 'Switch to Pro' }).click()
     await dialog.getByRole('button', { name: 'Open billing' }).click()
+    await page.waitForURL(`**${BILLING_PATH}`)
+  })
+
+  test(`the current plan opens billing at once (${name})`, async ({ page }) => {
+    test.setTimeout(2 * COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize(viewport)
+    await openTokens(page)
+    await page.getByRole('button', { name: 'Manage Starter' }).click()
     await page.waitForURL(`**${BILLING_PATH}`)
   })
 }

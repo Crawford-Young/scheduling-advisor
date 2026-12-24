@@ -118,8 +118,8 @@ vi.mock('./purchase-buttons', () => ({
       {label}
     </button>
   ),
-  ManageSubscriptionButton: () => (
-    <button data-testid="manage-subscription-button">Manage subscription</button>
+  BillingButton: ({ label }: { label: string }) => (
+    <button data-testid="billing-button">{label}</button>
   ),
 }))
 
@@ -302,37 +302,46 @@ describe('TokensPage', () => {
     expect(screen.getByTestId('badge')).toHaveTextContent('Current')
   })
 
-  it('shows ManageSubscriptionButton when user has a paid plan', async () => {
+  const buttonsIn = (region: string): (string | null)[] =>
+    within(screen.getByRole('region', { name: region }))
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+
+  it('opens billing from the current plan and offers a switch to the others', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('manage-subscription-button')).toBeInTheDocument()
+    expect(buttonsIn('Monthly subscriptions')).toEqual([
+      'Switch to Starter',
+      'Manage Growth',
+      'Switch to Pro',
+      'Billing and receipts',
+    ])
+    expect(screen.getAllByTestId('billing-button').map((button) => button.textContent)).toEqual([
+      'Manage Growth',
+      'Billing and receipts',
+    ])
   })
 
   it.each([null, 'comped'])(
-    'shows ManageSubscriptionButton to a person with a Stripe customer and the plan %j',
+    'offers every plan, and billing with a Stripe customer, to a person with the plan %j',
     async (plan) => {
-      mockFindFirst.mockResolvedValueOnce({
-        id: 'user-1',
-        plan,
-        tokenResetAt: null,
-        stripeCustomerId: 'cus_test',
-      })
+      mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan, stripeCustomerId: 'cus_test' })
       const { default: TokensPage } = await import('./page')
       render(await TokensPage({ searchParams: Promise.resolve({}) }))
-      expect(screen.getByTestId('manage-subscription-button')).toBeInTheDocument()
+      expect(buttonsIn('Monthly subscriptions')).toEqual([
+        'Get Starter',
+        'Get Growth',
+        'Get Pro',
+        'Billing and receipts',
+      ])
     },
   )
 
-  it('does not show ManageSubscriptionButton without a Stripe customer', async () => {
-    mockFindFirst.mockResolvedValueOnce({
-      id: 'user-1',
-      plan: 'comped',
-      tokenResetAt: null,
-      stripeCustomerId: null,
-    })
+  it('offers no billing without a Stripe customer', async () => {
+    mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan: 'comped', stripeCustomerId: null })
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.queryByTestId('manage-subscription-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('billing-button')).not.toBeInTheDocument()
   })
 
   it("hands the plan line the plan, the row's own customer and the viewer's zone", async () => {
@@ -360,6 +369,22 @@ describe('TokensPage', () => {
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     expect(screen.queryByTestId('plan-line')).not.toBeInTheDocument()
     expect(screen.queryByText(/January/)).not.toBeInTheDocument()
+  })
+
+  const SWITCH_NOTE = "If you switch plans, the new plan's tokens arrive with your next renewal."
+
+  it('says when the tokens of a new plan arrive, beside the plans', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const plans = screen.getByRole('region', { name: 'Monthly subscriptions' })
+    expect(within(plans).getByText(SWITCH_NOTE)).toBeInTheDocument()
+  })
+
+  it.each([null, 'comped'])('says nothing of a switch to the plan %j', async (plan) => {
+    mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan, stripeCustomerId: 'cus_test' })
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByText(SWITCH_NOTE)).not.toBeInTheDocument()
   })
 
   it('shows empty ledger message when no entries', async () => {
