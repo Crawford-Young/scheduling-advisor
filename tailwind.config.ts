@@ -53,6 +53,15 @@ const config: Config = {
           foreground: 'rgb(var(--info-foreground) / <alpha-value>)',
           text: 'rgb(var(--info-text) / <alpha-value>)',
         },
+        // The library's chart series (StackedBarChart, DayTimeline).
+        chart: {
+          1: 'rgb(var(--chart-1) / <alpha-value>)',
+          2: 'rgb(var(--chart-2) / <alpha-value>)',
+          3: 'rgb(var(--chart-3) / <alpha-value>)',
+          4: 'rgb(var(--chart-4) / <alpha-value>)',
+          5: 'rgb(var(--chart-5) / <alpha-value>)',
+          6: 'rgb(var(--chart-6) / <alpha-value>)',
+        },
         'item-hover': 'rgb(var(--item-hover) / <alpha-value>)',
         // Day ratings 1-5 (cybond-specs#34), defined in globals.css.
         rating: {

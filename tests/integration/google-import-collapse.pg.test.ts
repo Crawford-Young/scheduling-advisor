@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // log line carries counts and row ids only.
 
 vi.mock('server-only', () => ({}))
+vi.mock('@/lib/redis', () => ({ noteReminderActivity: async () => {} }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger }))

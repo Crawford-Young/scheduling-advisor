@@ -46,6 +46,7 @@ These are facts the wiring has to handle, each with what goes wrong if it does n
   - A fallback's moved occurrence is an `instance` link: it is right only after its instances are read again.
 - **Fallback series get no new weeks.** `fallbackExpansions` (`src/server/google-import/plan.ts`) stops before it slides any window when `fullList` is true, and Outlook lists are always full. Passing `fullList = false` is not enough by itself: the slide loop also skips every master the list holds, and a listed master with an unchanged etag is not read again either. The wiring must handle this.
 - **An occurrence deleted from a fallback series** may leave its master's etag as it was (point 12 below), and then its instances are not read again. The same change has to cover it. Where the mapping folds the deleted list into the etag, it already does.
+- **Imported rows stay out of Cy's context block (#429).** `buildContextBlock` leaves out every row with an import link ("Cy's context block" in `docs/agents/google-import.md`). An Outlook row has to carry that same link, or the block lists its text to the model.
 
 ## Unconfirmed against a real account
 

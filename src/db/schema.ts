@@ -449,8 +449,8 @@ export const events = pgTable(
   // added NOT VALID by migration 0062 (#208), like the series' own.
   // (start_at) over the timed events with a lead is for the push reminder
   // sender, which looks for due events across every user. `status` and
-  // `reminder_sent_at` stay out of its predicate: a column named there makes
-  // every update of it write all of the table's indexes. Migration 0064.
+  // `reminder_sent_at` stay out of its predicate: a change to a column named
+  // there is never a HOT update, so it writes to other indexes. Migration 0064.
   (t) => [
     check('events_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('events_user_start_idx').on(t.userId, t.startAt),
@@ -747,11 +747,24 @@ export const goalSeriesLinks = pgTable(
 // `event_series.updated_at` it records, kept for diagnosis only: the sweep
 // stamps the target, so undo compares the target's own fields, never this.
 
+/** One event a merge moved, its sharing before, and its naive stamp as Postgres writes it in JSON. */
+export interface MovedEventSharing {
+  readonly eventId: string
+  readonly visibility: (typeof events)['$inferSelect']['visibility']
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  readonly updatedAt: string
+}
+
 /** One merged source as it stood before the merge, instants as ISO strings. */
 export interface SeriesMergeSource {
   readonly seriesId: string
   readonly untilBefore: string | null
   readonly updatedAtBefore: string
+  /** Its moved events' sharing. Absent on a merge made before it was kept: Undo then leaves sharing alone. */
+  readonly sharingBefore?: readonly MovedEventSharing[]
+  /** Sharing was set through the merged series since, so Undo keeps it on this source. */
+  readonly sharingSet?: true
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const

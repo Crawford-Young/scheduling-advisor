@@ -27,6 +27,7 @@ import { endStoredGrant } from '@/server/connections/google-revoke'
 import { GOOGLE_OWN_CONNECT } from '@/server/connections/own-connect'
 import { deleteGoogleConnection, getConnection } from '@/server/connections/store'
 import { disconnectImport } from '@/server/google-import/manage'
+import { GOOGLE_CONNECT_COOKIE } from '@/server/google-link-refusal'
 import { googleApiRootOverride } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
@@ -64,6 +65,10 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   if (GOOGLE_OWN_CONNECT || googleApiRootOverride() !== null) {
     return startConnect(session.user.id, returnTo, wanted)
   }
+
+  // Names a refused link on the callback as a connect (src/server/google-link-refusal.ts).
+  const jar = await cookies()
+  jar.set(GOOGLE_CONNECT_COOKIE)
   await signIn(
     PROVIDER,
     { redirectTo: returnTo },

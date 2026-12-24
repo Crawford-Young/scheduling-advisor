@@ -39,6 +39,7 @@ vi.mock('@/db/schema', () => ({
     userId: 'eventSeries.userId',
     title: 'eventSeries.title',
     usesGear: 'eventSeries.usesGear',
+    mergedIntoId: 'eventSeries.mergedIntoId',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -121,7 +122,11 @@ describe('getMyGear', () => {
   it("reads only the session user's series marked as using gear, by title case-insensitively", async () => {
     await getMyGear()
     const series = read(eventSeries)
-    expect(series.fields).toEqual({ id: eventSeries.id, title: eventSeries.title })
+    expect(series.fields).toEqual({
+      id: eventSeries.id,
+      title: eventSeries.title,
+      mergedIntoId: eventSeries.mergedIntoId,
+    })
     expect(series.where).toEqual({
       op: 'and',
       args: [
@@ -172,6 +177,31 @@ describe('getMyGear', () => {
       [WORKOUT, 0],
     ])
     expect(gear.other).toEqual([])
+  })
+
+  it('files a merged-away series under the one it merged into, with no section of its own (cybond-specs#57)', async () => {
+    reads.rows.set(eventSeries, [
+      { id: LIFT, title: 'Morning lift', mergedIntoId: null },
+      { id: 'series-legs', title: 'Legs', mergedIntoId: LIFT },
+      { id: 'series-gone', title: 'Swim', mergedIntoId: 'series-unmarked-root' },
+    ])
+    reads.rows.set(userGear, [
+      { id: 'gear-3', name: 'Belt', seriesId: LIFT },
+      { id: 'gear-6', name: 'Knee sleeves', seriesId: 'series-legs' },
+      { id: 'gear-7', name: 'Goggles', seriesId: 'series-gone' },
+    ])
+    const gear = await getMyGear()
+    expect(gear.sections.map((section) => [section.seriesId, section.items])).toEqual([
+      [
+        LIFT,
+        [
+          { id: 'gear-3', name: 'Belt' },
+          { id: 'gear-6', name: 'Knee sleeves' },
+        ],
+      ],
+    ])
+    // Merged into a series not marked as using gear: its items are under Other.
+    expect(gear.other).toEqual([{ id: 'gear-7', name: 'Goggles' }])
   })
 
   it('with no marked series, every item is under Other', async () => {

@@ -159,10 +159,9 @@ export function ProfileWeekView({
               setReportedWeeks((weeks) => (week === weekStart ? [] : [...weeks, week]))
               const params = new URLSearchParams(window.location.search)
               params.set('week', week)
-              // Programmatic nav under experimental.viewTransition must run inside
-              // a React transition or the browser aborts it (InvalidStateError) —
-              // see the AGENTS.md live-QA-only entry; same fix as
-              // calendar-client.tsx's onWeekChange handler.
+              // Programmatic nav under view transitions must run inside a React
+              // transition or the browser aborts it (InvalidStateError); same as
+              // calendar-navigator.tsx's navigate.
               React.startTransition(() =>
                 router.replace(`?${params.toString()}`, { scroll: false }),
               )

@@ -26,6 +26,12 @@ const LINK = {
   hasVariants: false,
   timeZone: 'UTC',
   ruleDays: [1, 3, 5],
+  sharing: {
+    visibility: 'private' as const,
+    locationVisible: false,
+    descriptionVisible: false,
+    details: [],
+  },
 }
 
 function editProps(overrides: Partial<EventFormDialogProps> = {}): EventFormDialogProps {

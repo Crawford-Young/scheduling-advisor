@@ -2,12 +2,26 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { signIn } from '@/auth'
+import { auth, signIn, signOut } from '@/auth'
+import { ensureDefaultUsername } from '@/server/default-username'
 
 import LoginPage, { metadata } from './page'
 
 // next-auth's chain resolves its own nested `next/server` and fails under vitest.
-vi.mock('@/auth', () => ({ signIn: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn(), signIn: vi.fn(), signOut: vi.fn() }))
+vi.mock('@/server/default-username', () => ({ ensureDefaultUsername: vi.fn() }))
+
+const USER_ID = 'user-1'
+const SIGNED_IN_AS = (name: string): string =>
+  `You're signed in as ${name}. Sign out first to use another Google account.`
+
+/** `auth()` as the page sees it: a session for this person, or none. */
+function signedIn(user: { readonly name?: string | null; readonly email?: string }): void {
+  vi.mocked(auth).mockResolvedValue({
+    user: { id: USER_ID, ...user },
+    expires: '2099-01-01T00:00:00.000Z',
+  } as never)
+}
 
 const ORIGIN = 'https://cybond.crawfordyoung.dev'
 
@@ -20,6 +34,7 @@ async function loginPage(
 describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(auth).mockResolvedValue(null as never)
   })
 
   it('shows the app name, the tagline and the Google sign-in button', async () => {
@@ -161,6 +176,127 @@ describe('LoginPage', () => {
   it('has no axe violations', async () => {
     const { container } = render(await loginPage())
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+// One Google account per person at sign-in (docs/agents/auth-and-google.md):
+// someone already signed in is offered the app and a sign-out, never Google.
+describe('LoginPage for someone signed in', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(ensureDefaultUsername).mockReset()
+  })
+
+  it('shows Continue and Sign out instead of the Google button', async () => {
+    signedIn({ name: 'Maya Lin', email: 'maya@example.test' })
+    render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('Maya Lin'))).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Continue' })).toHaveAttribute('href', '/')
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull()
+  })
+
+  it('names the person by display name, never by email', async () => {
+    signedIn({ name: 'Maya Lin', email: 'maya@example.test' })
+    const { container } = render(await loginPage())
+    expect(container.textContent).not.toContain('maya@example.test')
+  })
+
+  it('names the person by username when there is no display name', async () => {
+    signedIn({ name: null, email: 'maya@example.test' })
+    vi.mocked(ensureDefaultUsername).mockResolvedValue('maya_4821')
+    render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('maya_4821'))).toBeInTheDocument()
+    expect(ensureDefaultUsername).toHaveBeenCalledWith(USER_ID)
+  })
+
+  it('names the person by username when the display name is only spaces', async () => {
+    signedIn({ name: '   ', email: 'maya@example.test' })
+    vi.mocked(ensureDefaultUsername).mockResolvedValue('maya_4821')
+    const { container } = render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('maya_4821'))).toBeInTheDocument()
+    expect(container.textContent).not.toContain('maya@example.test')
+  })
+
+  it('trims the display name', async () => {
+    signedIn({ name: '  Maya Lin \t' })
+    render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('Maya Lin'))).toBeInTheDocument()
+    expect(ensureDefaultUsername).not.toHaveBeenCalled()
+  })
+
+  // A name can be one 50-character word; at phone width it must wrap, not
+  // overflow. A centred flex item sizes to its longest word, so the line takes
+  // the column's width for the break to happen (the browser check is in
+  // tests/e2e/signed-in/login-signed-in.spec.ts).
+  it('breaks a name too long for the line', async () => {
+    signedIn({ name: 'M'.repeat(50) })
+    render(await loginPage())
+    expect(screen.getByText(SIGNED_IN_AS('M'.repeat(50)))).toHaveClass('w-full', 'wrap-break-word')
+  })
+
+  it('offers Google again when the session has no person behind it', async () => {
+    signedIn({ name: null })
+    vi.mocked(ensureDefaultUsername).mockResolvedValue(null)
+    render(await loginPage())
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+
+  it('continues to the page it was sent from, checked like the sign-in target', async () => {
+    signedIn({ name: 'Maya Lin' })
+    render(await loginPage({ callbackUrl: '/calendar?view=week' }))
+    expect(screen.getByRole('link', { name: 'Continue' })).toHaveAttribute(
+      'href',
+      '/calendar?view=week',
+    )
+  })
+
+  it('continues to the home page from a refused callbackUrl', async () => {
+    signedIn({ name: 'Maya Lin' })
+    render(await loginPage({ callbackUrl: 'https://evil.example/' }))
+    expect(screen.getByRole('link', { name: 'Continue' })).toHaveAttribute('href', '/')
+  })
+
+  it('signs out back to /login', async () => {
+    signedIn({ name: 'Maya Lin' })
+    render(await loginPage())
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(signOut).toHaveBeenCalledWith({ redirectTo: '/login' }))
+    expect(signIn).not.toHaveBeenCalled()
+  })
+
+  it('after a calendar connect used another account, says only to connect the sign-in one', async () => {
+    signedIn({ name: 'Maya Lin' })
+    render(await loginPage({ google: 'connect' }))
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /^Connect the Google account you sign in with\.$/,
+    )
+    expect(screen.queryByText(SIGNED_IN_AS('Maya Lin'))).toBeNull()
+    expect(screen.queryByText(/Sign out first/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull()
+  })
+
+  it('after a calendar connect, continues back to Settings, where the connect is', async () => {
+    signedIn({ name: 'Maya Lin' })
+    render(await loginPage({ google: 'connect', callbackUrl: '/calendar' }))
+    expect(screen.getByRole('link', { name: 'Continue' })).toHaveAttribute('href', '/settings')
+  })
+
+  it('says nothing about connecting otherwise', async () => {
+    signedIn({ name: 'Maya Lin' })
+    render(await loginPage())
+    expect(screen.queryByText('Connect the Google account you sign in with.')).toBeNull()
+  })
+
+  it('has no axe violations, with and without the connect message', async () => {
+    signedIn({ name: 'Maya Lin' })
+    const plain = render(await loginPage())
+    expect(await axe(plain.container)).toHaveNoViolations()
+    plain.unmount()
+    const connect = render(await loginPage({ google: 'connect' }))
+    expect(await axe(connect.container)).toHaveNoViolations()
   })
 })
 

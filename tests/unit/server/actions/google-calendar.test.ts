@@ -61,6 +61,7 @@ import {
   connectKey,
   openConnect,
 } from '@/server/connections/connect-cookie'
+import { GOOGLE_CONNECT_COOKIE } from '@/server/google-link-refusal'
 import { revalidatePath } from 'next/cache'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
@@ -129,6 +130,33 @@ describe('google-calendar actions', () => {
       expect(mockSignIn).toHaveBeenCalledTimes(1)
       expect(reported).toHaveBeenCalledTimes(1)
       reported.mockRestore()
+    })
+  })
+
+  // One Google account per person at sign-in: the callback names a refused
+  // link by the way in, so each connect marks itself before leaving for Google.
+  describe('the connect cookie', () => {
+    it.each([
+      ['connectGoogleCalendar', connectGoogleCalendar],
+      ['connectGoogleCalendarImport', connectGoogleCalendarImport],
+    ])(
+      '%s marks the way in as a connect before sending the person to Google',
+      async (_, connect) => {
+        mockSignIn.mockImplementationOnce(async () => {
+          expect(mockSetCookie).toHaveBeenCalledWith(GOOGLE_CONNECT_COOKIE)
+        })
+        await connect('/settings')
+        expect(mockSetCookie).toHaveBeenCalledTimes(1)
+        expect(mockSignIn).toHaveBeenCalledTimes(1)
+      },
+    )
+    it('is not set when the connect is refused before Google', async () => {
+      mockAuth.mockResolvedValueOnce(null as never)
+      await expect(connectGoogleCalendar('/settings')).rejects.toThrow('Unauthorized')
+      mockLimit.mockResolvedValueOnce({ success: false })
+      await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Too many requests')
+      await expect(connectGoogleCalendar(42)).rejects.toThrow('Invalid input')
+      expect(mockSetCookie).not.toHaveBeenCalled()
     })
   })
 
@@ -266,7 +294,8 @@ describe('google-calendar actions', () => {
       mockSwitch.on = false
       await connectGoogleCalendar('/settings')
       expect(mockSignIn).toHaveBeenCalledOnce()
-      expect(mockSetCookie).not.toHaveBeenCalled()
+      // Only the mark that names a refused link: no ticket of the connect flow.
+      expect(mockSetCookie.mock.calls).toEqual([[GOOGLE_CONNECT_COOKIE]])
     })
 
     it('is what the e2e fake Google gets, whatever the switch says', async () => {

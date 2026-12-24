@@ -3,6 +3,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { eventSeries, userGear } from '@/db/schema'
 import { gearSuggestionsForTitle, type GearItem, type MyGearView } from '@/lib/gear'
+import { mergeRoots } from '@/lib/series-merge'
 
 // Plain module, not `'use server'`: called from the /me server component only,
 // never client-reachable. OWNER-ONLY: identity comes from `auth()` and both
@@ -16,7 +17,9 @@ const NO_GEAR: MyGearView = { sections: [], other: [] }
  * The session user's own gear: one section per series of theirs marked as
  * using gear (by title, case-insensitively), each with its items, then Other:
  * items under no series, an unmarked one or one that is not theirs. Items are
- * oldest first. Empty when signed out.
+ * oldest first. Empty when signed out. A series merged into another has no
+ * section: its items are filed under the one it was merged into, or under
+ * Other when that one is not marked (cybond-specs#57).
  */
 export async function getMyGear(): Promise<MyGearView> {
   const session = await auth()
@@ -24,7 +27,11 @@ export async function getMyGear(): Promise<MyGearView> {
   const userId = session.user.id
   const [series, rows] = await Promise.all([
     db
-      .select({ id: eventSeries.id, title: eventSeries.title })
+      .select({
+        id: eventSeries.id,
+        title: eventSeries.title,
+        mergedIntoId: eventSeries.mergedIntoId,
+      })
       .from(eventSeries)
       .where(and(eq(eventSeries.userId, userId), eq(eventSeries.usesGear, true)))
       .orderBy(sql`lower(${eventSeries.title})`, asc(eventSeries.id)),
@@ -34,16 +41,22 @@ export async function getMyGear(): Promise<MyGearView> {
       .where(eq(userGear.userId, userId))
       .orderBy(asc(userGear.createdAt), asc(userGear.id)),
   ])
-  const marked = new Set(series.map((row) => row.id))
-  const itemsWhere = (keep: (seriesId: string | null) => boolean): readonly GearItem[] =>
-    rows.filter((row) => keep(row.seriesId)).map(({ id, name }) => ({ id, name }))
+  const shown = series.filter((row) => row.mergedIntoId == null)
+  const marked = new Set(shown.map((row) => row.id))
+  const roots = mergeRoots(series)
+  const sectionOf = (seriesId: string | null): string | null => {
+    const root = seriesId === null ? undefined : roots.get(seriesId)
+    return root !== undefined && marked.has(root) ? root : null
+  }
+  const itemsWhere = (section: string | null): readonly GearItem[] =>
+    rows.filter((row) => sectionOf(row.seriesId) === section).map(({ id, name }) => ({ id, name }))
   return {
-    sections: series.map(({ id, title }) => ({
+    sections: shown.map(({ id, title }) => ({
       seriesId: id,
       title,
-      items: itemsWhere((seriesId) => seriesId === id),
+      items: itemsWhere(id),
       suggestions: gearSuggestionsForTitle(title),
     })),
-    other: itemsWhere((seriesId) => seriesId === null || !marked.has(seriesId)),
+    other: itemsWhere(null),
   }
 }

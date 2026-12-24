@@ -113,3 +113,22 @@ describe('updateSeriesOccurrencesSchema wallClockSlot (#616, #631)', () => {
     expect(slotIssue(input)).toBe('wallClockSlot needs a timed startAt and endAt')
   })
 })
+
+describe('updateSeriesOccurrencesSchema with nothing to change', () => {
+  const messages = (input: Record<string, unknown>): string[] =>
+    updateSeriesOccurrencesSchema
+      .safeParse({ eventId: randomUUID(), ...input })
+      .error?.issues.map(({ message }) => message) ?? []
+
+  it.each([
+    ['no fields', {}],
+    ['empty fields', { fields: {} }],
+    ['only the ids of the blocks it changed', { fields: { detailsSharedChanged: ['n1'] } }],
+  ])('refuses %s', (_name, input) => {
+    expect(messages(input)).toEqual(['Nothing to change'])
+  })
+
+  it('takes one field beside those ids', () => {
+    expect(messages({ fields: { title: 'Swim', detailsSharedChanged: [] } })).toEqual([])
+  })
+})

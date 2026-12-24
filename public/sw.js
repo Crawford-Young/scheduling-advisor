@@ -22,7 +22,7 @@ function safeUrl(value) {
   }
 }
 
-/** The push payload `{ title, body, url }`, or an empty object when it is missing or not JSON. */
+/** The push payload `{ title, body, url, tag }`, or an empty object when it is missing or not JSON. */
 function readPayload(data) {
   if (!data) return {}
   try {
@@ -31,6 +31,15 @@ function readPayload(data) {
   } catch {
     return {}
   }
+}
+
+/**
+ * A tagged notification takes the place of the older one with its tag, and still
+ * alerts: a reminder sent again for a moved session is news. No tag, no
+ * renotify: the browser throws on that pair, and then nothing would show.
+ */
+function replacing(tag) {
+  return typeof tag === 'string' && tag !== '' ? { tag, renotify: true } : {}
 }
 
 self.addEventListener('push', (event) => {
@@ -43,6 +52,7 @@ self.addEventListener('push', (event) => {
       body,
       icon: ICON,
       data: { url: safeUrl(payload.url) },
+      ...replacing(payload.tag),
     }),
   )
 })

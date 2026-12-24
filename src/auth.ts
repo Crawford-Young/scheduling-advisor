@@ -1,32 +1,23 @@
+import { cache } from 'react'
 import NextAuth from 'next-auth'
 import Google from 'next-auth/providers/google'
-import { DrizzleAdapter } from '@auth/drizzle-adapter'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { accounts, sessions, users, verificationTokens } from '@/db/schema'
+import { users } from '@/db/schema'
 import { env } from '@/env'
 import { createAuthLogger } from '@/lib/auth-logger'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
-import { encryptAccountTokenFields, syncGoogleAccount } from '@/lib/google-account-sync'
+import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { logger } from '@/lib/logger'
+import { authAdapter } from '@/server/auth-adapter'
 import { grantCompIfListed, parseCompedEmails } from '@/server/comped-accounts'
 import { assignDefaultUsername } from '@/server/default-username'
 import { grantSignupPromotions, healPromotionGrants } from '@/server/promotions'
 
 const compedEmails = parseCompedEmails(env.COMPED_EMAILS)
 
-const baseAdapter = DrizzleAdapter(db, {
-  usersTable: users,
-  accountsTable: accounts,
-  sessionsTable: sessions,
-  verificationTokensTable: verificationTokens,
-})
-
-export const { auth, handlers, signIn, signOut } = NextAuth({
-  adapter: {
-    ...baseAdapter,
-    linkAccount: (account) => baseAdapter.linkAccount!(encryptAccountTokenFields(account)),
-  },
+const nextAuth = NextAuth({
+  adapter: authAdapter,
   providers: [
     Google({
       clientId: env.AUTH_GOOGLE_ID,
@@ -79,3 +70,18 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
     signIn: '/login',
   },
 })
+
+export const { handlers, signIn, signOut } = nextAuth
+
+const readSession = cache(() => nextAuth.auth())
+
+/**
+ * Auth.js's `auth`, with the no-argument form read once per server render: the
+ * layout, page, queries and ad all ask who is signed in, and each read is two
+ * queries. React keeps the answer for that one render only, so it is never
+ * shared across requests or users. A route handler, or an action the client
+ * calls, reads on every call, and the render after an action reads afresh. Any
+ * form with arguments (the proxy's `auth(handler)`) goes straight to Auth.js.
+ */
+export const auth = ((...args: Parameters<typeof nextAuth.auth> | []) =>
+  args.length === 0 ? readSession() : nextAuth.auth(...args)) as typeof nextAuth.auth

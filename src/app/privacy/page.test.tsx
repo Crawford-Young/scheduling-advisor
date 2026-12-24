@@ -181,13 +181,62 @@ describe('PrivacyPage', () => {
       /when you send Cy a message, your events for the current week \(title, start time, whether each is fixed or completed, and a summary of any details you added\)/i,
     )
     expect(shared).toMatch(
-      /including any imported from Google Calendar, are sent to Anthropic, the AI provider that runs Cy, so Cy can answer with your schedule in view/i,
+      /are sent to Anthropic, the AI provider that runs Cy, so Cy can answer with your schedule in view/i,
     )
     expect(shared).toMatch(/when Cy looks up your schedule, the events it reads also include/i)
     expect(shared).toMatch(/location and description/i)
     expect(shared).toMatch(/if you connect an app to your Cybond account yourself/i)
     expect(shared).toMatch(/read, change, and delete your events, imported ones included/i)
     expect(shared).toMatch(/remove those apps under Connected apps in Settings/i)
+  })
+
+  // The habits and the other series have a cap each, so one "20" is not the sum.
+  it('says how many habits and other repeating series go with a message', () => {
+    render(<PrivacyPage />)
+    const shared = bullet('Who it is shared with.')
+    expect(shared).toMatch(
+      /up to 20 of your habits \(title, repeat pattern, time, length, end date, weekly target, and how many times you did it this week\)/i,
+    )
+    expect(shared).toMatch(
+      /up to 20 of your other repeating series \(title, repeat pattern, time, length, and end date\), ended ones too/i,
+    )
+    expect(shared).not.toMatch(/up to 20 of your repeating series/i)
+  })
+
+  // #429: imported events are no longer in what goes with every message.
+  it('says how imported events can still reach Cy', () => {
+    render(<PrivacyPage />)
+    const shared = bullet('Who it is shared with.')
+    expect(shared).not.toMatch(/including any imported from Google Calendar/i)
+    expect(shared).toMatch(/imported from Google Calendar are left out/i)
+    // More than one way, so never "only when Cy looks it up".
+    expect(shared).not.toMatch(/sent only when/i)
+    expect(shared).toMatch(/when Cy looks up your schedule or habits/i)
+    // What Cybond writes and the person sends: the day reflection, "Ask Cy for a
+    // plan", and the line a confirm card sends.
+    expect(shared).toMatch(/a message that names them, including one Cybond writes for you/i)
+    expect(shared).toMatch(/a reflection on your day/i)
+    expect(shared).toMatch(/a request for a session plan/i)
+    expect(shared).toMatch(/your answer on a card where Cy suggests a change/i)
+    // What was sent once is replayed as chat history.
+    expect(shared).toMatch(/recent messages of a chat, yours and Cy's, are sent again/i)
+  })
+
+  it('says when what an import leaves behind counts as your own event', () => {
+    render(<PrivacyPage />)
+    const shared = bullet('Who it is shared with.')
+    expect(shared).toMatch(
+      /events and repeating series can stay in Cybond after their link to Google is gone/i,
+    )
+    expect(shared).toMatch(/treats them as ones you added yourself, so they can be sent/i)
+    expect(shared).toMatch(/delete an imported repeating series or end it early/i)
+    expect(shared).toMatch(
+      /disconnect and remove imported events \(a repeating series keeps its own record, which can be sent with each message\)/i,
+    )
+    expect(shared).toMatch(
+      /a repeating event in Google ends, stops repeating, or is changed to a different kind of repeat/i,
+    )
+    expect(shared).toMatch(/copy or template/i)
   })
 
   it('says what the import stores', () => {
@@ -228,13 +277,6 @@ describe('PrivacyPage', () => {
     )
     expect(retained).toMatch(
       /identifiers of the events removed at disconnect are generally deleted with them, so those events can be imported again/i,
-    )
-  })
-
-  it('discloses the repeating series every Cy message carries', () => {
-    render(<PrivacyPage />)
-    expect(bullet('Who it is shared with.')).toMatch(
-      /up to 20 of your repeating series \(title, repeat pattern, time, length, and end date, ended ones too\)/i,
     )
   })
 

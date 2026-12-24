@@ -1,4 +1,4 @@
-import { test as base } from '@playwright/test'
+import { test as base } from './test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { CHECK_IN_PROMPT_DISMISSED_PREFIX } from '@/lib/check-in-prompt'
 import { createSession, deleteSession } from './database'
@@ -9,7 +9,7 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from './e2e-config'
 
-export { expect } from '@playwright/test'
+export { expect } from './test'
 
 interface SignedInFixtures {
   /** The seeded user's session token, already set as the context's cookie. */
