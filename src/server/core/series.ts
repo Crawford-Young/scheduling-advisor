@@ -10,6 +10,7 @@ import {
   count,
   eq,
   exists,
+  getTableColumns,
   gt,
   gte,
   inArray,
@@ -91,7 +92,6 @@ import {
   slotsOnRuleDays,
   variantAt,
   type SlotRule,
-  type SlotTimes,
 } from '@/lib/series-slots'
 import {
   isStricter,
@@ -130,6 +130,7 @@ import {
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
+import { holdsLeftTime, SAME_DAY_REACH_MS, titleSharing } from '@/server/core/title-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -143,6 +144,10 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
 export type SeriesRow = (typeof eventSeries)['$inferSelect']
+/** A series as an edit reads it, with whether it holds a session of a removed time. */
+interface TimedSeries extends SeriesRow {
+  readonly leftTime: boolean
+}
 /** A series row before it is written: Postgres stamps the rest (#545). */
 type PlannedSeriesRow = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 type SeriesInsert = (typeof eventSeries)['$inferInsert']
@@ -171,8 +176,6 @@ const RULE_FLOOR_OFFSET_MS = 1
 // A generation window's end is exclusive and a mark inclusive: a window capped
 // at a mark ends 1 ms past it, so a slot on the mark is still planned.
 const MARK_INCLUSIVE_OFFSET_MS = 1
-/** No two instants of one local date are further apart: 24 hours, or 25 where the clock falls back. */
-const SAME_DAY_REACH_MS = 25 * 60 * 60 * 1000
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 export const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
@@ -221,6 +224,8 @@ interface OccurrenceChange extends CarriedChange {
   /** The day variants the save writes, when it changes them. */
   readonly dayVariants?: readonly DayVariant[]
   readonly fills: SaveFills
+  /** The level the save leaves the series at. */
+  readonly level: Visibility
   readonly zone: string
   /** What must still hold of the series row for the sharing sent, opened or closed. */
   readonly sharingHeld: readonly SQL[]
@@ -1261,23 +1266,6 @@ function variantFills(
   })
 }
 
-/**
- * Whether a save passes a title from one time of a day to another, as when two
- * exchange names and keep their starts (cybond-specs#58). Such a save rebuilds,
- * so the planned rows go through `withHandCuts`: what was set by hand on the
- * session of a title goes to the time that takes the title, and no session
- * shares more for it.
- */
-function titlesPassed(before: SlotTimes, after: SlotTimes, ruleDays: readonly number[]): boolean {
-  return ruleDays.some((weekday) => {
-    const old = new Map(daySlots(before, weekday).map(({ slot, title }) => [slot, title]))
-    const renamed = daySlots(after, weekday).filter(
-      ({ slot, title }) => old.has(slot) && old.get(slot) !== title,
-    )
-    return renamed.some(({ title }) => renamed.some(({ slot }) => old.get(slot) === title))
-  })
-}
-
 /** The weekdays and slots that name `key` themselves, before or after a save. */
 function ownedTimes(before: FillSource, after: FillSource, key: keyof DayFill): WeekdaySlot[] {
   return weekdaySlots(WEEKDAYS, [...before.slots, ...after.slots]).filter(
@@ -1431,7 +1419,6 @@ function seriesOpening(
 interface StandingRow extends Omit<Sharing, 'details'> {
   readonly id: string
   readonly seriesSlot: number
-  readonly title: string
   readonly startAt: Date | null
   readonly details: unknown
   /** Whether a Google link names it. */
@@ -1505,15 +1492,14 @@ function localDayOf(zone: string | null, startAt: Date) {
  * their status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside (a check-in, a Google link or being completed holds a row's own
  * instant alone): the one the planned row is paired with (`pairSessions`), any at
- * its start or of its slot, so neither a title nor a start ends up looser when
- * times swap, any left without a time (the rebuild removes it, or its time was
- * the series' until now), and one with the planned row's title where its own time
- * has another. Any other session paired with another time gives it none
- * (cybond-specs#58). "By hand" is measured against the series as it was before
- * the save, at the row's time of its weekday. A private row a Google link names
- * hands its level on also where the series was private, for the reason
- * `openingCarry` leaves it. A save changes no zone, so days are read in the
- * series' own on both sides.
+ * its start or of its slot, so no start ends up looser when times swap, and any
+ * left without a time (the rebuild removes it, or its time was the series' until
+ * now). Any other session paired with another time gives it none here; what its
+ * title hands on is `titleSharing`'s (cybond-specs#58). "By hand" is measured
+ * against the series as it was before the save, at the row's time of its weekday.
+ * A private row a Google link names hands its level on also where the series was
+ * private, for the reason `openingCarry` leaves it. A save changes no zone, so
+ * days are read in the series' own on both sides.
  *
  * `read` holds the rows a planned one took its sharing from. `stood` and `days`
  * tell a row that moves onto a planned day afterwards from one that stood
@@ -1537,7 +1523,6 @@ async function withHandCuts(
       details: events.details,
       seriesSlot: events.seriesSlot,
       linked: sql<boolean>`${linked()}`,
-      title: events.title,
     })
     .from(events)
     .where(
@@ -1565,9 +1550,6 @@ async function withHandCuts(
     if (session === undefined) return !paired.has(id) && !stayingNumbers.includes(seriesSlot)
     return session.deletable || numbers.includes(seriesSlot)
   }
-  /** Whether a session has a title its own time does not, as one kept from another has. */
-  const keepsTitle = ({ title, seriesSlot }: StandingRow, weekday: number): boolean =>
-    daySlots(next, weekday).every((time) => time.slot !== seriesSlot || time.title !== title)
   const read = new Set<StandingRow>()
   const days: Record<string, PlannedSharing> = {}
   const anyTime: Record<string, PlannedSharing> = {}
@@ -1582,8 +1564,7 @@ async function withHandCuts(
         (old.seriesSlot === slot ||
           at === start ||
           old.id === pairing?.byStart.get(start)?.id ||
-          handsOn(old) ||
-          (old.title === row.title && keepsTitle(old, day.weekday))),
+          handsOn(old)),
     )
     const sharing = heeded.reduce(
       (kept, { row: old, before }) => {
@@ -2122,10 +2103,12 @@ async function fixedInTheWay(userId: string, startAtMs: number, zone: string): P
  * `sharingAsRead` fails the batch when a removed one's sharing changed in
  * between, or when a stricter one has moved onto a planned day. A row updated in
  * place is still one the DELETE's condition names, so the same check covers it.
+ * Last, a row whose title is new to it is as strict as the ones that had that
+ * title that day (`titleSharing`), on a series with several times a day.
  */
 async function editRule(
   userId: string,
-  current: SeriesRow,
+  current: TimedSeries,
   values: Partial<SeriesInsert>,
   editWindow: GenerationWindow,
   now: Date,
@@ -2278,6 +2261,16 @@ async function editRule(
         ? null
         : allOf(upcoming, eq(events.id, edited.id), ...unlocked)
     const variants = variantsWrite(current.dayVariants, values.dayVariants)
+    const titles = titleSharing({
+      userId,
+      seriesId,
+      before: current,
+      level: next.visibility,
+      passes: severalTimes || current.leftTime,
+      zone,
+      now,
+      editedStart: edited?.startAt,
+    })
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -2295,6 +2288,7 @@ async function editRule(
       // are given, edited since `current` was read fails the batch here, before
       // any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
+      ...titles.before,
       ...(Object.keys(plannedRows.days).length > 0
         ? [sharingAsRead(removable, scope, zone, plannedRows, outside)]
         : []),
@@ -2385,6 +2379,7 @@ async function editRule(
             allOf(eq(events.id, id), eq(events.userId, userId), eq(events.seriesId, seriesId)),
           ),
       ),
+      ...titles.after,
       ...sharingMarks(userId, current, values),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
@@ -2431,11 +2426,12 @@ async function editRule(
  * carry, or a changed level or location or description share, reads neither and
  * lands beside such an edit. Sharing sent is written only while `sharingHeld`
  * holds, so a series made stricter since the read stays so, and one opened since
- * is not left open by a save that sends it closed.
+ * is not left open by a save that sends it closed. A new title on a series with
+ * several times a day brings the sharing it had that day (`titleSharing`).
  */
 async function carryToOccurrences(
   userId: string,
-  read: SeriesRow,
+  read: TimedSeries,
   values: PgUpdateSetSource<typeof eventSeries>,
   now: Date,
   change: OccurrenceChange,
@@ -2479,9 +2475,22 @@ async function carryToOccurrences(
     const unshared = cut ? sharingCarries(seriesId, userId, cut, change.zone, now) : []
     const opened = opening ? [openingCarry(upcoming, opening, change.zone, now)] : []
     const filled = fillWrites(upcoming, change.zone, change.fills, now)
+    const renames = [...change.fills.days, ...change.fills.base].some(
+      ({ fill }) => fill.title !== undefined,
+    )
+    const titles = titleSharing({
+      userId,
+      seriesId,
+      before: read,
+      level: change.level,
+      passes: renames && (read.slots.length > 0 || read.leftTime),
+      zone: change.zone,
+      now,
+    })
     const [[updated]] = await db.batch([
       seriesWrite,
       ruleWriteHeld(seriesId, userId),
+      ...titles.before,
       // Before the `fixed` carry, so a row counts as fixed as it stood.
       ...opened,
       ...carried,
@@ -2491,6 +2500,7 @@ async function carryToOccurrences(
       // neither moves the start whose weekday both may match on.
       ...unshared,
       ...filled,
+      ...titles.after,
       ...sharingMarks(userId, read, values),
     ])
     return updated ? { data: updated } : { error: NOT_FOUND }
@@ -2509,7 +2519,11 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const { id, usesGear, expectedSlots, detailsSharedChanged, dayVariantsSharedChanged, ...sent } =
     parsed.data
 
-  const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
+  const [current] = await db
+    .select({ ...getTableColumns(eventSeries), leftTime: holdsLeftTime(id, userId) })
+    .from(eventSeries)
+    .where(ownSeriesRow(id, userId))
+    .limit(1)
 
   if (!current) return { error: NOT_FOUND }
   // cybond-specs#57: a merged-away series keeps its past; changes go to the merged series.
@@ -2750,7 +2764,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   }
   const scope = Object.keys(changedFill).length > 0 ? undefined : rebuildScope(current, rule, moved)
   let updated: SeriesRow
-  if (rebuild || titlesPassed(current, merged, ruleDaysOf(merged.freq, merged.weekdays ?? []))) {
+  if (rebuild) {
     const ruleValues: Partial<SeriesInsert> = {
       freq: merged.freq,
       weekdays: merged.weekdays ?? null,
@@ -2820,6 +2834,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
         tracked: trackedChanged ? merged.tracked : undefined,
         fills,
+        level: merged.visibility,
         sharingHeld,
         zone: current.timeZone ?? DEFAULT_TIME_ZONE,
         onRuleChanged,
@@ -2861,7 +2876,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
  */
 export async function rebuildSeriesWeekday(
   userId: string,
-  current: SeriesRow,
+  current: TimedSeries,
   change: WeekdayRebuild,
 ): Promise<SeriesResult> {
   const now = new Date()

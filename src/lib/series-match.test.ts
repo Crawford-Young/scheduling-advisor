@@ -162,6 +162,33 @@ describe('pairSessions', () => {
     expect(result.blocking).toBe(nine)
   })
 
+  it('lets several that stay give their times up, one to each that would go without', () => {
+    const result = pairSessions(
+      [time(20, 0), time(21, 1)],
+      [
+        session('eight', 8, 0, stays),
+        session('nine', 9, 1, stays),
+        session('six', 18, 2),
+        session('seven', 19, 3),
+      ],
+      true,
+    )
+    expect(pairs(result)).toEqual(['20: six', '21: seven'])
+    expect(left(result)).toEqual(['eight', 'nine'])
+    expect(result.blocking).toBeUndefined()
+  })
+
+  it('names the earliest Fixed session of a day, whatever the order of its times', () => {
+    const early = session('early', 7, 1, { ...stays, fixed: true })
+    const late = session('late', 11, 0, { ...stays, fixed: true })
+    const result = pairSessions(
+      [time(10, 0), time(12, 1)],
+      [late, early, session('six', 18, 2)],
+      true,
+    )
+    expect(result.blocking).toBe(early)
+  })
+
   it('pairs a time whose session another took with the one that other left', () => {
     const result = pairSessions(
       [time(18, 0), time(21, 1)],

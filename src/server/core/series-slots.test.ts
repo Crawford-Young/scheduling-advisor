@@ -259,7 +259,9 @@ describe('updateSeriesFor on a series with several times a day', () => {
     })
 
     expect(result).toHaveProperty('data')
-    const fills = sent('update "events"')
+    const [fills, last] = [sent('update "events"').slice(0, -1), proxy.calls.at(-1)!]
+    // Sharing follows the title, once every fill is written.
+    expect(last.sql).toMatch(/^update "events" .* jsonb_to_recordset\(current_setting\(/)
     // One a weekday, each on the evening's rows.
     expect(fills).toHaveLength(2)
     for (const fill of fills) {

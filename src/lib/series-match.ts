@@ -26,7 +26,7 @@ export interface StoredSession {
    * moves. False holds its own start alone.
    */
   readonly holdsTime: boolean
-  /** Fixed by the person: the one reason to stay that can refuse a save. */
+  /** Fixed and still to come: the one reason to stay that can refuse a save. */
   readonly fixed: boolean
 }
 
@@ -132,16 +132,18 @@ function pairDay(
     if (session?.deletable === false) held.push(time)
   }
 
-  // A session that stays gives its moved time up to one that would go without any:
-  // one that is not Fixed, while there are enough of those.
+  // Sessions that stay give their moved times up to those that would go without
+  // any: the ones that are not Fixed, one each. More than that and a Fixed one is in the way.
   const leftover = [...free].filter(({ deletable }) => deletable)
-  const isFixed = (time: PlannedTime): boolean => pairs.get(time)!.fixed
-  const fixed = held.find(isFixed)
-  const others = held.filter((time) => !isFixed(time))
-  const given = others[0] ?? fixed
-  const blocking =
-    fixed !== undefined && leftover.length > others.length ? pairs.get(fixed) : undefined
-  if (given !== undefined && leftover[0] !== undefined) pairs.set(given, leftover[0])
+  const giving = held.filter((time) => !pairs.get(time)!.fixed)
+  const [blocking] =
+    leftover.length > giving.length
+      ? held
+          .map((time) => pairs.get(time)!)
+          .filter(({ fixed }) => fixed)
+          .sort((a, b) => a.startAtMs - b.startAtMs)
+      : []
+  giving.slice(0, leftover.length).forEach((time, index) => pairs.set(time, leftover[index]!))
   return { pairs, blocking }
 }
 
@@ -150,8 +152,8 @@ function pairDay(
  * the same start (the same slot before another), then by the same slot, a time
  * that moved. A time whose session another one took at its start has the session
  * that other left behind, so a day keeps as many. On a series with several times
- * a day a session that cannot be deleted takes no moved time while a deletable
- * one that day has none: that one is paired instead. With one time a day a
+ * a day sessions that cannot be deleted take no moved time while a deletable
+ * one that day has none: those are paired instead. With one time a day a
  * session that stays for the whole day is that day's, before one at the time's
  * start. A time that is removed is nobody's: its session, Fixed or already begun
  * too, takes no other.

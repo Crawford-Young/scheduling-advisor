@@ -53,7 +53,7 @@ export interface SlotClash {
   readonly startMinutes: number
 }
 
-const ALL_WEEKDAYS: readonly number[] = Array.from(
+export const ALL_WEEKDAYS: readonly number[] = Array.from(
   { length: MAX_WEEKDAY - MIN_WEEKDAY + 1 },
   (_, index) => MIN_WEEKDAY + index,
 )

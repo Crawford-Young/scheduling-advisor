@@ -152,6 +152,7 @@ vi.mock('@/server/core/series-merge-sharing', () => ({
 }))
 
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: vi.fn((table: object) => table),
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),

@@ -8,9 +8,14 @@ import { STEPPED_DOSE_FIELDS } from '@/lib/session-progression'
 // the core (docs/agents/mcp-core.md), never 'use server': it builds SQL and
 // reads nothing. `block` is one block of the list `withBlocksUnshared` walks.
 
+/** Whether `block` is one of those `blockIds`, a jsonb list, names. */
+export function isOneOfSql(blockIds: SQL): SQL {
+  return sql`${blockIds} @> jsonb_build_array(block -> 'id')`
+}
+
 /** Whether `block` is one of those `blockIds` names. */
 export function isOneOf(blockIds: readonly string[]): SQL {
-  return sql`${JSON.stringify(blockIds)}::jsonb @> jsonb_build_array(block -> 'id')`
+  return isOneOfSql(sql`${JSON.stringify(blockIds)}::jsonb`)
 }
 
 /**

@@ -352,9 +352,9 @@ describe('a rule change and the sessions it replaces', () => {
       ...overrides,
     })
 
-    /** A stricter session of time `slot` titled `title`, on the planned day. */
-    const stricter = (slot: number, title: string) => [
-      [STANDING_ID, STANDING_START, 'private', true, true, [note(true)], slot, false, title],
+    /** A stricter session of time `slot`, on the planned day. */
+    const stricter = (slot: number) => [
+      [STANDING_ID, STANDING_START, 'private', true, true, [note(true)], slot, false],
     ]
 
     /** A plan of one 10:00 session titled "Gym", with `pairing`. */
@@ -393,19 +393,26 @@ describe('a rule change and the sessions it replaces', () => {
     ])(
       'a stricter session left without a time: $name',
       async ({ unpaired, slot, level = 'private' }) => {
-        proxy.respond = answers(stricter(slot, 'Evening'))
+        proxy.respond = answers(stricter(slot))
         pairs({ unpaired: [unpaired] })
         expect(await insertedLevels()).toEqual([level])
       },
     )
 
-    it.each([
-      { name: 'the title of the planned one', title: 'Gym', level: 'private' },
-      { name: 'another', title: 'Evening', level: 'friends' },
-    ])('a stricter session paired with another time, titled $name', async ({ title, level }) => {
-      proxy.respond = answers(stricter(4, title))
+    it('a stricter session paired with another time hands its sharing on by its title alone, last', async () => {
+      const respond = answers(stricter(4))
+      // The series is read holding a session of a time beside its base one.
+      proxy.respond = (call) =>
+        call.sql.startsWith(FIRST_READ) ? [[...seriesAnswer()[0]!, true]] : respond(call)
       pairs({ byStart: new Map([[1, session({ slot: 4 })]]) })
-      expect(await insertedLevels()).toEqual([level])
+      expect(await insertedLevels()).toEqual(['friends'])
+
+      // How the sessions stood is kept before any is written, once the rule is held.
+      const held = proxy.calls.findIndex(({ sql }) => sql.startsWith(RULE_HELD))
+      expect(proxy.calls[held + 1]!.sql).toMatch(/^select length\(set_config\([^]* for update\)/)
+      const last = proxy.calls.at(-1)!
+      expect(last.sql).toMatch(/^update "events" .* jsonb_to_recordset\(current_setting\(/)
+      expect(last.sql).toContain('stood.title = "events"."title" and stood.day = ')
     })
 
     it('gives a session that stays the number of the time it now has, after every other write', async () => {

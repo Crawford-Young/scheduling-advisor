@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, exists, gt, ne, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  exists,
+  getTableColumns,
+  gt,
+  ne,
+  notExists,
+  or,
+  sql,
+  type Column,
+  type SQL,
+} from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { db } from '@/db'
@@ -83,6 +95,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
+import { holdsLeftTime, titleSharing } from '@/server/core/title-sharing'
 import { linked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -864,6 +877,8 @@ export async function updateSeriesOccurrencesFor(
       descriptionVisible: eventSeries.descriptionVisible,
       details: eventSeries.details,
       mergedIntoId: eventSeries.mergedIntoId,
+      leftTime: holdsLeftTime(seriesId, userId),
+      title: eventSeries.title,
     })
     .from(eventSeries)
     .where(seriesWhere)
@@ -1194,6 +1209,16 @@ export async function updateSeriesOccurrencesFor(
     fields.locationVisible !== undefined ||
     fields.descriptionVisible !== undefined
   const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
+  const titles = titleSharing({
+    userId,
+    seriesId,
+    before: series,
+    level: fields.visibility ?? series.visibility,
+    passes: fields.title !== undefined && (series.slots.length > 0 || series.leftTime),
+    zone,
+    now,
+    editedStart: edited.startAt,
+  })
   let updated: { id: string }[]
   let refused = false
   let seriesGone = false
@@ -1206,7 +1231,8 @@ export async function updateSeriesOccurrencesFor(
       // row is written only while it holds the rule as read (#851), and
       // `ruleWriteHeld` fails the batch before the occurrences' UPDATE when a
       // rule edited since then refused it.
-      const [written, standing, moved] = await db.batch([
+      // `titleSharing` stands on both sides of every write to the rows.
+      const [written, standing, ...rest] = await db.batch([
         db
           .update(eventSeries)
           .set({ ...seriesValues, updatedAt: SERIES_STAMP })
@@ -1214,6 +1240,7 @@ export async function updateSeriesOccurrencesFor(
           .returning({ id: eventSeries.id }),
         // A row the fixed condition refused still holds the rule as read.
         ruleWriteHeld(seriesId, userId, guarded ? seriesAsRead : undefined),
+        ...titles.before,
         occurrences,
         // The cut reaches every other row too, past and completed ones included.
         // It goes after the targets' UPDATE, which leaves none of them looser, so
@@ -1230,10 +1257,11 @@ export async function updateSeriesOccurrencesFor(
               now,
               noneFixed,
             )),
+        ...titles.after,
         ...alike,
         ...marks,
       ])
-      updated = moved
+      updated = rest[titles.before.length] as { id: string }[]
       seriesGone = standing.length === 0
       // Past both commit points, only the fixed condition leaves the row as it was.
       refused = guarded && written.length === 0
@@ -1389,7 +1417,11 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   const seriesId = edited.seriesId
 
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
-  const [series] = await db.select().from(eventSeries).where(seriesWhere).limit(1)
+  const [series] = await db
+    .select({ ...getTableColumns(eventSeries), leftTime: holdsLeftTime(seriesId, userId) })
+    .from(eventSeries)
+    .where(seriesWhere)
+    .limit(1)
   if (!series) return { error: NOT_FOUND }
   // cybond-specs#57, as in `updateSeriesOccurrencesFor`.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
@@ -1471,6 +1503,16 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
         and(eq(events.status, 'pending'), gt(events.startAt, now), atWeekdaySlot(zone, at)),
       ),
     )
+    const titles = titleSharing({
+      userId,
+      seriesId,
+      before: series,
+      level: series.visibility,
+      passes: title !== undefined && (series.slots.length > 0 || series.leftTime),
+      zone,
+      now,
+      editedStart: edited.startAt,
+    })
     try {
       // ONE batch, the series row FIRST (#446): a sweep that read the old row
       // fails its guarded claim, and one that claimed it first has committed
@@ -1484,11 +1526,13 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
           .where(and(seriesWhere, ruleAsRead(series, written.planDays)))
           .returning({ id: eventSeries.id }),
         ruleWriteHeld(seriesId, userId),
+        ...titles.before,
         db
           .update(events)
           .set({ ...fill, updatedAt: now })
           .where(targets)
           .returning({ id: events.id }),
+        ...titles.after,
       ])
       // Gone since the read: its delete took or unlinked its rows, so nothing changed.
       if (named.length === 0) return { error: NOT_FOUND }

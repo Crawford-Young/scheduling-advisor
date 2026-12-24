@@ -323,7 +323,7 @@ function planFromRows(
   const addSession = (
     row: StartedRow,
     startAt: Date,
-    { deletable, holdsTime }: Pick<StoredSession, 'deletable' | 'holdsTime'>,
+    { deletable, holdsTime, fixed }: Pick<StoredSession, 'deletable' | 'holdsTime' | 'fixed'>,
   ): void => {
     // A row of a merged series is numbered in its own: it stands for the nearest time.
     const own = row.seriesId === series.id
@@ -339,7 +339,7 @@ function planFromRows(
       day: day!,
       deletable,
       holdsTime: holdsTime || (own && severalTimes),
-      fixed: row.fixed,
+      fixed,
     }
     if (outside && own) outsideSessions.push(session)
     else if (!outside && (!moved || holdsTime)) sessions.push(session)
@@ -370,13 +370,20 @@ function planFromRows(
       if (row.allDay) {
         if (stays) existingStartAtMs.add(row.startAt.getTime())
       } else if (stays || row.seriesId === series.id) {
-        addSession(row, row.startAt, { deletable: !stays, holdsTime: false })
+        addSession(row, row.startAt, { deletable: !stays, holdsTime: false, fixed: false })
       }
       continue
     }
     if (rebuilds && !row.allDay) {
       const holdsTime = options.skipFixedDays === true && row.fixed
-      addSession(row, row.startAt, { deletable: false, holdsTime })
+      // One begun, completed or checked in is no reason to refuse the save.
+      const fixed =
+        row.fixed &&
+        replacing?.keepFixed === true &&
+        row.startAt > replacing.after &&
+        row.status === 'pending' &&
+        row.checkedIn !== true
+      addSession(row, row.startAt, { deletable: false, holdsTime, fixed })
       continue
     }
     existingStartAtMs.add(row.startAt.getTime())
@@ -400,7 +407,7 @@ function planFromRows(
       } else if (row.allDay) {
         keptStartAts.push(row.startAt)
       } else {
-        addSession(row, row.startAt, { deletable: false, holdsTime: true })
+        addSession(row, row.startAt, { deletable: false, holdsTime: true, fixed: false })
       }
     }
   }

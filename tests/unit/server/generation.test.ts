@@ -1503,6 +1503,48 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
     expect(planned(plan.rows)).toEqual([['18:00', 1]])
   })
 
+  describe('with a session that stays from a removed start, and another to be removed', () => {
+    const other = session('other', '12:00', { seriesSlot: 2 })
+    const evening = session('evening', '18:00', { seriesSlot: 1 })
+
+    it('names a Fixed one still to come as in the way', async () => {
+      stored([session('stays', '09:00', { fixed: true }), other, evening])
+      const plan = await planSeriesGeneration(series, monday, day, rebuild)
+      expect(plan.pairing!.blocking?.id).toBe('stays')
+    })
+
+    it.each([
+      ['completed', { status: 'completed' }, rebuild],
+      ['checked-in', { checkedIn: true }, rebuild],
+      [
+        'checked-in, once the series is no longer Fixed',
+        { checkedIn: true },
+        { ...rebuild, replacing: { after: monday, keepFixed: false } },
+      ],
+    ])('makes the new time where the Fixed one is %s', async (_label, stays, options) => {
+      stored([session('stays', '09:00', { fixed: true, ...stays }), other, evening])
+      const plan = await planSeriesGeneration(series, monday, day, options)
+      expect(plan.pairing!.blocking).toBeUndefined()
+      expect(planned(plan.rows)).toContainEqual(['10:00', 0])
+    })
+
+    it('makes the new time where the Fixed one has begun', async () => {
+      const now = at('09:30')
+      stored([other, evening], [session('stays', '09:00', { fixed: true })])
+      const plan = await planSeriesGeneration(
+        series,
+        now,
+        { from: now, to: day.to },
+        {
+          ...rebuild,
+          replacing: { after: now, keepFixed: true },
+        },
+      )
+      expect(plan.pairing!.blocking).toBeUndefined()
+      expect(planned(plan.rows)).toContainEqual(['10:00', 0])
+    })
+  })
+
   it('leaves the session the edit moves out of the pairing', async () => {
     stored([session('moved', '10:00')])
     const plan = await planSeriesGeneration(series, monday, day, {

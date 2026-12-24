@@ -12,6 +12,7 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 import { asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events, eventSeries, pushSubscriptions, users } from '@/db/schema'
+import { fixedSessionInTheWay } from '@/lib/refusals'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { claimDueReminders } from '@/server/cron/reminder-claims'
 import { resetDatabase } from '../e2e/support/database'
@@ -28,10 +29,23 @@ const WED = '2027-03-03'
 /** Before the week, just as the first reminder is sent, and with the first time begun. */
 const CLOCKS = ['2027-02-28T12:00:00Z', `${MON}T08:30:00Z`, `${MON}T12:00:00Z`]
 const STARTS = [9, 10, 15, 18, 19, 21].map((hour) => hour * HOUR)
+const TITLES = ['Morning', 'Evening', 'Late', 'Night']
+/** How a refused save names the session in its way. */
+const NAMED = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'UTC',
+  weekday: 'short',
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+})
+const LOOSEST_FIRST = ['public', 'friends', 'busy', 'private']
 const RUNS = 120
 const ONE_TIME_RUNS = 60
 const DRAGGED_RUNS = 60
 const SAVES = 3
+/** Seeds this far apart share no roll: one seed's rolls are the next one's, a step on. */
+const SEED_STRIDE = 1019
 const SEED_STEP = 0x6d2b79f5
 const UINT32 = 2 ** 32
 
@@ -46,7 +60,9 @@ interface Slot {
 }
 
 interface Times {
+  readonly title: string
   readonly startMinutes: number
+  readonly durationMin: number
   readonly slots: Slot[]
 }
 
@@ -102,7 +118,7 @@ async function freshOwner(): Promise<void> {
 async function created(slots: Slot[]): Promise<string> {
   await freshOwner()
   const result = await createSeriesFor(OWNER, {
-    title: 'Morning',
+    title: TITLES[0]!,
     freq: 'weekly',
     weekdays: [MONDAY, WEDNESDAY],
     startMinutes: STARTS[0]!,
@@ -128,14 +144,17 @@ async function weekRows(id: string): Promise<Row[]> {
 
 async function storedTimes(id: string): Promise<Times> {
   const [row] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
-  return { startMinutes: row!.startMinutes, slots: row!.slots as Slot[] }
+  const { title, startMinutes, durationMin, slots } = row!
+  return { title, startMinutes, durationMin, slots: slots as Slot[] }
 }
 
 /**
- * A next set of times: two swap, one is narrowed to a weekday, added, removed or
- * moved, or the first takes its start as it moves on. A new start is often one of `old`, where a session still stands.
+ * A next set of starts: two swap, one is narrowed to a weekday, added, removed or
+ * moved, the first takes its start as it moves on, or it goes as the first two
+ * move. A new start is often one of `old`, where a session still stands.
  */
-function edited({ startMinutes, slots }: Times, old: number[], { below, pick }: Dice): Times {
+function moved(times: Times, old: number[], { below, pick }: Dice): Times {
+  const { startMinutes, slots } = times
   const taken = [startMinutes, ...slots.map((slot) => slot.startMinutes)]
   const reused = old.filter((start) => !taken.includes(start))
   const unused = STARTS.filter((start) => !taken.includes(start))
@@ -144,11 +163,11 @@ function edited({ startMinutes, slots }: Times, old: number[], { below, pick }: 
   const chosen = slots[index]
   const others = slots.filter((slot) => slot !== chosen)
   // Two times of one title are two sessions, so what one shares says nothing of the other.
-  const title = ['Evening', 'Late', 'Night'].find((name) =>
-    slots.every((slot) => slot.title !== name),
+  const title = TITLES.find(
+    (name) => name !== times.title && slots.every((slot) => slot.title !== name),
   )
   const added = { slot: 90, startMinutes: free, durationMin: LENGTH, title }
-  if (chosen === undefined) return { startMinutes, slots: [added] }
+  if (chosen === undefined) return { ...times, slots: [added] }
   const kind = pick([
     'swap',
     'narrow',
@@ -158,41 +177,91 @@ function edited({ startMinutes, slots }: Times, old: number[], { below, pick }: 
     'move first',
     'replace first',
     'move up',
+    'move on',
   ])
+  const withChosen = (change: Partial<Slot>): Slot[] =>
+    slots.map((slot) => (slot === chosen ? { ...slot, ...change } : slot))
   switch (kind) {
     case 'swap':
       return {
+        ...times,
         startMinutes: chosen.startMinutes,
-        slots: slots.map((slot) => (slot === chosen ? { ...slot, startMinutes } : slot)),
+        slots: withChosen({ startMinutes }),
       }
     case 'narrow':
-      return {
-        startMinutes,
-        slots: slots.map((slot) =>
-          slot === chosen ? { ...slot, weekdays: [pick([MONDAY, WEDNESDAY])] } : slot,
-        ),
-      }
+      return { ...times, slots: withChosen({ weekdays: [pick([MONDAY, WEDNESDAY])] }) }
     case 'add':
-      return slots.length > 2
-        ? { startMinutes, slots: others }
-        : { startMinutes, slots: [...slots, added] }
+      return { ...times, slots: slots.length > 2 ? others : [...slots, added] }
     case 'remove':
-      return { startMinutes, slots: others }
+      return { ...times, slots: others }
     case 'move':
-      return {
-        startMinutes,
-        slots: slots.map((slot) => (slot === chosen ? { ...slot, startMinutes: free } : slot)),
-      }
+      return { ...times, slots: withChosen({ startMinutes: free }) }
     case 'move first':
-      return { startMinutes: free, slots }
+      return { ...times, startMinutes: free }
     case 'move up':
       return {
+        ...times,
         startMinutes: chosen.startMinutes,
-        slots: slots.map((slot) => (slot === chosen ? { ...slot, startMinutes: free } : slot)),
+        slots: withChosen({ startMinutes: free }),
       }
+    case 'move on': {
+      const later = pick(unused.filter((start) => start !== free))
+      const [second, ...rest] = others
+      return {
+        ...times,
+        startMinutes: free,
+        slots: second === undefined ? [] : [{ ...second, startMinutes: later }, ...rest],
+      }
+    }
     default:
-      return { startMinutes: chosen.startMinutes, slots: others }
+      return { ...times, startMinutes: chosen.startMinutes, slots: others }
   }
+}
+
+/** `times` with the title of time `slot` set to `title`; 0 is the series' own. */
+function titled(times: Times, slot: number, title: string): Times {
+  if (slot === 0) return { ...times, title }
+  const slots = times.slots.map((entry) => (entry.slot === slot ? { ...entry, title } : entry))
+  return { ...times, slots }
+}
+
+function titleOf({ title, slots }: Times, slot: number): string {
+  return slots.find((entry) => entry.slot === slot)?.title ?? title
+}
+
+/** `times` with two titles exchanged, or one time renamed: to a title of `before`, often, that another has or had. */
+function retitled(times: Times, before: Times, { below, pick }: Dice): Times {
+  const numbers = [0, ...times.slots.map(({ slot }) => slot)]
+  const one = pick(numbers)
+  const others = numbers.filter((slot) => slot !== one)
+  if (others.length > 0 && below(2) === 0) {
+    const other = pick(others)
+    return titled(titled(times, one, titleOf(times, other)), other, titleOf(times, one))
+  }
+  const had = [before.title, ...before.slots.map(({ slot }) => titleOf(before, slot))]
+  return titled(times, one, pick(below(3) === 0 ? TITLES : had))
+}
+
+/** A next set of times: titles alone, starts alone, or both, some with a new length. */
+function edited(times: Times, old: number[], roll: Dice): Times {
+  const kind = roll.pick(['titles', 'starts', 'starts', 'both', 'both'])
+  const placed = kind === 'titles' ? times : moved(times, old, roll)
+  const named = kind === 'starts' ? placed : retitled(placed, times, roll)
+  if (kind === 'titles' && roll.below(3) > 0) return named
+  const [longer] = named.slots
+  if (roll.below(4) > 0 || longer === undefined) return named
+  const durationMin = longer.durationMin + 1
+  return {
+    ...named,
+    slots: named.slots.map((slot) => (slot === longer ? { ...slot, durationMin } : slot)),
+  }
+}
+
+/** Whether a save changes titles alone. */
+function onlyTitles(before: Times, after: Times): boolean {
+  const untitled = ({ startMinutes, durationMin, slots }: Times): string =>
+    JSON.stringify([startMinutes, durationMin, slots.map((slot) => ({ ...slot, title: '' }))])
+  return untitled(before) === untitled(after)
 }
 
 /** What each day plans: a slot number by start. */
@@ -236,6 +305,30 @@ function miscounted(
   return count > most || count < least ? [`${day}: ${count} sessions, ${least} to ${most}`] : []
 }
 
+function strictness({ visibility }: Row): number {
+  return LOOSEST_FIRST.indexOf(visibility)
+}
+
+/**
+ * The sessions of its day before the save that `row` may be no looser than. One
+ * that keeps its title: itself. One whose time, or whose start, keeps its title:
+ * the session there. Any other has a new title: every session that had it. A
+ * session made at a start is held to the one that stood there too.
+ */
+function heldTo(row: Row, had: readonly Row[], stored: Times): Row[] {
+  const namesakes = had.filter(({ title }) => title === row.title)
+  const same = had.find(({ id }) => id === row.id)
+  if (same?.title === row.title) return [same]
+  if (same !== undefined) return [same, ...namesakes]
+  const there = had.filter(({ startAt }) => +startAt! === +row.startAt!)
+  if (there.some((old) => namesakes.includes(old))) return there
+  const planned = plannedOn(dayOf(row), stored)
+  const kept = [...planned.values()].includes(row.seriesSlot)
+  return kept && titleOf(stored, row.seriesSlot) === row.title
+    ? [...there, ...namesakes.filter(({ seriesSlot }) => seriesSlot === row.seriesSlot)]
+    : [...there, ...namesakes]
+}
+
 /** What a save broke, in words; empty when all holds. */
 function broken(
   before: readonly Row[],
@@ -247,25 +340,44 @@ function broken(
 ): string[] {
   const found: string[] = []
   const held = (row: Row): boolean => stays(row, checkedIn, now)
+  for (const row of before) {
+    if (held(row) && !after.some(({ id }) => id === row.id)) {
+      found.push(`${row.startAt!.toISOString()} ${row.title}: gone`)
+    }
+  }
   for (const day of [MON, WED]) {
     const rows = after.filter((row) => dayOf(row) === day)
     const starts = rows.map(({ startAt }) => +startAt!)
     if (new Set(starts).size !== starts.length) found.push(`${day}: two at one start`)
     const planned = plannedOn(day, times)
-    // No more than it had, or than it has times beside those that stay of a removed one.
+    // No more than it had and one for each time ahead that had none, or than it has
+    // times beside those that stay of a removed one.
     const had = before.filter((row) => dayOf(row) === day)
     const slots = [...planned.values()]
-    // Removed now, or before: then nothing planned its start when the save began.
-    const planBefore = [...plannedOn(day, stored).keys()]
-    const removed = had.filter(
-      (row) =>
-        held(row) && (!slots.includes(row.seriesSlot) || !planBefore.includes(+row.startAt!)),
+    const empty = [...planned].filter(
+      ([start, slot]) => start > +now && had.every(({ seriesSlot }) => seriesSlot !== slot),
     ).length
-    const most = Math.max(had.length, planned.size + removed)
+    // Removed now, or before: then nothing planned its start when the save began.
+    const planBefore = plannedOn(day, stored)
+    const removed = had.filter(
+      (row) => held(row) && (!slots.includes(row.seriesSlot) || !planBefore.has(+row.startAt!)),
+    ).length
+    const most = Math.max(had.length + empty, planned.size + removed)
     found.push(...miscounted(day, after, planned.size, most, now))
+    // One whose time is now a start already past gets no other.
+    const over = [...planned].flatMap(([start, slot]) => (start <= +now ? [slot] : []))
+    const went = had.filter(
+      ({ id, seriesSlot }) => !over.includes(seriesSlot) && rows.every((row) => row.id !== id),
+    ).length
+    const made = rows.filter((row) => had.every(({ id }) => id !== row.id)).length
     for (const [start, slot] of planned) {
       if (start <= +now || starts.includes(start)) continue
-      const holds = rows.some((row) => row.seriesSlot === slot && held(row))
+      // One that stays can stand for it: as it did before the save, or while no
+      // removed session is left without one made.
+      const stood =
+        planBefore.get(start) === slot && had.every(({ startAt }) => +startAt! !== start)
+      const holds =
+        rows.some((row) => row.seriesSlot === slot && held(row)) && (stood || went <= made)
       if (!holds) found.push(`${new Date(start).toISOString()}: no session`)
     }
     for (const row of rows) {
@@ -275,21 +387,66 @@ function broken(
       if (own !== undefined && own !== row.seriesSlot) {
         found.push(`${row.startAt!.toISOString()}: #${row.seriesSlot}, planned as #${own}`)
       }
-      const looser = before.some(
-        (old) =>
-          dayOf(old) === day &&
-          old.visibility === 'private' &&
-          (old.title === row.title || +old.startAt! === +row.startAt!),
-      )
-      // One that stays keeps the sharing it had.
-      const same = before.find(({ id }) => id === row.id)
-      const untouched = staying && same?.visibility === row.visibility
-      if (looser && !untouched && row.visibility !== 'private') {
-        found.push(`${row.startAt!.toISOString()} ${row.title}: looser`)
-      }
     }
   }
-  return found
+  return [...found, ...loosened(before, after, stored)]
+}
+
+/** The sessions a save left sharing more than those they are held to. */
+function loosened(before: readonly Row[], after: readonly Row[], stored: Times): string[] {
+  return after.flatMap((row) => {
+    const had = before.filter((old) => dayOf(old) === dayOf(row))
+    const looser = heldTo(row, had, stored).some((old) => strictness(old) > strictness(row))
+    return looser ? [`${row.startAt!.toISOString()} ${row.title} ${row.visibility}: looser`] : []
+  })
+}
+
+/** What a save of titles alone broke: every session stands where it stood, and no other. */
+function unplaced(before: readonly Row[], after: readonly Row[], stored: Times): string[] {
+  const places = (rows: readonly Row[]): string =>
+    JSON.stringify(rows.map(({ id, startAt, endAt }) => [startAt, endAt, id]))
+  const found = places(before) === places(after) ? [] : ['titles alone moved a session']
+  return [...found, ...loosened(before, after, stored)]
+}
+
+/**
+ * Whether a refused save was one a Fixed session still to come was in the way of:
+ * the one the answer names, whose time moves on that day while a session the
+ * save can remove would go without one.
+ */
+function rightlyRefused(
+  error: unknown,
+  before: readonly Row[],
+  times: Times,
+  checkedIn: ReadonlySet<string>,
+  now: Date,
+): boolean {
+  return before.some((row) => {
+    const planned = plannedOn(dayOf(row), times)
+    return (
+      error === fixedSessionInTheWay(NAMED.format(row.startAt!)) &&
+      stays(row, checkedIn, now) &&
+      !stays({ ...row, fixed: false }, checkedIn, now) &&
+      !planned.has(+row.startAt!) &&
+      [...planned.values()].includes(row.seriesSlot) &&
+      before.some((other) => dayOf(other) === dayOf(row) && !stays(other, checkedIn, now))
+    )
+  })
+}
+
+/** Marks some of `rows` by hand: Fixed, completed, checked in, or with a sharing of their own. */
+async function markSome(rows: readonly Row[], { below, pick }: Dice, now: Date): Promise<void> {
+  const set = (values: Partial<typeof events.$inferInsert>) =>
+    db
+      .update(events)
+      .set(values)
+      .where(eq(events.id, pick(rows).id))
+  if (below(2) === 0) await set({ fixed: true })
+  if (below(4) === 0) await set({ fixed: true })
+  if (below(4) === 0) await set({ status: 'completed' })
+  if (below(3) === 0) await checkIn(pick(rows).id, now)
+  if (below(2) === 0) await set({ visibility: 'private' })
+  if (below(3) === 0) await set({ visibility: pick(['private', 'busy', 'public'] as const) })
 }
 
 describe('saves that change the times of a series', () => {
@@ -297,53 +454,49 @@ describe('saves that change the times of a series', () => {
     const failures: string[] = []
     let refused = 0
     for (let seed = 0; seed < RUNS; seed += 1) {
-      const roll = dice(seed)
-      const id = await created([
-        { slot: 1, startMinutes: STARTS[3]!, durationMin: LENGTH, title: 'Evening' },
-      ])
+      const roll = dice(seed * SEED_STRIDE)
+      const extra = [
+        { slot: 1, startMinutes: STARTS[3]!, durationMin: LENGTH, title: TITLES[1] },
+        { slot: 2, startMinutes: STARTS[5]!, durationMin: LENGTH, title: TITLES[2] },
+      ]
+      const id = await created(extra.slice(0, 1 + roll.below(2)))
       const now = new Date(roll.pick(CLOCKS))
       vi.setSystemTime(now)
-      const rows = await weekRows(id)
-      if (roll.below(2) === 0) {
-        await db
-          .update(events)
-          .set({ fixed: true })
-          .where(eq(events.id, roll.pick(rows).id))
-      }
-      if (roll.below(3) === 0) await checkIn(roll.pick(rows).id, now)
-      if (roll.below(2) === 0) {
-        const { id: cut } = roll.pick(rows)
-        await db.update(events).set({ visibility: 'private' }).where(eq(events.id, cut))
-      }
+      await markSome(await weekRows(id), roll, now)
       for (let step = 0; step < SAVES; step += 1) {
         await claimDueReminders(now)
+        const stored = await storedTimes(id)
+        const next = edited(stored, (await weekRows(id)).map(minutesOf), roll)
+        const checkedIn = await checkedInIds()
+        const still = onlyTitles(stored, next)
+        if (still && step === SAVES - 1) {
+          // One deleted by hand stays deleted.
+          const spare = (await weekRows(id)).find((row) => !stays(row, checkedIn, now))
+          if (spare) await db.delete(events).where(eq(events.id, spare.id))
+        }
         const before = await weekRows(id)
         const sent = before.flatMap((row) => (row.reminderSentAt ? [+row.startAt!] : []))
-        const stored = await storedTimes(id)
-        const next = edited(stored, before.map(minutesOf), roll)
         const result = await updateSeriesFor(OWNER, { id, expectedSlots: stored.slots, ...next })
         const after = await weekRows(id)
         const what = `seed ${seed}, save ${step}`
         if ('error' in result) {
           refused += 1
           if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`${what}: refused`)
+          if (!rightlyRefused(result.error, before, next, checkedIn, now)) {
+            failures.push(`${what}: ${JSON.stringify(result.error)}`)
+          }
           continue
         }
-        const faults = broken(
-          before,
-          after,
-          stored,
-          await storedTimes(id),
-          await checkedInIds(),
-          now,
-        )
+        const faults = still
+          ? unplaced(before, after, stored)
+          : broken(before, after, stored, await storedTimes(id), checkedIn, now)
         const again = await claimDueReminders(new Date(+now + MINUTE_MS))
         if (again.some(({ startAt }) => sent.includes(+startAt))) faults.push('reminded again')
         failures.push(...faults.map((fault) => `${what}: ${fault}`))
       }
     }
     expect(failures).toEqual([])
-    // Only a day whose times the sessions cannot tell apart is refused.
+    // Only a day where a Fixed session still to come keeps a time another would go without is refused.
     expect(refused).toBeLessThan(RUNS / 10)
   }, 300_000)
 })
