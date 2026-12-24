@@ -268,6 +268,10 @@ describe('CheckoutButton for a person with a subscription', () => {
     expect(dialog).toHaveAccessibleDescription('You can change or cancel it in billing.')
     expect(toastErrorMock).not.toHaveBeenCalled()
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    // The library's action button is red, for a delete; this one is an ordinary step.
+    const action = screen.getByRole('button', { name: 'Open billing' })
+    expect(action).toHaveClass('bg-primary')
+    expect(action).not.toHaveClass('bg-destructive')
     expect(await axe(dialog)).toHaveNoViolations()
   })
 

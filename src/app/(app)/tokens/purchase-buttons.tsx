@@ -14,9 +14,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  buttonVariants,
   toast,
 } from '@/lib/ui'
 import { useReturnFocus } from '@/lib/use-return-focus'
+import { cn } from '@/lib/utils'
 
 /** The checkout route's answer to a person who has a subscription. */
 const HTTP_CONFLICT = 409
@@ -98,7 +100,12 @@ function SubscribedDialog({
           <AlertDialogCancel className="h-11" disabled={loading}>
             Not now
           </AlertDialogCancel>
-          <AlertDialogAction className="h-11" disabled={loading} onClick={handleOpenBilling}>
+          {/* The ordinary button look: the action's own is red, for a delete. */}
+          <AlertDialogAction
+            className={cn(buttonVariants(), 'h-11')}
+            disabled={loading}
+            onClick={handleOpenBilling}
+          >
             {loading ? 'Redirecting…' : 'Open billing'}
           </AlertDialogAction>
         </AlertDialogFooter>
