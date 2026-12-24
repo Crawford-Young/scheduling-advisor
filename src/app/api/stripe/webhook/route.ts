@@ -7,6 +7,7 @@ import { users, tokenLedger } from '@/db/schema'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
 import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
+import { renewalPriceIds } from '@/server/stripe-invoice'
 
 type CheckoutTier = 'starter' | 'growth' | 'pro'
 type Plan = CheckoutTier | 'comped'
@@ -118,14 +119,13 @@ async function getUserByCustomerId(
   return user
 }
 
-// The price the invoice itself billed (its first line). The pinned API version
-// carries it under `pricing.price_details`, older webhook versions as `price`.
-function invoicePriceId(invoice: Stripe.Invoice): string | undefined {
-  const line = invoice.lines?.data[0] as
-    (Stripe.InvoiceLineItem & { readonly price?: { readonly id: string } | null }) | undefined
-  const ref = line?.pricing?.price_details?.price ?? line?.price
-  if (!ref) return undefined
-  return typeof ref === 'string' ? ref : ref.id
+// The tier an invoice renewed. One that renewed more than one known plan was paid
+// for each of them, so its one grant is the largest of theirs.
+async function billedTier(invoice: Stripe.Invoice): Promise<CheckoutTier | undefined> {
+  const tiers = (await renewalPriceIds(invoice)).map(tierForPrice)
+  return tiers
+    .filter((tier) => tier !== undefined)
+    .sort((a, b) => TIER_CREDITS[b] - TIER_CREDITS[a])[0]
 }
 
 // The webhook endpoint's API version decides the payload shape: basil and
@@ -255,10 +255,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    // The tier the invoice billed decides the grant: a renewal can be paid
+    // The tier the invoice renewed decides the grant: a renewal can be paid
     // late, after an upgrade, and past_due clears users.plan before a retried
-    // renewal is paid. Then the subscription's current price, then users.plan
-    // for a price this deployment does not know. A comped account keeps its
+    // renewal is paid. Then the subscription's current price, for an invoice
+    // with no renewal line, then users.plan for a price this deployment does
+    // not know. A comped account keeps its
     // comped grant.
     const subscriptionId = invoiceSubscriptionId(invoice)
     const item = subscriptionId
@@ -267,7 +268,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const plan =
       user.plan === COMPED_PLAN
         ? COMPED_PLAN
-        : (tierForPrice(invoicePriceId(invoice)) ?? tierForPrice(item?.price?.id) ?? user.plan)
+        : ((await billedTier(invoice)) ?? tierForPrice(item?.price?.id) ?? user.plan)
     if (plan === null || !isPlan(plan)) {
       logger.warn(
         { event: 'stripe_unknown_plan', plan, stripeEventId: event.id },
