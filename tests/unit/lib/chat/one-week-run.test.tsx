@@ -55,6 +55,7 @@ function startsOf(sent: unknown, from: string): readonly string[] {
     title: 'Journaling',
     details: [],
     dayVariants: [],
+    slots: [],
     freq,
     weekdays,
     startMinutes,
