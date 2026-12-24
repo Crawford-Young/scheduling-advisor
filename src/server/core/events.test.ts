@@ -63,6 +63,7 @@ vi.mock('drizzle-orm', () => ({
   })),
 }))
 
+import { logger } from '@/lib/logger'
 import {
   FIXED_EVENT_ERROR,
   GOAL_DONE_EVENT_ERROR,
@@ -190,6 +191,10 @@ describe('createEventFor', () => {
     expect(await createEventFor(USER_B, { id: EVENT_ID, title: 'Run' })).toEqual({ data: row })
     expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ id: EVENT_ID }))
     expect(mockSelectWhere).toHaveBeenCalledWith(OWNED_BY_B)
+    expect(logger.info).toHaveBeenLastCalledWith(
+      { userId: USER_B, eventId: EVENT_ID },
+      'Event create repeated',
+    )
   })
 
   it('refuses an id that is taken by an event the user does not own', async () => {

@@ -226,7 +226,7 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
   if (!event) return { error: INSERT_FAILED }
 
   revalidateEventPages()
-  logger.info({ userId, eventId: event.id }, 'Event created')
+  logger.info({ userId, eventId: event.id }, inserted ? 'Event created' : 'Event create repeated')
   return { data: event }
 }
 

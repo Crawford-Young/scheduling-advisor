@@ -183,8 +183,7 @@ function endOf(session: HabitSessionInput): string {
       `${session.day} starts at ${session.start}, which is not a time. Use HH:MM, 00:00 to 23:59.`,
     )
   }
-  const [hours, minutes] = session.start.split(':').map(Number) as [number, number]
-  const end = hours * MINUTES_PER_HOUR + minutes + session.minutes
+  const end = minuteOfDay(session.start) + session.minutes
   if (end >= MINUTES_PER_DAY) {
     throw new HabitRefusal(
       `The ${session.day} session at ${session.start} would run to midnight or past it. Start it earlier or make it shorter.`,
@@ -295,6 +294,11 @@ export function buildHabitProposal(
   }
 }
 
+function minuteOfDay(time: string): number {
+  const [hours, minutes] = time.split(':').map(Number) as [number, number]
+  return hours * MINUTES_PER_HOUR + minutes
+}
+
 const habitSessionSchema = z
   .strictObject({
     day: dayOfWeekSchema,
@@ -308,6 +312,10 @@ const habitSessionSchema = z
   .refine(({ day, date }) => WEEKDAY_ORDER[weekdayIndex(date)] === day, {
     message: 'The day is not the day of the date',
     path: ['day'],
+  })
+  .refine(({ start, end, minutes }) => minuteOfDay(end) - minuteOfDay(start) === minutes, {
+    message: 'The length is not the time from start to end',
+    path: ['minutes'],
   })
 
 const habitProposalSchema = z.strictObject({

@@ -474,6 +474,12 @@ describe('parseHabitProposal', () => {
     expect(parseHabitProposal({ ...proposal(), sessions: nextWeek })).toBeNull()
   })
 
+  it('answers null for a length that is not the time from start to end', () => {
+    expect(parseHabitProposal(withSession({ minutes: 600 }))).toBeNull()
+    expect(parseHabitProposal(withSession({ end: '18:45' }))).toBeNull()
+    expect(parseHabitProposal(withSession({ end: '18:45', minutes: 45 }))).not.toBeNull()
+  })
+
   it('answers null for a day that is not the day of its date', () => {
     expect(parseHabitProposal(withSession({}))).not.toBeNull()
     expect(parseHabitProposal(withSession({ day: 'Tue' }))).toBeNull()
