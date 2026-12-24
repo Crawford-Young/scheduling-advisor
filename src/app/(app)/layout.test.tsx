@@ -63,7 +63,10 @@ const dealMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: () => dealMock() }))
 vi.mock('@/components/chat/chat-popup', () => ({
   ChatPopup: ({ signupDeal }: { readonly signupDeal?: { readonly label: string } | null }) => (
-    <p data-testid="chat-popup">{signupDeal ? signupDeal.label : 'no-deal'}</p>
+    <>
+      <p data-testid="chat-popup">{signupDeal ? signupDeal.label : 'no-deal'}</p>
+      <p data-testid="popup-times">{useProposalWhen().times('18:00', '18:30')}</p>
+    </>
   ),
 }))
 const prefsMock = vi.hoisted(() => vi.fn())
@@ -204,6 +207,7 @@ describe('AppLayout clock setting for the chat cards', () => {
     await renderTimes()
     expect(prefsMock).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(screen.getByTestId('times')).toHaveTextContent('18:00 – 18:30')
+    expect(screen.getByTestId('popup-times')).toHaveTextContent('18:00 – 18:30')
   })
 
   it('uses AM and PM for a person who never saved settings', async () => {

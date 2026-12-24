@@ -101,6 +101,11 @@ describe('EventProposalCard', () => {
       )
       expect(screen.getByText('Tue, Jun 2 · 09:00 – 10:00')).toBeInTheDocument()
     })
+
+    it('writes an end at midnight as 12:00 AM, not noon', () => {
+      render(<EventProposalCard {...baseProps()} start="23:00" end="24:00" />)
+      expect(screen.getByText('Tue, Jun 2 · 11:00 PM – 12:00 AM')).toBeInTheDocument()
+    })
   })
 
   it('renders a description when provided', () => {

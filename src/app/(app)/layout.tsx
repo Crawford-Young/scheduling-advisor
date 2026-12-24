@@ -138,89 +138,89 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   )
 
   return (
-    <SplashProvider>
-      {/* First in the DOM so its pre-hydration cover arrives before the page
+    <ClockSettingProvider use24h={use24h}>
+      <SplashProvider>
+        {/* First in the DOM so its pre-hydration cover arrives before the page
           content in the stream; app routes only, never a public page or the
           404 (#117). */}
-      <SplashAnimationClient />
-      <NavProgressProvider>
-        {/* Sized by its insets, not h-screen: AdSense rewrites `height` (and a
+        <SplashAnimationClient />
+        <NavProgressProvider>
+          {/* Sized by its insets, not h-screen: AdSense rewrites `height` (and a
             min-height) on every ancestor of its slot (#152), never the insets.
             On phones it ends where the tab bar starts: both read the one
             --tab-bar-clearance (globals.css, src/lib/tab-bar.ts). */}
-        <AppShell
-          className="fixed inset-0 h-auto pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] max-md:bottom-(--tab-bar-clearance)"
-          sidebar={
-            <ResponsiveSidebar
-              className="max-md:hidden"
-              header={sidebarHeader}
-              collapsedHeader={sidebarCollapsedHeader}
-              footer={sidebarFooter}
-              collapsedFooter={sidebarCollapsedFooter}
-            >
-              {sidebarItems.map((item) => (
-                <ActiveSidebarItem
-                  key={item.href}
-                  icon={<item.icon className="h-4 w-4" />}
-                  label={item.label}
-                  href={item.href}
-                  activePrefixes={item.activePrefixes}
-                />
-              ))}
-            </ResponsiveSidebar>
-          }
-          topbar={
-            <>
-              <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-4 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4">
-                <div className="hidden sm:block" />
-                <GlobalSearch username={username} />
-                <div className="flex items-center justify-end gap-4">
-                  {/* Admins only, decided on the server (cybond-specs#16). */}
-                  <FeedbackSlot />
-                  <TokenChipLive initialBalance={tokenBalance} />
-                </div>
-              </header>
-              {/* Under the top bar and outside the scroller, so it never scrolls
+          <AppShell
+            className="fixed inset-0 h-auto pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] max-md:bottom-(--tab-bar-clearance)"
+            sidebar={
+              <ResponsiveSidebar
+                className="max-md:hidden"
+                header={sidebarHeader}
+                collapsedHeader={sidebarCollapsedHeader}
+                footer={sidebarFooter}
+                collapsedFooter={sidebarCollapsedFooter}
+              >
+                {sidebarItems.map((item) => (
+                  <ActiveSidebarItem
+                    key={item.href}
+                    icon={<item.icon className="h-4 w-4" />}
+                    label={item.label}
+                    href={item.href}
+                    activePrefixes={item.activePrefixes}
+                  />
+                ))}
+              </ResponsiveSidebar>
+            }
+            topbar={
+              <>
+                <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-4 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4">
+                  <div className="hidden sm:block" />
+                  <GlobalSearch username={username} />
+                  <div className="flex items-center justify-end gap-4">
+                    {/* Admins only, decided on the server (cybond-specs#16). */}
+                    <FeedbackSlot />
+                    <TokenChipLive initialBalance={tokenBalance} />
+                  </div>
+                </header>
+                {/* Under the top bar and outside the scroller, so it never scrolls
                   away; absent on focused flows (cybond-specs#35). */}
-              <QuoteLine />
-            </>
-          }
-        >
-          {/* Grows with its page (main is a column flex box around it, see
+                <QuoteLine />
+              </>
+            }
+          >
+            {/* Grows with its page (main is a column flex box around it, see
               globals.css), so the bottom gutter follows long content. From md
               it clears the fixed Cy fab: 96px, the fab's 56px, its 24px inset
               and a 16px gap; chat hides the fab and opts out (data-no-fab). */}
-          <div
-            data-app-content
-            className={`flex-[1_0_auto] p-4 sm:p-6 ${SHELL_BOTTOM_PADDING_CLASS} md:has-[[data-no-fab]]:pb-6`}
-          >
-            <ClockSettingProvider use24h={use24h}>{children}</ClockSettingProvider>
-          </div>
-        </AppShell>
-        <BottomTabBar
-          tabs={navItems.map((item) => ({
-            label: item.label,
-            href: item.href,
-            icon: <item.icon className="h-5 w-5" />,
-            activePrefixes: item.activePrefixes,
-          }))}
-        />
-      </NavProgressProvider>
-      <ClockSettingProvider use24h={use24h}>
+            <div
+              data-app-content
+              className={`flex-[1_0_auto] p-4 sm:p-6 ${SHELL_BOTTOM_PADDING_CLASS} md:has-[[data-no-fab]]:pb-6`}
+            >
+              {children}
+            </div>
+          </AppShell>
+          <BottomTabBar
+            tabs={navItems.map((item) => ({
+              label: item.label,
+              href: item.href,
+              icon: <item.icon className="h-5 w-5" />,
+              activePrefixes: item.activePrefixes,
+            }))}
+          />
+        </NavProgressProvider>
         <ChatPopup signupDeal={signupDeal} />
-      </ClockSettingProvider>
-      {/* The one-time sharing setup step (cybond-specs#8). Public pages never
+        {/* The one-time sharing setup step (cybond-specs#8). Public pages never
           reach this layout. */}
-      <SharingSetupGate userId={session.user.id} />
-      {/* Writes the tz cookie the server's week maths reads (#85). */}
-      <ViewerTimeZoneSync />
-      {/* Stores the browser's zone while users.timezone is the default (#362). */}
-      {storedTimeZone !== null && <TimeZoneCapture storedTimeZone={storedTimeZone} />}
-      {/* Push service worker, the install prompt Settings offers (cybond-specs#5) and
+        <SharingSetupGate userId={session.user.id} />
+        {/* Writes the tz cookie the server's week maths reads (#85). */}
+        <ViewerTimeZoneSync />
+        {/* Stores the browser's zone while users.timezone is the default (#362). */}
+        {storedTimeZone !== null && <TimeZoneCapture storedTimeZone={storedTimeZone} />}
+        {/* Push service worker, the install prompt Settings offers (cybond-specs#5) and
           renewal of a push subscription made under a rotated VAPID key (#834). */}
-      <PwaBootstrap vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY} />
-      {/* In-app session reminders, fetched on navigation and focus (cybond-specs#5). */}
-      <SessionReminders />
-    </SplashProvider>
+        <PwaBootstrap vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY} />
+        {/* In-app session reminders, fetched on navigation and focus (cybond-specs#5). */}
+        <SessionReminders />
+      </SplashProvider>
+    </ClockSettingProvider>
   )
 }

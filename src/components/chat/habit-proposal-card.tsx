@@ -151,14 +151,17 @@ function SessionRow({ habitTitle, session }: SessionRowProps): React.JSX.Element
   const { day, date, start, end, title, details = [] } = session
   const exercise = findExerciseBlock(details)
   return (
-    <li className="text-muted-foreground text-xs break-words">
-      <p className="text-card-foreground">{`${when.day(date)} · ${when.times(start, end)}`}</p>
-      {title !== undefined && <p className="mt-0.5">{title}</p>}
-      {details.map((block) => (
-        <p key={block.id} className="mt-0.5">
-          {summarizeDetailBlock(block)}
-        </p>
-      ))}
+    <li className="break-words">
+      {/* The small, muted text stops here, so the open plan keeps its own sizes. */}
+      <div className="text-muted-foreground text-xs">
+        <p className="text-card-foreground">{`${when.day(date)} · ${when.times(start, end)}`}</p>
+        {title !== undefined && <p className="mt-0.5">{title}</p>}
+        {details.map((block) => (
+          <p key={block.id} className="mt-0.5">
+            {summarizeDetailBlock(block)}
+          </p>
+        ))}
+      </div>
       {exercise && <PlanDisclosure habitTitle={habitTitle} day={day} plan={exercise.plan} />}
     </li>
   )
