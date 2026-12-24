@@ -192,8 +192,8 @@ describe('deleting an account', () => {
       decryptToken(token),
     ])
     expect(ended).toEqual([
-      [leaving.id, `google-${leaving.id}`, `refresh-${leaving.id}`],
       [leaving.id, `calendar-${leaving.id}`, `calendar-refresh-${leaving.id}`],
+      [leaving.id, `google-${leaving.id}`, `refresh-${leaving.id}`],
     ])
     expect(clearAccountRedis).toHaveBeenCalledWith(
       leaving.id,
@@ -241,7 +241,7 @@ describe('deleting an account', () => {
       })
       await expect(deleteAccount(leaving.id, leaving.username!)).resolves.toEqual({
         status: 'deleted',
-        notice: expect.stringContaining('To remove it at Google too') as string,
+        notice: expect.stringContaining('To remove it, open') as string,
       })
       expect(left).toEqual([0])
     },

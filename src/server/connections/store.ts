@@ -3,11 +3,7 @@ import { and, eq, exists, isNull, ne, or, sql, type AnyColumn, type SQL } from '
 import { db } from '@/db'
 import { accounts, connections } from '@/db/schema'
 import type { ConnectionProvider, ConnectionStatus } from '@/lib/connections'
-import {
-  hasAnyCalendarScope,
-  hasCalendarScopes,
-  stripCalendarScopes,
-} from '@/lib/google-calendar-scopes'
+import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { TokenDecryptError, decryptToken, encryptToken } from '@/lib/token-crypto'
 import { deselectAll, detachAll } from '@/server/google-import/stop'
@@ -355,7 +351,7 @@ export async function takeSignInCalendar(
       ),
     ]),
   )
-  const [dropped] = results[stopImport.length] as DroppedConnection[]
+  const [dropped] = results[stopImport.length] as HeldToken[]
   if (dropped === undefined || dropped.providerAccountId === providerAccountId) return null
   return grantOf(dropped)
 }
@@ -365,19 +361,40 @@ export interface RevocableGrant {
   readonly providerAccountId: string
   /** The refresh token, or the access token where that is all there is: either ends the grant. */
   readonly token: string
+  /** Whether it is an access token, which runs out within the hour while the grant lives on. */
+  readonly isAccessToken?: true
 }
 
-interface DroppedConnection {
-  readonly providerAccountId: string
+interface HeldToken extends Pick<RevocableGrant, 'providerAccountId' | 'isAccessToken'> {
   readonly token: string | null
 }
 
-const grantOf = ({ providerAccountId, token }: DroppedConnection): RevocableGrant | null =>
-  token ? { providerAccountId, token } : null
+const grantOf = ({ token, ...held }: HeldToken): RevocableGrant | null =>
+  token ? { ...held, token } : null
 
-export interface HeldGoogleGrant extends RevocableGrant {
-  /** Whether it is, or ever was, a calendar's, rather than a plain sign-in's. */
-  readonly hasCalendar: boolean
+/** `isReadable`, and false with a misconfigured key: whoever ends the grant reports that. */
+function canBeEnded({ token }: RevocableGrant): boolean {
+  try {
+    return isReadable(token)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * One grant per Google account: its first token that can be read, since each ends the
+ * same grant. Where none can, the first, so the person still hears of what is left.
+ */
+function onePerAccount(tokens: readonly HeldToken[]): readonly RevocableGrant[] {
+  const grants = new Map<string, RevocableGrant>()
+  for (const grant of tokens.map(grantOf)) {
+    if (grant === null) continue
+    const chosen = grants.get(grant.providerAccountId)
+    if (chosen === undefined || (!canBeEnded(chosen) && canBeEnded(grant))) {
+      grants.set(grant.providerAccountId, grant)
+    }
+  }
+  return [...grants.values()]
 }
 
 /**
@@ -385,28 +402,20 @@ export interface HeldGoogleGrant extends RevocableGrant {
  * deleting an account, which ends them at Google once these rows are gone. Changes
  * nothing, so a deletion that fails leaves the calendar connected.
  */
-export async function readGoogleGrants(userId: string): Promise<readonly HeldGoogleGrant[]> {
+export async function readGoogleGrants(userId: string): Promise<readonly RevocableGrant[]> {
   const [signIns, connected] = await Promise.all([
     googleSignInsOf(userId),
     run(db.query.connections.findFirst({ where: ownedBy(userId, GOOGLE) })),
   ])
-  const grants = new Map<string, HeldGoogleGrant>()
-  for (const { providerAccountId, refresh_token, access_token, scope } of signIns) {
-    // An empty one is a calendar that was disconnected.
-    const token = refresh_token || access_token
-    if (token) {
-      grants.set(providerAccountId, {
-        providerAccountId,
-        token,
-        hasCalendar: hasAnyCalendarScope(scope),
-      })
-    }
-  }
-  if (connected?.refreshToken) {
-    const { providerAccountId, refreshToken } = connected
-    grants.set(providerAccountId, { providerAccountId, token: refreshToken, hasCalendar: true })
-  }
-  return [...grants.values()]
+  return onePerAccount([
+    ...(connected
+      ? [{ providerAccountId: connected.providerAccountId, token: connected.refreshToken }]
+      : []),
+    ...signIns.flatMap(({ providerAccountId, refresh_token, access_token }): HeldToken[] => [
+      { providerAccountId, token: refresh_token },
+      { providerAccountId, token: access_token, isAccessToken: true },
+    ]),
+  ])
 }
 
 /**
@@ -444,10 +453,13 @@ export async function dropGoogleGrants(userId: string): Promise<readonly Revocab
       ),
     ]),
   )
-  const held = signIns.map((row) => ({ ...row, token: row.refresh_token }))
-  const grants = [...held, ...dropped].map(grantOf).filter((grant) => grant !== null)
-  // One per account, the connection's own in front of its sign-in's.
-  return [...new Map(grants.map((grant) => [grant.providerAccountId, grant])).values()]
+  return onePerAccount([
+    ...dropped,
+    ...signIns.map(({ providerAccountId, refresh_token }) => ({
+      providerAccountId,
+      token: refresh_token,
+    })),
+  ])
 }
 
 /**

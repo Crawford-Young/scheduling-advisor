@@ -19,7 +19,8 @@ import { logger } from '@/lib/logger'
 import { encryptToken } from '@/lib/token-crypto'
 import { endStoredGrant, returnGrant } from './google-revoke'
 
-const TOKEN = 'a-live-token'
+// Google's tokens hold characters a form body has to escape.
+const TOKEN = '1//refresh+token/plain='
 const send = vi.fn()
 const refused = { providerAccountId: 'google-1', token: TOKEN }
 const forgotten = { providerAccountId: 'google-1', token: encryptToken(TOKEN) }
@@ -36,12 +37,22 @@ beforeEach(() => {
   lockGoogleAccount.mockResolvedValue({ status: 'held', release })
 })
 
-/** The one request sent, in either shape fetch takes it. */
-async function sent(): Promise<{ url: string; method: string; body: string }> {
+/** The one request sent, in either shape fetch takes it, its body as the form Google reads. */
+async function sent(): Promise<{
+  url: string
+  method: string
+  contentType: string | null
+  form: string[][]
+}> {
   expect(send).toHaveBeenCalledOnce()
   const [input, init] = send.mock.lastCall! as [string | Request, RequestInit?]
   const request = new Request(input, init)
-  return { url: request.url, method: request.method, body: await request.text() }
+  return {
+    url: request.url,
+    method: request.method,
+    contentType: request.headers.get('content-type'),
+    form: [...new URLSearchParams(await request.text())],
+  }
 }
 
 describe('endStoredGrant', () => {
@@ -50,7 +61,8 @@ describe('endStoredGrant', () => {
     expect(await sent()).toEqual({
       url: 'https://oauth2.googleapis.com/revoke',
       method: 'POST',
-      body: `token=${TOKEN}`,
+      contentType: 'application/x-www-form-urlencoded',
+      form: [['token', TOKEN]],
     })
     expect(release).toHaveBeenCalledOnce()
   })
@@ -142,6 +154,28 @@ describe('endStoredGrant', () => {
     expect(logged()).not.toContain(TOKEN)
   })
 
+  it('gives Google ten seconds, then says one may be left', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    timeout.mockReturnValue(AbortSignal.abort(new DOMException('Late', 'TimeoutError')))
+    send.mockImplementation(async (_url, init: RequestInit) => init.signal!.throwIfAborted())
+    expect(await endStoredGrant('user-1', forgotten)).toBe('left')
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(10_000)
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { event: 'google_revoke_failed', userId: 'user-1', errorName: 'TimeoutError' },
+      'Google token not revoked',
+    )
+    timeout.mockRestore()
+  })
+
+  it('takes invalid_token for an answer only under a 400', async () => {
+    send.mockResolvedValue(Response.json({ error: 'invalid_token' }, { status: 401 }))
+    expect(await endStoredGrant('user-1', forgotten)).toBe('left')
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { event: 'google_revoke_failed', userId: 'user-1', status: 401 },
+      'Google token not revoked',
+    )
+  })
+
   it('counts a grant that was already gone as ended, logs nothing and marks nobody', async () => {
     send.mockResolvedValue(Response.json({ error: 'invalid_token' }, { status: 400 }))
     expect(await endStoredGrant('user-1', forgotten)).toBe('ended')
@@ -150,10 +184,18 @@ describe('endStoredGrant', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
+  it('says one may be left when an access token had run out: the grant outlives it', async () => {
+    send.mockResolvedValue(Response.json({ error: 'invalid_token' }, { status: 400 }))
+    expect(await endStoredGrant('user-1', { ...forgotten, isAccessToken: true })).toBe('left')
+    expect(markGoogleAccountEnded).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['another reason', () => Response.json({ error: 'invalid_request' }, { status: 400 })],
     ['no reason', () => new Response('<html>', { status: 400 })],
     ['a body that is no object', () => Response.json('no', { status: 400 })],
+    ['an empty answer', () => Response.json(null, { status: 400 })],
   ])('is false for a 400 with %s, the status alone logged', async (_case, response) => {
     send.mockResolvedValue(response())
     expect(await endStoredGrant('user-1', forgotten)).toBe('left')
@@ -176,7 +218,7 @@ describe('returnGrant', () => {
   it('revokes a refused grant when nobody holds that Google account', async () => {
     expect(await returnGrant('user-1', refused)).toBe('ended')
     expect(isGoogleAccountHeld).toHaveBeenCalledExactlyOnceWith('google-1')
-    expect((await sent()).body).toBe(`token=${TOKEN}`)
+    expect((await sent()).form).toEqual([['token', TOKEN]])
   })
 
   it('leaves it when anyone does', async () => {

@@ -87,7 +87,7 @@ async function markEnded(userId: string, providerAccountId: string): Promise<voi
  */
 async function endGrant(
   userId: string,
-  { providerAccountId, token }: RevocableGrant,
+  { providerAccountId, token, isAccessToken }: RevocableGrant,
   isInUse: (providerAccountId: string) => Promise<boolean>,
 ): Promise<GrantEnd> {
   // Before the lock is asked for, so it is never younger than this says.
@@ -103,7 +103,9 @@ async function endGrant(
     }
     answer = await revoke(userId, token)
     if (answer === 'ended' || answer === 'unclear') await markEnded(userId, providerAccountId)
-    return answer === 'ended' || answer === 'gone' ? 'ended' : 'left'
+    // An access token that ran out says nothing of the grant behind it.
+    const isOver = answer === 'ended' || (answer === 'gone' && !isAccessToken)
+    return isOver ? 'ended' : 'left'
   } catch (err) {
     logger.error({ err, userId }, 'Google account use is unknown: a grant was not revoked')
     return 'left'

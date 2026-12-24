@@ -13,7 +13,7 @@ vi.mock('@/lib/stripe', async () => {
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { connections, users } from '@/db/schema'
+import { accounts, connections, users } from '@/db/schema'
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
 import { deleteAccount } from '@/server/account-delete/delete-account'
@@ -21,7 +21,13 @@ import { resetDatabase } from '../e2e/support/database'
 import { restoreFetch } from './support/race'
 
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
+/** What Google says of a token that ran out, too. */
+const GONE = { error: 'invalid_token' }
 const DELETED = { status: 'deleted' }
+const DELETED_BUT_LISTED = {
+  status: 'deleted',
+  notice: expect.stringContaining('Google may still list Cybond') as string,
+}
 /** Well inside the page's limit, with Google's own time still to come. */
 const LONGEST_MS = 15_000
 
@@ -38,6 +44,7 @@ const REDIS_ANSWERS: Readonly<Record<RedisState, (batch: Batch) => Promise<Respo
 }
 
 let revoked: string[] = []
+let googleAnswer: () => Response
 
 function answerWith(redis: RedisState): void {
   const send = globalThis.fetch
@@ -45,7 +52,7 @@ function answerWith(redis: RedisState): void {
     const url = new URL(input instanceof Request ? input.url : input)
     if (url.href === REVOKE_URL) {
       revoked.push(String(new URLSearchParams(init?.body as URLSearchParams).get('token')))
-      return new Response(null)
+      return googleAnswer()
     }
     if (url.hostname !== 'integration.upstash.invalid') return send(input, init)
     return REDIS_ANSWERS[redis](JSON.parse(String(init?.body)) as Batch)
@@ -64,13 +71,39 @@ async function seedUser(): Promise<Person> {
   return { id, username }
 }
 
-async function connect(userId: string, providerAccountId: string): Promise<void> {
+async function connect(
+  userId: string,
+  providerAccountId: string,
+  refreshToken = encryptToken(`calendar-${userId}`),
+): Promise<void> {
   await db.insert(connections).values({
     userId,
     provider: 'google',
     providerAccountId,
-    refreshToken: encryptToken(`calendar-${userId}`),
+    refreshToken,
     scopes: CALENDAR_CONNECT_SCOPE,
+  })
+}
+
+interface SignInTokens {
+  readonly refresh?: string
+  readonly access?: string
+}
+
+/** A sign-in without the calendar, as one is after another account's took over. */
+async function signIn(
+  userId: string,
+  providerAccountId: string,
+  { refresh, access }: SignInTokens,
+): Promise<void> {
+  await db.insert(accounts).values({
+    userId,
+    type: 'oidc',
+    provider: 'google',
+    providerAccountId,
+    refresh_token: refresh,
+    access_token: access,
+    scope: 'openid email profile',
   })
 }
 
@@ -84,6 +117,7 @@ describe('ending what a deleted person allowed at Google', () => {
   beforeAll(resetDatabase)
   beforeEach(() => {
     revoked = []
+    googleAnswer = () => new Response(null)
   })
   afterEach(restoreFetch)
 
@@ -102,10 +136,7 @@ describe('ending what a deleted person allowed at Google', () => {
       await connect(ada.id, `google-${redis}`)
       answerWith(redis)
       const started = Date.now()
-      await expect(remove(ada)).resolves.toEqual({
-        ...DELETED,
-        notice: expect.stringContaining('at Google') as string,
-      })
+      await expect(remove(ada)).resolves.toEqual(DELETED_BUT_LISTED)
       expect(Date.now() - started).toBeLessThan(LONGEST_MS)
       expect(revoked).toEqual([])
       expect(await isGone(ada)).toBe(true)
@@ -123,5 +154,34 @@ describe('ending what a deleted person allowed at Google', () => {
     expect(kept).toMatchObject({ status: 'active' })
     await expect(remove(ben)).resolves.toEqual(DELETED)
     expect(revoked).toEqual([`calendar-${ben.id}`])
+  })
+
+  it('ends a sign-in whose calendar scopes went but whose tokens stayed', async () => {
+    const ada = await seedUser()
+    await signIn(ada.id, 'google-kept', { refresh: encryptToken('kept') })
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED)
+    expect(revoked).toEqual(['kept'])
+  })
+
+  it.each([
+    ['refuses', () => new Response(null, { status: 503 })],
+    ['no longer knows the access token', () => Response.json(GONE, { status: 400 })],
+  ])('says a plain sign-in is still listed when Google %s', async (_case, answer) => {
+    const ada = await seedUser()
+    await signIn(ada.id, `google-${ada.id}`, { access: 'short-lived' })
+    googleAnswer = answer
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED_BUT_LISTED)
+    expect(revoked).toEqual(['short-lived'])
+  })
+
+  it('uses the sign-in’s token when the connection’s cannot be read', async () => {
+    const ada = await seedUser()
+    await connect(ada.id, 'google-unreadable', 'v1:AAAA:AAAA:AAAA')
+    await signIn(ada.id, 'google-unreadable', { refresh: 'readable' })
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED)
+    expect(revoked).toEqual(['readable'])
   })
 })

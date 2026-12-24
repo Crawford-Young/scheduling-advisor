@@ -7,14 +7,16 @@ const { endStoredGrant, readGoogleGrants } = vi.hoisted(() => ({
 }))
 vi.mock('@/server/connections/google-revoke', () => ({ endStoredGrant }))
 vi.mock('@/server/connections/store', () => ({ readGoogleGrants }))
+const { error } = vi.hoisted(() => ({ error: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { error } }))
 
 import { prepareGoogleRevoke } from '@/server/account-delete/google'
 
 const USER = 'user-1'
 const NOTICE =
-  "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
-const CALENDAR = { providerAccountId: 'google-1', token: 'stored-1', hasCalendar: true }
-const SIGN_IN_ONLY = { providerAccountId: 'google-2', token: 'stored-2', hasCalendar: false }
+  "Google may still list Cybond. To remove it, open your Google Account's third-party access."
+const CALENDAR = { providerAccountId: 'google-1', token: 'stored-1' }
+const SIGN_IN_ONLY = { providerAccountId: 'google-2', token: 'stored-2' }
 
 /** Both halves in a row, as around the deletion. */
 async function endGoogleAccess(): Promise<string | undefined> {
@@ -23,6 +25,7 @@ async function endGoogleAccess(): Promise<string | undefined> {
 }
 
 beforeEach(() => {
+  error.mockReset()
   endStoredGrant.mockReset().mockResolvedValue('ended')
   readGoogleGrants.mockReset().mockResolvedValue([CALENDAR])
 })
@@ -37,7 +40,7 @@ describe('prepareGoogleRevoke', () => {
     expect(endStoredGrant).toHaveBeenCalledExactlyOnceWith(USER, CALENDAR)
   })
 
-  it('tells a person with a calendar when Google may still have it', async () => {
+  it('tells the person when Google may still have it', async () => {
     endStoredGrant.mockResolvedValue('left')
     await expect(endGoogleAccess()).resolves.toBe(NOTICE)
   })
@@ -47,11 +50,15 @@ describe('prepareGoogleRevoke', () => {
     await expect(endGoogleAccess()).resolves.toBeUndefined()
   })
 
-  it('ends a plain sign-in too, and never names a calendar for it', async () => {
-    readGoogleGrants.mockResolvedValue([SIGN_IN_ONLY])
-    endStoredGrant.mockResolvedValue('left')
-    await expect(endGoogleAccess()).resolves.toBeUndefined()
-    expect(endStoredGrant).toHaveBeenCalledExactlyOnceWith(USER, SIGN_IN_ONLY)
+  it('gives the notice, and does not throw, when the revoke throws', async () => {
+    readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
+    endStoredGrant.mockRejectedValueOnce(new TypeError('bad token stored-1'))
+    await expect(endGoogleAccess()).resolves.toBe(NOTICE)
+    expect(endStoredGrant).toHaveBeenCalledTimes(2)
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER, errorName: 'TypeError' },
+      expect.any(String),
+    )
   })
 
   it('asks nothing and says nothing with no grant', async () => {
@@ -60,13 +67,16 @@ describe('prepareGoogleRevoke', () => {
     expect(endStoredGrant).not.toHaveBeenCalled()
   })
 
-  it('ends every grant of the person, and speaks for the calendar that was left', async () => {
-    readGoogleGrants.mockResolvedValue([SIGN_IN_ONLY, CALENDAR])
-    endStoredGrant.mockResolvedValueOnce('ended').mockResolvedValueOnce('left')
+  it.each([
+    ['the calendar', ['left', 'ended']],
+    ['a plain sign-in', ['ended', 'left']],
+  ])('ends every grant of the person, and speaks when %s was left', async (_case, ends) => {
+    readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
+    for (const end of ends) endStoredGrant.mockResolvedValueOnce(end)
     await expect(endGoogleAccess()).resolves.toBe(NOTICE)
     expect(endStoredGrant.mock.calls).toEqual([
-      [USER, SIGN_IN_ONLY],
       [USER, CALENDAR],
+      [USER, SIGN_IN_ONLY],
     ])
   })
 })

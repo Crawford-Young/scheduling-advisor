@@ -471,8 +471,9 @@ describe('markGoogleAccountEnded', () => {
 })
 
 describe('readGoogleGrants', () => {
-  const connection = { providerAccountId: 'google-1', refreshToken: 'v1:connection' }
-  const LEGACY = 'https://www.googleapis.com/auth/calendar.events'
+  const connection = { providerAccountId: 'google-1', refreshToken: 'v1-connection' }
+
+  const ACCESS = { token: 'at', isAccessToken: true }
 
   it.each([
     ['nothing', [], undefined],
@@ -485,25 +486,44 @@ describe('readGoogleGrants', () => {
   })
 
   it.each([
-    ['the refresh token', { refresh_token: 'rt', access_token: 'at' }, 'rt'],
-    ['the access token when there is no other', { access_token: 'at' }, 'at'],
-    ['the access token beside an emptied one', { refresh_token: '', access_token: 'at' }, 'at'],
-  ])('answers %s of a sign-in, as stored, and changes nothing', async (_case, tokens, token) => {
+    ['the refresh token', { refresh_token: 'rt', access_token: 'at' }, { token: 'rt' }],
+    ['the access token when there is no other', { access_token: 'at' }, ACCESS],
+    ['the access token beside an emptied one', { refresh_token: '', access_token: 'at' }, ACCESS],
+  ])('answers %s of a sign-in, as stored, and changes nothing', async (_case, tokens, held) => {
     db.query.accounts.findMany.mockResolvedValue([{ ...signIn, ...tokens }])
-    expect(await readGoogleGrants('user-1')).toEqual([
-      { providerAccountId: 'google-1', token, hasCalendar: true },
-    ])
+    expect(await readGoogleGrants('user-1')).toEqual([{ providerAccountId: 'google-1', ...held }])
     expect(db.update).not.toHaveBeenCalled()
     expect(db.batch).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['openid email profile', false],
-    [null, false],
-    [`openid ${LEGACY}`, true],
-  ])('tells whether scope %s was a calendar’s', async (scope, hasCalendar) => {
-    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, scope, refresh_token: 'rt' }])
-    expect(await readGoogleGrants('user-1')).toMatchObject([{ hasCalendar }])
+    ['the sign-in’s when the connection’s cannot be read', UNREADABLE, 'rt', { token: 'rt' }],
+    ['the access token when no other can be read', UNREADABLE, UNREADABLE, ACCESS],
+    ['the connection’s, which comes first', 'rt-0', UNREADABLE, { token: 'rt-0' }],
+  ])('answers %s', async (_case, refreshToken, refresh_token, held) => {
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token, access_token: 'at' }])
+    db.query.connections.findFirst.mockResolvedValue({ ...connection, refreshToken })
+    expect(await readGoogleGrants('user-1')).toEqual([{ providerAccountId: 'google-1', ...held }])
+  })
+
+  it('still answers a grant none of whose tokens can be read', async () => {
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: UNREADABLE }])
+    db.query.connections.findFirst.mockResolvedValue({ ...connection, refreshToken: UNREADABLE })
+    expect(await readGoogleGrants('user-1')).toEqual([
+      { providerAccountId: 'google-1', token: UNREADABLE },
+    ])
+  })
+
+  // Deleting an account must not stop here: ending the grant reports it.
+  it('does not throw with a key that is wrong', async () => {
+    const tokens = [encryptToken('rt-1'), encryptToken('rt-2')] as const
+    const key = env.TOKEN_ENC_KEY
+    Object.assign(env, { TOKEN_ENC_KEY: 'short' })
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: tokens[1] }])
+    db.query.connections.findFirst.mockResolvedValue({ ...connection, refreshToken: tokens[0] })
+    const grants = await readGoogleGrants('user-1')
+    Object.assign(env, { TOKEN_ENC_KEY: key })
+    expect(grants).toEqual([{ providerAccountId: 'google-1', token: tokens[0] }])
   })
 
   it('answers one per Google account, the connection’s in front of its sign-in’s', async () => {
@@ -513,14 +533,14 @@ describe('readGoogleGrants', () => {
     ])
     db.query.connections.findFirst.mockResolvedValue(connection)
     expect(await readGoogleGrants('user-1')).toEqual([
-      { providerAccountId: 'google-1', token: 'v1:connection', hasCalendar: true },
-      { providerAccountId: 'google-2', token: 'at-2', hasCalendar: false },
+      { providerAccountId: 'google-1', token: 'v1-connection' },
+      { providerAccountId: 'google-2', token: 'at-2', isAccessToken: true },
     ])
   })
 })
 
 describe('dropGoogleGrants', () => {
-  const CONNECTION_GRANT = { providerAccountId: 'google-1', token: 'v1:connection' }
+  const CONNECTION_GRANT = { providerAccountId: 'google-1', token: 'rt-connection' }
   const answer = vi.fn()
   const joined = vi.fn()
 
@@ -555,12 +575,20 @@ describe('dropGoogleGrants', () => {
   it('answers one token per Google account, the connection’s before its sign-in’s', async () => {
     db.batch.mockResolvedValue([[CONNECTION_GRANT]])
     db.query.accounts.findMany.mockResolvedValue([
-      { ...signIn, refresh_token: 'v1:sign-in' },
-      { ...signIn, providerAccountId: 'google-2', refresh_token: 'v1:second' },
+      { ...signIn, refresh_token: 'rt-sign-in' },
+      { ...signIn, providerAccountId: 'google-2', refresh_token: 'rt-second' },
     ])
     expect(await dropGoogleGrants('user-1')).toEqual([
       CONNECTION_GRANT,
-      { providerAccountId: 'google-2', token: 'v1:second' },
+      { providerAccountId: 'google-2', token: 'rt-second' },
+    ])
+  })
+
+  it('answers the sign-in’s token when the connection’s cannot be read', async () => {
+    db.batch.mockResolvedValue([[{ ...CONNECTION_GRANT, token: UNREADABLE }]])
+    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: 'rt' }])
+    expect(await dropGoogleGrants('user-1')).toEqual([
+      { providerAccountId: 'google-1', token: 'rt' },
     ])
   })
 

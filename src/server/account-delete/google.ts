@@ -4,28 +4,38 @@
 // from auth().
 import 'server-only'
 
-import { endStoredGrant } from '@/server/connections/google-revoke'
-import { readGoogleGrants } from '@/server/connections/store'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
+import { endStoredGrant, type GrantEnd } from '@/server/connections/google-revoke'
+import { readGoogleGrants, type RevocableGrant } from '@/server/connections/store'
 
 const STILL_AT_GOOGLE =
-  "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
+  "Google may still list Cybond. To remove it, open your Google Account's third-party access."
+
+/** The account is gone by now, so nothing may be thrown. */
+async function end(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
+  try {
+    return await endStoredGrant(userId, grant)
+  } catch (error) {
+    // By name only: an error could carry the token.
+    logger.error({ userId, errorName: errorName(error) }, 'A Google grant was not ended')
+    return 'left'
+  }
+}
 
 /**
  * Reads what the person allowed at Google, and returns the call that ends it.
  * Call that once the account is deleted: it never throws, and answers with what
  * the person should still know, if anything. Their own rows are gone by then, so
  * a Google account still in use is someone else's, and is left alone. A plain
- * sign-in stores a token too: its grant is ended, and a failure there is only
- * logged.
+ * sign-in is a grant too: Google lists Cybond for it until it is ended.
  */
 export async function prepareGoogleRevoke(
   userId: string,
 ): Promise<() => Promise<string | undefined>> {
   const grants = await readGoogleGrants(userId)
   return async () => {
-    const ends = await Promise.all(grants.map((grant) => endStoredGrant(userId, grant)))
-    return grants.some(({ hasCalendar }, index) => hasCalendar && ends[index] === 'left')
-      ? STILL_AT_GOOGLE
-      : undefined
+    const ends = await Promise.all(grants.map((grant) => end(userId, grant)))
+    return ends.includes('left') ? STILL_AT_GOOGLE : undefined
   }
 }
