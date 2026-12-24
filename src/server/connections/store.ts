@@ -6,6 +6,7 @@ import type { ConnectionProvider, ConnectionStatus } from '@/lib/connections'
 import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { TokenDecryptError, decryptToken, encryptToken } from '@/lib/token-crypto'
+import { deselectAll, detachAll } from '@/server/google-import/stop'
 
 // The one reader and writer of `connections` (cybond-specs#63). A PLAIN
 // server-only module, never 'use server': it returns live tokens, and every
@@ -187,7 +188,8 @@ export interface NewConnection {
  * signs in with: that one takes its place.
  *
  * A calendar the same Google account's sign-in held goes in the same transaction,
- * so the grant is stored once.
+ * so the grant is stored once. So does the import from an account that was
+ * replaced, as a disconnect that keeps its rows would stop it.
  */
 export async function saveConnection({
   userId,
@@ -200,9 +202,9 @@ export async function saveConnection({
   const sameAccount = eq(connections.providerAccountId, grant.providerAccountId)
   const replaceable =
     signIn === undefined ? sameAccount : or(sameAccount, eq(connections.status, 'reconnect_needed'))
-  if (connected !== null && connected.providerAccountId !== grant.providerAccountId) {
-    if (signIn === undefined || connected.status === 'active') return false
-  }
+  const replaces = connected !== null && connected.providerAccountId !== grant.providerAccountId
+  if (replaces && (signIn === undefined || connected.status === 'active')) return false
+  const now = new Date()
   const values = {
     ...grant,
     accessToken: encryptToken(grant.accessToken),
@@ -214,27 +216,30 @@ export async function saveConnection({
     .values({ userId, provider, ...values })
     .onConflictDoUpdate({
       target: [connections.userId, connections.provider],
-      set: { ...values, updatedAt: new Date() },
+      set: { ...values, updatedAt: now },
       // Another account may have connected since the read above.
       setWhere: replaceable,
     })
     .returning({ id: connections.id })
-  if (signIn === undefined || !hasCalendarScopes(signIn.scope)) {
-    return (await run(save)).length > 0
-  }
-  const stored = db
-    .select()
-    .from(connections)
-    .where(and(ownedBy(userId, provider), sameAccount))
-  const [saved] = await run(
-    db.batch([
-      save,
-      db
-        .update(accounts)
-        .set({ ...NO_SIGN_IN_GRANT, scope: stripCalendarScopes(signIn.scope) })
-        .where(and(isGoogleSignIn(userId, grant.providerAccountId), exists(stored))),
-    ]),
+  const stored = exists(
+    db
+      .select()
+      .from(connections)
+      .where(and(ownedBy(userId, provider), sameAccount)),
   )
+  const clearSignIn =
+    signIn !== undefined && hasCalendarScopes(signIn.scope)
+      ? [
+          db
+            .update(accounts)
+            .set({ ...NO_SIGN_IN_GRANT, scope: stripCalendarScopes(signIn.scope) })
+            .where(and(isGoogleSignIn(userId, grant.providerAccountId), stored)),
+        ]
+      : []
+  const stopImport = replaces
+    ? [deselectAll(userId, now, stored), ...detachAll(userId, now, { when: stored })]
+    : []
+  const [saved] = await run(db.batch([save, ...clearSignIn, ...stopImport]))
   return saved.length > 0
 }
 

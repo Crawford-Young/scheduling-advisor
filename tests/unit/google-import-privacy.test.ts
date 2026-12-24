@@ -41,6 +41,9 @@ const TABLE_READERS = [
   // The picker (refresh, select, list), disconnect (keep or remove) and Restore,
   // owner-scoped by their userId argument.
   'src/server/google-import/manage.ts',
+  // The statements that stop an import and keep its rows: writes only, each
+  // owner-scoped by its userId argument. The picker and `connections` run them.
+  'src/server/google-import/stop.ts',
   // The rounds: one person's "Sync now" and the on-demand sync's staleness read,
   // both owner-scoped by their userId argument. No cross-person read remains.
   'src/server/google-import/runs.ts',
@@ -61,6 +64,7 @@ const KNOWN_READERS = [
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
   'src/server/google-import/manage.ts',
+  'src/server/google-import/stop.ts',
   'src/server/google-import/runs.ts',
   'src/server/google-import/links.ts',
   'src/server/google-import/collapse.ts',

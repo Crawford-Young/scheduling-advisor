@@ -22,7 +22,7 @@ const db = vi.hoisted(() => ({
 vi.mock('@/db', () => ({ db }))
 
 import { env } from '@/env'
-import { accounts, connections } from '@/db/schema'
+import { accounts, connections, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
@@ -239,6 +239,9 @@ describe('saveConnection', () => {
   beforeEach(() => {
     db.insert.mockReturnValue({ values })
     values.mockReturnValue({ onConflictDoUpdate })
+    onConflictDoUpdate.mockReturnValue({ returning: () => 'save' })
+    db.select.mockReturnValue({ from: () => ({ where: () => sql`select 1` }) })
+    db.batch.mockResolvedValue([[{ id: 'connection-1' }]])
     db.query.accounts.findMany.mockResolvedValue([])
   })
 
@@ -246,8 +249,9 @@ describe('saveConnection', () => {
     ['stored', [{ id: 'connection-1' }], true],
     ['refused by its WHERE, for another account connected since the read', [], false],
   ])('encrypts both tokens, and says when it was %s', async (_case, rows, saved) => {
-    onConflictDoUpdate.mockReturnValue({ returning: () => Promise.resolve(rows) })
+    db.batch.mockResolvedValue([rows])
     expect(await saveConnection(grant)).toBe(saved)
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['save'])
     const row = values.mock.lastCall![0] as Record<string, string>
     expect([row.accessToken, row.refreshToken].map((token) => decryptToken(token!))).toEqual([
       'at',
@@ -259,10 +263,7 @@ describe('saveConnection', () => {
 
   it('takes the calendar off the sign-in of the same account, only once it is stored', async () => {
     db.query.accounts.findMany.mockResolvedValue([signIn])
-    db.select.mockReturnValue({ from: () => ({ where: () => sql`select 1` }) })
-    onConflictDoUpdate.mockReturnValue({ returning: () => 'save' })
     where.mockReturnValueOnce('strip')
-    db.batch.mockResolvedValue([[{ id: 'connection-1' }], undefined])
     expect(await saveConnection(grant)).toBe(true)
     expect(db.batch).toHaveBeenCalledExactlyOnceWith(['save', 'strip'])
     expect(set).toHaveBeenCalledExactlyOnceWith({
@@ -290,9 +291,12 @@ describe('saveConnection', () => {
         refreshToken: status === 'active' ? encryptToken('rt') : null,
         status,
       })
-      onConflictDoUpdate.mockReturnValue({ returning: () => Promise.resolve([{ id: 'c' }]) })
       expect(await saveConnection(grant)).toBe(saved)
       expect(db.insert).toHaveBeenCalledTimes(inserts)
+      // The import from the account that was replaced stops with it.
+      expect(db.update.mock.calls.flat()).toEqual(
+        saved ? [googleImportCalendars, googleEventLinks, googleEventLinks] : [],
+      )
     },
   )
 

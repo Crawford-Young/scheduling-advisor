@@ -11,7 +11,7 @@ vi.mock('@/lib/redis', () => ({ redis: { set: async () => 'OK', eval: async () =
 import { createCipheriv } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { accounts, connections, users } from '@/db/schema'
+import { accounts, connections, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { env } from '@/env'
 import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
@@ -373,6 +373,109 @@ describe('saveConnection', () => {
     expect(await readConnections()).toMatchObject([
       { providerAccountId: ACCOUNT, status: 'active' },
     ])
+  })
+
+  describe('the calendars picked for import', () => {
+    const other = { ...grant, providerAccountId: 'google-other' }
+    const DAY = new Date('2030-03-17T00:00:00Z')
+
+    /** One picked calendar that a sync is reading, with one imported item, per person. */
+    async function pickCalendars(): Promise<void> {
+      const rows = [OWNER, OTHER].map((userId) => ({ userId, calendarId: 'team@example.test' }))
+      await db.insert(googleImportCalendars).values(
+        rows.map((row) => ({
+          ...row,
+          summary: 'Team',
+          accessRole: 'owner' as const,
+          selected: true,
+          syncToken: 'from-here',
+          syncLockedUntil: EXPIRY,
+        })),
+      )
+      await db.insert(googleEventLinks).values(
+        rows.map((row) => ({
+          ...row,
+          googleEventId: 'master',
+          kind: 'fallback' as const,
+          state: 'active' as const,
+          etag: '"1"',
+          expandedThrough: DAY,
+        })),
+      )
+    }
+
+    const picked = { selected: true, syncToken: 'from-here', syncLockedUntil: EXPIRY }
+    const stopped = { selected: false, syncToken: null, syncLockedUntil: null }
+
+    async function expectImport(userId: string, state: 'going' | 'stopped'): Promise<void> {
+      const calendars = await db.query.googleImportCalendars.findMany({
+        where: eq(googleImportCalendars.userId, userId),
+      })
+      expect(calendars).toMatchObject([state === 'going' ? picked : stopped])
+      const links = await db.query.googleEventLinks.findMany({
+        where: eq(googleEventLinks.userId, userId),
+      })
+      expect(links).toMatchObject([
+        state === 'going'
+          ? { state: 'active', expandedThrough: DAY }
+          : { state: 'detached', expandedThrough: null },
+      ])
+    }
+
+    beforeEach(async () => {
+      await db.delete(googleImportCalendars)
+      await pickCalendars()
+    })
+
+    it.each([
+      [
+        'a connection',
+        async () => {
+          await saveConnection(other)
+          await signInRow({ scope: IDENTITY_SCOPE })
+          await markReconnectNeeded(asRead(await getConnection(OWNER, 'google')))
+        },
+      ],
+      [
+        'a sign-in',
+        async () => {
+          await signInRow({ providerAccountId: 'google-other' })
+          await signInRow({ scope: IDENTITY_SCOPE })
+        },
+      ],
+      [
+        'a sign-in, with a calendar on the new one too',
+        async () => {
+          await signInRow({ providerAccountId: 'google-1' })
+          await signInRow()
+        },
+      ],
+    ])('stop with the account they came from, held by %s', async (_case, given) => {
+      await given()
+      expect((await getConnection(OWNER, 'google'))?.status).toBe('reconnect_needed')
+      expect(await saveConnection(grant)).toBe(true)
+      expect((await getConnection(OWNER, 'google'))?.providerAccountId).toBe(ACCOUNT)
+      await expectImport(OWNER, 'stopped')
+      await expectImport(OTHER, 'going')
+    })
+
+    it('go on when the same account connects again', async () => {
+      await saveConnection(grant)
+      await signInRow({ scope: IDENTITY_SCOPE })
+      await markReconnectNeeded(asRead(await getConnection(OWNER, 'google')))
+      expect(await saveConnection(grant)).toBe(true)
+      await expectImport(OWNER, 'going')
+    })
+
+    it('go on when their account works again just before the other one is stored', async () => {
+      await saveConnection(other)
+      await signInRow({ scope: IDENTITY_SCOPE })
+      await markReconnectNeeded(asRead(await getConnection(OWNER, 'google')))
+      const ran = justBefore('insert into "connections"', () => saveConnection(other))
+      expect(await saveConnection(grant)).toBe(false)
+      expect(ran()).toBe(true)
+      await expectImport(OWNER, 'going')
+    })
   })
 })
 
