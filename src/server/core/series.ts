@@ -1297,9 +1297,10 @@ function movedOntoStricter(zone: string, { stood, days }: PlannedRows): SQL {
  * `planned.read` holds has changed since, or a stricter row has moved onto a
  * planned day (`movedOntoStricter`), so the planned rows are never written
  * without it. It goes right before the DELETE, which takes the `removable` rows
- * that match `scope`, and locks every `removable` one: an edit made meanwhile
- * either is seen here or waits for the save. Not `scope` alone: a row it leaves
- * out, unlocked, could still move into it before the DELETE looks. Each row is
+ * that match `scope`, and locks every row `removable` as it starts: an edit made
+ * to one meanwhile either is seen here or waits for the save. Not `scope` alone:
+ * a row it leaves out, unlocked, could still move into it before the DELETE
+ * looks. A row that turns `removable` only later is not compared. Each row is
  * compared as locked, so an edit the lock waited for counts. A planned day is
  * always in `scope`, so only a changed row is held against it.
  * In id order, as a day check-in locks its events (`lockEvents`), so the two
