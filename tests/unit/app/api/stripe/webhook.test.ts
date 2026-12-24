@@ -71,9 +71,9 @@ vi.mock('drizzle-orm', async (importOriginal) => {
 
 vi.mock('@/lib/stripe', () => ({
   stripe: {
+    checkout: { sessions: { list: async () => ({ data: [] }) } },
     webhooks: { constructEvent: mockConstructEvent },
     subscriptions: { retrieve: mockRetrieveSubscription },
-    checkout: { sessions: { list: async () => ({ data: [] }) } },
   },
 }))
 
