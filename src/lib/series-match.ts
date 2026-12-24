@@ -75,7 +75,16 @@ function pairDay(
     free.delete(session)
   }
 
-  for (const time of times) pair(time, sessionAtStart([...free], time))
+  // With one time a day, a session that stays for the whole day is the day's, wherever it stands.
+  const [only] = times
+  const holders = severalTimes
+    ? []
+    : sessions.filter(({ deletable, holdsTime }) => !deletable && holdsTime)
+  if (only !== undefined) pair(only, sessionAtStart(holders, only) ?? holders[0])
+
+  for (const time of times) {
+    if (!pairs.has(time)) pair(time, sessionAtStart([...free], time))
+  }
 
   // A time that moved: its session has its number still.
   const held: PlannedTime[] = []
@@ -84,11 +93,10 @@ function pairDay(
     const own = [...free].filter(({ slot }) => slot === time.slot)
     const removable = own.find(({ deletable }) => deletable)
     const staying = own.find(({ deletable, holdsTime }) => !deletable && holdsTime)
-    // With one time a day, or for a time already begun, the one that stays is the day's session.
-    const stayingFirst = !severalTimes || time.past
-    const session = stayingFirst ? (staying ?? removable) : (removable ?? staying)
+    // For a time already begun, the one that stays is its session.
+    const session = time.past ? (staying ?? removable) : (removable ?? staying)
     pair(time, session)
-    if (session !== undefined && session === staying && !stayingFirst) held.push(time)
+    if (session !== undefined && session === staying && !time.past) held.push(time)
   }
 
   // A session that stays gives its moved time up to one that would go without any.
@@ -104,8 +112,9 @@ function pairDay(
  * the same start (the same slot before another), then by the same slot, a time
  * that moved. On a series with several times a day a session that cannot be
  * deleted takes no moved time while a deletable one that day has none: that one
- * is paired instead. A time that is removed is nobody's: its session, Fixed or
- * already begun too, takes no other.
+ * is paired instead. With one time a day a session that stays for the whole day
+ * is that day's, before one at the time's start. A time that is removed is
+ * nobody's: its session, Fixed or already begun too, takes no other.
  */
 export function pairSessions(
   times: readonly PlannedTime[],

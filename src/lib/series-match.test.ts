@@ -137,6 +137,22 @@ describe('pairSessions', () => {
     expect(left(result)).toEqual(['open'])
   })
 
+  it('with one time a day, the session that stays holds it before one at its start', () => {
+    const nine = session('nine', 9, 0)
+    const dragged = session('dragged', 22, 0, stays)
+    const result = pairSessions([time(9, 0)], [nine, dragged], false)
+    expect(pairs(result)).toEqual(['9: dragged'])
+    expect(left(result)).toEqual(['nine'])
+  })
+
+  it('with one time a day and two sessions that stay, the one at its start holds it', () => {
+    const dragged = session('dragged', 7, 0, stays)
+    const nine = session('nine', 9, 0, stays)
+    const result = pairSessions([time(9, 0)], [dragged, nine], false)
+    expect(pairs(result)).toEqual(['9: nine'])
+    expect(left(result)).toEqual(['dragged'])
+  })
+
   it('a session that holds its start alone takes no moved time', () => {
     const checkedIn = session('checked in', 9, 0, { deletable: false, holdsTime: false })
     expect(pairs(pairSessions([time(9, 0)], [checkedIn], false))).toEqual(['9: checked in'])

@@ -64,7 +64,7 @@ afterEach(() => {
 })
 
 /** Mondays and Wednesdays at 09:00 and 18:00, shared with friends, reminded an hour before. */
-async function seed(): Promise<string> {
+async function seed(slots: object[] = [evening]): Promise<string> {
   const created = await createSeriesFor(OWNER, {
     title: 'Stretch',
     freq: 'weekly',
@@ -73,7 +73,7 @@ async function seed(): Promise<string> {
     timeZone: 'UTC',
     remindMinutesBefore: LEAD,
     visibility: 'friends',
-    slots: [evening],
+    slots,
   })
   if (!('data' in created)) throw new Error('the series was not created')
   return created.data.id
@@ -316,5 +316,19 @@ describe('sessions a save cannot delete', () => {
     }
     expect(await save(id, moved)).toBe(SERIES_TIMES_UNCLEAR)
     expect(await day(id, WED)).toEqual(before)
+  })
+})
+
+describe('a series with one time a day', () => {
+  it('keeps one session on a day whose Fixed one was moved in from another day', async () => {
+    const id = await seed([])
+    const start = at(MON, 22 * HOUR)
+    const moved = { startAt: start, endAt: new Date(+start + LENGTH * 60_000), fixed: true }
+    await setRow(id, WED, NINE, moved)
+
+    expect(await save(id, { durationMin: HOUR, visibility: 'busy' })).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['22:00 #0 Stretch busy'])
+    expect(await day(id, WED)).toEqual(['09:00 #0 Stretch busy'])
   })
 })
