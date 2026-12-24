@@ -118,8 +118,8 @@ vi.mock('./purchase-buttons', () => ({
       {label}
     </button>
   ),
-  ManageSubscriptionButton: () => (
-    <button data-testid="manage-subscription-button">Manage subscription</button>
+  BillingButton: ({ label }: { label: string }) => (
+    <button data-testid="billing-button">{label}</button>
   ),
 }))
 
@@ -130,10 +130,23 @@ vi.mock('./token-banners', () => ({
       data-success={String(success)}
       data-canceled={String(canceled)}
     >
-      {success && <span>Tokens added!</span>}
+      {success && <span>Thanks.</span>}
       {canceled && <span>Checkout canceled.</span>}
     </div>
   ),
+}))
+
+vi.mock('./plan-line', () => ({
+  PlanLine: (props: { planName: string; customerId: string | null; timeZone: string }) => (
+    <p data-testid="plan-line">{JSON.stringify(props)}</p>
+  ),
+  SwitchNote: ({ customerId }: { customerId: string }) => (
+    <p data-testid="switch-note">{customerId}</p>
+  ),
+}))
+
+vi.mock('@/server/viewer-zone', () => ({
+  getKnownViewerTimeZone: async () => 'America/New_York',
 }))
 
 vi.mock('./redeem-form', () => ({
@@ -211,6 +224,16 @@ describe('TokensPage', () => {
     expect(screen.getByTestId('token-chip')).toHaveTextContent('250')
   })
 
+  it('says what tokens, a plan and no plan mean', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(
+      screen.getByText(
+        'Tokens pay for chats with Cy. Letting other apps use your account needs a plan. The rest is free, with ads for people without a plan.',
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('renders all three tier names', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
@@ -269,7 +292,7 @@ describe('TokensPage', () => {
     render(await TokensPage({ searchParams: Promise.resolve({ success: '1' }) }))
     const banners = screen.getByTestId('token-banners')
     expect(banners).toHaveAttribute('data-success', 'true')
-    expect(screen.getByText('Tokens added!')).toBeInTheDocument()
+    expect(screen.getByText('Thanks.')).toBeInTheDocument()
   })
 
   it('passes success=false to TokenBanners when no success param', async () => {
@@ -292,37 +315,91 @@ describe('TokensPage', () => {
     expect(screen.getByTestId('badge')).toHaveTextContent('Current')
   })
 
-  it('shows ManageSubscriptionButton when user has a paid plan', async () => {
+  const buttonsIn = (region: string): (string | null)[] =>
+    within(screen.getByRole('region', { name: region }))
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+
+  it('opens billing from the current plan and offers a switch to the others', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('manage-subscription-button')).toBeInTheDocument()
+    expect(buttonsIn('Monthly subscriptions')).toEqual([
+      'Switch to Starter',
+      'Manage Growth',
+      'Switch to Pro',
+      'Billing and receipts',
+    ])
+    expect(screen.getAllByTestId('billing-button').map((button) => button.textContent)).toEqual([
+      'Manage Growth',
+      'Billing and receipts',
+    ])
   })
 
   it.each([null, 'comped'])(
-    'shows ManageSubscriptionButton to a person with a Stripe customer and the plan %j',
+    'offers every plan, and billing with a Stripe customer, to a person with the plan %j',
     async (plan) => {
-      mockFindFirst.mockResolvedValueOnce({
-        id: 'user-1',
-        plan,
-        tokenResetAt: null,
-        stripeCustomerId: 'cus_test',
-      })
+      mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan, stripeCustomerId: 'cus_test' })
       const { default: TokensPage } = await import('./page')
       render(await TokensPage({ searchParams: Promise.resolve({}) }))
-      expect(screen.getByTestId('manage-subscription-button')).toBeInTheDocument()
+      expect(buttonsIn('Monthly subscriptions')).toEqual([
+        'Get Starter',
+        'Get Growth',
+        'Get Pro',
+        'Billing and receipts',
+      ])
     },
   )
 
-  it('does not show ManageSubscriptionButton without a Stripe customer', async () => {
+  it('offers no billing without a Stripe customer', async () => {
+    mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan: 'comped', stripeCustomerId: null })
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByTestId('billing-button')).not.toBeInTheDocument()
+  })
+
+  it("hands the plan line the plan, the row's own customer and the viewer's zone", async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const line = within(screen.getByRole('region', { name: 'Your balance' })).getByTestId(
+      'plan-line',
+    )
+    expect(JSON.parse(line.textContent)).toEqual({
+      planName: 'Growth',
+      customerId: 'cus_test',
+      timeZone: 'America/New_York',
+    })
+  })
+
+  // A comp is given once: no date of its own, even beside one left from an older plan.
+  it.each([null, 'comped'])('shows no plan line to a person with the plan %j', async (plan) => {
     mockFindFirst.mockResolvedValueOnce({
       id: 'user-1',
-      plan: 'comped',
-      tokenResetAt: null,
-      stripeCustomerId: null,
+      plan,
+      tokenResetAt: new Date('2027-01-23'),
+      stripeCustomerId: 'cus_test',
     })
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.queryByTestId('manage-subscription-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('plan-line')).not.toBeInTheDocument()
+    expect(screen.queryByText(/January/)).not.toBeInTheDocument()
+  })
+
+  it("hands the note on switching plans the row's own customer, beside the plans", async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const plans = screen.getByRole('region', { name: 'Monthly subscriptions' })
+    expect(within(plans).getByTestId('switch-note')).toHaveTextContent(/^cus_test$/)
+  })
+
+  it.each([
+    [null, 'cus_test'],
+    ['comped', 'cus_test'],
+    ['growth', null],
+  ])('says nothing of a switch with the plan %j and customer %j', async (plan, customer) => {
+    mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan, stripeCustomerId: customer })
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByTestId('switch-note')).not.toBeInTheDocument()
   })
 
   it('shows empty ledger message when no entries', async () => {
@@ -347,7 +424,7 @@ describe('TokensPage', () => {
   })
 
   // Layout (track 1b area 7): the balance is a header line, not a card, and
-  // the offers are rows on phones (a 3-up grid from sm), never a card each.
+  // the offers are rows on phones (a 3-up grid from lg), never a card each.
   it('shows the balance as a header line beside its heading, not in a card', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
@@ -362,12 +439,12 @@ describe('TokensPage', () => {
   it.each([
     ['Monthly subscriptions', ['Starter', 'Growth', 'Pro']],
     ['One-time token packs', ['Small pack', 'Medium pack', 'Large pack']],
-  ])('lists the %s offers as rows that become a 3-up grid from sm', async (name, offers) => {
+  ])('lists the %s offers as rows that become a 3-up grid from lg', async (name, offers) => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     const section = screen.getByRole('region', { name })
     const list = within(section).getByRole('list')
-    expect(list).toHaveClass('sm:grid', 'sm:grid-cols-3')
+    expect(list).toHaveClass('lg:grid', 'lg:grid-cols-3')
     const items = within(list).getAllByRole('listitem')
     expect(items.map((item) => within(item).getByRole('heading').textContent)).toEqual(offers)
     items.forEach((item) => {
