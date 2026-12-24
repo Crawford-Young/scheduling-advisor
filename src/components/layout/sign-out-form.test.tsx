@@ -123,6 +123,24 @@ describe('SignOutForm', () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
+  it('clears what the chat keeps while the sign-out is on its way', async () => {
+    let end: () => void = () => {}
+    signOutAction.mockImplementation(async () => {
+      await new Promise<void>((resolve) => {
+        end = resolve
+      })
+      redirect('/login')
+    })
+    renderForm()
+    await press()
+    // The page is still up, and Cy can still be answering on it.
+    saveComposerDraft('late', 'Move my run')
+    end()
+    await wait(0)
+
+    expect(takeComposerDraft('late')).toBeFalsy()
+  })
+
   it('signs out at once in a browser that cannot push', async () => {
     renderForm()
     await press()

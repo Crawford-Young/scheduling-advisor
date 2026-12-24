@@ -1,4 +1,4 @@
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import {
   buildHabitProposal,
@@ -29,6 +29,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { test as base, expect } from '../support/test'
 
 // Cy's habit proposal against the real database. `/api/chat` is answered here,
 // so no model runs, with the output the app's own builder makes; the week

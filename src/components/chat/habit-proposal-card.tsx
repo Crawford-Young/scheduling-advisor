@@ -70,8 +70,10 @@ function dayVariant(
 
 /**
  * The tracked series the habit becomes. No `visibility`: the action falls back
- * to the account default. The same proposal and id always give the same input,
- * which is what lets the server answer a repeated Confirm with the stored series.
+ * to the account default. In one time zone the same proposal and id always give
+ * the same input, which is what lets the server answer a repeated Confirm with
+ * the stored series. After a move to another zone a repeat is refused instead;
+ * it never makes a second habit.
  */
 function habitSeriesInput(proposal: HabitProposal, id: string): HabitSeriesInput {
   const { title, description, weeks, weeklyTarget, sessions } = proposal
