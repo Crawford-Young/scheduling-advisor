@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { findExerciseBlock, MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
-import { dropMarks, markEdited, samePlan } from './edited-marks'
+import { dropMarks, markEdited, samePlan, withOwnPlanFlag } from './edited-marks'
 
 const HOLD_SEC = 30
 const LONGER_HOLD_SEC = 45
@@ -246,5 +246,52 @@ describe('samePlan', () => {
   it('takes two missing plans as the same, and one missing as another', () => {
     expect(samePlan(null, null)).toBe(true)
     expect(samePlan(planOf(plank), null)).toBe(false)
+  })
+})
+
+describe("the record of a session's own plan", () => {
+  const own = (entry: DetailBlock): DetailBlock => ({ ...entry, ownPlan: true }) as DetailBlock
+  const flags = (list: readonly DetailBlock[]) =>
+    list.map((entry) => (entry.kind === 'exercise' ? entry.ownPlan : undefined))
+
+  it('is dropped with the marks', () => {
+    const result = dropMarks([note, own(block([marked(plank)]))])
+
+    expect(result).toStrictEqual([note, block([plank])])
+  })
+
+  it('counts for nothing as a caller sends it', () => {
+    const result = markEdited([own(block([plank]))], [block([plank])])
+
+    expect(result).toStrictEqual([block([plank])])
+  })
+
+  it('stays as the stored list holds it', () => {
+    const result = markEdited([block([plank])], [own(block([plank]))])
+
+    expect(flags(result)).toEqual([true])
+  })
+
+  it('does not count in a comparison of plans', () => {
+    const bare = block([plank])
+    const flagged = own(bare)
+
+    expect(samePlan(findExerciseBlock([flagged])!.plan, findExerciseBlock([bare])!.plan)).toBe(true)
+  })
+
+  it('is set on the exercise block alone', () => {
+    expect(withOwnPlanFlag([note, block([plank])], true)).toStrictEqual([note, own(block([plank]))])
+    expect(withOwnPlanFlag([block([plank])], undefined)).toStrictEqual([block([plank])])
+  })
+
+  it('goes without where it would take the list over the cap', () => {
+    const filled = (text: string): DetailBlock[] => [
+      { id: 'n', kind: 'note', text, shared: false },
+      block([plank]),
+    ]
+    const full = filled('x'.repeat(MAX_DETAILS_CHARS - JSON.stringify(filled('')).length))
+    expect(JSON.stringify(full)).toHaveLength(MAX_DETAILS_CHARS)
+
+    expect(withOwnPlanFlag(full, true)).toStrictEqual(full)
   })
 })
