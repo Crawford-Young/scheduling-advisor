@@ -22,6 +22,7 @@ import {
   mapUsernameError,
   USERNAME_ERROR_FALLBACK,
 } from '@/lib/username-errors'
+import { useBackGuardSweep } from '@/lib/use-back-closes'
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -101,6 +102,8 @@ export function FirstRun({
   signupDeal,
 }: FirstRunProps): React.JSX.Element {
   const router = useRouter()
+  // The start step's event editor mounts only as it opens.
+  useBackGuardSweep()
   const [step, setStep] = useState(0)
   const [savedUsername, setSavedUsername] = useState(profile.username ?? '')
   // A rename here opens the rename window, which `profile` (read once) cannot know.

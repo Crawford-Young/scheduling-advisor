@@ -50,9 +50,10 @@ vi.mock('@/db', async () => {
 })
 
 import { getTableColumns } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { eventSeries } from '@/db/schema'
 import type { DayVariant } from '@/lib/schemas/series-variants'
-import { updateSeriesFor } from '@/server/core/series'
+import { sharingOpensAsRead, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { planSeriesGeneration } from '@/server/generation'
 
@@ -201,9 +202,12 @@ describe('a rule change and the sessions it replaces', () => {
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
 
     const { sql, params } = proxy.calls[5]!
-    expect(sql).toMatch(/^select 1 \/ \(count\(\*\) filter \(where "changed"\) = 0\)::int from \(/)
-    expect(sql).toMatch(/ for update\) "standing"$/)
-    expect(sql).toContain(` where ${REMOVED} for update`)
+    expect(sql).toMatch(
+      /^select 1 \/ \(count\(\*\) filter \(where "changed" or "arrived"\) = 0\)::int from \(/,
+    )
+    // In id order, as a day check-in locks its events.
+    const locked = ` where ${REMOVED} order by "events"."id" asc for update) "standing"`
+    expect(sql.slice(-locked.length)).toBe(locked)
     expect(params[0]).toBe(
       JSON.stringify({
         [STANDING_ID]: {
@@ -212,6 +216,55 @@ describe('a rule change and the sessions it replaces', () => {
           descriptionVisible: false,
           details: [note(false)],
         },
+      }),
+    )
+  })
+
+  it('sends where the rows near stood and what each planned day shares, for a row that moves there', async () => {
+    const ELSEWHERE = '44444444-4444-4444-8444-dddddddddddd'
+    // Sunday 11 January in New York: no day planned here.
+    const away = [ELSEWHERE, '2026-01-12 03:00:00+00', 'private', false, false, []]
+    proxy.respond = answers([PRIVATE_ROW, away])
+    plans(PLANNED_START, NEXT_DAY)
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
+
+    const { sql, params } = proxy.calls[5]!
+    expect(sql).toContain(`to_char("events"."start_at" at time zone ?, 'FMYYYY-FMMM-FMDD')`)
+    expect(params).toContain('America/New_York')
+    // Each row by its start, on a planned day or not; only the one on a planned day is compared.
+    expect(params).toContain(
+      JSON.stringify({
+        [STANDING_ID]: Date.parse('2026-01-07T03:00:00.000Z'),
+        [ELSEWHERE]: Date.parse('2026-01-12T03:00:00.000Z'),
+      }),
+    )
+    expect(params[0]).not.toContain(ELSEWHERE)
+    // The first day as its private row left it, the second as the series is.
+    expect(params).toContain(
+      JSON.stringify({
+        '2026-1-6': {
+          stricter: [],
+          locationVisible: true,
+          descriptionVisible: false,
+          shared: [],
+        },
+        '2026-1-7': {
+          stricter: ['busy', 'private'],
+          locationVisible: true,
+          descriptionVisible: true,
+          shared: ['n1'],
+        },
+      }),
+    )
+    // Read first, with no zone: what a row may lack to share less on some planned day.
+    expect(sql).toContain('case when floor(')
+    expect(params).toContain(
+      JSON.stringify({
+        stricter: ['busy', 'private'],
+        locationVisible: true,
+        descriptionVisible: true,
+        shared: ['n1'],
       }),
     )
   })
@@ -230,11 +283,13 @@ describe('a rule change and the sessions it replaces', () => {
     expect(statements().slice(-1)).toEqual(['select 1 /'])
   })
 
-  it('compares nothing when no row stands on a planned day, and reads nothing with none planned', async () => {
+  it('checks for a row that moved there when none stands on a planned day, and nothing with none planned', async () => {
     proxy.respond = answers([PRIVATE_ROW])
     plans(NEXT_DAY)
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
-    expect(statements().filter((sql) => sql === 'select 1 /')).toHaveLength(1)
+    expect(statements().filter((sql) => sql === 'select 1 /')).toHaveLength(2)
+    // No planned row took its sharing from a standing one.
+    expect(proxy.calls[5]!.params[0]).toBe('{}')
 
     proxy.calls = []
     plans()
@@ -246,6 +301,47 @@ describe('a rule change and the sessions it replaces', () => {
       RULE_HELD,
       'delete from "events"',
     ])
+  })
+})
+
+describe('sharingOpensAsRead', () => {
+  const READ = {
+    visibility: 'friends' as const,
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [note(true)],
+  }
+  const conditions = (details: ReturnType<typeof note>[]): Call[] =>
+    sharingOpensAsRead(READ, { details }, undefined).map((condition) => {
+      const { sql, params } = new PgDialect().sqlToQuery(condition)
+      return { sql: sql.replaceAll(/\$\d+/g, '?'), params }
+    })
+  const HELD = '"event_series"."details" @> ?::jsonb'
+
+  it('blocks sent shared that the series did not have: its list is compared once, for all of them', () => {
+    const [known, added, ...others] = conditions([
+      note(true),
+      note(true, 'n2'),
+      note(true, 'n3'),
+      note(false, 'n4'),
+    ])
+
+    expect(others).toEqual([])
+    expect(known!.sql).toBe(HELD)
+    // The list as read, or neither block held unshared.
+    const unshared = `not (${HELD} and not ${HELD})`
+    expect(added!.sql).toBe(`("event_series"."details" = ? or (${unshared} and ${unshared}))`)
+    expect(added!.params).toEqual([
+      JSON.stringify(READ.details),
+      ...['n2', 'n3'].flatMap((id) => [
+        JSON.stringify([{ id }]),
+        JSON.stringify([{ id, shared: true }]),
+      ]),
+    ])
+  })
+
+  it('no block added: the list is not compared', () => {
+    expect(conditions([note(true)]).map(({ sql }) => sql)).toEqual([HELD])
   })
 })
 

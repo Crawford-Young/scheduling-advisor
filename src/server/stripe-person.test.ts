@@ -17,6 +17,7 @@ vi.mock('@/db', () => ({
     return db.current
   },
 }))
+vi.mock('@/lib/stripe', () => ({ stripe: {} }))
 
 import { linkStripeCustomer, loadStripePerson, stripeIdOf } from '@/server/stripe-person'
 

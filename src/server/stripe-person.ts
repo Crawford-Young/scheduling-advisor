@@ -4,6 +4,8 @@ import { db } from '@/db'
 import { users } from '@/db/schema'
 import type { StripePerson } from '@/server/stripe-account'
 
+export { stripeIdOf } from '@/server/stripe-account'
+
 // A plain module (never 'use server'): the billing side of one users row. The
 // caller takes the user id from the session, never from the request.
 
@@ -36,9 +38,4 @@ export async function linkStripeCustomer(
   const linked = (await loadStripePerson(person.id))?.stripeCustomerId
   if (!linked) throw new Error('The account holds no Stripe customer')
   return linked
-}
-
-/** The id of a Stripe reference, which is an id or the expanded object. */
-export function stripeIdOf(reference: string | { readonly id: string }): string {
-  return typeof reference === 'string' ? reference : reference.id
 }

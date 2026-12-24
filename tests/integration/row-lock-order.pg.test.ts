@@ -19,7 +19,7 @@ import { db } from '@/db'
 import { checkIns, events, eventSeries, seriesMerges, users } from '@/db/schema'
 import { deleteEvents, editEvents } from '@/server/actions/event-bulk'
 import { type CheckInOptions, saveDayCheckInFor } from '@/server/core/check-ins'
-import { createSeriesFor } from '@/server/core/series'
+import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import {
   mergeSeriesFor,
   SERIES_MERGE_UNDO_MOVED,
@@ -322,6 +322,67 @@ async function seedSeries(title: string, weekday: number): Promise<string> {
   if (!('data' in created)) throw new Error('the series was not created')
   return created.data.id
 }
+
+/** A daily series whose next three sessions are numbered from the last to the first. */
+async function seedDaily(): Promise<string> {
+  const created = await createSeriesFor(OWNER, {
+    title: 'Stretch',
+    freq: 'daily',
+    startMinutes: 9 * 60,
+    durationMin: 30,
+    timeZone: 'Europe/Berlin',
+  })
+  if (!('data' in created)) throw new Error('the series was not created')
+  const seriesId = created.data.id
+  // The later the session, the lower its id: a scan by place or by start
+  // meets the ids from the last to the first.
+  const upcoming = await db
+    .select()
+    .from(events)
+    .where(and(eq(events.seriesId, seriesId), gt(events.startAt, new Date())))
+    .orderBy(asc(events.startAt))
+    .limit(DESCENDING.length)
+  for (const [index, row] of upcoming.entries()) {
+    await db.delete(events).where(eq(events.id, row.id))
+    await db.insert(events).values({ ...row, id: DESCENDING[index]! })
+  }
+  return seriesId
+}
+
+describe('a day save against a rule edit of its series', () => {
+  const editRule = (seriesId: string) => (): Promise<unknown> =>
+    updateSeriesFor(OWNER, { id: seriesId, durationMin: 45 })
+  const EDITED_RULE = { data: expect.objectContaining({ durationMin: 45 }) }
+
+  it('the save first: both land, and the edit keeps the sessions it answers', async () => {
+    const seriesId = await seedDaily()
+
+    const { answers, refused } = await race(
+      { id: MIDDLE, hold: 'update' },
+      () => saveDay(ASCENDING),
+      editRule(seriesId),
+    )
+
+    expect(refused).toEqual([])
+    expect(answers).toEqual([SAVED, EDITED_RULE])
+    expect(await checkedInEvents()).toEqual(ASCENDING)
+  })
+
+  it('the edit first: it lands, and the save is refused whole', async () => {
+    const seriesId = await seedDaily()
+
+    const { answers, refused } = await race(
+      { id: MIDDLE, hold: 'update' },
+      editRule(seriesId),
+      () => saveDay(ASCENDING),
+    )
+
+    // The one refusal is the foreign key's: the edit replaced the save's events.
+    expect(refused).toEqual(['23503'])
+    expect(answers).toEqual([EDITED_RULE, { error: 'Failed to save check-in' }])
+    expect(await checkedInEvents()).toEqual([])
+  })
+})
 
 interface Merged {
   readonly push: string

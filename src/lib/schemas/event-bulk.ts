@@ -225,6 +225,10 @@ export const SERIES_VARIANT_SLOT_ERROR =
 /** "All in series" write batch threw: neither the series row nor its occurrences changed. */
 export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."
 
+/** A series save's write threw, or lost to a session changed meanwhile: nothing was written. */
+export const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
+
 /** A series delete's write threw (a deadlock with an import sync, say): nothing was deleted. */
 export const SERIES_DELETE_FAILED = "Couldn't delete this series. Try again."
 

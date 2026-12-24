@@ -8,6 +8,7 @@ import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
 import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import {
   DEVICE_CHECK_TIMEOUT_MS,
+  dropDeviceSubscription,
   PUSH_LOCK,
   SERVICE_WORKER_READY_TIMEOUT_MS,
   SUBSCRIBE_LOCK_WAIT_MS,
@@ -1305,5 +1306,45 @@ describe('usePushSubscription', () => {
     expect(await result.current.deviceState(VAPID_KEY)).toBe('active')
     expect(vi.getTimerCount()).toBe(0)
     vi.useRealTimers()
+  })
+})
+
+// For an account that is gone: its row went with it, so only the browser's half is left.
+describe('dropDeviceSubscription', () => {
+  /** A worker that `getRegistration` answers with at once. */
+  function register(getSubscription: () => Promise<PushSubscription | null>): void {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: { getRegistration: () => Promise.resolve({ pushManager: { getSubscription } }) },
+      configurable: true,
+    })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('ends the browser subscription and asks nothing of the server', async () => {
+    const subscription = makePushSubscription()
+    register(() => Promise.resolve(subscription))
+    await dropDeviceSubscription()
+    expect(subscription.unsubscribe).toHaveBeenCalledOnce()
+    expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
+  })
+
+  it('has nothing to do without a subscription, a worker or support for either', async () => {
+    register(() => Promise.resolve(null))
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: { getRegistration: () => Promise.resolve(undefined) },
+      configurable: true,
+    })
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
+    Object.defineProperty(navigator, 'serviceWorker', { value: undefined, configurable: true })
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
+  })
+
+  it('never throws when the browser refuses', async () => {
+    register(() => Promise.reject(new Error('refused')))
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
   })
 })

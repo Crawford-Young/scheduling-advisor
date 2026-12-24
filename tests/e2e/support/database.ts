@@ -2128,6 +2128,7 @@ export interface TemplateSourceEventSeed {
   readonly endAt: Date
   readonly color: string
   readonly details: readonly DetailBlock[]
+  readonly tracked?: boolean
 }
 
 /** A stored event with its details, as the templates spec reads it back. */
@@ -2558,6 +2559,69 @@ export async function seedGoogleImportUser(): Promise<string> {
     scope: CALENDAR_IMPORT_CONNECT_SCOPE,
   })
   return id
+}
+
+interface DeletableUserSeed {
+  readonly plan: OAuthUserPlan
+  readonly stripeCustomerId?: string
+  /** Adds the credits `grantCredits` gives. */
+  readonly credits?: boolean
+  /** Links Google Calendar with this refresh token. */
+  readonly googleRefreshToken?: string
+}
+
+/**
+ * A person of their own for a spec that deletes the account, past the first
+ * run. `deleteUser` afterwards is harmless when the spec already deleted them.
+ */
+export async function seedDeletableUser({
+  plan,
+  stripeCustomerId,
+  credits = false,
+  googleRefreshToken,
+}: DeletableUserSeed): Promise<{ readonly id: string; readonly username: string }> {
+  const id = randomUUID()
+  const username = `leaving_${id.slice(0, 8)}`
+  const now = new Date()
+  await db.insert(schema.users).values({
+    id,
+    email: `e2e-leaving-${id}@example.test`,
+    name: 'E2E Leaving',
+    username,
+    plan,
+    stripeCustomerId,
+    firstRunDoneAt: now,
+  })
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: now })
+  if (credits) await grantCredits(id)
+  if (googleRefreshToken !== undefined) {
+    await db.insert(schema.accounts).values({
+      userId: id,
+      type: 'oauth',
+      provider: 'google',
+      providerAccountId: `google-${id}`,
+      access_token: encryptForDevServer('e2e-fake-access-token'),
+      refresh_token: encryptForDevServer(googleRefreshToken),
+      expires_at: Math.floor(now.getTime() / 1000) + GOOGLE_TOKEN_TTL_SECONDS,
+      token_type: 'Bearer',
+      scope: CALENDAR_IMPORT_CONNECT_SCOPE,
+    })
+  }
+  return { id, username }
+}
+
+/** Whether the account is still there. */
+export async function userExists(userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .where(eq(schema.users.id, userId))
+  return rows.length > 0
+}
+
+/** Changes a username behind an open page, as a rename in another tab would. */
+export async function renameUser(userId: string, username: string): Promise<void> {
+  await db.update(schema.users).set({ username }).where(eq(schema.users.id, userId))
 }
 
 /** When one of `userId`'s import calendars last synced, or null when it never has. */

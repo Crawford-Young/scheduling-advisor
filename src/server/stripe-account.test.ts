@@ -12,6 +12,9 @@ vi.mock('@/lib/stripe', () => ({
 
 import {
   chargeableSubscriptions,
+  closeCheckoutSession,
+  endSubscription,
+  hasEnded,
   isMissingAtStripe,
   openCheckoutSessions,
   stripeCustomerIds,
@@ -206,5 +209,101 @@ describe('isMissingAtStripe', () => {
       .retrieve('cus_never')
       .catch((e: unknown) => e)
     expect(isMissingAtStripe(error)).toBe(true)
+  })
+})
+
+describe('closeCheckoutSession', () => {
+  /** Runs `change` as the expire arrives, so that Stripe refuses it. */
+  function justBeforeExpire(change: () => void): void {
+    fake.before = (call) => {
+      if (call.path.endsWith('/expire')) change()
+    }
+  }
+
+  it('expires an open page, which then has no customer to look at', async () => {
+    const session = fake.addSession()
+    expect(await closeCheckoutSession(session.id)).toBeNull()
+    expect(session.status).toBe('expired')
+  })
+
+  it('takes a page that expired by itself as closed', async () => {
+    const session = fake.addSession()
+    justBeforeExpire(() => (session.status = 'expired'))
+    expect(await closeCheckoutSession(session.id)).toBeNull()
+  })
+
+  it('answers the customer of a page that was paid first', async () => {
+    const session = fake.addSession()
+    justBeforeExpire(() => fake.pay(session.id))
+    expect(await closeCheckoutSession(session.id)).toBe(session.customer)
+    expect(session.customer).toMatch(/^cus_/)
+  })
+
+  it('needs no customer from a paid page of a one-off purchase', async () => {
+    const session = fake.addSession({ mode: 'payment' })
+    justBeforeExpire(() => fake.pay(session.id))
+    expect(await closeCheckoutSession(session.id)).toBeNull()
+  })
+
+  it.each([
+    ['is still open', { status: 'open' as const }],
+    ['was paid for a subscription and names no customer', { status: 'complete' as const }],
+  ])('fails when the expire does and the page %s', async (_label, over) => {
+    const session = fake.addSession(over)
+    justBeforeExpire(() => {
+      throw new FakeApiError(500, { type: 'api_error', message: 'try later' })
+    })
+    await expect(closeCheckoutSession(session.id)).rejects.toThrow('try later')
+  })
+})
+
+describe('endSubscription', () => {
+  const refused = new FakeApiError(500, { type: 'api_error', message: 'try later' })
+
+  it('cancels it at once', async () => {
+    const subscription = fake.addSubscription(fake.addCustomer())
+    expect(await endSubscription(subscription.id)).toBeNull()
+    expect(subscription.status).toBe('canceled')
+  })
+
+  it.each(['canceled', 'incomplete_expired'])('takes one that is %s as ended', async (status) => {
+    const { id } = fake.addSubscription(fake.addCustomer(), status)
+    fake.before = (call) => {
+      if (call.method === 'DELETE') throw refused
+    }
+    expect(await endSubscription(id)).toBeNull()
+  })
+
+  it('takes one that Stripe does not have as ended, without another read', async () => {
+    expect(await endSubscription('sub_never')).toBeNull()
+    expect(fake.calls).toHaveLength(1)
+  })
+
+  it('answers the error when Stripe refused and it goes on', async () => {
+    const { id } = fake.addSubscription(fake.addCustomer(), 'past_due')
+    fake.before = (call) => {
+      if (call.method === 'DELETE') throw refused
+    }
+    expect(await endSubscription(id)).toMatchObject({ message: 'try later' })
+  })
+
+  it('throws when it cannot tell whether it ended', async () => {
+    const { id } = fake.addSubscription(fake.addCustomer())
+    fake.before = () => {
+      throw refused
+    }
+    await expect(endSubscription(id)).rejects.toThrow('try later')
+  })
+})
+
+describe('hasEnded', () => {
+  it.each([
+    ['canceled', true],
+    ['incomplete_expired', true],
+    ['active', false],
+    ['past_due', false],
+    ['new_status', false],
+  ])('a subscription that is %s: %s', (status, ended) => {
+    expect(hasEnded({ status } as Stripe.Subscription)).toBe(ended)
   })
 })

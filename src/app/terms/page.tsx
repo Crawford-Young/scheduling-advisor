@@ -9,7 +9,7 @@ export const metadata: Metadata = publicPageMetadata({
   description: 'The terms you agree to when you use cybond.crawfordyoung.dev.',
 })
 
-const EFFECTIVE_DATE = 'July 28, 2026'
+const EFFECTIVE_DATE = 'December 24, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 
 const LINK_CLASS = 'text-foreground underline underline-offset-4'
@@ -107,9 +107,9 @@ export default function TermsPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Termination</h2>
           <p>
-            You may stop using Cybond at any time and request deletion of your account and its
-            content by emailing <ContactLink />. Access may be suspended or terminated if these
-            terms are breached, or if the service is discontinued.
+            You may stop using Cybond at any time and delete your account and its content in
+            Settings, under Delete account, or by emailing <ContactLink />. Access may be suspended
+            or terminated if these terms are breached, or if the service is discontinued.
           </p>
         </section>
 

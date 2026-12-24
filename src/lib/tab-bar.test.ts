@@ -56,6 +56,18 @@ describe('desktop toasts and the reminder card', () => {
   })
 })
 
+describe('toasts over a form sheet', () => {
+  // event-editor-sheet.spec.ts measures the gap over the Save button in a browser.
+  it('rest above its footer at every width, and above the reminder card on a desktop', () => {
+    const rule =
+      /body:has\(\[data-form-sheet\]\) \[data-sonner-toaster\]\[data-y-position='bottom'\]\[data-x-position\] \{\s*bottom: ([^;]+);/g
+    expect([...GLOBALS_CSS.matchAll(rule)].map((match) => match[1])).toEqual([
+      'calc(var(--form-sheet-footer) + env(safe-area-inset-bottom))',
+      'max(var(--form-sheet-footer), calc(var(--reminder-dock-top, 0px) + 0.5rem))',
+    ])
+  })
+})
+
 describe('the phone tab bar height', () => {
   it('names its two custom properties', () => {
     expect(TAB_BAR_HEIGHT_VAR).toBe('--tab-bar-height')
