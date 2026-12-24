@@ -50,13 +50,18 @@ function spentKeys(userId: string, accessTokenIds: readonly string[]): readonly 
 // @upstash/ratelimit counts each identifier once an hour in a sorted set named
 // `<limiter prefix>:events:<hour>`, and has no call that takes one out.
 const ANALYTICS_KEYS = '*ratelimit*:events:*'
+// In blocks of 1000: Lua unpacks at most about 8000 values into one call.
 const FORGET_SCRIPT = `
 local cursor = '0'
 repeat
   local page = redis.call('SCAN', cursor, 'MATCH', KEYS[1], 'COUNT', 1000)
   cursor = page[1]
   for _, key in ipairs(page[2]) do
-    if string.match(key, ':events:%d+$') then redis.call('ZREM', key, unpack(ARGV)) end
+    if string.match(key, ':events:%d+$') then
+      for first = 1, #ARGV, 1000 do
+        redis.call('ZREM', key, unpack(ARGV, first, math.min(first + 999, #ARGV)))
+      end
+    end
   end
 until cursor == '0'
 return 1`

@@ -6,14 +6,32 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 // added to the schema fails here until support/seed-person.ts fills it, or
 // until SHARED_TABLES says why it holds no person's rows.
 
+const holder = vi.hoisted(() => ({ client: undefined as unknown as Stripe }))
+const { clearAccountRedis } = vi.hoisted(() => ({ clearAccountRedis: vi.fn() }))
 vi.mock('server-only', () => ({}))
+vi.mock('@/lib/stripe', () => ({
+  get stripe() {
+    return holder.client
+  },
+}))
+vi.mock('@/server/account-delete/redis', () => ({ clearAccountRedis }))
 
 import { randomUUID } from 'node:crypto'
-import { sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
+import type Stripe from 'stripe'
 import { db } from '@/db'
-import { conversations, events, messages, tokenLedger, verificationTokens } from '@/db/schema'
+import {
+  conversations,
+  events,
+  messages,
+  oauthTokens,
+  tokenLedger,
+  verificationTokens,
+} from '@/db/schema'
+import { deleteAccount } from '@/server/account-delete/delete-account'
 import { deleteAccountRows } from '@/server/account-delete/rows'
 import { resetDatabase } from '../e2e/support/database'
+import { FakeStripe } from '../mocks/fake-stripe'
 import { recordSql, restoreFetch } from './support/race'
 import {
   seedFriendship,
@@ -98,6 +116,14 @@ async function sqlStateOfFailure(write: Promise<unknown>): Promise<unknown> {
 }
 
 let shared: SharedRows
+let fake: FakeStripe
+
+/** The person's own customer at Stripe, with a subscription that would renew. */
+function subscribe(who: PersonSeed): void {
+  const id = who.stripeCustomerId!
+  fake.customers.set(id, { id, object: 'customer', email: who.email, metadata: {} })
+  fake.addSubscription(id)
+}
 
 describe('deleting an account', () => {
   beforeAll(async () => {
@@ -108,6 +134,9 @@ describe('deleting an account', () => {
     await seedFriendship(friend.id, bystander.id, 'accepted')
   })
   beforeEach(async () => {
+    fake = new FakeStripe()
+    holder.client = fake.client
+    clearAccountRedis.mockReset()
     await db.execute(sql`DELETE FROM users WHERE id = ${leaving.id}`)
     await db.execute(
       sql`DELETE FROM verification_tokens WHERE lower(identifier) = ${leaving.email.toLowerCase()}`,
@@ -134,11 +163,43 @@ describe('deleting an account', () => {
     // Their id alone is in most tables, so the scan does see them beforehand.
     expect(mentions(joined, [leaving.id]).length).toBeGreaterThan(20)
 
-    await expect(deleteAccountRows(leaving.id)).resolves.toBe(true)
+    subscribe(leaving)
+    subscribe(friend)
+    const accessTokens = await db
+      .select({ id: oauthTokens.id })
+      .from(oauthTokens)
+      .where(and(eq(oauthTokens.userId, leaving.id), eq(oauthTokens.kind, 'access')))
+    expect(accessTokens).not.toEqual([])
 
+    await expect(deleteAccount(leaving.id, leaving.username!)).resolves.toEqual({
+      status: 'deleted',
+    })
+
+    expect(fake.subscriptions.map((s) => s.status)).toEqual(['canceled', 'active'])
+    expect(clearAccountRedis).toHaveBeenCalledWith(
+      leaving.id,
+      accessTokens.map((row) => row.id),
+    )
     const after = await readDatabase()
     expect(mentions(after, identifiers)).toEqual([])
     for (const [name, rows] of after) expect(rows, name).toEqual(without.get(name))
+  })
+
+  it('changes nothing while the billing cannot be ended or the text does not match', async () => {
+    await seedPerson(leaving, shared)
+    subscribe(leaving)
+    const before = await readDatabase()
+    await expect(deleteAccount(leaving.id, friend.username!)).resolves.toEqual({
+      status: 'mismatch',
+    })
+    fake.before = () => {
+      throw new Error('socket hang up')
+    }
+    await expect(deleteAccount(leaving.id, leaving.username!)).resolves.toEqual({
+      status: 'billing_failed',
+      ended: 'none',
+    })
+    expect(await readDatabase()).toEqual(before)
   })
 
   it('is one statement, and says when there was no such account', async () => {
@@ -172,7 +233,7 @@ describe('deleting an account', () => {
       .select({ id: conversations.id })
       .from(conversations)
       .where(sql`${conversations.userId} = ${leaving.id}`)
-    await deleteAccountRows(leaving.id)
+    await deleteAccount(leaving.id, leaving.username!)
     const before = await readDatabase()
 
     const late = [
