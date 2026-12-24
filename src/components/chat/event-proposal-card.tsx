@@ -434,7 +434,7 @@ export function EventProposalCard({
           </div>
 
           {showActions ? (
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-3">
               {!checkingDay && !warnFixed && skippedTime === null && (
                 <Button
                   ref={confirmRef}

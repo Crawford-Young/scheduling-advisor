@@ -116,6 +116,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     onReload,
     loadingNote,
     composerError,
+    showStarters,
   }: {
     messages: readonly UIMessage[]
     input: string
@@ -140,6 +141,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     onReload?: () => void
     loadingNote?: string
     composerError?: string
+    showStarters?: boolean
   }) => {
     capturedPanelSubmit = handleSubmit
     capturedAppend = append
@@ -154,6 +156,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
         data-testid="surface-form"
         data-loading={String(isLoading)}
         data-loading-note={loadingNote ?? ''}
+        data-starters={String(showStarters)}
         onSubmit={handleSubmit}
       >
         {messages.map((m) => (
@@ -675,6 +678,13 @@ describe('ChatSurface', () => {
       expect(screen.getByText(/out of tokens/i)).toBeInTheDocument()
     })
 
+    // The popup's panel is rounded and does not clip: a fill would square it off.
+    it('lets the surface behind the CTA show through', () => {
+      renderSurface({ initialTokenBalance: 0 })
+      const cta = screen.getByText(/out of tokens/i).parentElement as HTMLElement
+      expect(cta.className).not.toMatch(/\bbg-/)
+    })
+
     it('keeps the input when balance is at least one', () => {
       renderSurface({ initialTokenBalance: 1 })
       expect(screen.getByRole('textbox')).toBeInTheDocument()
@@ -1098,6 +1108,25 @@ describe('ChatSurface', () => {
     it('does nothing when no prefill is provided', () => {
       renderSurface()
       expect(screen.getByLabelText('chat input')).toHaveValue('')
+    })
+  })
+
+  describe('starter prompts', () => {
+    const NEW_CHAT = { conversation: null, initialMessages: [] } as const
+
+    it('asks the panel for them when the host does', () => {
+      renderSurface({ ...NEW_CHAT, showStarters: true })
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-starters', 'true')
+    })
+
+    it('leaves them out unless the host asks, so /chat keeps its look', () => {
+      renderSurface(NEW_CHAT)
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-starters', 'false')
+    })
+
+    it('leaves them out when the panel was opened with a prefill', () => {
+      renderSurface({ ...NEW_CHAT, showStarters: true, prefill: 'Move my afternoon' })
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-starters', 'false')
     })
   })
 

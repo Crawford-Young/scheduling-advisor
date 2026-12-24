@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { axe } from 'jest-axe'
 import { EventProposalCard } from './event-proposal-card'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import { localDayRange } from '@/lib/chat/day-range'
@@ -418,14 +418,14 @@ describe('EventProposalCard', () => {
     expect(screen.getByRole('button', { name: 'Deny: Standup' })).toBeInTheDocument()
   })
 
-  it('gives Confirm and Deny a 40px hit area without growing their 32px circles', () => {
+  it('gives Confirm and Deny a 44px hit area without growing their 32px circles', () => {
     render(<EventProposalCard {...baseProps()} />)
     for (const name of ['Confirm: Standup', 'Deny: Standup']) {
       const button = screen.getByRole('button', { name })
-      expect(button).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+      expect(button).toHaveClass('h-8', 'w-8', ...HIT_AREA_44_CLASS.split(' '))
     }
-    // 8px apart, so the two 4px overhangs meet without overlapping.
-    expect(screen.getByRole('button', { name: 'Deny: Standup' }).parentElement).toHaveClass('gap-2')
+    // 12px apart, so the two 6px overhangs meet without overlapping.
+    expect(screen.getByRole('button', { name: 'Deny: Standup' }).parentElement).toHaveClass('gap-3')
   })
 
   it('marks an added proposal in the accent-subtle tone and a declined one in the destructive text tone', async () => {
