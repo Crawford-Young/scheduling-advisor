@@ -12,6 +12,7 @@ import {
   servedModelMatches,
   runDeterministicChecks,
   turnOutcome,
+  toolArgsValid,
 } from '../../../../evals/cy/grading'
 import type { ModelResponse, RecordedToolCall } from '../../../../evals/cy/runner'
 
@@ -568,4 +569,48 @@ describe('reply-quality grading', () => {
       expect(parseGrade(reply(raw, [], finishReason))).toEqual({ status: 'unparseable', raw })
     },
   )
+})
+
+describe('args-valid on a habit', () => {
+  const habit = (args: Record<string, unknown>) => ({
+    name: 'proposeHabit',
+    args: {
+      title: 'Origami',
+      date: '2031-03-13',
+      sessions: [{ day: 'Thu', start: '19:00', minutes: 20 }],
+      ...args,
+    },
+  })
+
+  it('passes one the app can draw', async () => {
+    expect(await toolArgsValid(habit({}))).toBe(true)
+  })
+
+  it.each([
+    ['its schema refuses', { sessions: [] }],
+    ['the app refuses: a target above the sessions', { weeklyTarget: 3 }],
+    [
+      'the app refuses: two sessions on one weekday',
+      {
+        sessions: [
+          { day: 'Thu', start: '19:00', minutes: 20 },
+          { day: 'Thu', start: '20:00', minutes: 20 },
+        ],
+      },
+    ],
+    [
+      'the app refuses: an exercise no session uses',
+      {
+        exercises: [
+          {
+            id: 'crane',
+            name: 'Paper crane',
+            dose: { kind: 'sets', sets: 1, repsMin: 3, repsMax: 5, restSec: 30 },
+          },
+        ],
+      },
+    ],
+  ])('fails one %s', async (_, args) => {
+    expect(await toolArgsValid(habit(args))).toBe(false)
+  })
 })

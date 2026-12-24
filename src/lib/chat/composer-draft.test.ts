@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearComposerDraft, saveComposerDraft, takeComposerDraft } from './composer-draft'
+import {
+  clearComposerDraft,
+  declineReason,
+  joinTexts,
+  saveComposerDraft,
+  takeComposerDraft,
+} from './composer-draft'
+import { confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 
 const CONVO = 'c0ffee00-0000-4000-8000-000000000001'
@@ -31,10 +38,23 @@ describe('composer draft (#883)', () => {
     expect(takeComposerDraft(CONVO)).toBeNull()
   })
 
-  // sessionStorage is untrusted input: anything a send could not carry is
-  // dropped, and dropped for good.
-  it('drops a stored text no send could carry', () => {
-    saveComposerDraft(CONVO, 'x'.repeat(MAX_CHAT_MESSAGE_LENGTH + 1))
+  it('drops the older draft of a composer that is now empty, and only that one', () => {
+    saveComposerDraft(CONVO, 'And on Friday?')
+    saveComposerDraft(OTHER_CONVO, 'Keep me')
+    saveComposerDraft(CONVO, '')
+    expect(takeComposerDraft(CONVO)).toBeNull()
+    expect(takeComposerDraft(OTHER_CONVO)).toBe('Keep me')
+  })
+
+  // A refused text put before a newer one can be longer than one message.
+  it('gives back a text too long to send, for the person to cut', () => {
+    const long = 'x'.repeat(MAX_CHAT_MESSAGE_LENGTH + 1)
+    saveComposerDraft(CONVO, long)
+    expect(takeComposerDraft(CONVO)).toBe(long)
+  })
+
+  it('drops a stored blank, for good', () => {
+    window.sessionStorage.setItem(`chat-composer-draft:${CONVO}`, '  ')
     expect(takeComposerDraft(CONVO)).toBeNull()
     expect(window.sessionStorage.length).toBe(0)
   })
@@ -66,5 +86,34 @@ describe('composer draft (#883)', () => {
       throw new DOMException('denied', 'SecurityError')
     })
     expect(takeComposerDraft(CONVO)).toBeNull()
+  })
+})
+
+describe('joinTexts', () => {
+  it('puts each text on its own line, oldest first, and skips the blank ones', () => {
+    expect(joinTexts(['Move my run', 'Something newer'])).toBe('Move my run\nSomething newer')
+    expect(joinTexts(['Move my run', ''])).toBe('Move my run')
+    expect(joinTexts(['', ' '])).toBe('')
+  })
+})
+
+describe('declineReason', () => {
+  const declined = (summary: string, reason: string) => ({
+    content: denyLine(summary, reason),
+    reason,
+  })
+
+  it('is the reason typed on a declined card, whole', () => {
+    expect(declineReason(declined('Gym', 'too early'))).toBe('too early')
+    expect(declineReason(declined('', 'too early'))).toBe('too early')
+    expect(declineReason(declined('Gym', 'my reason: tired'))).toBe('my reason: tired')
+    expect(declineReason(declined('Doctor reason: knee', 'tired'))).toBe('tired')
+  })
+
+  it('is null when none was typed, whatever the line reads', () => {
+    expect(declineReason(declined('Gym', ''))).toBeNull()
+    expect(declineReason(declined('Doctor reason: knee', ''))).toBeNull()
+    expect(declineReason(declined('Gym', '  '))).toBeNull()
+    expect(declineReason({ content: confirmedLine('Gym reason: x') })).toBeNull()
   })
 })

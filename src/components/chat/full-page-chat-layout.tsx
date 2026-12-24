@@ -10,7 +10,11 @@ import type { AppEvent, EventProposal, CreatedEvent } from '@/components/chat/to
 import type { ConversationRow, ConversationTitle } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { setConversationModel } from '@/server/actions/conversations'
-import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-proposals'
+import {
+  clearPendingProposals,
+  readPendingProposals,
+  type CarriedProposal,
+} from '@/lib/chat/pending-proposals'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { Sheet, SheetContent, SheetTitle, type CalendarEvent } from '@/lib/ui'
@@ -155,7 +159,7 @@ export function FullPageChatLayout({
   // (never a useState initializer — reading sessionStorage during render diverges
   // from SSR and triggers a hydration mismatch, the fab-hydration trap). The ref
   // guard keeps StrictMode's dev double-invoke from dropping the carried set.
-  const [carriedProposals, setCarriedProposals] = React.useState<readonly EventProposal[]>([])
+  const [carriedProposals, setCarriedProposals] = React.useState<readonly CarriedProposal[]>([])
   const hydratedRef = React.useRef(false)
 
   React.useEffect(() => {

@@ -9,6 +9,7 @@ import { SessionBreadcrumb } from './session-breadcrumb'
 import { SessionPlanView } from './session-plan-view'
 import { SessionWhen } from './session-when'
 
+vi.mock('@/server/actions/session-plan', () => ({ saveSessionPlan: vi.fn() }))
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
@@ -228,6 +229,41 @@ describe('session surface accessibility', () => {
     expect(within(finisher).getByRole('img', { name: SQUAT_DIAGRAM.alt })).toBeInTheDocument()
     // Push-up's details closed, so its timer's diagram now carries the name itself.
     expect(screen.getAllByRole('img', { name: PUSH_UP_DIAGRAM.alt })).toHaveLength(1)
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('the plan editor, closed rows and an open row of sets, has no violations', async () => {
+    render(<SessionSurface plan={PLAN} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit plan' }))
+    expect(screen.getByRole('list', { name: 'Exercises' })).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit, Push-up' }))
+    expect(screen.getByLabelText('Name')).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('an open circuit in the plan editor has no violations', async () => {
+    render(<SessionSurface plan={PLAN} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit plan' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit, Finisher' }))
+    expect(screen.getByRole('group', { name: 'Circuit exercise 1' })).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('a problem in the plan editor has no violations', async () => {
+    render(<SessionSurface plan={PLAN} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit plan' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit, Push-up' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save plan' }))
+    expect(screen.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true')
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('writing a first plan has no violations', async () => {
+    render(<SessionSurface plan={null} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Write a plan' }))
+    expect(screen.getByRole('list', { name: 'Exercises' })).toBeInTheDocument()
     await expectNoViolationsInBothThemes()
   })
 

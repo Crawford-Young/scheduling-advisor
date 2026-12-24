@@ -6,6 +6,7 @@ import { Button, Label, Popover, PopoverContent, PopoverTrigger, TimeInput } fro
 // App-side shim until the library ships a compact time-range control
 // (Crawford-Young/component-library#249); delete it when that lands.
 
+const HOURS_PER_DAY = 24
 const HOURS_PER_HALF_DAY = 12
 const NOON_HOUR = 12
 
@@ -13,7 +14,8 @@ const NOON_HOUR = 12
 export function formatTimeOfDay(value: string, use24h: boolean): string {
   if (use24h) return value
   const [hourStr = '0', minute = '00'] = value.split(':')
-  const hour = Number(hourStr)
+  // '24:00', the end of a day, is midnight.
+  const hour = Number(hourStr) % HOURS_PER_DAY
   const suffix = hour < NOON_HOUR ? 'AM' : 'PM'
   const displayHour = hour % HOURS_PER_HALF_DAY || HOURS_PER_HALF_DAY
   return `${displayHour}:${minute} ${suffix}`

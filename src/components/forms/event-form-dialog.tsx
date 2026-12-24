@@ -35,6 +35,7 @@ import {
 } from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
+import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { loosensSharing } from '@/lib/sharing-strictness'
 import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
@@ -194,7 +195,8 @@ export interface EventFormDialogProps {
    * The STORED event or series an edit compares with, when `initialValues` is
    * not it: a draft kept after a refused save (#49) seeds the fields, but
    * details, Uses gear and Per day are sent only when they differ from this,
-   * and Fixed counts as stored (time restore, series hint) from this. Omitted,
+   * and Fixed counts as stored (time restore, series hint) from this. The time
+   * counts as untouched only while it reads as this one. Omitted,
    * `initialValues` is both.
    */
   readonly baselineValues?: Partial<EventFormValues>
@@ -1046,12 +1048,6 @@ export function EventFormDialog({
   const timeErrorId = React.useId()
   const nextDayHintId = React.useId()
 
-  // An end before the start ends the next day (#139); an end equal to the start
-  // can never be valid. Not for a row stored fixed that stays fixed: its save
-  // sends no time (a stored multi-day row can read so), so there is nothing to
-  // fix. A new or non-fixed row with Fixed switched on sends the time it shows,
-  // so it is checked.
-  const timeOrderInvalid = !(storedFixed && fixed) && !allDay && endTime === startTime
   // Untouched edit fields describe the stored instants, which the save keeps.
   const timeUntouched =
     isEdit &&
@@ -1059,10 +1055,23 @@ export function EventFormDialog({
     startTime === seeded.startTime &&
     endTime === seeded.endTime &&
     allDay === seeded.allDay
-  const nextDay =
+  const keptTime =
     timeUntouched && baseline?.startAt && baseline.endAt
-      ? storedEndsNextDay(baseline.startAt, baseline.endAt, allDay)
-      : endsNextDay(startTime, endTime, allDay)
+      ? { startAt: baseline.startAt, endAt: baseline.endAt }
+      : null
+  const nextDay = keptTime
+    ? storedEndsNextDay(keptTime.startAt, keptTime.endAt, allDay)
+    : endsNextDay(startTime, endTime, allDay)
+  // An end before the start ends the next day (#139); an end typed equal to the
+  // start can never be valid. A stored row can read so (it ends when it starts, or
+  // a day or more later): there is nothing to fix while its time is untouched, or
+  // while it is stored fixed and stays fixed, since that save sends no time.
+  const endIsStart = !allDay && endTime === startTime
+  const timeOrderInvalid = !(storedFixed && fixed) && keptTime === null && endIsStart
+  const shownLengthMinutes =
+    keptTime !== null && endIsStart
+      ? localWallClockMinutes(keptTime.startAt, keptTime.endAt)
+      : typedLengthMinutes(startTime, endTime)
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
   // one-off event is just its instants, which would land up to an hour later
@@ -1229,7 +1238,10 @@ export function EventFormDialog({
       ? { tracked: isTracked, weeklyTarget: isHabit ? (weeklyTarget ?? null) : null }
       : {}
 
-    const { startAt, endAt, slot } = built
+    const { slot } = built
+    // Fields that read an end equal to the start can't tell no time from whole
+    // days, so an untouched row goes out with the instants it is stored with.
+    const { startAt, endAt } = keptTime !== null && endIsStart ? keptTime : built
 
     onSubmit({
       title,
@@ -1616,7 +1628,7 @@ export function EventFormDialog({
             onChange={handleDayVariantsChange}
             baseTitle={title}
             baseStartMinutes={timeStringToMinutes(startTime)}
-            baseDurationMin={Math.max(MIN_DAY_LENGTH_MIN, typedLengthMinutes(startTime, endTime))}
+            baseDurationMin={Math.max(MIN_DAY_LENGTH_MIN, shownLengthMinutes)}
             showTime={!allDay}
             timeDisabled={fixed}
             timeDescribedBy={fixed ? fixedHintId : undefined}

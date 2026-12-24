@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { TAB_BAR_HEIGHT_REM } from '@/lib/tab-bar'
+import { KEPT_CHAT_PREFIXES } from '@/lib/chat/kept-chat'
 import { CHAT_FIXTURE_ID, seedTokenHistory } from '../support/database'
 import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 import { waitForHydration as waitForHydrated } from '../support/hydration'
@@ -135,7 +136,9 @@ test('the Cy tab opens Reflections and stays lit there and in a chat', async ({ 
   await expect(cyTab).toHaveAttribute('aria-current', 'page')
 })
 
-test('Sign out is reachable through the Me tab and signs the user out', async ({ page }) => {
+test('Sign out is reachable through the Me tab, signs the user out and clears kept chat data', async ({
+  page,
+}) => {
   await page.goto('/calendar')
   await waitForHydration(page)
   await page.locator(TAB_BAR).getByRole('link', { name: 'Me' }).click()
@@ -145,8 +148,16 @@ test('Sign out is reachable through the Me tab and signs the user out', async ({
   await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' })
   // The press is lost on a button React has not wired yet: wait for that state.
   await waitForHydrated(page, 'main form button[type="submit"]')
+  const other = 'e2e-not-chat'
+  await page.evaluate(
+    (keys) => keys.forEach((key) => window.sessionStorage.setItem(key, 'kept')),
+    [...KEPT_CHAT_PREFIXES.map((prefix) => `${prefix}conv-1`), other],
+  )
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page).toHaveURL(/\/login/, { timeout: NAVIGATION_TIMEOUT_MS })
+  const left = await page.evaluate(() => Object.keys(window.sessionStorage))
+  expect(left).toContain(other)
+  expect(left.filter((key) => key.startsWith('chat-'))).toEqual([])
 })
 
 for (const path of OVERFLOW_ROUTES) {

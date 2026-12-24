@@ -1,6 +1,8 @@
+import { act } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { KEPT_CHAT_PREFIXES } from '@/lib/chat/kept-chat'
 import {
   DEVICE_ENDPOINT,
   installPushBrowser,
@@ -279,6 +281,14 @@ describe('MePage', () => {
     expect(signOut).toHaveAttribute('type', 'submit')
     expect(signOut.closest('form')).not.toBeNull()
     expect(signOut.className.split(/\s+/)).toContain('min-h-12')
+  })
+
+  it("clears this tab's kept chat data on Sign out", async () => {
+    const keptKey = `${KEPT_CHAT_PREFIXES[0]}conv-1`
+    sessionStorage.setItem(keptKey, '[]')
+    await renderMe()
+    await act(async () => screen.getByRole('button', { name: 'Sign out' }).click())
+    expect(sessionStorage.getItem(keptKey)).toBeNull()
   })
 
   it('takes this device off push when Sign out is pressed', async () => {

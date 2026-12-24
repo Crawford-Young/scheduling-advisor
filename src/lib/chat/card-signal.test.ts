@@ -10,6 +10,7 @@ import {
   denyLine,
   DENY_SIGNAL,
   eventCardSummary,
+  habitCardSummary,
   isConfirmSignal,
   isHiddenSignal,
   isRecordOnlySignal,
@@ -341,6 +342,51 @@ describe('card lines (cybond-specs#52)', () => {
       expect(isRecordOnlySignal(`${atCap(prefix)}w`)).toBe(false)
     }
     expect(isRecordOnlySignal(`[CONFIRMED] ${'w'.repeat(50_000)}`)).toBe(false)
+  })
+})
+
+describe('habitCardSummary', () => {
+  const session = (day: 'Mon' | 'Wed', date: string) => ({
+    day,
+    date,
+    start: '18:00',
+    end: '18:30',
+    minutes: 30,
+  })
+  const HABIT = {
+    title: 'Strength basics',
+    date: '2027-01-04',
+    weeklyTarget: 2,
+    sessions: [session('Mon', '2027-01-04'), session('Wed', '2027-01-06')],
+  }
+  const SUMMARY = 'Strength basics — habit from 2027-01-04, Mon 18:00–18:30, Wed 18:00–18:30'
+
+  it('names the habit, its start and every session', () => {
+    expect(habitCardSummary(HABIT)).toBe(SUMMARY)
+  })
+
+  it('stays one line when the title has line breaks', () => {
+    expect(habitCardSummary({ ...HABIT, title: 'Strength\nbasics' })).toBe(SUMMARY)
+  })
+
+  it('makes lines that record a confirm or a bare denial, and a reasoned denial that asks Cy', () => {
+    const summary = habitCardSummary(HABIT)
+    expect(isHiddenSignal(confirmedLine(summary))).toBe(true)
+    expect(isRecordOnlySignal(confirmedLine(summary))).toBe(true)
+    expect(isRecordOnlySignal(denyLine(summary, ''))).toBe(true)
+    expect(isRecordOnlySignal(denyLine(summary, 'Two days is plenty'))).toBe(false)
+  })
+
+  it('still makes a card line when a long title clips it', () => {
+    const line = confirmedLine(habitCardSummary({ ...HABIT, title: 'w'.repeat(MAX_TITLE_LENGTH) }))
+    const longer = confirmedLine(
+      habitCardSummary({ ...HABIT, title: 'w'.repeat(MAX_CARD_SUMMARY_LENGTH * 2) }),
+    )
+    expect(longer).toMatch(/…$/)
+    for (const text of [line, longer]) {
+      expect(text.length).toBeLessThanOrEqual('[CONFIRMED] '.length + MAX_CARD_SUMMARY_LENGTH)
+      expect(isRecordOnlySignal(text)).toBe(true)
+    }
   })
 })
 

@@ -1,8 +1,9 @@
-// #894 ruling: a chat turn cut by its deadline is not charged. The route
-// stores a cut-off marker row in its place (a `messages` row with this role
-// and empty content), so a reload shows "Cy was cut off" under the question,
-// and its Retry runs the turn again, charged normally. Client-safe, no server
-// imports: the route, the history reads and the chat panel share it.
+// #894 ruling: a chat turn cut by its deadline is not charged, nor is one whose
+// connection to the model was lost. The route stores a cut-off marker row in its
+// place (a `messages` row with this role and empty content), so a reload shows
+// "Cy was cut off" under the question, and its Retry runs the turn again,
+// charged normally. Client-safe, no server imports: the route, the history
+// reads and the chat panel share it.
 
 /**
  * The marker row's `messages.role`. Never 'user' or 'assistant', so no model
