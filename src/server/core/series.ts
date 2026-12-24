@@ -1121,7 +1121,15 @@ async function withHandCuts(
       },
       sharingOn(next, day.weekday),
     )
-    return { ...row, visibility, locationVisible, descriptionVisible, details }
+    // No mark goes along, as in generation: a rebuilt session is nobody's own edit
+    // yet, and a marked dose would stand still at every check-in.
+    return {
+      ...row,
+      visibility,
+      locationVisible,
+      descriptionVisible,
+      details: dropMarks(details),
+    }
   })
   return { rows, read: [...read] }
 }
