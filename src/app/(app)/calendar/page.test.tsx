@@ -844,7 +844,7 @@ describe('CalendarPage', () => {
     // read for its pattern words only (cybond-specs#46), never for its plan.
     expect(
       JSON.parse(getByTestId('calendar-client').getAttribute('data-session-summaries')!),
-    ).toEqual({ own: '2 items · Squat, Row' })
+    ).toEqual({ own: 'Squat, Row' })
   })
 
   it('threads each event’s validated details and builds the popover detail views', async () => {

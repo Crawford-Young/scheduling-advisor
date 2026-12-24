@@ -213,6 +213,7 @@ interface MonthCalendarViewProps {
 interface MockLibEvent {
   readonly id: string
   readonly title: string
+  readonly subtitle?: string
   readonly start: string
   readonly end: string
   readonly color?: string
@@ -569,6 +570,10 @@ vi.mock('@/lib/ui', () => {
         data-color-hexes={(props.events ?? [])
           .map((e) => ('colorHex' in e ? String(e.colorHex) : '-'))
           .join(',')}
+        // Each chip's line from its session plan, or "-" when the key is absent.
+        data-subtitles={(props.events ?? [])
+          .map((e) => ('subtitle' in e ? String(e.subtitle) : '-'))
+          .join('|')}
         // Activity-picker / edit-activity props are gone: drag-create makes a
         // plain event and no chip offers "Edit activity".
         data-has-create-activity-request={String('onCreateActivityRequest' in props)}
@@ -3607,7 +3612,7 @@ describe('CalendarClient — sleep toggle', () => {
   })
 })
 
-describe('CalendarClient — session summary in the event popover', () => {
+describe('CalendarClient — session plan on the chip and in the popover', () => {
   beforeEach(resetMocks)
 
   function renderWithSummaries(sessionSummaries?: Readonly<Record<string, string>>): void {
@@ -3625,16 +3630,24 @@ describe('CalendarClient — session summary in the event popover', () => {
     )
   }
 
-  it('shows the summary and an Open session link for an event with a plan', () => {
-    renderWithSummaries({ 'evt-1': '4 items · Squat, Push-up, Row …' })
+  it('gives the chip of an event with a plan its line, and other chips none', () => {
+    renderWithSummaries({ 'evt-1': 'Squat, Push-up, Row +1 more' })
+    expect(screen.getByTestId('week-calendar-view').dataset.subtitles).toBe(
+      'Squat, Push-up, Row +1 more|-|-',
+    )
+  })
+
+  it('links to the session of an event with a plan, without repeating the chip line', () => {
+    renderWithSummaries({ 'evt-1': 'Squat, Push-up, Row +1 more' })
     const extra = screen.getByTestId('popover-extra-evt-1')
-    expect(extra).toHaveTextContent('4 items · Squat, Push-up, Row …')
+    // The library's own popover already shows the subtitle above this block.
+    expect(extra).toHaveTextContent(/^Open session$/)
     const link = within(extra).getByRole('link', { name: 'Open session' })
     expect(link).toHaveAttribute('href', '/sessions/evt-1')
   })
 
   it('adds nothing to the popover of an event without a plan', () => {
-    renderWithSummaries({ 'evt-1': '1 item · Squat' })
+    renderWithSummaries({ 'evt-1': 'Squat' })
     expect(screen.getByTestId('popover-extra-evt-done')).toBeEmptyDOMElement()
   })
 
@@ -3657,7 +3670,7 @@ describe('CalendarClient — detail blocks in the event popover', () => {
         dayWindows={DAY_WINDOWS}
         use24h={false}
         defaultVisibility="busy"
-        sessionSummaries={{ 'evt-1': '1 item · Squat' }}
+        sessionSummaries={{ 'evt-1': 'Squat' }}
         detailViews={{
           'evt-1': [
             { id: 'n1', kind: 'note', text: 'Bring chalk' },
@@ -3673,7 +3686,7 @@ describe('CalendarClient — detail blocks in the event popover', () => {
       />,
     )
     const extra = screen.getByTestId('popover-extra-evt-1')
-    expect(extra.textContent).toMatch(/1 item · Squat.*Open session.*Bring chalk.*Pack.*Shoes/)
+    expect(extra.textContent).toMatch(/^Open session.*Bring chalk.*Pack.*Shoes/)
     expect(within(extra).getByRole('list', { name: 'Pack' })).toHaveTextContent('Done: Shoes')
     expect(within(extra).getByRole('link', { name: /Route map/ })).toHaveAttribute(
       'href',

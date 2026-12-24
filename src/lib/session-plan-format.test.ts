@@ -281,7 +281,7 @@ describe('resolveExerciseBlock', () => {
 })
 
 describe('buildSessionSummaries', () => {
-  it("maps each event with its own exercise block to that block's summary", () => {
+  it("maps each event with its own exercise block to that block's items, names first", () => {
     const summaries = buildSessionSummaries([
       { id: 'e1', details: [exercise(ONE_ROUTE_PLAN)] },
       { id: 'e2', details: [NOTE, exercise(TWO_ROUTE_PLAN)] },
@@ -289,8 +289,19 @@ describe('buildSessionSummaries', () => {
       { id: 'e4', details: [NOTE] },
     ])
     expect(summaries).toEqual({
-      e1: '4 items · Squat, Push-up, Row …',
-      e2: '1 item · Squat',
+      e1: 'Squat, Push-up, Row +1 more',
+      e2: 'Squat',
+    })
+  })
+
+  it('names three items without a count when there are no more', () => {
+    const plan: SessionPlan = {
+      routes: [
+        { ...ONE_ROUTE_PLAN.routes[0]!, items: ONE_ROUTE_PLAN.routes[0]!.items.slice(0, 3) },
+      ],
+    }
+    expect(buildSessionSummaries([{ id: 'e1', details: [exercise(plan)] }])).toEqual({
+      e1: 'Squat, Push-up, Row',
     })
   })
 })

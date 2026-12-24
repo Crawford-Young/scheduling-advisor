@@ -101,13 +101,24 @@ export function formatItemCount(count: number): string {
   return plural(count, 'item')
 }
 
-/** One line for the calendar popover: "4 items · Squat, Push-up, Row …". */
+/** One line for a detail row: "4 items · Squat, Push-up, Row …". */
 export function summarizeSessionPlan(plan: SessionPlan, routeIndex = 0): string {
   // sessionPlanSchema guarantees at least one route.
   const route = plan.routes[routeIndex] ?? plan.routes[0]!
   const names = route.items.slice(0, SUMMARY_NAME_COUNT).map((i) => i.name)
   const more = route.items.length > SUMMARY_NAME_COUNT ? SUMMARY_ELLIPSIS : ''
   return `${formatItemCount(route.items.length)}${SUMMARY_SEPARATOR}${names.join(', ')}${more}`
+}
+
+/**
+ * One line for a calendar chip, names first since a narrow chip cuts the end:
+ * "Squat, Push-up, Row +1 more". The first route's items, as above.
+ */
+function chipLine(plan: SessionPlan): string {
+  const { items } = plan.routes[0]!
+  const names = items.slice(0, SUMMARY_NAME_COUNT).map((i) => i.name)
+  const more = items.length - names.length
+  return more > 0 ? `${names.join(', ')} +${more} more` : names.join(', ')
 }
 
 /**
@@ -126,14 +137,14 @@ export interface SummaryEventInput {
   readonly details: readonly DetailBlock[]
 }
 
-/** Event id → popover summary, for every event with its own exercise block. */
+/** Event id → chip line, for every event with its own exercise block. */
 export function buildSessionSummaries(
   events: readonly SummaryEventInput[],
 ): Record<string, string> {
   const summaries: Record<string, string> = {}
   for (const event of events) {
     const block = findExerciseBlock(event.details)
-    if (block !== null) summaries[event.id] = summarizeSessionPlan(block.plan)
+    if (block !== null) summaries[event.id] = chipLine(block.plan)
   }
   return summaries
 }
