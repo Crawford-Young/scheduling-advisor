@@ -3,7 +3,11 @@ import { auth } from '@/auth'
 import { stripe } from '@/lib/stripe'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { reportError } from '@/lib/report-error'
-import { chargeableSubscriptions, stripeCustomerIds } from '@/server/stripe-account'
+import {
+  chargeableSubscriptions,
+  isMissingAtStripe,
+  stripeCustomerIds,
+} from '@/server/stripe-account'
 import { loadStripePerson, stripeIdOf } from '@/server/stripe-person'
 import { env } from '@/env'
 
@@ -39,6 +43,9 @@ export async function POST(): Promise<NextResponse> {
     })
     return NextResponse.json({ url: portalSession.url })
   } catch (error) {
+    if (isMissingAtStripe(error) && error.param === 'customer') {
+      return NextResponse.json({ error: 'No subscription found' }, { status: 400 })
+    }
     reportError(error)
     return NextResponse.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })
   }
