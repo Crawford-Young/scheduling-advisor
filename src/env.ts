@@ -34,6 +34,9 @@ export const env = createEnv({
     FEEDBACK_GITHUB_INSTALLATION_ID: z.string().optional(),
     FEEDBACK_REPO: z.string().optional(),
     FEEDBACK_ADMIN_EMAILS: z.string().optional(),
+    // Outlook calendar import (cybond-specs#62). Optional: with either unset it is off.
+    OUTLOOK_CLIENT_ID: z.string().optional(),
+    OUTLOOK_CLIENT_SECRET: z.string().optional(),
     // Set by Vercel; attached to feedback reports as the build SHA.
     VERCEL_GIT_COMMIT_SHA: z.string().optional(),
   },
@@ -73,6 +76,8 @@ export const env = createEnv({
     FEEDBACK_GITHUB_INSTALLATION_ID: process.env.FEEDBACK_GITHUB_INSTALLATION_ID,
     FEEDBACK_REPO: process.env.FEEDBACK_REPO,
     FEEDBACK_ADMIN_EMAILS: process.env.FEEDBACK_ADMIN_EMAILS,
+    OUTLOOK_CLIENT_ID: process.env.OUTLOOK_CLIENT_ID,
+    OUTLOOK_CLIENT_SECRET: process.env.OUTLOOK_CLIENT_SECRET,
     VERCEL_GIT_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA,
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,

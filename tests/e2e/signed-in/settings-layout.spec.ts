@@ -65,16 +65,9 @@ test.beforeEach(async ({ page }) => {
 test('the pristine page fits in about a screen and a half, with no save bar', async ({ page }) => {
   await expect(saveBar(page)).toHaveCount(0)
   // Polled: the sections' reveal starts translated, which adds scrollable
-  // overflow until it settles. A screen is the scroller plus the quote line
-  // above it (cybond-specs#35), which shortens the scroller, not the page.
+  // overflow until it settles.
   await expect
-    .poll(() =>
-      page.locator('main').evaluate((main) => {
-        const quoteLine = document.querySelector('[data-quote-line]')
-        const screen = main.clientHeight + (quoteLine?.getBoundingClientRect().height ?? 0)
-        return main.scrollHeight / screen
-      }),
-    )
+    .poll(() => page.locator('main').evaluate((main) => main.scrollHeight / main.clientHeight))
     .toBeLessThanOrEqual(MAX_SCREENS)
 })
 

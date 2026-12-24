@@ -51,7 +51,7 @@ export default async function EditGoalPage({
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <div className="mx-auto max-w-2xl space-y-6">
+      <div className="mx-auto max-w-3xl space-y-6">
         <div className="space-y-2">
           <Button asChild variant="ghost" size="sm" className="-ml-3 min-h-11">
             <Link href={`/goals/${goal.id}`}>

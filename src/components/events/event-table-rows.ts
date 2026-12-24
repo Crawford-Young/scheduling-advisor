@@ -23,6 +23,8 @@ export interface SeriesListRowData {
   readonly streak: number
   /** The active goals this series works toward ("for: <goal>"), by title. */
   readonly goals: readonly GoalLabel[]
+  /** The merge that made this series, while it can still be undone (cybond-specs#57); else null. */
+  readonly undoMergeId: string | null
 }
 
 /** A one-off row: an event with no series, which can be tracked on its own. */
@@ -140,13 +142,16 @@ function weeksBySeries(
  * only those done while tracked (#798); "this week" is the Sunday–Saturday of `data.weekZone`, the
  * zone the query keyed its counts in (the viewer's, or UTC as a fallback).
  * `labelsBySeries` (`getGoalLabelsBySeries`) names each series' goals, and
- * `imported` (`importedTargets`) becomes one boolean per row (#444).
+ * `imported` (`importedTargets`) becomes one boolean per row (#444), and
+ * `undoableMerges` (`undoableMergesFor`: merged series id to merge id) the merge
+ * a row's Undo names.
  */
 export function toEventGroups(
   data: EventTableData,
   now: Date,
   labelsBySeries: Readonly<Record<string, readonly GoalLabel[]>>,
   imported: ImportedTargets,
+  undoableMerges: ReadonlyMap<string, string> = new Map(),
 ): EventGroupsData {
   const done = weeksBySeries(data.weekCounts, 'count')
   const doneTracked = weeksBySeries(data.weekCounts, 'trackedCount')
@@ -168,6 +173,7 @@ export function toEventGroups(
       completedThisWeek: done.get(series.id)?.get(thisWeek) ?? 0,
       streak: weeklyStreakFromCounts(tracked, series.weeklyTarget, now, data.weekZone),
       goals: labelsBySeries[series.id] ?? [],
+      undoMergeId: undoableMerges.get(series.id) ?? null,
     }
   }
   const group = ({ entries, count }: EventTableData['past']): EventRowGroup => ({

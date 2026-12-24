@@ -24,7 +24,7 @@ interface FriendRequestAction {
 /**
  * Runs a friend action inside a transition, refreshing the route on success
  * (wrapped in a nested `startTransition` so `router.refresh()` survives the
- * `experimental.viewTransition` abort trap) and surfacing an inline error on
+ * view transition abort trap) and surfacing an inline error on
  * failure. A tab on an older build shows the shared update notice instead.
  * The single home for this sequence — FriendButton, both /friends lists, and
  * the add-friend dialog all consume it.

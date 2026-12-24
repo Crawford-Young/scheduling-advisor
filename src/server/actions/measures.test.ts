@@ -17,6 +17,7 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: vi.fn() } }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+vi.mock('@/server/goal-writes', () => ({ deleteUnusedMeasure: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 vi.mock('@/db', () => ({
@@ -79,9 +80,11 @@ import { auth } from '@/auth'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
+import { db } from '@/db'
+import { deleteUnusedMeasure } from '@/server/goal-writes'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { BACKFILL_ERROR, FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
-import { deleteMeasureEntry, logMeasureEntry, updateMeasureEntry } from './measures'
+import { deleteMeasure, deleteMeasureEntry, logMeasureEntry, updateMeasureEntry } from './measures'
 
 const USER = 'user-1'
 // 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
@@ -100,6 +103,7 @@ beforeEach(() => {
   vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
   m.measureRows = [{ dimension: 'mass' }]
   m.returning.mockResolvedValue([{ id: ENTRY_ID }])
+  vi.mocked(deleteUnusedMeasure).mockResolvedValue('deleted')
 })
 
 afterEach(() => {
@@ -400,6 +404,53 @@ describe('deleteMeasureEntry', () => {
     expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: 'Unauthorized' })
     m.returning.mockRejectedValueOnce(new Error('db down'))
     expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: 'Failed to delete entry' })
+  })
+})
+
+describe('deleteMeasure', () => {
+  const FAILED = { error: 'Failed to delete measure' }
+
+  it('deletes an unused measure as the signed-in user, then refreshes the goals pages', async () => {
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual({ data: { id: MEASURE_ID } })
+    expect(deleteUnusedMeasure).toHaveBeenCalledWith(db, { userId: USER, measureId: MEASURE_ID })
+    expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
+  })
+
+  it('refuses a measure in use, and one that is not the caller’s', async () => {
+    vi.mocked(deleteUnusedMeasure).mockResolvedValueOnce('in-use')
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual({
+      error: 'This measure has entries or a goal uses it, so it cannot be deleted.',
+    })
+    vi.mocked(deleteUnusedMeasure).mockResolvedValueOnce('not-found')
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual({ error: 'Measure not found' })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses bad input, a user id, a signed-out and a rate-limited caller before any write', async () => {
+    expect(await deleteMeasure({ id: 'nope' })).toHaveProperty('error')
+    expect(await deleteMeasure({ id: MEASURE_ID, userId: 'user-2' })).toHaveProperty('error')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual({ error: 'Unauthorized' })
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual({ error: 'Too many requests' })
+    expect(deleteUnusedMeasure).not.toHaveBeenCalled()
+  })
+
+  it('answers an error instead of throwing when auth or the write fails', async () => {
+    vi.mocked(auth).mockRejectedValueOnce(new Error('auth down'))
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual(FAILED)
+    expect(deleteUnusedMeasure).not.toHaveBeenCalled()
+    vi.mocked(deleteUnusedMeasure).mockRejectedValueOnce(new Error('db down'))
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual(FAILED)
+    expect(logger.error).toHaveBeenCalledTimes(2)
+  })
+
+  it('still answers success when revalidatePath throws after the row is deleted', async () => {
+    vi.mocked(revalidatePath).mockImplementationOnce(() => {
+      throw new Error('cache down')
+    })
+    expect(await deleteMeasure({ id: MEASURE_ID })).toEqual({ data: { id: MEASURE_ID } })
+    expect(logger.error).toHaveBeenCalled()
   })
 })
 

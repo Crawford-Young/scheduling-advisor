@@ -36,7 +36,7 @@ vi.mock('@/lib/logger', () => ({ logger }))
 import { webPushService } from '@/server/services/impl/web-push'
 import { serializeLoggedError } from '@/lib/log-error'
 
-const sub = { endpoint: 'https://fcm.example.com/send/abc', p256dh: 'p256', auth: 'auth' }
+const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', p256dh: 'p256', auth: 'auth' }
 
 /** The shape web-push rejects with when the push service answers non-2xx. */
 function pushServiceError(statusCode: number): Error & { statusCode: number; endpoint: string } {
@@ -69,6 +69,25 @@ describe('webPushService', () => {
       JSON.stringify({ title: 'Check-in time', body: 'How did today go?', url: '/' }),
     )
     expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('reports a push the service took as sent', async () => {
+    await expect(webPushService.sendPush(sub, { title: 'Hi', body: '' })).resolves.toBe('sent')
+  })
+
+  it('carries the tag, and hands the delivery options to web-push', async () => {
+    const options = { TTL: 900, urgency: 'high', topic: 'abc', timeout: 10_000 } as const
+    await webPushService.sendPush(
+      sub,
+      { title: 'Hi', body: '', url: '/x', tag: 'event-1' },
+      options,
+    )
+
+    expect(mockSendNotification).toHaveBeenCalledWith(
+      { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+      JSON.stringify({ title: 'Hi', body: '', url: '/x', tag: 'event-1' }),
+      options,
+    )
   })
 
   it('includes custom url in payload when provided', async () => {
@@ -175,9 +194,9 @@ describe('webPushService on a failed send', () => {
     async (statusCode) => {
       mockSendNotification.mockRejectedValueOnce(pushServiceError(statusCode))
 
-      await expect(
-        webPushService.sendPush(sub, { title: 'Gone', body: 'Gone' }),
-      ).resolves.toBeUndefined()
+      await expect(webPushService.sendPush(sub, { title: 'Gone', body: 'Gone' })).resolves.toBe(
+        'gone',
+      )
 
       expect(mockDelete).toHaveBeenCalledWith(pushSubscriptions)
       expect(mockWhereDelete).toHaveBeenCalledWith({
@@ -216,6 +235,64 @@ describe('webPushService on a failed send', () => {
     expect(logger.error).toHaveBeenCalledWith(
       { statusCode: 410, err: { name: 'DrizzleQueryError' } },
       'Pruning a gone push subscription failed',
+    )
+    expectNothingSecret(logger.error.mock.calls)
+  })
+})
+
+describe('webPushService on an endpoint that is not a supported push service', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const refused = { ...sub, endpoint: 'https://push.example.com/send/abc' }
+
+  it.each([
+    ['another host', refused.endpoint, 'push.example.com'],
+    ['a lookalike host', 'https://push.apple.com.evil.test/send/abc', 'push.apple.com.evil.test'],
+    ['another port', 'https://fcm.googleapis.com:8443/send/abc', 'fcm.googleapis.com'],
+    ['plain http', 'http://fcm.googleapis.com/send/abc', 'fcm.googleapis.com'],
+    ['text that is not a URL', '/send/abc', undefined],
+  ])('deletes exactly the stored row and sends nothing (%s)', async (_name, endpoint, pushHost) => {
+    await expect(
+      webPushService.sendPush({ ...sub, endpoint }, { title: 'No', body: 'No' }),
+    ).resolves.toBe('gone')
+
+    expect(mockSendNotification).not.toHaveBeenCalled()
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(mockDelete).toHaveBeenCalledWith(pushSubscriptions)
+    expect(mockWhereDelete).toHaveBeenCalledWith({
+      and: [
+        { eq: [pushSubscriptions.endpoint, endpoint] },
+        { eq: [pushSubscriptions.p256dh, sub.p256dh] },
+        { eq: [pushSubscriptions.auth, sub.auth] },
+      ],
+    })
+    expect(logger.warn).toHaveBeenCalledWith(
+      { pushHost },
+      'Push subscription is not on a supported push service; removed',
+    )
+    expect(logger.error).not.toHaveBeenCalled()
+    expectNothingSecret(logger.warn.mock.calls)
+  })
+
+  it('sends nothing and throws an error naming no endpoint when the delete fails', async () => {
+    const pruneFailure = Object.assign(new Error(`Failed query: delete ${refused.endpoint}`), {
+      name: 'DrizzleQueryError',
+      params: [refused.endpoint, refused.p256dh, refused.auth],
+    })
+    mockWhereDelete.mockRejectedValueOnce(pruneFailure)
+
+    const thrown: unknown = await webPushService
+      .sendPush(refused, { title: 'No', body: 'No' })
+      .catch((err: unknown) => err)
+
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toBe('Unsupported push service')
+    expect((thrown as Error).cause).toBeUndefined()
+    expect(mockSendNotification).not.toHaveBeenCalled()
+    expect(logger.warn).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      { pushHost: 'push.example.com', err: { name: 'DrizzleQueryError' } },
+      'Removing an unsupported push subscription failed',
     )
     expectNothingSecret(logger.error.mock.calls)
   })

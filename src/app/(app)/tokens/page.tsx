@@ -17,6 +17,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/lib/ui'
+import { ReceiptText } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
 import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
@@ -176,7 +178,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
               Token history
             </h2>
             {ledger.length === 0 ? (
-              <p className="text-muted-foreground text-sm">No token transactions yet.</p>
+              <EmptyPanel icon={ReceiptText} title="No token transactions yet." className="py-6" />
             ) : (
               <Card>
                 <CardContent className="p-0">
@@ -193,14 +195,14 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                         <TableRow key={entry.id} className={ROW}>
                           <TableCell className={CELL}>{LEDGER_TYPE_LABELS[entry.type]}</TableCell>
                           <TableCell
-                            className={`${CELL} text-right font-mono ${
+                            className={`${CELL} text-right font-mono tabular-nums ${
                               entry.amount >= 0 ? 'text-success-text' : 'text-destructive-text'
                             }`}
                           >
                             {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
                           </TableCell>
                           <TableCell
-                            className={`${CELL} text-muted-foreground text-right whitespace-nowrap`}
+                            className={`${CELL} text-muted-foreground text-right font-mono whitespace-nowrap tabular-nums`}
                           >
                             {new Date(entry.createdAt).toLocaleDateString(undefined, {
                               month: 'short',

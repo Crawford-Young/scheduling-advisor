@@ -224,6 +224,33 @@ describe('toEventGroups', () => {
     expect(rows[2]).not.toHaveProperty('goals')
   })
 
+  it('gives a merged series the merge it can still undo, and no other row one', () => {
+    const groups = toEventGroups(
+      tableData({
+        past: {
+          entries: [
+            { kind: 'series', series: seriesRowDb({ id: 'ser-merged' }), nextStart: null },
+            { kind: 'series', series: seriesRowDb({ id: 'ser-2' }), nextStart: null },
+            { kind: 'event', event: eventRowDb() },
+          ],
+          count: 3,
+        },
+      }),
+      NOW,
+      {},
+      NO_IMPORT,
+      new Map([['ser-merged', 'merge-1']]),
+    )
+    const [merged, other, oneOff] = groups.past.rows
+    expect(merged).toMatchObject({ kind: 'series', undoMergeId: 'merge-1' })
+    expect(other).toMatchObject({ kind: 'series', undoMergeId: null })
+    expect(oneOff).not.toHaveProperty('undoMergeId')
+    // Without the map, as the ?edit= deep link and older callers build rows, nothing is undoable.
+    expect(pastRows([{ kind: 'series', series: seriesRowDb(), nextStart: null }])[0]).toMatchObject(
+      { undoMergeId: null },
+    )
+  })
+
   it('reads "this week" in the zone the counts were keyed in, not UTC', () => {
     // Sat 12 Dec 23:30 in Los Angeles is already Sunday the 13th in UTC.
     const lateSaturday = new Date('2026-12-13T07:30:00.000Z')
