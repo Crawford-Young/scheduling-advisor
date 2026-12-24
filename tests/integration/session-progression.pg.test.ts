@@ -338,6 +338,12 @@ const SKIPPED: CheckInResults = [
   { itemId: 'press', status: 'skipped' },
 ]
 
+/** Both items done, with no amounts typed. */
+const DONE: CheckInResults = [
+  { itemId: 'plank', status: 'done' },
+  { itemId: 'press', status: 'done' },
+]
+
 const pushDone = (rep: number): CheckInResult => ({
   itemId: 'push',
   status: 'done',
@@ -489,6 +495,45 @@ describe('session progression on Postgres', () => {
     await save(first!, SKIPPED)
 
     for (const id of rest) expect((await rowOf(id)).details).toEqual(details())
+    expect(await templateOf(seriesId)).toEqual(details())
+  })
+
+  it.each<[string, CheckInResults]>([
+    ['done', DONE],
+    ['partly done', DONE.map((result) => ({ ...result, status: 'partial' }))],
+    ['answered and then skipped', SKIPPED],
+  ])("a session %s without amounts keeps another check-in's step", async (_, results) => {
+    const { seriesId, ids } = await seed()
+    const [first, second] = ids
+    // The second session's time has gone, so it keeps the plan the first one had.
+    await save(first!, MET, { at: new Date(startOf(DAYS[1]!).getTime() + MS_PER_HOUR) })
+    const before = await snapshot(second!)
+    expect(await planks([second!])).toEqual([30])
+    expect(await templateOf(seriesId)).toEqual(details({ plank: 33, press: '22.5 lb' }))
+
+    if (results === SKIPPED) await save(second!, DONE)
+    await save(second!, results)
+
+    expect(await snapshot(second!)).toEqual(before)
+  })
+
+  it('a session with amounts that repeat its plan still takes the plan back to it', async () => {
+    const { seriesId, ids } = await seed()
+    const [first, second] = ids
+    await save(first!, MET, { at: new Date(startOf(DAYS[1]!).getTime() + MS_PER_HOUR) })
+
+    await save(second!, [plankDone(25), pressDone(7)])
+
+    expect(await templateOf(seriesId)).toEqual(details())
+  })
+
+  it('a check-in corrected to no amounts takes back its own step alone', async () => {
+    const { seriesId, ids } = await seed()
+    const [first, ...rest] = ids
+    await save(first!, [plankDone(30)])
+    await save(first!, DONE)
+
+    expect(await planks(rest)).toEqual(rest.map(() => 30))
     expect(await templateOf(seriesId)).toEqual(details())
   })
 
