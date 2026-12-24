@@ -9,7 +9,7 @@ vi.mock('server-only', () => ({}))
 vi.mock('@/lib/redis', () => ({ redis: { set: async () => 'OK', eval: async () => 1 } }))
 
 import { createCipheriv } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, connections, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { env } from '@/env'
@@ -31,7 +31,7 @@ import {
 } from '@/server/connections/store'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, recordSql, restoreFetch } from './support/race'
+import { HOLD_STATEMENT, holdAfter, justBefore, recordSql, restoreFetch } from './support/race'
 
 const OWNER = '93000000-0000-4000-8000-000000000631'
 const OTHER = '93000000-0000-4000-8000-000000000632'
@@ -41,6 +41,8 @@ const CONNECTED_SCOPE = `${IDENTITY_SCOPE} ${OWNED}`
 const ACCOUNT = 'google-631'
 const EXPIRY = new Date('2030-03-17T17:46:40Z')
 const GCM_IV_BYTES = 12
+const POLL_MS = 20
+const POLL_ATTEMPTS = 100
 
 /** A valid ciphertext under another key: what a rotated TOKEN_ENC_KEY leaves behind. */
 function encryptUnderOtherKey(plain: string): string {
@@ -82,6 +84,18 @@ const grant: NewConnection = {
 function asRead(connection: Connection | null): ReadConnection {
   const { id, userId, providerAccountId, refreshToken } = connection!
   return { id, userId, providerAccountId, refreshToken: refreshToken! }
+}
+
+/** Answers once the held transaction is in its wait, its locks taken; throws when it never is. */
+async function untilHeld(): Promise<void> {
+  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
+    const { rows } = await db.execute(
+      sql`select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state = 'active' and starts_with(ltrim(query), ${HOLD_STATEMENT})`,
+    )
+    if (rows.length > 0) return
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+  }
+  throw new Error('the held transaction never reached its wait')
 }
 
 /** A disconnect with no import to stop: the tokens it hands back to revoke, in the clear. */
@@ -666,6 +680,71 @@ describe('a disconnect', () => {
     )
     expect(await forget(OWNER)).toEqual(['newer'])
     expect(ran()).toBe(true)
+  })
+
+  describe('of a sign-in that was a plain one when it began', () => {
+    const connected = {
+      scope: CONNECTED_SCOPE,
+      access_token: encryptToken('at-new'),
+      refresh_token: encryptToken('rt-new'),
+    }
+    const connects = () =>
+      db
+        .update(accounts)
+        .set(connected)
+        .where(eq(accounts.userId, OWNER))
+        .then((rows) => rows)
+
+    beforeEach(async () => {
+      await signInRow({ scope: IDENTITY_SCOPE, access_token: encryptToken('at') })
+    })
+
+    async function expectDropped(tokens: readonly string[]): Promise<void> {
+      expect(tokens).toEqual(['rt-new', 'at-new'])
+      expect(await readSignIns()).toMatchObject([
+        { access_token: null, refresh_token: null, scope: IDENTITY_SCOPE },
+      ])
+      expect(await getConnection(OWNER, 'google')).toBeNull()
+    }
+
+    it('drops and hands back a calendar connected just before the write', async () => {
+      const ran = justBefore('update "connections"', connects)
+      await expectDropped(await forget(OWNER))
+      expect(ran()).toBe(true)
+    })
+
+    it('waits for a calendar being connected during the write', async () => {
+      // Commits only once the disconnect waits on its lock, or raises.
+      const { refused } = holdAfter('update "accounts"', () => true)
+      const connecting = connects()
+      await untilHeld()
+      const [tokens] = await Promise.all([forget(OWNER), connecting])
+      await expectDropped(tokens)
+      expect(refused).toEqual([])
+    })
+  })
+
+  it('hands back the access token of a calendar that has no other', async () => {
+    await signInRow({ access_token: encryptToken('at') })
+    const [dropped, ...others] = await dropGoogleGrants(OWNER)
+    expect(others).toEqual([])
+    expect(dropped).toMatchObject({ providerAccountId: ACCOUNT, tokens: [{ isAccessToken: true }] })
+    expect(decryptToken(dropped!.tokens[0]!.token)).toBe('at')
+    expect(await readSignIns()).toMatchObject([{ access_token: null }])
+  })
+
+  it('leaves a plain sign-in as it is, and adds its token to the grant they share', async () => {
+    await signInRow({ scope: IDENTITY_SCOPE, access_token: encryptToken('at') })
+    await signInRow({
+      providerAccountId: 'google-b',
+      scope: IDENTITY_SCOPE,
+      access_token: encryptToken('at-b'),
+    })
+    const before = await readSignIns()
+    expect(await forget(OWNER)).toEqual([])
+    await saveConnection(grant)
+    expect(await forget(OWNER)).toEqual(['refresh', 'at'])
+    expect(await readSignIns()).toEqual(before)
   })
 
   it('keeps the account on record until it is forgotten, with nothing left to use', async () => {

@@ -17,6 +17,8 @@ const db = vi.hoisted(() => ({
   update: vi.fn(),
   select: vi.fn(),
   delete: vi.fn(),
+  $with: vi.fn(),
+  with: vi.fn(),
   batch: vi.fn(),
 }))
 vi.mock('@/db', () => ({ db }))
@@ -536,30 +538,29 @@ describe('readGoogleGrants', () => {
 
 describe('dropGoogleGrants', () => {
   const DROPPED = { providerAccountId: 'google-1', token: 'rt-connection' }
-  const answer = vi.fn()
+  const returning = vi.fn()
   const joined = vi.fn()
+  /** What the three statements answer: the connection, the calendars, the sign-ins left. */
+  const answers = (
+    connection: readonly unknown[],
+    calendars: readonly unknown[] = [],
+    left: readonly unknown[] = [],
+  ) => db.batch.mockResolvedValue([connection, calendars, left])
 
   beforeEach(() => {
     const locked = { for: () => ({ as: () => ({ id: sql`before.id`, token: sql`before.token` }) }) }
-    db.select.mockReturnValue({ from: () => ({ where: () => locked }) })
-    set.mockReturnValue({ where, from: () => ({ where: joined }) })
-    joined.mockReturnValue({ returning: answer })
-    answer.mockReturnValue('drop')
-    db.batch.mockResolvedValue([[]])
-    db.query.accounts.findMany.mockResolvedValue([])
+    db.select.mockReturnValue({ from: () => ({ where: vi.fn(() => locked) }) })
+    db.$with.mockReturnValue({ as: () => accounts })
+    db.with.mockReturnValue({ update: db.update })
+    set.mockReturnValue({ from: () => ({ where: joined }) })
+    joined.mockReturnValue({ returning })
+    returning.mockReturnValueOnce('drop').mockReturnValueOnce('clear')
+    answers([])
   })
 
-  it('clears the tokens alone, the connection’s and every sign-in’s that has one, at once', async () => {
-    db.query.accounts.findMany.mockResolvedValue([
-      signIn,
-      // The calendar moved to another account, which took the scope but not the grant.
-      { ...signIn, scope: 'openid', refresh_token: 'rt' },
-    ])
-    where.mockReturnValueOnce('clear 1').mockReturnValueOnce('clear 2')
-    expect(await dropGoogleGrants('user-1')).toEqual([
-      { providerAccountId: 'google-1', tokens: [{ token: 'rt' }] },
-    ])
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['drop', 'clear 1', 'clear 2'])
+  it('clears the tokens alone, the connection’s and its sign-ins’, at once', async () => {
+    expect(await dropGoogleGrants('user-1')).toEqual([])
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['drop', 'clear', expect.anything()])
     expect(set.mock.calls.map(([values]) => values)).toEqual([
       {
         accessToken: null,
@@ -569,43 +570,60 @@ describe('dropGoogleGrants', () => {
         updatedAt: expect.any(Date),
       },
       { access_token: null, refresh_token: null, expires_at: null },
-      { access_token: null, refresh_token: null, expires_at: null },
     ])
   })
 
+  it('asks the write which sign-ins have a calendar: one with its scope, or a refresh token', async () => {
+    await dropGoogleGrants('user-1')
+    const { sql: text, params } = dialect.sqlToQuery(joined.mock.calls[1]![0] as SQL)
+    expect(text).toContain(
+      `("accounts"."refresh_token" <> $3 or $4 = any(string_to_array("accounts"."scope", ' ')))`,
+    )
+    expect(params).toEqual(['user-1', 'google', '', OWNED])
+  })
+
   it('answers one grant per Google account, the connection’s token before its sign-in’s', async () => {
-    db.batch.mockResolvedValue([[DROPPED]])
-    db.query.accounts.findMany.mockResolvedValue([
-      { ...signIn, refresh_token: 'rt-sign-in' },
-      { ...signIn, providerAccountId: 'google-2', refresh_token: 'rt-second' },
-    ])
+    answers(
+      [DROPPED],
+      [
+        { ...signIn, refresh_token: 'rt-sign-in' },
+        { ...signIn, providerAccountId: 'google-2', refresh_token: 'rt-second' },
+        { ...signIn, providerAccountId: 'google-3', access_token: 'at-only' },
+      ],
+    )
     expect(await dropGoogleGrants('user-1')).toEqual([
       {
         providerAccountId: 'google-1',
         tokens: [{ token: 'rt-connection' }, { token: 'rt-sign-in' }],
       },
       { providerAccountId: 'google-2', tokens: [{ token: 'rt-second' }] },
+      { providerAccountId: 'google-3', tokens: [{ token: 'at-only', isAccessToken: true }] },
     ])
   })
 
-  it('adds the access token of a sign-in with a grant to end, and leaves a plain sign-in alone', async () => {
-    db.batch.mockResolvedValue([[DROPPED]])
-    db.query.accounts.findMany.mockResolvedValue([
-      { ...signIn, scope: 'openid', access_token: 'at-sign-in' },
-      { ...signIn, scope: 'openid', providerAccountId: 'google-2', access_token: 'at-plain' },
-    ])
+  it('adds the access token of a plain sign-in only to a grant it ends', async () => {
+    answers(
+      [DROPPED],
+      [],
+      [
+        { ...signIn, access_token: 'at-sign-in' },
+        { ...signIn, providerAccountId: 'google-2', access_token: 'at-plain' },
+      ],
+    )
     expect(await dropGoogleGrants('user-1')).toEqual([
       {
         providerAccountId: 'google-1',
         tokens: [{ token: 'rt-connection' }, { token: 'at-sign-in', isAccessToken: true }],
       },
     ])
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['drop'])
   })
 
   it('answers nothing for an empty token, or a connection that had stopped working', async () => {
-    db.batch.mockResolvedValue([[{ ...DROPPED, token: null }]])
-    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: '' }])
+    answers(
+      [{ ...DROPPED, token: null }],
+      [{ ...signIn, providerAccountId: 'google-2', refresh_token: '' }],
+      [{ ...signIn, access_token: 'at-plain' }],
+    )
     expect(await dropGoogleGrants('user-1')).toEqual([])
   })
 })
