@@ -17,7 +17,7 @@ const FIRST_LOAD_TIMEOUT_MS = 60_000
 // a missing one fails here and not on the caller's first-load budget.
 const SETTLE_TIMEOUT_MS = 10_000
 // Set on <html> by `ViewerTimeZoneSync` once its refresh has committed.
-const SETTLED_SELECTOR = 'html[data-tz-sync="settled"]'
+export const SETTLED_SELECTOR = 'html[data-tz-sync="settled"]'
 const PLACEHOLDER_ORIGIN = 'http://localhost'
 
 /**

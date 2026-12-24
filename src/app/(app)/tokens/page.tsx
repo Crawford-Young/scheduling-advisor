@@ -46,6 +46,14 @@ const LEDGER_TYPE_LABELS: Record<LedgerEntry['type'], string> = {
   purchase: 'Purchase',
   usage: 'Cy chat',
   promotion: 'Promotion',
+  refund: 'Refund',
+}
+
+// By the amount's sign: a refund with nothing left to take back is a zero.
+const AMOUNT_CLASS: Readonly<Record<number, string>> = {
+  [-1]: 'text-destructive-text',
+  0: 'text-muted-foreground',
+  1: 'text-success-text',
 }
 
 // Dense data rows (design system: rows h-12, cells px-3); the library's
@@ -204,10 +212,10 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                           <TableCell className={CELL}>{LEDGER_TYPE_LABELS[entry.type]}</TableCell>
                           <TableCell
                             className={`${CELL} text-right font-mono tabular-nums ${
-                              entry.amount >= 0 ? 'text-success-text' : 'text-destructive-text'
+                              AMOUNT_CLASS[Math.sign(entry.amount)]
                             }`}
                           >
-                            {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                            {entry.amount > 0 ? `+${entry.amount}` : entry.amount}
                           </TableCell>
                           <TableCell
                             className={`${CELL} text-muted-foreground text-right font-mono whitespace-nowrap tabular-nums`}

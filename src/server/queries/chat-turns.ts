@@ -151,8 +151,8 @@ export async function readReplayHistory(
 }
 
 /**
- * The newest stored row of the user's own live conversation: its role and
- * when it was stored, never its text. The chat page reads it to tell a reply
+ * The newest stored row of the user's own live conversation: its role
+ * alone, never its text. The chat page reads it to tell a reply
  * still being generated after a reload (cybond-specs#48). Undefined when the
  * conversation has no rows or is not the caller's.
  */
@@ -167,7 +167,7 @@ export async function getNewestTurn(
 // getNewestTurn's read, not yet run: alone, or as a subquery.
 function newestTurnRow(userId: string, conversationId: string) {
   return db
-    .select({ role: messages.role, createdAt: messages.createdAt })
+    .select({ role: messages.role })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
     .where(ownLiveConversation(userId, conversationId))
@@ -197,7 +197,7 @@ export async function getNewestTurnAndBalance(
   const [row] = await db
     .select({
       tokenBalance: tokenBalanceOf(userId),
-      newestTurn: { role: newest.role, createdAt: newest.createdAt },
+      newestTurn: { role: newest.role },
     })
     .from(sql`(select 1) as "one"`)
     .leftJoin(newest, sql`true`)

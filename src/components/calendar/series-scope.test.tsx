@@ -84,6 +84,23 @@ describe('useSeriesScope', () => {
     await waitFor(() => expect(results).toEqual([null]))
   })
 
+  it("the browser's Back answers as Cancel does and stays on the page (#799)", async () => {
+    const user = userEvent.setup()
+    window.history.pushState({}, '', '/before')
+    window.history.pushState({}, '', '/calendar')
+    const { results } = setup({ title: 'Run', action: 'edit' })
+    const before = window.history.length
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    await waitFor(() => expect(window.history.length).toBeGreaterThan(before))
+
+    act(() => window.history.back())
+
+    await waitFor(() => expect(results).toEqual([null]))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(window.location.pathname).toBe('/calendar')
+  })
+
   it('resolves null on Escape and keeps the key from reaching the calendar', async () => {
     const user = userEvent.setup()
     const { results } = setup({ title: 'Run', action: 'move' })

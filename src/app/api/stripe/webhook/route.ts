@@ -10,7 +10,8 @@ import { logger } from '@/lib/logger'
 import { hasEnded } from '@/server/stripe-account'
 import { creditUnlessGone, endIfAccountGone, isAccountGone } from '@/server/stripe-account-gone'
 import { creditTokens } from '@/server/stripe-credit'
-import { renewalPriceIds } from '@/server/stripe-invoice'
+import { invoiceSubscriptionId, renewalPriceIds } from '@/server/stripe-invoice'
+import { takeBackCredit } from '@/server/stripe-refund'
 import { ACCOUNT_GONE, subscriptionUser } from '@/server/stripe-subscription-user'
 
 type CheckoutTier = 'starter' | 'growth' | 'pro'
@@ -96,17 +97,6 @@ async function billedTier(invoice: Stripe.Invoice): Promise<CheckoutTier | undef
   return tiers
     .filter((tier) => tier !== undefined)
     .sort((a, b) => TIER_CREDITS[b] - TIER_CREDITS[a])[0]
-}
-
-// The webhook endpoint's API version decides the payload shape: basil and
-// later carry the subscription under `parent.subscription_details`, older
-// versions at the top level.
-function invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefined {
-  const ref =
-    invoice.parent?.subscription_details?.subscription ??
-    (invoice as { subscription?: string | null }).subscription
-  if (!ref) return undefined
-  return typeof ref === 'string' ? ref : ref.id
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -265,6 +255,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (!linked && !hasEnded(subscription)) {
       await endIfAccountGone({ stripeEventId: event.id, subscriptionId: subscription.id })
     }
+  }
+
+  if (event.type === 'charge.refunded' || event.type === 'charge.dispute.closed') {
+    await takeBackCredit(event)
   }
 
   return NextResponse.json({ received: true })

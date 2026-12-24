@@ -15,6 +15,8 @@ import type {
 } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
+import { isStarterDraft, StarterPrompts } from '@/components/chat/starter-prompts'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { isHiddenSignal, userBubbleText } from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
@@ -58,6 +60,7 @@ function scrollBehavior(): ScrollBehavior {
 // cybond-specs#50: new content is followed only from this close to the end.
 const FOLLOW_THRESHOLD_PX = 80
 const JUMP_TO_LATEST_LABEL = 'Jump to latest message'
+const SEND_LABEL = 'Send'
 // The log takes focus after a jump, so it is a named region.
 const LOG_LABEL = 'Chat messages'
 
@@ -85,7 +88,8 @@ interface RecoveryAction {
 
 /**
  * What the error row says and the one way on it offers: no `action` means
- * Retry, and a null one offers nothing (the unsent text waits in the composer).
+ * Retry, and a null one offers nothing (the unsent text waits in the composer),
+ * or Retry when the refused request was one (`retryRefused`).
  */
 interface ErrorRecovery {
   readonly message: string
@@ -256,9 +260,16 @@ export interface ChatMessagesPanelProps {
   // fully-actionable ✓/✗ cards outside the message loop (history is text-only).
   readonly carriedProposals?: readonly EventProposal[]
   readonly inlineDayPreview?: boolean
+  /** Offers prompts to start from in an empty chat (the popup; /chat has none). */
+  readonly showStarters?: boolean
   readonly inputReplacement?: React.ReactNode
   readonly error?: Error
   readonly onRetry?: () => void
+  /**
+   * The request that failed was a Retry, so no text waits in the composer: a
+   * row that would offer nothing offers Retry again (#898).
+   */
+  readonly retryRefused?: boolean
   /**
    * The error row's reload: ChatSurface's keeps the composer's text across it
    * (#883). Without one, the page simply reloads.
@@ -282,9 +293,11 @@ export function ChatMessagesPanel({
   onEventResolved,
   carriedProposals,
   inlineDayPreview,
+  showStarters = false,
   inputReplacement,
   error,
   onRetry,
+  retryRefused = false,
   onReload = reloadPage,
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
@@ -371,6 +384,15 @@ export function ChatMessagesPanel({
     scrollToLatest()
   }
 
+  // Only fills the composer: a message costs the person tokens, so they send it.
+  function pickStarter(prompt: string): void {
+    setInput(prompt)
+    composerRef.current?.focus()
+  }
+
+  const startersShown =
+    showStarters && !isLoading && inputReplacement === undefined && isStarterDraft(input)
+
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -399,11 +421,12 @@ export function ChatMessagesPanel({
               <p className="text-muted-foreground text-center text-sm">
                 Ask me anything about your schedule.
               </p>
+              {startersShown && <StarterPrompts onPick={pickStarter} />}
             </div>
           )}
           {messages.map((message, index) => {
             if (isCutOffMessage(message)) {
-              // #894: a turn its deadline cut short, replayed after a reload. Only
+              // #894: a turn its deadline cut short, live or after a reload. Only
               // the newest one, with nothing running and no error row, offers Retry.
               const retryable = index === messages.length - 1 && !isLoading && !recovery
               return (
@@ -509,7 +532,7 @@ export function ChatMessagesPanel({
                 <p role="alert" className="text-destructive-text text-sm">
                   {recovery.message}
                 </p>
-                {recovery.action === null ? null : recovery.action?.href ? (
+                {recovery.action === null && !retryRefused ? null : recovery.action?.href ? (
                   // A replaced composer (zero balance) already offers this link; one is enough.
                   inputReplacement === undefined && (
                     <Button asChild variant="ghost" size="sm">
@@ -556,16 +579,18 @@ export function ChatMessagesPanel({
           <div ref={bottomRef} />
         </div>
         {scrolledUp && (
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            aria-label={JUMP_TO_LATEST_LABEL}
-            onClick={jumpToLatest}
-            className="bg-background absolute bottom-3 left-1/2 size-11 -translate-x-1/2 rounded-full shadow-md"
-          >
-            <ArrowDown className="h-4 w-4" aria-hidden />
-          </Button>
+          <IconTooltip label={JUMP_TO_LATEST_LABEL}>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={JUMP_TO_LATEST_LABEL}
+              onClick={jumpToLatest}
+              className="bg-background absolute bottom-3 left-1/2 size-11 -translate-x-1/2 rounded-full shadow-md"
+            >
+              <ArrowDown className="h-4 w-4" aria-hidden />
+            </Button>
+          </IconTooltip>
         )}
       </div>
 
@@ -590,15 +615,17 @@ export function ChatMessagesPanel({
               rows={1}
               className="max-h-32 min-h-11 flex-1 resize-none"
             />
-            <Button
-              type="submit"
-              size="icon"
-              disabled={isLoading || !input.trim()}
-              className="size-11 shrink-0"
-            >
-              <Send className="h-4 w-4" aria-hidden />
-              <span className="sr-only">Send</span>
-            </Button>
+            <IconTooltip label={SEND_LABEL}>
+              <Button
+                type="submit"
+                size="icon"
+                disabled={isLoading || !input.trim()}
+                className="size-11 shrink-0"
+              >
+                <Send className="h-4 w-4" aria-hidden />
+                <span className="sr-only">{SEND_LABEL}</span>
+              </Button>
+            </IconTooltip>
           </div>
           {composerError !== undefined && (
             <p role="alert" className="text-destructive-text mt-1 text-sm">

@@ -14,14 +14,14 @@ export const CUT_OFF_ROLE = 'cut_off'
 /** What the marker row reads in the chat: plain text from our own code. */
 export const CUT_OFF_NOTE = 'Cy was cut off.'
 
-/** A replayed marker's UIMessage metadata. */
+/** A marker's UIMessage metadata, set on a replayed one and on a turn cut live (#897). */
 export interface CutOffMetadata {
   readonly cutOff: true
 }
 
 export const CUT_OFF_METADATA: CutOffMetadata = { cutOff: true }
 
-/** Whether a chat message is a replayed cut-off marker. */
+/** Whether a chat message is a cut-off marker, replayed or live. */
 export function isCutOffMessage(message: { readonly metadata?: unknown }): boolean {
   const { metadata } = message
   return typeof metadata === 'object' && metadata !== null && 'cutOff' in metadata

@@ -17,6 +17,7 @@ export interface FakeSession {
   customer: string | null
   customer_details: { readonly email: string | null } | null
   subscription: string | null
+  payment_intent: string | null
 }
 
 export interface FakeSubscription {
@@ -36,6 +37,14 @@ export interface FakeItems {
     readonly price: { readonly id: string }
     readonly current_period_end: number
   }[]
+}
+
+/** What a payment paid for. Only with `expand` is the invoice itself sent, else its id. */
+interface FakeInvoicePayment {
+  readonly id: string
+  readonly object: 'invoice_payment'
+  readonly payment_intent: string
+  readonly invoice: Readonly<{ id: string } & Record<string, unknown>>
 }
 
 interface FakeCustomer {
@@ -107,6 +116,8 @@ export class FakeStripe {
   readonly sessions: FakeSession[] = []
   /** Oldest first. */
   readonly subscriptions: FakeSubscription[] = []
+  /** Oldest first. */
+  readonly invoicePayments: FakeInvoicePayment[] = []
   /** Every request, in the order it reached the fake. */
   readonly calls: StripeCall[] = []
   pageSize = DEFAULT_PAGE_SIZE
@@ -170,10 +181,20 @@ export class FakeStripe {
       customer: null,
       customer_details: null,
       subscription: null,
+      payment_intent: null,
       ...over,
     }
     this.sessions.push(session)
     return session
+  }
+
+  addInvoicePayment(paymentIntent: string, invoice: FakeInvoicePayment['invoice']): void {
+    this.invoicePayments.push({
+      id: this.nextId('inpay'),
+      object: 'invoice_payment',
+      payment_intent: paymentIntent,
+      invoice,
+    })
   }
 
   /** The person pays on the session's page. False when the page no longer takes a payment. */
@@ -228,6 +249,19 @@ export class FakeStripe {
         ? this.listSubscriptions(call)
         : this.oneSubscription(call, rest[0])
     }
+    if (resource === 'invoice_payments') {
+      const intent = call.params['payment[payment_intent]']
+      return this.page(
+        call,
+        this.invoicePayments
+          .filter((payment) => payment.payment_intent === intent)
+          .map((payment) =>
+            call.params['expand[0]'] === 'data.invoice'
+              ? payment
+              : { ...payment, invoice: payment.invoice.id },
+          ),
+      )
+    }
     if (resource === 'customers') return this.customer(call, rest[0])
     if (resource === 'billing_portal') {
       this.liveCustomer(call.params.customer!)
@@ -246,6 +280,7 @@ export class FakeStripe {
           (s) =>
             (params.status === undefined || s.status === params.status) &&
             (params.subscription === undefined || s.subscription === params.subscription) &&
+            (params.payment_intent === undefined || s.payment_intent === params.payment_intent) &&
             (email === undefined || s.customer_details?.email === email),
         ),
       )

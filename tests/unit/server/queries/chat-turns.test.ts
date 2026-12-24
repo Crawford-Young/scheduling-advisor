@@ -56,7 +56,6 @@ import {
 
 const OWNER = '4a000000-0000-4000-8000-00000000004a'
 const CONVO = '4c000000-0000-4000-8000-00000000004c'
-const SENT = new Date('2026-12-07T20:00:00Z')
 
 function query(arg: unknown): { readonly sql: string; readonly params: unknown[] } {
   return new PgDialect().sqlToQuery(arg as SQL)
@@ -65,15 +64,12 @@ function query(arg: unknown): { readonly sql: string; readonly params: unknown[]
 describe('getNewestTurn (#48)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    chain.limit.mockResolvedValue([{ role: 'user', createdAt: SENT }])
+    chain.limit.mockResolvedValue([{ role: 'user' }])
   })
 
   it('returns the newest row’s role and time', async () => {
-    await expect(getNewestTurn(OWNER, CONVO)).resolves.toEqual({ role: 'user', createdAt: SENT })
-    expect(chain.select).toHaveBeenCalledWith({
-      role: messages.role,
-      createdAt: messages.createdAt,
-    })
+    await expect(getNewestTurn(OWNER, CONVO)).resolves.toEqual({ role: 'user' })
+    expect(chain.select).toHaveBeenCalledWith({ role: messages.role })
     expect(chain.limit).toHaveBeenCalledWith(1)
   })
 
@@ -339,20 +335,18 @@ describe('storeUserTurn (#878)', () => {
 // show the reply beside the balance from before its charge. The read against
 // a real Postgres, and the race: tests/integration/reply-charge.pg.test.ts.
 describe('getNewestTurnAndBalance (#871)', () => {
-  const NEWEST = { role: 'newest.role', createdAt: 'newest.created_at' }
+  const NEWEST = { role: 'newest.role' }
 
   beforeEach(() => {
     vi.clearAllMocks()
     chain.limit.mockReturnValue({ as: chain.as })
     chain.as.mockReturnValue(NEWEST)
-    chain.leftJoin.mockResolvedValue([
-      { tokenBalance: '98', newestTurn: { role: 'assistant', createdAt: SENT } },
-    ])
+    chain.leftJoin.mockResolvedValue([{ tokenBalance: '98', newestTurn: { role: 'assistant' } }])
   })
 
   it('answers the newest turn and the balance', async () => {
     await expect(getNewestTurnAndBalance(OWNER, CONVO)).resolves.toEqual({
-      newestTurn: { role: 'assistant', createdAt: SENT },
+      newestTurn: { role: 'assistant' },
       tokenBalance: 98,
     })
   })
@@ -361,10 +355,7 @@ describe('getNewestTurnAndBalance (#871)', () => {
     await getNewestTurnAndBalance(OWNER, CONVO)
     expect(chain.select).toHaveBeenCalledTimes(2)
     // The newest turn, scoped as getNewestTurn's, as a subquery.
-    expect(chain.select).toHaveBeenNthCalledWith(1, {
-      role: messages.role,
-      createdAt: messages.createdAt,
-    })
+    expect(chain.select).toHaveBeenNthCalledWith(1, { role: messages.role })
     const where = query((chain.where.mock.calls[0] as unknown[])[0])
     expect(where.sql).toBe(
       '("messages"."conversation_id" = $1 and "conversations"."user_id" = $2 and ' +

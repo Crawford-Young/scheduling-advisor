@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 // a hash input with any other name-based id.
 export const STRIPE_LEDGER_ID_NAMESPACE = 'cybond:stripe-webhook-credit:'
 const OBJECT_NAMESPACE = 'cybond:stripe-object-credit:'
+const REFUND_NAMESPACE = 'cybond:stripe-refund:'
 
 const UUID_BYTES = 16
 const VERSION_BYTE = 6
@@ -40,4 +41,9 @@ export function stripeObjectLedgerId(eventType: string, objectId: string): strin
 /** The id older credits carry, from the event id alone. Only read, to find them. */
 export function stripeEventLedgerId(eventId: string): string {
   return nameUuid(STRIPE_LEDGER_ID_NAMESPACE + eventId)
+}
+
+/** The id of the row that takes a credit back, one per credit, whatever took the money. */
+export function stripeRefundLedgerId(creditId: string): string {
+  return nameUuid(REFUND_NAMESPACE + creditId)
 }

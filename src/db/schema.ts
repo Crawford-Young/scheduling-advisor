@@ -228,8 +228,10 @@ export const tokenLedger = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    // A plain text column: 'promotion' (cybond-specs#21) needed no SQL change.
-    type: text('type', { enum: ['monthly_grant', 'purchase', 'usage', 'promotion'] }).notNull(),
+    // A plain text column: a new value needs no SQL change.
+    type: text('type', {
+      enum: ['monthly_grant', 'purchase', 'usage', 'promotion', 'refund'],
+    }).notNull(),
     amount: integer('amount').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },

@@ -6,7 +6,7 @@ import {
   type ActionCardBulk,
   type ActionConfirmOutcome,
 } from '@/components/chat/action-confirm-card'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 
 describe('ActionConfirmCard', () => {
   const baseProps = {
@@ -141,13 +141,13 @@ describe('ActionConfirmCard', () => {
     ).toBeInTheDocument()
   })
 
-  it('gives Confirm and Deny a 40px hit area on their 32px circles, 8px apart', () => {
+  it('gives Confirm and Deny a 44px hit area on their 32px circles, 12px apart', () => {
     render(<ActionConfirmCard {...baseProps} />)
     const confirm = screen.getByRole('button', { name: /^confirm/i })
     const deny = screen.getByRole('button', { name: /^deny/i })
-    expect(confirm).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
-    expect(deny).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
-    expect(confirm.parentElement).toHaveClass('gap-2')
+    expect(confirm).toHaveClass('h-8', 'w-8', ...HIT_AREA_44_CLASS.split(' '))
+    expect(deny).toHaveClass('h-8', 'w-8', ...HIT_AREA_44_CLASS.split(' '))
+    expect(confirm.parentElement).toHaveClass('gap-3')
   })
 
   it.each(['habit', 'goal', 'event', 'activity'] as const)(

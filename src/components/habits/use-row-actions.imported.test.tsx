@@ -45,7 +45,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
 }))
 
 function EventHarness({ event }: { readonly event: EventActionsRow }): React.JSX.Element {
-  const { openEdit, dialogs } = useEventActions({ event })
+  const { openEdit, dialogs } = useEventActions({ event, tracked: false })
   return (
     <main>
       <button type="button" onClick={openEdit}>

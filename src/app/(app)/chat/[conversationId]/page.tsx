@@ -80,11 +80,7 @@ export default async function ChatPage({
   ])
   // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
   // layout shows Cy still replying and re-reads the page until the reply lands.
-  const replyPending = isReplyPending(
-    newestTurn,
-    inFlightConversation === conversationId,
-    new Date(),
-  )
+  const replyPending = isReplyPending(newestTurn, inFlightConversation === conversationId)
   const { seed } = await searchParams
   const prefill = await dayPrefill(seed, conversation.type, initialMessages.length)
 

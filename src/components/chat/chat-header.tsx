@@ -2,10 +2,13 @@
 import * as React from 'react'
 import { ArrowLeft, PanelLeft } from 'lucide-react'
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ModelTierSelect } from '@/components/chat/model-tier-select'
 import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import type { ModelTier } from '@/lib/chat/model-tiers'
+
+const CONVERSATIONS_LABEL = 'Conversations'
 
 export interface ChatHeaderProps {
   readonly title: string | null
@@ -37,19 +40,21 @@ export function ChatHeader({
         <span className="text-xs">Reflections</span>
       </Button>
       {onOpenConversations && (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Conversations"
-          onClick={onOpenConversations}
-          className="size-8 max-md:size-11 xl:hidden"
-        >
-          <PanelLeft className="h-4 w-4" aria-hidden="true" />
-        </Button>
+        <IconTooltip label={CONVERSATIONS_LABEL}>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={CONVERSATIONS_LABEL}
+            onClick={onOpenConversations}
+            className="size-8 max-md:size-11 xl:hidden"
+          >
+            <PanelLeft className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </IconTooltip>
       )}
       <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-4">
-        {/* Hidden where the list button needs its room, as in the popup header. */}
-        <CyAvatar size="sm" className="max-[420px]:hidden" />
+        {/* Hidden below sm, where the list button needs its room, as in the popup header. */}
+        <CyAvatar size="sm" className="max-sm:hidden" />
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>

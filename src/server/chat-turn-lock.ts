@@ -1,7 +1,7 @@
 import { redis } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { errorName } from '@/lib/log-error'
-import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
+import { CHAT_TURN_LOCK_TTL_MS } from '@/lib/chat/reply-pending'
 import { acquireRedisLock, type RedisLock } from '@/server/redis-lock'
 
 // cybond-specs#48: one Cy turn in flight per user. The balance is read before
@@ -13,9 +13,6 @@ import { acquireRedisLock, type RedisLock } from '@/server/redis-lock'
 const KEY_PREFIX = 'chat-turn:'
 // What the stored value holds: the conversation, then the turn's own token.
 const VALUE_SEPARATOR = ':'
-// Past the reply-pending window no turn can still be running, so a lock its
-// release never reached (a function killed mid-turn) frees the user then.
-const TTL_MARGIN_MS = 10_000
 
 const LOCK_NAME = 'chat turn lock'
 
@@ -24,9 +21,6 @@ const LOCK_NAME = 'chat turn lock'
 function logFailure(error: unknown, step: 'read' | 'clear'): void {
   logger.error({ errorName: errorName(error) }, `${LOCK_NAME}: ${step} failed`)
 }
-
-/** How long an unreleased lock lasts: just over the reply-pending window. */
-export const CHAT_TURN_LOCK_TTL_MS = REPLY_PENDING_WINDOW_MS + TTL_MARGIN_MS
 
 /**
  * `held` (this turn may run; `release` ends it, and never throws), `busy`

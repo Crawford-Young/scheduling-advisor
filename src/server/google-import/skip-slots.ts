@@ -1,14 +1,21 @@
 // Google Calendar import (cybond-specs#44): the slots an imported series must
 // never generate into. A plain server-only module, never 'use server' and never
 // client-reachable: it takes the caller's `userId`. Model: docs/agents/google-import.md.
-import { and, eq, exists, gt, inArray, notExists, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, notExists, or, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
 import type { GoogleLinkState } from '@/lib/google-import'
 import { atRuleTime } from '@/lib/google-rrule'
-import { zonedWallClock } from '@/lib/series-generation'
+import { zonedWallClock, type KeptSpan } from '@/lib/series-generation'
 import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
+import {
+  addStarts,
+  allDaySpan,
+  releasedOverrideSlots,
+  releasedRowStarts,
+  type ReleasedRow,
+} from './released-starts'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
@@ -17,7 +24,7 @@ const DEFAULT_SERIES_TIME_ZONE = 'UTC'
 
 /**
  * One master link joined to its series and to one of its `override` or
- * `cancelled` children (or none).
+ * `cancelled` children, or a detached `instance` one (or none).
  */
 export interface SkipSlotRow extends MovedSeries {
   readonly seriesId: string
@@ -95,19 +102,38 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
 }
 
 /**
+ * The fixed rows ended copies of `userId`'s meetings left, already sent: the one
+ * read a sweep or a rule edit hands to `importedSkipSlots` and `importedAllDaySpans`.
+ */
+export async function importedFixedRows(userId: string): Promise<readonly ReleasedRow[]> {
+  return releasedRowStarts(userId, 'fixed')
+}
+
+/**
  * Every imported series of `userId` with the slots Google does not hold: the
  * master's EXDATEs and the original slots of its cancelled and overridden
- * instances (an override's event stands in for its slot), each on Google's
+ * instances (an override's event stands in for its slot, as does the row a
+ * detached `instance` link kept through an adoption, #898), each on Google's
  * rule time (an RDATE occurrence's slot is not one, `foldSkipSlots`), moved by the
  * series' `importOffsetMin` (`foldSkipSlots`). A detached master keeps only
  * the original slots of its children whose row still stands (#482,
- * `foldSkipSlots`); only the master's state is read, never a child's. One
- * query for the whole sweep, keyed by series id; a series with no master link
- * is absent.
+ * `foldSkipSlots`); of the children only an `instance` one's state is read. Two
+ * queries beside `fixedRows` for the whole sweep, keyed by series id; a series with no master link
+ * is absent. What an ended copy of the meeting left behind is added (#900): the
+ * original slots of the overrides it kept, folded as the series' own, and the
+ * starts of its `fixedRows` (`importedFixedRows`; an all-day one is `importedAllDaySpans`'). The sweep
+ * and a rule edit hold each slot's whole day (`skippedDays`). A sync reads its own
+ * (`readReleasedKept`): the fixed rows by day too, so one the person moved to
+ * another of the rule's days leaves Google's own meeting there out (the row
+ * stores no original slot to hold instead), but the overrides' slots by instant,
+ * which differs only where a weekday has a start time of its own.
  */
-export async function importedSkipSlots(userId: string): Promise<Map<string, Set<number>>> {
+export async function importedSkipSlots(
+  userId: string,
+  fixedRows: Promise<readonly ReleasedRow[]>,
+): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
-  const rows = await db
+  const links = db
     .select({
       seriesId: eventSeries.id,
       masterState: googleEventLinks.state,
@@ -135,11 +161,47 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
         eq(child.userId, googleEventLinks.userId),
         eq(child.calendarId, googleEventLinks.calendarId),
         eq(child.recurringEventId, googleEventLinks.googleEventId),
-        inArray(child.kind, ['override', 'cancelled']),
+        or(
+          inArray(child.kind, ['override', 'cancelled']),
+          and(eq(child.kind, 'instance'), eq(child.state, 'detached')),
+        ),
       ),
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
-  return foldSkipSlots(rows)
+  const [rows, fixed, overrides] = await Promise.all([
+    links,
+    fixedRows,
+    releasedOverrideSlots(userId),
+  ])
+  // Read on the new series' own rule and offset, as its own overrides' slots are.
+  const masters = new Map(rows.map((row) => [row.seriesId, row]))
+  const ended = overrides.flatMap(({ seriesId, ...slot }): SkipSlotRow[] => {
+    const master = seriesId === null ? undefined : masters.get(seriesId)
+    return master ? [{ ...master, ...slot }] : []
+  })
+  const slots = foldSkipSlots([...rows, ...ended])
+  addStarts(
+    slots,
+    fixed.filter((row) => allDaySpan(row) === null),
+  )
+  return slots
+}
+
+/**
+ * By imported series id, the spans of the all-day ones of the `fixedRows` an ended copy of its
+ * meeting left behind (#898), for the sweep and a rule edit: a slot inside one
+ * gets no occurrence, one outside does, though it is on the same local day.
+ */
+export async function importedAllDaySpans(
+  fixedRows: Promise<readonly ReleasedRow[]>,
+): Promise<Map<string, KeptSpan[]>> {
+  const spans = new Map<string, KeptSpan[]>()
+  for (const row of await fixedRows) {
+    const span = allDaySpan(row)
+    if (row.seriesId === null || span === null) continue
+    spans.set(row.seriesId, [...(spans.get(row.seriesId) ?? []), span])
+  }
+  return spans
 }
 
 /**
@@ -151,11 +213,13 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
  * beside it from every later generation. Each holds its own instant, never
  * its day (as Google, which shows the rule's own instance on that day when the
  * row stands at another time), whatever its status. Every join is on id AND
- * user_id, the master's in its own calendar.
+ * user_id, the master's in its own calendar. The rows an ended copy of the
+ * meeting left behind are added (#900), by instant too; its kept overrides'
+ * original slots are `importedSkipSlots`'.
  */
 export async function keptInstanceStarts(userId: string): Promise<Map<string, Set<number>>> {
   const master = alias(googleEventLinks, 'master')
-  const rows = await db
+  const instances = db
     .select({ seriesId: master.seriesId, startAt: events.startAt })
     .from(googleEventLinks)
     .innerJoin(
@@ -173,12 +237,8 @@ export async function keptInstanceStarts(userId: string): Promise<Map<string, Se
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'instance')))
   const starts = new Map<string, Set<number>>()
-  for (const row of rows) {
-    if (row.seriesId === null || row.startAt === null) continue
-    const set = starts.get(row.seriesId) ?? new Set<number>()
-    set.add(row.startAt.getTime())
-    starts.set(row.seriesId, set)
-  }
+  for (const rows of await Promise.all([instances, releasedRowStarts(userId)]))
+    addStarts(starts, rows)
   return starts
 }
 

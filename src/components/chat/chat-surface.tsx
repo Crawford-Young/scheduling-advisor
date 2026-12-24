@@ -10,7 +10,7 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { isRecordOnlySignal } from '@/lib/chat/card-signal'
-import { CUT_OFF_METADATA, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
+import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
@@ -83,6 +83,8 @@ export interface ChatSurfaceProps {
   // actionable cards below the (text-only) message history.
   readonly carriedProposals?: readonly EventProposal[]
   readonly inlineDayPreview?: boolean
+  /** Offers starter prompts in an empty chat opened without a prefill (the popup). */
+  readonly showStarters?: boolean
   // Fired with the auto-generated title so the host header can show it at once
   // instead of "Untitled" (the title otherwise only arrives on the next load).
   readonly onTitleGenerated?: (title: string) => void
@@ -106,6 +108,7 @@ export function ChatSurface({
   onEnsureConversation,
   carriedProposals,
   inlineDayPreview,
+  showStarters = false,
   onTitleGenerated,
   signupDeal,
   awaitingReply = false,
@@ -174,28 +177,40 @@ export function ChatSurface({
   const turnRef = React.useRef(false)
   const [turnOpen, setTurnOpen] = React.useState(false)
   const [lineDropped, setLineDropped] = React.useState(false)
+  // The newest send of ours is a Retry: its question is stored, so a refusal
+  // hands nothing back to the composer (#898).
+  const [isRetry, setIsRetry] = React.useState(false)
+  // The id of the marker left by a turn cut while this page sent or awaited it,
+  // so it is announced (#897). The next send clears it: one that is refused
+  // leaves the marker last again, and it would be read out twice.
+  const [liveCutId, setLiveCutId] = React.useState<string | null>(null)
   // The newest send of ours, settled or not: a card line sent after the surface
   // unmounts goes once it has settled.
   const lastSendRef = React.useRef<Promise<void>>(Promise.resolve())
   // The error the newest send ended with, if any: what a card line answering
   // after unmount reads in place of the error row.
   const lastErrorRef = React.useRef<Error | undefined>(undefined)
-  const runTurn = React.useCallback((turn: () => Promise<void>): Promise<void> => {
-    turnRef.current = true
-    lastErrorRef.current = undefined
-    setTurnOpen(true)
-    setLineDropped(false)
-    const run = (async (): Promise<void> => {
-      try {
-        await turn()
-      } finally {
-        turnRef.current = false
-        setTurnOpen(false)
-      }
-    })()
-    lastSendRef.current = run
-    return run
-  }, [])
+  const runTurn = React.useCallback(
+    (turn: () => Promise<void>, retrying = false): Promise<void> => {
+      turnRef.current = true
+      lastErrorRef.current = undefined
+      setTurnOpen(true)
+      setIsRetry(retrying)
+      setLiveCutId(null)
+      setLineDropped(false)
+      const run = (async (): Promise<void> => {
+        try {
+          await turn()
+        } finally {
+          turnRef.current = false
+          setTurnOpen(false)
+        }
+      })()
+      lastSendRef.current = run
+      return run
+    },
+    [],
+  )
 
   // The id of the last message when a reply was refused. A refusal ends the
   // stream normally (no useChat error) and its reply is often empty, so the
@@ -207,57 +222,72 @@ export function ChatSurface({
   // for a card line. Null itself for a Retry, whose user turn is stored already.
   const unsentRef = React.useRef<{ readonly composerText: string | null } | null>(null)
 
-  const { messages, sendMessage, regenerate, setMessages, status, error } = useChat<UIMessage>({
-    transport,
-    messages: replayedMessages,
-    // A uuid per message, so a sent turn's id is one the route can store (#885).
-    generateId: () => crypto.randomUUID(),
-    // #48 review: a 409 stored nothing, so the send's user turn leaves the
-    // screen and its text goes back in the composer (unless something newer
-    // was typed), to send again once the turn in flight ends. A connection
-    // lost before any reply streamed may or may not have stored it: the turn
-    // stays and the error row offers a reload, but the text comes back too.
-    onError: (err) => {
-      lastErrorRef.current = err
-      const sent = unsentRef.current
-      unsentRef.current = null
-      if (sent === null) return
-      const conflict = isConflict(err)
-      if (!conflict && !isConnectionLost(err)) return
-      if (conflict) {
-        setMessages((current) => (current.at(-1)?.role === 'user' ? current.slice(0, -1) : current))
-      }
-      const text = sent.composerText
-      if (text !== null) setInput((current) => (current === '' ? text : current))
-    },
-    onFinish: async ({ messages: finished, finishReason, isError }) => {
-      const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
-      // A 409 stored and charged nothing: no reply of its own to drop (onError
-      // has taken its turn off, so the last reply is an earlier one) and no new
-      // balance to read.
-      const conflict = isError && isConflict(lastErrorRef.current)
-      let kept = finished
-      if ((isError && !conflict) || refusedNow) {
-        // The server stores neither a failed turn (#335) nor a refused one, so
-        // drop any partial text that streamed before it; Retry then resends the
-        // same user turn. A failure shows useChat's own error row.
-        if (finished.at(-1)?.role === 'assistant') {
-          kept = finished.slice(0, -1)
-          setMessages(kept)
+  const { messages, sendMessage, regenerate, setMessages, status, error, clearError } =
+    useChat<UIMessage>({
+      transport,
+      messages: replayedMessages,
+      // A uuid per message, so a sent turn's id is one the route can store (#885).
+      generateId: () => crypto.randomUUID(),
+      // #48 review: a 409 stored nothing, so the send's user turn leaves the
+      // screen and its text goes back in the composer (unless something newer
+      // was typed), to send again once the turn in flight ends. A connection
+      // lost before any reply streamed may or may not have stored it: the turn
+      // stays and the error row offers a reload, but the text comes back too.
+      onError: (err) => {
+        lastErrorRef.current = err
+        const sent = unsentRef.current
+        unsentRef.current = null
+        if (sent === null) return
+        const conflict = isConflict(err)
+        if (!conflict && !isConnectionLost(err)) return
+        if (conflict) {
+          setMessages((current) =>
+            current.at(-1)?.role === 'user' ? current.slice(0, -1) : current,
+          )
         }
-      }
-      setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)
-      if (conflict) return
-      try {
-        const balance = await getTokenBalanceAction()
-        setTokenBalance(balance)
-        window.dispatchEvent(new CustomEvent('token-balance-changed'))
-      } catch (error) {
-        // Non-fatal, a stale balance is fine; an ended session is said once.
-        noticeActionError(error)
-      }
-    },
-  })
+        const text = sent.composerText
+        if (text !== null) setInput((current) => (current === '' ? text : current))
+      },
+      onFinish: async ({ messages: finished, finishReason, isError }) => {
+        const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
+        // A 409 stored and charged nothing: no reply of its own to drop (onError
+        // has taken its turn off, so the last reply is an earlier one) and no new
+        // balance to read.
+        const conflict = isError && isConflict(lastErrorRef.current)
+        let kept = finished
+        if ((isError && !conflict) || refusedNow) {
+          // The server stores neither a failed turn (#335) nor a refused one, so
+          // drop any partial text that streamed before it; Retry then resends the
+          // same user turn. A failure shows useChat's own error row.
+          const last = finished.at(-1)
+          if (last?.role === 'assistant') {
+            kept = finished.slice(0, -1)
+            // #897: a turn its deadline cut shows the row a reload would show,
+            // in place of the error row.
+            const cut = isError && isCutOffMessage(last)
+            if (cut) {
+              kept = [
+                ...kept,
+                { id: last.id, role: 'assistant', parts: [], metadata: CUT_OFF_METADATA },
+              ]
+              setLiveCutId(last.id)
+            }
+            setMessages(kept)
+            if (cut) clearError()
+          }
+        }
+        setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)
+        if (conflict) return
+        try {
+          const balance = await getTokenBalanceAction()
+          setTokenBalance(balance)
+          window.dispatchEvent(new CustomEvent('token-balance-changed'))
+        } catch (error) {
+          // Non-fatal, a stale balance is fine; an ended session is said once.
+          noticeActionError(error)
+        }
+      },
+    })
 
   // Once the reply streams, the route has the user turn: a later error hands
   // nothing back to the composer.
@@ -274,7 +304,10 @@ export function ChatSurface({
   // and the same page re-read brought the new balance: the composer takes it,
   // and the token chip is told to re-read its own. A turn that ended refused or
   // failed stored no reply, so the history still ends on the user's question:
-  // it gets the error row with Retry, as on the page that sent it (#883).
+  // it gets the error row with Retry, as on the page that sent it (#883). So
+  // does one that ends on the cut-off marker it began with: the turn awaited was
+  // a Retry that stored nothing (#898). A wait only ever begins at mount.
+  const [firstAwaitedId] = React.useState(replayedMessages.at(-1)?.id)
   const wasAwaitingRef = React.useRef(awaitingReply)
   // Still true in the render where the wait ends, until the outcome below is in.
   const [awaitUnsettled, setAwaitUnsettled] = React.useState(awaitingReply)
@@ -288,10 +321,13 @@ export function ChatSurface({
     const last = replayedMessages.at(-1)
     // A recorded card line gets no reply by design (cybond-specs#52).
     const unanswered = last?.role === 'user' && !isRecordOnlySignal(extractText(last.parts))
-    setRefusedAfterId(unanswered ? last.id : null)
+    const cut = last !== undefined && isCutOffMessage(last)
+    const retryFailed = cut && last.id === firstAwaitedId
+    if (cut && !retryFailed) setLiveCutId(last.id)
+    setRefusedAfterId(unanswered || retryFailed ? last.id : null)
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
-  }, [awaitingReply, replayedMessages, setMessages, initialTokenBalance])
+  }, [awaitingReply, replayedMessages, firstAwaitedId, setMessages, initialTokenBalance])
   const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 
   // cybond-specs#50: card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM])
@@ -394,7 +430,7 @@ export function ChatSurface({
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
     unsentRef.current = null
-    void runTurn(() => regenerate()).catch(reportError)
+    void runTurn(() => regenerate(), true).catch(reportError)
   }, [regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
@@ -488,7 +524,7 @@ export function ChatSurface({
   }
 
   const zeroBalanceCta = (
-    <div className="border-border bg-background flex flex-col items-center gap-3 border-t p-6 text-center">
+    <div className="border-border flex flex-col items-center gap-3 border-t p-6 text-center">
       <h2 className="text-foreground text-sm font-semibold">You&apos;re out of tokens</h2>
       <p className="text-muted-foreground max-w-sm text-sm">
         Cy plans your schedule, reschedules what slipped, and reflects on your day with you. Top up
@@ -509,26 +545,34 @@ export function ChatSurface({
   )
 
   return (
-    <ChatMessagesPanel
-      messages={messages}
-      input={input}
-      setInput={setInput}
-      handleSubmit={submit}
-      isLoading={isLoading || isSending}
-      loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
-      composerError={startFailed ? START_FAILED_NOTE : undefined}
-      notice={lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? waitingNote : undefined}
-      append={append}
-      onScheduleUpdate={onScheduleUpdate}
-      onItemConfirmed={onItemConfirmed}
-      onEventProposed={onEventProposed}
-      onEventResolved={onEventResolved}
-      carriedProposals={carriedProposals}
-      inlineDayPreview={inlineDayPreview}
-      inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
-      error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
-      onRetry={retry}
-      onReload={reloadKeepingDraft}
-    />
+    <>
+      {/* The error row this replaces was an alert; mounted empty so its text is read out. */}
+      <span role="status" className="sr-only">
+        {cutOff && lastMessage.id === liveCutId ? CUT_OFF_NOTE : ''}
+      </span>
+      <ChatMessagesPanel
+        messages={messages}
+        input={input}
+        setInput={setInput}
+        handleSubmit={submit}
+        isLoading={isLoading || isSending}
+        loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
+        composerError={startFailed ? START_FAILED_NOTE : undefined}
+        notice={lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? waitingNote : undefined}
+        append={append}
+        onScheduleUpdate={onScheduleUpdate}
+        onItemConfirmed={onItemConfirmed}
+        onEventProposed={onEventProposed}
+        onEventResolved={onEventResolved}
+        carriedProposals={carriedProposals}
+        inlineDayPreview={inlineDayPreview}
+        showStarters={showStarters && prefill === undefined}
+        inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
+        error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
+        onRetry={retry}
+        retryRefused={isRetry}
+        onReload={reloadKeepingDraft}
+      />
+    </>
   )
 }
