@@ -537,6 +537,19 @@ describe('session progression on Postgres', () => {
     expect(await templateOf(seriesId)).toEqual(details())
   })
 
+  it('a check-in corrected to no amounts takes its step back also once its cap has moved', async () => {
+    const { seriesId, ids } = await seed()
+    // Held to one step above the week before it, a session that is gone by the correction.
+    const earlier = await addRow(seriesId, startOf(-3), details({ plank: 29 }))
+    await save(ids[0]!, [plankDone(30)])
+    expect(plankIn(await templateOf(seriesId))).toBe(31)
+    await db.delete(events).where(eq(events.id, earlier))
+
+    await save(ids[0]!, DONE)
+
+    expect(plankIn(await templateOf(seriesId))).toBe(30)
+  })
+
   it('a correction made weeks later finds the step the first save made', async () => {
     const { seriesId, ids } = await seed()
     // Held to one step above the week before it: 29 + 2.

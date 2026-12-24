@@ -293,8 +293,8 @@ function movedItems(
         const isTheirs = sameItem(item, current)
         const wasMoved = wasRecorded && !sameItem(reached[at]!, item)
         const isWhereItLed = wasMoved && sameItem(reached[at]!, current)
-        // With no amounts there is nothing to go by: only this check-in's own step goes back.
-        if (!isWhereItLed && !hasAmounts(item, resultOf(after, item.id))) return []
+        // With no amounts there is nothing to go by: only a step of its own can go back.
+        if (!wasMoved && !hasAmounts(item, resultOf(after, item.id))) return []
         const mayMove = current.edited
           ? // Set by hand since this check-in moved it: it stands.
             isTheirs && !wasMoved
