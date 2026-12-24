@@ -149,7 +149,7 @@ function allOf(...conditions: readonly (SQL | undefined)[]): SQL {
   return condition
 }
 
-/** `condition`, and every one of `held` too when a save sends sharing (`sharingOpensAsRead`). */
+/** `condition`, and every one of `held` too, when a save sends sharing. */
 export function whileHeld(condition: SQL, held: readonly SQL[]): SQL {
   return held.length === 0 ? condition : allOf(condition, ...held)
 }
@@ -170,7 +170,7 @@ interface OccurrenceChange extends CarriedChange {
   readonly tracked?: boolean
   readonly fills: SaveFills
   readonly zone: string
-  /** What must still hold of the series row for the sharing sent (`sharingOpensAsRead`). */
+  /** What must still hold of the series row for the sharing sent, opened or closed. */
   readonly sharingHeld: readonly SQL[]
 }
 
@@ -595,6 +595,25 @@ function sharingStaysClosed(
       .filter(({ id, shared }) => !shared && wasUnshared.has(id) && !kept.includes(id))
       .map(({ id }) => sql`not ${blockShared(eventSeries.details, id)}`),
   ]
+}
+
+/**
+ * `sharingStaysClosed` for the weekdays a save `sent`: one whose own list holds a
+ * block sent closed, or that is sent without a list, needs the lists as `read`.
+ */
+function variantsStayClosed(
+  read: SeriesRow,
+  sent: readonly SentDayVariant[] | undefined,
+  changed: UpdateSeries['dayVariantsSharedChanged'],
+): SQL[] {
+  const closes = sent?.some(({ weekday, details, keepDetails }) => {
+    if (keepDetails) return false
+    if (details === undefined) return true
+    const ids = changed && (changed.find((day) => day.weekday === weekday)?.ids ?? [])
+    const kept = keptBlockIds(details, ids)
+    return details.some(({ id, shared }) => !shared && !kept.includes(id))
+  })
+  return closes ? [eq(eventSeries.dayVariants, read.dayVariants)] : []
 }
 
 /**
@@ -1795,7 +1814,8 @@ async function editRule(
  * those are held as well (`textAsRead`, #898). A fixed, reminder or tracked
  * carry, or a changed level or location or description share, reads neither and
  * lands beside such an edit. Sharing sent is written only while `sharingHeld`
- * holds, so a series made stricter since the read stays so.
+ * holds, so a series made stricter since the read stays so, and one opened since
+ * is not left open by a save that sends it closed.
  */
 async function carryToOccurrences(
   userId: string,
@@ -2144,6 +2164,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     const sharingHeld = [
       ...sharingOpensAsRead(current, sentSharing, detailsSharedChanged),
       ...sharingStaysClosed(current, sentSharing, detailsSharedChanged),
+      // Changed ones are written only over those read (`ruleAsRead`).
+      ...(variantsChanged
+        ? []
+        : variantsStayClosed(current, fields.dayVariants, dayVariantsSharedChanged)),
     ]
     if (
       fixedChanged ||
