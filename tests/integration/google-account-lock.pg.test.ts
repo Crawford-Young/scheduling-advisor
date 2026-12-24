@@ -322,13 +322,34 @@ describe('a revoke that timed out', () => {
 })
 
 describe('while Redis is down', () => {
-  it('sends no revoke, says so, and still lets anyone connect', async () => {
+  it('sends no revoke, says so, and connects nobody until it is back', async () => {
     await connect(ONE, 'one')
     world.redisDown = true
     expect(await disconnect(ONE)).toEqual({ leftAtGoogle: true, unfinished: null })
     expect(revokes).toBe(0)
     expect(await getConnection(ONE, 'google')).toBeNull()
-    expect(await connect(TWO, 'two')).toBe('/calendar')
+    expect(await connect(TWO, 'two')).toBe('busy')
+    expect(await getConnection(TWO, 'google')).toBeNull()
+    world.redisDown = false
+    expect(await connect(TWO, 'two-again')).toBe('/calendar')
+    await expectNobodyBroken()
+  })
+
+  it('refuses a connect while a revoke that took the lock before is still at Google', async () => {
+    await connect(ONE, 'one')
+    const arrived = deferred()
+    const finish = deferred()
+    onRevoke = async () => {
+      arrived.resolve()
+      await finish.promise
+      return revokeNow()
+    }
+    const leaving = disconnect(ONE)
+    await arrived.promise
+    world.redisDown = true
+    expect(await connect(TWO, 'two')).toBe('busy')
+    finish.resolve()
+    await leaving
     await expectNobodyBroken()
   })
 })

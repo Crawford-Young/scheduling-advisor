@@ -6,11 +6,19 @@ import 'server-only'
 
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import { withDeadline } from '@/lib/with-deadline'
 import { endStoredGrant, type GrantEnd } from '@/server/connections/google-revoke'
 import { readGoogleGrants, type RevocableGrant } from '@/server/connections/store'
 
 const STILL_AT_GOOGLE =
   "Google may still list Cybond. To remove it, open your Google Account's third-party access."
+
+/**
+ * The person waits for this, and the page allows the whole deletion 60 s, half of which
+ * billing may have used (`BILLING_TIMEOUT_MS`). Room for a revoke that takes Google its
+ * full ten seconds, after a wait for the account's lock.
+ */
+export const GOOGLE_REVOKE_LIMIT_MS = 15_000
 
 /** The account is gone by now, so nothing may be thrown. */
 async function end(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
@@ -35,7 +43,13 @@ export async function prepareGoogleRevoke(
 ): Promise<() => Promise<string | undefined>> {
   const grants = await readGoogleGrants(userId)
   return async () => {
-    const ends = await Promise.all(grants.map((grant) => end(userId, grant)))
-    return ends.includes('left') ? STILL_AT_GOOGLE : undefined
+    const ending = Promise.all(grants.map((grant) => end(userId, grant)))
+    try {
+      const ends = await withDeadline(ending, GOOGLE_REVOKE_LIMIT_MS, 'Google took too long')
+      return ends.includes('left') ? STILL_AT_GOOGLE : undefined
+    } catch {
+      logger.warn({ userId }, 'Google took too long: a grant may be left')
+      return STILL_AT_GOOGLE
+    }
   }
 }

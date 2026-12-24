@@ -18,12 +18,20 @@ vi.mock('./google-account-lock', async (importOriginal) => ({
 import { logger } from '@/lib/logger'
 import { encryptToken } from '@/lib/token-crypto'
 import { endStoredGrant, returnGrant } from './google-revoke'
+import type { GrantToken, RevocableGrant } from './store'
 
 // Google's tokens hold characters a form body has to escape.
 const TOKEN = '1//refresh+token/plain='
 const send = vi.fn()
-const refused = { providerAccountId: 'google-1', token: TOKEN }
-const forgotten = { providerAccountId: 'google-1', token: encryptToken(TOKEN) }
+const grantOf = (...tokens: GrantToken[]): RevocableGrant => ({
+  providerAccountId: 'google-1',
+  tokens,
+})
+const refused = grantOf({ token: TOKEN })
+const forgotten = grantOf({ token: encryptToken(TOKEN) })
+const UNREADABLE = { token: 'v1:AAAA:AAAA:AAAA' }
+/** What Google says of a token it does not know, or no longer does. */
+const gone = () => Response.json({ error: 'invalid_token' }, { status: 400 })
 const { isGoogleAccountHeld, isGoogleCalendarInUse, markGoogleAccountEnded } = store
 const release = vi.fn()
 const logged = (): string => JSON.stringify(vi.mocked(logger.error).mock.calls)
@@ -134,8 +142,8 @@ describe('endStoredGrant', () => {
   })
 
   it('leaves one whose token cannot be read', async () => {
-    expect(await endStoredGrant('user-1', { ...refused, token: 'v1:AAAA:AAAA:AAAA' })).toBe('left')
-    expect(lockGoogleAccount).not.toHaveBeenCalled()
+    expect(await endStoredGrant('user-1', grantOf(UNREADABLE))).toBe('left')
+    expect(send).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(
       { event: 'google_revoke_failed', userId: 'user-1', errorName: 'TokenDecryptError' },
       'Google token not revoked',
@@ -177,7 +185,7 @@ describe('endStoredGrant', () => {
   })
 
   it('counts a grant that was already gone as ended, logs nothing and marks nobody', async () => {
-    send.mockResolvedValue(Response.json({ error: 'invalid_token' }, { status: 400 }))
+    send.mockResolvedValue(gone())
     expect(await endStoredGrant('user-1', forgotten)).toBe('ended')
     expect(logger.error).not.toHaveBeenCalled()
     expect(markGoogleAccountEnded).not.toHaveBeenCalled()
@@ -185,10 +193,69 @@ describe('endStoredGrant', () => {
   })
 
   it('says one may be left when an access token had run out: the grant outlives it', async () => {
-    send.mockResolvedValue(Response.json({ error: 'invalid_token' }, { status: 400 }))
-    expect(await endStoredGrant('user-1', { ...forgotten, isAccessToken: true })).toBe('left')
+    send.mockResolvedValue(gone())
+    const accessToken = { token: encryptToken(TOKEN), isAccessToken: true } as const
+    expect(await endStoredGrant('user-1', grantOf(accessToken))).toBe('left')
     expect(markGoogleAccountEnded).not.toHaveBeenCalled()
     expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  describe('with more than one token', () => {
+    const FIRST = { token: encryptToken('first') }
+    const SECOND = { token: encryptToken('second') }
+    const ACCESS = { token: encryptToken('access'), isAccessToken: true } as const
+    const sentTokens = (): (string | null)[] =>
+      send.mock.calls.map(([, init]) =>
+        ((init as RequestInit).body as URLSearchParams).get('token'),
+      )
+
+    it.each([
+      ['takes the first that works', [FIRST, SECOND], [], 'ended', ['first']],
+      [
+        'goes on past one that stopped working',
+        [FIRST, SECOND],
+        [gone],
+        'ended',
+        ['first', 'second'],
+      ],
+      ['goes on to an access token', [FIRST, ACCESS], [gone], 'ended', ['first', 'access']],
+      ['goes on past one that cannot be read', [UNREADABLE, SECOND], [], 'ended', ['second']],
+      [
+        'counts one whose tokens all stopped as over',
+        [FIRST, ACCESS],
+        [gone, gone],
+        'ended',
+        ['first', 'access'],
+      ],
+      [
+        'leaves one while a token it cannot read may work',
+        [UNREADABLE, SECOND],
+        [gone],
+        'left',
+        ['second'],
+      ],
+    ])('%s', async (_case, tokens, answers, end, tried) => {
+      for (const answer of answers) send.mockResolvedValueOnce(answer())
+      expect(await endStoredGrant('user-1', grantOf(...tokens))).toBe(end)
+      expect(sentTokens()).toEqual(tried)
+      expect(release).toHaveBeenCalledOnce()
+    })
+
+    it('goes on past one Google refuses, and leaves the grant if none works', async () => {
+      send.mockResolvedValueOnce(new Response(null, { status: 400 })).mockResolvedValueOnce(gone())
+      expect(await endStoredGrant('user-1', grantOf(FIRST, SECOND))).toBe('left')
+      expect(sentTokens()).toEqual(['first', 'second'])
+    })
+
+    it('stops at an answer that is not clear, with one limit for them all', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout')
+      send.mockResolvedValueOnce(gone()).mockResolvedValueOnce(new Response(null, { status: 503 }))
+      expect(await endStoredGrant('user-1', grantOf(FIRST, SECOND, ACCESS))).toBe('left')
+      expect(sentTokens()).toEqual(['first', 'second'])
+      expect(timeout).toHaveBeenCalledOnce()
+      expect(release).not.toHaveBeenCalled()
+      timeout.mockRestore()
+    })
   })
 
   it.each([

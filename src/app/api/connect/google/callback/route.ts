@@ -71,14 +71,15 @@ async function refuse(
  * Stores a grant: null once it is, or why not. Never throws: a failure here has a
  * person waiting on it. No revoke of the same Google account may overlap, so it
  * holds the account's lock, and first asks Google whether one ended this grant
- * before the lock was taken. With Redis down it goes on: revokes are skipped then.
+ * before the lock was taken. Without the lock nothing is stored: with Redis down too,
+ * a revoke that took it before may still be under way.
  */
 async function storeGrant(
   userId: string,
   grant: GoogleGrant,
 ): Promise<GoogleConnectRefusal | null> {
   const lock = await lockGoogleAccount(grant.providerAccountId)
-  if (lock.status === 'busy') return 'busy'
+  if (lock.status !== 'held') return 'busy'
   try {
     if (!(await isGrantLive(grant.refreshToken))) return 'not-saved'
     if (await saveConnection({ userId, provider: PROVIDER, ...grant })) return null
@@ -89,7 +90,7 @@ async function storeGrant(
     logger.error({ err, userId }, 'A Google calendar connection was not saved')
     return 'not-saved'
   } finally {
-    if (lock.status === 'held') await lock.release()
+    await lock.release()
   }
 }
 
@@ -124,5 +125,5 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const refused = await storeGrant(userId, outcome.grant)
   if (refused === null) return finish(ticket.returnTo)
   const { providerAccountId, refreshToken: token } = outcome.grant
-  return refuse(userId, refused, { providerAccountId, token })
+  return refuse(userId, refused, { providerAccountId, tokens: [{ token }] })
 }

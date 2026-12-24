@@ -163,7 +163,7 @@ export async function exchangeGoogleCode(args: GoogleExchangeArgs): Promise<Goog
   if (providerAccountId === null) return failed('id-token', status)
   if (refresh_token === undefined || !hasCalendarScopes(scope)) {
     const token = refresh_token ?? access_token
-    return { refused: 'no-access', unwanted: { providerAccountId, token } }
+    return { refused: 'no-access', unwanted: { providerAccountId, tokens: [{ token }] } }
   }
   return {
     grant: {

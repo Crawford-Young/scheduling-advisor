@@ -88,7 +88,7 @@ function asRead(connection: Connection | null): ReadConnection {
 async function forget(userId: string): Promise<string[]> {
   const grants = await dropGoogleGrants(userId)
   await forgetGoogleConnection(userId)
-  return grants.map(({ token }) => decryptToken(token))
+  return grants.flatMap(({ tokens }) => tokens.map(({ token }) => decryptToken(token)))
 }
 
 beforeAll(async () => {

@@ -7,16 +7,16 @@ const { endStoredGrant, readGoogleGrants } = vi.hoisted(() => ({
 }))
 vi.mock('@/server/connections/google-revoke', () => ({ endStoredGrant }))
 vi.mock('@/server/connections/store', () => ({ readGoogleGrants }))
-const { error } = vi.hoisted(() => ({ error: vi.fn() }))
-vi.mock('@/lib/logger', () => ({ logger: { error } }))
+const { error, warn } = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { error, warn } }))
 
-import { prepareGoogleRevoke } from '@/server/account-delete/google'
+import { GOOGLE_REVOKE_LIMIT_MS, prepareGoogleRevoke } from '@/server/account-delete/google'
 
 const USER = 'user-1'
 const NOTICE =
   "Google may still list Cybond. To remove it, open your Google Account's third-party access."
-const CALENDAR = { providerAccountId: 'google-1', token: 'stored-1' }
-const SIGN_IN_ONLY = { providerAccountId: 'google-2', token: 'stored-2' }
+const CALENDAR = { providerAccountId: 'google-1', tokens: [{ token: 'stored-1' }] }
+const SIGN_IN_ONLY = { providerAccountId: 'google-2', tokens: [{ token: 'stored-2' }] }
 
 /** Both halves in a row, as around the deletion. */
 async function endGoogleAccess(): Promise<string | undefined> {
@@ -59,6 +59,18 @@ describe('prepareGoogleRevoke', () => {
       { userId: USER, errorName: 'TypeError' },
       expect.any(String),
     )
+  })
+
+  // Billing may have used half of the page's 60 s before this.
+  it('gives up in time, and says it may be left', async () => {
+    vi.useFakeTimers()
+    readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
+    endStoredGrant.mockReturnValueOnce(new Promise(() => undefined))
+    const ending = endGoogleAccess()
+    await vi.advanceTimersByTimeAsync(GOOGLE_REVOKE_LIMIT_MS)
+    await expect(ending).resolves.toBe(NOTICE)
+    expect(warn).toHaveBeenCalledOnce()
+    vi.useRealTimers()
   })
 
   it('asks nothing and says nothing with no grant', async () => {

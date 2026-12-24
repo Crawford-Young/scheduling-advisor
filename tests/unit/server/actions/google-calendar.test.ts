@@ -70,7 +70,7 @@ const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS_READ = 'https://www.googleapis.com/auth/calendar.events.readonly'
 /** What the store answers for the grants it let go. */
 const forgot = (tokens: readonly string[]) =>
-  tokens.map((token, i) => ({ providerAccountId: `google-${i}`, token }))
+  tokens.map((token, i) => ({ providerAccountId: `google-${i}`, tokens: [{ token }] }))
 const LIST_READ = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
 
 describe('google-calendar actions', () => {

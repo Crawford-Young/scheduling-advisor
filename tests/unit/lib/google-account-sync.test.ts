@@ -143,7 +143,7 @@ describe('syncGoogleAccount', () => {
     it.each([
       [
         'ends the grant of the connection it replaced',
-        { providerAccountId: 'g-2', token: 'v1' },
+        { providerAccountId: 'g-2', tokens: [{ token: 'v1' }] },
         1,
       ],
       ['ends nothing when it replaced none', null, 0],

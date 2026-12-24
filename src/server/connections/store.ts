@@ -356,48 +356,36 @@ export async function takeSignInCalendar(
   )
   const [dropped] = results[stopImport.length] as HeldToken[]
   if (dropped === undefined || dropped.providerAccountId === providerAccountId) return null
-  return grantOf(dropped)
+  return onePerAccount([dropped])[0] ?? null
 }
 
-/** One Google account's grant, for a caller to end at Google. */
-export interface RevocableGrant {
-  readonly providerAccountId: string
-  /** The refresh token, or the access token where that is all there is: either ends the grant. */
+/** One of a grant's tokens. Any that still works ends the whole grant. */
+export interface GrantToken {
   readonly token: string
   /** Whether it is an access token, which runs out within the hour while the grant lives on. */
   readonly isAccessToken?: true
 }
 
-interface HeldToken extends Pick<RevocableGrant, 'providerAccountId' | 'isAccessToken'> {
+/** One Google account's grant, for a caller to end at Google. */
+export interface RevocableGrant {
+  readonly providerAccountId: string
+  /** In the order to try them: one may have stopped working while another still does. */
+  readonly tokens: readonly GrantToken[]
+}
+
+interface HeldToken extends Pick<GrantToken, 'isAccessToken'> {
+  readonly providerAccountId: string
   readonly token: string | null
 }
 
-const grantOf = ({ token, ...held }: HeldToken): RevocableGrant | null =>
-  token ? { ...held, token } : null
-
-/** `isReadable`, and false with a misconfigured key: whoever ends the grant reports that. */
-function canBeEnded({ token }: RevocableGrant): boolean {
-  try {
-    return isReadable(token)
-  } catch {
-    return false
+/** One grant per Google account, with every token held for it, in the order given. */
+function onePerAccount(held: readonly HeldToken[]): readonly RevocableGrant[] {
+  const grants = new Map<string, readonly GrantToken[]>()
+  for (const { providerAccountId, token, ...kind } of held) {
+    if (!token) continue
+    grants.set(providerAccountId, [...(grants.get(providerAccountId) ?? []), { token, ...kind }])
   }
-}
-
-/**
- * One grant per Google account: its first token that can be read, since each ends the
- * same grant. Where none can, the first, so the person still hears of what is left.
- */
-function onePerAccount(tokens: readonly HeldToken[]): readonly RevocableGrant[] {
-  const grants = new Map<string, RevocableGrant>()
-  for (const grant of tokens.map(grantOf)) {
-    if (grant === null) continue
-    const chosen = grants.get(grant.providerAccountId)
-    if (chosen === undefined || (!canBeEnded(chosen) && canBeEnded(grant))) {
-      grants.set(grant.providerAccountId, grant)
-    }
-  }
-  return [...grants.values()]
+  return [...grants].map(([providerAccountId, tokens]) => ({ providerAccountId, tokens }))
 }
 
 /**

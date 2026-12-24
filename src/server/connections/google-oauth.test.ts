@@ -140,12 +140,12 @@ describe('exchangeGoogleCode', () => {
     [
       'the calendar was left unticked',
       { scope: 'openid email profile' },
-      { providerAccountId: 'google-1', token: 'the-refresh-token' },
+      { providerAccountId: 'google-1', tokens: [{ token: 'the-refresh-token' }] },
     ],
     [
       'there is no refresh token',
       { refresh_token: undefined },
-      { providerAccountId: 'google-1', token: 'the-access-token' },
+      { providerAccountId: 'google-1', tokens: [{ token: 'the-access-token' }] },
     ],
   ])('refuses with no-access when %s', async (_case, change, unwanted) => {
     send.mockResolvedValue(Response.json({ ...answer, ...change }))

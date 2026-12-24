@@ -186,10 +186,10 @@ describe('deleting an account', () => {
     })
 
     expect(fake.subscriptions.map((s) => s.status)).toEqual(['canceled', 'active'])
-    const ended = endStoredGrant.mock.calls.map(([userId, { providerAccountId, token }]) => [
+    const ended = endStoredGrant.mock.calls.map(([userId, { providerAccountId, tokens }]) => [
       userId,
       providerAccountId,
-      decryptToken(token),
+      decryptToken(tokens[0]!.token),
     ])
     expect(ended).toEqual([
       [leaving.id, `calendar-${leaving.id}`, `calendar-refresh-${leaving.id}`],

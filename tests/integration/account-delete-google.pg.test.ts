@@ -44,15 +44,16 @@ const REDIS_ANSWERS: Readonly<Record<RedisState, (batch: Batch) => Promise<Respo
 }
 
 let revoked: string[] = []
-let googleAnswer: () => Response
+let googleAnswer: (token: string) => Response
 
 function answerWith(redis: RedisState): void {
   const send = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input)
     if (url.href === REVOKE_URL) {
-      revoked.push(String(new URLSearchParams(init?.body as URLSearchParams).get('token')))
-      return googleAnswer()
+      const token = String(new URLSearchParams(init?.body as URLSearchParams).get('token'))
+      revoked.push(token)
+      return googleAnswer(token)
     }
     if (url.hostname !== 'integration.upstash.invalid') return send(input, init)
     return REDIS_ANSWERS[redis](JSON.parse(String(init?.body)) as Batch)
@@ -183,5 +184,16 @@ describe('ending what a deleted person allowed at Google', () => {
     answerWith('up')
     await expect(remove(ada)).resolves.toEqual(DELETED)
     expect(revoked).toEqual(['readable'])
+  })
+
+  it('uses the sign-in’s token when the connection’s has stopped working', async () => {
+    const ada = await seedUser()
+    await connect(ada.id, 'google-stopped', encryptToken('stopped'))
+    await signIn(ada.id, 'google-stopped', { refresh: encryptToken('works') })
+    googleAnswer = (token) =>
+      token === 'works' ? new Response(null) : Response.json(GONE, { status: 400 })
+    answerWith('up')
+    await expect(remove(ada)).resolves.toEqual(DELETED)
+    expect(revoked).toEqual(['stopped', 'works'])
   })
 })

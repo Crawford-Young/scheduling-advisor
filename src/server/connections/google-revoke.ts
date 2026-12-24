@@ -7,6 +7,7 @@ import {
   isGoogleAccountHeld,
   isGoogleCalendarInUse,
   markGoogleAccountEnded,
+  type GrantToken,
   type RevocableGrant,
 } from './store'
 
@@ -52,14 +53,14 @@ function logFailed(userId: string, failure: RevokeFailure): void {
   logger.error({ event: 'google_revoke_failed', userId, ...failure }, 'Google token not revoked')
 }
 
-async function revoke(userId: string, token: string): Promise<RevokeAnswer> {
+async function revoke(userId: string, token: string, signal: AbortSignal): Promise<RevokeAnswer> {
   try {
     // Token travels in the POST body — request URLs are not secret-safe.
     const response = await fetch(googleRevokeUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token }),
-      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+      signal,
     })
     if (response.ok) return 'ended'
     if (response.status === BAD_REQUEST && (await isGoneAlready(response))) return 'gone'
@@ -69,6 +70,28 @@ async function revoke(userId: string, token: string): Promise<RevokeAnswer> {
     logFailed(userId, { errorName: errorName(err) })
     return 'unclear'
   }
+}
+
+/** A grant's token in the clear, or null for a stored one that cannot be read. */
+interface ClearToken extends Pick<GrantToken, 'isAccessToken'> {
+  readonly token: string | null
+}
+
+/**
+ * Tries a grant's tokens until Google takes one, or gives no clear answer. `gone` only
+ * when it knows none of them and a refresh token is among them: an access token that ran
+ * out says nothing of the grant behind it, and nor does one that cannot be read.
+ */
+async function revokeAny(userId: string, tokens: readonly ClearToken[]): Promise<RevokeAnswer> {
+  // One limit for them all: the account's lock, and a person, are waiting.
+  const signal = AbortSignal.timeout(REVOKE_TIMEOUT_MS)
+  let isGone = tokens.some(({ isAccessToken }) => !isAccessToken)
+  for (const { token } of tokens) {
+    const answer = token === null ? 'refused' : await revoke(userId, token, signal)
+    if (answer === 'ended' || answer === 'unclear') return answer
+    if (answer === 'refused') isGone = false
+  }
+  return isGone ? 'gone' : 'refused'
 }
 
 /** Whoever connected this Google account without its lock is asked to reconnect. */
@@ -81,13 +104,14 @@ async function markEnded(userId: string, providerAccountId: string): Promise<voi
 }
 
 /**
- * Ends one grant, its token in the clear, unless `isInUse` finds someone who would
+ * Ends one grant, its tokens in the clear, unless `isInUse` finds someone who would
  * lose theirs with it. Nothing is sent without the lock, or late in its life: a
  * grant left at Google can be removed there, a lost one cannot be undone.
  */
 async function endGrant(
   userId: string,
-  { providerAccountId, token, isAccessToken }: RevocableGrant,
+  providerAccountId: string,
+  tokens: readonly ClearToken[],
   isInUse: (providerAccountId: string) => Promise<boolean>,
 ): Promise<GrantEnd> {
   // Before the lock is asked for, so it is never younger than this says.
@@ -101,11 +125,9 @@ async function endGrant(
       logger.warn({ userId, lock: lock.status }, 'A Google grant was not revoked: no lock')
       return 'left'
     }
-    answer = await revoke(userId, token)
+    answer = await revokeAny(userId, tokens)
     if (answer === 'ended' || answer === 'unclear') await markEnded(userId, providerAccountId)
-    // An access token that ran out says nothing of the grant behind it.
-    const isOver = answer === 'ended' || (answer === 'gone' && !isAccessToken)
-    return isOver ? 'ended' : 'left'
+    return answer === 'ended' || answer === 'gone' ? 'ended' : 'left'
   } catch (err) {
     logger.error({ err, userId }, 'Google account use is unknown: a grant was not revoked')
     return 'left'
@@ -115,26 +137,29 @@ async function endGrant(
   }
 }
 
-/**
- * Ends a grant whose rows Cybond has dropped or deleted, its token as stored, unless
- * someone else has that Google account's calendar connected. Never throws.
- */
-export async function endStoredGrant(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
-  let token: string
+function readToken(userId: string, stored: string): string | null {
   try {
-    token = decryptToken(grant.token)
+    return decryptToken(stored)
   } catch (err) {
     logFailed(userId, { errorName: errorName(err) })
-    return 'left'
+    return null
   }
-  return endGrant(userId, { ...grant, token }, isGoogleCalendarInUse)
 }
 
 /**
- * Hands back a grant Cybond refused, its token in the clear, unless anyone uses
+ * Ends a grant whose rows Cybond has dropped or deleted, its tokens as stored, unless
+ * someone else has that Google account's calendar connected. Never throws.
+ */
+export async function endStoredGrant(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
+  const tokens = grant.tokens.map((held) => ({ ...held, token: readToken(userId, held.token) }))
+  return endGrant(userId, grant.providerAccountId, tokens, isGoogleCalendarInUse)
+}
+
+/**
+ * Hands back a grant Cybond refused, its tokens in the clear, unless anyone uses
  * that Google account here: they would lose theirs with it. Best effort, and
  * never throws.
  */
 export async function returnGrant(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
-  return endGrant(userId, grant, isGoogleAccountHeld)
+  return endGrant(userId, grant.providerAccountId, grant.tokens, isGoogleAccountHeld)
 }

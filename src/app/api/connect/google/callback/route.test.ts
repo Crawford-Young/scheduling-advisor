@@ -146,11 +146,11 @@ describe('GET /api/connect/google/callback', () => {
     expect(mocks.logError).not.toHaveBeenCalled()
   })
 
-  // Every revoke is skipped then, so there is nothing to wait for.
-  it('still connects while Redis is down', async () => {
+  // It could be Redis that failed after another request took the lock to revoke.
+  it('stores nothing, and says to try again, when the lock cannot be asked for', async () => {
     mocks.lock.mockResolvedValue({ status: 'unavailable' })
-    await call({ ticket: newTicket(), query: { code: 'c' } })
-    expect(mocks.saveConnection).toHaveBeenCalledOnce()
+    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'busy')
+    expect(mocks.isGrantLive).not.toHaveBeenCalled()
   })
 
   it('refuses a signed-out caller before anything else', async () => {
@@ -213,7 +213,7 @@ describe('GET /api/connect/google/callback', () => {
   })
 
   it('hands back a grant without the calendar', async () => {
-    const unwanted = { providerAccountId: 'google-2', token: 'rt-2' }
+    const unwanted = { providerAccountId: 'google-2', tokens: [{ token: 'rt-2' }] }
     mocks.exchange.mockResolvedValue({ refused: 'no-access', unwanted })
     expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'no-access')
     expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', unwanted)
@@ -230,7 +230,7 @@ describe('GET /api/connect/google/callback', () => {
     expect(kept.headers.get('location')).toBe(
       `${ORIGIN}/settings?connect=other-account${left}#integrations`,
     )
-    const unwanted = { providerAccountId: 'google-2', token: 'rt-2' }
+    const unwanted = { providerAccountId: 'google-2', tokens: [{ token: 'rt-2' }] }
     mocks.exchange.mockResolvedValue({ refused: 'no-access', unwanted })
     const partial = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(partial.headers.get('location')).toBe(
@@ -261,7 +261,7 @@ describe('GET /api/connect/google/callback', () => {
     expect(response.headers.get('set-cookie')).toMatch(CLEARED)
     expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', {
       providerAccountId: 'google-1',
-      token: 'rt',
+      tokens: [{ token: 'rt' }],
     })
   })
 
@@ -288,7 +288,7 @@ describe('GET /api/connect/google/callback', () => {
     expect(response.headers.get('set-cookie')).toMatch(CLEARED)
     expect(mocks.returnGrant).toHaveBeenCalledExactlyOnceWith('user-1', {
       providerAccountId: 'google-1',
-      token: 'rt',
+      tokens: [{ token: 'rt' }],
     })
     expect(mocks.release).toHaveBeenCalledOnce()
     expect(mocks.logError).toHaveBeenCalledExactlyOnceWith(
