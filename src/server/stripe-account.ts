@@ -3,9 +3,9 @@ import Stripe from 'stripe'
 import { stripe } from '@/lib/stripe'
 
 // A plain module (never 'use server'): what one person has at Stripe, and how one
-// checkout page or subscription is ended for certain. A list is complete or the call throws, so a caller never decides on
-// part of one; every page is read by iterating (the SDK's autoPagingToArray
-// stops at its limit without saying so).
+// checkout page or subscription is ended for certain. A list is complete or the
+// call throws, so a caller never decides on part of one; every page is read by
+// iterating (the SDK's autoPagingToArray stops at its limit without saying so).
 
 /** One person, loaded by the caller from the signed-in user's own row. */
 export interface StripePerson {
