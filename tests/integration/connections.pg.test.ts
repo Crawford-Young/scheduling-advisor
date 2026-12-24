@@ -9,13 +9,22 @@ vi.mock('server-only', () => ({}))
 vi.mock('@/lib/redis', () => ({ redis: { set: async () => 'OK', eval: async () => 1 } }))
 
 import { createCipheriv } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { accounts, connections, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import {
+  accounts,
+  connections,
+  googleEventLinks,
+  googleImportCalendars,
+  sessions,
+  users,
+} from '@/db/schema'
 import { env } from '@/env'
 import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
+import { deleteAccountRows } from '@/server/account-delete/rows'
 import {
+  ConnectionStoreError,
   dropGoogleGrants,
   forgetGoogleConnection,
   getConnection,
@@ -31,7 +40,8 @@ import {
 } from '@/server/connections/store'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, recordSql, restoreFetch } from './support/race'
+import { holdAfter, justBefore, recordSql, restoreFetch } from './support/race'
+import { sideBySide, untilHeld } from './support/side-by-side'
 
 const OWNER = '93000000-0000-4000-8000-000000000631'
 const OTHER = '93000000-0000-4000-8000-000000000632'
@@ -668,6 +678,89 @@ describe('a disconnect', () => {
     expect(ran()).toBe(true)
   })
 
+  describe('of a sign-in that was a plain one when it began', () => {
+    const connected = {
+      scope: CONNECTED_SCOPE,
+      access_token: encryptToken('at-new'),
+      refresh_token: encryptToken('rt-new'),
+    }
+    const connects = () =>
+      db
+        .update(accounts)
+        .set(connected)
+        .where(eq(accounts.userId, OWNER))
+        .then((rows) => rows)
+
+    beforeEach(async () => {
+      await signInRow({ scope: IDENTITY_SCOPE, access_token: encryptToken('at') })
+    })
+
+    async function expectDropped(tokens: readonly string[]): Promise<void> {
+      expect(tokens).toEqual(['rt-new', 'at-new'])
+      expect(await readSignIns()).toMatchObject([
+        { access_token: null, refresh_token: null, scope: IDENTITY_SCOPE },
+      ])
+      expect(await getConnection(OWNER, 'google')).toBeNull()
+    }
+
+    it('drops and hands back a calendar connected just before the write', async () => {
+      const ran = justBefore('update "connections"', connects)
+      await expectDropped(await forget(OWNER))
+      expect(ran()).toBe(true)
+    })
+
+    it('waits for a calendar being connected during the write', async () => {
+      // Commits only once the disconnect waits on its lock, or raises.
+      const { refused } = holdAfter('update "accounts"', () => true)
+      const connecting = connects()
+      await untilHeld()
+      const [tokens] = await Promise.all([forget(OWNER), connecting])
+      await expectDropped(tokens)
+      expect(refused).toEqual([])
+    })
+  })
+
+  it('changes nothing when the sign-ins cannot be written', async () => {
+    await saveConnection(grant)
+    await signInRow({ providerAccountId: 'google-b', refresh_token: encryptToken('b') })
+    const before = [await readConnections(), await readSignIns()]
+    await db.execute(
+      sql`create or replace function refuse_sign_in_write() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`,
+    )
+    await db.execute(
+      sql`create trigger refuse_sign_in_write before update on accounts for each row execute function refuse_sign_in_write()`,
+    )
+    try {
+      await expect(dropGoogleGrants(OWNER)).rejects.toThrow(ConnectionStoreError)
+    } finally {
+      await db.execute(sql`drop trigger refuse_sign_in_write on accounts`)
+    }
+    expect([await readConnections(), await readSignIns()]).toEqual(before)
+  })
+
+  it('hands back the access token of a calendar that has no other', async () => {
+    await signInRow({ access_token: encryptToken('at') })
+    const [dropped, ...others] = await dropGoogleGrants(OWNER)
+    expect(others).toEqual([])
+    expect(dropped).toMatchObject({ providerAccountId: ACCOUNT, tokens: [{ isAccessToken: true }] })
+    expect(decryptToken(dropped!.tokens[0]!.token)).toBe('at')
+    expect(await readSignIns()).toMatchObject([{ access_token: null }])
+  })
+
+  it('leaves a plain sign-in as it is, and adds its token to the grant they share', async () => {
+    await signInRow({ scope: IDENTITY_SCOPE, access_token: encryptToken('at') })
+    await signInRow({
+      providerAccountId: 'google-b',
+      scope: IDENTITY_SCOPE,
+      access_token: encryptToken('at-b'),
+    })
+    const before = await readSignIns()
+    expect(await forget(OWNER)).toEqual([])
+    await saveConnection(grant)
+    expect(await forget(OWNER)).toEqual(['refresh', 'at'])
+    expect(await readSignIns()).toEqual(before)
+  })
+
   it('keeps the account on record until it is forgotten, with nothing left to use', async () => {
     await saveConnection(grant)
     await signInRow({ providerAccountId: 'google-b', refresh_token: encryptToken('b') })
@@ -693,6 +786,128 @@ describe('a disconnect', () => {
       { providerAccountId: ACCOUNT, status: 'active' },
     ])
     expect((await readSignIns())[0]?.scope).toBe(CONNECTED_SCOPE)
+  })
+})
+
+// What a person does in two tabs at once. One write is held in its middle, its locks
+// taken, until the other waits on a lock: each pair must take its turn, never refuse.
+describe('two writes of one person’s Google calendar at once', () => {
+  const done = <Value>(value: Value) => ({ status: 'fulfilled', value })
+
+  const connectsThrough = (providerAccountId: string) =>
+    syncGoogleAccount({
+      provider: 'google',
+      providerAccountId,
+      type: 'oidc',
+      access_token: 'new-at',
+      refresh_token: 'new-rt',
+      scope: CONNECTED_SCOPE,
+    })
+
+  describe('while the account is deleted', () => {
+    afterEach(async () => {
+      await db
+        .insert(users)
+        .values({ id: OWNER, email: 'pg-connections@example.test' })
+        .onConflictDoNothing()
+    })
+
+    async function expectBoth(held: { request: string }, write: () => Promise<unknown>) {
+      const { one, other, refused } = await sideBySide(held, write, () => deleteAccountRows(OWNER))
+      expect(refused).toEqual([])
+      expect(one.status).toBe('fulfilled')
+      expect(other).toEqual(done(true))
+      expect(await readSignIns()).toEqual([])
+      expect(await readConnections()).toEqual([])
+    }
+
+    it.each([
+      ['a disconnect', 'update "connections"', () => dropGoogleGrants(OWNER)],
+      ['a reconnect', 'insert into "connections"', () => saveConnection(grant)],
+      ['a sign-in with the calendar', 'delete from "connections"', () => connectsThrough(ACCOUNT)],
+      ['a revoke’s mark', 'update "connections"', () => markGoogleAccountEnded(ACCOUNT)],
+    ])('%s and the deletion both finish', async (_case, statement, write) => {
+      await saveConnection(grant)
+      await signInRow({ refresh_token: encryptToken('rt') })
+      await expectBoth({ request: statement }, write)
+    })
+
+    it('the end of a disconnect and the deletion both finish', async () => {
+      await saveConnection(grant)
+      await signInRow({ refresh_token: encryptToken('rt') })
+      await dropGoogleGrants(OWNER)
+      await expectBoth({ request: 'delete from "connections"' }, () =>
+        forgetGoogleConnection(OWNER),
+      )
+    })
+  })
+
+  it('a disconnect drops what a reconnect through the second of two sign-ins saves', async () => {
+    await signInRow({ providerAccountId: 'google-a', refresh_token: encryptToken('rt-a') })
+    await signInRow({ providerAccountId: 'google-b', scope: IDENTITY_SCOPE })
+    const { one, other, refused } = await sideBySide(
+      { request: 'delete from "connections"', after: 'update "accounts"' },
+      () => connectsThrough('google-b'),
+      async () => (await forget(OWNER)).sort(),
+    )
+    expect(refused).toEqual([])
+    expect(one.status).toBe('fulfilled')
+    expect(other).toEqual(done(['new-at', 'new-rt', 'rt-a']))
+    expect(await getConnection(OWNER, 'google')).toBeNull()
+  })
+
+  it.each([
+    ['on its own', 'insert into "connections"', async () => {}],
+    [
+      'in place of a sign-in’s calendar',
+      'update "accounts"',
+      () => signInRow({ refresh_token: encryptToken('rt') }),
+    ],
+  ])('a disconnect drops a first connect still being saved, %s', async (_case, after, given) => {
+    await given()
+    const { one, other, refused } = await sideBySide(
+      { request: 'insert into "connections"', after },
+      () => saveConnection(grant),
+      () => forget(OWNER),
+    )
+    expect(other).toEqual(done(['refresh']))
+    expect(refused).toEqual([])
+    expect(one).toEqual(done(true))
+    expect(await getConnection(OWNER, 'google')).toBeNull()
+  })
+
+  it('a connect that waited for a disconnect stays connected', async () => {
+    await saveConnection(grant)
+    const { one, other, refused } = await sideBySide(
+      { request: 'update "connections"' },
+      () => forget(OWNER),
+      () => saveConnection({ ...grant, refreshToken: 'newer' }),
+    )
+    expect(refused).toEqual([])
+    expect(one).toEqual(done(['refresh']))
+    expect(other).toEqual(done(true))
+    const connection = await getConnection(OWNER, 'google')
+    expect(decryptToken(connection!.refreshToken!)).toBe('newer')
+  })
+
+  // `nowait` refuses at once where a foreign key's check would wait.
+  it('leaves other rows of the person free to be written meanwhile', async () => {
+    await saveConnection(grant)
+    const { one, other, refused } = await sideBySide(
+      { request: 'update "connections"' },
+      () => dropGoogleGrants(OWNER),
+      async () => {
+        const own = eq(users.id, OWNER)
+        await db.batch([
+          db.select({ id: users.id }).from(users).where(own).for('key share', { noWait: true }),
+          db.insert(sessions).values({ sessionToken: 'meanwhile', userId: OWNER, expires: EXPIRY }),
+        ])
+        // Lets the first go: it waits for its turn.
+        await dropGoogleGrants(OWNER)
+      },
+    )
+    expect(refused).toEqual([])
+    expect([one.status, other.status]).toEqual(['fulfilled', 'fulfilled'])
   })
 })
 

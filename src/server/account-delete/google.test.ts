@@ -10,6 +10,9 @@ vi.mock('@/server/connections/store', () => ({ readGoogleGrants }))
 const { error, warn } = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error, warn } }))
 
+const { after } = vi.hoisted(() => ({ after: vi.fn() }))
+vi.mock('next/server', () => ({ after }))
+
 import { GOOGLE_REVOKE_LIMIT_MS, prepareGoogleRevoke } from '@/server/account-delete/google'
 
 const USER = 'user-1'
@@ -25,6 +28,7 @@ async function endGoogleAccess(): Promise<string | undefined> {
 }
 
 beforeEach(() => {
+  after.mockReset()
   error.mockReset()
   endStoredGrant.mockReset().mockResolvedValue('ended')
   readGoogleGrants.mockReset().mockResolvedValue([CALENDAR])
@@ -65,15 +69,48 @@ describe('prepareGoogleRevoke', () => {
     )
   })
 
-  // Billing may have used half of the page's 60 s before this.
-  it('gives up in time, and says it may be left', async () => {
-    vi.useFakeTimers()
-    readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
-    endStoredGrant.mockReturnValueOnce(new Promise(() => undefined))
-    const ending = endGoogleAccess()
-    await vi.advanceTimersByTimeAsync(GOOGLE_REVOKE_LIMIT_MS)
-    await expect(ending).resolves.toBe(NOTICE)
-    expect(warn).toHaveBeenCalledOnce()
+  describe('when Google takes too long', () => {
+    // Billing may have used half of the page's 60 s before this.
+    async function outlastTheLimit(): Promise<(end: 'ended') => void> {
+      vi.useFakeTimers()
+      readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
+      let finish: (end: 'ended') => void = () => undefined
+      endStoredGrant.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+      )
+      const ending = endGoogleAccess()
+      await vi.advanceTimersByTimeAsync(GOOGLE_REVOKE_LIMIT_MS)
+      await expect(ending).resolves.toBe(NOTICE)
+      return finish
+    }
+
+    it('gives up in time, and says it may be left', async () => {
+      await outlastTheLimit()
+      expect(warn).toHaveBeenCalledOnce()
+    })
+
+    it('hands over what is still running, so it can finish after the answer', async () => {
+      const finish = await outlastTheLimit()
+      expect(after).toHaveBeenCalledOnce()
+      const [handedOver] = after.mock.calls[0] as [Promise<unknown>]
+      finish('ended')
+      await expect(handedOver).resolves.toEqual(['ended', 'ended'])
+    })
+
+    it('still answers where nothing can be handed over', async () => {
+      after.mockImplementation(() => {
+        throw new Error('outside a request scope')
+      })
+      await outlastTheLimit()
+      expect(warn).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('hands nothing over when Google answers in time', async () => {
+    await endGoogleAccess()
+    expect(after).not.toHaveBeenCalled()
   })
 
   it('asks nothing and says nothing with no grant', async () => {

@@ -439,6 +439,13 @@ describe('google-calendar actions', () => {
       expect(mockFetch).not.toHaveBeenCalled()
       expect(mockDrop).toHaveBeenCalled()
     })
+    it('fails with nothing revoked or stopped when the grants cannot be dropped', async () => {
+      mockDrop.mockRejectedValueOnce(new Error('db down'))
+      await expect(disconnectGoogleCalendar()).rejects.toThrow('db down')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(mockDisconnectImport).not.toHaveBeenCalled()
+      expect(mockForget).not.toHaveBeenCalled()
+    })
     it('rate limits', async () => {
       mockDisconnectLimit.mockResolvedValueOnce({ success: false })
       await expect(disconnectGoogleCalendar()).rejects.toThrow('Too many requests')

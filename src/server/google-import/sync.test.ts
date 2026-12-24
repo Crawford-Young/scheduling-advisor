@@ -15,6 +15,8 @@ interface Call {
 
 /** Where a batch begins in the recorded calls. */
 const BATCH = vi.hoisted(() => '-- batch')
+/** What every batch begins with. */
+const PERSON_LOCK = 'select "id" from "users" where "users"."id" = $1 for no key update'
 
 const proxy = vi.hoisted(() => ({
   calls: [] as Call[],
@@ -145,10 +147,13 @@ function callsMatching(pattern: RegExp): Call[] {
   return proxy.calls.filter((call) => pattern.test(call.sql))
 }
 
-/** The calls from the batch mark on. */
+/** The batch's calls after its first, the person's lock. */
 function batchCalls(): Call[] {
   const start = proxy.calls.findIndex((call) => call.sql === BATCH)
-  return start === -1 ? [] : proxy.calls.slice(start + 1)
+  if (start === -1) return []
+  const [lock, ...rest] = proxy.calls.slice(start + 1)
+  expect(lock).toEqual({ sql: PERSON_LOCK, params: [USER] })
+  return rest
 }
 
 /** The claimed row: token, first sync, zone, colour, last sync, in the claim's RETURNING order. */
@@ -501,7 +506,7 @@ describe('the lease', () => {
     expect(logged()).not.toContain(CAL)
   })
 
-  it('opens the batch with the lease guard: a lost lease divides by zero and nothing applies', async () => {
+  it('guards every write of the batch with the lease: a lost lease divides by zero and nothing applies', async () => {
     play({
       fail: {
         on: GUARD,
@@ -549,7 +554,7 @@ describe('the lease', () => {
     expect(guard!.params).toEqual(
       expect.arrayContaining([NEW_TOKEN, USER, CAL, LEASE.toISOString(), true]),
     )
-    // The guard's error stopped the batch: its first statement was the last sent in it.
+    // The guard's error stopped the batch: nothing after it was sent.
     expect(
       batchCalls().filter((call) => !/^update "google_import_calendars"/.test(call.sql)),
     ).toEqual([guard])
@@ -3943,7 +3948,7 @@ describe('the batch', () => {
     expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
   })
 
-  // #407 round 4: the lease guard, the batch's first statement, passed, so the
+  // #407 round 4: the lease guard, in front of every write, passed, so the
   // batch ran within the lease; only that guard's division by zero can be read as
   // LeaseExpired. A spared row's own SQLSTATE always ends as a lost lease.
   it('never records LeaseExpired for a kind change’s spared row, even once its lease has run out', async () => {

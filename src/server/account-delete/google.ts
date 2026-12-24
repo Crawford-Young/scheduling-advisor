@@ -4,6 +4,7 @@
 // from auth().
 import 'server-only'
 
+import { after } from 'next/server'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { withDeadline } from '@/lib/with-deadline'
@@ -32,6 +33,19 @@ async function end(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
 }
 
 /**
+ * Keeps the server up for what is still running once the person has their answer: a
+ * revoke's last steps mark who has to reconnect, and free the account's lock.
+ */
+function finishAfterAnswer(userId: string, ending: Promise<unknown>): void {
+  try {
+    after(ending)
+  } catch (error) {
+    // It runs on all the same, for as long as the server does.
+    logger.warn({ userId, errorName: errorName(error) }, 'A Google revoke was not handed over')
+  }
+}
+
+/**
  * Reads what the person allowed at Google, and returns the call that ends it.
  * Call that once the account is deleted: it never throws, and answers with what
  * the person should still know, if anything. Their own rows are gone by then, so
@@ -49,6 +63,7 @@ export async function prepareGoogleRevoke(
       return ends.includes('left') ? STILL_AT_GOOGLE : undefined
     } catch {
       logger.warn({ userId }, 'Google took too long: a grant may be left')
+      finishAfterAnswer(userId, ending)
       return STILL_AT_GOOGLE
     }
   }

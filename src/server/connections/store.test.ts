@@ -17,11 +17,14 @@ const db = vi.hoisted(() => ({
   update: vi.fn(),
   select: vi.fn(),
   delete: vi.fn(),
+  $with: vi.fn(),
+  with: vi.fn(),
   batch: vi.fn(),
 }))
 vi.mock('@/db', () => ({ db }))
 const stop = vi.hoisted(() => ({ deselectAll: vi.fn(), detachAll: vi.fn() }))
 vi.mock('@/server/google-import/stop', () => stop)
+vi.mock('@/server/person-lock', () => ({ lockPerson: (userId: string) => `lock ${userId}` }))
 
 import { env } from '@/env'
 import { accounts, connections } from '@/db/schema'
@@ -55,6 +58,8 @@ const signIn = {
   expires_at: null as number | null,
 }
 const fingerprint = (token: string): string => createHash('sha256').update(token).digest('hex')
+/** The first statement of every batch: the person whose rows it writes. */
+const LOCK = 'lock user-1'
 const dialect = new PgDialect()
 const set = vi.fn()
 const where = vi.fn()
@@ -247,7 +252,7 @@ describe('saveConnection', () => {
     values.mockReturnValue({ onConflictDoUpdate })
     onConflictDoUpdate.mockReturnValue({ returning: () => 'save' })
     db.select.mockReturnValue({ from: () => ({ where: () => sql`select 1` }) })
-    db.batch.mockResolvedValue([[{ id: 'connection-1' }]])
+    db.batch.mockResolvedValue([[], [{ id: 'connection-1' }]])
     db.query.accounts.findMany.mockResolvedValue([])
   })
 
@@ -255,10 +260,10 @@ describe('saveConnection', () => {
     ['stored', [{ id: 'connection-1' }], true],
     ['refused by its WHERE, for another account connected since the read', [], false],
   ])('encrypts both tokens, and says when it was %s', async (_case, rows, saved) => {
-    db.batch.mockResolvedValue([rows])
+    db.batch.mockResolvedValue([[], rows])
     expect(await saveConnection(grant)).toBe(saved)
     // Nothing on record, and not an account they sign in with: picks were another's.
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['save', 'deselect', 'detach'])
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith([LOCK, 'save', 'deselect', 'detach'])
     const row = values.mock.lastCall![0] as Record<string, string>
     expect([row.accessToken, row.refreshToken].map((token) => decryptToken(token!))).toEqual([
       'at',
@@ -272,7 +277,7 @@ describe('saveConnection', () => {
     db.query.accounts.findMany.mockResolvedValue([signIn])
     where.mockReturnValueOnce('strip')
     expect(await saveConnection(grant)).toBe(true)
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['save', 'strip'])
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith([LOCK, 'save', 'strip'])
     expect(set).toHaveBeenCalledExactlyOnceWith({
       access_token: null,
       refresh_token: null,
@@ -301,7 +306,7 @@ describe('saveConnection', () => {
       expect(await saveConnection(grant)).toBe(saved)
       expect(db.insert).toHaveBeenCalledTimes(inserts)
       // The import from the account that was replaced stops with it.
-      expect(db.batch.mock.calls).toEqual(saved ? [[['save', 'deselect', 'detach']]] : [])
+      expect(db.batch.mock.calls).toEqual(saved ? [[[LOCK, 'save', 'deselect', 'detach']]] : [])
     },
   )
 
@@ -375,7 +380,7 @@ describe('takeSignInCalendar', () => {
     db.delete.mockReturnValue({ where: () => ({ returning }) })
     returning.mockReturnValue('forget')
     db.select.mockReturnValue({ from: () => ({ where: () => sql`select another` }) })
-    db.batch.mockResolvedValue([undefined, undefined, []])
+    db.batch.mockResolvedValue([[], undefined, undefined, []])
     db.query.connections.findFirst.mockResolvedValue(undefined)
   })
 
@@ -392,6 +397,7 @@ describe('takeSignInCalendar', () => {
     where.mockReturnValueOnce('store google-1').mockReturnValueOnce('strip google-2')
     expect(await takeSignInCalendar('user-1', 'google-1', updates)).toBeNull()
     expect(db.batch).toHaveBeenCalledExactlyOnceWith([
+      LOCK,
       'deselect',
       'detach',
       'forget',
@@ -428,7 +434,7 @@ describe('takeSignInCalendar', () => {
     db.query.connections.findFirst.mockResolvedValue(
       inUse ? { ...connection, providerAccountId: inUse } : undefined,
     )
-    db.batch.mockResolvedValue([undefined, undefined, [{ providerAccountId, token }]])
+    db.batch.mockResolvedValue([[], undefined, undefined, [{ providerAccountId, token }]])
     expect(await takeSignInCalendar('user-1', 'google-1', updates)).toEqual(
       grant && { ...grant, tokens: [{ token }] },
     )
@@ -467,10 +473,9 @@ describe('isGoogleCalendarInUse', () => {
 })
 
 describe('markGoogleAccountEnded', () => {
-  it('takes the grant from the connections and the sign-ins at once', async () => {
-    where.mockReturnValueOnce('connections').mockReturnValueOnce('sign-ins')
+  it('takes the grant from the connections, then the sign-ins, in no one transaction', async () => {
     await markGoogleAccountEnded('google-1')
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['connections', 'sign-ins'])
+    expect(db.batch).not.toHaveBeenCalled()
     expect(db.update.mock.calls).toEqual([[connections], [accounts]])
     expect(set).toHaveBeenNthCalledWith(
       1,
@@ -490,7 +495,6 @@ describe('readGoogleGrants', () => {
 
   it.each([
     ['nothing', [], undefined],
-    ['a sign-in with no token', [signIn], undefined],
     ['a connection that needs a reconnect', [], { ...connection, refreshToken: null }],
   ])('is empty for %s', async (_case, signIns, connected) => {
     db.query.accounts.findMany.mockResolvedValue(signIns)
@@ -511,6 +515,17 @@ describe('readGoogleGrants', () => {
     expect(db.batch).not.toHaveBeenCalled()
   })
 
+  it('answers a sign-in with no token too, as one there is nothing to end with', async () => {
+    db.query.accounts.findMany.mockResolvedValue([
+      { ...signIn, access_token: 'at' },
+      { ...signIn, providerAccountId: 'google-2', refresh_token: '' },
+    ])
+    expect(await readGoogleGrants('user-1')).toEqual([
+      { providerAccountId: 'google-1', tokens: [ACCESS] },
+      { providerAccountId: 'google-2', tokens: [] },
+    ])
+  })
+
   it('answers one per Google account, with the connection’s token first', async () => {
     db.query.accounts.findMany.mockResolvedValue([
       { ...signIn, refresh_token: 'rt', access_token: 'at' },
@@ -526,24 +541,29 @@ describe('readGoogleGrants', () => {
 
 describe('dropGoogleGrants', () => {
   const DROPPED = { providerAccountId: 'google-1', token: 'rt-connection' }
-  const answer = vi.fn()
+  const returning = vi.fn()
   const joined = vi.fn()
+  /** What the statements after the lock answer: the connection, the calendars, the sign-ins left. */
+  const answers = (
+    connection: readonly unknown[],
+    calendars: readonly unknown[] = [],
+    left: readonly unknown[] = [],
+  ) => db.batch.mockResolvedValue([[], connection, calendars, left])
 
   beforeEach(() => {
     const locked = { for: () => ({ as: () => ({ id: sql`before.id`, token: sql`before.token` }) }) }
-    db.select.mockReturnValue({ from: () => ({ where: () => locked }) })
-    set.mockReturnValue({ where, from: () => ({ where: joined }) })
-    joined.mockReturnValue({ returning: answer })
-    answer.mockReturnValue('drop')
-    db.batch.mockResolvedValue([[]])
-    db.query.accounts.findMany.mockResolvedValue([])
+    db.select.mockReturnValue({ from: () => ({ where: vi.fn(() => locked) }) })
+    db.$with.mockReturnValue({ as: () => accounts })
+    db.with.mockReturnValue({ update: db.update })
+    set.mockReturnValue({ from: () => ({ where: joined }) })
+    joined.mockReturnValue({ returning })
+    returning.mockReturnValueOnce('drop').mockReturnValueOnce('clear')
+    answers([])
   })
 
-  it('clears the tokens alone, the connection’s and every Google sign-in’s, at once', async () => {
-    db.query.accounts.findMany.mockResolvedValue([signIn, signIn])
-    where.mockReturnValueOnce('clear 1').mockReturnValueOnce('clear 2')
+  it('clears the tokens alone, the connection’s and its sign-ins’, at once', async () => {
     expect(await dropGoogleGrants('user-1')).toEqual([])
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['drop', 'clear 1', 'clear 2'])
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith([LOCK, 'drop', 'clear', expect.anything()])
     expect(set.mock.calls.map(([values]) => values)).toEqual([
       {
         accessToken: null,
@@ -553,28 +573,60 @@ describe('dropGoogleGrants', () => {
         updatedAt: expect.any(Date),
       },
       { access_token: null, refresh_token: null, expires_at: null },
-      { access_token: null, refresh_token: null, expires_at: null },
     ])
   })
 
+  it('asks the write which sign-ins have a calendar: one with its scope, or a refresh token', async () => {
+    await dropGoogleGrants('user-1')
+    const { sql: text, params } = dialect.sqlToQuery(joined.mock.calls[1]![0] as SQL)
+    expect(text).toContain(
+      `("accounts"."refresh_token" <> $3 or $4 = any(string_to_array("accounts"."scope", ' ')))`,
+    )
+    expect(params).toEqual(['user-1', 'google', '', OWNED])
+  })
+
   it('answers one grant per Google account, the connection’s token before its sign-in’s', async () => {
-    db.batch.mockResolvedValue([[DROPPED]])
-    db.query.accounts.findMany.mockResolvedValue([
-      { ...signIn, refresh_token: 'rt-sign-in' },
-      { ...signIn, providerAccountId: 'google-2', refresh_token: 'rt-second' },
-    ])
+    answers(
+      [DROPPED],
+      [
+        { ...signIn, refresh_token: 'rt-sign-in' },
+        { ...signIn, providerAccountId: 'google-2', refresh_token: 'rt-second' },
+        { ...signIn, providerAccountId: 'google-3', access_token: 'at-only' },
+      ],
+    )
     expect(await dropGoogleGrants('user-1')).toEqual([
       {
         providerAccountId: 'google-1',
         tokens: [{ token: 'rt-connection' }, { token: 'rt-sign-in' }],
       },
       { providerAccountId: 'google-2', tokens: [{ token: 'rt-second' }] },
+      { providerAccountId: 'google-3', tokens: [{ token: 'at-only', isAccessToken: true }] },
+    ])
+  })
+
+  it('adds the access token of a plain sign-in only to a grant it ends', async () => {
+    answers(
+      [DROPPED],
+      [],
+      [
+        { ...signIn, access_token: 'at-sign-in' },
+        { ...signIn, providerAccountId: 'google-2', access_token: 'at-plain' },
+      ],
+    )
+    expect(await dropGoogleGrants('user-1')).toEqual([
+      {
+        providerAccountId: 'google-1',
+        tokens: [{ token: 'rt-connection' }, { token: 'at-sign-in', isAccessToken: true }],
+      },
     ])
   })
 
   it('answers nothing for an empty token, or a connection that had stopped working', async () => {
-    db.batch.mockResolvedValue([[{ ...DROPPED, token: null }]])
-    db.query.accounts.findMany.mockResolvedValue([{ ...signIn, refresh_token: '' }])
+    answers(
+      [{ ...DROPPED, token: null }],
+      [{ ...signIn, providerAccountId: 'google-2', refresh_token: '' }],
+      [{ ...signIn, access_token: 'at-plain' }],
+    )
     expect(await dropGoogleGrants('user-1')).toEqual([])
   })
 })
@@ -587,7 +639,7 @@ describe('forgetGoogleConnection', () => {
     ])
     where.mockReturnValueOnce('forget').mockReturnValueOnce('strip')
     await forgetGoogleConnection('user-1')
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith(['forget', 'strip'])
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith([LOCK, 'forget', 'strip'])
     expect(db.delete).toHaveBeenCalledExactlyOnceWith(connections)
     expect(set).toHaveBeenCalledExactlyOnceWith({ scope: 'openid email profile' })
     const [forgotten, stripped] = where.mock.calls.map(

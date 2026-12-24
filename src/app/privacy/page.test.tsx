@@ -332,6 +332,16 @@ describe('PrivacyPage', () => {
     expect(screen.getAllByText(/for as long as your account exists/i).length).toBeGreaterThan(0)
   })
 
+  it('says which tokens a disconnect deletes, and which stays for a sign-in', () => {
+    render(<PrivacyPage />)
+    expect(screen.getAllByText(/deletes the stored calendar tokens/i)).toHaveLength(2)
+    expect(
+      screen.getByText(
+        /a token from signing in with Google, which cannot reach your calendar, may stay until your account is deleted/i,
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('keeps Google user data out of advertising', () => {
     render(<PrivacyPage />)
     expect(

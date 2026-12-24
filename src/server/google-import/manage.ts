@@ -37,6 +37,7 @@ import {
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { deselectAll, detachAll } from '@/server/google-import/stop'
+import { lockPerson } from '@/server/person-lock'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   listGoogleCalendars,
@@ -177,6 +178,7 @@ export async function setImportCalendarSelected(
   )
   if (selected) {
     await db.batch([
+      lockPerson(userId),
       db
         .update(googleImportCalendars)
         .set({ selected: true, updatedAt: now })
@@ -203,6 +205,7 @@ export async function setImportCalendarSelected(
     return
   }
   await db.batch([
+    lockPerson(userId),
     db
       .update(googleImportCalendars)
       .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
@@ -501,7 +504,12 @@ export async function disconnectImport(
   now: Date,
 ): Promise<void> {
   const removal = mode === 'remove' ? removeRows(userId, now) : []
-  await db.batch([deselectAll(userId, now), ...removal, ...detachAll(userId, now)])
+  await db.batch([
+    lockPerson(userId),
+    deselectAll(userId, now),
+    ...removal,
+    ...detachAll(userId, now),
+  ])
 }
 
 /**
@@ -519,6 +527,7 @@ export async function disconnectImport(
 export async function restoreImport(userId: string, calendarId: string, now: Date): Promise<void> {
   const own = and(userLinks(userId), eq(googleEventLinks.calendarId, calendarId))
   await db.batch([
+    lockPerson(userId),
     db
       .delete(googleEventLinks)
       .where(

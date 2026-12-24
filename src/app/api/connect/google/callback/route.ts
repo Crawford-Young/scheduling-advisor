@@ -15,7 +15,10 @@ import {
   connectKey,
   openConnect,
 } from '@/server/connections/connect-cookie'
-import { lockGoogleAccount } from '@/server/connections/google-account-lock'
+import {
+  GOOGLE_ACCOUNT_LOCK_TTL_MS,
+  lockGoogleAccount,
+} from '@/server/connections/google-account-lock'
 import {
   exchangeGoogleCode,
   isGrantLive,
@@ -35,6 +38,11 @@ const COOKIE = connectCookieName(PROVIDER)
 const MS_PER_SECOND = 1000
 const HTTP_UNAUTHORIZED = 401
 const HTTP_SEE_OTHER = 303
+/**
+ * Once the account's lock is older than this, a grant is not stored any more. More than the
+ * wait for the lock and for Google can take together, and it leaves the save half the lock's life.
+ */
+const SAVE_LATEST_MS = GOOGLE_ACCOUNT_LOCK_TTL_MS / 2
 
 /** Absolute on our own origin, so a path can never name another host. */
 function redirectTo(path: string): NextResponse {
@@ -72,16 +80,20 @@ async function refuse(
  * person waiting on it. No revoke of the same Google account may overlap, so it
  * holds the account's lock, and first asks Google whether one ended this grant
  * before the lock was taken. Without the lock nothing is stored: with Redis down too,
- * a revoke that took it before may still be under way.
+ * a revoke that took it before may still be under way. Late in the lock's life nothing
+ * is stored either: it could lapse, and let a revoke in, before the grant is.
  */
 async function storeGrant(
   userId: string,
   grant: GoogleGrant,
 ): Promise<GoogleConnectRefusal | null> {
+  // Before the lock is asked for, so it is never younger than this says.
+  const lockedAt = Date.now()
   const lock = await lockGoogleAccount(grant.providerAccountId)
   if (lock.status !== 'held') return 'busy'
   try {
     if (!(await isGrantLive(grant.refreshToken))) return 'not-saved'
+    if (Date.now() - lockedAt > SAVE_LATEST_MS) return 'busy'
     if (await saveConnection({ userId, provider: PROVIDER, ...grant })) return null
     // Imported calendars belong to the connected account, so another one does not take its place.
     const held = await getConnection(userId, PROVIDER)

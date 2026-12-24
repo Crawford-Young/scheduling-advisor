@@ -59,6 +59,7 @@ import { NextRequest } from 'next/server'
 import { db } from '@/db'
 import { accounts, connections, users } from '@/db/schema'
 import { env } from '@/env'
+import { encryptToken } from '@/lib/token-crypto'
 import { GET } from '@/app/api/connect/google/callback/route'
 import {
   disconnectGoogleCalendar,
@@ -70,6 +71,7 @@ import {
   newConnectTicket,
   sealConnect,
 } from '@/server/connections/connect-cookie'
+import { GOOGLE_ACCOUNT_LOCK_TTL_MS } from '@/server/connections/google-account-lock'
 import { getConnection } from '@/server/connections/store'
 import { googleRevokeUrl, googleTokenUrl } from '@/server/services/impl/google-api-root'
 import { resetDatabase } from '../e2e/support/database'
@@ -83,7 +85,9 @@ const ACCOUNT = 'google-651'
 const live = new Set<string>()
 let revokes: number
 /** What a revoke does at Google once it has arrived; each test may slow it or lose its answer. */
-let onRevoke: () => Promise<Response>
+let onRevoke: (token: string) => Promise<Response>
+/** What happens once Google has confirmed a grant, before its connect goes on. */
+let onceConfirmed: () => Promise<unknown>
 
 async function revokeNow(): Promise<Response> {
   live.clear()
@@ -103,11 +107,14 @@ function serveGoogle(): void {
   globalThis.fetch = async (input, init) => {
     if (input === googleRevokeUrl()) {
       revokes += 1
-      return onRevoke()
+      return onRevoke(new URLSearchParams(String(init?.body)).get('token')!)
     }
     if (input !== googleTokenUrl()) return database(input, init)
     const token = new URLSearchParams(String(init?.body)).get('refresh_token')!
-    if (live.has(token)) return Response.json({ access_token: 'refreshed', expires_in: 3599 })
+    if (live.has(token)) {
+      await onceConfirmed()
+      return Response.json({ access_token: 'refreshed', expires_in: 3599 })
+    }
     return Response.json({ error: 'invalid_grant' }, { status: 400 })
   }
 }
@@ -159,11 +166,13 @@ beforeEach(async () => {
   world.beforeLock = async () => {}
   revokes = 0
   onRevoke = revokeNow
+  onceConfirmed = async () => {}
   serveGoogle()
 })
 
 afterEach(() => {
   restoreFetch()
+  vi.useRealTimers()
 })
 
 describe('two people with one Google account', () => {
@@ -219,6 +228,53 @@ describe('two people with one Google account', () => {
     await leaving
     expect(await connect(TWO, 'two-again')).toBe('/calendar')
     await expectNobodyBroken()
+  })
+})
+
+describe('a connect that was held up', () => {
+  it('stores nothing once its lock may have lapsed, so a revoke in between breaks nobody', async () => {
+    const ended: string[] = []
+    onRevoke = async (token) => {
+      ended.push(token)
+      return revokeNow()
+    }
+    expect(await connect(ONE, 'one')).toBe('/calendar')
+    onceConfirmed = async () => {
+      onceConfirmed = async () => {}
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + GOOGLE_ACCOUNT_LOCK_TTL_MS })
+      world.locks.clear()
+      await disconnect(ONE)
+    }
+    expect(await connect(TWO, 'two')).toBe('busy')
+    // The first by the disconnect, the late one handed back by its own connect.
+    expect(ended).toEqual(['one', 'two'])
+    expect(await getConnection(TWO, 'google')).toBeNull()
+    await expectNobodyBroken()
+  })
+})
+
+describe('a connection whose own token stopped working', () => {
+  it('is ended with the access token of the sign-in that shares its grant', async () => {
+    await db.insert(connections).values({
+      userId: ONE,
+      provider: 'google',
+      providerAccountId: ACCOUNT,
+      refreshToken: encryptToken('dead'),
+      scopes: 'openid',
+    })
+    await db.insert(accounts).values({
+      userId: ONE,
+      type: 'oidc',
+      provider: 'google',
+      providerAccountId: ACCOUNT,
+      access_token: encryptToken('signed-in'),
+      scope: 'openid email profile',
+    })
+    live.add('signed-in')
+    onRevoke = async (token) =>
+      live.has(token) ? revokeNow() : Response.json({ error: 'invalid_token' }, { status: 400 })
+    expect(await disconnect(ONE)).toEqual({ leftAtGoogle: false, unfinished: null })
+    expect(live.size).toBe(0)
   })
 })
 
