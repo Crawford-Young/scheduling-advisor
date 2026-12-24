@@ -48,15 +48,27 @@ export interface ProposedChangeCard extends ActionCardFields {
  * Why a ref drew no card: a fixed event, a change already made, a ref that
  * names no event of the caller's, an event whose title is not the one named, a
  * second change to an event that already drew a card, a change the write would
- * refuse.
+ * refuse. On a Retry of a cut-off reply, a delete that names no event is `gone`
+ * instead of `unknown`: the first try may have deleted it. A move of an event
+ * that a confirmed card already moved, to a time it is not at, is `moved`
+ * instead of `done`.
  */
-export type LeftOutReason = 'fixed' | 'done' | 'unknown' | 'mismatch' | 'conflict' | 'invalid'
+export type LeftOutReason =
+  'fixed' | 'done' | 'moved' | 'gone' | 'unknown' | 'mismatch' | 'conflict' | 'invalid'
+
+/** The refs left out, by reason; `gone` and `moved` are there only when they hold one. */
+export interface LeftOutRefs extends Readonly<
+  Record<Exclude<LeftOutReason, 'gone' | 'moved'>, readonly string[]>
+> {
+  readonly gone?: readonly string[]
+  readonly moved?: readonly string[]
+}
 
 /** What one call drew, the lines on what it left out, and the refs left out, by reason. */
 export interface ChangeProposal {
   readonly cards: readonly ProposedChangeCard[]
   readonly notes: readonly string[]
-  readonly leftOut: Readonly<Record<LeftOutReason, readonly string[]>>
+  readonly leftOut: LeftOutRefs
 }
 
 /** How many refs a call names, its deletes and moves together. */
@@ -110,6 +122,14 @@ export function movedTimes(
 
 const NOTE_WORDS: Readonly<Record<Exclude<LeftOutReason, 'fixed'>, readonly [string, string]>> = {
   done: ['change already made', 'changes already made'],
+  moved: [
+    'event a confirmed card already moved is at another time than the one named',
+    'events a confirmed card already moved are at another time than the one named',
+  ],
+  gone: [
+    'event to remove is not on the calendar and may already be deleted',
+    'events to remove are not on the calendar and may already be deleted',
+  ],
   unknown: ['event not found', 'events not found'],
   mismatch: ['event not matching its title', 'events not matching their titles'],
   conflict: ['conflicting change', 'conflicting changes'],

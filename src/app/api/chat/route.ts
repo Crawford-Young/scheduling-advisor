@@ -20,12 +20,13 @@ import {
   type ToolSet,
   type UIMessageChunk,
 } from 'ai'
-import { isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { isCardLine, isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
-import { buildChatTools, pickTools } from '@/lib/chat/tools'
+import { buildChatTools, retryNote, pickTools } from '@/lib/chat/tools'
+import { retrySince } from '@/lib/chat/retry-since'
 import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
 import { chatRequestSchema } from '@/lib/schemas/chat'
@@ -262,6 +263,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   // Set under the lock, below: a line sent past a question that failed or was
   // cut off takes the paid path, so its reply answers that question too.
   let recordOnly = false
+  // The turn runs a question again whose reply was cut off, so the first try
+  // may have saved some of what it asked: a Retry that finds its message
+  // stored, or a Retry or a card line (a reasoned denial too) whose reply also
+  // answers the question before it. A message as first typed is never one,
+  // whatever its words.
+  let retrying = false
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
   // Retry whose turn ended answered (a proxy's 502 after the route had the
@@ -282,9 +289,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     // miss a turn that ended in between and spent the last credit. It still
     // runs before anything is stored or run. A read that throws refuses the
     // turn, like a store that fails below.
-    recordOnly =
-      isRecordOnlySignal(lastMessage.content) &&
-      !endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
+    const endsOnQuestion = async (): Promise<boolean> =>
+      endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
+    const pastUnanswered = isCardLine(lastMessage.content) && (await endsOnQuestion())
+    recordOnly = isRecordOnlySignal(lastMessage.content) && !pastUnanswered
     if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
@@ -297,6 +305,13 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
     }
+    // A Retry of a message refused before it was stored, sent past a question
+    // whose reply was cut off. Read before this turn's own row is stored.
+    const resentPastQuestion =
+      !pastUnanswered &&
+      trigger === 'regenerate-message' &&
+      resent === 'unstored' &&
+      (await endsOnQuestion())
     if (
       resent === 'unstored' &&
       !(await storeUserTurn(conversationId, lastMessage.content, lastMessage.id))
@@ -304,6 +319,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(MESSAGE_STORED_BODY, { status: HTTP_CONFLICT })
     }
+    retrying = resent === 'stored' || pastUnanswered || resentPastQuestion
   } catch (err) {
     await lock.release()
     throw err
@@ -366,12 +382,22 @@ export async function POST(req: NextRequest): Promise<Response> {
     // them back through the same table, so a ref means nothing to any other
     // request or user.
     const refs = createTurnRefs()
+    const contextBlock = await mode.buildContext(timeZone, refs)
+    // A Retry finishes what is missing and repeats nothing: its tools check
+    // what was saved since the question, and Cy reads what changed since, in a
+    // note after the context block. Built after it, so the context's refs keep
+    // their numbers; never in the system prompt, so the cached prefix holds.
+    const since = retrying ? retrySince(history) : undefined
+    const opening =
+      since === undefined
+        ? contextBlock
+        : `${contextBlock}\n\n${await retryNote({ userId, since, timeZone, refs })}`
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
       // cybond-specs#52: the context block, built for this request only and
       // never stored, opens the newest user turn; the reply before that turn
       // carries the history's cache breakpoint.
-      messages: buildChatMessages(toModelTurns(history), await mode.buildContext(timeZone, refs)),
+      messages: buildChatMessages(toModelTurns(history), opening),
       // The stable, cached system prompt.
       instructions: buildChatInstructions(mode.buildSystem()),
       // cybond-specs#52: updateEvent and deleteEvent write only when the turn
@@ -388,6 +414,7 @@ export async function POST(req: NextRequest): Promise<Response> {
               .filter(({ role }) => role === 'user')
               .map(({ content }) => extractText(content)),
           ),
+          ...(since !== undefined && { retry: { since } }),
         }),
         mode.toolNames,
       ),
@@ -521,7 +548,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     responseMessages,
     usage,
     finishReason,
-    finalStep,
     steps,
   }: StreamTextEndEvent<ToolSet>): Promise<void> => {
     // A refusal (Anthropic stop_reason 'refusal') ends normally with this
@@ -563,14 +589,14 @@ export async function POST(req: NextRequest): Promise<Response> {
         return null
       }
     }
-    // cybond-specs#52: a turn that stopped at a card stores a server-built
+    // cybond-specs#52: a turn that drew a card stores a server-built
     // line naming each proposal after any text the turn had,
     // so the next request and a reload keep what the card showed. It is not
     // streamed: live, the card shows it already. A trace that cannot be built
     // costs only the trace, never the reply.
     const readTrace = (): string => {
       try {
-        return proposalTrace(finalStep)
+        return proposalTrace(steps)
       } catch (err) {
         safeLogError('Failed to name the proposal — reply stored without it', err)
         return ''

@@ -82,6 +82,8 @@ vi.mock('@/db', () => {
     },
   }
 })
+// The Retry guard is tools-retry.test.ts's concern; its reads need the whole schema.
+vi.mock('@/server/chat-retry-guard', () => ({}))
 vi.mock('@/db/schema', () => ({ users: {}, messages: {}, conversations: { model: {} } }))
 vi.mock('drizzle-orm', () => ({
   eq: vi.fn(),
