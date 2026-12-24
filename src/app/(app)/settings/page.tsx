@@ -23,7 +23,6 @@ import {
   hasGoogleImportScopes,
 } from '@/server/queries/google-calendar-connection'
 import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
-import { isFeedbackAdmin, isFeedbackConfigured } from '@/server/feedback'
 import { listConnections } from '@/server/oauth/store'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -165,8 +164,6 @@ export default async function SettingsPage({
             // added are still there. Also said to someone whose connection ended
             // with a calendar still picked for import.
             googleCalendarLinked={googleConnected || importWithoutConnection}
-            // Who has the Report button (FeedbackSlot).
-            canSendFeedback={isFeedbackConfigured() && isFeedbackAdmin(user?.email)}
           />
         </SettingsForm>
       </div>

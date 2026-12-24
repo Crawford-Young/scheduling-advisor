@@ -84,14 +84,6 @@ vi.mock('@/server/oauth/store', () => ({
 }))
 const balanceMock = vi.hoisted(() => vi.fn(async () => 0))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: balanceMock }))
-const feedbackMock = vi.hoisted(() => ({
-  configured: vi.fn(() => false),
-  admin: vi.fn<(email: string | null | undefined) => boolean>(() => false),
-}))
-vi.mock('@/server/feedback', () => ({
-  isFeedbackConfigured: feedbackMock.configured,
-  isFeedbackAdmin: feedbackMock.admin,
-}))
 vi.mock('@/server/actions/account', () => ({ deleteMyAccount: vi.fn() }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
@@ -390,22 +382,6 @@ describe('SettingsPage', () => {
       await renderPage()
       const text = (await openDeleteDialog()).textContent!
       expect(text.includes('Events in your Google Calendar stay there.')).toBe(says)
-    },
-  )
-
-  it.each([
-    [true, true, true],
-    [true, false, false],
-    [false, true, false],
-  ])(
-    'names the Report button only to who has it: set up %s, admin %s -> %s',
-    async (configured, admin, says) => {
-      feedbackMock.configured.mockReturnValueOnce(configured)
-      if (configured) feedbackMock.admin.mockReturnValueOnce(admin)
-      balanceMock.mockResolvedValueOnce(3)
-      await renderPage({ email: 'ada@example.test' })
-      if (configured) expect(feedbackMock.admin).toHaveBeenCalledWith('ada@example.test')
-      expect((await openDeleteDialog()).textContent!.includes('the Report button')).toBe(says)
     },
   )
 

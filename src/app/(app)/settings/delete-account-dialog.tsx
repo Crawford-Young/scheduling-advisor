@@ -44,8 +44,6 @@ export interface DeleteAccountPerson {
   readonly subscription: HeldSubscription
   readonly credits: number
   readonly googleCalendarLinked: boolean
-  /** Whether the app shows this person the Report button. */
-  readonly canSendFeedback: boolean
 }
 
 type Answer = Awaited<ReturnType<typeof deleteMyAccount>>
@@ -105,11 +103,10 @@ const SUBSCRIPTION_TEXT: Readonly<Record<HeldSubscription, string>> = {
 interface MoneyLineProps {
   readonly subscription: HeldSubscription
   readonly credits: number
-  readonly canSendFeedback: boolean
 }
 
 /** Shown only to someone who has, or may have, a subscription or credits. */
-function MoneyLine({ subscription, credits, canSendFeedback }: MoneyLineProps): React.JSX.Element {
+function MoneyLine({ subscription, credits }: MoneyLineProps): React.JSX.Element {
   const count = credits.toLocaleString('en-US')
   const lost =
     credits === 1 ? 'Your 1 unused credit is lost. ' : `Your ${count} unused credits are lost. `
@@ -118,7 +115,6 @@ function MoneyLine({ subscription, credits, canSendFeedback }: MoneyLineProps): 
       {SUBSCRIPTION_TEXT[subscription]}
       {credits > 0 && lost}
       {"There's no automatic refund."}
-      {canSendFeedback && ' Questions? Send feedback with the Report button before you delete.'}
     </p>
   )
 }
@@ -132,7 +128,6 @@ export function DeleteAccountDialog({
   subscription,
   credits,
   googleCalendarLinked,
-  canSendFeedback,
 }: DeleteAccountPerson): React.JSX.Element {
   const inputId = React.useId()
   const errorId = React.useId()
@@ -215,7 +210,6 @@ export function DeleteAccountDialog({
               <MoneyLine
                 subscription={subscriptionEnded ? 'none' : subscription}
                 credits={credits}
-                canSendFeedback={canSendFeedback}
               />
             )}
           </div>

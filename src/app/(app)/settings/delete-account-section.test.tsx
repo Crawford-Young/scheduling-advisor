@@ -29,7 +29,6 @@ const SUBSCRIPTION = 'Your subscription ends now.'
 const ANY_SUBSCRIPTION = 'Any subscription you still have ends now.'
 const NO_REFUND = "There's no automatic refund."
 const GOOGLE_STAYS = 'Events in your Google Calendar stay there.'
-const FEEDBACK = 'Questions? Send feedback with the Report button before you delete.'
 const mockAssign = vi.fn()
 
 function renderSection(props: Partial<Props> = {}): ReturnType<typeof render> {
@@ -39,7 +38,6 @@ function renderSection(props: Partial<Props> = {}): ReturnType<typeof render> {
       subscription="none"
       credits={0}
       googleCalendarLinked={false}
-      canSendFeedback={false}
       {...props}
     />,
   )
@@ -68,10 +66,10 @@ beforeEach(() => {
 
 describe('what the dialog says', () => {
   it('names what goes, and no money or Google to someone with neither', async () => {
-    renderSection({ canSendFeedback: true })
+    renderSection()
     const dialog = await openDialog()
     expect(dialog).toHaveAccessibleDescription(GOES)
-    expect(dialog).not.toHaveTextContent(/subscription|credit|refund|Google|Questions|@/)
+    expect(dialog).not.toHaveTextContent(/subscription|credit|refund|Google|@/)
   })
 
   it.each<[Partial<Props>, string]>([
@@ -94,13 +92,6 @@ describe('what the dialog says', () => {
     expect(within(dialog).queryByRole('link')).toBeNull()
   })
 
-  it('points someone with the Report button to it, next to the money', async () => {
-    renderSection({ subscription: 'active', canSendFeedback: true })
-    expect(await openDialog()).toHaveAccessibleDescription(
-      `${GOES} ${SUBSCRIPTION} ${NO_REFUND} ${FEEDBACK}`,
-    )
-  })
-
   it('says that events in a linked Google Calendar stay there', async () => {
     renderSection({ googleCalendarLinked: true, credits: 2 })
     expect(await openDialog()).toHaveAccessibleDescription(
@@ -118,7 +109,6 @@ describe('what the dialog says', () => {
       subscription: 'active',
       credits: 5,
       googleCalendarLinked: true,
-      canSendFeedback: true,
     })
     expect(await axe(container)).toHaveNoViolations()
     expect(await axe(await openDialog())).toHaveNoViolations()
