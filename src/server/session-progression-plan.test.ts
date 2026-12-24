@@ -252,6 +252,27 @@ describe('planProgression', () => {
     expect(planned.details).toEqual(twoRoutes([plank(30)], plank(33)))
   })
 
+  it('leaves the step of another check-in when this one holds no amounts', () => {
+    const planned = played({
+      input: { results: [{ itemId: 'plank', status: 'done' }] },
+      series: { details: planOf(plank(33)) },
+      sessions: [session('next', 2, planOf(plank(33)))],
+    })
+    expectSeriesKept(planned, { details: planOf(plank(33)) })
+    expect(planned.sessions).toEqual([])
+  })
+
+  it('takes back its own step when it is corrected to no amounts', () => {
+    const planned = played({
+      input: {
+        results: [{ itemId: 'plank', status: 'done' }],
+        previous: { routeId: 'main', results: [held(30)] },
+      },
+      series: { details: planOf(plank(33)) },
+    })
+    expect(planned).toMatchObject({ seriesChanged: true, details: planOf(plank(30)) })
+  })
+
   it('ignores an earlier save that names no route', () => {
     const planned = played({ input: { previous: { routeId: null, results: [held(30)] } } })
     expect(planned.details).toEqual(planOf(plank(33)))
