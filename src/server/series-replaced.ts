@@ -11,10 +11,11 @@ import { notLinked } from '@/server/google-import/skip-slots'
  * True for an `events` row that a new time, days, length or end date in the
  * series' own form would remove, with any plan written on it by hand: the
  * DELETE's own condition in `editRule` (src/server/core/series.ts). The
- * calendar's "All in series" moves such a row where it is and keeps its plan. A row that has started,
- * is completed, checked in, linked to Google, or fixed on its own stays; a
- * fixed series' rows are fixed by it alone, so they go. Change it with that
- * DELETE; tests/integration/series-replaced.pg.test.ts holds the two together.
+ * calendar's "All in series" moves such a row where it is and keeps its plan.
+ * A row that has started, is completed, checked in, linked to Google, or fixed
+ * on its own stays; a fixed series' rows are fixed by it alone, so they go.
+ * Change it with that DELETE; tests/integration/series-replaced.pg.test.ts
+ * holds the two together.
  */
 export function replacedBySeriesEdit(now: Date): SQL<boolean> {
   const fixedSeries = db

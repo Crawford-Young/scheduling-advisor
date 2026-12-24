@@ -23,7 +23,7 @@ export interface SessionView {
   /** Fixed (cybond-specs#9): the owner's own flag, shown as the lock in the header. */
   readonly fixed: boolean
   readonly plan: SessionPlan | null
-  /** A later change to its series' time, days, length or end date would replace this session. */
+  /** A later change to its series' time, days, length or end date can replace this session. */
   readonly replacedBySeriesEdit: boolean
 }
 

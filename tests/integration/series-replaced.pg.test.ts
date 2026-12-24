@@ -12,7 +12,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn(async () => 'ok') }))
 
-import { and, asc, eq, gt } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import {
@@ -265,6 +265,19 @@ describe("a change made on the calendar, which is why the line says 'can'", () =
     const rows = await handWritten()
     const moved = await updateSeriesOccurrencesFor(OWNER, hourLater(rows[0]!))
     expect(moved).toHaveProperty('data')
+    const after = await db
+      .select({ startAt: events.startAt })
+      .from(events)
+      .where(
+        inArray(
+          events.id,
+          rows.map(({ id }) => id),
+        ),
+      )
+      .orderBy(asc(events.startAt))
+    expect(after.map(({ startAt }) => startAt!.getTime())).toEqual(
+      rows.map(({ startAt }) => startAt.getTime() + MS_PER_HOUR),
+    )
     expect(await lostOf(rows)).toEqual([false, false, false, false])
   })
 
