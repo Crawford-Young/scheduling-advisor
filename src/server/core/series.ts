@@ -91,6 +91,7 @@ import {
   slotsOnRuleDays,
   variantAt,
   type SlotRule,
+  type SlotTimes,
 } from '@/lib/series-slots'
 import {
   isStricter,
