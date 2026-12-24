@@ -5,6 +5,7 @@ import {
   mergedTargetMatches,
   planMergeUndo,
   planSeriesMerge,
+  planUndoRemake,
   suggestedMergeName,
   type MergeSourceRow,
 } from './series-merge'
@@ -513,5 +514,57 @@ describe('mergeRoots', () => {
     expect(roots.get('orphan')).toBe('orphan')
     expect(['a', 'b']).toContain(roots.get('a'))
     expect(['a', 'b']).toContain(roots.get('b'))
+  })
+})
+
+describe('planUndoRemake', () => {
+  const at = (day: number, hour = 9): Date => new Date(Date.UTC(2026, 2, day, hour))
+  const row = (id: string, startAt: Date, sourceId = 'push') => ({ id, startAt, sourceId })
+  /** Mondays 2, 9 and 16 March, made up to the 10th. */
+  const push = { id: 'push', generatedThrough: at(10), slots: [at(2), at(9), at(16)] }
+  const ALL = push.slots
+
+  it('makes a row on a slot up to the mark again, and leaves the later ones to generation', () => {
+    const deletes = [row('a', at(2)), row('b', at(9)), row('c', at(16))]
+
+    expect(planUndoRemake([push], deletes, { kept: [], standing: ALL })).toEqual({
+      again: deletes.slice(0, 2),
+      handedBack: [],
+    })
+  })
+
+  it('makes none where a row goes back on the slot, and one where two stand on it', () => {
+    const deletes = [row('a', at(2)), row('b', at(9)), row('twin', at(9))]
+
+    expect(planUndoRemake([push], deletes, { kept: [at(2)], standing: ALL }).again).toEqual([
+      deletes[2],
+    ])
+  })
+
+  it('hands back one off its slot while every later slot has its row', () => {
+    const moved = row('moved', at(2, 18))
+
+    expect(planUndoRemake([push], [moved], { kept: [], standing: [...ALL, at(2, 18)] })).toEqual({
+      again: [],
+      handedBack: [moved],
+    })
+  })
+
+  it('leaves one off its slot deleted when a later slot is empty: it may be from there', () => {
+    const moved = row('moved', at(2, 18))
+
+    expect(planUndoRemake([push], [moved], { kept: [], standing: [at(2), at(9)] })).toEqual({
+      again: [],
+      handedBack: [],
+    })
+  })
+
+  it('makes nothing again for a series that never generated: all its slots are to come', () => {
+    const never = { ...push, generatedThrough: null }
+
+    expect(planUndoRemake([never], [row('a', at(2))], { kept: [], standing: ALL })).toEqual({
+      again: [],
+      handedBack: [],
+    })
   })
 })

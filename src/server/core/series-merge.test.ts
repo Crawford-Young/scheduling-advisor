@@ -385,7 +385,15 @@ const sources = [
 /** The merged series the merge of `rows` writes. */
 function targetOf(rows: readonly Row[], overrides: Row = {}): Row {
   const { target } = planSeriesMerge(rows as unknown as MergeSourceRow[], 'Gym')
-  return { ...target, id: TARGET, userId: USER, createdAt: STAMP, updatedAt: STAMP, ...overrides }
+  return {
+    ...target,
+    id: TARGET,
+    userId: USER,
+    generatedThrough: MARK.toISOString(),
+    createdAt: STAMP,
+    updatedAt: STAMP,
+    ...overrides,
+  }
 }
 
 describe('undoSeriesMergeFor', () => {
@@ -402,7 +410,20 @@ describe('undoSeriesMergeFor', () => {
     title: 'Gym - pull',
     startAt: new Date(NEXT_TUESDAY),
     visibility: 'private' as const,
+    locationVisible: false,
+    descriptionVisible: false,
     details: [],
+  }
+
+  /** One of the merged series' events as Undo reads it, its sharing the strictest. */
+  const state = (
+    id: string,
+    startAt: string,
+    record: readonly [string, string] | null,
+    [status, checkedIn]: readonly [string, boolean] = ['pending', false],
+  ): unknown[] => {
+    const [kind, from] = record ?? [null, null]
+    return [id, startAt, status, checkedIn, 'private', false, false, [], kind, from, FINGERPRINT]
   }
 
   function stored({ merge, target, sources: rows }: Stored = {}): void {
@@ -439,9 +460,9 @@ describe('undoSeriesMergeFor', () => {
       }
       if (sql.startsWith('select') && sql.includes('left join "series_merge_events"')) {
         return [
-          [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL, FINGERPRINT],
-          [MADE, NEXT_TUESDAY, 'pending', false, null, null, FINGERPRINT],
-          [KEPT, PAST_MONDAY, 'completed', true, null, null, FINGERPRINT],
+          state(MOVED, NEXT_WEDNESDAY, ['reparented', PULL]),
+          state(MADE, NEXT_TUESDAY, null),
+          state(KEPT, PAST_MONDAY, null, ['completed', true]),
         ]
       }
       if (sql.startsWith('with "claimed"')) return [[null]]
@@ -461,6 +482,7 @@ describe('undoSeriesMergeFor', () => {
       'select "id" from "event_series" where ("',
       'select "id" from "events" where ("events',
       'with "claimed" as (update "series_merges',
+      'select 1 / (count(*) filter (where "chan',
       'update "events" set "series_id" = ? wher',
       'update "events" set "series_id" = ? wher',
       'update "check_ins" set "series_id" = "ev',
@@ -468,14 +490,26 @@ describe('undoSeriesMergeFor', () => {
       'delete from "events" where (("events"."u',
       'update "event_series" set "until" = ?, "',
       'update "event_series" set "until" = ?, "',
+      'select 1 / (count(*) = ?)::int from "eve',
       'insert into "events" ("id", "user_id", "',
       'delete from "goal_series_links" where ("',
       'insert into "goal_series_links" ("goal_i',
       'delete from "event_series" where ("event',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
-    const [seriesLock, lock, guard, toPull, toPush, , orphans, removed, restorePush, restorePull] =
-      statements
+    const [
+      seriesLock,
+      lock,
+      guard,
+      ,
+      toPull,
+      toPush,
+      ,
+      orphans,
+      removed,
+      restorePush,
+      restorePull,
+    ] = statements
     // The merged series' row is locked first, in the order a generation claim
     // and a series edit take it (the row, then its events): an in-flight claim
     // commits before the guard reads, and an edit waits instead of deadlocking.
@@ -526,7 +560,7 @@ describe('undoSeriesMergeFor', () => {
     const kept = place('update "event_series" set "visibility"')
     const passedOn = place('update "series_merges" set "sources"')
     // The sharing goes back while the events are still on the merged series.
-    expect(back).toBe(place('with "claimed"') + 1)
+    expect(back).toBe(place('select 1 / (count(*) filter') + 1)
     expect(place('update "events" set "series_id"')).toBe(back + 1)
     expect(kept).toBe(place('update "event_series" set "until"') + sources.length)
     const held = kept + 1
@@ -572,8 +606,8 @@ describe('undoSeriesMergeFor', () => {
     const passedOn = statements.findIndex((call) =>
       call.sql.includes('update "series_merges" set "sources"'),
     )
-    // After the sources have their own sharing back; never the moved event, which has its own.
-    expect(made).toBe(passedOn + 2)
+    // The plans' check, the new rows, then this, after the sources' sharing; never the moved event, which has its own.
+    expect(made).toBe(passedOn + 3)
     expect(statements[made]!.sql).not.toContain('"updated_at" =')
     expect(shape(statements[made]!.sql)).toContain(
       'where ("events"."user_id" = ? and "events"."id" in (?, ?) and "event_series"."id" = "events"."series_id" and "event_series"."user_id" = ?)',
@@ -588,8 +622,7 @@ describe('undoSeriesMergeFor', () => {
 
     expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
 
-    // Planned from now to the mark as if it had made none; `PUSH` had none removed.
-    expect(planSeriesGeneration).toHaveBeenCalledTimes(1)
+    // Planned from now to the mark as if it had made none.
     expect(planSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ id: PULL, until: LATER, generatedThrough: null }),
       NOW,
@@ -614,11 +647,94 @@ describe('undoSeriesMergeFor', () => {
 
     expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
 
-    expect(planSeriesGeneration).not.toHaveBeenCalled()
     expect(batched().some((call) => call.sql.startsWith('insert into "events"'))).toBe(false)
   })
 
-  it('hands back a session whose day has no slot left for the source', async () => {
+  describe('the sharing of a session made again', () => {
+    const FRIENDS = { visibility: 'friends', locationVisible: true, descriptionVisible: true }
+    const GONE = 'aaaaaaaa-0000-4000-8000-00000000000b'
+    /** The merged series is private, `PULL` open to friends; `replaced` is the row that goes. */
+    async function madeSharing(
+      replaced: readonly [string, boolean, boolean],
+      moved?: Row,
+      isRecorded = true,
+    ): Promise<unknown[]> {
+      const of = (until: Date, mergedIntoId: string | null): Row[] => [
+        push({ until, mergedIntoId }),
+        pull({ until, mergedIntoId, ...FRIENDS }),
+      ]
+      const sharingBefore = moved === undefined ? [] : [{ updatedAt: STAMP, ...FRIENDS, ...moved }]
+      stored({
+        merge: {
+          sources: isRecorded ? sources.map((source) => ({ ...source, sharingBefore })) : sources,
+        },
+        sources: of(NOW, TARGET),
+        target: targetOf(of(LATER, null)),
+      })
+      vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+        rows:
+          series.id === PULL ? [{ ...planned, ...FRIENDS, visibility: 'friends' as const }] : [],
+        generatedThrough: MARK,
+      }))
+      const respond = proxy.respond
+      proxy.respond = (call) =>
+        call.sql.includes('left join "series_merge_events"')
+          ? [[MADE, NEXT_TUESDAY, 'pending', false, ...replaced, [], null, null, FINGERPRINT]]
+          : respond(call)
+
+      expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+      const { sql, params } = batched().find((call) => call.sql.startsWith('insert into "events"'))!
+      const [names, values] = sql
+        .split(' values ')
+        .map((list) => list.match(/"\w+"|default|\$\d+/g)!)
+      const sent = [...params]
+      const columns = names!.slice(-values!.length)
+      const row = new Map(
+        columns.map((column, at) => [column, values![at] === 'default' ? null : sent.shift()]),
+      )
+      return ['"visibility"', '"location_visible"', '"description_visible"'].map((one) =>
+        row.get(one),
+      )
+    }
+
+    it.each([
+      ['its series’ where the replaced one had the merged series’', undefined],
+      ['its series’ beside a moved one that was no stricter', { eventId: GONE }],
+      [
+        'its series’ beside a stricter one that is still there',
+        { eventId: MADE, visibility: 'busy' },
+      ],
+    ])('is %s', async (_which, moved) => {
+      expect(await madeSharing(['private', false, false], moved)).toEqual(['friends', true, true])
+    })
+
+    it.each([
+      ['its visibility', ['busy', false, false]],
+      ['its place', ['private', true, false]],
+      ['its description', ['private', false, true]],
+    ] as const)('is no looser than the replaced one with %s set by hand', async (_which, own) => {
+      expect(await madeSharing(own)).toEqual([...own])
+    })
+
+    it.each([
+      ['busy', { visibility: 'busy' }],
+      ['without its place', { locationVisible: false }],
+      ['without its description', { descriptionVisible: false }],
+    ])('is the merged series’ where a moved one that is gone was %s', async (_which, own) => {
+      const made = await madeSharing(['private', false, false], { eventId: GONE, ...own })
+
+      expect(made).toEqual(['private', false, false])
+    })
+
+    it('is the merged series’ on a merge made before moved sessions’ sharing was kept', async () => {
+      const made = await madeSharing(['private', false, false], undefined, false)
+
+      expect(made).toEqual(['private', false, false])
+    })
+  })
+
+  it('hands back the sessions a person moved off their slot', async () => {
     const EXTRA = 'aaaaaaaa-0000-4000-8000-000000000009'
     const LATE = 'aaaaaaaa-0000-4000-8000-00000000000a'
     stored()
@@ -626,10 +742,10 @@ describe('undoSeriesMergeFor', () => {
     proxy.respond = (call) =>
       call.sql.includes('left join "series_merge_events"')
         ? [
-            // On `PULL`'s day and off its slot: the one standing on it gives way.
-            [LATE, '2026-03-03T18:00:00.000Z', 'pending', false, 'inserted', PULL, FINGERPRINT],
-            [MADE, NEXT_TUESDAY, 'pending', false, 'inserted', PULL, FINGERPRINT],
-            [EXTRA, NEXT_WEDNESDAY, 'pending', false, 'inserted', PULL, FINGERPRINT],
+            state(LATE, '2026-03-03T18:00:00.000Z', null),
+            state(MADE, NEXT_TUESDAY, null),
+            // On neither series' weekday: it goes to the one it was made for.
+            state(EXTRA, NEXT_WEDNESDAY, ['inserted', PULL]),
           ]
         : respond(call)
 
@@ -643,6 +759,18 @@ describe('undoSeriesMergeFor', () => {
     const written = statements.filter((call) => call.sql.startsWith('insert into "events"'))
     expect(written).toHaveLength(1)
     expect(written[0]!.params).toContain(NEXT_TUESDAY)
+  })
+
+  it('makes nothing again for a merged series that never generated', async () => {
+    stored({
+      target: targetOf([push({ until: LATER }), pull({ until: LATER })], {
+        generatedThrough: null,
+      }),
+    })
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(planSeriesGeneration).not.toHaveBeenCalled()
   })
 
   it('holds none of them for a merge recorded without its events’ sharing', async () => {

@@ -1035,13 +1035,13 @@ function baseFills(before: FillSource, after: FillSource): BaseFill[] {
 }
 
 /** A series' sharing and variants, as a save reads them before and after. */
-interface SharingSource extends Omit<Sharing, 'details'> {
+export interface SharingSource extends Omit<Sharing, 'details'> {
   readonly details: unknown
   readonly dayVariants: readonly DayVariant[]
 }
 
 /** What `weekday`'s rows are generated with: its variant's own blocks when it has them, else the series'. */
-function sharingOn(series: SharingSource, weekday: number): Sharing {
+export function sharingOn(series: SharingSource, weekday: number): Sharing {
   const variant = series.dayVariants.find((v) => v.weekday === weekday)
   return { ...series, details: parseStoredDetails(variant?.details ?? series.details, 'series') }
 }
@@ -1095,23 +1095,20 @@ function seriesOpening(before: SharingSource, after: SharingSource): SeriesOpeni
 }
 
 /** A row standing on a day a rule edit plans, as read before its batch. */
-interface StandingRow extends Omit<Sharing, 'details'> {
+export interface StandingRow extends Omit<Sharing, 'details'> {
   readonly id: string
   readonly startAt: Date | null
   readonly details: unknown
 }
 
-/** The rows a rebuild inserts, and the ones on their days whose sharing was read for them. */
-export interface PlannedRows {
+/** The rows a rule edit inserts, and the ones on their days whose sharing was read for them. */
+interface PlannedRows {
   readonly rows: readonly EventInsert[]
   readonly read: readonly StandingRow[]
 }
 
 /** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday. */
-export function localDayOf(
-  zone: string | null,
-  startAt: Date,
-): { readonly key: string; readonly weekday: number } {
+function localDayOf(zone: string | null, startAt: Date) {
   const { year, month, day } = zonedWallClock(zone ?? DEFAULT_TIME_ZONE, startAt)
   return { key: `${year}-${month}-${day}`, weekday: localWeekday(year, month, day) }
 }
@@ -1127,7 +1124,7 @@ export function localDayOf(
  *
  * `read` holds the rows a planned one took its sharing from.
  */
-export async function withHandCuts(
+async function withHandCuts(
   planned: readonly EventInsert[],
   current: SeriesRow,
   next: SeriesRow,

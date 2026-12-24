@@ -25,11 +25,19 @@ import {
   seriesMergeEvents,
   seriesMerges,
 } from '@/db/schema'
+import { dropMarks } from '@/lib/edited-marks'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { nextGeneratedThrough, resolveGenerationWindow } from '@/lib/series-generation'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import {
+  DEFAULT_TIME_ZONE,
+  localWeekday,
+  nextGeneratedThrough,
+  resolveGenerationWindow,
+  zonedWallClock,
+} from '@/lib/series-generation'
 import {
   MAX_MERGE_SOURCES,
   MIN_MERGE_SOURCES,
@@ -38,12 +46,15 @@ import {
   mergeRefusals,
   planMergeUndo,
   planSeriesMerge,
+  planUndoRemake,
   suggestedMergeName,
   type MergeDay,
   type MergedSharing,
   type MergeUndoDelete,
+  type MergeUndoPlan,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
+import { isStricter, keepHandCuts, type Sharing } from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planSeriesGeneration } from '@/server/generation'
 import { googleLinkedSeries } from '@/server/google-import/links'
@@ -55,11 +66,10 @@ import {
   sourceSharingKept,
 } from '@/server/core/series-merge-sharing'
 import {
-  localDayOf,
   RULE_CHANGED_SQLSTATE,
   sharingAsRead,
-  withHandCuts,
-  type PlannedRows,
+  sharingOn,
+  type StandingRow,
 } from '@/server/core/series'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -87,6 +97,12 @@ const UNDO_STALE_MARKER = 'series_merge_undo_stale'
 const INVALID_TEXT_REPRESENTATION = '22P02'
 /** SQLSTATE deadlock_detected: Postgres aborted this batch to free another statement. */
 const DEADLOCK_DETECTED = '40P01'
+/** The loosest sharing, for a comparison that lets every stricter part stand. */
+const SHARES_ALL = {
+  visibility: 'public',
+  locationVisible: true,
+  descriptionVisible: true,
+} as const
 /** What fails an Undo that a retry can make good: a deadlock, or sharing changed since it was read. */
 const UNDO_RETRY_STATES = new Set([DEADLOCK_DETECTED, RULE_CHANGED_SQLSTATE])
 
@@ -625,49 +641,167 @@ export async function undoableMergesFor(
   return undoable
 }
 
-/** What Undo makes again on a source, in place of the merged series' own upcoming rows. */
-interface MadeAgain extends PlannedRows {
-  /** The rows with no slot of the source's on their day: these go to it as they stand. */
-  readonly handedBack: readonly string[]
+/** An event of the merged series as Undo reads it: its sharing is the row's own. */
+interface UndoState extends StandingRow {
+  readonly startAt: Date | null
+}
+
+/** The sessions Undo writes for the sources itself, and the rows it goes by. */
+interface MadeAgain {
+  readonly rows: (EventInsert & { readonly id: string })[]
+  /** The rows whose sharing went into `rows`, guarded until they are deleted. */
+  readonly read: StandingRow[]
+  readonly handedBack: readonly MergeUndoDelete[]
 }
 
 /**
- * The sessions Undo writes for `source` itself, in place of the merged series'
- * own (`deletes`) up to the source's mark: generation never goes back before
- * it, and a rule edit while merged replaces the very rows the source had made
- * there. They are planned as the source generates them, but only on days that
- * hold a row to delete, so one a person deleted while merged stays gone. Each
- * keeps what a person made stricter by hand on its day (`withHandCuts`).
+ * `made` as its source plans it, no looser than a person set the session it
+ * replaces (`replaced`). The merged series' own sharing on that row is not a
+ * person's choice and does not go along, except where one may be hidden by it
+ * (`mayHideCut`).
+ */
+function heldToReplaced(
+  made: EventInsert,
+  replaced: StandingRow,
+  fromTarget: Sharing,
+  mayHideCut: boolean,
+): EventInsert {
+  const own: Sharing = { ...replaced, details: parseStoredDetails(replaced.details, 'event') }
+  const planned: Sharing = {
+    visibility: made.visibility!,
+    locationVisible: made.locationVisible!,
+    descriptionVisible: made.descriptionVisible!,
+    details: made.details!,
+  }
+  const isSetByHand =
+    own.visibility !== fromTarget.visibility ||
+    own.locationVisible !== fromTarget.locationVisible ||
+    own.descriptionVisible !== fromTarget.descriptionVisible
+  const before = isSetByHand || mayHideCut ? { ...fromTarget, ...SHARES_ALL } : fromTarget
+  const { visibility, locationVisible, descriptionVisible, details } = keepHandCuts(
+    own,
+    before,
+    planned,
+  )
+  return {
+    ...made,
+    visibility,
+    locationVisible,
+    descriptionVisible,
+    details: dropMarks([...details]),
+  }
+}
+
+/**
+ * Whether a session the merge moved from `source`, and a rule edit has replaced
+ * since, was stricter than `source` itself. The record does not say which day
+ * it stood on, and the merged series' sharing may have covered it, so every
+ * session made again for the source then keeps the merged series' too. So do
+ * those of a merge made before the record held any sharing: it cannot tell.
+ */
+function lostHandCut(
+  source: SeriesRow,
+  record: MergeRow['sources'][number],
+  standing: ReadonlySet<string>,
+): boolean {
+  return (
+    record.sharingBefore === undefined ||
+    record.sharingBefore.some(
+      (moved) =>
+        !standing.has(moved.eventId) &&
+        (isStricter(moved.visibility, source.visibility) ||
+          (source.locationVisible && !moved.locationVisible) ||
+          (source.descriptionVisible && !moved.descriptionVisible)),
+    )
+  )
+}
+
+/**
+ * The sessions Undo makes again for `restored`, and the moved ones it hands
+ * back (`planUndoRemake`): a rule edit while merged replaces the rows the
+ * sources had made up to their marks, and generation never goes back there.
  */
 async function madeAgainFor(
-  source: SeriesRow,
+  merge: MergeRow,
   target: SeriesRow,
-  deletes: readonly MergeUndoDelete[],
+  restored: readonly SeriesRow[],
+  states: readonly UndoState[],
+  { moves, deletes }: MergeUndoPlan,
   now: Date,
 ): Promise<MadeAgain> {
-  const through = source.generatedThrough
-  if (through === null) return { rows: [], read: [], handedBack: [] }
-  const due = deletes.filter((row) => row.sourceId === source.id && row.startAt <= through)
-  if (due.length === 0) return { rows: [], read: [], handedBack: [] }
-  const plan = await planSeriesGeneration({ ...source, generatedThrough: null }, now, {
-    from: now,
-    to: new Date(through.getTime() + INCLUSIVE_END_MS),
+  const mark = target.generatedThrough
+  if (deletes.length === 0 || mark === null) return { rows: [], read: [], handedBack: [] }
+  const reach = { from: now, to: new Date(mark.getTime() + INCLUSIVE_END_MS) }
+  const plans = await Promise.all(
+    restored.map((row) => planSeriesGeneration({ ...row, generatedThrough: null }, now, reach)),
+  )
+  const slots = new Map(
+    plans.flatMap((plan, index) =>
+      plan.rows.map((row) => [`${restored[index]!.id} ${row.startAt!.getTime()}`, row]),
+    ),
+  )
+  const stateOf = new Map(states.map((row) => [row.id, row]))
+  const startsOf = (rows: readonly UndoState[]): Date[] => rows.flatMap((row) => row.startAt ?? [])
+  const { again, handedBack } = planUndoRemake(
+    restored.map(({ id, generatedThrough }, index) => ({
+      id,
+      generatedThrough,
+      slots: plans[index]!.rows.map((row) => row.startAt!),
+    })),
+    deletes,
+    {
+      kept: startsOf([...moves.values()].flat().map((id) => stateOf.get(id)!)),
+      standing: startsOf(states),
+    },
+  )
+  const standing = new Set(stateOf.keys())
+  const hidden = new Set(
+    restored
+      .filter((row) =>
+        lostHandCut(
+          row,
+          merge.sources.find(({ seriesId }) => seriesId === row.id)!,
+          standing,
+        ),
+      )
+      .map((row) => row.id),
+  )
+  const read = again.map(({ id }) => stateOf.get(id)!)
+  const rows = again.map(({ sourceId, startAt }, index) => {
+    const { year, month, day } = zonedWallClock(target.timeZone ?? DEFAULT_TIME_ZONE, startAt)
+    return {
+      ...heldToReplaced(
+        slots.get(`${sourceId} ${startAt.getTime()}`)!,
+        read[index]!,
+        sharingOn(target, localWeekday(year, month, day)),
+        hidden.has(sourceId),
+      ),
+      id: randomUUID(),
+    }
   })
-  const dayOf = (startAt: Date): string => localDayOf(source.timeZone, startAt).key
-  const slots = new Map(plan.rows.map((row) => [dayOf(row.startAt!), row]))
-  const onSlot = ({ startAt }: MergeUndoDelete): boolean =>
-    slots.get(dayOf(startAt))?.startAt?.getTime() === startAt.getTime()
-  const taken = new Set<string>()
-  const handedBack: string[] = []
-  // A day has one slot, and the row standing on it gives way first: another row
-  // on that day (one moved there by hand) goes back as it stands.
-  for (const { id, startAt } of [...due.filter(onSlot), ...due.filter((row) => !onSlot(row))]) {
-    const day = dayOf(startAt)
-    if (slots.has(day) && !taken.has(day)) taken.add(day)
-    else handedBack.push(id)
-  }
-  const rows = [...slots].flatMap(([day, row]) => (taken.has(day) ? [row] : []))
-  return { ...(await withHandCuts(rows, target, source)), handedBack }
+  return { rows, read, handedBack }
+}
+
+/**
+ * The sources still hold the plan `rows` were made from: a check-in on a past
+ * session may step it meanwhile. It goes after the sources' own update, which
+ * holds their rows until the batch ends, and fails the batch as
+ * `ruleWriteHeld` does.
+ */
+function sourcePlansAsRead(sources: readonly SeriesRow[]): BatchItem<'pg'> {
+  const asRead = or(
+    ...sources.map((row) =>
+      and(
+        eq(eventSeries.id, row.id),
+        eq(eventSeries.details, row.details),
+        eq(eventSeries.dayVariants, row.dayVariants),
+      ),
+    ),
+  )
+  return db
+    .select({ held: sql<number>`1 / (count(*) = ${sources.length})::int` })
+    .from(eventSeries)
+    .where(and(eq(eventSeries.userId, sources[0]!.userId), asRead))
 }
 
 /**
@@ -686,8 +820,9 @@ async function madeAgainFor(
  * (pending, in the future, no check-in) the merged series made itself, at the
  * merge or since; the sources have those days again. An occurrence fixed
  * or edited on its own after the merge is still removed by Undo when it is
- * one of those, unless its day has no slot for the source to fill. One the merge moved over goes back to its source instead,
- * with its edits.
+ * one of those, unless a person moved it off its slot and no source would
+ * make that slot again (`planUndoRemake`). One the merge moved over goes back
+ * to its source instead, with its edits.
  *
  * Sharing goes back too, never looser than the person last set it: a moved
  * event untouched since has its own again (`eventSharingBack`), a source
@@ -706,15 +841,16 @@ async function madeAgainFor(
  * still as read (`sharingAsRead`); the moved events' sharing back; the events
  * moved back; their check-ins after them; the merged series' untouched
  * upcoming rows deleted; the sources restored, then their sharing where it was
- * set since; the sessions made again written; these and the kept events the
- * merged series made held to their source's;
- * the sources' goal links brought in line with the merged series'
+ * set since; the sources' plans still as read (`sourcePlansAsRead`) and the
+ * sessions made again written; these and the kept events the merged series
+ * made held to their source's; the sources' goal links brought in line with the merged series'
  * (`goalLinksBack`); the merged series deleted, which takes the merge record,
  * its event records and its own goal links with it.
  *
- * A refused guard, changed sharing, or a deadlock Postgres breaks by aborting this batch (a
- * first check-in locks its event, then its series), answers
- * `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads again.
+ * A refused guard, sharing or a plan changed since it was read, or a deadlock
+ * Postgres breaks by aborting this batch (a first check-in locks its event,
+ * then its series), answers `SERIES_MERGE_UNDO_MOVED`: nothing was written,
+ * and a retry reads again.
  */
 export async function undoSeriesMergeFor(
   userId: string,
@@ -756,6 +892,10 @@ export async function undoSeriesMergeFor(
       startAt: events.startAt,
       status: events.status,
       checkedIn: sql<boolean>`${hasCheckIn()}`,
+      visibility: events.visibility,
+      locationVisible: events.locationVisible,
+      descriptionVisible: events.descriptionVisible,
+      details: events.details,
       kind: seriesMergeEvents.kind,
       fromSeriesId: seriesMergeEvents.fromSeriesId,
       fingerprint: undoFingerprint(userId, target.id),
@@ -782,12 +922,13 @@ export async function undoSeriesMergeFor(
       fallback,
     },
   )
-  const again = await Promise.all(restored.map((row) => madeAgainFor(row, target, deletes, now)))
-  const rows = again.flatMap((made) => made.rows.map((row) => ({ ...row, id: randomUUID() })))
-  const sharingRead = again.flatMap((made) => made.read)
-  for (const [index, { handedBack }] of again.entries()) {
-    const { id } = restored[index]!
-    if (handedBack.length > 0) moves.set(id, [...(moves.get(id) ?? []), ...handedBack])
+  const {
+    rows,
+    read: sharingRead,
+    handedBack,
+  } = await madeAgainFor(merge, target, restored, states, { moves, deletes }, now)
+  for (const { id, sourceId } of handedBack) {
+    moves.set(sourceId, [...(moves.get(sourceId) ?? []), id])
   }
 
   // The fingerprint every row carries, as read with them; none when there are none.
@@ -877,7 +1018,7 @@ export async function undoSeriesMergeFor(
         ),
     ),
     ...(recorded ? sourceSharingKept(userId, merge.id, sourceIds, plan.sharing) : []),
-    ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
+    ...(rows.length > 0 ? [sourcePlansAsRead(restored), db.insert(events).values(rows)] : []),
     ...(recorded && made.length > 0 ? [madeEventsHeld(userId, made)] : []),
     ...goalLinksBack(userId, target.id, sourceIds),
     db

@@ -12,7 +12,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import {
@@ -38,8 +38,11 @@ import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/se
 import {
   mergeSeriesFor,
   previewSeriesMergeFor,
+  SERIES_MERGE_UNDO_CLOSED,
+  SERIES_MERGE_UNDO_MOVED,
   undoSeriesMergeFor,
 } from '@/server/core/series-merge'
+import { updateEventFor } from '@/server/core/events'
 import { DEFAULT_EVENTS_VIEW, SERIES_EVENTS_FIRST } from '@/lib/events-view'
 import { generateEvents } from '@/server/generation'
 import { getEventTable } from '@/server/queries/event-table'
@@ -1261,32 +1264,196 @@ describe('undoing a merge whose rule was edited and put back (cybond-specs#57)',
     expect(startsOf(back)).toEqual(startsOf(rows.filter((row) => row !== gone)))
   })
 
-  it('makes one moved within its day at its own time, and hands back one moved to another day', async () => {
+  const HOUR_MS = MINUTES_PER_HOUR * MS_PER_MINUTE
+  const WEEK_MS = DAYS_PER_WEEK * MS_PER_DAY
+
+  /** Moves one session by hand, onto `at`. */
+  async function moveTo(id: string, at: number): Promise<void> {
+    await db
+      .update(events)
+      .set({ startAt: new Date(at), endAt: new Date(at + HOUR_MS), title: 'Moved' })
+      .where(eq(events.id, id))
+  }
+
+  /** The merged series' sessions on `weekday`, in time order. */
+  async function onWeekday(seriesId: string, weekday: number): Promise<EventRow[]> {
+    const rows = await eventsOf(seriesId)
+    return rows
+      .filter((row) => zonedWeekday(row.startAt!) === weekday)
+      .toSorted((a, b) => a.startAt!.getTime() - b.startAt!.getTime())
+  }
+
+  /** Both series as if generated only up to `cut`. */
+  async function generatedTo(cut: Date, ...seriesIds: string[]): Promise<void> {
+    await db.delete(events).where(and(inArray(events.seriesId, seriesIds), gt(events.startAt, cut)))
+    await db
+      .update(eventSeries)
+      .set({ generatedThrough: cut })
+      .where(inArray(eventSeries.id, seriesIds))
+  }
+
+  /** Undoes the merge, generates, and answers how many sessions stood before and what stands after. */
+  async function undoneAndGenerated(
+    id: string,
+    mergeId: string,
+    ...sources: string[]
+  ): Promise<{ before: number; after: EventRow[] }> {
+    const before = (await eventsOf(id)).length
+    await undone(mergeId)
+    await generateEvents(OWNER)
+    return { before, after: (await Promise.all(sources.map((one) => eventsOf(one)))).flat() }
+  }
+
+  it.each([
+    ['later the same day', 2 * HOUR_MS],
+    ['to another day', 4 * MS_PER_DAY],
+    ['beside the next one', WEEK_MS + HOUR_MS],
+  ])('hands back one moved %s as it stands', async (_name, by) => {
     const { push, pull } = await seedPair(OPEN, OPEN)
-    const slots = startsOf(await eventsOf(push))
     const { id, mergeId } = await merged([push, pull])
     await rebuiltAndPutBack(id)
-    const mondays = (await eventsOf(id)).filter((row) => zonedWeekday(row.startAt!) === MONDAY)
-    const [, later, moved, onto] = mondays
-    const shift = async (row: EventRow, by: number): Promise<void> => {
-      await db
-        .update(events)
-        .set({ startAt: new Date(row.startAt!.getTime() + by), title: 'Moved' })
-        .where(eq(events.id, row.id))
+    const moved = (await onWeekday(id, MONDAY))[1]!
+    await moveTo(moved.id, moved.startAt!.getTime() + by)
+    const starts = startsOf(await eventsOf(id))
+
+    const { after } = await undoneAndGenerated(id, mergeId, push, pull)
+
+    expect(after.filter((row) => row.title === 'Moved').map((row) => row.id)).toEqual([moved.id])
+    expect(startsOf(after)).toEqual(starts)
+  })
+
+  it('hands back one moved from before the mark to after it', async () => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const cut = new Date(Date.now() + 3 * WEEK_MS)
+    await generatedTo(cut, push, pull)
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    await moveTo((await onWeekday(id, MONDAY))[1]!.id, cut.getTime() + 4 * MS_PER_DAY)
+
+    const { before, after } = await undoneAndGenerated(id, mergeId, push, pull)
+
+    expect(after).toHaveLength(before)
+  })
+
+  it.each([
+    ['onto a day that has one', 9 * HOUR_MS],
+    ['onto a free day', 4 * MS_PER_DAY],
+  ])('makes no second session for one moved from past the mark %s', async (_name, by) => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const cut = new Date(Date.now() + 3 * WEEK_MS)
+    await generatedTo(cut, push, pull)
+    const { id, mergeId } = await merged([push, pull])
+    const mondays = await onWeekday(id, MONDAY)
+    const late = mondays.find((row) => row.startAt!.getTime() > cut.getTime() + WEEK_MS)!
+    await moveTo(late.id, mondays[1]!.startAt!.getTime() + by)
+
+    const { before, after } = await undoneAndGenerated(id, mergeId, push, pull)
+
+    expect(after).toHaveLength(before)
+    expect(new Set(startsOf(after)).size).toBe(before)
+  })
+
+  it('makes no second session where the mark falls between a moved one and its slot', async () => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const slot = (await onWeekday(push, MONDAY))[2]!.startAt!.getTime()
+    await generatedTo(new Date(slot - HOUR_MS), push, pull)
+    const { id, mergeId } = await merged([push, pull])
+    const row = (await eventsOf(id)).find((one) => one.startAt!.getTime() === slot)!
+    await moveTo(row.id, slot - 2 * HOUR_MS)
+
+    const { before, after } = await undoneAndGenerated(id, mergeId, push, pull)
+
+    expect(after).toHaveLength(before)
+  })
+
+  it.each([
+    ['done', { status: 'completed' as const }, false],
+    ['fixed before the edit', { fixed: true }, true],
+  ])('makes no second session on a slot whose own is %s', async (_name, change, isBefore) => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const { id, mergeId } = await merged([push, pull])
+    const mark = async (): Promise<void> => {
+      const row = (await onWeekday(id, MONDAY))[1]!
+      await db.update(events).set(change).where(eq(events.id, row.id))
     }
-    await shift(later!, 2 * MINUTES_PER_HOUR * MS_PER_MINUTE)
-    // Beside the next Monday's own, an hour later.
-    await shift(moved!, DAYS_PER_WEEK * MS_PER_DAY + MINUTES_PER_HOUR * MS_PER_MINUTE)
+    if (isBefore) await mark()
+    await rebuiltAndPutBack(id)
+    if (!isBefore) await mark()
+    const mondays = await onWeekday(id, MONDAY)
+    await moveTo(mondays[3]!.id, mondays[1]!.startAt!.getTime() + 9 * HOUR_MS)
+
+    const { before, after } = await undoneAndGenerated(id, mergeId, push, pull)
+
+    expect(after).toHaveLength(before)
+    expect(new Set(startsOf(after)).size).toBe(before)
+  })
+
+  it('brings no deleted session back where another series’ one was moved onto its day', async () => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    const gone = (await onWeekday(id, MONDAY))[1]!
+    const moved = (await onWeekday(id, TUESDAY))[1]!
+    await db.delete(events).where(eq(events.id, gone.id))
+    await moveTo(moved.id, gone.startAt!.getTime() + 3 * HOUR_MS)
+
+    const { before, after } = await undoneAndGenerated(id, mergeId, push, pull)
+
+    expect(after).toHaveLength(before)
+    expect(after.map((row) => row.id)).toContain(moved.id)
+    expect(startsOf(after)).not.toContain(gone.startAt!.getTime())
+  })
+
+  it('keeps a session stricter that was before the merge, where the merged sharing hides it', async () => {
+    const strict: SeedSharing = { ...OPEN, visibility: 'friends', locationVisible: false }
+    const { push, pull } = await seedPair(OPEN, strict)
+    const [first] = await onWeekday(push, MONDAY)
+    await editAlone(first!.id, { visibility: 'friends', locationVisible: false })
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
 
     await undone(mergeId)
 
-    const back = await eventsOf(push)
-    const kept = back.filter((row) => row.title === 'Moved')
-    expect(kept.map((row) => row.id)).toEqual([moved!.id])
-    expect(startsOf(back.filter((row) => row.title !== 'Moved'))).toEqual(
-      slots.filter((at) => at !== moved!.startAt!.getTime()),
+    const back = (await eventsOf(push)).find((row) => +row.startAt! === +first!.startAt!)!
+    expect(await sharingOf(back.id)).toEqual(strict)
+  })
+
+  it('keeps the sharing a person set on one, also where the merged series’ is stricter', async () => {
+    const { push, pull } = await seedPair(OPEN, { ...OPEN, visibility: 'private' })
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    const [first] = await onWeekday(id, MONDAY)
+    expect(await updateEventFor(OWNER, { id: first!.id, visibility: 'busy' })).toHaveProperty(
+      'data',
     )
-    expect(startsOf(back)).toContain(onto!.startAt!.getTime())
+
+    await undone(mergeId)
+
+    const back = await onWeekday(push, MONDAY)
+    expect((await sharingOf(back[0]!.id)).visibility).toBe('busy')
+    // The others never had a sharing of their own: they are as the series has it.
+    expect((await sharingOf(back[1]!.id)).visibility).toBe('public')
+  })
+
+  it('writes nothing when a series’ own plan changed since it was read', async () => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const { mergeId, id } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    const before = await eventsOf(id)
+    const STEPPED = [{ id: 'kit', kind: 'note' as const, shared: true, text: 'Two bands' }]
+    const batch = db.batch.bind(db)
+    const spy = vi.spyOn(db, 'batch').mockImplementationOnce((async (statements: never) => {
+      await db.update(eventSeries).set({ details: STEPPED }).where(eq(eventSeries.id, push))
+      return batch(statements)
+    }) as never)
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toEqual({ error: SERIES_MERGE_UNDO_MOVED })
+    spy.mockRestore()
+
+    expect(await eventsOf(id)).toEqual(before)
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toEqual({
+      error: SERIES_MERGE_UNDO_CLOSED,
+    })
   })
 
   it('keeps what a person made stricter on one by itself', async () => {

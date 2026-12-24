@@ -474,3 +474,58 @@ export function planMergeUndo(
   }
   return { moves, deletes }
 }
+
+/** One source as Undo restores it, with every slot its rule has from now to the merged series' mark. */
+export interface MergeUndoSource {
+  readonly id: string
+  readonly generatedThrough: Date | null
+  readonly slots: readonly Date[]
+}
+
+/** The rows Undo deletes that need more than their source's own generation to stand again. */
+export interface MergeUndoRemake {
+  /** Rows exactly on a slot up to their source's mark: it makes these again itself. */
+  readonly again: MergeUndoDelete[]
+  /** Rows a person moved off their slot: they go to their source as they stand. */
+  readonly handedBack: MergeUndoDelete[]
+}
+
+/**
+ * What Undo owes for the rows it deletes (`deletes`). A source generates only
+ * past its own mark, and a rule edit while merged replaced the rows it had
+ * made before it, so a slot up to the mark comes back only where a row stands
+ * exactly on it: one a person deleted while merged stays gone. A slot that
+ * already has a row going back (`kept`) is not made twice.
+ *
+ * No row stores the slot it was moved from. While every slot past the marks
+ * still has its row (`standing`), a moved one can only come from before them,
+ * where nothing would replace it, so it is handed back. Otherwise it may come
+ * from a slot its source is about to generate again, and stays deleted.
+ */
+export function planUndoRemake(
+  sources: readonly MergeUndoSource[],
+  deletes: readonly MergeUndoDelete[],
+  { kept, standing }: { readonly kept: readonly Date[]; readonly standing: readonly Date[] },
+): MergeUndoRemake {
+  const keptAt = new Set(kept.map((at) => at.getTime()))
+  const standingAt = new Set(standing.map((at) => at.getTime()))
+  const plans = new Map(
+    sources.map(({ id, generatedThrough, slots }) => {
+      const mark = generatedThrough?.getTime() ?? 0
+      const at = slots.map((slot) => slot.getTime())
+      return [id, { slots: new Set(at), mark, late: at.filter((ms) => ms > mark) }]
+    }),
+  )
+  const isOnSlot = ({ sourceId, startAt }: MergeUndoDelete): boolean =>
+    plans.get(sourceId)?.slots.has(startAt.getTime()) === true
+  const due = deletes.filter((row) => {
+    const at = row.startAt.getTime()
+    return isOnSlot(row) && at <= plans.get(row.sourceId)!.mark && !keptAt.has(at)
+  })
+  // One row a slot, also where a person moved a second one exactly onto it.
+  const again = [...new Map(due.map((row) => [row.startAt.getTime(), row])).values()]
+  const isLateSlotEmpty = [...plans.values()].some(({ late }) =>
+    late.some((ms) => !standingAt.has(ms)),
+  )
+  return { again, handedBack: isLateSlotEmpty ? [] : deletes.filter((row) => !isOnSlot(row)) }
+}
