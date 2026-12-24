@@ -175,6 +175,11 @@ function openFab(): void {
   fireEvent.click(screen.getByRole('button', { name: 'Open Cy' }))
 }
 
+/** The chat is on screen and its effects have run: the last of them takes focus. */
+async function composerFocused(): Promise<void> {
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus())
+}
+
 afterEach(() => {
   for (const id of ['conv-1', 'conv-new']) {
     openCards(id).forEach(({ toolCallId }) => closeCard(id, toolCallId))
@@ -208,7 +213,7 @@ describe('ChatPopup', () => {
 
     async function openShowingIt(): Promise<void> {
       openFab()
-      await screen.findByTestId('chat-surface')
+      await composerFocused()
     }
 
     function deleteElsewhere(id: string): void {
@@ -312,9 +317,8 @@ describe('ChatPopup', () => {
       // A reopen whose read fails shows what the popup still holds.
       getLatestConversationMock.mockRejectedValue(SIGNED_OUT)
       openFab()
-      await screen.findByTestId('chat-surface')
+      await composerFocused()
       expectNewChat()
-      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus()
     })
 
     it('does not show it when a load that read it before the delete lands after', async () => {
