@@ -18,7 +18,7 @@ const TTL_MARGIN_MS = 10_000
 
 // An Upstash error can carry the command it failed on (the key, so the user
 // id, and the value): only the class name of what was thrown is logged.
-function logFailure(error: unknown, step: 'acquire' | 'release' | 'read'): void {
+function logFailure(error: unknown, step: 'acquire' | 'release' | 'read' | 'clear'): void {
   logger.error({ errorName: errorName(error) }, `chat turn lock: ${step} failed`)
 }
 
@@ -89,5 +89,18 @@ export async function getChatTurnInFlight(userId: string): Promise<string | null
   } catch (error) {
     logFailure(error, 'read')
     return null
+  }
+}
+
+/**
+ * Drops the user's turn lock whatever turn holds it: only for an account that
+ * has just been deleted, whose turns can store nothing more. Never throws; a
+ * lock left behind frees itself at its TTL.
+ */
+export async function clearChatTurnLock(userId: string): Promise<void> {
+  try {
+    await redis.del(lockKey(userId))
+  } catch (error) {
+    logFailure(error, 'clear')
   }
 }

@@ -12,6 +12,9 @@ vi.mock('@/lib/stripe', () => ({
   },
 }))
 
+const env = vi.hoisted(() => ({ NEXT_PUBLIC_APP_URL: 'https://app.example.com/' }))
+vi.mock('@/env', () => ({ env }))
+
 const mockReportError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: mockReportError }))
 
@@ -100,7 +103,20 @@ describe('a person with nothing at Stripe', () => {
       'metadata[tier]': 'pro',
       'metadata[credits]': '1500',
       'subscription_data[metadata][userId]': ME,
+      'subscription_data[metadata][site]': 'https://app.example.com',
     })
+  })
+
+  it('sells without the site marker when this deployment has no web address', async () => {
+    env.NEXT_PUBLIC_APP_URL = ''
+    try {
+      expect(await checkout()).toMatchObject({ status: 'open' })
+    } finally {
+      env.NEXT_PUBLIC_APP_URL = 'https://app.example.com/'
+    }
+    const { params } = sent('POST', /^checkout\/sessions$/)[0]!
+    expect(params).toMatchObject({ 'subscription_data[metadata][userId]': ME })
+    expect(params).not.toHaveProperty(['subscription_data[metadata][site]'])
   })
 
   // Stripe answers a key it has seen with the first result again, a failure too,

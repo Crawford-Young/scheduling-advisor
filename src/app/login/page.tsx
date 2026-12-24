@@ -131,6 +131,14 @@ export default async function LoginPage({
           ))}
         </ul>
 
+        {/* Settings → Delete account ends here. The address is the visitor's own,
+            so the line only ever repeats what it says to someone signed out. */}
+        {!name && params.account === 'deleted' && (
+          <p role="status" className="text-foreground text-center text-sm font-medium">
+            Your account is deleted.
+          </p>
+        )}
+
         {name ? (
           <SignedIn
             name={name}
