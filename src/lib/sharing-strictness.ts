@@ -84,7 +84,7 @@ export function keepHandCuts<T extends Sharing>(row: Sharing, before: Sharing, p
 
 /**
  * Whether `change` shares any part more than `before` did. A block only one of
- * the two has is neither: no session has it unshared by hand. A change that
+ * the two has is neither: there is nothing to compare it with. A change that
  * names its changed blocks (`detailsSharedChanged`) leaves the others' flags.
  */
 export function loosensSharing(
