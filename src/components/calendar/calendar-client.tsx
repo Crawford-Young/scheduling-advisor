@@ -1216,7 +1216,8 @@ export function CalendarClient({
             unlockLabel="Unmark fixed"
             confirmLockedChange={fixed.confirm}
             // Multi-select (cybond-specs#19): Ctrl/Cmd+click or a long-press
-            // selects; the toolbar's bulk actions end in refreshAndResync.
+            // selects, and on touch a tap adds or removes once something is
+            // selected; the toolbar's bulk actions end in refreshAndResync.
             selectionToolbar={(ctx) => (
               <SelectionToolbar
                 ctx={ctx}

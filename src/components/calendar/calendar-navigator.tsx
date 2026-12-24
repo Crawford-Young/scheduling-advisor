@@ -176,10 +176,11 @@ const JOINED_GROUP = [
 /**
  * The chosen button of a joined group (the view showing, or a Today that is
  * holding its column wide): a raised fill and an accent bar, not the library's
- * solid accent, so Add stays the header's one filled button. The bar is a
- * border, which forced colours keep.
+ * accent tint and outline, which a joined button would draw on three sides. The
+ * bar is a border, which forced colours keep.
  */
 const MARKED_IN_GROUP = [
+  '[&>button:is([aria-checked=true],[aria-pressed=true])]:border-input',
   '[&>button:is([aria-checked=true],[aria-pressed=true])]:bg-secondary',
   '[&>button:is([aria-checked=true],[aria-pressed=true])]:text-foreground',
   '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:absolute',

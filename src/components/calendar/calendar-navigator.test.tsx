@@ -70,6 +70,7 @@ const JOINED = [
   '[@media(hover:hover)]:[&>button:hover]:text-foreground',
 ]
 const MARKED = [
+  'border-input',
   'bg-secondary',
   'text-foreground',
   'after:absolute',
