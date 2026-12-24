@@ -103,13 +103,18 @@ describe('a person with nothing at Stripe', () => {
     })
   })
 
-  it('makes one customer however often the first step is repeated', async () => {
-    await checkout()
-    const first = row.customer
-    row.customer = null
-    await checkout()
-    expect(row.customer).toBe(first)
-    expect(fake.customers.size).toBe(1)
+  // Stripe answers a key it has seen with the first result again, a failure too,
+  // for a day: a key that is the same at every try would keep them out that long.
+  it('sends the customer with a new key at each try, so a failure is not answered again', async () => {
+    fake.before = (call) => {
+      if (call.path === 'customers') throw OUTAGE
+    }
+    expect(await checkout()).toEqual({ status: 'unavailable' })
+    fake.before = () => undefined
+    expect(await checkout()).toMatchObject({ status: 'open' })
+    const keys = sent('POST', /^customers$/).map((call) => call.idempotencyKey)
+    expect(keys).toHaveLength(2)
+    expect(new Set(keys).size).toBe(2)
   })
 })
 
@@ -315,17 +320,25 @@ describe('two checkouts at once', () => {
         }
         return {
           actors: [request, request],
-          check: () => {
+          check: async () => {
             const payable = live(outcomes)
             expect(payable.length).toBeLessThanOrEqual(1)
             expect(openIds()).toEqual(payable)
-            expect(fake.customers.size).toBe(1)
+            // Each may have made a customer; both use the one on the row.
+            expect(new Set(fake.sessions.map((s) => s.customer))).toEqual(new Set([row.customer]))
             endings.add(
               outcomes
                 .map((o) => o.status)
                 .sort()
                 .join('+') + `:${payable.length}`,
             )
+            if (payable.length > 0) return
+            // Each request expired the other's page: one more try gives one that works.
+            fake.before = () => undefined
+            const again = await checkout()
+            expect(again.status).toBe('open')
+            expect(live([again])).toHaveLength(1)
+            expect(openIds()).toEqual(live([again]))
           },
         }
       })

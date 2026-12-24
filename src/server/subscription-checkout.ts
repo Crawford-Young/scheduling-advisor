@@ -39,15 +39,15 @@ export type SubscriptionCheckoutParams = Omit<
 >
 
 /**
- * Makes a customer and links it to the person's row. The key holds the customer
- * it takes the place of, so requests at the same time get the same one, and one
- * that went away at Stripe is not answered again.
+ * Makes a customer and links it to the person's row. Requests at the same time
+ * each make one, and all go on with the one on the row. No idempotency key that
+ * is the same at every try: Stripe answers a failure again for it, for a day.
  */
 async function addCustomer(person: StripePerson): Promise<string> {
-  const customer = await stripe.customers.create(
-    { email: person.email, metadata: { userId: person.id } },
-    { idempotencyKey: `customer:${person.id}:${person.stripeCustomerId ?? 'first'}` },
-  )
+  const customer = await stripe.customers.create({
+    email: person.email,
+    metadata: { userId: person.id },
+  })
   return linkStripeCustomer(person, customer.id)
 }
 

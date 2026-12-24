@@ -118,7 +118,6 @@ export class FakeStripe {
   after: (call: StripeCall) => void | Promise<void> = () => undefined
   readonly client: Stripe
 
-  private readonly answers = new Map<string, unknown>()
   private count = 0
 
   constructor() {
@@ -302,13 +301,8 @@ export class FakeStripe {
       if (!customer) throw noSuch('customer', id, 'id', NOT_FOUND)
       return customer.deleted ? { id, object: 'customer', deleted: true } : customer
     }
-    // The same key answers with the first result again, as Stripe's does.
-    const key = call.idempotencyKey!
-    if (!this.answers.has(key)) {
-      const created = this.addCustomer(call.params.email ?? null, nested(call.params, 'metadata'))
-      this.answers.set(key, structuredClone(this.customers.get(created)))
-    }
-    return this.answers.get(key)
+    const created = this.addCustomer(call.params.email ?? null, nested(call.params, 'metadata'))
+    return this.customers.get(created)
   }
 
   private liveCustomer(id: string): void {

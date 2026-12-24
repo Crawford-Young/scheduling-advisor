@@ -149,6 +149,14 @@ describe('POST /api/stripe/portal', () => {
     },
   )
 
+  it('returns 400 when the customer no longer exists at Stripe', async () => {
+    fake.customers.get(rowCustomer)!.deleted = true
+    const res = await POST()
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'No subscription found' })
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
   it('returns 401 when unauthenticated', async () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)

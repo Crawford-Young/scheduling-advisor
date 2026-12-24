@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type Stripe from 'stripe'
 import { db } from '@/db'
 import { users } from '@/db/schema'
@@ -37,6 +37,9 @@ const NEVER_STARTED_STATUSES: readonly string[] = [
   'incomplete',
   'incomplete_expired',
 ] satisfies Stripe.Subscription.Status[]
+
+/** Given by hand, not by Stripe: no subscription event changes it. */
+const COMPED_PLAN = 'comped' satisfies UserPlan
 
 /** Writes before the event is given back to Stripe to send again. */
 const MAX_PLAN_WRITES = 3
@@ -76,6 +79,13 @@ async function planNow(
     .map((live) => tierOf(live, tierForPrice))
     .filter((known) => known !== null)
   if (tier) return tier
+  const unpriced = current.find(isLive)
+  if (unpriced) {
+    logger.warn(
+      { event: 'stripe_subscription_unknown_price', subscriptionId: unpriced.id },
+      'Stripe subscription on a price with no known tier; it gives no plan',
+    )
+  }
 
   // Not in the list: it has ended.
   const status = current.find(({ id }) => id === subscription.id)?.status ?? 'canceled'
@@ -97,7 +107,12 @@ async function settlePlan(
     await db
       .update(users)
       .set({ plan })
-      .where(eq(users.stripeCustomerId, stripeIdOf(subscription.customer)))
+      .where(
+        and(
+          eq(users.stripeCustomerId, stripeIdOf(subscription.customer)),
+          sql`${users.plan} is distinct from ${COMPED_PLAN}`,
+        ),
+      )
     written = plan
   }
   throw new Error('The plan at Stripe kept changing')
@@ -113,7 +128,8 @@ export async function syncSubscriptionPlan(
     .from(users)
     .where(eq(users.stripeCustomerId, stripeIdOf(subscription.customer)))
     .limit(1)
-  if (account) await settlePlan(subscription, account.plan, tierForPrice)
+  if (!account || account.plan === COMPED_PLAN) return
+  await settlePlan(subscription, account.plan, tierForPrice)
 }
 
 /** Links an account that has no customer yet, so its billing portal and later invoices find it. */
@@ -175,7 +191,9 @@ export async function applyCheckoutPlan(
       },
       'Stripe checkout for a subscription no longer active; plan not set',
     )
-    return linkIfNone(userId, customerId)
+    await linkIfNone(userId, customerId)
+    // An earlier delivery can have set the plan and failed after that.
+    return syncSubscriptionPlan(subscription, tierForPrice)
   }
 
   // A session opened without a customer made its own, so its event can come after

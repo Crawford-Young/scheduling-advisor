@@ -31,13 +31,15 @@ export class Interleaver {
    * Calls `run` once per possible order. `run` sets up fresh state, answers the
    * actors, and `check` looks at the end state. Answers how many orders ran.
    */
-  async everyOrder(run: () => { actors: readonly Actor[]; check: () => void }): Promise<number> {
+  async everyOrder(
+    run: () => { actors: readonly Actor[]; check: () => void | Promise<void> },
+  ): Promise<number> {
     const choices: Choice[] = []
     let orders = 0
     do {
       const { actors, check } = run()
       await this.play(actors, choices)
-      check()
+      await check()
       orders += 1
       // The next order: the last choice that has an option left takes it.
       while (choices.length > 0 && choices.at(-1)!.taken === choices.at(-1)!.options - 1) {
