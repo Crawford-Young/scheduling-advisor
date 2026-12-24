@@ -8,7 +8,6 @@ import { EventFormDialog, TIME_GAP_ERROR } from './event-form-dialog'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 import { editTimeFields, toRepeatOnCreateInputs, toSeriesSubmitInput } from './event-form-submit'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
 // does not implement; stub them so the Repeat select can be driven in tests.
@@ -2116,9 +2115,9 @@ describe('labels + validation feedback', () => {
     expect(row).toHaveClass('gap-3', 'sm:flex-row', 'sm:items-center')
   })
 
-  it('keeps the 16px phone gutter around the dialog', () => {
+  it('fills a phone and is a panel at the right edge from sm up (#799)', () => {
     render(<EventFormDialog {...makeProps()} />)
-    expect(screen.getByRole('dialog')).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
+    expect(screen.getByRole('dialog')).toHaveClass('right-0', 'h-dvh', 'w-full', 'sm:max-w-lg')
   })
 
   it('spaces fields 16px apart and keeps the Fixed and All day switches one tight set', () => {

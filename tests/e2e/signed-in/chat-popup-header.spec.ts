@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 
 // cybond-specs#12: the Cy popup's header holds the title and its controls (the
-// avatar too, above 420px); the model tier sits in the Chat options menu. From
+// avatar too, from sm); the model tier sits in the Chat options menu. From
 // md New chat is a header button of its own (cybond-specs#16); a phone keeps it
 // in the menu. From md the panel is at most 380px wide; below md it spans the
 // viewport less a 16px gutter each side. Widths are layout, which only a real

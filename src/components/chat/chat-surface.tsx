@@ -83,6 +83,8 @@ export interface ChatSurfaceProps {
   // actionable cards below the (text-only) message history.
   readonly carriedProposals?: readonly EventProposal[]
   readonly inlineDayPreview?: boolean
+  /** Offers starter prompts in an empty chat opened without a prefill (the popup). */
+  readonly showStarters?: boolean
   // Fired with the auto-generated title so the host header can show it at once
   // instead of "Untitled" (the title otherwise only arrives on the next load).
   readonly onTitleGenerated?: (title: string) => void
@@ -106,6 +108,7 @@ export function ChatSurface({
   onEnsureConversation,
   carriedProposals,
   inlineDayPreview,
+  showStarters = false,
   onTitleGenerated,
   signupDeal,
   awaitingReply = false,
@@ -488,7 +491,7 @@ export function ChatSurface({
   }
 
   const zeroBalanceCta = (
-    <div className="border-border bg-background flex flex-col items-center gap-3 border-t p-6 text-center">
+    <div className="border-border flex flex-col items-center gap-3 border-t p-6 text-center">
       <h2 className="text-foreground text-sm font-semibold">You&apos;re out of tokens</h2>
       <p className="text-muted-foreground max-w-sm text-sm">
         Cy plans your schedule, reschedules what slipped, and reflects on your day with you. Top up
@@ -525,6 +528,7 @@ export function ChatSurface({
       onEventResolved={onEventResolved}
       carriedProposals={carriedProposals}
       inlineDayPreview={inlineDayPreview}
+      showStarters={showStarters && prefill === undefined}
       inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
       error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
       onRetry={retry}

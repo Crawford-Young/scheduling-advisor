@@ -14,6 +14,7 @@ import {
 } from '@/lib/schemas/session-plan'
 import { BODYWEIGHT_LADDERS } from './bodyweight-ladders'
 import {
+  hasAmounts,
   isRecorded,
   isWithinOneStep,
   progressItem,
@@ -1017,5 +1018,17 @@ describe('isRecorded', () => {
     expect(isRecorded(held([30, 30], 'partial'))).toBe(true)
     expect(isRecorded({ itemId: 'it', status: 'skipped' })).toBe(false)
     expect(isRecorded(undefined)).toBe(false)
+  })
+})
+
+describe('hasAmounts', () => {
+  it.each<[string, CheckInResult | undefined, boolean]>([
+    ['amounts of its own kind', held([5], 'partial'), true],
+    ['amounts of another kind', ran(5), false],
+    ['no amounts', { itemId: 'it', status: 'done' }, false],
+    ['a skip', held([5], 'skipped'), false],
+    ['no result', undefined, false],
+  ])('reads %s', (_name, given, expected) => {
+    expect(hasAmounts(item(hold(30)), given)).toBe(expected)
   })
 })
