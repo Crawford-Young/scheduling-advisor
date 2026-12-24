@@ -4,6 +4,7 @@ import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PushDeviceState, PushSubscribeOutcome } from '@/hooks/use-push-subscription'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 const subscribe = vi.hoisted(() => vi.fn<(key: string) => Promise<PushSubscribeOutcome>>())
@@ -296,7 +297,8 @@ describe('RemindersRow', () => {
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('shows only the reload notice when the subscription save is from an older build (cybond-specs#49)', async () => {
+  /** The real hook over a granted browser; returns the drop of the subscription it hands out. */
+  function realHook(): ReturnType<typeof vi.fn> {
     hook.real = true
     const dropped = vi.fn().mockResolvedValue(true)
     const fresh = {
@@ -308,6 +310,11 @@ describe('RemindersRow', () => {
     vi.stubGlobal('PushManager', class {})
     vi.stubGlobal('Notification', { requestPermission: vi.fn().mockResolvedValue('granted') })
     vi.stubGlobal('navigator', { serviceWorker: { ready: Promise.resolve(registration) } })
+    return dropped
+  }
+
+  it('shows only the reload notice when the subscription save is from an older build (cybond-specs#49)', async () => {
+    const dropped = realHook()
     subscribeToPush.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
     renderRow()
     await userEvent.click(reminderSwitch())
@@ -316,6 +323,18 @@ describe('RemindersRow', () => {
     expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
     await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-disabled', 'false'))
     expect(screen.queryByText(ON_ERROR)).toBeNull()
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(dropped).toHaveBeenCalledTimes(1)
+    expect(setRemindersEnabled).not.toHaveBeenCalled()
+  })
+
+  it("says this browser can't when the server refuses its push service", async () => {
+    const dropped = realHook()
+    subscribeToPush.mockResolvedValue({ error: UNSUPPORTED_PUSH_SERVICE })
+    renderRow()
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(UNSUPPORTED))
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
     expect(dropped).toHaveBeenCalledTimes(1)
     expect(setRemindersEnabled).not.toHaveBeenCalled()

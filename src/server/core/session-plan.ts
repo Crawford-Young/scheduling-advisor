@@ -1,9 +1,9 @@
-import { isDeepStrictEqual } from 'node:util'
 import { revalidatePath } from 'next/cache'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events } from '@/db/schema'
+import { samePlan } from '@/lib/edited-marks'
 import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
 import {
   MAX_DETAIL_BLOCKS,
@@ -76,9 +76,10 @@ export async function saveSessionPlanFor(
   const blocks = readBlocks(event.details)
   if (blocks === null) return { error: UNREADABLE_DETAILS }
   const stored = findExerciseBlock(blocks)?.plan ?? null
-  // A retry after a lost answer: the first try saved it, so `base` is old.
-  if (isDeepStrictEqual(stored, plan)) return saved(eventId)
-  if (!isDeepStrictEqual(stored, base)) return { error: PLAN_CHANGED }
+  // A retry after a lost answer: the first try saved it, so `base` is old. The
+  // write marks what a person changed, so the marks are no difference here.
+  if (samePlan(stored, plan)) return saved(eventId)
+  if (!samePlan(stored, base)) return { error: PLAN_CHANGED }
 
   const details = withPlan(blocks, plan)
   if (details.length > MAX_DETAIL_BLOCKS) return { error: NO_ROOM_FOR_PLAN }

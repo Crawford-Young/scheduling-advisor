@@ -127,6 +127,7 @@ describe('LinkedHabits — the list', () => {
   it('says so when no habit is linked yet', () => {
     render(<LinkedHabits {...props({ links: [] })} />)
     expect(section()).toHaveTextContent('No habits linked yet.')
+    expect(screen.getByText('No habits linked yet.').previousElementSibling?.tagName).toBe('svg')
     expect(within(section()).queryByRole('list')).toBeNull()
   })
 

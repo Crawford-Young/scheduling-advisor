@@ -444,12 +444,12 @@ describe('createSeriesSchema — misc field validation', () => {
     },
   )
 
-  it('refuses an offset in the update schema too', () => {
+  it('is no part of an update: a sent zone is dropped', () => {
     const id = '11111111-1111-4111-8111-111111111111'
-    expect(updateSeriesSchema.safeParse({ id, timeZone: '-0500' }).success).toBe(false)
-    expect(updateSeriesSchema.parse({ id, timeZone: 'Asia/Kolkata' }).timeZone).toBe(
-      canonicalSeriesTimeZone('Asia/Kolkata'),
-    )
+    expect(updateSeriesSchema.parse({ id, title: 'Swim', timeZone: 'Asia/Kolkata' })).toEqual({
+      id,
+      title: 'Swim',
+    })
   })
 
   it('refuses an offset in a day series', () => {
@@ -495,6 +495,44 @@ describe('createSeriesSchema — misc field validation', () => {
     expect(createSeriesSchema.safeParse({ ...base, freq: 'daily', timeZone: null }).success).toBe(
       true,
     )
+  })
+})
+
+describe('createDaySeriesSchema sharing', () => {
+  it('keeps the per-detail switches of a day series, and leaves omitted ones out', () => {
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      durationMin: 30,
+      weekdays: [1],
+      timeZone: 'UTC',
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    expect(
+      createDaySeriesSchema.parse({ ...day, locationVisible: false, descriptionVisible: true }),
+    ).toMatchObject({ locationVisible: false, descriptionVisible: true })
+    const omitted = createDaySeriesSchema.parse(day)
+    expect(omitted).not.toHaveProperty('locationVisible')
+    expect(omitted).not.toHaveProperty('descriptionVisible')
+    expect(omitted).not.toHaveProperty('duplicateOf')
+  })
+
+  it("keeps a Duplicate's source id, and reads a malformed one as an unknown source", () => {
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      durationMin: 30,
+      weekdays: [1],
+      timeZone: 'UTC',
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    const sourceId = '11111111-2222-4333-8444-555555555555'
+    expect(createDaySeriesSchema.parse({ ...day, duplicateOf: sourceId }).duplicateOf).toBe(
+      sourceId,
+    )
+    expect(createDaySeriesSchema.parse({ ...day, duplicateOf: 'chip-1' }).duplicateOf).toBeNull()
   })
 })
 
@@ -617,6 +655,21 @@ describe('series schemas — details', () => {
       createSeriesSchema.safeParse({ ...base, freq: 'daily', details: [{ id: 'x', kind: 'nope' }] })
         .success,
     ).toBe(false)
+  })
+
+  it('updateSeriesSchema takes the ids of the blocks whose Shared changed, a weekday’s own too', () => {
+    const update = { id: '11111111-1111-4111-8111-111111111111', details }
+    const changed = {
+      detailsSharedChanged: ['n1'],
+      dayVariantsSharedChanged: [{ weekday: 1, ids: ['n1'] }],
+    }
+    const r = updateSeriesSchema.safeParse({ ...update, ...changed })
+    expect(r.success && r.data).toMatchObject(changed)
+    for (const day of [{ weekday: 7, ids: [] }, { weekday: 1 }, { weekday: 1, ids: [''] }]) {
+      expect(
+        updateSeriesSchema.safeParse({ ...update, dayVariantsSharedChanged: [day] }).success,
+      ).toBe(false)
+    }
   })
 
   it('updateSeriesSchema accepts valid details and rejects an invalid list', () => {
@@ -753,6 +806,31 @@ describe('series schemas — dayVariants', () => {
     const id = crypto.randomUUID()
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 2 }] }).success).toBe(true)
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 9 }] }).success).toBe(false)
+    const twice = [{ weekday: 2 }, { weekday: 2 }]
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: twice }).success).toBe(false)
+  })
+
+  it('takes keepDetails on an update alone: it is an instruction, never stored', () => {
+    const id = '00000000-0000-4000-8000-000000000001'
+    const kept = { weekday: 1, title: 'Legs', keepDetails: true }
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [kept] }).success).toBe(true)
+    const off = { ...kept, keepDetails: false }
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [off] }).success).toBe(false)
+    const create = { ...base, freq: 'weekly', weekdays: [1], dayVariants: [kept] }
+    expect(createSeriesSchema.safeParse(create).success).toBe(false)
+  })
+
+  // Generation and the edits read one time a day until slots are in use, so no
+  // write may store a variant that names a slot.
+  it('refuses a variant that names a slot, on a create and on an update', () => {
+    const dayVariants = [{ weekday: 1 }, { weekday: 1, slot: 1, title: 'Legs' }]
+    expect(messages({ ...base, freq: 'daily', dayVariants })).toEqual([
+      'This series has one time a day',
+    ])
+    const update = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), dayVariants })
+    expect(update.error?.issues.map((issue) => issue.message)).toEqual([
+      'This series has one time a day',
+    ])
   })
 })
 

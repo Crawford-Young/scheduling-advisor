@@ -10,7 +10,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, users } from '@/db/schema'
+import { eventSeries, events, users } from '@/db/schema'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { saveSessionPlanFor } from '@/server/core/session-plan'
 import { resetDatabase } from '../e2e/support/database'
@@ -174,6 +174,47 @@ describe('saveSessionPlanFor on Postgres', () => {
     const first = await read(id)
     expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
     expect(await read(id)).toEqual(first)
+  })
+
+  /** The same event as a session of a series, whose saves mark what a person changed. */
+  async function seedInSeries(): Promise<string> {
+    const [series] = await db
+      .insert(eventSeries)
+      .values({ userId: OWNER, title: 'Legs', freq: 'daily', startMinutes: 1080, durationMin: 60 })
+      .returning({ id: eventSeries.id })
+    const id = await seed([exercise(plan())])
+    await db.update(events).set({ seriesId: series!.id }).where(eq(events.id, id))
+    return id
+  }
+
+  /** `plan(name)` with its exercise marked as set by hand. */
+  function marked(name: string): SessionPlan {
+    const { routes } = plan(name)
+    return {
+      routes: routes.map((route) => ({
+        ...route,
+        items: route.items.map((item) => ({ ...item, edited: true as const })),
+      })),
+    }
+  }
+
+  it('marks what a person changed in a session of a series, and takes the save again', async () => {
+    const id = await seedInSeries()
+
+    expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
+    const first = await read(id)
+    expect(first?.details).toEqual([exercise(marked('Lunge'))])
+    // The answer was lost, so the page still holds the plan as it was, unmarked.
+    expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
+    expect(await read(id)).toEqual(first)
+  })
+
+  it('takes a base that differs from the stored plan in the marks only', async () => {
+    const id = await seedInSeries()
+    await setDetails(id, [exercise(marked('Squat'))])
+
+    expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
+    expect(await detailsOf(id)).toEqual([exercise(marked('Lunge'))])
   })
 
   it('does not touch another user’s event', async () => {

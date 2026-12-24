@@ -10,3 +10,9 @@ export const NO_TIME = 'This event has no time'
 /** The event's details are no longer what the plan editor read, so its save would undo a change. */
 export const PLAN_CHANGED =
   'This plan changed while you were editing. Reload the page to see the latest version.'
+/**
+ * The series was merged into another (cybond-specs#57): it keeps its past
+ * events, but every change goes to the series it was merged into.
+ */
+export const SERIES_MERGED =
+  'This series was merged into another. Change the merged series instead.'

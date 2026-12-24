@@ -171,6 +171,9 @@ export const sessionItemSchema = z.strictObject({
   variant: boundedText(MAX_VARIANT_LENGTH).optional(),
   // How the exercise looks: a strict shape list, never markup.
   diagram: exerciseDiagramSchema.optional(),
+  // A person set this item by hand, so a check-in does not overwrite it. Set and
+  // dropped by the server alone (src/lib/edited-marks.ts); absent means no.
+  edited: z.literal(true).optional(),
 })
 export type SessionItem = z.infer<typeof sessionItemSchema>
 

@@ -73,6 +73,7 @@ function row(details: unknown): Record<string, unknown> {
   return {
     id: EVENT_ID,
     userId: USER_ID,
+    seriesId: null,
     title: 'Legs',
     description: null,
     location: null,

@@ -1,12 +1,15 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
+import { dropMarks, markEdited } from '@/lib/edited-marks'
 import { changesTime, instantMs } from '@/lib/event-time-change'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
   MAX_TITLE_LENGTH,
   createEventSchema,
@@ -14,7 +17,8 @@ import {
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
-import { resolveSharingFor } from '@/server/sharing-defaults'
+import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
+import { createSharingFor } from '@/server/duplicate-sharing'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: every function takes
@@ -25,7 +29,6 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
 export type EventRow = (typeof events)['$inferSelect']
-type EventInsert = (typeof events)['$inferInsert']
 interface EventSaved {
   readonly data: EventRow
 }
@@ -172,8 +175,9 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
   const data = parsed.data
 
   // Omitted visibility / location / description flags follow the caller's
-  // calendarPrefs (cybond-specs#8), shared with createSeries and createEvents.
-  const sharing = await resolveSharingFor(userId, data)
+  // calendarPrefs (cybond-specs#8), shared with createSeries and createEvents;
+  // a Duplicate's are then capped at its source's current sharing.
+  const sharing = await createSharingFor(userId, data)
 
   // No server-side seeding here — a created event is a standalone/one-off
   // original; only planSeriesGeneration (src/server/generation.ts) plans
@@ -195,7 +199,7 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
       tracked: data.tracked ?? false,
       weeklyTarget: data.weeklyTarget ?? null,
       fixed: data.fixed ?? false,
-      details: data.details ?? [],
+      details: dropMarks(data.details ?? []),
       remindMinutesBefore: data.remindMinutesBefore ?? null,
     })
     .returning()
@@ -261,7 +265,7 @@ export async function updateEventFor(
   // sibling lookup. Only explicitly-provided keys are written (undefined =
   // "leave unchanged"), so a partial payload from e.g. a fixed toggle never
   // clobbers unrelated fields.
-  const updateValues: Partial<EventInsert> = { updatedAt: new Date() }
+  const updateValues: PgUpdateSetSource<typeof events> = { updatedAt: new Date() }
   if (fields.title !== undefined) updateValues.title = fields.title
   if (fields.description !== undefined) updateValues.description = fields.description
   if (fields.location !== undefined) updateValues.location = fields.location
@@ -283,7 +287,18 @@ export async function updateEventFor(
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.
-  if (fields.details !== undefined) updateValues.details = fields.details
+  // Only a session of a series has a plan to hold its items back from. A form's list
+  // keeps the Shared of the blocks it did not change, read from the row as it is
+  // written, so one unshared since `current` was read stays so.
+  if (fields.details !== undefined) {
+    const marked =
+      current.seriesId === null
+        ? dropMarks(fields.details)
+        : markEdited(fields.details, parseStoredDetails(current.details, 'event'))
+    const kept = keptBlockIds(marked, fields.detailsSharedChanged)
+    updateValues.details =
+      kept.length === 0 ? marked : withStoredShared(blocksSql(marked), events.details, kept)
+  }
   if (fields.remindMinutesBefore !== undefined) {
     updateValues.remindMinutesBefore = fields.remindMinutesBefore
   }

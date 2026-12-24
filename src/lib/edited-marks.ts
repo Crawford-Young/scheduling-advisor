@@ -1,0 +1,91 @@
+// The `edited` mark on a plan item: a person set it by hand, so progression
+// leaves it alone (src/server/session-progression-plan.ts). Only the server's
+// writes set or drop it; a mark a caller sends counts for nothing. Pure and
+// client-safe. Who marks and who drops: docs/agents/series-and-habits.md.
+import { findExerciseBlock, MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
+
+/** The item without its mark. */
+export function withoutMark(item: SessionItem): SessionItem {
+  if (item.edited === undefined) return item
+  const bare = { ...item }
+  delete bare.edited
+  return bare
+}
+
+/** One text per content: keys sorted, keys that are present but undefined left out. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, part: unknown) =>
+    part !== null && typeof part === 'object' && !Array.isArray(part)
+      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : part,
+  )
+}
+
+/** Whether two parts of a plan say the same, whatever the order of their keys. */
+export function sameContent(a: unknown, b: unknown): boolean {
+  return canonical(a) === canonical(b)
+}
+
+/** The same item in every field but its mark. */
+export function sameItem(a: SessionItem, b: SessionItem): boolean {
+  return sameContent(withoutMark(a), withoutMark(b))
+}
+
+/** The same plan in every field but its items' marks; null is no plan. */
+export function samePlan(a: SessionPlan | null, b: SessionPlan | null): boolean {
+  const bare = (plan: SessionPlan | null): unknown =>
+    plan && {
+      ...plan,
+      routes: plan.routes.map((route) => ({ ...route, items: route.items.map(withoutMark) })),
+    }
+  return sameContent(bare(a), bare(b))
+}
+
+/** The list with every plan item put through `change`, which gets its route's id too. */
+export function mapItems(
+  details: readonly DetailBlock[],
+  change: (item: SessionItem, routeId: string) => SessionItem,
+): DetailBlock[] {
+  return details.map((block) => {
+    if (block.kind !== 'exercise') return block
+    const routes = block.plan.routes.map((route) => ({
+      ...route,
+      items: route.items.map((item) => change(item, route.id)),
+    }))
+    return { ...block, plan: { ...block.plan, routes } }
+  })
+}
+
+/** The item called `itemId` on the route called `routeId`. */
+export function findItem(
+  details: readonly DetailBlock[],
+  routeId: string,
+  itemId: string,
+): SessionItem | undefined {
+  const routes = findExerciseBlock(details)?.plan.routes
+  return routes?.find(({ id }) => id === routeId)?.items.find(({ id }) => id === itemId)
+}
+
+/** The list with no item marked: for whatever no person set by hand. */
+export function dropMarks(details: readonly DetailBlock[]): DetailBlock[] {
+  return mapItems(details, withoutMark)
+}
+
+/**
+ * The list a person sent, with every item that is new or differs from `stored`
+ * marked; an unchanged one keeps the mark it had. A list the marks would take
+ * over the size cap goes without them: past it the whole list reads back empty.
+ */
+export function markEdited(
+  sent: readonly DetailBlock[],
+  stored: readonly DetailBlock[],
+): DetailBlock[] {
+  const marked = mapItems(sent, (item, routeId) => {
+    const bare = withoutMark(item)
+    const before = findItem(stored, routeId, item.id)
+    const isMarked = before === undefined || !sameItem(before, item) || before.edited === true
+    return isMarked ? { ...bare, edited: true } : bare
+  })
+  return JSON.stringify(marked).length > MAX_DETAILS_CHARS ? dropMarks(sent) : marked
+}

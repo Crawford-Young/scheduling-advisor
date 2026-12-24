@@ -3,7 +3,6 @@ import { test, expect } from '../support/signed-in'
 import { TAB_BAR_HEIGHT_REM } from '@/lib/tab-bar'
 import { axeViolations } from '../support/axe'
 import { fabOverlaps } from '../support/fab-overlap'
-import { settle } from '../support/settle'
 import {
   SEEDED_SESSION_EVENT_ID,
   SEEDED_SESSION_EVENT_TITLE,
@@ -77,10 +76,9 @@ test('at 1280px the Cy fab covers neither Start session nor Save check-in', asyn
   await openSession(page)
   const bar = page.getByRole('group', { name: 'Session actions' })
   await expect(bar).toBeVisible()
-  // Hit-tested at rest: while the page's transition runs, its overlay takes the hit.
-  await settle(page)
-  expect(await buttonAtCentreOf(page, 'Start session')).toBe('Start session')
-  expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
+  // Polled: a view transition lies over the whole page for its first frames.
+  await expect.poll(() => buttonAtCentreOf(page, 'Start session')).toBe('Start session')
+  await expect.poll(() => buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
   // The fab rests above the bar, never across it.
   const fab = await boxOf(page, '[data-testid="chat-fab-wrapper"] button')
   const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')

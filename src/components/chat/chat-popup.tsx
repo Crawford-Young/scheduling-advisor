@@ -334,7 +334,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
           // The fixed fab (bottom-6) rests above a page's sticky action bar
           // (component-library#251); a dragged fab lifts in useFabPosition.
           className={cn(
-            'border-accent bg-surface hover:bg-surface-raised border-2',
+            'vt-cy-chat-fab border-accent bg-surface hover:bg-surface-raised border-2',
             !fabStyle && 'mb-(--sticky-action-bar-height)',
           )}
           onClick={handleFabClick}
@@ -353,7 +353,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       id={PANEL_ID}
       data-testid="chat-popup-panel"
       style={isPhone ? undefined : panelStyle}
-      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)] max-md:h-[min(560px,calc(100dvh-var(--tab-bar-clearance)-5rem))] max-md:w-[calc(100vw-2rem)]"
+      className="vt-cy-chat-panel border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)] max-md:h-[min(560px,calc(100dvh-var(--tab-bar-clearance)-5rem))] max-md:w-[calc(100vw-2rem)]"
       header={
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {/* On a phone the header has no room for both: the title outranks the avatar. */}

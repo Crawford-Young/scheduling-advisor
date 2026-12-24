@@ -39,6 +39,7 @@ export function seriesRowDb(overrides: Partial<SeriesRowDb> = {}): SeriesRowDb {
     importOffsetMin: 0,
     dayVariants: [],
     mergedIntoId: null,
+    slots: [],
     createdAt: CREATED,
     updatedAt: CREATED,
     ...overrides,
@@ -50,6 +51,7 @@ export function eventRowDb(overrides: Partial<EventRowDb> = {}): EventRowDb {
     id: 'evt-1',
     userId: 'user-1',
     seriesId: null,
+    seriesSlot: 0,
     title: 'Dentist',
     description: null,
     location: null,
@@ -136,6 +138,7 @@ export function seriesTableRow(
     completedThisWeek: 2,
     streak: 4,
     goals: [],
+    undoMergeId: null,
     ...overrides,
   }
 }

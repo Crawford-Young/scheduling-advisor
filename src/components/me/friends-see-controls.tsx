@@ -129,7 +129,7 @@ export function FriendsSeeControls(props: SharingDefaults): React.JSX.Element {
         />
       </div>
       {failedAttempt !== null && (
-        <p key={failedAttempt} role="alert" className="text-destructive-text pt-2 text-xs">
+        <p key={failedAttempt} role="alert" className="text-destructive-text pt-2 text-sm">
           {SAVE_ERROR}
         </p>
       )}

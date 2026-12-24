@@ -31,7 +31,7 @@ import {
 } from '@/lib/google-import'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { McpScope } from '@/server/mcp/actor'
@@ -115,16 +115,22 @@ export const verificationTokens = pgTable(
 
 // ── App tables ─────────────────────────────────────────────────────────────────
 
-export const pushSubscriptions = pgTable('push_subscriptions', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  endpoint: text('endpoint').notNull().unique(),
-  p256dh: text('p256dh').notNull(),
-  auth: text('auth').notNull(),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-})
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  // Serves the reads of one person's devices, and the user_id FK's ON DELETE
+  // CASCADE. Migration 0064.
+  (t) => [index('push_subscriptions_user_id_idx').on(t.userId)],
+)
 
 export const calendarPrefs = pgTable('calendar_prefs', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -357,7 +363,8 @@ export const eventSeries = pgTable(
       .notNull()
       .default(sql`(now() at time zone 'utc')`),
     // Per-weekday overrides (cybond-specs#46, series-variants.ts): at most one
-    // entry per weekday, Sunday first; an absent key uses the series' own value.
+    // entry per weekday and slot, Sunday first, no `slot` meaning the series' own
+    // time; an absent key uses the series' own value.
     // Part of the row, so a change stamps `updated_at` like any rule edit.
     dayVariants: jsonb('day_variants').$type<readonly DayVariant[]>().notNull().default([]),
     // The series this one was merged into (cybond-specs#46); null = not merged.
@@ -365,9 +372,16 @@ export const eventSeries = pgTable(
     mergedIntoId: uuid('merged_into_id').references((): AnyPgColumn => eventSeries.id, {
       onDelete: 'set null',
     }),
+    // Extra times a day (cybond-specs#46, series-variants.ts), numbered from 1;
+    // the series' own start and length are slot 0, never listed. A slot number is
+    // never reused on its series, even once its slot is removed: occurrences kept
+    // from it still carry the number (`events.series_slot`). Migration 0063;
+    // nothing writes a slot yet, so every row holds [].
+    slots: jsonb('slots').$type<readonly SeriesSlot[]>().notNull().default([]),
   },
   (t) => [
     check('event_series_day_variants_array', sql`jsonb_typeof(${t.dayVariants}) = 'array'`),
+    check('event_series_slots_array', sql`jsonb_typeof(${t.slots}) = 'array'`),
     // NULL passes. Added NOT VALID by migration 0062 (#208).
     check('event_series_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('event_series_merged_into_id_idx').on(t.mergedIntoId),
@@ -418,6 +432,9 @@ export const events = pgTable(
     reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true, mode: 'date' }),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
+    // The slot of its series this row was generated for (`event_series.slots`);
+    // 0 = the series' own time, and every row with no series. Migration 0063.
+    seriesSlot: smallint('series_slot').notNull().default(0),
   },
   // (user_id, start_at) serves the per-user start reads (#373). (user_id, series_id,
   // start_at) serves the series slot reads in generation, series edits and the
@@ -429,12 +446,19 @@ export const events = pgTable(
   // not yet ended, where (user_id, start_at) walked every past row (#657).
   // Migration 0059. The weekly target holds the write schema's range or NULL;
   // added NOT VALID by migration 0062 (#208), like the series' own.
+  // (start_at) over the timed events with a lead is for the push reminder
+  // sender, which looks for due events across every user. `status` and
+  // `reminder_sent_at` stay out of its predicate: a change to a column named
+  // there is never a HOT update, so it writes to other indexes. Migration 0064.
   (t) => [
     check('events_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('events_user_start_idx').on(t.userId, t.startAt),
     index('events_user_series_start_idx').on(t.userId, t.seriesId, t.startAt),
     index('events_series_id_idx').on(t.seriesId),
     index('events_user_end_idx').on(t.userId, t.endAt),
+    index('events_push_due_idx')
+      .on(t.startAt)
+      .where(sql`not ${t.allDay} and ${t.remindMinutesBefore} is not null`),
   ],
 )
 
@@ -722,11 +746,24 @@ export const goalSeriesLinks = pgTable(
 // `event_series.updated_at` it records, kept for diagnosis only: the sweep
 // stamps the target, so undo compares the target's own fields, never this.
 
+/** One event a merge moved, its sharing before, and its naive stamp as Postgres writes it in JSON. */
+export interface MovedEventSharing {
+  readonly eventId: string
+  readonly visibility: (typeof events)['$inferSelect']['visibility']
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  readonly updatedAt: string
+}
+
 /** One merged source as it stood before the merge, instants as ISO strings. */
 export interface SeriesMergeSource {
   readonly seriesId: string
   readonly untilBefore: string | null
   readonly updatedAtBefore: string
+  /** Its moved events' sharing. Absent on a merge made before it was kept: Undo then leaves sharing alone. */
+  readonly sharingBefore?: readonly MovedEventSharing[]
+  /** Sharing was set through the merged series since, so Undo keeps it on this source. */
+  readonly sharingSet?: true
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const
@@ -1244,5 +1281,10 @@ export const mcpAuditLog = pgTable(
   (t) => [
     check('mcp_audit_log_outcome_valid', sql`${t.outcome} IN (${sqlLiterals(MCP_AUDIT_OUTCOMES)})`),
     index('mcp_audit_user_created_idx').on(t.userId, t.createdAt),
+    // Each grant's newest rows, read under a LIMIT by Connected apps (#337): `id`
+    // makes a backward scan the read's whole ORDER BY (created_at DESC, id DESC),
+    // so the LIMIT sits on the scan with no sort. Its `grant_id` also serves that
+    // FK's ON DELETE SET NULL. Migration 0063.
+    index('mcp_audit_grant_created_idx').on(t.grantId, t.createdAt, t.id),
   ],
 )
