@@ -1,4 +1,4 @@
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
@@ -24,6 +24,7 @@ import {
   FAKE_GOOGLE_KEPT_TOKEN,
   FAKE_GOOGLE_REVOKED_TOKEN,
 } from '../support/fake-google.mjs'
+import { test as base, expect } from '../support/test'
 
 // cybond-specs#63: a Google Calendar connection apart from the sign-in, against
 // the fake Google (support/fake-google.mjs). Each test signs in as its own user.
