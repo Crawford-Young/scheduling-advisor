@@ -31,7 +31,7 @@ import {
 export { CHAT_TOOL_NAMES, type ChatToolName }
 import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
-import { skippedProposalTime, skippedTimeMessage } from '@/lib/chat/proposal-date'
+import { isCalendarDate, skippedProposalTime, skippedTimeMessage } from '@/lib/chat/proposal-date'
 import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/context-format'
 import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
@@ -213,13 +213,8 @@ function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
   const date = ISO_DATE.exec(iso)
   const instant = new Date(iso)
   if (date === null || Number.isNaN(instant.getTime())) return null
+  if (!isCalendarDate(iso.slice(0, 10))) return null
   const day = { year: Number(date[1]), month: Number(date[2]) - 1, day: Number(date[3]) }
-  const probe = new Date(Date.UTC(day.year, day.month, day.day))
-  const exists =
-    probe.getUTCFullYear() === day.year &&
-    probe.getUTCMonth() === day.month &&
-    probe.getUTCDate() === day.day
-  if (!exists) return null
   return date[4] === undefined
     ? zonedWeekBoundsForDay(timeZone, day)
     : zonedWeekBounds(instant, timeZone)

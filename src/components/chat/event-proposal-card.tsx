@@ -514,7 +514,7 @@ export function EventProposalCard({
         {preview && <div className="mt-3">{preview}</div>}
 
         {showActions && skippedTime !== null && (
-          <p role="alert" className="text-destructive-text mt-2 text-xs">
+          <p role="alert" className="text-destructive-text mt-2 text-sm">
             {`${skippedTime} doesn't exist on ${date} because the clocks change that night. Deny this and ask Cy for another time.`}
           </p>
         )}

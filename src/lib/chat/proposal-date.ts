@@ -20,7 +20,7 @@ interface DayParts {
 }
 
 /** The calendar fields of a `YYYY-MM-DD` string (`month` 0-based), or null when it is not one. */
-export function dayParts(date: string): DayParts | null {
+function dayParts(date: string): DayParts | null {
   const match = DATE_PARTS.exec(date)
   if (match === null) return null
   return { year: Number(match[1]), month: Number(match[2]) - 1, day: Number(match[3]) }
