@@ -15,7 +15,9 @@ export function TokenBanners({ success, canceled }: TokenBannersProps): React.JS
     <>
       {success && (
         <Alert variant="success">
-          <AlertDescription>Tokens added to your account.</AlertDescription>
+          <AlertDescription>
+            Thanks. Your tokens show here once the payment goes through.
+          </AlertDescription>
         </Alert>
       )}
       {canceled && !canceledDismissed && (

@@ -26,6 +26,8 @@ const EDGE_TOLERANCE_PX = 1
 const PHONE_GUTTER_PX = 16
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const BILLING_PATH = '/tokens?billing=1'
+// Three plans and three token packs.
+const OFFER_COUNT = 6
 
 test.use({ timezoneId: E2E_TIMEZONE })
 
@@ -70,7 +72,7 @@ for (const { name, ...viewport } of VIEWPORTS) {
     await openTokens(page)
 
     const dialog = page.getByRole('alertdialog', { name: 'You already have a subscription' })
-    const opener = page.getByRole('button', { name: 'Renew Starter' })
+    const opener = page.getByRole('button', { name: 'Switch to Growth' })
     await opener.click()
     await expect(dialog).toBeVisible()
     await expect(dialog).toHaveAccessibleDescription('You can manage it in billing.')
@@ -93,8 +95,31 @@ for (const { name, ...viewport } of VIEWPORTS) {
     await expect(dialog).toBeHidden()
     await expect(opener).toBeFocused()
 
-    await page.getByRole('button', { name: 'Get Pro' }).click()
+    await page.getByRole('button', { name: 'Switch to Pro' }).click()
     await dialog.getByRole('button', { name: 'Open billing' }).click()
     await page.waitForURL(`**${BILLING_PATH}`)
+  })
+
+  test(`the current plan opens billing at once (${name})`, async ({ page }) => {
+    test.setTimeout(2 * COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize(viewport)
+    await openTokens(page)
+    await page.getByRole('button', { name: 'Manage Starter' }).click()
+    await page.waitForURL(`**${BILLING_PATH}`)
+  })
+}
+
+// Beside the sidebar the page is narrowest for its layout at 768 and at 1024.
+for (const width of [320, 768, 1024]) {
+  test(`every button holds its label at ${width}px`, async ({ page }) => {
+    test.setTimeout(2 * COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize({ width, height: 900 })
+    await openTokens(page)
+    const buttons = page.getByRole('main').getByRole('button', { name: /^(Manage|Switch to|Buy) / })
+    await expect(buttons).toHaveCount(OFFER_COUNT)
+    const tooWide = await buttons.evaluateAll((all) =>
+      all.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    )
+    expect(tooWide).toEqual([])
   })
 }
