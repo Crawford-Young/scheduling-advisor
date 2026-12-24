@@ -340,6 +340,22 @@ describe('sessions a save cannot delete', () => {
     expect(await day(id, WED)).toEqual(['18:00 #0 Stretch friends', '21:00 #1 Evening friends'])
   })
 
+  it('lets a Fixed session stand for a time left free by one that stays', async () => {
+    const id = await seed()
+    const { id: eventId } = await rowAt(id, MON, NINE)
+    await db
+      .insert(checkIns)
+      .values({ userId: OWNER, eventId, occurredAt: new Date(), results: [] })
+    const late = 21 * HOUR
+    expect(await save(id, { startMinutes: late })).toBeNull()
+    const fixed = await setRow(id, MON, SIX_PM, { fixed: true })
+
+    expect(await save(id, { slots: [{ ...evening, startMinutes: NINE }] })).toBeNull()
+
+    expect(await day(id, MON)).toEqual(['09:00 #1 Stretch friends', '18:00 #0 Evening friends'])
+    expect((await rowAt(id, MON, SIX_PM)).id).toBe(fixed)
+  })
+
   it('makes one session at a start added again, once the one left there is not Fixed', async () => {
     const id = await seed()
     const left = await setRow(id, MON, SIX_PM, { fixed: true })

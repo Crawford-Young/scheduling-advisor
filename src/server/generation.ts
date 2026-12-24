@@ -454,11 +454,11 @@ function planFromRows(
       day: [...localDayKeys(zone, [seed.startAt.getTime()])][0]!,
       past,
     })
-  const times = [...begun.map(timeOf(true)), ...upcoming.map(timeOf(false))]
-  const plannedStarts = new Set(times.map(({ startAtMs }) => startAtMs))
+  const planned = [...begun.map(timeOf(true)), ...upcoming.map(timeOf(false))]
+  const plannedStarts = new Set(planned.map(({ startAtMs }) => startAtMs))
   const taking = staying.filter(({ startAtMs }) => plannedStarts.has(startAtMs))
-  const pairing = pairSessions(times, [...sessions, ...taking], severalTimes)
   // The time such a session leaves is made on that day, unless it has another there.
+  // It is paired with the rest, so one that stays can be its session.
   const freed = taking.flatMap(({ slot, day }) =>
     outsideSessions.some((one) => one.slot === slot && one.day === day && !taking.includes(one))
       ? []
@@ -468,13 +468,12 @@ function planFromRows(
             !sessions.some((one) => !one.deletable && one.startAtMs === seed.startAt.getTime()),
         ),
   )
+  const times = [...planned, ...freed.map(timeOf(false))]
+  const pairing = pairSessions(times, [...sessions, ...taking], severalTimes)
   // A time whose session stays gets no second row.
-  const seeds = [
-    ...upcoming.filter(
-      ({ startAt }) => pairing.byStart.get(startAt.getTime())?.deletable !== false,
-    ),
-    ...freed,
-  ]
+  const seeds = [...upcoming, ...freed].filter(
+    ({ startAt }) => pairing.byStart.get(startAt.getTime())?.deletable !== false,
+  )
   const ownIds = new Set(
     [...existingRows, ...(started?.rows ?? [])].flatMap((row) =>
       row.seriesId === series.id ? [row.id] : [],
