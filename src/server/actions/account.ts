@@ -10,6 +10,10 @@ import { sessionUserId } from '@/server/session-user'
 // account while the limiter is down). The client supplies only the typed text,
 // which the server checks again against the person's own row.
 
+interface Failure {
+  readonly error: string
+}
+
 const typedSchema = z.string().max(CONFIRMATION_MAX_LENGTH)
 
 /**
@@ -17,9 +21,7 @@ const typedSchema = z.string().max(CONFIRMATION_MAX_LENGTH)
  * answers an action that changes a cookie with the page rendered again, signed
  * out, which would send the person to /login before the page has the answer.
  */
-export async function deleteMyAccount(
-  typed: unknown,
-): Promise<DeleteAccountResult | { readonly error: string }> {
+export async function deleteMyAccount(typed: unknown): Promise<DeleteAccountResult | Failure> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
   const parsed = typedSchema.safeParse(typed)

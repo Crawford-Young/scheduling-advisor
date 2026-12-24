@@ -1,7 +1,6 @@
 // The one request that ends a Google grant (disconnecting the calendar,
 // deleting an account). Plain server-only module, never 'use server': the caller
 // passes a token from the signed-in person's own row.
-import 'server-only'
 
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
