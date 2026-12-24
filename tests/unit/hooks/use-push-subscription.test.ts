@@ -4,7 +4,11 @@ import { renderHook, act } from '@testing-library/react'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { UNSUPPORTED_PUSH_SERVICE } from '@/lib/push-endpoint'
-import { SERVICE_WORKER_READY_TIMEOUT_MS, usePushSubscription } from '@/hooks/use-push-subscription'
+import {
+  dropDeviceSubscription,
+  SERVICE_WORKER_READY_TIMEOUT_MS,
+  usePushSubscription,
+} from '@/hooks/use-push-subscription'
 
 const { mockSubscribeToPush, mockUnsubscribeFromPush } = vi.hoisted(() => ({
   mockSubscribeToPush: vi
@@ -701,5 +705,45 @@ describe('usePushSubscription', () => {
     expect(await result.current.deviceState(VAPID_KEY)).toBe('active')
     expect(vi.getTimerCount()).toBe(0)
     vi.useRealTimers()
+  })
+})
+
+// For an account that is gone: its row went with it, so only the browser's half is left.
+describe('dropDeviceSubscription', () => {
+  /** A worker that `getRegistration` answers with at once. */
+  function register(getSubscription: () => Promise<PushSubscription | null>): void {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: { getRegistration: () => Promise.resolve({ pushManager: { getSubscription } }) },
+      configurable: true,
+    })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('ends the browser subscription and asks nothing of the server', async () => {
+    const subscription = makePushSubscription()
+    register(() => Promise.resolve(subscription))
+    await dropDeviceSubscription()
+    expect(subscription.unsubscribe).toHaveBeenCalledOnce()
+    expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
+  })
+
+  it('has nothing to do without a subscription, a worker or support for either', async () => {
+    register(() => Promise.resolve(null))
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: { getRegistration: () => Promise.resolve(undefined) },
+      configurable: true,
+    })
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
+    Object.defineProperty(navigator, 'serviceWorker', { value: undefined, configurable: true })
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
+  })
+
+  it('never throws when the browser refuses', async () => {
+    register(() => Promise.reject(new Error('refused')))
+    await expect(dropDeviceSubscription()).resolves.toBeUndefined()
   })
 })

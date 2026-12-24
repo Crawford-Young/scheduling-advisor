@@ -123,6 +123,21 @@ async function removeRow(endpoint: string): Promise<void> {
   if ('error' in removed) throw new Error('Could not remove this device from reminders')
 }
 
+/**
+ * Ends this device's push subscription in the browser only, for an account that
+ * is gone: its server row went with it, and there is no session left to ask
+ * with. Never throws; a send to a subscription without a row cannot happen.
+ */
+export async function dropDeviceSubscription(): Promise<void> {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration()
+    const subscription = await registration?.pushManager.getSubscription()
+    await subscription?.unsubscribe()
+  } catch {
+    // Nothing is sent here any more, so there is nothing to tell the person.
+  }
+}
+
 export function usePushSubscription(): PushSubscriptionControls {
   const isSupported =
     typeof window !== 'undefined' &&
