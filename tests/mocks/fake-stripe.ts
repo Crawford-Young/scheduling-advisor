@@ -207,6 +207,9 @@ export class FakeStripe {
   private answer(call: StripeCall): unknown {
     const [resource, ...rest] = call.path.split('/')
     if (resource === 'checkout') return this.checkout(call, rest[1], rest[2])
+    if (resource === 'subscriptions' && rest[0] !== undefined) {
+      return this.oneSubscription(call, rest[0])
+    }
     if (resource === 'subscriptions') return this.listSubscriptions(call)
     if (resource === 'customers') return this.customer(call, rest[0])
     if (resource === 'billing_portal') {
@@ -264,6 +267,17 @@ export class FakeStripe {
             (status === undefined ? s.status !== 'canceled' : s.status === status)),
       ),
     )
+  }
+
+  /** Reads one, or cancels it with a DELETE. An ended one cannot be cancelled again. */
+  private oneSubscription(call: StripeCall, id: string): FakeSubscription {
+    const subscription = this.subscriptions.find((s) => s.id === id)
+    const canceling = call.method === 'DELETE'
+    if (!subscription || (canceling && subscription.status === 'canceled')) {
+      throw noSuch('subscription', id, 'id', NOT_FOUND)
+    }
+    if (canceling) subscription.status = 'canceled'
+    return subscription
   }
 
   private customer(call: StripeCall, id?: string): unknown {
