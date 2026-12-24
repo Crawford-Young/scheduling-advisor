@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
-import { eq } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { stripe } from '@/lib/stripe'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
-import { db } from '@/db'
-import { users } from '@/db/schema'
+import { reportError } from '@/lib/report-error'
+import { chargeableSubscriptions, stripeCustomerIds } from '@/server/stripe-account'
+import { loadStripePerson, stripeIdOf } from '@/server/stripe-person'
 import { env } from '@/env'
 
 export async function POST(): Promise<NextResponse> {
@@ -22,19 +22,24 @@ export async function POST(): Promise<NextResponse> {
     return NextResponse.json({ error: 'Rate limited' }, { status: 429 })
   }
 
-  const [user] = await db
-    .select({ stripeCustomerId: users.stripeCustomerId })
-    .from(users)
-    .where(eq(users.id, session.user.id))
+  const person = await loadStripePerson(session.user.id)
+  if (!person) return NextResponse.json({ error: 'No subscription found' }, { status: 400 })
 
-  if (!user?.stripeCustomerId) {
-    return NextResponse.json({ error: 'No subscription found' }, { status: 400 })
+  try {
+    // The customer that has the subscription, which may be an older one of this
+    // person; the row's own comes first, and serves when there is none.
+    const [subscription] = await chargeableSubscriptions(await stripeCustomerIds(person))
+    const customer = subscription ? stripeIdOf(subscription.customer) : person.stripeCustomerId
+    if (customer === null) {
+      return NextResponse.json({ error: 'No subscription found' }, { status: 400 })
+    }
+    const portalSession = await stripe.billingPortal.sessions.create({
+      customer,
+      return_url: `${env.NEXT_PUBLIC_APP_URL}/tokens`,
+    })
+    return NextResponse.json({ url: portalSession.url })
+  } catch (error) {
+    reportError(error)
+    return NextResponse.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })
   }
-
-  const portalSession = await stripe.billingPortal.sessions.create({
-    customer: user.stripeCustomerId,
-    return_url: `${env.NEXT_PUBLIC_APP_URL}/tokens`,
-  })
-
-  return NextResponse.json({ url: portalSession.url })
 }

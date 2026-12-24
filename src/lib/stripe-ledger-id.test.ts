@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { STRIPE_LEDGER_ID_NAMESPACE, stripeEventLedgerId } from './stripe-ledger-id'
+import {
+  STRIPE_LEDGER_ID_NAMESPACE,
+  stripeEventLedgerId,
+  stripeObjectLedgerId,
+} from './stripe-ledger-id'
 
 // 8-4-4-4-12 hex, version nibble 8 (RFC 9562 custom, name-based SHA-256),
 // variant bits 10 (RFC 4122 / 9562).
@@ -31,5 +35,29 @@ describe('stripeEventLedgerId', () => {
       expect(hex[i]).toBe(digest[i])
     }
     expect(Number.parseInt(hex[16]!, 16) & 0b0011).toBe(Number.parseInt(digest[16]!, 16) & 0b0011)
+  })
+})
+
+describe('stripeObjectLedgerId', () => {
+  it('is a version 8, RFC variant uuid', () => {
+    expect(stripeObjectLedgerId('invoice.paid', 'in_1')).toMatch(UUID_V8)
+  })
+
+  it('is fixed: stored credits carry these ids', () => {
+    expect(stripeObjectLedgerId('invoice.paid', 'in_1')).toBe(
+      '38acb03d-b9e4-8093-a3b5-dd4a07e9670d',
+    )
+    expect(stripeEventLedgerId('evt_1')).toBe('86cbb86e-94c2-8a15-b731-4a21265a5543')
+  })
+
+  it('differs by object, by event type and from the id of an event', () => {
+    const ids = [
+      stripeObjectLedgerId('invoice.paid', 'in_1'),
+      stripeObjectLedgerId('invoice.paid', 'in_2'),
+      stripeObjectLedgerId('checkout.session.completed', 'in_1'),
+      stripeEventLedgerId('in_1'),
+      stripeEventLedgerId('invoice.paid:in_1'),
+    ]
+    expect(new Set(ids).size).toBe(ids.length)
   })
 })

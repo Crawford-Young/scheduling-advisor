@@ -27,6 +27,14 @@ export interface FakeSubscription {
   status: string
   cancel_at_period_end: boolean
   cancel_at: number | null
+  items: FakeItems
+}
+
+export interface FakeItems {
+  readonly data: readonly {
+    readonly price: { readonly id: string }
+    readonly current_period_end: number
+  }[]
 }
 
 interface FakeCustomer {
@@ -65,6 +73,12 @@ const BAD_REQUEST = 400
 const NOT_FOUND = 404
 const DEFAULT_PAGE_SIZE = 100
 const FIRST_CREATED = 1_790_000_000
+const PERIOD_END = 1_800_000_000
+
+/** A subscription's one item, on this price. */
+export function itemsOn(price: string): FakeItems {
+  return { data: [{ price: { id: price }, current_period_end: PERIOD_END }] }
+}
 
 function noSuch(kind: string, id: string, param: string, status: number): FakeApiError {
   return new FakeApiError(status, {
@@ -134,6 +148,7 @@ export class FakeStripe {
       status,
       cancel_at_period_end: false,
       cancel_at: null,
+      items: itemsOn('price_pro'),
       ...over,
     }
     this.subscriptions.push(subscription)
@@ -207,10 +222,11 @@ export class FakeStripe {
   private answer(call: StripeCall): unknown {
     const [resource, ...rest] = call.path.split('/')
     if (resource === 'checkout') return this.checkout(call, rest[1], rest[2])
-    if (resource === 'subscriptions' && rest[0] !== undefined) {
-      return this.oneSubscription(call, rest[0])
+    if (resource === 'subscriptions') {
+      return rest[0] === undefined
+        ? this.listSubscriptions(call)
+        : this.oneSubscription(call, rest[0])
     }
-    if (resource === 'subscriptions') return this.listSubscriptions(call)
     if (resource === 'customers') return this.customer(call, rest[0])
     if (resource === 'billing_portal') {
       this.liveCustomer(call.params.customer!)
