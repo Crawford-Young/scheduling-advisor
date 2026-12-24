@@ -439,7 +439,7 @@ export type SeriesRule = Pick<
 >
 
 // Postgres' division_by_zero: `ruleWriteHeld` aborts the batch with it.
-const RULE_CHANGED_SQLSTATE = '22012'
+export const RULE_CHANGED_SQLSTATE = '22012'
 
 function sameAs<T>(column: Column, value: T | null): SQL {
   return value === null ? sql`${column} is null` : eq(column, value)
@@ -1101,14 +1101,17 @@ interface StandingRow extends Omit<Sharing, 'details'> {
   readonly details: unknown
 }
 
-/** The rows a rule edit inserts, and the ones on their days whose sharing was read for them. */
-interface PlannedRows {
+/** The rows a rebuild inserts, and the ones on their days whose sharing was read for them. */
+export interface PlannedRows {
   readonly rows: readonly EventInsert[]
   readonly read: readonly StandingRow[]
 }
 
 /** `startAt`'s day on the wall clock of `zone`, as a key, and its weekday. */
-function localDayOf(zone: string | null, startAt: Date) {
+export function localDayOf(
+  zone: string | null,
+  startAt: Date,
+): { readonly key: string; readonly weekday: number } {
   const { year, month, day } = zonedWallClock(zone ?? DEFAULT_TIME_ZONE, startAt)
   return { key: `${year}-${month}-${day}`, weekday: localWeekday(year, month, day) }
 }
@@ -1124,7 +1127,7 @@ function localDayOf(zone: string | null, startAt: Date) {
  *
  * `read` holds the rows a planned one took its sharing from.
  */
-async function withHandCuts(
+export async function withHandCuts(
   planned: readonly EventInsert[],
   current: SeriesRow,
   next: SeriesRow,
@@ -1193,7 +1196,7 @@ async function withHandCuts(
  * one where only a dose a check-in steps moved: a planned row takes the plan of
  * the series.
  */
-function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'pg'> {
+export function sharingAsRead(removed: SQL, read: readonly StandingRow[]): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
     read.map(({ id, visibility, locationVisible, descriptionVisible, details }) => [
       id,

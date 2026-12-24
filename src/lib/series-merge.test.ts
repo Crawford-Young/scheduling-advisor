@@ -471,7 +471,10 @@ describe('planMergeUndo', () => {
       ],
       options,
     )
-    expect(plan.deletes).toEqual(['i1', 's1'])
+    expect(plan.deletes).toEqual([
+      { id: 'i1', startAt: wednesdayLater, sourceId: PULL },
+      { id: 's1', startAt: mondayLater, sourceId: PUSH },
+    ])
     expect(plan.moves).toEqual(
       new Map([
         [PULL, ['i2']],

@@ -80,6 +80,7 @@ const START = 540
 /** A past Monday, 09:00 UTC. */
 const PAST_MONDAY = '2026-02-23T09:00:00.000Z'
 const NEXT_TUESDAY = '2026-03-03T09:00:00.000Z'
+const NEXT_WEDNESDAY = '2026-03-04T09:00:00.000Z'
 const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
 /** What Undo read of the merged series' events, as its fingerprint. */
@@ -394,7 +395,21 @@ describe('undoSeriesMergeFor', () => {
     readonly sources?: readonly Row[]
   }
 
+  /** What `PULL` generates: one row on the day of `MADE`. */
+  const planned = {
+    userId: USER,
+    seriesId: PULL,
+    title: 'Gym - pull',
+    startAt: new Date(NEXT_TUESDAY),
+    visibility: 'private' as const,
+    details: [],
+  }
+
   function stored({ merge, target, sources: rows }: Stored = {}): void {
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: series.id === PULL ? [planned] : [],
+      generatedThrough: MARK,
+    }))
     const restored = [push({ until: LATER }), pull({ until: LATER })]
     const merged = rows ?? [
       push({ until: NOW, mergedIntoId: TARGET }),
@@ -453,6 +468,7 @@ describe('undoSeriesMergeFor', () => {
       'delete from "events" where (("events"."u',
       'update "event_series" set "until" = ?, "',
       'update "event_series" set "until" = ?, "',
+      'insert into "events" ("id", "user_id", "',
       'delete from "goal_series_links" where ("',
       'insert into "goal_series_links" ("goal_i',
       'delete from "event_series" where ("event',
@@ -557,12 +573,76 @@ describe('undoSeriesMergeFor', () => {
       call.sql.includes('update "series_merges" set "sources"'),
     )
     // After the sources have their own sharing back; never the moved event, which has its own.
-    expect(made).toBe(passedOn + 1)
+    expect(made).toBe(passedOn + 2)
     expect(statements[made]!.sql).not.toContain('"updated_at" =')
     expect(shape(statements[made]!.sql)).toContain(
-      'where ("events"."user_id" = ? and "events"."id" in (?) and "event_series"."id" = "events"."series_id" and "event_series"."user_id" = ?)',
+      'where ("events"."user_id" = ? and "events"."id" in (?, ?) and "event_series"."id" = "events"."series_id" and "event_series"."user_id" = ?)',
     )
-    expect(statements[made]!.params).toEqual([USER, KEPT, USER])
+    expect(shape(statements[made - 1]!.sql)).toMatch(/^insert into "events"/)
+    const again = statements[made - 1]!.params[0]
+    expect(statements[made]!.params).toEqual([USER, KEPT, again, USER])
+  })
+
+  it('makes a source’s own sessions again up to its mark, for the ones it removes', async () => {
+    stored()
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    // Planned from now to the mark as if it had made none; `PUSH` had none removed.
+    expect(planSeriesGeneration).toHaveBeenCalledTimes(1)
+    expect(planSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PULL, until: LATER, generatedThrough: null }),
+      NOW,
+      { from: NOW, to: new Date(MARK.getTime() + 1) },
+    )
+    const written = batched().filter((call) => call.sql.startsWith('insert into "events"'))
+    expect(written).toHaveLength(1)
+    expect(written[0]!.params).toEqual(expect.arrayContaining([PULL, NEXT_TUESDAY]))
+  })
+
+  it.each([
+    ['a mark before them', { generatedThrough: NOW.toISOString() }],
+    ['no mark', { generatedThrough: null }],
+  ])('leaves them to generation for a source with %s', async (_why, mark) => {
+    stored({
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET, ...mark }),
+        pull({ until: NOW, mergedIntoId: TARGET, ...mark }),
+      ],
+      target: targetOf([push({ until: LATER, ...mark }), pull({ until: LATER, ...mark })]),
+    })
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    expect(planSeriesGeneration).not.toHaveBeenCalled()
+    expect(batched().some((call) => call.sql.startsWith('insert into "events"'))).toBe(false)
+  })
+
+  it('hands back a session whose day has no slot left for the source', async () => {
+    const EXTRA = 'aaaaaaaa-0000-4000-8000-000000000009'
+    const LATE = 'aaaaaaaa-0000-4000-8000-00000000000a'
+    stored()
+    const respond = proxy.respond
+    proxy.respond = (call) =>
+      call.sql.includes('left join "series_merge_events"')
+        ? [
+            // On `PULL`'s day and off its slot: the one standing on it gives way.
+            [LATE, '2026-03-03T18:00:00.000Z', 'pending', false, 'inserted', PULL, FINGERPRINT],
+            [MADE, NEXT_TUESDAY, 'pending', false, 'inserted', PULL, FINGERPRINT],
+            [EXTRA, NEXT_WEDNESDAY, 'pending', false, 'inserted', PULL, FINGERPRINT],
+          ]
+        : respond(call)
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    const statements = batched()
+    const moved = statements.filter((call) =>
+      call.sql.startsWith('update "events" set "series_id"'),
+    )
+    expect(moved.map((call) => call.params)).toEqual([[PULL, USER, TARGET, LATE, EXTRA]])
+    const written = statements.filter((call) => call.sql.startsWith('insert into "events"'))
+    expect(written).toHaveLength(1)
+    expect(written[0]!.params).toContain(NEXT_TUESDAY)
   })
 
   it('holds none of them for a merge recorded without its events’ sharing', async () => {
@@ -665,9 +745,10 @@ describe('undoSeriesMergeFor', () => {
     Object.assign(new Error('the batch failed'), { code })
 
   it.each([
-    ['as the driver throws it', driverError('40P01')],
-    ['wrapped as a cause', new DrizzleQueryError('batch', [], driverError('40P01'))],
-  ])('answers a deadlock %s as a change while undoing', async (_how, failure) => {
+    ['a deadlock as the driver throws it', driverError('40P01')],
+    ['one wrapped as a cause', new DrizzleQueryError('batch', [], driverError('40P01'))],
+    ['sharing changed since it was read', driverError('22012')],
+  ])('answers %s as a change while undoing', async (_how, failure) => {
     stored()
     proxy.batchError = failure
 

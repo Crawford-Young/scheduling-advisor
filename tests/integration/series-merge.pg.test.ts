@@ -1198,6 +1198,131 @@ describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
   })
 })
 
+/** The merged series moved to a later start and put back, in the series form: its rows are made anew. */
+async function rebuiltAndPutBack(seriesId: string): Promise<void> {
+  for (const hour of [LATER_HOUR, START_HOUR]) {
+    const saved = await updateSeriesFor(OWNER, {
+      id: seriesId,
+      startMinutes: hour * MINUTES_PER_HOUR,
+    })
+    expect(saved).toHaveProperty('data')
+  }
+}
+
+const startsOf = (rows: readonly EventRow[]): number[] =>
+  rows.map((row) => row.startAt!.getTime()).toSorted((a, b) => a - b)
+
+describe('undoing a merge whose rule was edited and put back (cybond-specs#57)', () => {
+  const OPEN: SeedSharing = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+  }
+
+  /** The columns a session takes from its series. */
+  async function planned(seriesId: string): Promise<object[]> {
+    const rows = await db
+      .select()
+      .from(events)
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+      .orderBy(asc(events.startAt))
+    return rows.map((row) => ({ ...row, id: null, createdAt: null, updatedAt: null }))
+  }
+
+  it('gives each series its own upcoming sessions again', async () => {
+    const { push, pull } = await seedPair(OPEN, { ...OPEN, visibility: 'friends' })
+    await db.update(eventSeries).set({ color: 'teal' }).where(eq(eventSeries.id, pull))
+    await db.update(events).set({ color: 'teal' }).where(eq(events.seriesId, pull))
+    const before = [await planned(push), await planned(pull)]
+    const seriesBefore = await allSeries()
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+
+    await undone(mergeId)
+
+    expect(before.every((rows) => rows.length > 0)).toBe(true)
+    expect([await planned(push), await planned(pull)]).toEqual(before)
+    expect(await allSeries()).toEqual(seriesBefore)
+    expect(await generateEvents(OWNER)).toBe(0)
+  })
+
+  it('leaves out a session deleted while merged', async () => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    const rows = await eventsOf(id)
+    const gone = rows[2]!
+    await db.delete(events).where(eq(events.id, gone.id))
+
+    await undone(mergeId)
+    await generateEvents(OWNER)
+
+    const back = [...(await eventsOf(push)), ...(await eventsOf(pull))]
+    expect(startsOf(back)).toEqual(startsOf(rows.filter((row) => row !== gone)))
+  })
+
+  it('makes one moved within its day at its own time, and hands back one moved to another day', async () => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const slots = startsOf(await eventsOf(push))
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    const mondays = (await eventsOf(id)).filter((row) => zonedWeekday(row.startAt!) === MONDAY)
+    const [, later, moved, onto] = mondays
+    const shift = async (row: EventRow, by: number): Promise<void> => {
+      await db
+        .update(events)
+        .set({ startAt: new Date(row.startAt!.getTime() + by), title: 'Moved' })
+        .where(eq(events.id, row.id))
+    }
+    await shift(later!, 2 * MINUTES_PER_HOUR * MS_PER_MINUTE)
+    // Beside the next Monday's own, an hour later.
+    await shift(moved!, DAYS_PER_WEEK * MS_PER_DAY + MINUTES_PER_HOUR * MS_PER_MINUTE)
+
+    await undone(mergeId)
+
+    const back = await eventsOf(push)
+    const kept = back.filter((row) => row.title === 'Moved')
+    expect(kept.map((row) => row.id)).toEqual([moved!.id])
+    expect(startsOf(back.filter((row) => row.title !== 'Moved'))).toEqual(
+      slots.filter((at) => at !== moved!.startAt!.getTime()),
+    )
+    expect(startsOf(back)).toContain(onto!.startAt!.getTime())
+  })
+
+  it('keeps what a person made stricter on one by itself', async () => {
+    const { push, pull } = await seedPair(OPEN, OPEN)
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    const [first] = await eventsOf(id)
+    await editAlone(first!.id, { visibility: 'busy', locationVisible: false })
+
+    await undone(mergeId)
+
+    const back = [...(await eventsOf(push)), ...(await eventsOf(pull))]
+    const own = back.find((row) => row.startAt!.getTime() === first!.startAt!.getTime())!
+    expect(own.id).not.toBe(first!.id)
+    expect(await sharingOf(own.id)).toEqual({ ...OPEN, visibility: 'busy', locationVisible: false })
+    const others = await sharingOfEach(back.filter((row) => row !== own))
+    expect(others.every((sharing) => sharing.visibility === 'public')).toBe(true)
+  })
+
+  it('makes them no looser than the sharing set through the merged series', async () => {
+    const strict: SeedSharing = { ...OPEN, visibility: 'friends' }
+    const { push, pull } = await seedPair(OPEN, strict)
+    const { id, mergeId } = await merged([push, pull])
+    await rebuiltAndPutBack(id)
+    for (const visibility of ['private', 'friends'] as const) {
+      expect(await updateSeriesFor(OWNER, { id, visibility })).toHaveProperty('data')
+    }
+
+    await undone(mergeId)
+
+    expect((await seriesSharing(push)).visibility).toBe('friends')
+    await noSessionLooserThan(push)
+    await noSessionLooserThan(pull)
+  })
+})
+
 describe('unlinking a merged series from a goal on Postgres (cybond-specs#57)', () => {
   it('removes the links of every series merged into it, and the owner’s only', async () => {
     const push = await seedSeries('Push', { weekdays: [MONDAY] })

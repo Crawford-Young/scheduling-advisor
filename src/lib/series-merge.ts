@@ -421,11 +421,18 @@ export interface MergeUndoContext {
   readonly fallback: string
 }
 
+/** An untouched upcoming row the merged series made, and the source whose day it stands on. */
+export interface MergeUndoDelete {
+  readonly id: string
+  readonly startAt: Date
+  readonly sourceId: string
+}
+
 export interface MergeUndoPlan {
   /** The events each source takes back, by source id. */
   readonly moves: Map<string, string[]>
-  /** The merged series' own untouched upcoming rows, which the sources generate again. */
-  readonly deletes: string[]
+  /** The merged series' own untouched upcoming rows: each source gets its own in their place. */
+  readonly deletes: MergeUndoDelete[]
 }
 
 /**
@@ -433,7 +440,7 @@ export interface MergeUndoPlan {
  * moved goes back to its source, whatever happened to it since. A row the
  * merged series made itself (at the merge, or by later generation) is
  * deleted while it is upcoming, pending and has no check-in, since its
- * source generates it again; otherwise (done, checked in, or past) it is kept
+ * source gets its own in its place; otherwise (done, checked in, or past) it is kept
  * and goes to the source it was made for, or to the source of its weekday.
  */
 export function planMergeUndo(
@@ -441,7 +448,7 @@ export function planMergeUndo(
   { now, timeZone, owners, fallback }: MergeUndoContext,
 ): MergeUndoPlan {
   const moves = new Map<string, string[]>()
-  const deletes: string[] = []
+  const deletes: MergeUndoDelete[] = []
   const move = (seriesId: string, eventId: string): void => {
     moves.set(seriesId, [...(moves.get(seriesId) ?? []), eventId])
   }
@@ -456,12 +463,14 @@ export function planMergeUndo(
       move(record.fromSeriesId, event.id)
       continue
     }
+    const { id, startAt } = event
+    const sourceId = record?.fromSeriesId ?? ownerOf(startAt)
     const untouched = event.status === 'pending' && !event.checkedIn
-    if (untouched && event.startAt !== null && event.startAt.getTime() > now.getTime()) {
-      deletes.push(event.id)
+    if (untouched && startAt !== null && startAt.getTime() > now.getTime()) {
+      deletes.push({ id, startAt, sourceId })
       continue
     }
-    move(record?.fromSeriesId ?? ownerOf(event.startAt), event.id)
+    move(sourceId, id)
   }
   return { moves, deletes }
 }

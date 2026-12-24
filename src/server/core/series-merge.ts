@@ -41,6 +41,7 @@ import {
   suggestedMergeName,
   type MergeDay,
   type MergedSharing,
+  type MergeUndoDelete,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
@@ -53,6 +54,13 @@ import {
   moveWithSharing,
   sourceSharingKept,
 } from '@/server/core/series-merge-sharing'
+import {
+  localDayOf,
+  RULE_CHANGED_SQLSTATE,
+  sharingAsRead,
+  withHandCuts,
+  type PlannedRows,
+} from '@/server/core/series'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // Merging series (cybond-specs#57, slice 2, docs/agents/series-and-habits.md):
@@ -79,6 +87,8 @@ const UNDO_STALE_MARKER = 'series_merge_undo_stale'
 const INVALID_TEXT_REPRESENTATION = '22P02'
 /** SQLSTATE deadlock_detected: Postgres aborted this batch to free another statement. */
 const DEADLOCK_DETECTED = '40P01'
+/** What fails an Undo that a retry can make good: a deadlock, or sharing changed since it was read. */
+const UNDO_RETRY_STATES = new Set([DEADLOCK_DETECTED, RULE_CHANGED_SQLSTATE])
 
 export const SERIES_MERGE_STALE = 'These series changed since you looked. Try the merge again.'
 export const SERIES_MERGE_UNDO_CLOSED =
@@ -615,21 +625,68 @@ export async function undoableMergesFor(
   return undoable
 }
 
+/** What Undo makes again on a source, in place of the merged series' own upcoming rows. */
+interface MadeAgain extends PlannedRows {
+  /** The rows with no slot of the source's on their day: these go to it as they stand. */
+  readonly handedBack: readonly string[]
+}
+
+/**
+ * The sessions Undo writes for `source` itself, in place of the merged series'
+ * own (`deletes`) up to the source's mark: generation never goes back before
+ * it, and a rule edit while merged replaces the very rows the source had made
+ * there. They are planned as the source generates them, but only on days that
+ * hold a row to delete, so one a person deleted while merged stays gone. Each
+ * keeps what a person made stricter by hand on its day (`withHandCuts`).
+ */
+async function madeAgainFor(
+  source: SeriesRow,
+  target: SeriesRow,
+  deletes: readonly MergeUndoDelete[],
+  now: Date,
+): Promise<MadeAgain> {
+  const through = source.generatedThrough
+  if (through === null) return { rows: [], read: [], handedBack: [] }
+  const due = deletes.filter((row) => row.sourceId === source.id && row.startAt <= through)
+  if (due.length === 0) return { rows: [], read: [], handedBack: [] }
+  const plan = await planSeriesGeneration({ ...source, generatedThrough: null }, now, {
+    from: now,
+    to: new Date(through.getTime() + INCLUSIVE_END_MS),
+  })
+  const dayOf = (startAt: Date): string => localDayOf(source.timeZone, startAt).key
+  const slots = new Map(plan.rows.map((row) => [dayOf(row.startAt!), row]))
+  const onSlot = ({ startAt }: MergeUndoDelete): boolean =>
+    slots.get(dayOf(startAt))?.startAt?.getTime() === startAt.getTime()
+  const taken = new Set<string>()
+  const handedBack: string[] = []
+  // A day has one slot, and the row standing on it gives way first: another row
+  // on that day (one moved there by hand) goes back as it stands.
+  for (const { id, startAt } of [...due.filter(onSlot), ...due.filter((row) => !onSlot(row))]) {
+    const day = dayOf(startAt)
+    if (slots.has(day) && !taken.has(day)) taken.add(day)
+    else handedBack.push(id)
+  }
+  const rows = [...slots].flatMap(([day, row]) => (taken.has(day) ? [row] : []))
+  return { ...(await withHandCuts(rows, target, source)), handedBack }
+}
+
 /**
  * Undoes `userId`'s merge `mergeId`: every source stands again exactly as it
  * was (its end restored, `merged_into_id` cleared), takes back the events the
  * merge moved and any the merged series has kept since (done, checked in or
  * past, by the day they fall on), and the merged series is deleted with its
- * own untouched upcoming rows, which the sources generate again.
+ * own untouched upcoming rows. The sources generate those again past their own
+ * mark; up to it, Undo writes them itself (`madeAgainFor`), so a rule edit put
+ * back before Undo leaves no source without its sessions.
  *
  * Undo stays open while the merged series stands as the merge wrote it, its
  * name aside (`mergedTargetMatches`): an edit to its days, times, settings or
  * end, a later merge of it, or its delete closes it, so Undo never throws a
  * series-level edit away. It does delete the untouched upcoming rows
  * (pending, in the future, no check-in) the merged series made itself, at the
- * merge or since; the sources generate those days again. An occurrence fixed
+ * merge or since; the sources have those days again. An occurrence fixed
  * or edited on its own after the merge is still removed by Undo when it is
- * one of those. One the merge moved over goes back to its source instead,
+ * one of those, unless its day has no slot for the source to fill. One the merge moved over goes back to its source instead,
  * with its edits.
  *
  * Sharing goes back too, never looser than the person last set it: a moved
@@ -645,15 +702,17 @@ export async function undoableMergesFor(
  * before the guard reads and neither deadlocks with Undo; its events locked,
  * so none changes before the end; the guard (the merge record marked undone,
  * only while it was not and the merged series still has the stamp and the
- * events' fingerprint read here); the moved events' sharing back; the events
+ * events' fingerprint read here); the sharing the new rows were planned from
+ * still as read (`sharingAsRead`); the moved events' sharing back; the events
  * moved back; their check-ins after them; the merged series' untouched
  * upcoming rows deleted; the sources restored, then their sharing where it was
- * set since; the kept events the merged series made held to their source's;
+ * set since; the sessions made again written; these and the kept events the
+ * merged series made held to their source's;
  * the sources' goal links brought in line with the merged series'
  * (`goalLinksBack`); the merged series deleted, which takes the merge record,
  * its event records and its own goal links with it.
  *
- * A refused guard, or a deadlock Postgres breaks by aborting this batch (a
+ * A refused guard, changed sharing, or a deadlock Postgres breaks by aborting this batch (a
  * first check-in locks its event, then its series), answers
  * `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads again.
  */
@@ -723,6 +782,13 @@ export async function undoSeriesMergeFor(
       fallback,
     },
   )
+  const again = await Promise.all(restored.map((row) => madeAgainFor(row, target, deletes, now)))
+  const rows = again.flatMap((made) => made.rows.map((row) => ({ ...row, id: randomUUID() })))
+  const sharingRead = again.flatMap((made) => made.read)
+  for (const [index, { handedBack }] of again.entries()) {
+    const { id } = restored[index]!
+    if (handedBack.length > 0) moves.set(id, [...(moves.get(id) ?? []), ...handedBack])
+  }
 
   // The fingerprint every row carries, as read with them; none when there are none.
   const read = states[0]?.fingerprint ?? null
@@ -757,7 +823,11 @@ export async function undoSeriesMergeFor(
   const recorded = hasSharingRecord(merge.sources)
   // The merged series' own events that Undo keeps: every one it moves that the merge did not.
   const reparented = new Set(states.filter((row) => row.kind === 'reparented').map((row) => row.id))
-  const made = [...moves.values()].flat().filter((id) => !reparented.has(id))
+  const made = [
+    ...[...moves.values()].flat().filter((id) => !reparented.has(id)),
+    ...rows.map((row) => row.id),
+  ]
+  const removed = and(onTarget, eq(events.status, 'pending'), gt(events.startAt, now), noCheckIn())!
   const statements: BatchItem<'pg'>[] = [
     db
       .select({ id: eventSeries.id })
@@ -769,6 +839,7 @@ export async function undoSeriesMergeFor(
       .with(claimed)
       .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })
       .from(claimed),
+    ...(sharingRead.length > 0 ? [sharingAsRead(removed, sharingRead)] : []),
     ...(recorded ? [eventSharingBack(userId, merge.id, target.id)] : []),
     ...[...moves].map(([seriesId, ids]) =>
       db
@@ -792,9 +863,7 @@ export async function undoSeriesMergeFor(
       .update(checkIns)
       .set({ seriesId: fallback })
       .where(and(eq(checkIns.userId, userId), eq(checkIns.seriesId, target.id))),
-    db
-      .delete(events)
-      .where(and(onTarget, eq(events.status, 'pending'), gt(events.startAt, now), noCheckIn())),
+    db.delete(events).where(removed),
     ...restored.map((row) =>
       db
         .update(eventSeries)
@@ -808,6 +877,7 @@ export async function undoSeriesMergeFor(
         ),
     ),
     ...(recorded ? sourceSharingKept(userId, merge.id, sourceIds, plan.sharing) : []),
+    ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
     ...(recorded && made.length > 0 ? [madeEventsHeld(userId, made)] : []),
     ...goalLinksBack(userId, target.id, sourceIds),
     db
@@ -820,7 +890,7 @@ export async function undoSeriesMergeFor(
   } catch (error) {
     if (
       isGuardRefusal(error, UNDO_STALE_MARKER) ||
-      sqlStateOf(unwrapQueryError(error)) === DEADLOCK_DETECTED
+      UNDO_RETRY_STATES.has(sqlStateOf(unwrapQueryError(error)) ?? '')
     ) {
       return { error: SERIES_MERGE_UNDO_MOVED }
     }
