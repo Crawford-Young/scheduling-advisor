@@ -52,6 +52,8 @@ const mockRetrieveSubscription = vi.hoisted(() =>
     items: { data: [{ current_period_end: 1800000000 }] },
   }),
 )
+// What Stripe lists for the customer of a subscription event.
+const listed = vi.hoisted(() => [] as Record<string, unknown>[])
 
 vi.mock('@/db', () => ({
   db: { update: mockUpdate, select: mockSelect },
@@ -73,7 +75,12 @@ vi.mock('@/lib/stripe', () => ({
   stripe: {
     checkout: { sessions: { list: async () => ({ data: [] }) } },
     webhooks: { constructEvent: mockConstructEvent },
-    subscriptions: { retrieve: mockRetrieveSubscription },
+    subscriptions: {
+      retrieve: mockRetrieveSubscription,
+      list: async function* () {
+        yield* listed
+      },
+    },
   },
 }))
 
@@ -119,6 +126,7 @@ describe('POST /api/stripe/webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     ledger.length = 0
+    listed.length = 0
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(NOW)
   })
@@ -126,6 +134,18 @@ describe('POST /api/stripe/webhook', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
+
+  // An account linked to the customer, and its subscription at Stripe as the event says.
+  function subscriptionUpdated(plan: string | null, subscription: Record<string, unknown>): void {
+    const object = { id: 'sub_123', customer: 'cus_abc', ...subscription }
+    mockWhereSelect.mockReturnValueOnce({ limit: vi.fn().mockResolvedValue([{ plan }]) })
+    listed.push(object)
+    mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
+      type: 'customer.subscription.updated',
+      data: { object },
+    })
+  }
 
   it('returns 400 when stripe-signature header is missing', async () => {
     const req = new NextRequest('http://localhost/api/stripe/webhook', {
@@ -375,11 +395,7 @@ describe('POST /api/stripe/webhook', () => {
   })
 
   it('subscription.updated with no price at all changes nothing while active', async () => {
-    mockConstructEvent.mockReturnValueOnce({
-      id: 'evt_test',
-      type: 'customer.subscription.updated',
-      data: { object: { customer: 'cus_abc', status: 'active', items: { data: [] } } },
-    })
+    subscriptionUpdated('pro', { status: 'active', items: { data: [] } })
     await POST(makeRequest())
     expect(mockUpdate).not.toHaveBeenCalled()
   })
@@ -507,10 +523,13 @@ describe('POST /api/stripe/webhook', () => {
   })
 
   it('handles customer.subscription.deleted — sets plan to null', async () => {
+    mockWhereSelect.mockReturnValueOnce({
+      limit: vi.fn().mockResolvedValue([{ plan: 'pro' }]),
+    })
     mockConstructEvent.mockReturnValueOnce({
       id: 'evt_test',
       type: 'customer.subscription.deleted',
-      data: { object: { customer: 'cus_abc' } },
+      data: { object: { id: 'sub_123', customer: 'cus_abc', status: 'canceled' } },
     })
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
@@ -518,16 +537,9 @@ describe('POST /api/stripe/webhook', () => {
   })
 
   it('handles customer.subscription.updated with active status and known price — sets tier', async () => {
-    mockConstructEvent.mockReturnValueOnce({
-      id: 'evt_test',
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          customer: 'cus_abc',
-          status: 'active',
-          items: { data: [{ price: { id: 'price_growth' } }] },
-        },
-      },
+    subscriptionUpdated(null, {
+      status: 'active',
+      items: { data: [{ price: { id: 'price_growth' } }] },
     })
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
@@ -535,16 +547,9 @@ describe('POST /api/stripe/webhook', () => {
   })
 
   it('handles customer.subscription.updated with active status and unknown price — no update', async () => {
-    mockConstructEvent.mockReturnValueOnce({
-      id: 'evt_test',
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          customer: 'cus_abc',
-          status: 'active',
-          items: { data: [{ price: { id: 'price_unknown' } }] },
-        },
-      },
+    subscriptionUpdated('pro', {
+      status: 'active',
+      items: { data: [{ price: { id: 'price_unknown' } }] },
     })
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
@@ -552,16 +557,9 @@ describe('POST /api/stripe/webhook', () => {
   })
 
   it('handles customer.subscription.updated with past_due — sets plan to null', async () => {
-    mockConstructEvent.mockReturnValueOnce({
-      id: 'evt_test',
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          customer: 'cus_abc',
-          status: 'past_due',
-          items: { data: [{ price: { id: 'price_pro' } }] },
-        },
-      },
+    subscriptionUpdated('pro', {
+      status: 'past_due',
+      items: { data: [{ price: { id: 'price_pro' } }] },
     })
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
@@ -569,16 +567,9 @@ describe('POST /api/stripe/webhook', () => {
   })
 
   it('handles customer.subscription.updated with canceled — sets plan to null', async () => {
-    mockConstructEvent.mockReturnValueOnce({
-      id: 'evt_test',
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          customer: 'cus_abc',
-          status: 'canceled',
-          items: { data: [{ price: { id: 'price_pro' } }] },
-        },
-      },
+    subscriptionUpdated('pro', {
+      status: 'canceled',
+      items: { data: [{ price: { id: 'price_pro' } }] },
     })
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
@@ -586,37 +577,23 @@ describe('POST /api/stripe/webhook', () => {
   })
 
   it('handles customer.subscription.updated with paused — sets plan to null', async () => {
-    mockConstructEvent.mockReturnValueOnce({
-      id: 'evt_test',
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          customer: 'cus_abc',
-          status: 'paused',
-          items: { data: [{ price: { id: 'price_pro' } }] },
-        },
-      },
+    subscriptionUpdated('pro', {
+      status: 'paused',
+      items: { data: [{ price: { id: 'price_pro' } }] },
     })
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
     expect(mockSetUpdate).toHaveBeenCalledWith({ plan: null })
   })
 
-  it('ignores unknown subscription status', async () => {
-    mockConstructEvent.mockReturnValueOnce({
-      id: 'evt_test',
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          customer: 'cus_abc',
-          status: 'trialing',
-          items: { data: [{ price: { id: 'price_pro' } }] },
-        },
-      },
+  it('handles customer.subscription.updated with trialing — sets tier', async () => {
+    subscriptionUpdated(null, {
+      status: 'trialing',
+      items: { data: [{ price: { id: 'price_pro' } }] },
     })
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
-    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockSetUpdate).toHaveBeenCalledWith({ plan: 'pro' })
   })
 
   describe('a redelivered event credits at most once (#837)', () => {
@@ -993,10 +970,10 @@ describe('POST /api/stripe/webhook', () => {
         )
       })
 
-      it('an unpaid subscription checkout still sets the plan of an active subscription', async () => {
+      it('an unpaid checkout on an active subscription links the customer and sets no plan', async () => {
         liveSubscription('active', 'price_pro')
         await deliver(withPayment(checkout('evt_checkout'), 'unpaid'))
-        expect(mockSetUpdate).toHaveBeenCalledWith(expect.objectContaining({ plan: 'pro' }))
+        expect(mockSetUpdate.mock.calls).toEqual([[{ stripeCustomerId: 'cus_abc' }]])
       })
 
       it('an unpaid checkout on an inactive subscription links the customer and credits nothing', async () => {

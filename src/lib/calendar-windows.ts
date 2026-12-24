@@ -67,3 +67,16 @@ export function calendarDayWindows(prefs: CalendarWindowPrefs | null): readonly 
     sleep: w.sleep / MINUTES_PER_HOUR,
   }))
 }
+
+export interface WindowHours {
+  readonly from: number
+  readonly to: number
+}
+
+/** The whole hours a grid of these windows spans: the earliest wake to the latest bedtime, rounded outward. */
+export function windowHours(dayWindows: readonly DayWindow[]): WindowHours {
+  return {
+    from: Math.floor(Math.min(...dayWindows.map((w) => w.wake))),
+    to: Math.ceil(Math.max(...dayWindows.map((w) => w.sleep))),
+  }
+}

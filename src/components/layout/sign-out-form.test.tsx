@@ -10,11 +10,13 @@ vi.mock('@/server/actions/push-subscriptions', () => ({ subscribeToPush, unsubsc
 const authSignOut = vi.hoisted(() => vi.fn())
 vi.mock('next-auth/react', () => ({ signOut: authSignOut }))
 const toastError = vi.hoisted(() => vi.fn())
+const toastDismiss = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
-  toast: { error: toastError },
+  toast: { error: toastError, dismiss: toastDismiss },
 }))
 
+import { PUSH_REMOVED_KEY } from '@/hooks/use-push-subscription'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import {
   DEVICE_ENDPOINT,
@@ -35,6 +37,9 @@ const offline = new TypeError('Failed to fetch')
 const order: string[] = []
 const signOutAction = vi.fn()
 const assign = vi.fn()
+/** The notices on screen, by the id each was given. */
+const shown = new Map<number, string>()
+let notices = 0
 
 /** A browser that can push, its removal recorded in `order`. */
 function pushBrowser(ready?: Promise<never>): PushBrowser {
@@ -72,7 +77,17 @@ describe('SignOutForm', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     order.length = 0
-    toastError.mockReset()
+    shown.clear()
+    toastError.mockReset().mockImplementation((message: string) => {
+      notices += 1
+      shown.set(notices, message)
+      return notices
+    })
+    // As Sonner's: without an id it would dismiss every toast in the app.
+    toastDismiss.mockReset().mockImplementation((id?: number) => {
+      if (id === undefined) shown.clear()
+      else shown.delete(id)
+    })
     assign.mockReset()
     vi.spyOn(window.location, 'assign').mockImplementation(assign)
     // As Next's client settles an action that redirected.
@@ -128,6 +143,15 @@ describe('SignOutForm', () => {
     await press()
 
     expect(order).toEqual(['sign-out'])
+  })
+
+  it('tells a renewal under way to stop even when this device has no subscription yet', async () => {
+    window.localStorage.clear()
+    pushBrowser().getSubscription.mockResolvedValue(null)
+    renderForm()
+    await press()
+
+    expect(window.localStorage.getItem(PUSH_REMOVED_KEY)).not.toBeNull()
   })
 
   it.each<[string, (browser: PushBrowser) => void]>([
@@ -288,6 +312,150 @@ describe('SignOutForm', () => {
     await wait(0)
 
     expect(assign).toHaveBeenCalledExactlyOnceWith('/login')
+  })
+
+  describe('the notice of a failed sign-out', () => {
+    /** A route that stalls until landed. */
+    function stalled<T>(route: ReturnType<typeof vi.fn>, answer: () => Promise<T>): () => void {
+      let land = (): void => {}
+      const landed = new Promise<void>((resolve) => {
+        land = resolve
+      })
+      route.mockImplementationOnce(() => landed.then(answer))
+      return () => land()
+    }
+    const redirected = async (): Promise<never> => redirect('/login')
+
+    it('goes when a new attempt starts, and leaves other toasts alone', async () => {
+      signOutAction.mockRejectedValueOnce(offline)
+      authSignOut.mockRejectedValueOnce(offline)
+      renderForm()
+      shown.set(-1, 'Another toast')
+      await press()
+      expect([...shown.values()]).toEqual(['Another toast', FAILED_NOTICE])
+
+      signOutAction.mockReturnValueOnce(never)
+      await press()
+      expect([...shown.values()]).toEqual(['Another toast'])
+    })
+
+    describe('with a second form on the page', () => {
+      function renderBoth(): (which: number) => Promise<void> {
+        render(
+          <>
+            <SignOutForm action={signOutAction}>Sign out</SignOutForm>
+            <SignOutForm action={signOutAction}>Sign out</SignOutForm>
+          </>,
+        )
+        return async (which) => {
+          fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[which]!)
+          await wait(0)
+        }
+      }
+
+      it('goes when the new attempt starts from that form', async () => {
+        signOutAction.mockRejectedValueOnce(offline)
+        authSignOut.mockRejectedValueOnce(offline)
+        const pressForm = renderBoth()
+        await pressForm(0)
+        expect([...shown.values()]).toEqual([FAILED_NOTICE])
+
+        signOutAction.mockReturnValueOnce(never)
+        await pressForm(1)
+        expect([...shown.values()]).toEqual([])
+      })
+
+      it('never shows once the first form signed out while the second still fails', async () => {
+        const land = stalled(signOutAction, redirected)
+        authSignOut.mockRejectedValueOnce(offline)
+        const pressForm = renderBoth()
+        await pressForm(0)
+        await wait(SIGN_OUT_TIMEOUT_MS)
+        signOutAction.mockReturnValueOnce(never)
+        authSignOut.mockRejectedValueOnce(offline)
+        await pressForm(1)
+        land()
+        await wait(SIGN_OUT_TIMEOUT_MS)
+        expect([...shown.values()]).toEqual([])
+      })
+    })
+
+    it('shows for a later session, after an earlier sign-out on this page load', async () => {
+      const { unmount } = renderForm()
+      await press()
+      unmount()
+
+      signOutAction.mockRejectedValueOnce(offline)
+      authSignOut.mockRejectedValueOnce(offline)
+      renderForm()
+      await press()
+      expect([...shown.values()]).toEqual([FAILED_NOTICE])
+    })
+
+    it('shows again, as a new toast, when the new attempt fails too', async () => {
+      signOutAction.mockRejectedValue(offline)
+      authSignOut.mockRejectedValue(offline)
+      renderForm()
+      await press()
+      const [first] = shown.keys()
+      await press()
+
+      expect([...shown.values()]).toEqual([FAILED_NOTICE])
+      expect([...shown.keys()]).not.toEqual([first])
+    })
+
+    it('dismisses nothing on a first attempt', async () => {
+      renderForm()
+      shown.set(-1, 'Another toast')
+      await press()
+      expect([...shown.values()]).toEqual(['Another toast'])
+    })
+
+    it('goes when a stalled direct sign-out lands', async () => {
+      const land = stalled(authSignOut, async () => SIGNED_OUT)
+      signOutAction.mockRejectedValue(offline)
+      renderForm()
+      await press()
+      await wait(SIGN_OUT_TIMEOUT_MS)
+      expect([...shown.values()]).toEqual([FAILED_NOTICE])
+      land()
+      await wait(0)
+      expect([...shown.values()]).toEqual([])
+    })
+
+    it('goes when a stalled sign-out action lands', async () => {
+      const land = stalled(signOutAction, redirected)
+      authSignOut.mockRejectedValue(offline)
+      renderForm()
+      await press()
+      await wait(SIGN_OUT_TIMEOUT_MS)
+      expect([...shown.values()]).toEqual([FAILED_NOTICE])
+      land()
+      await wait(0)
+      expect([...shown.values()]).toEqual([])
+    })
+
+    it('stays when a stalled route ends without signing out', async () => {
+      const land = stalled(signOutAction, () => Promise.reject(offline))
+      authSignOut.mockRejectedValue(offline)
+      renderForm()
+      await press()
+      await wait(SIGN_OUT_TIMEOUT_MS)
+      land()
+      await wait(0)
+      expect([...shown.values()]).toEqual([FAILED_NOTICE])
+    })
+
+    it('never shows when the action lands while the direct sign-out is still failing', async () => {
+      const land = stalled(signOutAction, redirected)
+      authSignOut.mockReturnValue(never)
+      renderForm()
+      await press()
+      await wait(SIGN_OUT_TIMEOUT_MS)
+      land()
+      await wait(SIGN_OUT_TIMEOUT_MS)
+      expect([...shown.values()]).toEqual([])
+    })
   })
 
   it('takes a double press as one, while removing and while signing out', async () => {

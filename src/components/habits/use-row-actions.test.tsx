@@ -1595,7 +1595,9 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
       { weekday: 1, title: 'Legs', durationMin: 45 },
       { weekday: 3, title: 'Core' },
     ])
-    expect(payload.dayVariants).toEqual([{ weekday: 1, title: 'Hills', durationMin: 45 }])
+    expect(payload.dayVariants).toEqual([
+      { weekday: 1, title: 'Hills', durationMin: 45, keepDetails: true },
+    ])
   })
 
   it('sends a weekday cleared in the dialog as the bare weekday', async () => {
@@ -1609,8 +1611,8 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
       ...renameMonday(seeded),
     ])
     expect(payload.dayVariants).toEqual([
-      { weekday: 1, title: 'Hills', durationMin: 45 },
-      { weekday: 5, title: 'Run' },
+      { weekday: 1, title: 'Hills', durationMin: 45, keepDetails: true },
+      { weekday: 5, title: 'Run', keepDetails: true },
     ])
   })
 
@@ -1620,6 +1622,18 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
       { details: NOTE.map((block) => ({ ...block })), title: 'Arms', weekday: 3 },
     ])
     expect(payload).not.toHaveProperty('dayVariants')
+  })
+
+  it('sends no details it opened with, only that the stored ones stay', async () => {
+    const payload = await savePerDay((seeded) =>
+      seeded.map((v) => (v.weekday === 3 ? { ...v, title: 'Pull' } : v)),
+    )
+    expect(payload.dayVariants).toEqual([{ weekday: 3, title: 'Pull', keepDetails: true }])
+  })
+
+  it('sends a weekday added again without its details as having none', async () => {
+    const payload = await savePerDay(() => [OPENED[0]!, { weekday: 3, title: 'Arms' }])
+    expect(payload.dayVariants).toEqual([{ weekday: 3, title: 'Arms' }])
   })
 
   it('sends a weekday whose details alone changed, or that gained some', async () => {

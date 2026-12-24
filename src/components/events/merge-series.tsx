@@ -125,14 +125,21 @@ export interface UndoMergeButtonProps {
   readonly mergeId: string
   /** The merged series' title, naming the button apart from other rows'. */
   readonly title: string
+  /** Whether the merged series uses gear: only then does gear show under it. */
+  readonly usesGear: boolean
 }
 
 /**
  * A merged series' "Undo merge", on its row while the merge can still be
  * undone. It asks first: sessions the merge moved go back with their changes,
- * and the merged series' own upcoming ones are made again, losing theirs.
+ * and the merged series' own upcoming ones are made again, losing theirs. Gear
+ * filed under the merged series shows under Other once the undo deletes it.
  */
-export function UndoMergeButton({ mergeId, title }: UndoMergeButtonProps): React.JSX.Element {
+export function UndoMergeButton({
+  mergeId,
+  title,
+  usesGear,
+}: UndoMergeButtonProps): React.JSX.Element {
   const { pending, undo } = useUndoMerge()
   const undone = React.useRef(false)
 
@@ -166,6 +173,7 @@ export function UndoMergeButton({ mergeId, title }: UndoMergeButtonProps): React
             The series you merged come back. Sessions moved in the merge go back to their own
             series, changes included. Upcoming sessions the merged series made are made again, so
             changes to those are lost.
+            {usesGear && ' Gear you added to it moves to Other.'}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -245,7 +253,7 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         </p>
         <ul aria-labelledby={weekId} className="space-y-1">
           {preview.days.map((day) => (
-            <li key={day.weekday}>
+            <li key={`${day.weekday} ${day.sourceId}`}>
               {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
             </li>
           ))}
@@ -256,6 +264,11 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         <p>{fixedLine(preview.fixedMoving)}</p>
         <p>Past events and check-ins stay where they are and count toward the merged series.</p>
         <p>{`Colour, place and reminder come from “${preview.baseTitle}”.`}</p>
+        <p>
+          Tracking, fixed and gear are each on for the whole merged series if any of these series
+          has it. If any has a weekly target, the targets add up, and a series without one adds its
+          number of days. Events already planned keep their own tracking and fixed settings.
+        </p>
         <p>{sharingLine(preview.sharing)}</p>
       </div>
       {preview.refusals.length > 0 && (

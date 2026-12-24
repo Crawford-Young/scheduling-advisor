@@ -691,6 +691,13 @@ async function marked(mergeId: string): Promise<boolean> {
   return record!.sources.some((source) => source.sharingSet === true)
 }
 
+/** Takes the mark off the merge, as if no save had set its series' sharing. */
+async function unmark(mergeId: string): Promise<void> {
+  const [record] = await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId))
+  const sources = record!.sources.map((source) => ({ ...source, sharingSet: undefined }))
+  await db.update(seriesMerges).set({ sources }).where(eq(seriesMerges.id, mergeId))
+}
+
 async function undone(mergeId: string): Promise<void> {
   expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
 }
@@ -913,6 +920,10 @@ describe('undoing a merge’s sharing on Postgres (cybond-specs#57)', () => {
       await setAllVisibility(id, 'friends')
       expect(await levels()).toEqual(new Set(['friends']))
       await db.update(events).set({ status: 'completed' }).where(eq(events.id, done!.id))
+
+      // Only the save under test marks the merge: the one above has already.
+      await unmark(mergeId)
+      expect(await marked(mergeId)).toBe(false)
 
       // Back to the level the merge wrote: Undo is offered again.
       const visibility = 'private'

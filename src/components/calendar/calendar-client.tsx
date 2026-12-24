@@ -39,6 +39,7 @@ import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
 import { useReturnFocus } from '@/lib/use-return-focus'
+import type { AsleepRowsByWidth } from '@/lib/calendar-asleep-rows'
 import {
   anchorFromGridStart,
   gridStart,
@@ -74,7 +75,6 @@ import {
   SERIES_DAYS_ERROR,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
-  SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -95,7 +95,6 @@ const SERIES_REFUSALS: readonly string[] = [
   SERIES_DAYS_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
-  SERIES_UPDATE_ERROR,
   SERIES_EDIT_FAILED,
 ]
 
@@ -266,6 +265,8 @@ interface CalendarClientProps {
   readonly sleepHour: number
   /** Per-day awake windows in fractional hours, Sun-first (7 entries). */
   readonly dayWindows: readonly DayWindow[]
+  /** The "N while asleep" rows the skeleton holds a place for (`asleepRowsByWidth`, built server-side). */
+  readonly asleepRows?: AsleepRowsByWidth
   /** Render event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h: boolean
   /** Account default (`calendarPrefs.defaultVisibility`) — seeds the "New event" dialog's Visibility select. */
@@ -440,6 +441,7 @@ export function CalendarClient({
   wakeHour,
   sleepHour,
   dayWindows,
+  asleepRows,
   use24h,
   defaultVisibility,
   shareDetailsByDefault = false,
@@ -645,14 +647,17 @@ export function CalendarClient({
   // Four refusals say what happened instead of the generic failure: another
   // occurrence is fixed, a monthly or yearly series would change day, the
   // occurrences changed but the series did not, or the write failed whole
-  // (`SERIES_EDIT_FAILED`: nothing changed, save again).
+  // (`SERIES_EDIT_FAILED`: nothing changed, save again). `seriesId` is the
+  // series the question was asked about: when the Undo of a merge has put the
+  // event back in another since, that same refusal says to save again.
   function saveAllInSeries(
+    seriesId: string,
     input: Readonly<Record<string, unknown>>,
     failure: string,
     keepDraft?: () => void,
   ): void {
     persist(
-      () => updateSeriesOccurrences(input),
+      () => updateSeriesOccurrences(input, seriesId),
       (result) => {
         if ('error' in result) {
           const { error } = result
@@ -714,8 +719,9 @@ export function CalendarClient({
   // "This event" would store instants up to an hour off, so it is refused like
   // a one-off's gap time (#615) and re-seeded as a Cancel is, nothing stored.
   // A save from an older build (#49) opens the dialog again over the edit as
-  // typed (`keepDraft`): what the dialog left out, it seeds as before, and the
-  // stored event stays the dialog's baseline (`editBaseline`), never the draft.
+  // typed (`keepDraft`): what the dialog left out (untouched details) it seeds
+  // from the event as stored when it opens again, which also stays the dialog's
+  // baseline (`editBaseline`), never the draft.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
@@ -729,11 +735,13 @@ export function CalendarClient({
       // Its own opening again, whatever dialog has opened since: what the person
       // changed is still a change on the next try.
       setEditSeed(seed)
-      setEditDraft({ ...toEventFormValues(target, persisted, seed), ...values })
+      setEditDraft(values)
       setEditTarget(target)
     }
-    const seriesEdit = persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seed)
-    if (persisted === undefined || seriesEdit === null) {
+    const seriesId = persisted?.seriesId ?? null
+    const seriesEdit =
+      persisted === undefined || seriesId === null ? null : seriesScopeEdit(values, persisted, seed)
+    if (persisted === undefined || seriesId === null || seriesEdit === null) {
       saveEdit(target, values, seed, persisted, keepDraft)
       return
     }
@@ -771,6 +779,7 @@ export function CalendarClient({
         } else {
           const { fields, ...time } = seriesEdit
           saveAllInSeries(
+            seriesId,
             {
               eventId: target.id,
               ...time,
@@ -910,6 +919,7 @@ export function CalendarClient({
       saveMoves()
       return
     }
+    const { seriesId } = persisted
     const weekday = variantWeekday(persisted.id, persisted.start, (zone) =>
       dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
     )
@@ -923,6 +933,7 @@ export function CalendarClient({
         )
       else
         saveAllInSeries(
+          seriesId,
           { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
           MOVE_FAILED,
         )
@@ -1274,12 +1285,15 @@ export function CalendarClient({
         <Button
           type="button"
           size="icon"
-          className="h-11 w-11 shrink-0"
+          // The word joins the icon once the header has room (53rem, the
+          // navigator's widest tier); the name is that word at every width.
+          className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
           aria-label="Add"
           onPointerDown={rememberAddTrigger}
           onKeyDown={rememberAddTrigger}
         >
           <Plus className="size-5" aria-hidden="true" />
+          <span className="@max-[53rem]:hidden">Add</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
@@ -1359,6 +1373,7 @@ export function CalendarClient({
           hourCount={hourCount}
           sleepEnabled={sleepEnabled}
           dayWindows={dayWindows}
+          asleepRows={asleepRows}
         />
       )}
 
@@ -1370,7 +1385,7 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={editDraft ?? editBaseline}
+          initialValues={{ ...editBaseline, ...editDraft }}
           baselineValues={editBaseline}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}

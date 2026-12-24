@@ -298,10 +298,25 @@ describe('TokensPage', () => {
     expect(screen.getByTestId('manage-subscription-button')).toBeInTheDocument()
   })
 
-  it('does not show ManageSubscriptionButton when user has no plan', async () => {
+  it.each([null, 'comped'])(
+    'shows ManageSubscriptionButton to a person with a Stripe customer and the plan %j',
+    async (plan) => {
+      mockFindFirst.mockResolvedValueOnce({
+        id: 'user-1',
+        plan,
+        tokenResetAt: null,
+        stripeCustomerId: 'cus_test',
+      })
+      const { default: TokensPage } = await import('./page')
+      render(await TokensPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.getByTestId('manage-subscription-button')).toBeInTheDocument()
+    },
+  )
+
+  it('does not show ManageSubscriptionButton without a Stripe customer', async () => {
     mockFindFirst.mockResolvedValueOnce({
       id: 'user-1',
-      plan: null,
+      plan: 'comped',
       tokenResetAt: null,
       stripeCustomerId: null,
     })
@@ -315,6 +330,9 @@ describe('TokensPage', () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByText(/no token transactions yet/i)).toBeInTheDocument()
+    expect(screen.getByText(/no token transactions yet/i).previousElementSibling?.tagName).toBe(
+      'svg',
+    )
   })
 
   it('redirects to /login when not authenticated', async () => {

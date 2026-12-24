@@ -20,6 +20,8 @@ import {
   MIN_START_MINUTES,
   MIN_WEEKDAY,
   dayVariantsSchema,
+  sentDayVariantsSchema,
+  type DayVariant,
   weekdaySchema,
 } from '@/lib/schemas/series-variants'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
@@ -112,6 +114,17 @@ const timeZoneSchema = z
 export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
+const ONE_TIME_A_DAY = 'This series has one time a day'
+
+/**
+ * A sent variant that names a slot is refused, on a create and on an update:
+ * generation and every edit still read variants by weekday alone, and no input
+ * takes `slots` yet.
+ */
+function namesNoSlot(variants: readonly DayVariant[]): boolean {
+  return variants.every((variant) => variant.slot === undefined)
+}
+
 const seriesBaseShape = z.object({
   title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
@@ -139,14 +152,7 @@ const seriesBaseShape = z.object({
   nthWeekday: z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY).optional(),
   month: z.number().int().min(MIN_MONTH).max(MAX_MONTH).optional(),
   // Per-weekday overrides (cybond-specs#46): weekly and daily rules only.
-  // A variant that names a slot is refused: generation and every edit still
-  // read variants by weekday alone, and no input takes `slots` yet.
-  dayVariants: dayVariantsSchema
-    .refine(
-      (variants) => variants.every((variant) => variant.slot === undefined),
-      'This series has one time a day',
-    )
-    .optional(),
+  dayVariants: dayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
   startMinutes: z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES),
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
@@ -249,15 +255,22 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
 // starts without it, and it is written only when sent. The two `…SharedChanged`
 // name the blocks whose Shared the form changed, a weekday's own list by itself.
-export const updateSeriesSchema = seriesBaseShape.partial().extend({
-  id: z.uuid(),
-  usesGear: z.boolean().optional(),
-  detailsSharedChanged: sharedChangedSchema.optional(),
-  dayVariantsSharedChanged: z
-    .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
-    .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
-    .optional(),
-})
+// `timeZone` is no edit field, and a sent one is dropped: a save reads the
+// weekdays of past sessions in the series' zone (`sharingCarries` in
+// src/server/core/series.ts), so a new zone would move them to other weekdays.
+export const updateSeriesSchema = seriesBaseShape
+  .omit({ timeZone: true })
+  .partial()
+  .extend({
+    id: z.uuid(),
+    usesGear: z.boolean().optional(),
+    dayVariants: sentDayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
+    detailsSharedChanged: sharedChangedSchema.optional(),
+    dayVariantsSharedChanged: z
+      .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
+      .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
+      .optional(),
+  })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's
