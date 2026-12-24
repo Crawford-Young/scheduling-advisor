@@ -1464,6 +1464,7 @@ export function EventFormDialog({
               use24h={use24h}
               aria-invalid={timeError !== null || undefined}
               aria-describedby={timeDescribedBy}
+              invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
             />
             {nextDayHint}
             {timeError !== null && (

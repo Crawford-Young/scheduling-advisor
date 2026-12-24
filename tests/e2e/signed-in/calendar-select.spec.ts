@@ -644,7 +644,9 @@ test.describe('at 375px with touch', () => {
     await expect(toolbar(page)).toContainText('1 selected')
   })
 
-  test('a tap right after a long-press still opens its popover', async ({ page }) => {
+  test('a tap right after a long-press is not swallowed: it joins the selection', async ({
+    page,
+  }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'tap after')
     const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.longPressTap)
@@ -664,6 +666,21 @@ test.describe('at 375px with touch', () => {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [other] })
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
 
+    // While a selection exists, a touch tap toggles the chip instead of opening it.
+    await expect(toolbar(page)).toContainText('2 selected')
+    await expect(popover(page)).toHaveCount(0)
+
+    const tap = async (name: string): Promise<void> => {
+      const point = await gripOf(chip(region, name), name)
+      await page.touchscreen.tap(point.x, point.y)
+    }
+    await tap(second)
+    await expect(toolbar(page)).toContainText('1 selected')
+    await tap(first)
+    await expect(toolbar(page)).toHaveCount(0)
+
+    // With nothing selected, a tap opens the popover again.
+    await tap(second)
     await expect(popover(page)).toBeVisible()
   })
 

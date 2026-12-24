@@ -31,6 +31,8 @@ vi.mock('@/server/actions/conversations', () => ({
 // through the root's onOpenChange, and Action also runs its own onClick.
 vi.mock('@/lib/ui', async () => {
   const React = await import('react')
+  const { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } =
+    await vi.importActual<typeof import('@/lib/ui')>('@/lib/ui')
   const CloseContext = React.createContext<(open: boolean) => void>(() => undefined)
   return {
     toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
@@ -61,18 +63,13 @@ vi.mock('@/lib/ui', async () => {
         {children}
       </button>
     ),
-    Table: ({ children }: { children: React.ReactNode }) => <table>{children}</table>,
-    TableBody: ({ children }: { children: React.ReactNode }) => <tbody>{children}</tbody>,
-    TableCell: ({ children, className }: { children: React.ReactNode; className?: string }) => (
-      <td className={className}>{children}</td>
-    ),
-    TableHead: ({ children, className }: { children?: React.ReactNode; className?: string }) => (
-      <th className={className}>{children}</th>
-    ),
-    TableHeader: ({ children }: { children: React.ReactNode }) => <thead>{children}</thead>,
-    TableRow: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
-      <tr onClick={onClick}>{children}</tr>
-    ),
+    // Real table primitives: the spacing checks read the library's own classes.
+    Table,
+    TableBody,
+    TableCell,
+    TableHead,
+    TableHeader,
+    TableRow,
     AlertDialog: ({
       open,
       onOpenChange,
@@ -202,10 +199,24 @@ describe('ConversationTable', () => {
     expect(date).not.toHaveClass('font-mono')
   })
 
-  it('uses the dense data row: px-3 cells, 48px rows (py-1 around the 40px button)', () => {
+  it('keeps the library spacing on the data cells, with no override', () => {
     render(<ConversationTable conversations={conversations} />)
-    expect(screen.getByText('My first chat').closest('td')).toHaveClass('px-3', 'py-1')
-    expect(screen.getAllByRole('columnheader')[1]).toHaveClass('px-3')
+    const dataCells = [
+      screen.getByText('Daily Check-in'), // Type
+      screen.getByText('My first chat'), // Title
+      screen.getAllByText(/2026/)[0]!, // Date
+      screen.getByText('—'), // Preview
+    ].map((content) => content.closest('td'))
+    for (const cell of dataCells) {
+      expect(cell).toHaveClass('h-12', 'px-3', 'py-1.5')
+    }
+    expect(screen.getAllByRole('columnheader')[1]).toHaveClass('h-10', 'px-3')
+  })
+
+  it('keeps py-1 on the delete cell, so its 40px button makes a 48px row', () => {
+    render(<ConversationTable conversations={conversations} />)
+    const deleteButton = screen.getByRole('button', { name: 'Delete conversation: My first chat' })
+    expect(deleteButton.closest('td')).toHaveClass('px-0', 'py-1')
   })
 
   it('lets Preview take the free width and shrinks the delete column to its button', () => {

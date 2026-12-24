@@ -32,8 +32,8 @@ function dotOf(color: string | null): HTMLElement {
 describe('ColorDot', () => {
   it('paints a library colour that is not a CSS colour through the chip classes', () => {
     const dot = dotOf('amber')
-    expect(fillOf('amber')).toBe('bg-amber-700')
-    expect(dot).toHaveClass('bg-amber-700')
+    expect(fillOf('amber')).toBe('bg-event-amber')
+    expect(dot).toHaveClass('bg-event-amber')
     expect(dot.style.backgroundColor).toBe('')
   })
 

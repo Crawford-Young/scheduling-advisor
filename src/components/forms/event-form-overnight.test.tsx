@@ -85,7 +85,7 @@ describe('an overnight event (#139)', () => {
     expect(payload.endAt).toBe(local(16, 2))
   })
 
-  it('ties the next-day hint to the time fields, with no invalid mark', async () => {
+  it('ties the next-day hint to the end time only, with no invalid mark', async () => {
     render(
       <EventFormDialog
         {...props({
@@ -96,10 +96,13 @@ describe('an overnight event (#139)', () => {
     )
     const hint = screen.getByText(NEXT_DAY_HINT)
     expect(hint).toHaveClass('text-muted-foreground')
-    for (const name of ['Start time hour', 'End time hour', 'End time minute']) {
-      const field = screen.getByRole('spinbutton', { name })
-      expect(field.getAttribute('aria-describedby')!.split(' ')).toContain(hint.id)
-      expect(field).not.toHaveAttribute('aria-invalid')
+    for (const part of ['hour', 'minute']) {
+      const end = screen.getByRole('spinbutton', { name: `End time ${part}` })
+      expect(end.getAttribute('aria-describedby')!.split(' ')).toContain(hint.id)
+      expect(end).not.toHaveAttribute('aria-invalid')
+      const start = screen.getByRole('spinbutton', { name: `Start time ${part}` })
+      expect(start).not.toHaveAttribute('aria-describedby')
+      expect(start).not.toHaveAttribute('aria-invalid')
     }
     expect(hint.parentElement).toContainElement(
       screen.getByRole('spinbutton', { name: 'End time hour' }),

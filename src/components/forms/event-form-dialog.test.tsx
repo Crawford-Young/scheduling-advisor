@@ -491,10 +491,12 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         const user = await typeHours('02', '03', ONE_OFF, onSubmit)
         const error = screen.getByText(GAP_ERROR)
         expect(error).toHaveClass('text-destructive-text')
-        expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
-          'aria-describedby',
-          expect.stringContaining(error.id),
-        )
+        // Either time can be the one that doesn't exist, so both fields are marked.
+        for (const name of ['Start time hour', 'End time hour']) {
+          const field = screen.getByRole('spinbutton', { name })
+          expect(field).toHaveAttribute('aria-invalid', 'true')
+          expect(field).toHaveAttribute('aria-describedby', expect.stringContaining(error.id))
+        }
         const save = screen.getByRole('button', { name: /save/i })
         expect(save).toBeDisabled()
         expect(save).toHaveAccessibleDescription('Fix the time to save.')
@@ -690,10 +692,12 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         await user.click(screen.getByRole('button', { name: 'Sunday' }))
         const error = screen.getByText(SUNDAY_GAP_ERROR)
         expect(error).toHaveClass('text-destructive-text')
-        expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
-          'aria-describedby',
-          expect.stringContaining(error.id),
-        )
+        // Either time can be the one that doesn't exist, so both fields are marked.
+        for (const name of ['Start time hour', 'End time hour']) {
+          const field = screen.getByRole('spinbutton', { name })
+          expect(field).toHaveAttribute('aria-invalid', 'true')
+          expect(field).toHaveAttribute('aria-describedby', expect.stringContaining(error.id))
+        }
         const save = screen.getByRole('button', { name: /save/i })
         expect(save).toBeDisabled()
         expect(save).toHaveAccessibleDescription('Fix the time or the days to save.')
@@ -2035,7 +2039,7 @@ describe('labels + validation feedback', () => {
     expect(screen.queryByRole('group', { name: 'Color swatches' })).toBeNull()
   })
 
-  it('ties the time-order error to the end time it explains', () => {
+  it('ties the time-order error to the end time it explains, and not to the start', () => {
     render(
       <EventFormDialog
         {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
@@ -2045,6 +2049,9 @@ describe('labels + validation feedback', () => {
       const field = screen.getByRole('spinbutton', { name: `End time ${part}` })
       expect(field).toHaveAttribute('aria-invalid', 'true')
       expect(field).toHaveAccessibleDescription("End time can't be the same as the start time.")
+      const start = screen.getByRole('spinbutton', { name: `Start time ${part}` })
+      expect(start).not.toHaveAttribute('aria-invalid')
+      expect(start).not.toHaveAttribute('aria-describedby')
     }
   })
 
