@@ -7,12 +7,8 @@ import { db } from '@/db'
 import { users } from '@/db/schema'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
-import {
-  creditUnlessGone,
-  endForGoneAccount,
-  handleUnlinkedSubscription,
-  isAccountGone,
-} from '@/server/stripe-account-gone'
+import { hasEnded } from '@/server/stripe-account'
+import { creditUnlessGone, endIfAccountGone, isAccountGone } from '@/server/stripe-account-gone'
 import { creditTokens } from '@/server/stripe-credit'
 import { renewalPriceIds } from '@/server/stripe-invoice'
 import { ACCOUNT_GONE, subscriptionUser } from '@/server/stripe-subscription-user'
@@ -132,7 +128,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const session = event.data.object as Stripe.Checkout.Session
     const userId = session.client_reference_id
     const customerId = session.customer as string | null
-    const subscriptionId = session.subscription as string | null
+    const subscriptionId = (session.subscription as string | null | undefined) ?? null
     const { metadata } = session
 
     if (!userId) {
@@ -143,10 +139,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    // Before anything the session sold: a subscription ends whatever its tier.
+    // Before the tier: what happens to the subscription does not depend on it.
     const subject = { stripeEventId: event.id, subscriptionId }
     if (await isAccountGone(userId)) {
-      await endForGoneAccount(subject)
+      await endIfAccountGone(subject)
       return NextResponse.json({ received: true })
     }
 
@@ -214,7 +210,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const linked = await getUserByCustomerId(invoice.customer as string)
     const user = linked ?? (await subscriptionUser(subscription))
     if (user === ACCOUNT_GONE) {
-      await endForGoneAccount(subject)
+      await endIfAccountGone(subject)
       return NextResponse.json({ received: true })
     }
     if (!user) {
@@ -266,7 +262,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   ) {
     const subscription = event.data.object
     const linked = await syncSubscriptionPlan(subscription, tierForPrice)
-    if (!linked) await handleUnlinkedSubscription(subscription, event.id)
+    if (!linked && !hasEnded(subscription)) {
+      await endIfAccountGone({ stripeEventId: event.id, subscriptionId: subscription.id })
+    }
   }
 
   return NextResponse.json({ received: true })

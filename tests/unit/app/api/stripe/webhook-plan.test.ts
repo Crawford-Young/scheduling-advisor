@@ -142,11 +142,11 @@ const lists = (): number => fake.calls.filter((call) => call.path === 'subscript
 describe('a subscription event', () => {
   // What happens to that subscription is in webhook-gone.test.ts.
   it('for a customer of no account writes nothing, and reads no plan', async () => {
-    const sub = fake.addSubscription(fake.addCustomer(), 'active', { metadata: { userId: ME } })
+    const sub = fake.addSubscription(fake.addCustomer())
     await deliver(updated(sub))
     sub.status = 'canceled'
     await deliver(deleted(sub))
-    expect(fake.calls).toEqual([])
+    expect(lists()).toBe(0)
     expect(writes).toBe(0)
   })
 

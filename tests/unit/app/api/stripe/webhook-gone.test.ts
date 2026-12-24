@@ -4,7 +4,9 @@ import { NextRequest } from 'next/server'
 import type Stripe from 'stripe'
 import { FakeApiError, FakeStripe, type FakeSubscription } from '../../../../mocks/fake-stripe'
 
-// Events that name a person whose account no longer exists, through the route.
+// Events that name a person whose account no longer exists, through the route: a
+// subscription ends only when Stripe says it was sold here, to a user id that has
+// no account now.
 // Stripe is the fake with state; the database is the users that `people` holds,
 // and it refuses a credit for anyone else, as the foreign key does.
 
@@ -29,6 +31,7 @@ const log = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: log }))
 vi.mock('@/env', () => ({
   env: {
+    NEXT_PUBLIC_APP_URL: 'https://app.example.com/',
     STRIPE_WEBHOOK_SECRET: 'whsec_test',
     STRIPE_PRICE_ID_STARTER: 'price_starter',
     STRIPE_PRICE_ID_GROWTH: 'price_growth',
@@ -41,6 +44,7 @@ import { POST } from '@/app/api/stripe/webhook/route'
 const ME = 'user-live'
 const GONE = 'user-gone'
 const EMAIL = 'person@example.com'
+const SITE = 'https://app.example.com'
 
 let fake: FakeStripe
 let people: Map<string, Row>
@@ -92,6 +96,9 @@ function deliver(type: string, object: object): Promise<Response> {
     }),
   )
 }
+
+/** What a checkout here writes on the subscription it sells to `userId`. */
+const soldTo = (userId: string): Partial<FakeSubscription> => ({ metadata: { userId, site: SITE } })
 
 /** A subscription at a customer that no account has. */
 function subscription(over: Partial<FakeSubscription> = {}): FakeSubscription {
@@ -145,6 +152,22 @@ const goneLine = (subscriptionId: string | null): object => ({
   subscriptionId,
 })
 
+const keptLine = (subscriptionId: string, reason: string): object => ({
+  event: 'stripe_subscription_kept',
+  reason,
+  stripeEventId: 'evt_1',
+  subscriptionId,
+})
+
+/** The subscription goes on, nothing was credited, and one line says why. */
+function expectKept(sub: FakeSubscription, reason: string): void {
+  expect(sub.status).toBe('active')
+  expect(cancels()).toEqual([])
+  expect(credits).toEqual([])
+  expect(warnings()).toEqual([keptLine(sub.id, reason)])
+  expect(JSON.stringify(log.warn.mock.calls)).not.toContain(EMAIL)
+}
+
 /** The subscription has ended, nothing was credited, and one line says so. */
 function expectEnded(sub: FakeSubscription): void {
   expect(sub.status).toBe('canceled')
@@ -175,7 +198,7 @@ const EVENTS: readonly (readonly [string, Delivery])[] = [
 ]
 
 describe.each(EVENTS)('a %s of a person who is gone', (_name, send) => {
-  const theirs = (): FakeSubscription => subscription({ metadata: { userId: GONE } })
+  const theirs = (): FakeSubscription => subscription(soldTo(GONE))
 
   it('ends the subscription', async () => {
     const sub = theirs()
@@ -212,6 +235,30 @@ describe.each(EVENTS)('a %s of a person who is gone', (_name, send) => {
     expectEnded(sub)
   })
 
+  it.each([
+    ['no marker', { userId: GONE }, 'other_site'],
+    ["another site's marker", { userId: GONE, site: 'https://other.example.com' }, 'other_site'],
+    ['a marker that is no address', { userId: GONE, site: 'app.example.com' }, 'other_site'],
+    ['no user id', { site: SITE }, 'no_user_id'],
+  ])('keeps a subscription with %s', async (_label, metadata: Record<string, string>, reason) => {
+    const sub = subscription({ metadata })
+    // The checkout of it names the person who is gone; that alone is not enough.
+    fake.addSession({ client_reference_id: GONE, subscription: sub.id, status: 'complete' })
+    expect((await send(sub)).status).toBe(200)
+    expectKept(sub, reason)
+  })
+
+  it('fails and ends nothing when the subscription cannot be read', async () => {
+    const sub = theirs()
+    fake.before = ({ path }) => {
+      if (path !== `subscriptions/${sub.id}`) return
+      throw new FakeApiError(500, { type: 'api_error', message: 'Stripe is down' })
+    }
+    await expect(send(sub)).rejects.toThrow('Stripe is down')
+    expect(sub.status).toBe('active')
+    expect(log.warn).not.toHaveBeenCalled()
+  })
+
   it('fails and ends nothing when the account cannot be read', async () => {
     const sub = theirs()
     failUserReads()
@@ -227,10 +274,20 @@ describe('a completed checkout', () => {
     ['with no metadata', { metadata: null }],
     ['not paid yet', { payment_status: 'unpaid' }],
   ])('of a person who is gone, %s: ends the subscription', async (_label, over) => {
-    const sub = subscription()
+    const sub = subscription(soldTo(GONE))
     const response = await deliver('checkout.session.completed', checkout(sub, GONE, over))
     expect(response.status).toBe(200)
     expectEnded(sub)
+  })
+
+  it('that names a person who is gone keeps the subscription of a live person', async () => {
+    const sub = subscription(soldTo(ME))
+    expect((await deliver('checkout.session.completed', checkout(sub, GONE))).status).toBe(200)
+    expect(cancels()).toEqual([])
+    expect(log.info).toHaveBeenCalledExactlyOnceWith(
+      keptLine(sub.id, 'account_exists'),
+      expect.any(String),
+    )
   })
 
   it('of a one-off purchase of a person who is gone: one line, Stripe is not asked', async () => {
@@ -241,7 +298,7 @@ describe('a completed checkout', () => {
   })
 
   it('with no user id warns and ends nothing', async () => {
-    const sub = subscription()
+    const sub = subscription(soldTo(GONE))
     expect((await deliver('checkout.session.completed', checkout(sub, null))).status).toBe(200)
     expect(fake.calls).toEqual([])
     expect(warnings()).toEqual([{ event: 'stripe_checkout_no_account', stripeEventId: 'evt_1' }])
@@ -256,7 +313,7 @@ describe('a completed checkout', () => {
   })
 
   it('whose person goes right before the credit ends the subscription', async () => {
-    const sub = subscription()
+    const sub = subscription(soldTo(ME))
     beforeCredit = () => people.delete(ME)
     expect((await deliver('checkout.session.completed', checkout(sub, ME))).status).toBe(200)
     expectEnded(sub)
@@ -272,7 +329,7 @@ describe('a completed checkout', () => {
 
 describe('a renewal', () => {
   it('of a linked customer whose person goes right before the credit ends it', async () => {
-    const sub = subscription()
+    const sub = subscription(soldTo('user-linked'))
     addPerson('user-linked', sub.customer)
     beforeCredit = () => people.delete('user-linked')
     expect((await deliver('invoice.paid', renewal(sub))).status).toBe(200)
@@ -280,7 +337,7 @@ describe('a renewal', () => {
   })
 
   it('of a live person at a customer on no account ends nothing', async () => {
-    const sub = subscription({ metadata: { userId: ME } })
+    const sub = subscription(soldTo(ME))
     expect((await deliver('invoice.paid', renewal(sub))).status).toBe(200)
     expect(credits).toEqual([1500])
     expect(cancels()).toEqual([])
@@ -302,7 +359,7 @@ describe('a credit that is refused', () => {
   ]
 
   it.each(cases)('%s: fails while the person is still there', async (_name, send) => {
-    const sub = subscription({ metadata: { userId: ME } })
+    const sub = subscription(soldTo(ME))
     beforeCredit = () => {
       throw Object.assign(new Error('refused'), { code: '23503' })
     }
@@ -312,7 +369,7 @@ describe('a credit that is refused', () => {
   })
 
   it.each(cases)('%s: fails when the account cannot be looked up again', async (_name, send) => {
-    const sub = subscription({ metadata: { userId: ME } })
+    const sub = subscription(soldTo(ME))
     beforeCredit = () => {
       people.delete(ME)
       failUserReads()
@@ -322,7 +379,7 @@ describe('a credit that is refused', () => {
   })
 
   it.each(cases)('%s: fails for any other reason, even if the person is gone', async (_n, send) => {
-    const sub = subscription({ metadata: { userId: ME } })
+    const sub = subscription(soldTo(ME))
     beforeCredit = () => {
       people.delete(ME)
       throw Object.assign(new Error('too slow'), { code: '57014' })
@@ -336,27 +393,23 @@ describe('a subscription event whose customer is on no account', () => {
   it.each(['trialing', 'past_due', 'unpaid', 'paused', 'incomplete'])(
     'ends one that is %s when the person is gone',
     async (status) => {
-      const sub = subscription({ status, metadata: { userId: GONE } })
+      const sub = subscription({ status, ...soldTo(GONE) })
       expect((await deliver('customer.subscription.updated', sub)).status).toBe(200)
       expectEnded(sub)
     },
   )
 
-  it('finds the person who is gone by the checkout of this subscription', async () => {
-    const sub = subscription()
-    fake.addSession({ client_reference_id: GONE, subscription: sub.id, status: 'complete' })
-    const other = subscription()
-    fake.addSession({ client_reference_id: ME, subscription: other.id, status: 'complete' })
-    expect((await deliver('customer.subscription.updated', sub)).status).toBe(200)
-    expectEnded(sub)
-    await deliver('customer.subscription.updated', other)
-    expect(other.status).toBe('active')
+  it('reads the marker from Stripe, never from the event', async () => {
+    const sub = subscription({ metadata: { userId: GONE } })
+    const copy = { ...sub, ...soldTo(GONE) }
+    expect((await deliver('customer.subscription.updated', copy)).status).toBe(200)
+    expectKept(sub, 'other_site')
   })
 
   it.each(['canceled', 'incomplete_expired'])(
     'asks nothing about one that is %s',
     async (status) => {
-      const sub = subscription({ status, metadata: { userId: GONE } })
+      const sub = subscription({ status, ...soldTo(GONE) })
       await deliver('customer.subscription.updated', sub)
       await deliver('customer.subscription.deleted', sub)
       expect(fake.calls).toEqual([])
@@ -365,25 +418,13 @@ describe('a subscription event whose customer is on no account', () => {
   )
 
   it('leaves the one of a live person alone', async () => {
-    const sub = subscription({ metadata: { userId: ME } })
-    expect((await deliver('customer.subscription.updated', sub)).status).toBe(200)
-    expect(fake.calls).toEqual([])
-    expect(log.warn).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['no checkout', () => undefined],
-    [
-      'a checkout that names nobody',
-      (sub: FakeSubscription) => fake.addSession({ subscription: sub.id, status: 'complete' }),
-    ],
-  ])('with no user id anywhere (%s) warns and ends nothing', async (_label, setUp) => {
-    const sub = subscription()
-    setUp(sub)
+    const sub = subscription(soldTo(ME))
     expect((await deliver('customer.subscription.updated', sub)).status).toBe(200)
     expect(cancels()).toEqual([])
-    expect(warnings()).toEqual([
-      { event: 'stripe_subscription_no_account', stripeEventId: 'evt_1', subscriptionId: sub.id },
-    ])
+    expect(log.warn).not.toHaveBeenCalled()
+    expect(log.info).toHaveBeenCalledExactlyOnceWith(
+      keptLine(sub.id, 'account_exists'),
+      expect.any(String),
+    )
   })
 })

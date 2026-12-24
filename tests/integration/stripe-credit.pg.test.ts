@@ -35,6 +35,7 @@ import { justBefore, restoreFetch } from './support/race'
 
 const PERSON = 'stripe-credit-person'
 const CUSTOMER = 'cus_linked'
+const SOLD_HERE = { userId: PERSON, site: env.NEXT_PUBLIC_APP_URL }
 const AT_ONCE = 20
 const OK = 200
 const DAY_S = 86_400
@@ -197,6 +198,11 @@ describe('a renewal whose customer is on no account, on Postgres', () => {
   })
 
   it('an account deleted just before the credit: 200, no row, the subscription ends', async () => {
+    stripeCalls.retrieve.mockResolvedValue({
+      id: 'sub_1',
+      metadata: SOLD_HERE,
+      items: { data: [{ current_period_end: NEXT_PERIOD_END }] },
+    })
     const ran = justBefore('insert into "token_ledger"', () =>
       db.delete(users).where(eq(users.id, PERSON)),
     )
@@ -229,7 +235,7 @@ describe('a checkout whose account is deleted just before the credit, on Postgre
       status: 'active',
       customer: CUSTOMER,
       created: 1,
-      metadata: {},
+      metadata: SOLD_HERE,
       items: { data: [{ current_period_end: NEXT_PERIOD_END }] },
     })
     const ran = justBefore('insert into "token_ledger"', () =>
