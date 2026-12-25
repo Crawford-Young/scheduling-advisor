@@ -151,4 +151,13 @@ describe('matchesOfficialTemplate', () => {
   it.each(["doctor's", 'doctor’s', 'doctors'])('ignores apostrophes, as in %s', (query) => {
     expect(namesMatching(query)).toEqual(["Doctor's visit"])
   })
+
+  it.each(['3 × 10', '3 x 10', '3x10', '3 X 10'])('finds sets by reps typed as %s', (query) => {
+    expect(namesMatching(query)).toEqual(namesMatching('3 × 10'))
+    expect(namesMatching(query)).not.toEqual([])
+  })
+
+  it('keeps finding them while the sets are half typed', () => {
+    expect(namesMatching('3 ×')).toEqual(expect.arrayContaining(namesMatching('3 × 10')))
+  })
 })

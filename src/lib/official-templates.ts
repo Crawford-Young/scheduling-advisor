@@ -349,9 +349,16 @@ export function officialTemplate(key: unknown): OfficialTemplate | null {
   return OFFICIAL_TEMPLATES.find((candidate) => candidate.key === key) ?? null
 }
 
-/** Lower case without apostrophes, straight or curly: "doctors" finds "Doctor's". */
+/**
+ * Lower case without apostrophes, straight or curly, and "3 × 10" as "3x10":
+ * "doctors" finds "Doctor's", and sets by reps are found however they are typed.
+ */
 function searchText(text: string): string {
-  return text.toLowerCase().replace(/['’]/g, '')
+  return text
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/×/g, 'x')
+    .replace(/(\d)\s*x\s*(?=\d)/g, '$1x')
 }
 
 function blockText(block: OfficialTemplateBlock): string {
