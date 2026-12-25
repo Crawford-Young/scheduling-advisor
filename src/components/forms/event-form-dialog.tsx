@@ -624,7 +624,7 @@ function firstRepeatOnGapDay(
 
 // The library DatePicker trigger's look, for the labelled trigger below.
 const DATE_TRIGGER_CLASS =
-  'border-border bg-surface ring-offset-background hover:bg-item-hover focus-visible:ring-ring inline-flex min-w-[176px] items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'border-input bg-surface ring-offset-background hover:bg-item-hover focus-visible:ring-ring inline-flex min-w-[176px] items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
 
 interface LabelledDatePickerProps {
   readonly id: string
@@ -669,7 +669,7 @@ function LabelledDatePicker({
             aria-labelledby={`${labelId} ${valueId}`}
             className={DATE_TRIGGER_CLASS}
           >
-            <CalendarIcon className="text-accent h-4 w-4 shrink-0" aria-hidden="true" />
+            <CalendarIcon className="text-accent-text h-4 w-4 shrink-0" aria-hidden="true" />
             <span
               id={valueId}
               className={value ? 'flex-1 text-left' : 'text-muted-foreground flex-1 text-left'}
