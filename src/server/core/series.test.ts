@@ -53,6 +53,15 @@ const mockPlanSeriesGeneration = vi.hoisted(() => vi.fn())
 // db.batch sends its statements as one transaction; here each one simply settles.
 const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(queries)))
 
+// Edited plans are read and carried in real Postgres
+// (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
+// Answers a refusal when a test sets one, else passes the planned rows through.
+const editedPlans = vi.hoisted(() => ({ refusal: null as object | null }))
+vi.mock('@/server/core/edited-plans', () => ({
+  reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
+  carryEditedPlans: async ({ planned }: { planned: unknown }) =>
+    editedPlans.refusal === null ? { rows: planned, held: [] } : { refusal: editedPlans.refusal },
+}))
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
@@ -861,6 +870,18 @@ describe('updateSeriesFor', () => {
         replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },
       },
     )
+  })
+
+  it('answers the refusal for edited plans and writes nothing (#1152)', async () => {
+    const refusal = { error: 'Would lose plans', editedPlans: [] }
+    editedPlans.refusal = refusal
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+    editedPlans.refusal = null
+
+    expect(result).toEqual(refusal)
+    expect(mockBatch).not.toHaveBeenCalled()
   })
 
   it('writes the rule, the DELETE and the rebuilt rows in ONE batch, with the plan’s mark (#295)', async () => {
@@ -1708,20 +1729,24 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       )
     })
 
-    it('a stored mark past the window plans the whole window', async () => {
+    it('a stored mark past the window is planned through, and stays', async () => {
+      const mark = new Date('2027-01-01T00:00:00.000Z')
       mockSelectLimit.mockReset().mockResolvedValueOnce([
         seriesRow({
           timeZone: 'Europe/Berlin',
           dayVariants: STORED_VARIANTS,
-          generatedThrough: new Date('2027-01-01T00:00:00.000Z'),
+          generatedThrough: mark,
         }),
       ])
+      // The generator's mark is its window's end.
+      const windowEnd = new Date(mark.getTime() + 1)
+      mockPlanSeriesGeneration.mockResolvedValueOnce({ rows: [], generatedThrough: windowEnd })
 
       await updateSeriesFor(USER_B, EDIT)
 
-      expect(planned().window).toEqual(FULL_WINDOW)
+      expect(planned().window).toEqual({ from: NOW, to: windowEnd })
       expect(mockUpdateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ generatedThrough: PLANNED_MARK }),
+        expect.objectContaining({ generatedThrough: mark }),
       )
     })
 

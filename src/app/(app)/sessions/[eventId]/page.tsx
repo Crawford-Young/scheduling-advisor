@@ -77,7 +77,6 @@ export default async function SessionPage({
           title={view.title}
           startAt={startAt}
           plan={view.plan}
-          replacedBySeriesEdit={view.replacedBySeriesEdit}
           checkIn={checkIn}
           canCheckIn={view.startAt !== null}
           durationMin={sessionDurationMinutes(view.startAt, view.endAt, view.allDay)}

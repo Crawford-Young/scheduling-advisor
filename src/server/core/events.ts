@@ -4,12 +4,16 @@ import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
-import { dropMarks, markEdited } from '@/lib/edited-marks'
+import { dropMarks, markEdited, samePlan, withOwnPlanFlag } from '@/lib/edited-marks'
 import { changesTime, instantMs } from '@/lib/event-time-change'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
-import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import {
+  parseStoredDetails,
+  type DetailBlock,
+  findExerciseBlock,
+} from '@/lib/schemas/detail-blocks'
 import {
   MAX_TITLE_LENGTH,
   createEventSchema,
@@ -230,6 +234,22 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
   return { data: event }
 }
 
+/**
+ * A session's list as a save of it writes it: its items marked, and its plan
+ * recorded as its own when the save changes it in any way, removing and
+ * reordering included.
+ */
+function markedSession(
+  sent: readonly DetailBlock[],
+  stored: readonly DetailBlock[],
+  from: readonly DetailBlock[] = stored,
+): DetailBlock[] {
+  const planOf = (details: readonly DetailBlock[]) => findExerciseBlock(details)?.plan ?? null
+  const marked = markEdited(sent, stored, from)
+  const changed = [stored, from].some((before) => !samePlan(planOf(before), planOf(sent)))
+  return changed ? withOwnPlanFlag(marked, true) : marked
+}
+
 /** Validates `input` and updates one event, only when `userId` owns it. */
 export async function updateEventFor(
   userId: string,
@@ -306,14 +326,15 @@ export async function updateEventFor(
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.
-  // Only a session of a series has a plan to hold its items back from. A form's list
+  // Only a session of a series has a plan to hold its items back from, and to
+  // record as its own when this write changes it. A form's list
   // keeps the Shared of the blocks it did not change, read from the row as it is
   // written, so one unshared since `current` was read stays so.
   if (fields.details !== undefined) {
     const marked =
       current.seriesId === null
         ? dropMarks(fields.details)
-        : markEdited(
+        : markedSession(
             fields.details,
             parseStoredDetails(current.details, 'event'),
             options.editedFrom,

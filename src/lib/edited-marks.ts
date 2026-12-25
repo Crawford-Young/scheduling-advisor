@@ -1,9 +1,9 @@
 // The `edited` mark on a plan item: a person set it by hand, so progression
 // leaves it alone (src/server/session-progression-plan.ts). And `ownPlan` on an
-// exercise block: the session's plan was saved on it, apart from its series.
-// Only the server's writes set or drop either; one a caller sends counts for
-// nothing. Pure and client-safe. Who marks and who drops:
-// docs/agents/series-and-habits.md.
+// exercise block: the session's plan was saved on it, apart from its series
+// (src/server/core/edited-plans.ts). Only the server's writes set or drop
+// either; one a caller sends counts for nothing. Pure and client-safe. Who marks
+// and who drops: docs/agents/series-and-habits.md.
 import { findExerciseBlock, MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
 

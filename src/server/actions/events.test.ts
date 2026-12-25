@@ -844,7 +844,8 @@ describe('updateEvent', () => {
           ...planOf(plank(45)),
         ])
 
-        expect(written).toStrictEqual(planOf(marked(45)))
+        // The plan is recorded as this session's own.
+        expect(written).toStrictEqual([{ ...planOf(marked(45))[0], ownPlan: true }])
       })
 
       it('keeps the stored mark and drops a sent one when the item is the same', async () => {

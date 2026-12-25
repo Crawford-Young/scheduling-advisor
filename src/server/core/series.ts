@@ -55,14 +55,12 @@ import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
 import { visibilitySchema, type Visibility } from '@/lib/schemas/visibility'
 import {
   DEFAULT_TIME_ZONE,
-  MINUTES_PER_HOUR,
   localDayKeys,
   localWeekday,
+  onStoredSlot,
   resolveGenerationWindow,
   ruleEditWindow,
   skippedDays,
-  slotEnd,
-  wallClockToUtc,
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
@@ -91,6 +89,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration } from '@/server/generation'
+import { chunks } from '@/server/guarded-generation'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
   importedAllDaySpans,
@@ -101,6 +100,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { carryEditedPlans, reachingOwnPlans } from '@/server/core/edited-plans'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -937,6 +937,8 @@ interface SaveFills {
    * fills them, an Events-page save does not (#903).
    */
   readonly daysFillCheckedIn: boolean
+  /** The sessions whose edited plan the person agreed to lose (#1152). */
+  readonly replaceEditedPlans?: readonly string[] | undefined
   readonly cut: SeriesCut | null
   readonly opening: SeriesOpening | null
 }
@@ -952,13 +954,7 @@ export interface DayEdit extends WeekdayFill {
 /** "Every <Weekday>"'s time change as `rebuildSeriesWeekday` takes it: the variants to store too. */
 export interface WeekdayRebuild extends DayEdit {
   readonly dayVariants: readonly DayVariant[]
-}
-
-/** Where an upcoming row stands, as the weekday-scoped rebuild reads it first. */
-interface StoredSlot {
-  readonly startAt: Date | null
-  readonly endAt: Date | null
-  readonly allDay: boolean
+  readonly replaceEditedPlans?: readonly string[] | undefined
 }
 
 interface SeriesSlot {
@@ -1370,27 +1366,6 @@ function sharingAsRead(
 }
 
 /**
- * Whether `row` stands where the stored rule generates it (cybond-specs#46): a
- * timed row on one of the rule's days, at that weekday's slot (its variant's
- * start and length, else the series'), resolved as generation resolves it
- * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
- */
-function onStoredSlot(series: SeriesRow, row: StoredSlot): boolean {
-  if (row.startAt === null || row.endAt === null || row.allDay) return false
-  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const day = zonedWallClock(zone, row.startAt)
-  const weekday = localWeekday(day.year, day.month, day.day)
-  if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
-  const variant = series.dayVariants.find((v) => v.weekday === weekday)
-  const startMinutes = variant?.startMinutes ?? series.startMinutes
-  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-  const minute = startMinutes % MINUTES_PER_HOUR
-  const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
-  const end = slotEnd(zone, day, hour, minute, variant?.durationMin ?? series.durationMin, start)
-  return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
-}
-
-/**
  * Whether every row the rebuild's DELETE would remove on any weekday
  * (`removable`), and the edited row itself, stands on its stored slot
  * (`onStoredSlot`). A removable row that does not was moved on its own: to
@@ -1758,6 +1733,9 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * `sharingAsRead` fails the batch when a removed one's sharing changed in
  * between, or when a stricter one has moved onto a planned day. A row updated in
  * place is still one the DELETE's condition names, so the same check covers it.
+ *
+ * A session plan edited by hand goes to the row planned on its day, or the edit
+ * writes nothing and names the sessions (`carryEditedPlans`, #1152).
  */
 async function editRule(
   userId: string,
@@ -1822,19 +1800,21 @@ async function editRule(
       linkedStartsAfter(userId, seriesId, now),
       importedAllDaySpans(fixedRows),
     ])
-    // The other weekdays keep their rows, so a scoped rebuild plans no further
-    // than the stored mark and never moves it past: the sweep still owes every
-    // weekday what lies beyond it, and plans this one there with the rest.
+    // The other weekdays keep their rows, so a scoped rebuild plans through the
+    // stored mark, before the horizon or past it, and never moves it back: the
+    // sweep still owes every weekday what lies beyond it, and plans this one
+    // there with the rest. A session with its own plan on the mark's own day
+    // reaches to the end of that day (`reachingOwnPlans`), and the mark follows:
+    // only this weekday has a slot on that day, so no other weekday is owed one.
+    // A series that ends before the mark takes the generator's mark.
     const stored = scoped ? current.generatedThrough : null
-    const window =
+    const bounded =
       stored === null
         ? editWindow
-        : {
-            from: editWindow.from,
-            to: new Date(
-              Math.min(editWindow.to.getTime(), stored.getTime() + MARK_INCLUSIVE_OFFSET_MS),
-            ),
-          }
+        : { from: editWindow.from, to: new Date(stored.getTime() + MARK_INCLUSIVE_OFFSET_MS) }
+    const horizon = stored ?? editWindow.to
+    const window = await reachingOwnPlans(current, removed, bounded, horizon)
+    const reached = window.to > bounded.to
     const plan = await planSeriesGeneration(next, now, window, {
       skipFixedDays: true,
       skipStartedDay: true,
@@ -1844,7 +1824,8 @@ async function editRule(
       keptAllDaySpans: spans.get(seriesId),
       onlyWeekday: scoped ? weekday : undefined,
     })
-    const mark = stored === null || plan.generatedThrough < stored ? plan.generatedThrough : stored
+    const mark =
+      stored === null || reached || plan.generatedThrough < stored ? plan.generatedThrough : stored
     // The edited row stands on its day at its new time: no planned row beside it.
     const planned =
       edited === undefined
@@ -1856,11 +1837,28 @@ async function editRule(
                 .size > 1,
           )
     const plannedRows = await withHandCuts(planned, current, next)
+    // Moved past the end, the edited row leaves the series: detached when a
+    // check-in names it, else deleted, as the DELETE takes any such row (#882).
+    const editedRow =
+      end === null || edited === undefined || edited.startAt <= end
+        ? null
+        : allOf(upcoming, eq(events.id, edited.id), ...unlocked)
+    // Plans edited by hand go along, or the save asks first (#1152).
+    const goes = editedRow ? allOf(or(removed, allOf(editedRow, noCheckIn()))) : removed
+    const agreed = fills.replaceEditedPlans
+    const plans = await carryEditedPlans({
+      current,
+      planned: plannedRows.rows,
+      goes,
+      removable,
+      agreed,
+    })
+    if ('refusal' in plans) return plans.refusal
     // A row at a start and lead that stand is rewritten, not replaced, so a
     // reminder already pushed for it does not go out again (cybond-specs#5).
     // Split after the hand cuts, so a kept row holds them as an inserted one does.
     const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
-    const { kept, inserts } = await keepRemindedRows(plannedRows.rows, ownRows, now)
+    const { kept, inserts } = await keepRemindedRows(plans.rows, ownRows, now)
     const replaced =
       kept.length === 0
         ? removed
@@ -1880,12 +1878,6 @@ async function editRule(
     // A save that un-fixes the series frees the rows it detaches too (#882): a
     // fixed series' rows are fixed by it alone, so none is left a fixed one-off.
     const detach = { seriesId: null, ...(current.fixed && !next.fixed ? { fixed: false } : {}) }
-    // Moved past the end, the edited row leaves the series: detached when a
-    // check-in names it, else deleted, as the DELETE takes any such row (#882).
-    const editedRow =
-      end === null || edited === undefined || edited.startAt <= end
-        ? null
-        : allOf(upcoming, eq(events.id, edited.id), ...unlocked)
     const variants = variantsWrite(current.dayVariants, values.dayVariants)
     const [[updated]] = await db.batch([
       db
@@ -1904,6 +1896,7 @@ async function editRule(
       // are given, edited since `current` was read fails the batch here, before
       // any occurrence write, and rolls it all back.
       ruleWriteHeld(seriesId, userId),
+      ...plans.held,
       ...(Object.keys(plannedRows.days).length > 0
         ? [sharingAsRead(removable, scope, zone, plannedRows)]
         : []),
@@ -1944,7 +1937,12 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(inserts.length > 0 ? [db.insert(events).values([...inserts])] : []),
+      // A far mark plans more rows than one statement binds: they go in runs, in
+      // this batch, so the save still lands whole. A row binds at most one value
+      // per key.
+      ...chunks(inserts, (row) => Object.keys(row).length).map((run) =>
+        db.insert(events).values(run),
+      ),
       // The edited row moves whatever kept it from the DELETE: fixed (the
       // caller's allowFixed), linked, checked in or past (cybond-specs#46).
       ...(edited === undefined
@@ -2106,7 +2104,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, usesGear, detailsSharedChanged, dayVariantsSharedChanged, ...sent } = parsed.data
+  const {
+    id,
+    usesGear,
+    detailsSharedChanged,
+    dayVariantsSharedChanged,
+    replaceEditedPlans,
+    ...sent
+  } = parsed.data
 
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
@@ -2322,6 +2327,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     days: dayFills,
     base: baseFills(current, merged),
     daysFillCheckedIn: false,
+    replaceEditedPlans,
     cut: seriesCut(current, saved),
     opening: seriesOpening(current, saved),
   }
@@ -2453,6 +2459,7 @@ export async function rebuildSeriesWeekday(
     days: [change],
     base: [],
     daysFillCheckedIn: true,
+    replaceEditedPlans: change.replaceEditedPlans,
     cut: null,
     opening: null,
   }
