@@ -676,7 +676,10 @@ export function CalendarClient({
   // are left alone. resyncToken interaction: none; the dialog's close resyncs.
   // The chip is remembered for the dialog's close; a declined fixed one is
   // restored at once, as the question itself does, so no later close reuses it.
-  function handleAllDayClick(source: LibraryCalendarEvent): void {
+  function handleAllDayClick(
+    _piece: LibraryCalendarEvent,
+    { source }: { readonly source: LibraryCalendarEvent },
+  ): void {
     if (source.allDay !== true) return
     rememberEditOpener()
     if (source.locked !== true) {
@@ -1284,7 +1287,7 @@ export function CalendarClient({
             onEventResize={handleTimeChange}
             onEventDelete={handleEventDelete}
             onEventEdit={handleEventEdit}
-            onEventClick={(_piece, { source }) => handleAllDayClick(source)}
+            onEventClick={handleAllDayClick}
             onEventDuplicate={handleEventDuplicate}
             onEventCreate={handleEventCreate}
             // A mouse or pen on a chip's right edge shrinks it, so a drag beside
@@ -1461,6 +1464,7 @@ export function CalendarClient({
           sleepEnabled={sleepEnabled}
           dayWindows={dayWindows}
           asleepRows={asleepRows}
+          onEventClick={handleAllDayClick}
         />
       )}
 

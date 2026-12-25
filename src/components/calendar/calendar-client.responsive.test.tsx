@@ -67,11 +67,14 @@ vi.mock('@/lib/ui', () => ({
   TooltipContent: () => null,
 }))
 
-function calendar(asleepRows?: AsleepRowsByWidth): React.JSX.Element {
+function calendar(
+  asleepRows?: AsleepRowsByWidth,
+  events: React.ComponentProps<typeof CalendarClient>['events'] = [],
+): React.JSX.Element {
   return (
     <CalendarClient
       date="2026-01-04"
-      events={[]}
+      events={events}
       wakeHour={8}
       sleepHour={22}
       dayWindows={Array.from({ length: 7 }, () => ({ wake: 8, sleep: 22 }))}
@@ -135,5 +138,28 @@ describe('CalendarClient at phone width', () => {
     holder.innerHTML = renderToString(calendar({ phone: rows, desktop: rows }))
     const drawn = [...holder.querySelectorAll('[data-asleep-row]')]
     expect(drawn.map((row) => row.getAttribute('data-asleep-row'))).toEqual(['before'])
+  })
+
+  // The loaded week's all-day chips open their event, so on touch they are 44 px.
+  it("server-renders the all-day row at the loaded week's touch height", () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(
+      calendar(undefined, [
+        {
+          id: 'evt-1',
+          title: 'Day trip',
+          start: '2026-01-06T00:00:00',
+          end: '2026-01-07T00:00:00',
+          allDay: true,
+          status: 'pending',
+          visibility: 'private',
+          imported: false,
+        },
+      ]),
+    )
+    expect(holder.querySelector('[data-testid="week-calendar-skeleton-all-day"]')).toHaveClass(
+      'h-[24px]',
+      '[@media(pointer:coarse)]:h-[51px]',
+    )
   })
 })
