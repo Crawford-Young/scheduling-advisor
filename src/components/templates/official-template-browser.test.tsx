@@ -11,6 +11,9 @@ import { OfficialTemplateBrowser } from './official-template-browser'
 const noticeActionErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/action-error-notice', () => ({ noticeActionError: noticeActionErrorMock }))
 
+const refreshMock = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+
 const AXE_TIMEOUT_MS = 30_000
 const DUMBBELL = 'Dumbbell full body'
 const FAILURE = 'Could not save. Try again.'
@@ -50,6 +53,7 @@ function row(name: string): HTMLElement {
 beforeEach(() => {
   createTemplate.mockReset().mockResolvedValue({ data: SAVED_ROW })
   noticeActionErrorMock.mockReset().mockReturnValue(false)
+  refreshMock.mockReset()
 })
 
 afterEach(() => {
@@ -255,6 +259,49 @@ describe('OfficialTemplateBrowser: save', () => {
     await userEvent.keyboard('{Escape}')
     await act(async () => answer(result))
     expect(shown).toHaveBeenCalledExactlyOnceWith(text)
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('opened again, still says it is saving, then saved, and sends no second copy', async () => {
+    let answer: (result: unknown) => void = () => {}
+    createTemplate.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    renderBrowser()
+    await userEvent.click(saveButton(await openPreview()))
+    await userEvent.keyboard('{Escape}')
+    const again = await openPreview()
+    expect(saveButton(again)).toHaveTextContent('Saving…')
+    await userEvent.click(saveButton(again))
+    await act(async () => answer({ data: SAVED_ROW }))
+    expect(within(again).getByRole('status')).toHaveTextContent(SAVED)
+    await userEvent.keyboard('{Escape}')
+    const third = await openPreview()
+    expect(saveButton(third)).toHaveTextContent('Saved')
+    await userEvent.click(saveButton(third))
+    expect(createTemplate).toHaveBeenCalledOnce()
+  })
+
+  it('opened again after a failure, starts clean', async () => {
+    createTemplate.mockResolvedValue({ error: TEMPLATE_CAP_ERROR, code: 'cap' })
+    renderBrowser()
+    const dialog = await openPreview()
+    await userEvent.click(saveButton(dialog))
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent(/./))
+    await userEvent.keyboard('{Escape}')
+    const again = await openPreview()
+    expect(within(again).getByRole('alert')).toBeEmptyDOMElement()
+    expect(saveButton(again)).toHaveTextContent('Save to my templates')
+  })
+
+  it('saved after the page was left, says so and refreshes the page gone to', async () => {
+    const shown = vi.spyOn(toast, 'success').mockReturnValue('id')
+    let answer: (result: unknown) => void = () => {}
+    createTemplate.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const { unmount } = renderBrowser()
+    await userEvent.click(saveButton(await openPreview()))
+    unmount()
+    await act(async () => answer({ data: SAVED_ROW }))
+    expect(shown).toHaveBeenCalledExactlyOnceWith(`Saved ${DUMBBELL} to your templates.`)
+    expect(refreshMock).toHaveBeenCalledOnce()
   })
 })
 

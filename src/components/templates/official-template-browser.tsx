@@ -1,6 +1,7 @@
 'use client'
 import * as React from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { SearchX, X } from 'lucide-react'
 import {
   Button,
@@ -129,7 +130,8 @@ interface OfficialTemplateProps {
 }
 
 function OfficialTemplateRow(props: OfficialTemplateProps): React.JSX.Element {
-  const { template, missing } = props
+  const { template, missing, createTemplate } = props
+  const copy = useSaveCopy(template, createTemplate)
   return (
     <Row
       leading={
@@ -151,7 +153,7 @@ function OfficialTemplateRow(props: OfficialTemplateProps): React.JSX.Element {
         </>
       }
       trailing={
-        <Dialog>
+        <Dialog onOpenChange={copy.onOpenChange}>
           <DialogTrigger asChild>
             <Button
               type="button"
@@ -166,7 +168,7 @@ function OfficialTemplateRow(props: OfficialTemplateProps): React.JSX.Element {
           <DialogContent
             className={cn(DIALOG_GUTTER_CLASS, 'max-h-[calc(100dvh-2rem)] overflow-y-auto')}
           >
-            <TemplatePreview {...props} />
+            <TemplatePreview template={template} missing={missing} copy={copy} />
           </DialogContent>
         </Dialog>
       }
@@ -182,37 +184,51 @@ const SAVE_LABELS: Readonly<Record<SaveState, string>> = {
   saved: 'Saved',
 }
 
-/** The open preview: mounted per opening, so each one starts unsaved. */
-function TemplatePreview({
-  template,
-  missing,
-  createTemplate,
-}: OfficialTemplateProps): React.JSX.Element {
-  const [views] = React.useState(() => toDetailViews(template.build()))
-  const [save, setSave] = React.useState<SaveState>('idle')
+interface SaveCopy {
+  readonly state: SaveState
+  readonly error: string | null
+  readonly save: () => Promise<void>
+  readonly onOpenChange: (open: boolean) => void
+}
+
+/** One row's save. It outlives the preview, so opening it again doesn't offer a second copy. */
+function useSaveCopy(
+  template: OfficialTemplate,
+  createTemplate: OfficialTemplateBrowserProps['createTemplate'],
+): SaveCopy {
+  const router = useRouter()
+  const [state, setState] = React.useState<SaveState>('idle')
   const [error, setError] = React.useState<string | null>(null)
   const started = React.useRef(false)
   const open = React.useRef(false)
+  const mounted = React.useRef(false)
 
   React.useEffect(() => {
-    open.current = true
+    mounted.current = true
     return () => {
-      open.current = false
+      mounted.current = false
     }
   }, [])
 
-  function refuse(text: string | null): void {
-    started.current = false
-    setSave('idle')
-    setError(text)
-    // Closed while it was saving: nothing here is on screen any more.
-    if (!open.current && text !== null) toast.error(text)
+  const onScreen = (): boolean => mounted.current && open.current
+
+  function onOpenChange(next: boolean): void {
+    open.current = next
+    // An old failure isn't news when the preview opens again.
+    if (next) setError(null)
   }
 
-  async function handleSave(): Promise<void> {
+  function refuse(text: string | null): void {
+    started.current = false
+    setState('idle')
+    if (onScreen()) setError(text)
+    else if (text !== null) toast.error(text)
+  }
+
+  async function save(): Promise<void> {
     if (started.current) return
     started.current = true
-    setSave('pending')
+    setState('pending')
     setError(null)
     const { name, title, durationMinutes, allDay, color, needs, build } = template
     try {
@@ -229,12 +245,24 @@ function TemplatePreview({
         refuse(result.code === 'cap' ? result.error : SAVE_FAILURE)
         return
       }
-      setSave('saved')
-      if (!open.current) toast.success(`Saved ${name} to your templates.`)
+      setState('saved')
+      if (!onScreen()) toast.success(`Saved ${name} to your templates.`)
+      // The page gone to meanwhile was read before the copy existed.
+      if (!mounted.current) router.refresh()
     } catch (thrown) {
       refuse(noticeActionError(thrown) ? null : SAVE_FAILURE)
     }
   }
+
+  return { state, error, save, onOpenChange }
+}
+
+interface TemplatePreviewProps extends Omit<OfficialTemplateProps, 'createTemplate'> {
+  readonly copy: SaveCopy
+}
+
+function TemplatePreview({ template, missing, copy }: TemplatePreviewProps): React.JSX.Element {
+  const [views] = React.useState(() => toDetailViews(template.build()))
 
   return (
     <>
@@ -260,20 +288,20 @@ function TemplatePreview({
       <EventDetailsView views={views} />
       {/* `empty:sr-only`, not hidden: a region off the page may not be announced when it fills. */}
       <p role="status" className="text-foreground text-sm empty:sr-only">
-        {save === 'saved' && 'Saved to your templates.'}
+        {copy.state === 'saved' && 'Saved to your templates.'}
       </p>
       <p role="alert" className="text-destructive-text text-sm empty:sr-only">
-        {error}
+        {copy.error}
       </p>
       <DialogFooter className="gap-2">
         <Button
           type="button"
           variant="outline"
           className="h-11"
-          aria-disabled={save !== 'idle'}
-          onClick={() => void handleSave()}
+          aria-disabled={copy.state !== 'idle'}
+          onClick={() => void copy.save()}
         >
-          {SAVE_LABELS[save]}
+          {SAVE_LABELS[copy.state]}
         </Button>
         <Button asChild className="h-11">
           <Link href={`/calendar?template=${template.key}`}>Use</Link>

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { EDITED_PLANS_ERROR } from '@/lib/edited-plans'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
@@ -2707,6 +2707,36 @@ describe('CalendarClient — opened from an official template', () => {
     expect(dialog).toHaveAttribute('data-initial-start', '2026-01-06T15:00:00.000Z')
     expect(dialog).toHaveAttribute('data-initial-end', '2026-01-06T16:00:00.000Z')
     expect(detailsOf(dialog).every((block) => block.shared)).toBe(true)
+  })
+
+  it.each(['finished', 'was skipped'])(
+    'waits for a running page transition, which paints above the form, until it %s',
+    async (ending) => {
+      let settle: () => void = () => {}
+      const finished = new Promise<void>((resolve, reject) => {
+        settle = ending === 'finished' ? resolve : () => reject(new Error('skipped'))
+      })
+      Object.assign(document, { activeViewTransition: { finished } })
+      try {
+        render(<React.StrictMode>{clientFor('dumbbell-full-body')}</React.StrictMode>)
+        expect(window.location.search).toBe('?view=week&date=2026-01-06')
+        expect(screen.queryByRole('dialog')).toBeNull()
+        await act(async () => settle())
+        expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+      } finally {
+        Reflect.deleteProperty(document, 'activeViewTransition')
+      }
+    },
+  )
+
+  it('opens at once when the browser says no transition is running', () => {
+    Object.assign(document, { activeViewTransition: null })
+    try {
+      render(clientFor('dumbbell-full-body'))
+      expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    } finally {
+      Reflect.deleteProperty(document, 'activeViewTransition')
+    }
   })
 
   it('stays closed once closed, though the page still hands down the key', async () => {

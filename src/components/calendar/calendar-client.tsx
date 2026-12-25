@@ -490,6 +490,16 @@ function takeTemplateParam(key: string): boolean {
   return true
 }
 
+/** Runs `next` once the page's own transition ends, or now: until then it paints over the form. */
+function afterPageTransition(next: () => void): void {
+  // TypeScript's DOM types don't have it yet, nor does every browser.
+  const { activeViewTransition: running } = document as {
+    readonly activeViewTransition?: { readonly finished: Promise<unknown> } | null
+  }
+  if (running === undefined || running === null) next()
+  else running.finished.then(next, next)
+}
+
 /** Focuses the visible Add button (two mount on a phone; the hidden one takes no focus). */
 function focusAddButton(): void {
   const buttons = document.querySelectorAll<HTMLElement>('[data-calendar-add]')
@@ -1207,13 +1217,14 @@ export function CalendarClient({
   const openFromTemplate = React.useEffectEvent((key: string): void => {
     const template = officialTemplate(key)
     if (template === null || !takeTemplateParam(template.key)) return
-    setOpenedFromTemplate(true)
-    setNewEventDefaults(officialTemplateValues(template, shareDetailsByDefault))
+    afterPageTransition(() => {
+      setOpenedFromTemplate(true)
+      setNewEventDefaults(officialTemplateValues(template, shareDetailsByDefault))
+    })
   })
   React.useEffect(() => {
     if (!isClient || newEventTemplateKey === undefined) return
     // The address is read and rewritten once mounted: a render can do neither.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     openFromTemplate(newEventTemplateKey)
   }, [isClient, newEventTemplateKey])
 
