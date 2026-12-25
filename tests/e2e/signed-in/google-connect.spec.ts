@@ -179,7 +179,7 @@ test('of two connects open in two tabs, the newest is the one that connects', as
   const newer = await context.newPage()
   for (const tab of [page, newer]) {
     await openSettings(tab)
-    await integrations(tab).getByRole('button', { name: 'Connect', exact: true }).click()
+    await google(tab).getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(tab.getByRole('link', { name: 'Allow' })).toBeVisible({
       timeout: SETTLE_TIMEOUT_MS,
     })

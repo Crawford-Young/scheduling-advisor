@@ -36,7 +36,8 @@ const EPSILON_PX = 1
 // heading and one row with a description line and a 44px button. Headroom of about 4%.
 const MAX_SCREENS = 2.97
 // Outlook Calendar joined Integrations only where Outlook is on, as it is against the fake
-// Microsoft (cybond-specs#62).
+// Microsoft (cybond-specs#62), measured 2026-12-25 at 375x812: 3.02 screens (2.91 without it),
+// for one row with a description line and a button. Headroom of about 2%.
 const MAX_SCREENS_WITH_OUTLOOK = 3.08
 
 test.use({ viewport: PHONE_VIEWPORT })
