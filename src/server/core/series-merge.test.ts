@@ -44,7 +44,8 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { getTableColumns } from 'drizzle-orm'
+import { getTableColumns, sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { eventSeries, seriesMerges } from '@/db/schema'
@@ -62,6 +63,7 @@ import {
 } from '@/server/core/series-merge'
 import { planSeriesGeneration } from '@/server/generation'
 import { googleLinkedSeries } from '@/server/google-import/links'
+import { zoneClock } from '@/server/zone-clock'
 
 const USER = 'user-a'
 const PUSH = 'aaaaaaaa-0000-4000-8000-000000000001'
@@ -72,6 +74,11 @@ const MOVED = 'aaaaaaaa-0000-4000-8000-000000000005'
 const MADE = 'aaaaaaaa-0000-4000-8000-000000000006'
 const KEPT = 'aaaaaaaa-0000-4000-8000-000000000007'
 const NOW = new Date('2026-03-02T12:00:00.000Z')
+/** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
+const ON_CLOCK =
+  '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
+const clockParams = (zone: string): unknown[] =>
+  new PgDialect().sqlToQuery(zoneClock(zone)(sql``)).params
 const MARK = new Date('2026-04-27T12:00:00.000Z')
 const LATER = new Date('2026-09-01T00:00:00.000Z')
 const STAMP = '2026-03-01 00:00:00'
@@ -373,12 +380,12 @@ describe('mergeSeriesFor', () => {
     )
     expect(shape(move!.sql)).toContain(
       '"series_slot" = case when ("events"."series_id" = ? and "events"."series_slot" = ? and ' +
-        'extract(dow from ("events"."start_at" at time zone ?))::int <> ?) then ?::smallint ' +
+        `extract(dow from ${ON_CLOCK})::int <> ?) then ?::smallint ` +
         'else "events"."series_slot" end',
     )
     // After the merged series' id and its sharing, which every moved event is held to.
     const at = move!.params.indexOf(PULL)
-    expect(move!.params.slice(at, at + 5)).toEqual([PULL, 0, 'UTC', TUESDAY, 5])
+    expect(move!.params.slice(at, at + 6)).toEqual([PULL, 0, ...clockParams('UTC'), TUESDAY, 5])
   })
 
   it('answers the refusals in words and writes nothing', async () => {

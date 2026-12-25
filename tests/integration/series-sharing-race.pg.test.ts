@@ -569,14 +569,11 @@ describe('a session that moves while a rule change is on its way', () => {
     })
   })
 
-  describe('in a series whose stored zone Postgres refuses', () => {
+  describe.each([REFUSED_ZONE, 'Asia/Calcutta'])('in a series stored in %s', (zone) => {
     async function seedRefusedZone(): Promise<string> {
       const seriesId = await seedWeekly(HAND, OTHER)
       await emptyDay(seriesId, HAND)
-      await db
-        .update(eventSeries)
-        .set({ timeZone: REFUSED_ZONE })
-        .where(eq(eventSeries.id, seriesId))
+      await db.update(eventSeries).set({ timeZone: zone }).where(eq(eventSeries.id, seriesId))
       return seriesId
     }
 
@@ -598,8 +595,18 @@ describe('a session that moves while a rule change is on its way', () => {
         move(seriesId, [OTHER, HAND], { visibility: 'private' }),
       )
 
-      expect(answer).toEqual(RETRY)
+      expect(answer).toEqual({ error: SERIES_CHANGED })
       expect(stored).toEqual(left)
+    })
+
+    it('onto a day the new rule skips, private: goes through', async () => {
+      const seriesId = await seedRefusedZone()
+
+      const { answer } = await raced(seriesId, on(HAND), () =>
+        move(seriesId, [OTHER, FAR], { visibility: 'private' }),
+      )
+
+      expect(answer).toHaveProperty('data')
     })
   })
 

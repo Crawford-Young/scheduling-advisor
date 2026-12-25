@@ -75,6 +75,8 @@ interface SeedOptions {
   readonly userId?: string
   readonly fixed?: boolean
   readonly sharing?: SeedSharing
+  /** The series' zone, `ZONE` unless given. */
+  readonly timeZone?: string
   /** When the series starts, if not now. */
   readonly anchorStartAt?: Date
 }
@@ -129,7 +131,7 @@ async function seedSeries(title: string, options: SeedOptions): Promise<string> 
     weekdays: options.weekdays,
     startMinutes: (options.hour ?? START_HOUR) * MINUTES_PER_HOUR,
     durationMin: options.durationMin ?? DURATION_MIN,
-    timeZone: ZONE,
+    timeZone: options.timeZone ?? ZONE,
     fixed: options.fixed ?? false,
     ...(options.sharing && {
       ...options.sharing,
@@ -412,6 +414,44 @@ describe('mergeSeriesFor on Postgres (cybond-specs#57)', () => {
     expect(inserted).toHaveLength(behind.length)
     expect(inserted.every((record) => record.from === pull)).toBe(true)
     expect(await generateEvents(OWNER)).toBe(0)
+  })
+})
+
+// A time two series share on a weekday gets a number of its own there, and
+// keeps the merged series' own on the other days: the weekday is the series' own.
+describe.each([
+  { timeZone: ZONE, hour: 0 },
+  { timeZone: ZONE, hour: 22 },
+  { timeZone: 'Asia/Calcutta', hour: 0 },
+])('numbering moved sessions in $timeZone at $hour:00', ({ timeZone, hour }) => {
+  it('goes by the weekday there, across a clock change', async () => {
+    // Berlin's clocks go forward on 2027-03-28.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-03-15T12:00:00.000Z') })
+    const push = await seedSeries('Push', { weekdays: [MONDAY], hour, timeZone })
+    const pull = await seedSeries('Pull', {
+      weekdays: [MONDAY, TUESDAY],
+      hour: hour + 1,
+      timeZone,
+      durationMin: LONGER_MIN,
+    })
+    // A create stores a zone's current name, so an older one is set on the rows.
+    await db
+      .update(eventSeries)
+      .set({ timeZone })
+      .where(inArray(eventSeries.id, [push, pull]))
+
+    const { id } = await merged([push, pull])
+
+    const rows = await db
+      .select({ startAt: events.startAt, title: events.title, slot: events.seriesSlot })
+      .from(events)
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, id)))
+    const weekdayThere = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' })
+    const numbers = new Set(
+      rows.map((row) => `${row.title} ${weekdayThere.format(row.startAt!)} ${row.slot}`),
+    )
+    expect(numbers).toEqual(new Set(['Push Mon 0', 'Pull Mon 1', 'Pull Tue 0']))
+    expect(rows.some((row) => row.startAt! > new Date('2027-03-29T00:00:00.000Z'))).toBe(true)
   })
 })
 

@@ -57,7 +57,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { getTableColumns } from 'drizzle-orm'
+import { getTableColumns, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { eventSeries } from '@/db/schema'
 import { fixedSessionInTheWay, SERIES_CHANGED } from '@/lib/refusals'
@@ -65,11 +65,17 @@ import type { DayVariant } from '@/lib/schemas/series-variants'
 import { sharingOpensAsRead, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { planSeriesGeneration } from '@/server/generation'
+import { zoneClock } from '@/server/zone-clock'
 
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const EVENT = '22222222-2222-4222-8222-bbbbbbbbbbbb'
 const NOW = new Date('2026-01-05T09:30:00.000Z')
+/** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
+const ON_CLOCK =
+  '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
+const clockParams = (zone: string): unknown[] =>
+  new PgDialect().sqlToQuery(zoneClock(zone)(sql``)).params
 const STAMP = '2026-01-01 00:00:00+00'
 /** Tuesday 6 January, 22:00 in New York: Wednesday in UTC. */
 const STANDING_START = '2026-01-07 03:00:00+00'
@@ -270,8 +276,8 @@ describe('a rule change and the sessions it replaces', () => {
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
 
     const { sql, params } = proxy.calls[5]!
-    expect(sql).toContain(`to_char("events"."start_at" at time zone ?, 'FMYYYY-FMMM-FMDD')`)
-    expect(params).toContain('America/New_York')
+    expect(sql).toContain(`to_char(${ON_CLOCK}, 'FMYYYY-FMMM-FMDD')`)
+    expect(params).toEqual(expect.arrayContaining(clockParams('America/New_York')))
     // Each row by its start, on a planned day or not; only the one on a planned day is compared.
     expect(params).toContain(
       JSON.stringify({
