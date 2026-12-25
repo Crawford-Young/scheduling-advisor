@@ -25,7 +25,10 @@ describe('EDITED_PLANS_ERROR', () => {
 
 describe('editedPlansOf', () => {
   it('reads the sessions of a refusal, and nothing from any other answer', () => {
-    const editedPlans = [{ id: ID, title: 'Core', date: '2026-01-06' }]
+    const editedPlans = [
+      { id: ID, title: 'Core', date: '2026-01-06', startAt: '2026-01-06T09:00:00.000Z' },
+      { id: ID, title: 'Trip', date: '2026-01-07', startAt: null },
+    ]
     expect(editedPlansOf({ error: EDITED_PLANS_ERROR, editedPlans })).toEqual(editedPlans)
     expect(editedPlansOf({ error: 'Not found' })).toBeNull()
   })

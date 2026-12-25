@@ -5,7 +5,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 // stricter. Pure: no db or auth imports, so any module can use it.
 
 /** Loosest first: a level's place is its strictness. */
-const LOOSEST_FIRST: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
+export const LOOSEST_FIRST: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
 
 /** What a series or an event shares, its blocks by id without their content. */
 export interface SharedParts {

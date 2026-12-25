@@ -1,6 +1,6 @@
 import { sql, type Column, type SQL } from 'drizzle-orm'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { BASE_SLOT, type DayVariant } from '@/lib/schemas/series-variants'
 import { STEPPED_DOSE_FIELDS } from '@/lib/session-progression'
 
 // The Shared flags of a list of detail blocks, worked out in SQL so they are
@@ -8,9 +8,14 @@ import { STEPPED_DOSE_FIELDS } from '@/lib/session-progression'
 // the core (docs/agents/mcp-core.md), never 'use server': it builds SQL and
 // reads nothing. `block` is one block of the list `withBlocksUnshared` walks.
 
+/** Whether `block` is one of those `blockIds`, a jsonb list, names. */
+export function isOneOfSql(blockIds: SQL): SQL {
+  return sql`${blockIds} @> jsonb_build_array(block -> 'id')`
+}
+
 /** Whether `block` is one of those `blockIds` names. */
 export function isOneOf(blockIds: readonly string[]): SQL {
-  return sql`${JSON.stringify(blockIds)}::jsonb @> jsonb_build_array(block -> 'id')`
+  return isOneOfSql(sql`${JSON.stringify(blockIds)}::jsonb`)
 }
 
 /**
@@ -79,21 +84,33 @@ export function withoutSteppedDetails(row: SQL): SQL {
   return changedPart(row, atKey('details', steppedBlocks()))
 }
 
-/** Whether the variant `part.value` is of one of `weekdays`. */
-function isVariantOn(weekdays: readonly number[]): SQL {
-  return sql`${JSON.stringify(weekdays)}::jsonb @> jsonb_build_array(part.value -> 'weekday')`
+/** One time of one weekday (cybond-specs#58): slot 0 is the series' own. */
+interface VariantTime {
+  readonly weekday: number
+  readonly slot: number
+}
+
+/** The slot of a jsonb variant: one that names none is of the series' own time. */
+function slotOfVariant(variant: SQL): SQL {
+  return sql`coalesce(${variant} -> 'slot', ${JSON.stringify(BASE_SLOT)}::jsonb)`
+}
+
+/** Whether the variant `part.value` is of one of `times`. */
+function isVariantAt(times: readonly VariantTime[]): SQL {
+  const keys = times.map(({ weekday, slot }) => ({ weekday, slot }))
+  return sql`${JSON.stringify(keys)}::jsonb @> jsonb_build_array(jsonb_build_object('weekday', part.value -> 'weekday', 'slot', ${slotOfVariant(sql`part.value`)}))`
 }
 
 /**
- * `variants` (jsonb), a series' day variants, each one of `weekdays` with its
+ * `variants` (jsonb), a series' day variants, each one of `times` with its
  * own blocks as `withoutSteppedDoses` leaves them, to compare two reads of one
- * list. The variants' other fields and the other weekdays stay whole.
+ * list. The variants' other fields and the other times stay whole.
  */
-export function withoutSteppedVariants(variants: Column | SQL, weekdays: readonly number[]): SQL {
+export function withoutSteppedVariants(variants: Column | SQL, times: readonly VariantTime[]): SQL {
   const bare = sql`case when jsonb_typeof(part.value) = 'object' then ${atKey('details', steppedBlocks())} else part.value end`
   return changedPart(
     variants,
-    inEach(sql`case when ${isVariantOn(weekdays)} then ${bare} else part.value end`),
+    inEach(sql`case when ${isVariantAt(times)} then ${bare} else part.value end`),
   )
 }
 
@@ -104,18 +121,18 @@ export function variantsSql(variants: readonly DayVariant[]): SQL {
 
 /**
  * `sent` with the blocks `stored`, the row's own variants, holds for each of
- * `weekdays`: a save that leaves a weekday's blocks alone writes them as the row
- * has them, never the ones it read. `stored` must hold blocks for each of them.
+ * `times`: a save that leaves the blocks of one alone writes them as the row has
+ * them, never the ones it read. `stored` must hold blocks for each of them.
  */
 export function withStoredVariantDetails(
   sent: readonly DayVariant[],
   stored: Column | SQL,
-  weekdays: readonly number[],
+  times: readonly VariantTime[],
 ): SQL {
-  const own = sql`(select jsonb_build_object('details', kept.own -> 'details') from jsonb_array_elements(${stored}) as kept(own) where kept.own -> 'weekday' = part.value -> 'weekday')`
+  const own = sql`(select jsonb_build_object('details', kept.own -> 'details') from jsonb_array_elements(${stored}) as kept(own) where kept.own -> 'weekday' = part.value -> 'weekday' and ${slotOfVariant(sql`kept.own`)} = ${slotOfVariant(sql`part.value`)})`
   return changedPart(
     variantsSql(sent),
-    inEach(sql`case when ${isVariantOn(weekdays)} then part.value || ${own} else part.value end`),
+    inEach(sql`case when ${isVariantAt(times)} then part.value || ${own} else part.value end`),
   )
 }
 

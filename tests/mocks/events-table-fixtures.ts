@@ -102,6 +102,7 @@ export function seriesActionsRow(overrides: Partial<SeriesActionsRow> = {}): Ser
     imported: false,
     usesGear: false,
     dayVariants: [],
+    slots: [],
     ...overrides,
   }
 }

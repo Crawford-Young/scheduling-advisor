@@ -37,8 +37,11 @@ function slot(title: string, startAt: string, overrides: Partial<LateSlot> = {})
 
 /** The merged series' session for `of`, as it made it, then edited when `changes` are given. */
 function made(of: LateSlot, changes?: Partial<MadeSession>): MadeSession {
-  return { ...of, edited: changes !== undefined, ...changes }
+  return { ...of, seriesSlot: 0, edited: changes !== undefined, ...changes }
 }
+
+/** Every slot is for the series' own time of its day. */
+const baseTime = (): number => 0
 
 const push = slot('Push', MONDAY)
 const pull = slot('Pull', TUESDAY)
@@ -54,7 +57,7 @@ describe('holdLateSlots', () => {
   it('holds nothing when nothing was edited, whatever its session shares', () => {
     const rows = slots.map((each) => ({ ...made(each), visibility: 'private' as const }))
 
-    expect(holdLateSlots(slots, rows, ZONE)).toEqual(
+    expect(holdLateSlots(slots, rows, ZONE, baseTime)).toEqual(
       slots.map((each) => ({ slot: each, held: false })),
     )
   })
@@ -63,7 +66,9 @@ describe('holdLateSlots', () => {
     const friends = slot('Push', MONDAY, { visibility: 'friends', locationVisible: false })
     const edited = made(friends, { visibility: 'public', locationVisible: true })
 
-    expect(holdLateSlots([friends], [edited], ZONE)).toEqual([{ slot: friends, held: true }])
+    expect(holdLateSlots([friends], [edited], ZONE, baseTime)).toEqual([
+      { slot: friends, held: true },
+    ])
   })
 
   it.each([
@@ -72,7 +77,7 @@ describe('holdLateSlots', () => {
     [{ locationVisible: false }],
     [{ descriptionVisible: false }],
   ] as const)('takes %o from the slot’s own session, and only there', (cut) => {
-    const [held, ...rest] = holdLateSlots(slots, [made(push, cut), ...others], ZONE)
+    const [held, ...rest] = holdLateSlots(slots, [made(push, cut), ...others], ZONE, baseTime)
 
     expect(held).toEqual({ slot: { ...push, ...cut }, held: true })
     expect(rest).toEqual(slots.slice(1).map((each) => ({ slot: each, held: false })))
@@ -82,7 +87,7 @@ describe('holdLateSlots', () => {
     const own = slot('Push', MONDAY, { details: [note('a', true), note('b', true)] })
     const edited = made(own, { details: [note('a', false), note('b', true)] })
 
-    expect(holdLateSlots([own], [edited], ZONE)[0]!.slot.details).toEqual([
+    expect(holdLateSlots([own], [edited], ZONE, baseTime)[0]!.slot.details).toEqual([
       note('a', false),
       note('b', true),
     ])
@@ -96,12 +101,17 @@ describe('holdLateSlots', () => {
       made(push, { startAt: late, visibility: 'friends', locationVisible: false }),
     ]
 
-    const held = holdLateSlots(slots, rows, ZONE)
+    const held = holdLateSlots(slots, rows, ZONE, baseTime)
 
     expect(levels(held)).toEqual(['busy', 'public', 'public', 'public'])
     expect(held[0]!.slot).toMatchObject({ locationVisible: false, descriptionVisible: true })
     // The same instant falls on Tuesday in UTC, the zone of a series without one.
-    expect(levels(holdLateSlots(slots, rows, null))).toEqual(['public', 'busy', 'public', 'public'])
+    expect(levels(holdLateSlots(slots, rows, null, baseTime))).toEqual([
+      'public',
+      'busy',
+      'public',
+      'public',
+    ])
   })
 
   it.each([
@@ -114,7 +124,7 @@ describe('holdLateSlots', () => {
       visibility: 'private',
     })
 
-    expect(levels(holdLateSlots(slots, [moved, ...others], ZONE))).toEqual([
+    expect(levels(holdLateSlots(slots, [moved, ...others], ZONE, baseTime))).toEqual([
       'private',
       'public',
       'public',
@@ -134,7 +144,7 @@ describe('holdLateSlots', () => {
       made(nextPull),
     ]
 
-    expect(levels(holdLateSlots([mine, pull, nextPull], rows, ZONE))).toEqual([
+    expect(levels(holdLateSlots([mine, pull, nextPull], rows, ZONE, baseTime))).toEqual([
       'private',
       'private',
       'public',
@@ -144,7 +154,7 @@ describe('holdLateSlots', () => {
   it('holds the week left and the one landed on, when one moved by exactly a week', () => {
     const moved = made(push, { startAt: nextPush.startAt, visibility: 'private' })
 
-    expect(levels(holdLateSlots(slots, [moved, ...others], ZONE))).toEqual([
+    expect(levels(holdLateSlots(slots, [moved, ...others], ZONE, baseTime))).toEqual([
       'private',
       'public',
       'private',
@@ -160,7 +170,7 @@ describe('holdLateSlots', () => {
       made(nextPull),
     ]
 
-    expect(levels(holdLateSlots(slots, rows, ZONE))).toEqual([
+    expect(levels(holdLateSlots(slots, rows, ZONE, baseTime))).toEqual([
       'private',
       'public',
       'private',
@@ -176,7 +186,7 @@ describe('holdLateSlots', () => {
       made(nextPull),
     ]
 
-    const held = holdLateSlots(slots, rows, ZONE)
+    const held = holdLateSlots(slots, rows, ZONE, baseTime)
 
     expect(levels(held)).toEqual(['private', 'public', 'friends', 'public'])
     expect(held.map((row) => row.slot.locationVisible)).toEqual([true, false, true, true])
@@ -185,12 +195,56 @@ describe('holdLateSlots', () => {
   it('holds a day whose session was deleted to every edited one, and no untouched day', () => {
     const rows = [made(push, { visibility: 'private' }), made(pull)]
 
-    expect(levels(holdLateSlots(slots, rows, ZONE))).toEqual([
+    expect(levels(holdLateSlots(slots, rows, ZONE, baseTime))).toEqual([
       'private',
       'public',
       'private',
       'private',
     ])
+  })
+})
+
+describe('holdLateSlots on a day with two times', () => {
+  const EVENING = '2026-04-06T22:00:00.000Z'
+  const evening = slot('Push', EVENING)
+  const byTitleTime = (each: LateSlot): number =>
+    each.startAt.getTime() === evening.startAt.getTime() ? 1 : 0
+  const atEvening = (changes?: Partial<MadeSession>): MadeSession => ({
+    ...made(evening, changes),
+    seriesSlot: 1,
+  })
+  const held = (rows: readonly MadeSession[]): object =>
+    Object.fromEntries(
+      holdLateSlots([push, evening], rows, ZONE, byTitleTime).map((row) => [
+        row.slot.startAt.toISOString(),
+        [row.held, row.slot.visibility],
+      ]),
+    )
+
+  it('holds the time whose session was edited, and not the other', () => {
+    expect(held([made(push, { visibility: 'private' }), atEvening()])).toEqual({
+      [MONDAY]: [true, 'private'],
+      [EVENING]: [false, 'public'],
+    })
+    expect(held([made(push), atEvening({ visibility: 'busy' })])).toEqual({
+      [MONDAY]: [false, 'public'],
+      [EVENING]: [true, 'busy'],
+    })
+  })
+
+  it('holds each time to its own session when both were edited', () => {
+    const rows = [made(push, { visibility: 'private' }), atEvening({ visibility: 'friends' })]
+
+    expect(held(rows)).toEqual({ [MONDAY]: [true, 'private'], [EVENING]: [true, 'friends'] })
+  })
+
+  it('holds the time whose session moved to another day, or onto the other time', () => {
+    for (const startAt of [new Date(TUESDAY), push.startAt]) {
+      expect(held([made(push), atEvening({ visibility: 'private', startAt })])).toEqual({
+        [MONDAY]: [false, 'public'],
+        [EVENING]: [true, 'private'],
+      })
+    }
   })
 })
 
@@ -225,6 +279,14 @@ describe('markEdited', () => {
     ['block on a weekday without its own', { ...wednesday, details: [note('a', false)] }],
   ] as const)('counts one with a stricter %s as edited', (_name, row) => {
     expect(markEdited([row], merged)[0]).toEqual({ ...row, edited: true })
+  })
+
+  it('reads the blocks of the session’s own time of the weekday', () => {
+    const closed = { ...tuesday, startAt: new Date(MONDAY), details: [note('a', false)] }
+    const twice = { ...merged, dayVariants: [{ weekday: 1, slot: 1, details: [note('a', false)] }] }
+
+    const rows = [closed, { ...closed, seriesSlot: 1 }]
+    expect(markEdited(rows, twice).map((row) => row.edited)).toEqual([true, false])
   })
 
   it('reads the weekday in UTC for a series without a zone', () => {

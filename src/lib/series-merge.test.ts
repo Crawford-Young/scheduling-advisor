@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_SERIES_SLOTS,
+  dayVariantsSchema,
+  seriesSlotsSchema,
+} from '@/lib/schemas/series-variants'
+import {
   mergeRoots,
   mergeRefusals,
+  mergedSlotFor,
   mergedTargetMatches,
   mergeMark,
   planMergeUndo,
@@ -49,6 +55,7 @@ function source(overrides: Partial<MergeSourceRow> = {}): MergeSourceRow {
     until: null,
     startsAt: null,
     dayVariants: [],
+    slots: [],
     mergedIntoId: null,
     ...overrides,
   }
@@ -90,10 +97,43 @@ describe('mergeRefusals', () => {
     expect(mergeRefusals([push, pull], { now: NOW, googleLinked: none })).toEqual([])
   })
 
-  it('refuses two series on one weekday, naming both and the day', () => {
+  it('takes two series on one weekday at two times (cybond-specs#58)', () => {
+    const legs = source({ id: LEGS, weekdays: [MONDAY, FRIDAY], startMinutes: 12 * 60 })
+    expect(mergeRefusals([push, pull, legs], { now: NOW, googleLinked: none })).toEqual([])
+  })
+
+  it('refuses two series that start together on one weekday, naming both and the day', () => {
     const legs = source({ id: LEGS, title: 'Legs', weekdays: [MONDAY, FRIDAY] })
     expect(mergeRefusals([push, pull, legs], { now: NOW, googleLinked: none })).toEqual([
-      '“Gym - push” and “Legs” both fall on Monday.',
+      '“Gym - push” and “Legs” both start at the same time on Monday.',
+    ])
+  })
+
+  it('reads the start of a variant, and of an extra time, for that', () => {
+    const start = 7 * 60
+    const legs = source({
+      id: LEGS,
+      title: 'Legs',
+      weekdays: [MONDAY, WEDNESDAY],
+      startMinutes: 12 * 60,
+      dayVariants: [{ weekday: MONDAY, startMinutes: start }],
+      slots: [{ slot: 3, startMinutes: 18 * 60, durationMin: 20 }],
+    })
+    expect(mergeRefusals([push, pull, legs], { now: NOW, googleLinked: none })).toEqual([
+      '“Gym - push” and “Legs” both start at the same time on Monday.',
+      '“Legs” and “Gym - pull” both start at the same time on Wednesday.',
+    ])
+  })
+
+  it('refuses more extra times than a series can hold', () => {
+    const slots = Array.from({ length: MAX_SERIES_SLOTS }, (_, i) => ({
+      slot: i + 1,
+      startMinutes: 13 * 60 + i,
+      durationMin: 1,
+    }))
+    const full = source({ id: LEGS, title: 'Legs', startMinutes: 12 * 60, slots })
+    expect(mergeRefusals([push, full], { now: NOW, googleLinked: none })).toEqual([
+      'Together these series need 13 extra times. One series holds 12 at most.',
     ])
   })
 
@@ -184,6 +224,7 @@ describe('planSeriesMerge', () => {
       until: null,
       startsAt: null,
       importOffsetMin: 0,
+      slots: [],
       dayVariants: [
         { weekday: MONDAY, title: 'Gym - push' },
         { weekday: WEDNESDAY, title: 'Gym - pull', startMinutes: 18 * 60 },
@@ -257,6 +298,121 @@ describe('planSeriesMerge', () => {
   it('reads a weekly series with no weekday list as having no days', () => {
     const bare = source({ id: LEGS, title: 'Legs', weekdays: null })
     expect(planSeriesMerge([push, bare], 'Gym').days.map((day) => day.sourceId)).toEqual([PUSH])
+  })
+})
+
+// cybond-specs#58: a weekday two series share holds both, the first at the
+// merged series' own time and the rest at extra ones.
+describe('planSeriesMerge: a weekday two series share', () => {
+  const NOON = 12 * 60
+  /** Monday (which push has at 07:00) and Tuesday (its own), at noon. */
+  const legs = source({
+    id: LEGS,
+    title: 'Legs',
+    description: 'Slow',
+    weekdays: [MONDAY, TUESDAY],
+    startMinutes: NOON,
+    durationMin: 60,
+  })
+
+  it('gives the first series the own time and the other an extra one, on that weekday alone', () => {
+    const { target, days, slots, baseOwners, baseId } = planSeriesMerge([legs, push], 'Gym')
+
+    expect(target.weekdays).toEqual([MONDAY, TUESDAY])
+    expect(target.slots).toEqual([
+      { slot: 1, startMinutes: NOON, durationMin: 60, title: 'Legs', weekdays: [MONDAY] },
+    ])
+    expect(target.dayVariants).toEqual([
+      { weekday: MONDAY, title: 'Gym - push' },
+      { weekday: MONDAY, slot: 1, description: 'Slow' },
+      {
+        weekday: TUESDAY,
+        title: 'Legs',
+        description: 'Slow',
+        startMinutes: NOON,
+        durationMin: 60,
+      },
+    ])
+    expect(days.map((day) => [day.weekday, day.sourceId, day.startMinutes])).toEqual([
+      [MONDAY, PUSH, 7 * 60],
+      [MONDAY, LEGS, NOON],
+      [TUESDAY, LEGS, NOON],
+    ])
+    expect(slots).toEqual([{ sourceId: LEGS, ownSlot: 0, slot: 1, baseDays: [TUESDAY] }])
+    expect([...baseOwners]).toEqual([
+      [MONDAY, PUSH],
+      [TUESDAY, LEGS],
+    ])
+    expect(baseId).toBe(PUSH)
+  })
+
+  it('passes the schema the series form is checked by', () => {
+    const { target } = planSeriesMerge([legs, push], 'Gym')
+    expect(seriesSlotsSchema.safeParse(target.slots).success).toBe(true)
+    expect(dayVariantsSchema.safeParse(target.dayVariants).success).toBe(true)
+  })
+
+  it('numbers the same whatever order the series come in, from the number given', () => {
+    const swim = source({ id: PULL, title: 'Swim', startMinutes: 15 * 60 })
+    const plan = planSeriesMerge([swim, legs, push], 'Gym', 4)
+    expect(planSeriesMerge([push, legs, swim], 'Gym', 4)).toEqual(plan)
+    expect(plan.target.slots.map(({ slot, title }) => [slot, title])).toEqual([
+      [4, 'Legs'],
+      [5, 'Swim'],
+    ])
+  })
+
+  it('takes the lower id first when two start on the same day and minute', () => {
+    const later = source({ id: PULL, dayVariants: [{ weekday: MONDAY, startMinutes: NOON }] })
+    expect(planSeriesMerge([later, push], 'Gym').baseId).toBe(PUSH)
+    expect(planSeriesMerge([push, later], 'Gym').baseId).toBe(PUSH)
+  })
+
+  it('leaves the weekdays off an extra time that runs every day of the week it makes', () => {
+    const { target } = planSeriesMerge([push, source({ id: LEGS, startMinutes: NOON })], 'Gym')
+    expect(target.slots).toEqual([
+      { slot: 1, startMinutes: NOON, durationMin: 45, title: 'Gym - push' },
+    ])
+  })
+
+  it('carries a series’ own extra times, renumbered, with their variants', () => {
+    const twice = source({
+      id: LEGS,
+      title: 'Legs',
+      weekdays: [WEDNESDAY, FRIDAY],
+      slots: [{ slot: 5, startMinutes: 18 * 60, durationMin: 20, weekdays: [FRIDAY] }],
+      dayVariants: [{ weekday: FRIDAY, slot: 5, title: 'Late legs', startMinutes: 19 * 60 }],
+    })
+    const { target, slots } = planSeriesMerge([push, twice], 'Gym')
+    expect(target.slots).toEqual([
+      { slot: 1, startMinutes: 18 * 60, durationMin: 20, title: 'Legs', weekdays: [FRIDAY] },
+    ])
+    expect(target.dayVariants).toContainEqual({
+      weekday: FRIDAY,
+      slot: 1,
+      title: 'Late legs',
+      startMinutes: 19 * 60,
+    })
+    expect(slots).toEqual([{ sourceId: LEGS, ownSlot: 5, slot: 1, baseDays: [] }])
+  })
+
+  it('counts every session toward the weekly target', () => {
+    const tracked = source({ tracked: true, weeklyTarget: 2 })
+    const twice = { ...legs, slots: [{ slot: 1, startMinutes: 18 * 60, durationMin: 20 }] }
+    expect(planSeriesMerge([tracked, twice], 'Gym').target.weeklyTarget).toBe(6)
+  })
+
+  it('says which time of the merged series an event of a source is for', () => {
+    const { slots } = planSeriesMerge([legs, push], 'Gym', 3)
+    const at = (sourceId: string, slot: number, weekday: number): number =>
+      mergedSlotFor(slots, { sourceId, slot, weekday })
+    expect(at(LEGS, 0, MONDAY)).toBe(3)
+    expect(at(LEGS, 0, TUESDAY)).toBe(0)
+    expect(at(PUSH, 0, MONDAY)).toBe(0)
+    // Moved by hand onto a day its series does not run: still not the own time.
+    expect(at(LEGS, 0, FRIDAY)).toBe(3)
+    // Kept from a time since removed: the number stays.
+    expect(at(LEGS, 2, MONDAY)).toBe(2)
   })
 })
 
@@ -403,7 +559,7 @@ describe('planMergeUndo', () => {
     [MONDAY, PUSH],
     [WEDNESDAY, PULL],
   ])
-  const options = { now: NOW, timeZone: 'Europe/Berlin', owners, fallback: PUSH }
+  const options = { now: NOW, timeZone: 'Europe/Berlin', owners, slots: [], fallback: PUSH }
   // 2026-03-04 is a Wednesday, 2026-03-09 a Monday, both in Berlin.
   const wednesdayLater = new Date('2026-03-04T17:00:00.000Z')
   const mondayLater = new Date('2026-03-09T06:00:00.000Z')
@@ -412,7 +568,13 @@ describe('planMergeUndo', () => {
   it('reads a series with no zone in UTC', () => {
     // 23:30 UTC on Monday 2026-03-09 is already Tuesday in Berlin.
     const lateMonday = new Date('2026-03-09T23:30:00.000Z')
-    const kept = { id: 'k1', startAt: lateMonday, status: 'completed' as const, checkedIn: false }
+    const kept = {
+      id: 'k1',
+      startAt: lateMonday,
+      status: 'completed' as const,
+      checkedIn: false,
+      seriesSlot: 0,
+    }
     const tuesdays = new Map([...owners, [TUESDAY, LEGS]])
     expect(
       planMergeUndo([{ ...kept, record: null }], { ...options, owners: tuesdays, timeZone: null })
@@ -423,6 +585,21 @@ describe('planMergeUndo', () => {
     ).toEqual(new Map([[LEGS, ['k1']]]))
   })
 
+  it('hands a kept event of an extra time to the series that time came from', () => {
+    const kept = { startAt: mondayLater, status: 'completed' as const, checkedIn: false }
+    const slots = [{ sourceId: LEGS, ownSlot: 0, slot: 1, baseDays: [] }]
+    const events = [
+      { ...kept, id: 'k1', seriesSlot: 1, record: null },
+      { ...kept, id: 'k0', seriesSlot: 0, record: null },
+    ]
+    expect(planMergeUndo(events, { ...options, slots }).moves).toEqual(
+      new Map([
+        [LEGS, ['k1']],
+        [PUSH, ['k0']],
+      ]),
+    )
+  })
+
   it('moves every moved event back, whatever happened to it since', () => {
     const plan = planMergeUndo(
       [
@@ -431,6 +608,7 @@ describe('planMergeUndo', () => {
           startAt: mondayLater,
           status: 'pending',
           checkedIn: false,
+          seriesSlot: 0,
           record: { kind: 'reparented', fromSeriesId: PUSH },
         },
         {
@@ -438,6 +616,7 @@ describe('planMergeUndo', () => {
           startAt: wednesdayLater,
           status: 'completed',
           checkedIn: true,
+          seriesSlot: 0,
           record: { kind: 'reparented', fromSeriesId: PULL },
         },
       ],
@@ -460,6 +639,7 @@ describe('planMergeUndo', () => {
           startAt: wednesdayLater,
           status: 'pending',
           checkedIn: false,
+          seriesSlot: 0,
           record: { kind: 'inserted', fromSeriesId: PULL },
         },
         {
@@ -467,17 +647,47 @@ describe('planMergeUndo', () => {
           startAt: wednesdayLater,
           status: 'completed',
           checkedIn: false,
+          seriesSlot: 0,
           record: { kind: 'inserted', fromSeriesId: PULL },
         },
-        { id: 's1', startAt: mondayLater, status: 'pending', checkedIn: false, record: null },
-        { id: 's2', startAt: mondayLater, status: 'pending', checkedIn: true, record: null },
-        { id: 's3', startAt: mondayBefore, status: 'pending', checkedIn: false, record: null },
-        { id: 's4', startAt: null, status: 'pending', checkedIn: false, record: null },
+        {
+          id: 's1',
+          startAt: mondayLater,
+          status: 'pending',
+          checkedIn: false,
+          seriesSlot: 0,
+          record: null,
+        },
+        {
+          id: 's2',
+          startAt: mondayLater,
+          status: 'pending',
+          checkedIn: true,
+          seriesSlot: 0,
+          record: null,
+        },
+        {
+          id: 's3',
+          startAt: mondayBefore,
+          status: 'pending',
+          checkedIn: false,
+          seriesSlot: 0,
+          record: null,
+        },
+        {
+          id: 's4',
+          startAt: null,
+          status: 'pending',
+          checkedIn: false,
+          seriesSlot: 0,
+          record: null,
+        },
         {
           id: 's5',
           startAt: new Date('2026-03-06T08:00:00.000Z'),
           status: 'completed',
           checkedIn: false,
+          seriesSlot: 0,
           record: null,
         },
         {
@@ -485,6 +695,7 @@ describe('planMergeUndo', () => {
           startAt: mondayBefore,
           status: 'pending',
           checkedIn: false,
+          seriesSlot: 0,
           record: { kind: 'reparented', fromSeriesId: null },
         },
       ],

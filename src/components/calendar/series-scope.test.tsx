@@ -9,7 +9,8 @@ import { useSeriesScope, type SeriesScope, type SeriesScopeContext } from './ser
 // change is for "This event" or "All in series". `ask` resolves 'one', 'all',
 // or null for any other close (Cancel, Escape, a newer question, unmount).
 // cybond-specs#46: a series with per-day variants also offers "Every <Weekday>"
-// (the occurrence's weekday, named by the caller), which resolves 'day'.
+// (the occurrence's weekday and its time that day, named by the caller), which
+// resolves 'day'.
 
 afterEach(cleanup)
 
@@ -140,20 +141,24 @@ describe('useSeriesScope', () => {
   describe('on a series with per-day variants', () => {
     it('offers "Every <Weekday>" between the two, and it resolves "day"', async () => {
       const user = userEvent.setup()
-      const { results } = setup({ title: 'Run', action: 'move', weekday: 'Monday' })
+      const { results } = setup({
+        title: 'Run',
+        action: 'move',
+        weekday: { name: 'Monday', time: '07:00' },
+      })
       await user.click(screen.getByRole('button', { name: 'ask' }))
 
       const dialog = await screen.findByRole('alertdialog')
       expect(dialog).toHaveAccessibleDescription(
-        'Move only this "Run", this one and every upcoming one on a Monday, or this one and every upcoming one in its series?',
+        'Move only this "Run", this one and every upcoming one on a Monday at 07:00, or this one and every upcoming one in its series?',
       )
       expect(
         within(dialog)
           .getAllByRole('button')
           .map((b) => b.textContent),
-      ).toEqual(['Cancel', 'This event', 'Every Monday', 'All in series'])
-      expect(screen.getByRole('button', { name: 'Every Monday' })).toHaveClass('h-11')
-      await user.click(screen.getByRole('button', { name: 'Every Monday' }))
+      ).toEqual(['Cancel', 'This event', 'Every Monday, 07:00', 'All in series'])
+      expect(screen.getByRole('button', { name: 'Every Monday, 07:00' })).toHaveClass('h-11')
+      await user.click(screen.getByRole('button', { name: 'Every Monday, 07:00' }))
 
       await waitFor(() => expect(results).toEqual(['day']))
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
@@ -161,11 +166,15 @@ describe('useSeriesScope', () => {
 
     it('asks about an edit for the weekday too', async () => {
       const user = userEvent.setup()
-      const { results } = setup({ title: 'Run', action: 'edit', weekday: 'Thursday' })
+      const { results } = setup({
+        title: 'Run',
+        action: 'edit',
+        weekday: { name: 'Thursday', time: '6:30 PM' },
+      })
       await user.click(screen.getByRole('button', { name: 'ask' }))
 
       expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
-        'Save the changes to only this "Run", to this one and every upcoming one on a Thursday, or to this one and every upcoming one in its series?',
+        'Save the changes to only this "Run", to this one and every upcoming one on a Thursday at 6:30 PM, or to this one and every upcoming one in its series?',
       )
       await user.click(screen.getByRole('button', { name: 'All in series' }))
       await waitFor(() => expect(results).toEqual(['all']))
@@ -173,7 +182,7 @@ describe('useSeriesScope', () => {
 
     it('has no axe violations while open', async () => {
       const user = userEvent.setup()
-      setup({ title: 'Run', action: 'edit', weekday: 'Monday' })
+      setup({ title: 'Run', action: 'edit', weekday: { name: 'Monday', time: '07:00' } })
       await user.click(screen.getByRole('button', { name: 'ask' }))
       await screen.findByRole('alertdialog')
       expect(
@@ -219,7 +228,12 @@ describe('useSeriesScope', () => {
 
   it('says it beside the "Every <Weekday>" choice too', async () => {
     const user = userEvent.setup()
-    setup({ title: 'Run', action: 'edit', weekday: 'Monday', loosens: true })
+    setup({
+      title: 'Run',
+      action: 'edit',
+      weekday: { name: 'Monday', time: '07:00' },
+      loosens: true,
+    })
     await user.click(screen.getByRole('button', { name: 'ask' }))
 
     expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(

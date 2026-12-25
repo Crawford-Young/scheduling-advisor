@@ -16,6 +16,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { fixedSessionInTheWay } from '@/lib/refusals'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 
 // ── shared mock functions ──────────────────────────────────────────────────
@@ -3760,7 +3761,7 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
       href: '/events?edit=series-1',
       hasVariants: false,
       timeZone: 'UTC',
-      ruleDays: [1, 2, 3, 4, 5],
+      times: [],
       sharing: SHARING,
     },
   }
@@ -3811,7 +3812,7 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
         href: '/events?edit=series-2',
         hasVariants: false,
         timeZone: 'UTC',
-        ruleDays: [0, 6],
+        times: [],
         sharing: SHARING,
       },
     })
@@ -3873,7 +3874,7 @@ describe('CalendarClient — the sharing an edit sends', () => {
       href: '/events?edit=series-1',
       hasVariants: true,
       timeZone: 'UTC',
-      ruleDays: [0, 1, 2, 3, 4, 5, 6],
+      times: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, slot: 0, startMinutes: 540 })),
       sharing: { ...RESHARED, details: [] },
     },
   }
@@ -4080,9 +4081,9 @@ describe('CalendarClient — the sharing an edit sends', () => {
     })
 
     // A weekday holds a title but no sharing, so the choice is there only when none is sent.
-    it('"Every Tuesday" is offered for a new title, and sends it with no sharing', async () => {
+    it('"Every Tuesday, 9:00 AM" is offered for a new title, and sends it with no sharing', async () => {
       const user = await saveOver(SESSION, { title: 'Long run' })
-      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
       await waitFor(() =>
         expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
@@ -4721,7 +4722,11 @@ describe('CalendarClient — This event / All in series', () => {
         href: '/events?edit=series-1',
         hasVariants: false,
         timeZone: 'UTC',
-        ruleDays: [0, 1, 2, 3, 4, 5, 6],
+        times: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          slot: 0,
+          startMinutes: 540,
+        })),
       }
       render(
         <CalendarClient
@@ -4890,7 +4895,10 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     href: '/events?edit=series-1',
     hasVariants: true,
     timeZone: 'UTC',
-    ruleDays: [2, 4],
+    times: [
+      { weekday: 2, slot: 0, startMinutes: 540 },
+      { weekday: 4, slot: 0, startMinutes: 540 },
+    ],
     sharing: {
       visibility: 'private',
       locationVisible: false,
@@ -4904,15 +4912,16 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
   }
 
   const MOVE_DAY_QUESTION =
-    'Move only this "Test event", this one and every upcoming one on a Tuesday, or this one and every upcoming one in its series?'
+    'Move only this "Test event", this one and every upcoming one on a Tuesday at 9:00 AM, or this one and every upcoming one in its series?'
   const EDIT_DAY_QUESTION =
-    'Save the changes to only this "Test event", to this one and every upcoming one on a Tuesday, or to this one and every upcoming one in its series?'
+    'Save the changes to only this "Test event", to this one and every upcoming one on a Tuesday at 9:00 AM, or to this one and every upcoming one in its series?'
   const EDIT_QUESTION =
     'Save the changes to only this "Test event", or to this one and every upcoming one in its series?'
 
   function renderSeries(
     seriesInfo: Readonly<Record<string, SeriesPatternLink>>,
     events: React.ComponentProps<typeof CalendarClient>['events'] = SERIES_EVENTS,
+    use24h = false,
   ): void {
     render(
       <CalendarClient
@@ -4921,7 +4930,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
         wakeHour={9}
         sleepHour={17}
         dayWindows={DAY_WINDOWS}
-        use24h={false}
+        use24h={use24h}
         defaultVisibility="busy"
         seriesInfo={seriesInfo}
       />,
@@ -4945,8 +4954,8 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     expect(await screen.findByText(MOVE_DAY_QUESTION)).toBeInTheDocument()
-    expect(choices()).toEqual(['Cancel', 'This event', 'Every Tuesday', 'All in series'])
-    await user.click(screen.getByRole('button', { name: 'Every Tuesday' }))
+    expect(choices()).toEqual(['Cancel', 'This event', 'Every Tuesday, 9:00 AM', 'All in series'])
+    await user.click(screen.getByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({
@@ -4997,13 +5006,54 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   it('keeps the two choices when the series has no variants', async () => {
     const user = userEvent.setup()
-    renderSeries(WITHOUT_VARIANTS)
+    renderSeries(WITHOUT_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     await screen.findByText(
       'Move only this "Test event", or this one and every upcoming one in its series?',
     )
     expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  describe('on a series with several times a day', () => {
+    // 9:00 and 18:00 on Tuesdays, 18:00 alone moved to 18:30; no other variant.
+    const TWICE: SeriesPatternLink = {
+      ...TUE_THU,
+      hasVariants: false,
+      times: [
+        { weekday: 2, slot: 0, startMinutes: 540 },
+        { weekday: 2, slot: 3, startMinutes: 1110 },
+        { weekday: 4, slot: 0, startMinutes: 540 },
+      ],
+    }
+
+    function atSlot(seriesSlot: number): typeof TIMED_EVENTS {
+      return TIMED_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, seriesSlot } : e))
+    }
+
+    it("offers the weekday with no variant too, at the edited event's own time", async () => {
+      const user = userEvent.setup()
+      renderSeries({ 'series-1': TWICE }, atSlot(3))
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByRole('alertdialog')
+      expect(choices()).toEqual(['Cancel', 'This event', 'Every Tuesday, 6:30 PM', 'All in series'])
+    })
+
+    it('leaves the weekday out for an event of a time the series no longer has', async () => {
+      const user = userEvent.setup()
+      renderSeries({ 'series-1': TWICE }, atSlot(2))
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByRole('alertdialog')
+      expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+    })
+
+    it('names the time on the 24-hour clock when asked', async () => {
+      const user = userEvent.setup()
+      renderSeries({ 'series-1': TWICE }, atSlot(0), true)
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByRole('alertdialog')
+      expect(choices()).toContain('Every Tuesday, 09:00')
+    })
   })
 
   it('"This event" and "All in series" still save as before', async () => {
@@ -5041,7 +5091,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
     expect(await screen.findByText(EDIT_DAY_QUESTION)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Every Tuesday' }))
+    await user.click(screen.getByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
@@ -5060,7 +5110,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-retimed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({
@@ -5094,7 +5144,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     rerender(client(true))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-retimed-unfixed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({
@@ -5149,13 +5199,14 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     SERIES_FIXED,
     FIXED_EVENT_ERROR,
     SERIES_EDIT_FAILED,
+    fixedSessionInTheWay('Tue, Jan 6, 9:00 AM'),
   ])('toasts the weekday refusal "%s" as it is', async (refusal) => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: refusal })
     const user = userEvent.setup()
     renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(refusal))
     expect(toastErrorMock).toHaveBeenCalledTimes(1)
@@ -5169,7 +5220,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await expectStaleNotice()
   })
@@ -5181,7 +5232,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await expectStaleNotice()
     const dialog = await findKeptDraft('edit')
@@ -5195,7 +5246,14 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   const EDITED_REFUSAL = {
     error: EDITED_PLANS_ERROR,
-    editedPlans: [{ id: 'evt-9', title: 'Core', date: '2026-01-13' }],
+    editedPlans: [
+      {
+        id: 'evt-9',
+        title: 'Core',
+        date: '2026-01-13',
+        startAt: new Date(2026, 0, 13, 18, 30).toISOString(),
+      },
+    ],
   }
 
   async function renameEveryTuesday(): Promise<ReturnType<typeof userEvent.setup>> {
@@ -5204,10 +5262,20 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     renderSeries(WITH_VARIANTS)
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
-    expect(await screen.findByText('Core, Tue, Jan 13')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+    expect(await screen.findByText('Core, Tue, Jan 13, 6:30 PM')).toBeInTheDocument()
     return user
   }
+
+  it('names the sessions on the 24-hour clock when asked', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS, true)
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 09:00' }))
+
+    expect(await screen.findByText('Core, Tue, Jan 13, 18:30')).toBeInTheDocument()
+  })
 
   it('saves "Every Tuesday" again with the sessions the person agreed to lose', async () => {
     const user = await renameEveryTuesday()
@@ -5241,7 +5309,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       renderSeries(WITH_VARIANTS, TIMED_EVENTS)
       const dragged = screen.getByRole('button', { name: 'trigger-move' })
       await user.click(dragged)
-      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
       await screen.findByText('Edited plans would be lost')
       await user.click(screen.getByRole('button', { name: answer }))
@@ -5255,7 +5323,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     const user = userEvent.setup()
     renderSeries(WITH_VARIANTS, TIMED_EVENTS)
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await user.click(await screen.findByRole('button', { name: 'Cancel' }))
 
@@ -5271,7 +5339,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith('Could not save event — calendar restored'),
@@ -5300,7 +5368,16 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       else process.env['TZ'] = ORIGINAL_TZ
     })
 
-    const IN_TOKYO = { 'series-1': { ...TUE_THU, timeZone: 'Asia/Tokyo', ruleDays: [2, 3, 4] } }
+    const IN_TOKYO = {
+      'series-1': {
+        ...TUE_THU,
+        timeZone: 'Asia/Tokyo',
+        times: [
+          { weekday: 2, slot: 0, startMinutes: 540 },
+          { weekday: 3, slot: 0, startMinutes: 300 },
+        ],
+      },
+    }
     // Tue 6 Jan 20:00Z: Tuesday noon in Los Angeles, Wednesday 05:00 in Tokyo.
     const LATE_TUESDAY = timedAt('2026-01-06T20:00:00.000Z', '2026-01-06T21:00:00.000Z')
 
@@ -5310,8 +5387,13 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
       await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
       await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
-      expect(await screen.findByText(editDayQuestion('Wednesday'))).toBeInTheDocument()
-      expect(choices()).toEqual(['Cancel', 'This event', 'Every Wednesday', 'All in series'])
+      expect(await screen.findByText(editDayQuestion('Wednesday at 5:00 AM'))).toBeInTheDocument()
+      expect(choices()).toEqual([
+        'Cancel',
+        'This event',
+        'Every Wednesday, 5:00 AM',
+        'All in series',
+      ])
     })
 
     // The drop at Tue 09:00Z stays on Tuesday in Los Angeles but leaves
@@ -5334,7 +5416,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       renderSeries(WITH_VARIANTS, timedAt('2026-01-06T07:00:00.000Z', '2026-01-06T08:00:00.000Z'))
 
       await user.click(screen.getByRole('button', { name: 'trigger-move' }))
-      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
       await waitFor(() =>
         expect(updateSeriesDayMock).toHaveBeenCalledWith({
           eventId: 'evt-1',

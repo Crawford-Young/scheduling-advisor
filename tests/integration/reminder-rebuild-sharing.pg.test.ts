@@ -32,6 +32,7 @@ import {
   seriesMerges,
   users,
 } from '@/db/schema'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
 import { mergeSeriesFor, undoSeriesMergeFor } from '@/server/core/series-merge'
@@ -58,7 +59,7 @@ const WEDNESDAY = 3
 const BATCH = 'update "event_series"'
 /** The read that finds the row a planned one is written over (`keepRemindedRows`). */
 const REMINDED_READ =
-  'select "id", "series_id", "start_at", "remind_minutes_before" from "events" where'
+  'select "id", "series_id", "start_at", "remind_minutes_before", "series_slot", "title" from "events" where'
 
 type EventRow = typeof events.$inferSelect
 type HandSet = Partial<typeof events.$inferInsert>
@@ -293,7 +294,7 @@ describe('a change that lands between the edit’s reads and its batch', () => {
     const ran = justBefore(BATCH, () => setByHand(id, { visibility: 'private' }))
 
     expect(await updateSeriesFor(OWNER, { id: seriesId, durationMin: LONGER_MIN })).toEqual({
-      error: expect.stringContaining('Save again to retry'),
+      error: SERIES_CHANGED,
     })
 
     expect(ran()).toBe(true)
@@ -329,7 +330,7 @@ describe('a change that lands between the edit’s reads and its batch', () => {
 
     expect(
       await updateSeriesFor(OWNER, { id: seriesId, weekdays: [TUESDAY], durationMin: LONGER_MIN }),
-    ).toEqual({ error: expect.stringContaining('Save again to retry') })
+    ).toEqual({ error: SERIES_CHANGED })
 
     expect(ran()).toBe(true)
     expect(await rowAt(seriesId)).toMatchObject({ id, ...moved })

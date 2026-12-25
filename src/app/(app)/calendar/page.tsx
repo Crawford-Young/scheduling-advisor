@@ -199,6 +199,7 @@ export default async function CalendarPage({
     ])
   const seriesInfo = buildSeriesLinks(
     series.map((s) => ({ ...s, details: parseStoredDetails(s.details, 'series') })),
+    { use24h: prefs?.use24h ?? false },
   )
   const dayEventIds = new Set(promptDay?.reflection.events.map((e) => e.id))
   // The card's clock reads every answerable event of the day, grid or not: an
@@ -241,6 +242,7 @@ export default async function CalendarPage({
       fixed: e.fixed,
       // A series occurrence asks "This event / All in series" (cybond-specs#26).
       seriesId: e.seriesId,
+      seriesSlot: e.seriesSlot,
       visibility: e.visibility,
       locationVisible: e.locationVisible,
       descriptionVisible: e.descriptionVisible,

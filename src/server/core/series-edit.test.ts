@@ -33,11 +33,13 @@ vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit })
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate, batch: mockBatch } }))
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
     userId: 'events.userId',
     seriesId: 'events.seriesId',
+    seriesSlot: 'events.seriesSlot',
     status: 'events.status',
     startAt: 'events.startAt',
     fixed: 'events.fixed',
@@ -57,8 +59,21 @@ vi.mock('@/db/schema', () => ({
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
+    slots: 'eventSeries.slots',
   },
 }))
+// Its own tests and the SQL suites hold what the two statements say. Here, where
+// a save sends them, each stands for itself in the batch.
+const TITLES_STOOD = vi.hoisted(() => ({ op: 'titlesStood' }))
+const TITLES_TIGHTENED = vi.hoisted(() => ({ op: 'titlesTightened' }))
+const mockTitleSharing = vi.hoisted(() =>
+  vi.fn(() => ({ before: [TITLES_STOOD], after: [TITLES_TIGHTENED] })),
+)
+vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/core/title-sharing')>()),
+  titleSharing: mockTitleSharing,
+}))
+
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
@@ -115,7 +130,7 @@ describe('updateSeriesOccurrencesFor', () => {
           fixed: false,
         },
       ])
-      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [] }])
+      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [] }])
     mockUpdateReturning
       .mockResolvedValueOnce([{ id: EVENT_ID }, { id: 'later' }])
       .mockResolvedValueOnce([{ id: SERIES_ID }])
@@ -159,7 +174,9 @@ describe('updateSeriesOccurrencesFor', () => {
           details,
         },
       ])
-      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [], details }])
+      .mockResolvedValueOnce([
+        { freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [], details },
+      ])
     mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
 
     await updateSeriesOccurrencesFor(USER_B, {
@@ -201,7 +218,13 @@ describe('updateSeriesOccurrencesFor', () => {
         },
       ])
       .mockResolvedValueOnce([
-        { freq: 'weekly', timeZone: 'UTC', dayVariants: [], mergedIntoId: 'merged-series' },
+        {
+          freq: 'weekly',
+          timeZone: 'UTC',
+          dayVariants: [],
+          slots: [],
+          mergedIntoId: 'merged-series',
+        },
       ])
 
     const result = await updateSeriesOccurrencesFor(USER_B, {
@@ -242,7 +265,7 @@ describe('updateSeriesOccurrencesFor and the series the page showed (cybond-spec
     allDay: false,
     fixed: false,
   }
-  const SERIES = { freq: 'weekly', timeZone: 'UTC', dayVariants: [] }
+  const SERIES = { freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [] }
   const RENAME = { eventId: EVENT_ID, fields: { title: 'Renamed' } }
   /** The time as it stands: nothing of the series changes, so the occurrences go alone. */
   const SAME_TIME = {
@@ -404,6 +427,7 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
         timeZone: 'UTC',
         until: null,
         dayVariants: [],
+        slots: [],
       },
     ])
   }
@@ -423,6 +447,7 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       { op: 'eq', col: 'eventSeries.timeZone', val: 'UTC' },
       { op: 'sql' },
       { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+      { op: 'eq', col: 'eventSeries.slots', val: [] },
     ],
   }
 
@@ -498,16 +523,20 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     const [occurrences, seriesRow] = mockReturningResults()
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const sent = mockBatch.mock.calls[0]![0]
-    expect(sent).toHaveLength(4)
+    expect(sent).toHaveLength(6)
     expect(sent[0]).toBe(seriesRow)
     // The commit point (#851), before any occurrence write: it reads the
     // series row by id and owner, and fails the batch when another wrote it.
     expect(sent[1]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
     expect(mockSelect).toHaveBeenLastCalledWith({ held: { op: 'sql' } })
-    expect(sent[2]).toBe(occurrences)
+    // A new title: how the sessions stood is kept before the first occurrence
+    // write, and what takes the title is held to it after the last one.
+    expect(sent[2]).toBe(TITLES_STOOD)
+    expect(sent[3]).toBe(occurrences)
+    expect(sent[4]).toBe(TITLES_TIGHTENED)
     // The second commit point, after the last event write: it fails the batch
     // when a row fixed or unfixed meanwhile parted the two UPDATEs' answers.
-    expect(sent[3]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
+    expect(sent[5]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
     expect(mockSelect).toHaveBeenCalledWith({ alike: { op: 'sql' } })
   })
 

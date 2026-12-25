@@ -12,6 +12,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, events, eventSeries } from '@/db/schema'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import type { Sharing } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
@@ -472,7 +473,7 @@ describe('a session kept when it was read, and removed by the save', () => {
     })
 
     expect(await updateSeriesFor(OWNER, { id: seriesId, startMinutes: NEW_START_MINUTES })).toEqual(
-      { error: expect.stringContaining('Save again to retry') },
+      { error: SERIES_CHANGED },
     )
 
     expect(ran()).toBe(true)

@@ -41,6 +41,7 @@ function renderFields(over: Partial<React.ComponentProps<typeof PerDayFields>> =
       baseStartMinutes={6 * 60}
       baseDurationMin={30}
       ruleDays={[MON, WED]}
+      slots={[]}
       showTime
       timeDisabled={false}
       use24h
@@ -287,5 +288,17 @@ describe('withSeededTimes', () => {
       { weekday: MON, title: 'Hills', startMinutes: 7 * 60 + 15, durationMin: 45 },
       { weekday: WED, durationMin: 20, description: 'easy' },
     ])
+  })
+
+  it("keeps a weekday's times apart, and brings back the fields of a removed one", () => {
+    const own = { weekday: MON, title: 'Hills', startMinutes: 540 }
+    const second = { weekday: MON, slot: 1, startMinutes: 1080 }
+    const removed = { weekday: MON, slot: 2, title: 'Night', startMinutes: 1200 }
+    expect(
+      withSeededTimes(
+        [own, { ...second, startMinutes: 1000 }],
+        [{ ...own, startMinutes: 420 }, second, removed],
+      ),
+    ).toEqual([{ ...own, startMinutes: 420 }, second, removed])
   })
 })

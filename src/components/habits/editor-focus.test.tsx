@@ -47,6 +47,7 @@ const RUN: SeriesActionsRow = {
   imported: false,
   usesGear: false,
   dayVariants: [],
+  slots: [],
 }
 
 function SeriesRow(): React.JSX.Element {

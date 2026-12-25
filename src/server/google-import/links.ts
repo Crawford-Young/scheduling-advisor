@@ -17,6 +17,28 @@ import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
 const masterLinks = alias(googleEventLinks, 'master_links')
 
 /**
+ * Whether Google's import still writes this series (an `active` `series` link
+ * names it, the test behind the dialog's `imported`): it writes its one rule
+ * back on every sync, so the series takes no extra time a day
+ * (cybond-specs#58). A released series is the person's own again.
+ */
+export async function isImportedSeries(userId: string, seriesId: string): Promise<boolean> {
+  const [link] = await db
+    .select({ seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(
+      and(
+        eq(googleEventLinks.userId, userId),
+        eq(googleEventLinks.seriesId, seriesId),
+        eq(googleEventLinks.kind, 'series'),
+        eq(googleEventLinks.state, 'active'),
+      ),
+    )
+    .limit(1)
+  return link !== undefined
+}
+
+/**
  * The events and series of `userId` that an import link points at. It returns
  * the person's own row ids, each series' `fixed` and one boolean per event
  * only: never a Google id, a calendar id or an etag. Each target is joined on

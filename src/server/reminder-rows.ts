@@ -2,6 +2,8 @@ import { and, asc, inArray, type SQL } from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events } from '@/db/schema'
+import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import { sessionAtStart } from '@/lib/series-match'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 
 // A plain server-only module, never 'use server' and never client-reachable:
@@ -13,6 +15,8 @@ export type PlannedRow = typeof events.$inferInsert
 /** The stored row a planned one is written over. */
 export interface KeptRow {
   readonly id: string
+  /** The title it had when looked up. */
+  readonly title: string
   readonly row: PlannedRow
 }
 
@@ -43,10 +47,14 @@ function mayBeReminded(row: PlannedRow, now: Date): boolean {
 /**
  * Which planned rows a rebuild writes over the stored row it would have removed,
  * and which it inserts (cybond-specs#5). A series' row at the same start with the
- * same lead keeps its id, and so its `reminder_sent_at`: a reminder already
- * pushed does not go out again, its notification still opens the session, and a
- * send under way can still release its claim by id. The stamp is never read into
- * the plan, so a claim landing before the batch is kept like an earlier one.
+ * same lead stays the same row, matched as the plan pairs them (`sessionAtStart`):
+ * one of the same time of day (`seriesSlot`), else one of a time in
+ * `rebuiltSlots`, which takes the planned one's number, never one of a time the
+ * rebuild leaves alone (cybond-specs#58). It keeps its id, and so its
+ * `reminder_sent_at`: a reminder already pushed does not go out again, its
+ * notification still opens the session, and a send under way can still release
+ * its claim by id. The stamp is never read into the plan, so a claim landing
+ * before the batch is kept like an earlier one.
  *
  * Only rows whose reminder may have gone out are looked up: none, no read.
  * `among` says whose rows. It leaves out a row the caller's own batch moves or
@@ -63,6 +71,7 @@ export async function keepRemindedRows(
   rows: readonly PlannedRow[],
   among: SQL | undefined,
   now: Date,
+  rebuiltSlots: ReadonlySet<number> = new Set(),
 ): Promise<RowSplit> {
   const starts = rows.flatMap((row) =>
     row.startAt && mayBeReminded(row, now) ? [row.startAt] : [],
@@ -74,20 +83,38 @@ export async function keepRemindedRows(
       seriesId: events.seriesId,
       startAt: events.startAt,
       remindMinutesBefore: events.remindMinutesBefore,
+      seriesSlot: events.seriesSlot,
+      title: events.title,
     })
     .from(events)
     .where(and(among, inArray(events.startAt, starts)))
     // Ascending puts the nulls last, so a reminded row comes first.
     .orderBy(asc(events.reminderSentAt))
-  const idBySlot = new Map(stored.toReversed().map((row) => [slotKey(row), row.id]))
+  const taken = new Set<string>()
   const kept: KeptRow[] = []
   const inserts: PlannedRow[] = []
   for (const row of rows) {
     // A row with no lead is never matched: the calendar sync's own (an RDATE, an
     // override) carries the id its link names, so it must be inserted.
-    const id = mayBeReminded(row, now) ? idBySlot.get(slotKey(row)) : undefined
-    if (id === undefined) inserts.push(row)
-    else kept.push({ id, row })
+    const slot = row.seriesSlot ?? BASE_SLOT
+    const startAtMs = row.startAt?.getTime() ?? 0
+    const there = mayBeReminded(row, now)
+      ? stored
+          .filter(
+            (old) =>
+              !taken.has(old.id) &&
+              slotKey(old) === slotKey(row) &&
+              (old.seriesSlot === slot || rebuiltSlots.has(old.seriesSlot)),
+          )
+          .map((old) => ({ id: old.id, slot: old.seriesSlot, startAtMs, title: old.title }))
+      : []
+    const match = sessionAtStart(there, { slot, startAtMs })
+    if (match === undefined) {
+      inserts.push(row)
+      continue
+    }
+    taken.add(match.id)
+    kept.push({ id: match.id, title: match.title, row })
   }
   return { kept, inserts }
 }
@@ -101,7 +128,7 @@ export function rewrittenRow(row: PlannedRow, now: Date): PgUpdateSetSource<type
   return {
     ...row,
     allDay: false,
-    seriesSlot: 0,
+    seriesSlot: row.seriesSlot ?? BASE_SLOT,
     reminderSentAt: rearmedReminderSentAt(events.startAt, row.startAt),
     updatedAt: now,
   }

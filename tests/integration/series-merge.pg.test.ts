@@ -12,7 +12,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: async () => ({ success: true }) } }))
 
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import {
@@ -32,6 +32,7 @@ import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { SERIES_MERGED } from '@/lib/refusals'
 import { VISIBILITY_STRICTNESS } from '@/lib/series-merge'
 import { unlinkSeries } from '@/server/actions/goal-links'
+import { saveDayCheckInFor } from '@/server/core/check-ins'
 import { listSeriesFor } from '@/server/core/reads'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -52,6 +53,7 @@ const STRANGER = '57000000-0000-4000-8000-000000000058'
 const FRIEND = '57000000-0000-4000-8000-000000000059'
 const CAL = 'person@example.com'
 const ZONE = 'Europe/Berlin'
+const SUNDAY = 0
 const MONDAY = 1
 const TUESDAY = 2
 const WEDNESDAY = 3
@@ -259,8 +261,8 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     expect((await seriesRow(pull))!.mergedIntoId).toBeNull()
   })
 
-  it('says why two series on one weekday, or one from Google Calendar, cannot merge', async () => {
-    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+  it('says why two series that start together, or one from Google Calendar, cannot merge', async () => {
+    const push = await seedSeries('Push', { weekdays: [SUNDAY, MONDAY] })
     const pull = await seedSeries('Pull', { weekdays: [MONDAY, FRIDAY] })
     const [linkedRow] = await eventsOf(pull)
     await db.insert(googleEventLinks).values({
@@ -277,11 +279,15 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
 
     expect(preview).toMatchObject({
       data: {
-        refusals: ['“Pull” comes from Google Calendar.', '“Push” and “Pull” both fall on Monday.'],
+        refusals: [
+          '“Pull” comes from Google Calendar.',
+          '“Push” and “Pull” both start at the same time on Monday.',
+        ],
       },
     })
     expect(merge).toEqual({
-      error: '“Pull” comes from Google Calendar. “Push” and “Pull” both fall on Monday.',
+      error:
+        '“Pull” comes from Google Calendar. “Push” and “Pull” both start at the same time on Monday.',
     })
     expect((await seriesRow(push))!.mergedIntoId).toBeNull()
   })
@@ -1208,6 +1214,245 @@ describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
 
     expect(await undoSeriesMergeFor(STRANGER, { mergeId })).toEqual({ error: 'Not found' })
     expect((await seriesRow(push))!.mergedIntoId).toBe(id)
+  })
+})
+
+// cybond-specs#58: a weekday two series share becomes two times of the merged one.
+describe('merging series that share a weekday on Postgres (cybond-specs#58)', () => {
+  /** Every event of the series: its id, start, title and slot, in start order. */
+  async function slotsOf(seriesId: string): Promise<string[]> {
+    const rows = await db
+      .select({
+        id: events.id,
+        startAt: events.startAt,
+        title: events.title,
+        slot: events.seriesSlot,
+      })
+      .from(events)
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+      .orderBy(asc(events.startAt), asc(events.id))
+    return rows.map((row) => `${row.id} ${row.startAt!.toISOString()} ${row.title} #${row.slot}`)
+  }
+
+  /** The same rows by weekday, title and slot, each once. */
+  async function weekOf(seriesId: string): Promise<string[]> {
+    const rows = await db
+      .select({ startAt: events.startAt, title: events.title, slot: events.seriesSlot })
+      .from(events)
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+    return [
+      ...new Set(rows.map((row) => `${row.startAt!.getUTCDay()} ${row.title} #${row.slot}`)),
+    ].sort()
+  }
+
+  const seedShared = async (): Promise<{ push: string; pull: string }> => ({
+    push: await seedSeries('Push', { weekdays: [MONDAY] }),
+    pull: await seedSeries('Pull', { weekdays: [MONDAY, TUESDAY], hour: LATER_HOUR }),
+  })
+
+  it('makes the second one an extra time, and a sweep and a rebuild add no twin', async () => {
+    const { push, pull } = await seedShared()
+    const before = (await eventsOf(push)).length + (await eventsOf(pull)).length
+
+    const { id } = await merged([pull, push])
+
+    const week = [`${MONDAY} Pull #1`, `${MONDAY} Push #0`, `${TUESDAY} Pull #0`]
+    expect(await weekOf(id)).toEqual(week)
+    expect((await seriesRow(id))!.slots).toEqual([
+      {
+        slot: 1,
+        startMinutes: LATER_HOUR * MINUTES_PER_HOUR,
+        durationMin: DURATION_MIN,
+        title: 'Pull',
+        weekdays: [MONDAY],
+      },
+    ])
+    await generateEvents(OWNER)
+    expect(await eventsOf(id)).toHaveLength(before)
+    // The merged series' own rule makes the same week again.
+    expect(await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })).toHaveProperty('data')
+    expect(await weekOf(id)).toEqual(week)
+    expect(await eventsOf(id)).toHaveLength(before)
+  })
+
+  it('gives every event its own slot back on Undo, and the sources as they were', async () => {
+    const { push, pull } = await seedShared()
+    const before = {
+      push: await slotsOf(push),
+      pull: await slotsOf(pull),
+      slots: (await seriesRow(pull))!.slots,
+    }
+    const { id, mergeId } = await merged([push, pull])
+    // One done since: it still goes back to its own series, at its own time.
+    const [done] = (await eventsOf(id)).filter((row) => row.title === 'Pull')
+    await db.update(events).set({ status: 'completed' }).where(eq(events.id, done!.id))
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+
+    expect(await slotsOf(push)).toEqual(before.push)
+    expect(await slotsOf(pull)).toEqual(before.pull)
+    expect((await seriesRow(pull))!.slots).toEqual(before.slots)
+    await generateEvents(OWNER)
+    expect(await slotsOf(pull)).toEqual(before.pull)
+  })
+
+  it('merges a series that has extra times, and never takes a kept number for a new one', async () => {
+    const { push, pull } = await seedShared()
+    const noon = { startMinutes: 12 * MINUTES_PER_HOUR, durationMin: DURATION_MIN }
+    const evening = { startMinutes: 21 * MINUTES_PER_HOUR, durationMin: DURATION_MIN }
+    const atNoon = [{ slot: 1, ...noon, title: 'Noon' }]
+    await updateSeriesFor(OWNER, { id: push, slots: atNoon, expectedSlots: [] })
+    // A fixed event of a time since removed keeps its number, 1.
+    const [kept] = (await eventsOf(push)).filter((row) => row.title === 'Noon')
+    await db.update(events).set({ fixed: true }).where(eq(events.id, kept!.id))
+    await updateSeriesFor(OWNER, {
+      id: push,
+      slots: [{ slot: 2, ...evening, title: 'Evening' }],
+      expectedSlots: atNoon,
+    })
+    const before = { push: await slotsOf(push), pull: await slotsOf(pull) }
+
+    const { id, mergeId } = await merged([push, pull])
+
+    expect(await weekOf(id)).toEqual([
+      `${MONDAY} Evening #3`,
+      `${MONDAY} Noon #1`,
+      `${MONDAY} Pull #4`,
+      `${MONDAY} Push #0`,
+      `${TUESDAY} Pull #0`,
+    ])
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+    expect(await slotsOf(push)).toEqual(before.push)
+    expect(await slotsOf(pull)).toEqual(before.pull)
+  })
+
+  it('catches an extra time up at its own number', async () => {
+    const { push, pull } = await seedShared()
+    const rows = (await eventsOf(pull)).length
+    const mark = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
+    await db.delete(events).where(and(eq(events.seriesId, pull), gt(events.startAt, mark)))
+    await db.update(eventSeries).set({ generatedThrough: mark }).where(eq(eventSeries.id, pull))
+
+    const { id } = await merged([push, pull])
+
+    expect(await weekOf(id)).toEqual([
+      `${MONDAY} Pull #1`,
+      `${MONDAY} Push #0`,
+      `${TUESDAY} Pull #0`,
+    ])
+    expect((await eventsOf(id)).filter((row) => row.title === 'Pull')).toHaveLength(rows)
+  })
+
+  describe('with check-ins on both times of a day', () => {
+    const EVENING_HOUR = 21
+    const evening = {
+      slot: 1,
+      startMinutes: EVENING_HOUR * MINUTES_PER_HOUR,
+      durationMin: DURATION_MIN,
+      title: 'Evening',
+    }
+
+    /** Push on Mondays at two times and Pull on Mondays between them, the first of each checked in. */
+    async function seedCheckedIn(): Promise<{ push: string; pull: string }> {
+      const { push, pull } = await seedShared()
+      expect(
+        await updateSeriesFor(OWNER, { id: push, slots: [evening], expectedSlots: [] }),
+      ).toHaveProperty('data')
+      const rows = [...(await eventsOf(push)), ...(await eventsOf(pull))]
+      for (const title of ['Push', 'Evening', 'Pull']) {
+        await checkIn(rows.find((row) => row.title === title)!.id)
+      }
+      return { push, pull }
+    }
+
+    async function checkIn(eventId: string): Promise<void> {
+      const answer = { entries: [{ eventId, answer: 'did' }] }
+      expect(await saveDayCheckInFor(OWNER, answer)).not.toHaveProperty('error')
+    }
+
+    /** Every session of the owner, whichever series holds it, by its start and title. */
+    async function sessions(): Promise<string[]> {
+      const rows = await db
+        .select({ startAt: events.startAt, title: events.title })
+        .from(events)
+        .where(eq(events.userId, OWNER))
+      return rows.map((row) => `${row.startAt!.toISOString()} ${row.title}`).sort()
+    }
+
+    /** Every check-in with the start and title of the session it is on. */
+    async function checkedIn(): Promise<string[]> {
+      const rows = await db
+        .select({
+          id: checkIns.id,
+          eventId: checkIns.eventId,
+          startAt: events.startAt,
+          title: events.title,
+        })
+        .from(checkIns)
+        .leftJoin(events, eq(events.id, checkIns.eventId))
+        .where(eq(checkIns.userId, OWNER))
+      return rows
+        .map((row) => `${row.id} ${row.eventId} ${row.startAt?.toISOString()} ${row.title}`)
+        .sort()
+    }
+
+    it('a merge and an edit of every time drop and double none', async () => {
+      const { push, pull } = await seedCheckedIn()
+      const before = { sessions: await sessions(), checkedIn: await checkedIn() }
+      expect(before.checkedIn).toHaveLength(3)
+      expect(new Set(before.sessions).size).toBe(before.sessions.length)
+
+      const { id } = await merged([push, pull])
+      await generateEvents(OWNER)
+      expect(await sessions()).toEqual(before.sessions)
+      expect(await checkedIn()).toEqual(before.checkedIn)
+
+      const { slots } = (await seriesRow(id))!
+      expect(slots).toHaveLength(2)
+      const longer = slots.map((slot) => ({ ...slot, durationMin: LONGER_MIN }))
+      expect(
+        await updateSeriesFor(OWNER, {
+          id,
+          durationMin: LONGER_MIN,
+          slots: longer,
+          expectedSlots: slots,
+        }),
+      ).toHaveProperty('data')
+      await generateEvents(OWNER)
+      expect(await sessions()).toEqual(before.sessions)
+      expect(await checkedIn()).toEqual(before.checkedIn)
+    })
+
+    it('Undo, and an edit after it, drop and double none, one checked in while merged too', async () => {
+      const { push, pull } = await seedCheckedIn()
+      const before = {
+        sessions: await sessions(),
+        push: await slotsOf(push),
+        pull: await slotsOf(pull),
+      }
+      const { id, mergeId } = await merged([push, pull])
+      await checkIn((await eventsOf(id)).find((row) => row.title === 'Evening')!.id)
+      const answered = await checkedIn()
+      expect(answered).toHaveLength(4)
+
+      expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+      await generateEvents(OWNER)
+      expect(await slotsOf(push)).toEqual(before.push)
+      expect(await slotsOf(pull)).toEqual(before.pull)
+      expect(await checkedIn()).toEqual(answered)
+
+      expect(
+        await updateSeriesFor(OWNER, {
+          id: push,
+          durationMin: LONGER_MIN,
+          slots: [{ ...evening, durationMin: LONGER_MIN }],
+          expectedSlots: [evening],
+        }),
+      ).toHaveProperty('data')
+      await generateEvents(OWNER)
+      expect(await sessions()).toEqual(before.sessions)
+      expect(await checkedIn()).toEqual(answered)
+    })
   })
 })
 

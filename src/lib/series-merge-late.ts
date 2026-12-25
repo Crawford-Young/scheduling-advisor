@@ -6,6 +6,7 @@ import {
   type SharedParts,
   type Sharing,
 } from '@/lib/sharing-strictness'
+import { variantAt } from '@/lib/series-slots'
 
 // Undo of a series merge, the late sessions (cybond-specs#57,
 // docs/agents/series-and-habits.md): those the merged series made itself, past
@@ -23,6 +24,8 @@ export interface LateSlot extends Sharing {
 /** A session the merged series made, as it stands now. */
 export interface MadeSession extends SharedParts {
   readonly startAt: Date | null
+  /** The number of the time of the day it was made for, on the merged series (cybond-specs#58). */
+  readonly seriesSlot: number
   readonly title: string
   readonly description: string | null
   /** Changed since it was made (`markEdited`): only then is its sharing anyone's choice. */
@@ -35,11 +38,13 @@ export interface HeldSlot<T extends LateSlot> {
   readonly held: boolean
 }
 
-/** What the merged series shares, a weekday's own blocks in place of its own. */
+/** What the merged series shares, one time of a weekday's own blocks in place of its own. */
 export interface MergedSharing extends SharedParts {
   readonly timeZone: string | null
   readonly dayVariants: readonly {
     readonly weekday: number
+    /** The time it is for; none is the series' own (cybond-specs#58). */
+    readonly slot?: number
     readonly details?: SharedParts['details']
   }[]
 }
@@ -55,8 +60,8 @@ function localDate(timeZone: string | null, instant: Date): LocalDate {
 }
 
 /**
- * `made`, with every session that shares less than `merged` does on its
- * weekday counted as edited too. The merged series never makes one stricter
+ * `made`, with every session that shares less than `merged` does at its time
+ * of its weekday counted as edited too. The merged series never makes one stricter
  * than itself, so a person did: a change of its rule makes its sessions again,
  * with their stamps new and their sharing kept.
  */
@@ -67,7 +72,7 @@ export function markEdited(
   return made.map((row) => {
     if (row.edited || row.startAt === null) return row
     const { weekday } = localDate(merged.timeZone, row.startAt)
-    const variant = merged.dayVariants.find((each) => each.weekday === weekday)
+    const variant = variantAt(merged.dayVariants, weekday, row.seriesSlot)
     const own = { ...merged, details: variant?.details ?? merged.details }
     return { ...row, edited: loosensSharing(row, own) }
   })
@@ -109,8 +114,11 @@ function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): 
 
 /**
  * The late slots, each sharing no more than the edited sessions that may have
- * been made for it. Nothing stores the slot a session was made for, so where
- * that is unsure the stricter sharing wins:
+ * been made for it. A session keeps the number of its time of the day wherever
+ * it is moved, so it was made for a slot of that time (`numberOf`, a slot's
+ * number on the merged series) and holds no other: a weekday's other times keep
+ * their own sharing (cybond-specs#58). Nothing stores the day a session was
+ * made for, so within one time, where that is unsure the stricter sharing wins:
  *   - an edited session holds every slot on its own local day;
  *   - a slot no unedited session stands on is open: any edited one may have
  *     come from it, whatever slot it stands on now, so all of them hold it.
@@ -118,9 +126,25 @@ function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): 
  *     its slot would have it, has none of them moved.
  * A slot says it is held even where that changes nothing it shares: its series
  * may be a merged one no looser than the edit, and the sources of that one,
- * when it is undone in turn, may be looser.
+ * when it is undone in turn, may be looser. The slots come back time by time.
  */
 export function holdLateSlots<T extends LateSlot>(
+  slots: readonly T[],
+  made: readonly MadeSession[],
+  timeZone: string | null,
+  numberOf: (slot: T) => number,
+): readonly HeldSlot<T>[] {
+  return [...new Set(slots.map(numberOf))].flatMap((number) =>
+    holdOneTime(
+      slots.filter((slot) => numberOf(slot) === number),
+      made.filter((row) => row.seriesSlot === number),
+      timeZone,
+    ),
+  )
+}
+
+/** `holdLateSlots` for the slots and sessions of one time of the day. */
+function holdOneTime<T extends LateSlot>(
   slots: readonly T[],
   made: readonly MadeSession[],
   timeZone: string | null,

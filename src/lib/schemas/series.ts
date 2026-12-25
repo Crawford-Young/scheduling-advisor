@@ -16,15 +16,17 @@ import { storableDateSchema } from '@/lib/schemas/instant'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
 import {
+  MAX_DAY_VARIANTS,
   MAX_START_MINUTES,
   MAX_WEEKDAY,
   MIN_START_MINUTES,
   MIN_WEEKDAY,
+  dayVariantSchema,
   dayVariantsSchema,
+  seriesSlotsSchema,
   sentDayVariantsSchema,
-  type DayVariant,
-  weekdaySchema,
 } from '@/lib/schemas/series-variants'
+import { ruleWeekdays, slotClash, slotDays } from '@/lib/series-slots'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
 // Day-of-month for monthly day-mode and yearly rules; clamped to short months
@@ -115,17 +117,6 @@ const timeZoneSchema = z
 export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
-const ONE_TIME_A_DAY = 'This series has one time a day'
-
-/**
- * A sent variant that names a slot is refused, on a create and on an update:
- * generation and every edit still read variants by weekday alone, and no input
- * takes `slots` yet.
- */
-function namesNoSlot(variants: readonly DayVariant[]): boolean {
-  return variants.every((variant) => variant.slot === undefined)
-}
-
 const seriesBaseShape = z.object({
   title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
@@ -152,8 +143,10 @@ const seriesBaseShape = z.object({
     .optional(),
   nthWeekday: z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY).optional(),
   month: z.number().int().min(MIN_MONTH).max(MAX_MONTH).optional(),
-  // Per-weekday overrides (cybond-specs#46): weekly and daily rules only.
-  dayVariants: dayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
+  // Extra times a day (cybond-specs#58) and per-weekday overrides of any of a
+  // day's times (cybond-specs#46): weekly and daily rules only.
+  slots: seriesSlotsSchema.optional(),
+  dayVariants: dayVariantsSchema.optional(),
   startMinutes: z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES),
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
@@ -166,6 +159,10 @@ const seriesBaseShape = z.object({
 
 type SeriesBase = z.infer<typeof seriesBaseShape>
 
+/** Two times of one series that would start at the same moment of one day. */
+export const SERIES_SLOT_CLASH_ERROR =
+  'Two times of this series start together on the same day. Change one of them.'
+
 /**
  * A rule's slot as typed (#616): "All in series" sends it beside a time typed
  * in a spring-forward gap, its start bounded as the rule's own `startMinutes`
@@ -177,11 +174,34 @@ export const wallClockSlotSchema = seriesBaseShape
   .strict()
   .readonly()
 
+type Reject = (path: keyof SeriesBase, message: string) => void
+
+// Extra times (cybond-specs#58): on the rule's own days, every variant that
+// names one names a time of its day, and no two of a day start together.
+function refineSlots(data: SeriesBase, reject: Reject): void {
+  const { slots = [], dayVariants = [] } = data
+  if (slots.length === 0 && dayVariants.every((variant) => variant.slot === undefined)) return
+  if (data.freq !== 'weekly' && data.freq !== 'daily') {
+    if (slots.length > 0) reject('slots', 'Only weekly and daily series take several times a day')
+    return
+  }
+  const rule = { ...data, weekdays: data.weekdays ?? null, slots, dayVariants }
+  const days = new Set(ruleWeekdays(rule))
+  if (slots.some((slot) => slot.weekdays?.some((day) => !days.has(day)))) {
+    reject('slots', 'A time must be on one of the series weekdays')
+  }
+  const named = dayVariants.filter((variant) => variant.slot !== undefined)
+  if (named.some(({ weekday, slot }) => !slotDays(rule, slot!).includes(weekday))) {
+    reject('dayVariants', 'A day variant must be for a time the series has that day')
+  }
+  if (slotClash(rule) !== null) reject('slots', SERIES_SLOT_CLASH_ERROR)
+}
+
 // Enforce per-freq field validity — fields belonging to another frequency are
 // rejected outright, so a stored rule is unambiguous.
 function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {
   const { freq, weekdays, dayOfMonth, nthOrdinal, nthWeekday, month, dayVariants = [] } = data
-  const reject = (path: keyof SeriesBase, message: string): void => {
+  const reject: Reject = (path, message) => {
     ctx.addIssue({ code: 'custom', message, path: [path] })
   }
 
@@ -197,6 +217,8 @@ function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {
       reject('dayVariants', 'A day variant must be one of the series weekdays')
     }
   }
+
+  refineSlots(data, reject)
 
   switch (freq) {
     case 'daily': {
@@ -254,8 +276,13 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 // Partial base + id — the action merges onto the fetched row and revalidates
 // against the full createSeriesSchema, so the per-freq rules apply post-merge.
 // `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
-// starts without it, and it is written only when sent. The two `…SharedChanged`
-// name the blocks whose Shared the form changed, a weekday's own list by itself.
+// starts without it, and it is written only when sent. `expectedSlots` is the
+// list an edit of `slots` was made from, only compared, never written: the
+// save is refused when the stored one differs (cybond-specs#58). It is required
+// with `slots`: they are one whole list, so an edit that cannot say what it
+// was made from could undo a change made elsewhere. The two `…SharedChanged`
+// name the blocks whose Shared the form changed, the own list of one time of a
+// weekday by itself (no `slot` is the series' own, as in a variant).
 // `timeZone` is no edit field, and a sent one is dropped: a save reads the
 // weekdays of past sessions in the series' zone (`sharingCarries` in
 // src/server/core/series.ts), so a new zone would move them to other weekdays.
@@ -265,13 +292,23 @@ export const updateSeriesSchema = seriesBaseShape
   .extend({
     id: z.uuid(),
     usesGear: z.boolean().optional(),
-    dayVariants: sentDayVariantsSchema.refine(namesNoSlot, ONE_TIME_A_DAY).optional(),
+    expectedSlots: seriesSlotsSchema.optional(),
+    dayVariants: sentDayVariantsSchema.optional(),
     detailsSharedChanged: sharedChangedSchema.optional(),
     dayVariantsSharedChanged: z
-      .array(z.object({ weekday: weekdaySchema, ids: sharedChangedSchema }))
-      .max(MAX_WEEKDAY - MIN_WEEKDAY + 1)
+      .array(
+        z.object({
+          ...dayVariantSchema.pick({ weekday: true, slot: true }).shape,
+          ids: sharedChangedSchema,
+        }),
+      )
+      .max(MAX_DAY_VARIANTS)
       .optional(),
     replaceEditedPlans: replaceEditedPlansSchema,
+  })
+  .refine(({ slots, expectedSlots }) => slots === undefined || expectedSlots !== undefined, {
+    message: 'Slots need the list they were edited from',
+    path: ['expectedSlots'],
   })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 

@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, exists, gt, ne, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  exists,
+  getTableColumns,
+  gt,
+  ne,
+  notExists,
+  or,
+  sql,
+  type Column,
+  type SQL,
+} from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { db } from '@/db'
@@ -30,7 +42,8 @@ import {
   updateSeriesOccurrencesSchema,
   type SeriesOccurrenceFields,
 } from '@/lib/schemas/event-bulk'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
+import { BASE_SLOT, type DayVariant } from '@/lib/schemas/series-variants'
 import { visibilitySchema } from '@/lib/schemas/visibility'
 import {
   DEFAULT_TIME_ZONE,
@@ -41,7 +54,14 @@ import {
   wallClockToUtc,
   zonedWallClock,
 } from '@/lib/series-generation'
-import { WEEKDAY_ONLY_KEYS, shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
+import { shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
+import {
+  daySlots,
+  slotClash,
+  titleDropped,
+  variantAt,
+  type StartAndLength,
+} from '@/lib/series-slots'
 import {
   isStricter,
   sharingCut,
@@ -49,11 +69,13 @@ import {
   type Sharing,
   type SharingCut,
 } from '@/lib/sharing-strictness'
+import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
   WEEKDAYS,
-  onWeekday,
+  atWeekdaySlot,
+  mergeSentVariants,
   rebuildSeriesWeekday,
   ruleAsRead,
   ruleWriteHeld,
@@ -62,6 +84,7 @@ import {
   sharingCarries,
   type DayFill,
   type SeriesRow,
+  type WeekdaySlot,
   variantsWrite,
   whileHeld,
 } from '@/server/core/series'
@@ -73,6 +96,16 @@ import {
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
+import {
+  CLOCK_CHANGE_REACH_MS,
+  movedOnItsDay,
+  movingStarts,
+  NO_TITLE_STEP,
+  seriesSessions,
+  startOnItsDay,
+  staysOnDay,
+  titleSharing,
+} from '@/server/core/title-sharing'
 import { linked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -173,6 +206,40 @@ function ruleSecondsOf(
       variant.durationMin === undefined ? undefined : variant.durationMin * SECONDS_PER_MINUTE,
     variants,
   )
+}
+
+/** What a series' rows are timed by: its own time, its others and its variants. */
+type SeriesTimes = Pick<SeriesRow, 'startMinutes' | 'durationMin' | 'dayVariants' | 'slots'>
+
+/** The variants of one time of the day (cybond-specs#58): slot 0 is the series' own. */
+function variantsOf(series: SeriesTimes, slot: number): DayVariant[] {
+  return series.dayVariants.filter((variant) => (variant.slot ?? BASE_SLOT) === slot)
+}
+
+/** `of` read for a row's own time (`series_slot`); the series' alone when it has no other. */
+function perSlot(
+  series: SeriesTimes,
+  of: (time: StartAndLength, variants: readonly DayVariant[]) => number | SQL,
+): number | SQL {
+  const own = of(series, variantsOf(series, BASE_SLOT))
+  if (series.slots.length === 0) return own
+  const whens = series.slots
+    .map(
+      (time) => sql` WHEN ${time.slot}::int THEN ${of(time, variantsOf(series, time.slot))}::int`,
+    )
+    .reduce((all, when) => sql`${all}${when}`)
+  return sql`(CASE ${events.seriesSlot}${whens} ELSE ${own}::int END)`
+}
+
+/** One row's time as the rule has it: its slot's on `weekday`, else the series' own. */
+function ruleTimeOf(series: SeriesTimes, weekday: number, seriesSlot: number): StartAndLength {
+  const extra = series.slots.find(({ slot }) => slot === seriesSlot)
+  const own = extra ?? series
+  const variant = variantAt(series.dayVariants, weekday, extra?.slot ?? BASE_SLOT)
+  return {
+    startMinutes: variant?.startMinutes ?? own.startMinutes,
+    durationMin: variant?.durationMin ?? own.durationMin,
+  }
 }
 
 // A row's own length in seconds, as a plain move keeps it (#853). A row whose
@@ -400,26 +467,59 @@ function variantsUnshared(
 }
 
 // `fields` as the occurrences take them (cybond-specs#46): on a weekday whose
-// variant names its own title, description or details, the row keeps its own.
-// `sharing` is what `sharingFill` gives each row, its details list included.
+// variant names its own title, description or details, the row keeps its own;
+// but the `edited` time takes the title where it gives its own up
+// (`titleDropped`). `sharing` is what `sharingFill` gives each row, its
+// details list included.
 const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
+
+/** The edited row's time, and the weekdays it gives its own title up on. */
+interface EditedTime {
+  readonly slot: number
+  readonly renamedOn: readonly number[]
+}
 
 function occurrenceFill(
   fields: SeriesOccurrenceFields,
   zone: string,
-  variants: readonly DayVariant[],
+  series: SeriesTimes,
   sharing: PgUpdateSetSource<typeof events>,
+  edited: EditedTime,
 ): PgUpdateSetSource<typeof events> {
   const fill: PgUpdateSetSource<typeof events> = { ...fields, ...sharing }
   for (const key of VARIANT_FILL_KEYS) {
     const value = fill[key]
-    const kept = variants.flatMap((variant) =>
-      variant[key] === undefined ? [] : [sql` WHEN ${variant.weekday}::int THEN ${events[key]}`],
+    const givesUp = ({ weekday, slot = BASE_SLOT }: DayVariant): boolean =>
+      key === 'title' && slot === edited.slot && edited.renamedOn.includes(weekday)
+    const owners = series.dayVariants.filter(
+      (variant) => variant[key] !== undefined && !givesUp(variant),
     )
-    if (value === undefined || kept.length === 0) continue
+    const named = key === 'title' ? series.slots.filter(({ title }) => title !== undefined) : []
+    if (value === undefined || owners.length + named.length === 0) continue
     const given = Array.isArray(value) ? jsonbSql(value) : sql`${value}`
-    const whens = kept.reduce((all, when) => sql`${all}${when}`)
-    fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${whens} ELSE ${given} END`
+    const joined = (whens: readonly SQL[]): SQL => whens.reduce((all, when) => sql`${all}${when}`)
+    // A row kept from a removed time is no other time's, so it takes them.
+    if (series.slots.length === 0 && edited.slot === BASE_SLOT) {
+      const whens = owners.map(({ weekday }) => sql` WHEN ${weekday}::int THEN ${events[key]}`)
+      fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${joined(whens)} ELSE ${given} END`
+      continue
+    }
+    // Several times a day (cybond-specs#58): the variant of the row's own
+    // time, or that time's own title, is what keeps it. The edited time comes
+    // first, so its own title keeps a row on its other weekdays alone.
+    const kept = [
+      ...owners.map(({ weekday, slot = BASE_SLOT }) => atWeekdaySlot(zone, { weekday, slot })),
+      ...named.map(({ slot }) => eq(events.seriesSlot, slot)),
+    ]
+    const taken =
+      key === 'title'
+        ? edited.renamedOn.map((weekday) => atWeekdaySlot(zone, { weekday, slot: edited.slot }))
+        : []
+    const whens = [
+      ...taken.map((own) => sql` WHEN ${own} THEN ${given}`),
+      ...kept.map((own) => sql` WHEN ${own} THEN ${events[key]}`),
+    ]
+    fill[key] = sql`CASE${joined(whens)} ELSE ${given} END`
   }
   return fill
 }
@@ -442,21 +542,19 @@ function wallLength(zone: string, start: Date, end: Date): number {
 // minutes is a plain move. Any other row: its wall-clock span (`wallLength`).
 function editedLength(
   zone: string,
-  series: Pick<SeriesRow, 'startMinutes' | 'durationMin' | 'dayVariants'>,
+  series: SeriesTimes,
+  seriesSlot: number,
   start: Date,
   end: Date,
 ): number {
   const own = zonedWallClock(zone, start)
   const weekday = localWeekday(own.year, own.month, own.day)
-  const ruleMinutes = slotMinutesOn(series, weekday)
+  const { startMinutes: ruleMinutes, durationMin } = ruleTimeOf(series, weekday, seriesSlot)
   const hour = Math.floor(ruleMinutes / MINUTES_PER_HOUR)
   const minute = ruleMinutes % MINUTES_PER_HOUR
   const onRule =
     wallClockToUtc(zone, own.year, own.month, own.day, hour, minute, 0, 0).getTime() ===
     start.getTime()
-  const durationMin =
-    series.dayVariants.find((variant) => variant.weekday === weekday)?.durationMin ??
-    series.durationMin
   const generated = onRule
     ? slotEnd(zone, own, hour, minute, durationMin, start)
     : slotEnd(zone, own, own.hour, own.minute, durationMin, start)
@@ -686,7 +784,9 @@ async function goneAnswer(
  * With day variants (cybond-specs#46) each row is read at its own weekday's
  * slot, every variant's start moves with the series' (`shiftVariantRule`), a
  * length change clears the variants' lengths, a title, description or details
- * leaves the rows of a weekday whose variant names its own, and a move is
+ * leaves the rows of a weekday whose variant names its own, except that a title
+ * reaches the edited row's own time, which gives its own title up on every
+ * weekday that has the same one (`titleDropped`, cybond-specs#58), and a move is
  * refused before anything is written: to another day
  * (`SERIES_VARIANT_DAYS_ERROR`), or, the edited row staying on its day, one
  * that would take another weekday's own start, or the series', past midnight
@@ -743,6 +843,7 @@ export async function updateSeriesOccurrencesFor(
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      seriesSlot: events.seriesSlot,
       visibility: events.visibility,
       locationVisible: events.locationVisible,
       descriptionVisible: events.descriptionVisible,
@@ -766,6 +867,7 @@ export async function updateSeriesOccurrencesFor(
   }
 
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+  const now = new Date()
   const [series] = await db
     .select({
       freq: eventSeries.freq,
@@ -779,12 +881,18 @@ export async function updateSeriesOccurrencesFor(
       timeZone: eventSeries.timeZone,
       until: eventSeries.until,
       dayVariants: eventSeries.dayVariants,
+      slots: eventSeries.slots,
       fixed: eventSeries.fixed,
       visibility: eventSeries.visibility,
       locationVisible: eventSeries.locationVisible,
       descriptionVisible: eventSeries.descriptionVisible,
       details: eventSeries.details,
       mergedIntoId: eventSeries.mergedIntoId,
+      ...seriesSessions(seriesId, userId),
+      title: eventSeries.title,
+      ...(startAt === undefined
+        ? {}
+        : { movingStartsMs: movingStarts(seriesId, userId, now, sent.fixed === false) }),
     })
     .from(eventSeries)
     .where(seriesWhere)
@@ -794,7 +902,7 @@ export async function updateSeriesOccurrencesFor(
   // merged series. Its writes below hold the rule as read, whose end a merge sets.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const variants = series.dayVariants
+  const ownsTimes = series.dayVariants.length > 0 || series.slots.length > 0
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
   const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
   const fields: SeriesOccurrenceFields = sent
@@ -815,7 +923,6 @@ export async function updateSeriesOccurrencesFor(
           ),
         )
 
-  const now = new Date()
   const targets = and(
     eq(events.userId, userId),
     eq(events.seriesId, seriesId),
@@ -824,7 +931,12 @@ export async function updateSeriesOccurrencesFor(
 
   let time: TimeValues = {}
   let rule: PgUpdateSetSource<typeof eventSeries> = {}
-  let ruleVariants: readonly DayVariant[] = variants
+  let ruleVariants: readonly DayVariant[] = series.dayVariants
+  let ruleSlots = series.slots
+  // The days a title step or a guard in its place tells: what the save may reach (`titleSharing`).
+  let reach = { zone, now, startsMs: [series.lastStartMs, edited.startAt?.getTime() ?? null] }
+  // Whether it gives a session a title, or takes one onto another day.
+  let titled = fields.title !== undefined
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
@@ -837,7 +949,8 @@ export async function updateSeriesOccurrencesFor(
         ? null
         : typedSlotMove(
             zone,
-            slotMinutesOn(series, wallClockDay(zone, edited.startAt).weekday),
+            ruleTimeOf(series, wallClockDay(zone, edited.startAt).weekday, edited.seriesSlot)
+              .startMinutes,
             edited.startAt,
             start,
             wallClockSlot,
@@ -854,6 +967,18 @@ export async function updateSeriesOccurrencesFor(
       // ends at the same wall-clock time on a DST night too.
       const length = typed?.lengthSeconds ?? wallLength(zone, start, end)
       const move = { shiftSeconds: shift, lengthSeconds: length }
+      const shiftMs = shift * MS_PER_SECOND
+      reach = {
+        ...reach,
+        startsMs: [
+          ...reach.startsMs,
+          start.getTime(),
+          (series.lastStartMs ?? start.getTime()) + shiftMs,
+          now.getTime() + shiftMs - CLOCK_CHANGE_REACH_MS,
+        ],
+      }
+      const moving = [edited.startAt.getTime(), ...(series.movingStartsMs ?? [])]
+      titled ||= shift !== 0 && !moving.every((at) => staysOnDay(zone, at, shiftMs))
       // A plain move (the edited row's length unchanged in whole minutes, its
       // rule's where generation ended it, #917 `editedLength`) keeps every row
       // its own length (#853, `ownLength`: a row's seconds survive, a weekday's
@@ -863,18 +988,18 @@ export async function updateSeriesOccurrencesFor(
       const plainMove =
         edited.endAt !== null &&
         Math.round(
-          editedLength(zone, series, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE,
+          editedLength(zone, series, edited.seriesSlot, edited.startAt, edited.endAt) /
+            SECONDS_PER_MINUTE,
         ) === Math.round(length / SECONDS_PER_MINUTE)
-      const rulePatch =
-        variants.length > 0
-          ? shiftVariantRule(series, move, plainMove)
-          : shiftSeriesRule(series, move, plainMove)
+      const rulePatch = ownsTimes
+        ? shiftVariantRule(series, move, plainMove)
+        : shiftSeriesRule(series, move, plainMove)
       // A monthly or yearly rule cannot follow a move to another day, nor can
       // a weekday's variant: the edited event moved to another day, or it
       // stays on its own and the shift takes another weekday's time (or the
       // series') past midnight.
       if (rulePatch === null) {
-        if (variants.length === 0) return { error: SERIES_DAYS_ERROR }
+        if (!ownsTimes) return { error: SERIES_DAYS_ERROR }
         const crossed = localDayKeys(zone, [start.getTime(), edited.startAt.getTime()]).size > 1
         return { error: crossed ? SERIES_VARIANT_DAYS_ERROR : SERIES_VARIANT_SLOT_ERROR }
       }
@@ -892,11 +1017,19 @@ export async function updateSeriesOccurrencesFor(
       // it; the edited row is read at its own, so it lands where it was dropped.
       // A typed slot's shift runs from the edited row's rule time (#616), so
       // that row is read the same way as the rest and lands on the typed slot.
-      // Each row's own weekday's slot: a variant's start where it names one.
-      const ruleMinutes = ruleMinutesOf(events.startAt, zone, series.startMinutes, variants)
+      // Each row's own time of its weekday (cybond-specs#58): a variant's
+      // start where it names one.
+      const ruleMinutes = perSlot(series, (own, variants) =>
+        ruleMinutesOf(events.startAt, zone, own.startMinutes, variants),
+      )
+      const ownVariants = variantsOf(series, BASE_SLOT)
       const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
       const rowLength = plainMove
-        ? ownLength(zone, ruleMinutes, ruleSecondsOf(zone, series.durationMin, variants))
+        ? ownLength(
+            zone,
+            ruleMinutes,
+            perSlot(series, (own, variants) => ruleSecondsOf(zone, own.durationMin, variants)),
+          )
         : length
       const from =
         typed !== null
@@ -922,7 +1055,11 @@ export async function updateSeriesOccurrencesFor(
           start.getTime() === edited.startAt.getTime()
             ? { endAt: resized }
             : {
-                startAt: onEditedRow(eventId, instantSql(start), events.startAt),
+                startAt: onEditedRow(
+                  eventId,
+                  titled ? instantSql(start) : startOnItsDay(reach, start),
+                  events.startAt,
+                ),
                 endAt: onEditedRow(eventId, instantSql(end), resized),
                 reminderSentAt: onEditedRow(
                   eventId,
@@ -936,7 +1073,7 @@ export async function updateSeriesOccurrencesFor(
         const asked = shifted(from, shift)
         const newStart = resolvedWallClock(asked, zone, true)
         time = {
-          startAt: newStart,
+          startAt: titled ? newStart : movedOnItsDay(reach, newStart),
           // Measured from the new start's own wall clock when a spring-forward
           // moved it past `asked` (#584), so it always ends after it, as
           // generation's `slotEnd` does.
@@ -952,7 +1089,10 @@ export async function updateSeriesOccurrencesFor(
       if (allowFixed === true && fields.fixed !== false && !series.fixed) {
         time = heldOnOtherFixed(time, eventId, fields.remindMinutesBefore)
       }
-      if ('dayVariants' in rulePatch) ruleVariants = rulePatch.dayVariants
+      if ('dayVariants' in rulePatch) {
+        ruleVariants = rulePatch.dayVariants
+        ruleSlots = rulePatch.slots
+      }
       rule = {
         ...rulePatch,
         // The series' first start and its high-water mark move with the
@@ -966,7 +1106,7 @@ export async function updateSeriesOccurrencesFor(
                 ruleWallClock(
                   eventSeries.startsAt,
                   zone,
-                  ruleMinutesOf(eventSeries.startsAt, zone, series.startMinutes, variants),
+                  ruleMinutesOf(eventSeries.startsAt, zone, series.startMinutes, ownVariants),
                 ),
                 zone,
                 shift,
@@ -975,7 +1115,12 @@ export async function updateSeriesOccurrencesFor(
                 ruleWallClock(
                   eventSeries.generatedThrough,
                   zone,
-                  ruleMinutesOf(eventSeries.generatedThrough, zone, series.startMinutes, variants),
+                  ruleMinutesOf(
+                    eventSeries.generatedThrough,
+                    zone,
+                    series.startMinutes,
+                    ownVariants,
+                  ),
                 ),
                 zone,
                 shift,
@@ -1045,11 +1190,25 @@ export async function updateSeriesOccurrencesFor(
       ? {}
       : { details: fields.details.filter(({ id }) => !keptIds.includes(id)) }),
   })
-  // Over the variants a new time or length has already rewritten.
-  const dayVariants = cut === null ? null : variantsUnshared(ruleVariants, cut.blockIds)
+  // A new title reaches the edited row's time even where it has one of its own
+  // (cybond-specs#58), so the row the person renamed takes the name.
+  const dropped =
+    fields.title === undefined || edited.startAt === null
+      ? null
+      : titleDropped(
+          { ...series, slots: ruleSlots, dayVariants: ruleVariants },
+          {
+            // A title alone saves whatever the stored zone names, so the day is read as UTC in none.
+            weekday: wallClockDay(resolveViewerTimeZone(zone), edited.startAt).weekday,
+            slot: edited.seriesSlot,
+          },
+        )
+  // Over the variants a new time, length or title has already rewritten.
+  const newVariants = dropped?.dayVariants ?? ruleVariants
+  const unshared = cut === null ? null : variantsUnshared(newVariants, cut.blockIds)
   const variantsOut = variantsWrite(
     series.dayVariants,
-    dayVariants ?? ('dayVariants' in rule ? ruleVariants : undefined),
+    unshared ?? (newVariants === series.dayVariants ? undefined : newVariants),
   )
   // The rule as read, and the sharing where this save opens it: the rows below
   // are compared with the series as read.
@@ -1063,8 +1222,9 @@ export async function updateSeriesOccurrencesFor(
       ...occurrenceFill(
         fields,
         zone,
-        variants,
+        series,
         sharingFill(fields, eventId, seriesSharing, keptIds, lists),
+        { slot: edited.seriesSlot, renamedOn: dropped?.weekdays ?? [] },
       ),
       ...time,
       ...rearm,
@@ -1077,6 +1237,7 @@ export async function updateSeriesOccurrencesFor(
     ...fields,
     ...(lists === undefined ? {} : { details: lists.series }),
     ...rule,
+    ...(dropped === null ? {} : { slots: [...dropped.slots] }),
     ...variantsOut.set,
   }
   // Sharing set through a merged series is marked on its merge, last in the batch (cybond-specs#57).
@@ -1085,6 +1246,9 @@ export async function updateSeriesOccurrencesFor(
     fields.locationVisible !== undefined ||
     fields.descriptionVisible !== undefined
   const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
+  const titles = titled
+    ? titleSharing({ ...reach, userId, seriesId, before: series, editedId: eventId })
+    : NO_TITLE_STEP
   let updated: { id: string }[]
   let refused = false
   let seriesGone = false
@@ -1097,7 +1261,8 @@ export async function updateSeriesOccurrencesFor(
       // row is written only while it holds the rule as read (#851), and
       // `ruleWriteHeld` fails the batch before the occurrences' UPDATE when a
       // rule edited since then refused it.
-      const [written, standing, moved] = await db.batch([
+      // `titleSharing` stands on both sides of every write to the rows.
+      const [written, standing, ...rest] = await db.batch([
         db
           .update(eventSeries)
           .set({ ...seriesValues, updatedAt: SERIES_STAMP })
@@ -1105,6 +1270,7 @@ export async function updateSeriesOccurrencesFor(
           .returning({ id: eventSeries.id }),
         // A row the fixed condition refused still holds the rule as read.
         ruleWriteHeld(seriesId, userId, guarded ? seriesAsRead : undefined),
+        ...titles.before,
         occurrences,
         // The cut reaches every other row too, past and completed ones included.
         // It goes after the targets' UPDATE, which leaves none of them looser, so
@@ -1121,10 +1287,11 @@ export async function updateSeriesOccurrencesFor(
               now,
               noneFixed,
             )),
+        ...titles.after,
         ...alike,
         ...marks,
       ])
-      updated = moved
+      updated = rest[titles.before.length] as { id: string }[]
       seriesGone = standing.length === 0
       // Past both commit points, only the fixed condition leaves the row as it was.
       refused = guarded && written.length === 0
@@ -1190,39 +1357,34 @@ function setOrDrop<K extends VariantKey>(
 }
 
 /**
- * The weekday's variant with `change` written over the stored one. A value
- * the series itself has is no variant: the key goes, so the weekday follows
- * the series again (a later rename reaches it).
+ * The variant of one weekday's time with `change` written over the stored one.
+ * A value the time itself has (its slot's, else the series') is no variant: the
+ * key goes, so the weekday follows it again (a later rename reaches it).
  */
-function editedVariant(series: SeriesRow, weekday: number, change: VariantChange): DayVariant {
+function editedVariant(
+  series: SeriesRow,
+  { weekday, slot }: WeekdaySlot,
+  change: VariantChange,
+): DayVariant {
+  const own = series.slots.find((entry) => entry.slot === slot) ?? series
   const base: Pick<DayVariant, VariantKey> = {
-    title: series.title,
+    title: own.title ?? series.title,
     description: series.description ?? null,
-    startMinutes: series.startMinutes,
-    durationMin: series.durationMin,
+    startMinutes: own.startMinutes,
+    durationMin: own.durationMin,
   }
-  const stored = series.dayVariants.find((variant) => variant.weekday === weekday)
-  const variant: DayVariant = { ...stored, weekday }
+  const variant: DayVariant = {
+    ...variantAt(series.dayVariants, weekday, slot),
+    weekday,
+    ...(slot === BASE_SLOT ? {} : { slot }),
+  }
   for (const key of VARIANT_KEYS) setOrDrop(variant, key, change[key], base[key])
   return variant
 }
 
-/** The stored list with `variant` in its weekday's place, Sunday first; one with only its weekday goes. */
+/** The stored list with `variant` in its weekday and slot's place; one that changes nothing goes. */
 function withVariant(variants: readonly DayVariant[], variant: DayVariant): DayVariant[] {
-  const others = variants.filter((stored) => stored.weekday !== variant.weekday)
-  const kept = Object.keys(variant).length > WEEKDAY_ONLY_KEYS ? [variant] : []
-  return [...others, ...kept].sort((a, b) => a.weekday - b.weekday)
-}
-
-/** Where generation puts `weekday`'s slot: its variant's own start, else the series'. */
-function slotMinutesOn(
-  series: Pick<SeriesRow, 'startMinutes' | 'dayVariants'>,
-  weekday: number,
-): number {
-  return (
-    series.dayVariants.find((variant) => variant.weekday === weekday)?.startMinutes ??
-    series.startMinutes
-  )
+  return mergeSentVariants(variants, [variant])
 }
 
 interface WallClockDay {
@@ -1241,11 +1403,13 @@ function wallClockDay(zone: string, instant: Date): WallClockDay {
 
 /**
  * "Every <Weekday>" (cybond-specs#46): one occurrence's edit applied to the
- * occurrences of its weekday alone, read on the wall clock of the series' zone
+ * occurrences of its weekday alone, at its own time of that day when the series
+ * has several (its `series_slot`, cybond-specs#58), read on the wall clock of the series' zone
  * (UTC when it has none), and stored as that weekday's variant so occurrences
  * generated later match. Only a weekly or daily series has a weekday of its
  * own (`SERIES_DAY_FREQ_ERROR`), and the event must stand on one of its days
- * (`NOT_ON_SERIES_DAY`).
+ * (`NOT_ON_SERIES_DAY`). A new start another time of that day already has is
+ * refused (`SERIES_SLOT_CLASH_ERROR`).
  *
  * A title or description alone is a fill: ONE `db.batch`, the series row first
  * with `SERIES_STAMP` (#446), then the edited row and the weekday's future
@@ -1274,6 +1438,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       startAt: events.startAt,
       endAt: events.endAt,
       fixed: events.fixed,
+      seriesSlot: events.seriesSlot,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -1283,7 +1448,11 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   const seriesId = edited.seriesId
 
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
-  const [series] = await db.select().from(eventSeries).where(seriesWhere).limit(1)
+  const [series] = await db
+    .select({ ...getTableColumns(eventSeries), ...seriesSessions(seriesId, userId) })
+    .from(eventSeries)
+    .where(seriesWhere)
+    .limit(1)
   if (!series) return { error: NOT_FOUND }
   // cybond-specs#57, as in `updateSeriesOccurrencesFor`.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
@@ -1295,6 +1464,11 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   if (series.freq === 'weekly' && !(series.weekdays ?? []).includes(weekday)) {
     return { error: NOT_ON_SERIES_DAY }
   }
+  // The edited row's own time of that day (cybond-specs#58). A row kept from a
+  // time the series no longer has that day stands for no occurrence of it.
+  const at: WeekdaySlot = { weekday, slot: edited.seriesSlot }
+  const time = daySlots(series, weekday).find(({ slot }) => slot === at.slot)
+  if (time === undefined) return { error: NOT_ON_SERIES_DAY }
 
   const fill: DayFill = {
     ...(title !== undefined ? { title } : {}),
@@ -1305,7 +1479,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   // A time typed in a spring-forward gap (#616), when `start` is where the
   // series' zone generates it: the typed slot itself, always a change, as
   // "All in series" reads it.
-  const slotMinutes = slotMinutesOn(series, weekday)
+  const slotMinutes = time.startMinutes
   const typedSlot =
     wallClockSlot !== undefined &&
     start !== null &&
@@ -1332,14 +1506,15 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
     if (allowFixed !== true && edited.fixed) return { error: FIXED_EVENT_ERROR }
     // The new length as shown in the series' zone (#393).
     const length = wallLength(zone, start, end)
-    const variant = editedVariant(series, weekday, {
+    const variant = editedVariant(series, at, {
       ...fill,
       startMinutes: typedSlot?.startMinutes ?? moved.minutes,
       durationMin: typedSlot?.durationMin ?? Math.ceil(length / SECONDS_PER_MINUTE),
     })
     const dayVariants = withVariant(series.dayVariants, variant)
+    if (slotClash({ ...series, dayVariants }) !== null) return { error: SERIES_SLOT_CLASH_ERROR }
     const rebuilt = await rebuildSeriesWeekday(userId, series, {
-      weekday,
+      ...at,
       dayVariants,
       fill,
       edited: { id: eventId, startAt: start, endAt: end },
@@ -1349,7 +1524,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   } else {
     const written = variantsWrite(
       series.dayVariants,
-      withVariant(series.dayVariants, editedVariant(series, weekday, fill)),
+      withVariant(series.dayVariants, editedVariant(series, at, fill)),
     )
     const now = new Date()
     const targets = and(
@@ -1357,9 +1532,21 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       eq(events.seriesId, seriesId),
       or(
         eq(events.id, eventId),
-        and(eq(events.status, 'pending'), gt(events.startAt, now), onWeekday(zone, weekday)),
+        and(eq(events.status, 'pending'), gt(events.startAt, now), atWeekdaySlot(zone, at)),
       ),
     )
+    const titles =
+      title === undefined
+        ? NO_TITLE_STEP
+        : titleSharing({
+            userId,
+            seriesId,
+            before: series,
+            zone,
+            now,
+            startsMs: [series.lastStartMs, edited.startAt.getTime()],
+            editedId: eventId,
+          })
     try {
       // ONE batch, the series row FIRST (#446): a sweep that read the old row
       // fails its guarded claim, and one that claimed it first has committed
@@ -1373,11 +1560,13 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
           .where(and(seriesWhere, ruleAsRead(series, written.planDays)))
           .returning({ id: eventSeries.id }),
         ruleWriteHeld(seriesId, userId),
+        ...titles.before,
         db
           .update(events)
           .set({ ...fill, updatedAt: now })
           .where(targets)
           .returning({ id: events.id }),
+        ...titles.after,
       ])
       // Gone since the read: its delete took or unlinked its rows, so nothing changed.
       if (named.length === 0) return { error: NOT_FOUND }

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { EDITED_PLANS_ERROR } from '@/lib/edited-plans'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { SessionPairing, StoredSession } from '@/lib/series-match'
 import { carryEditedPlans, reachingOwnPlans } from './edited-plans'
 
 // Which plans count as edited and where each goes. The statements themselves,
@@ -58,17 +59,21 @@ const BY_HAND = [exercise([BY_HAND_ITEM, { id: 'b' }])]
 
 const at = (day: number, hour = 9): Date => new Date(Date.UTC(2026, 0, day, hour))
 
-function row(id: string, day: number, details: unknown, seriesSlot: number | null = null) {
+// When the rows below start, as the answer names it.
+const START_6 = '2026-01-06T09:00:00.000Z'
+const START_8 = '2026-01-08T09:00:00.000Z'
+
+function row(id: string, day: number, details: unknown, seriesSlot = 0) {
   const times = { startAt: at(day), endAt: at(day, 10), allDay: false }
   return { id, title: `Session ${id}`, ...times, details, seriesSlot, stamp: id, parts: {} }
 }
 
-function planned(day: number, details?: DetailBlock[], seriesSlot: number | null = null) {
+function planned(day: number, details?: DetailBlock[], seriesSlot = 0) {
   return {
     userId: 'u',
     title: 'Core',
     startAt: at(day, 18),
-    seriesSlot: seriesSlot ?? undefined,
+    seriesSlot,
     details,
   }
 }
@@ -77,6 +82,7 @@ function carry(
   rows: ReturnType<typeof planned>[],
   agreed?: readonly string[],
   series: object = {},
+  pairing?: SessionPairing,
 ) {
   return carryEditedPlans({
     current: {
@@ -85,6 +91,7 @@ function carry(
       timeZone: 'UTC',
       details: SERIES_PLAN,
       dayVariants: [],
+      slots: [],
       // No row the helper makes stands on this rule.
       freq: 'daily',
       weekdays: null,
@@ -96,6 +103,7 @@ function carry(
     goes: sql`true`,
     removable: sql`true`,
     agreed,
+    pairing,
   })
 }
 
@@ -244,7 +252,12 @@ describe('carryEditedPlans', () => {
     const result = await carry([planned(6, SERIES_PLAN)], undefined, RULE)
 
     expect(result).toHaveProperty('refusal.editedPlans', [
-      { id: 'moved', title: 'Session moved', date: '2026-01-06' },
+      {
+        id: 'moved',
+        title: 'Session moved',
+        date: '2026-01-06',
+        startAt: '2026-01-06T07:00:00.000Z',
+      },
     ])
   })
 
@@ -263,11 +276,22 @@ describe('carryEditedPlans', () => {
       refusal: {
         error: EDITED_PLANS_ERROR,
         editedPlans: [
-          { id: '2', title: 'Session 2', date: '2026-01-06' },
-          { id: '3', title: 'Session 3', date: '2026-01-08' },
+          { id: '2', title: 'Session 2', date: '2026-01-06', startAt: START_6 },
+          { id: '3', title: 'Session 3', date: '2026-01-08', startAt: START_8 },
         ],
       },
     })
+  })
+
+  it('names an all-day session by its date alone, in the series’ zone', async () => {
+    const midnight = new Date('2026-01-06T05:00:00.000Z')
+    queued.push([{ ...row('1', 6, BY_HAND), startAt: midnight, allDay: true }])
+
+    const result = await carry([], undefined, { timeZone: 'America/New_York' })
+
+    expect(result).toHaveProperty('refusal.editedPlans', [
+      { id: '1', title: 'Session 1', date: '2026-01-06', startAt: null },
+    ])
   })
 
   it('goes through once every lost session is agreed to', async () => {
@@ -286,6 +310,87 @@ describe('carryEditedPlans', () => {
     const result = await carry([planned(6, [{ ...NOTE, id: 'ex' }])])
 
     expect(result).toHaveProperty('refusal.editedPlans.0.id', '1')
+  })
+})
+
+describe('carryEditedPlans with several times a day', () => {
+  const EVENING = 1
+  const byHand = (name: string) => [exercise([{ ...BY_HAND_ITEM, name }, { id: 'b' }])]
+  const evening = (day: number) => ({
+    ...planned(day, SERIES_PLAN, EVENING),
+    startAt: at(day, 20),
+  })
+  const stored = (id: string): StoredSession => ({ id }) as StoredSession
+  const pairs = (
+    byStart: readonly (readonly [Date, string])[],
+    unpaired: readonly string[] = [],
+  ): SessionPairing => ({
+    byStart: new Map(byStart.map(([start, id]) => [start.getTime(), stored(id)])),
+    unpaired: unpaired.map(stored),
+    blocking: undefined,
+  })
+
+  it('gives each planned time the plan of the session it is paired with', async () => {
+    queued.push([row('1', 6, byHand('Mine')), row('2', 6, byHand('Later'), EVENING)])
+
+    // Swapped, against the number each session has.
+    const pairing = pairs([
+      [at(6, 18), '2'],
+      [at(6, 20), '1'],
+    ])
+    const result = await carried([planned(6, SERIES_PLAN), evening(6)], undefined, {}, pairing)
+
+    expect(result.rows.map((next) => next.details)).toEqual([byHand('Later'), byHand('Mine')])
+  })
+
+  it('names a session paired with no time, though its day has another', async () => {
+    queued.push([row('1', 6, SERIES_PLAN), row('2', 6, BY_HAND, EVENING)])
+
+    const result = await carry([planned(6)], undefined, {}, pairs([[at(6, 18), '1']], ['2']))
+
+    expect(result).toHaveProperty('refusal.editedPlans', [
+      { id: '2', title: 'Session 2', date: '2026-01-06', startAt: START_6 },
+    ])
+  })
+
+  it('names a session paired with no time, though its own time is free', async () => {
+    queued.push([row('1', 6, BY_HAND)])
+
+    const result = await carry([planned(6)], undefined, {}, pairs([], ['1']))
+
+    expect(result).toHaveProperty('refusal.editedPlans.0.id', '1')
+  })
+
+  it('gives a session the pairing left out the free row of its own time', async () => {
+    queued.push([row('1', 6, BY_HAND, EVENING)])
+
+    const result = await carried([planned(6, SERIES_PLAN), evening(6)], undefined, {}, pairs([]))
+
+    expect(result.rows.map((next) => next.details)).toEqual([SERIES_PLAN, BY_HAND])
+  })
+
+  it.each([
+    ['another time only', [planned(6)], pairs([])],
+    ['its own time, held by another session', [evening(6)], pairs([[at(6, 20), 'other']])],
+  ])('names a session the pairing left out whose day has %s', async (_, rows, pairing) => {
+    queued.push([row('1', 6, BY_HAND, EVENING)])
+
+    const result = await carry(rows, undefined, {}, pairing)
+
+    expect(result).toHaveProperty('refusal.editedPlans.0.id', '1')
+  })
+
+  it('reads a plan against the one its own time has on that weekday', async () => {
+    const TUESDAY = 2
+    // The evening's own plan holds the exercise as the session does.
+    const dayVariants = [{ weekday: TUESDAY, slot: EVENING, details: BY_HAND }]
+    queued.push([row('1', 6, BY_HAND), row('2', 6, BY_HAND, EVENING)])
+
+    const result = await carry([], undefined, { dayVariants }, pairs([], ['1', '2']))
+
+    expect(result).toHaveProperty('refusal.editedPlans', [
+      { id: '1', title: 'Session 1', date: '2026-01-06', startAt: START_6 },
+    ])
   })
 })
 

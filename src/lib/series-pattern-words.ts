@@ -2,11 +2,15 @@
 // "Weekends", "Mon, Wed, Fri", "Monthly on the 3rd". Pure and client-safe: the
 // calendar page builds the popover's map with it on the server, and the Events
 // list calls it in the browser. Rule only, no time or length: those sit on the
-// event itself. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
+// event itself. A series with several times a day (cybond-specs#58) is the
+// exception: its words name each time, or count them for a reader that shows
+// them itself. Titles are typed text and never go in the words. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { formatTimeOfDay, slotDaysSuffix } from '@/lib/pattern-label'
+import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
+import { ruleWeekdays, slotRunsOn, variantAt } from '@/lib/series-slots'
 import type { SharedParts } from '@/lib/sharing-strictness'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
@@ -77,6 +81,36 @@ export interface SeriesPatternInput {
   readonly month: number | null
   readonly dayVariants?: readonly unknown[]
   readonly timeZone?: string | null
+  /** The series' own time and its other times of the day, for the words of a series with several. */
+  readonly startMinutes?: number
+  readonly slots?: readonly PatternSlot[]
+}
+
+interface PatternSlot {
+  readonly startMinutes: number
+  readonly weekdays?: readonly number[]
+}
+
+/** The clock to name a series' times in; without it they are only counted. */
+export interface PatternClock {
+  readonly use24h: boolean
+}
+
+/** When one of a series' times runs on one weekday (cybond-specs#58). */
+export interface SeriesDayTime {
+  /** Sunday-first (0-6). */
+  readonly weekday: number
+  /** The number its occurrences carry (`events.series_slot`); 0 is the series' own time. */
+  readonly slot: number
+  readonly startMinutes: number
+}
+
+/** A series as `buildSeriesLinks` reads it: the words' fields and its times of each day. */
+export interface SeriesLinkInput extends SeriesPatternInput {
+  readonly id: string
+  readonly startMinutes: number
+  readonly slots?: readonly SeriesSlot[]
+  readonly dayVariants?: readonly DayVariant[]
 }
 
 /** A series' words, the link that opens it, and what an edit asks about it. */
@@ -88,11 +122,12 @@ export interface SeriesPatternLink {
   /** The zone core reads an occurrence's weekday and date in (UTC when none is stored). */
   readonly timeZone: string
   /**
-   * The weekdays (Sunday-first) "Every <Weekday>" can stand on: a weekly
-   * series' own, all seven for a daily one, none otherwise, as core refuses
-   * the rest (`NOT_ON_SERIES_DAY`, `SERIES_DAY_FREQ_ERROR`).
+   * The times "Every <Weekday>, <time>" can stand for, on the series' own
+   * clock: each time of each weekday a weekly or daily series runs on, none
+   * otherwise, as core refuses the rest (`NOT_ON_SERIES_DAY`,
+   * `SERIES_DAY_FREQ_ERROR`).
    */
-  readonly ruleDays: readonly number[]
+  readonly times: readonly SeriesDayTime[]
   /**
    * What the series shares, its blocks by id with no content. They are the
    * series' own, not a weekday's, as core measures an "All in series" edit
@@ -153,16 +188,49 @@ function ruleWords(series: SeriesPatternInput): string {
   }
 }
 
+/** " at 9:00, 18:00 (Mon)": every time of the day, in time order. */
+function timesWords(startMinutes: number, slots: readonly PatternSlot[], use24h: boolean): string {
+  const times: readonly PatternSlot[] = [{ startMinutes }, ...slots]
+  return ` at ${[...times]
+    .sort((a, b) => a.startMinutes - b.startMinutes)
+    .map((t) => `${formatTimeOfDay(t.startMinutes, use24h)}${slotDaysSuffix(t.weekdays)}`)
+    .join(DAY_LIST_SEPARATOR)}`
+}
+
+/**
+ * How many times each day of the rule has, when they all have the same number;
+ * nothing to say when they differ, or when no day has more than one.
+ */
+function sharedTimeCount(
+  series: SeriesPatternInput,
+  slots: readonly PatternSlot[],
+): number | undefined {
+  const counts = new Set(
+    ruleWeekdays(series).map(
+      (weekday) => 1 + slots.filter((slot) => slotRunsOn(slot, weekday)).length,
+    ),
+  )
+  const [count = 1] = counts
+  return counts.size === 1 && count > 1 ? count : undefined
+}
+
 /**
  * The series' pattern in words: "Every day", "Every weekday", "Weekends",
  * "Every Tuesday", "Mon, Wed, Fri", "Monthly on the 3rd", "Monthly on the last
- * Sunday", "Yearly on March 5"; with per-day variants, ": N variants" after it.
+ * Sunday", "Yearly on March 5"; with several times a day, " at 9:00, 18:00"
+ * (": 2 times" with no `clock`, where every day has that many); with per-day variants, ": N variants" last.
  */
-export function describeSeriesPattern(series: SeriesPatternInput): string {
-  const words = ruleWords(series)
+export function describeSeriesPattern(series: SeriesPatternInput, clock?: PatternClock): string {
+  const { slots = [], startMinutes } = series
+  const several = slots.length > 0
+  const named = several && clock !== undefined && startMinutes !== undefined
+  const times = named ? timesWords(startMinutes, slots, clock.use24h) : ''
+  const words = `${ruleWords(series)}${times}`
+  const count = named ? undefined : sharedTimeCount(series, slots)
+  const notes = count === undefined ? [] : [`${count} times`]
   const variants = series.dayVariants?.length ?? 0
-  if (variants === 0) return words
-  return `${words}: ${variants} ${variants === 1 ? 'variant' : 'variants'}`
+  if (variants > 0) notes.push(`${variants} ${variants === 1 ? 'variant' : 'variants'}`)
+  return notes.length === 0 ? words : `${words}: ${notes.join(DAY_LIST_SEPARATOR)}`
 }
 
 /** Where "View series" goes: the series' editor on the Events page (`?edit=`). */
@@ -179,7 +247,7 @@ export function ruleDaysOf(
   return freq === 'weekly' ? weekdays : []
 }
 
-/** The variants a series with this rule keeps: those on a weekday it runs on. */
+/** The variants a series with this rule keeps: those on a weekday it runs on, each of its times. */
 export function variantsOnRuleDays(
   variants: readonly DayVariant[],
   freq: SeriesFreq | 'none',
@@ -189,22 +257,37 @@ export function variantsOnRuleDays(
   return variants.filter((variant) => days.includes(variant.weekday))
 }
 
+/** Each time of each weekday the rule runs on, with a weekday's own start read. */
+function dayTimes(series: SeriesLinkInput): readonly SeriesDayTime[] {
+  const { startMinutes, slots = [], dayVariants = [] } = series
+  return ruleWeekdays(series).flatMap((weekday) =>
+    [{ slot: BASE_SLOT, startMinutes }, ...slots.filter((slot) => slotRunsOn(slot, weekday))].map(
+      (time) => ({
+        weekday,
+        slot: time.slot,
+        startMinutes: variantAt(dayVariants, weekday, time.slot)?.startMinutes ?? time.startMinutes,
+      }),
+    ),
+  )
+}
+
 /**
  * Series id → its words, link and sharing, for the calendar's popover and edit
  * dialog. Only for the owner's own calendar: it says what the series shares.
  */
 export function buildSeriesLinks(
-  series: readonly (SeriesPatternInput & SharedParts & { readonly id: string })[],
+  series: readonly (SeriesLinkInput & SharedParts)[],
+  clock?: PatternClock,
 ): Readonly<Record<string, SeriesPatternLink>> {
   return Object.fromEntries(
     series.map((s) => [
       s.id,
       {
-        pattern: describeSeriesPattern(s),
+        pattern: describeSeriesPattern(s, clock),
         href: seriesHref(s.id),
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
         timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
-        ruleDays: ruleDaysOf(s.freq, s.weekdays ?? []),
+        times: dayTimes(s),
         sharing: {
           visibility: s.visibility,
           locationVisible: s.locationVisible,

@@ -40,6 +40,7 @@ vi.mock('@/server/event-moves', () => ({
 vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
 }))

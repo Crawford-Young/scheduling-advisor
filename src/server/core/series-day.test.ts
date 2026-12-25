@@ -105,18 +105,43 @@ const RULE_AS_READ = [
   ' and "event_series"."nth_weekday" is null and "event_series"."month" is null',
   ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?',
   ' and "event_series"."time_zone" = ? and "event_series"."until" is null',
-  ' and "event_series"."day_variants" = ?)',
+  ' and "event_series"."day_variants" = ? and "event_series"."slots" = ?)',
 ].join('')
-const RULE_AS_READ_PARAMS = ['weekly', '[1,3]', 540, 30, ZONE, '[]']
+const RULE_AS_READ_PARAMS = ['weekly', '[1,3]', 540, 30, ZONE, '[]', '[]']
 /** The batch's commit point (#851): fails it when another transaction wrote the series row. */
 const RULE_WRITE_HELD = `select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ${OWN_SERIES_ROW}`
 const ON_WEEKDAY = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+/** The rows of the edited time of that weekday (cybond-specs#58). */
+const IN_SLOTS = '"events"."series_slot" in (?)'
+const ON_WEEKDAY_SLOTS = `(${ON_WEEKDAY} and ${IN_SLOTS})`
+const AT_WEEKDAY_SLOT = `(${ON_WEEKDAY} and "events"."series_slot" = ?)`
 /** The edited row, or a future pending row on its weekday in the series' zone. */
 const DAY_TARGETS = [
   '("events"."user_id" = ? and "events"."series_id" = ? and ("events"."id" = ?',
-  ` or ("events"."status" = ? and "events"."start_at" > ? and ${ON_WEEKDAY})))`,
+  ` or ("events"."status" = ? and "events"."start_at" > ? and ${AT_WEEKDAY_SLOT})))`,
 ].join('')
-const DAY_TARGET_PARAMS = [USER, SERIES, EVENT, 'pending', NOW.toISOString(), ZONE, MONDAY]
+const DAY_TARGET_PARAMS = [USER, SERIES, EVENT, 'pending', NOW.toISOString(), ZONE, MONDAY, 0]
+
+/** A start the save gives a session, while that is on the local day it was read on. */
+const START_ON_ITS_DAY = [
+  `?::timestamptz + interval '0' * (1 / (floor((extract(epoch from "events"."start_at")`,
+  ' + coalesce((?::int[])[width_bucket("events"."start_at", ?::timestamptz[])],',
+  ' 1 / ("events"."start_at" is null)::int)) / ?::int)::int is not distinct from ?::int)::int)',
+].join('')
+const DAY_MS = 86_400_000
+/** What a move of the edited row binds first: its start, held to 12 January by Berlin's offsets, and its end. */
+const movedTo = ({ startAt, endAt }: { startAt: string; endAt: string }): unknown[] => [
+  startAt,
+  '{3600,7200}',
+  expect.stringMatching(/^\{2026-01-04T08:30:00\.000Z,2026-03-29T01:00:00\.000Z,[^,]+\}$/),
+  DAY_MS / 1000,
+  Date.parse('2026-01-12T00:00:00.000Z') / DAY_MS,
+  endAt,
+]
+/** The two statements a save sends round its occurrence writes when it gives a title. */
+const TITLES_STOOD = /^select length\(set_config\(\?, coalesce\(jsonb_agg\(/
+const TITLES_TIGHTENED =
+  /^update "events" set "visibility" = case when .* from \(select "events"\."id", max\(/
 
 function shape(sql: string): string {
   return sql.replaceAll(/\$\d+/g, '?')
@@ -141,6 +166,7 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
     durationMin: 30,
     timeZone: ZONE,
     dayVariants: [],
+    slots: [],
     generatedThrough: '2026-02-28 00:00:00+00',
     createdAt: STAMP,
     updatedAt: STAMP,
@@ -153,19 +179,27 @@ interface Stored {
   readonly event?: Record<string, unknown> | null
   readonly series?: Record<string, unknown> | null
   readonly seriesWritten?: boolean
-  /** The upcoming rows a rebuild reads first, as [startAt, endAt, allDay]. */
+  /** The upcoming rows a rebuild reads first, as [startAt, endAt, allDay], each of slot 0. */
   readonly upcoming?: unknown[][]
 }
 
 /** Plays the edited event, its series, the upcoming rows and their writes. */
 function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = [] }: Stored = {}) {
   return ({ sql }: Call): unknown[][] => {
-    if (sql.startsWith('select') && sql.includes('"all_day"')) return upcoming
+    if (sql.startsWith('select') && sql.includes('"all_day"')) {
+      return upcoming.map((row) => [...row, 0])
+    }
     if (sql.startsWith('select') && sql.includes('from "events"')) {
       if (event === null) return []
-      const row = { seriesId: SERIES, startAt: MONDAY_START, endAt: MONDAY_END, fixed: false }
+      const row = {
+        seriesId: SERIES,
+        startAt: MONDAY_START,
+        endAt: MONDAY_END,
+        fixed: false,
+        seriesSlot: 0,
+      }
       const merged = { ...row, ...event }
-      return [[merged.seriesId, merged.startAt, merged.endAt, merged.fixed]]
+      return [[merged.seriesId, merged.startAt, merged.endAt, merged.fixed, merged.seriesSlot]]
     }
     if (sql.startsWith('select') && sql.includes('from "event_series"')) {
       return series === null ? [] : seriesAnswer(series)
@@ -232,7 +266,7 @@ describe('updateSeriesDayFor: a fill-only change', () => {
 
     expect(result).toEqual({ data: { weekday: MONDAY } })
     const statements = sent()
-    expect(statements).toHaveLength(6)
+    expect(statements).toHaveLength(8)
     expect(statements[0]).toMatch(
       /^select .* from "events" where \("events"\."id" = \? and "events"\."user_id" = \?\)/,
     )
@@ -246,10 +280,13 @@ describe('updateSeriesDayFor: a fill-only change', () => {
     // Before the fill: a rule changed since the read fails the batch here.
     expect(statements[4]).toBe(RULE_WRITE_HELD)
     expect(proxy.calls[4]!.params).toEqual([SERIES, USER])
-    expect(statements[5]).toBe(
+    // A new title: how the sessions stood, then after the fill what holds it to them.
+    expect(statements[5]).toMatch(TITLES_STOOD)
+    expect(statements[6]).toBe(
       `update "events" set "title" = ?, "updated_at" = ? where ${DAY_TARGETS} returning "id"`,
     )
-    expect(proxy.calls[5]!.params).toEqual(['Legs', NOW.toISOString(), ...DAY_TARGET_PARAMS])
+    expect(statements[7]).toMatch(TITLES_TIGHTENED)
+    expect(proxy.calls[6]!.params).toEqual(['Legs', NOW.toISOString(), ...DAY_TARGET_PARAMS])
     expect(writtenVariants()).toEqual([{ weekday: MONDAY, title: 'Legs' }])
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
@@ -259,6 +296,9 @@ describe('updateSeriesDayFor: a fill-only change', () => {
   it('sets the description, null included, and leaves the title alone', async () => {
     await updateSeriesDayFor(USER, { eventId: EVENT, description: null })
 
+    // No new title: the series row and the fill alone.
+    expect(writes()).toHaveLength(2)
+    expect(sent().filter((sql) => TITLES_STOOD.test(sql))).toEqual([])
     const occurrences = writes()[1]!
     expect(shape(occurrences.sql)).toMatch(
       /^update "events" set "description" = \?, "updated_at" = \? where /,
@@ -341,7 +381,7 @@ describe('updateSeriesDayFor: a fill-only change', () => {
     const result = await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
 
     expect(result).toEqual({ data: { weekday: MONDAY } })
-    expect(writes()[1]!.params.slice(-2)).toEqual(['America/Los_Angeles', MONDAY])
+    expect(writes()[1]!.params.slice(-3)).toEqual(['America/Los_Angeles', MONDAY, 0])
   })
 
   it('a series with no zone is read in UTC', async () => {
@@ -349,7 +389,7 @@ describe('updateSeriesDayFor: a fill-only change', () => {
 
     await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
 
-    expect(writes()[1]!.params.slice(-2)).toEqual(['UTC', MONDAY])
+    expect(writes()[1]!.params.slice(-3)).toEqual(['UTC', MONDAY, 0])
   })
 
   it('a daily series takes a variant for any weekday', async () => {
@@ -377,7 +417,9 @@ describe('updateSeriesDayFor: a fill-only change', () => {
     })
 
     expect(planSeriesGeneration).not.toHaveBeenCalled()
-    expect(writes()).toHaveLength(2)
+    // The series row, the fill, and what holds the new title to its days.
+    expect(writes()).toHaveLength(3)
+    expect(shape(writes()[2]!.sql)).toMatch(TITLES_TIGHTENED)
   })
 
   it('the same times as stored and nothing else change nothing: no write', async () => {
@@ -459,7 +501,8 @@ describe('updateSeriesDayFor: refusals', () => {
     expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
       error: NOT_FOUND,
     })
-    expect(proxy.calls[1]!.params).toEqual([SERIES, USER, 1])
+    // The read's own two columns ask after the series' sessions, its condition after the series.
+    expect(proxy.calls[1]!.params).toEqual([SERIES, USER, SERIES, USER, 0, SERIES, USER, 1])
   })
 
   // cybond-specs#57: every change goes to the series it was merged into.
@@ -515,8 +558,8 @@ describe('updateSeriesDayFor: a time change', () => {
       expect.objectContaining({ onlyWeekday: MONDAY }),
     )
     const deleted = writes().find((call) => call.sql.startsWith('delete'))!
-    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY}`)
-    expect(deleted.params.slice(-3, -1)).toEqual([ZONE, MONDAY])
+    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY_SLOTS}`)
+    expect(deleted.params.slice(-4)).toEqual([ZONE, MONDAY, 0, EVENT])
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
@@ -531,11 +574,11 @@ describe('updateSeriesDayFor: a time change', () => {
     const check = proxy.calls.find((call) => call.sql.startsWith('select 1 / (count(*)'))!
     const [columns, locked] = shape(check.sql).split(' from "events" where ')
     // Which rows count is read on the row as locked, not in the WHERE that picks them.
-    expect(columns).toContain(` and ${ON_WEEKDAY}) as "changed"`)
+    expect(columns).toContain(` and ${ON_WEEKDAY_SLOTS}) as "changed"`)
     expect(locked).not.toContain('extract(dow')
     expect(locked).toMatch(/ order by "events"\."id" asc for update\) "standing"$/)
     const deleted = writes().find((call) => call.sql.startsWith('delete'))!
-    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY}`)
+    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY_SLOTS}`)
   })
 
   it('a new length is the wall-clock minutes from the new start', async () => {
@@ -560,16 +603,17 @@ describe('updateSeriesDayFor: a time change', () => {
     expect(writtenVariants()).toEqual([{ weekday: MONDAY, title: 'Legs' }])
   })
 
-  it('with a title too, the batch ends by giving the weekday’s kept rows the title', async () => {
+  it('with a title too, the writes end by giving the weekday’s kept rows the title, then holding it to its days', async () => {
     await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs', ...MOVED })
 
     expect(writtenVariants()).toEqual([{ weekday: MONDAY, title: 'Legs', startMinutes: 600 }])
-    const last = writes().at(-1)!
+    expect(shape(writes().at(-1)!.sql)).toMatch(TITLES_TIGHTENED)
+    const last = writes().at(-2)!
     expect(shape(last.sql)).toBe(
       [
         'update "events" set "title" = ?, "updated_at" = ? where (("events"."series_id" = ?',
         ' and "events"."user_id" = ? and "events"."status" = ? and "events"."start_at" > ?)',
-        ` and ${ON_WEEKDAY})`,
+        ` and ${AT_WEEKDAY_SLOT})`,
       ].join(''),
     )
     expect(last.params).toEqual([
@@ -581,6 +625,7 @@ describe('updateSeriesDayFor: a time change', () => {
       NOW.toISOString(),
       ZONE,
       MONDAY,
+      0,
     ])
   })
 
@@ -729,17 +774,17 @@ describe('updateSeriesDayFor: a time change', () => {
       await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
 
       const deleted = writes().find((call) => call.sql.startsWith('delete'))!
-      expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY} and "events"."id" <> ?)`)
-      expect(deleted.params.slice(-3)).toEqual([ZONE, MONDAY, EVENT])
+      expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY_SLOTS} and "events"."id" <> ?)`)
+      expect(deleted.params.slice(-4)).toEqual([ZONE, MONDAY, 0, EVENT])
       // Kept rows (fixed on their own, linked, checked in) are never read: they
       // keep their time, so where they stand never forces the whole rebuild.
       const removable = shape(deleted.sql)
         .slice('delete from "events" where '.length)
-        .replace(` and ${ON_WEEKDAY}`, '')
+        .replace(` and ${ON_WEEKDAY_SLOTS}`, '')
       expect(removable).toContain('"events"."fixed" = ?')
       expect(removable).toContain('not linked')
       expect(removable).toContain('not exists (select')
-      expect(shape(read().sql)).toContain(`${removable} or ${EDITED_ROW}`)
+      expect(shape(read().sql)).toContain(`(${removable} and ${IN_SLOTS}) or ${EDITED_ROW}`)
       expect(read().params.slice(-3)).toEqual([EVENT, USER, SERIES])
     })
 
@@ -764,7 +809,7 @@ describe('updateSeriesDayFor: a time change', () => {
       const deleted = writes().find((call) => call.sql.startsWith('delete'))!
       expect(shape(deleted.sql)).not.toContain(ON_WEEKDAY)
       expect(vi.mocked(planSeriesGeneration).mock.calls[0]![3]?.onlyWeekday).toBeUndefined()
-      expect(writes().at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
+      expect(writes().at(-1)!.params.slice(0, 6)).toEqual(movedTo(MOVED))
     })
 
     it('a series never generated has no mark to stop at: the whole rule is rebuilt', async () => {
@@ -798,8 +843,10 @@ describe('updateSeriesDayFor: a time change', () => {
         USER,
         SERIES,
       ])
-      expect(statements.at(-1)!.sql).toContain(' set "title" = $1, "updated_at" = $2 where')
-      expect(statements).toHaveLength(inserted + 3)
+      expect(statements[inserted + 2]!.sql).toContain(' set "title" = $1, "updated_at" = $2 where')
+      // Its start goes in plain there: this holds a row moved since to the day it is on.
+      expect(shape(statements[inserted + 3]!.sql)).toMatch(TITLES_TIGHTENED)
+      expect(statements).toHaveLength(inserted + 4)
     })
 
     it('with no planned row on its day, nothing is dropped and it still moves', async () => {
@@ -813,7 +860,7 @@ describe('updateSeriesDayFor: a time change', () => {
       const statements = writes()
       expect(statements.at(-2)!.sql.startsWith('insert')).toBe(true)
       expect(statements.at(-2)!.params).toContain('2026-01-19T09:00:00.000Z')
-      expect(statements.at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
+      expect(statements.at(-1)!.params.slice(0, 6)).toEqual(movedTo(MOVED))
     })
 
     it('a fixed edited row moves with allowFixed', async () => {
@@ -822,7 +869,7 @@ describe('updateSeriesDayFor: a time change', () => {
       expect(
         await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED, allowFixed: true }),
       ).toEqual({ data: { weekday: MONDAY } })
-      expect(writes().at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
+      expect(writes().at(-1)!.params.slice(0, 6)).toEqual(movedTo(MOVED))
     })
 
     it('another row moved on its own: the whole rule is rebuilt, the edited row still spared and moved', async () => {
@@ -839,7 +886,7 @@ describe('updateSeriesDayFor: a time change', () => {
       const [, , window, options] = vi.mocked(planSeriesGeneration).mock.calls[0]!
       expect(options?.onlyWeekday).toBeUndefined()
       expect(window).toEqual(resolveGenerationWindow(NOW))
-      expect(writes().at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
+      expect(writes().at(-1)!.params.slice(0, 6)).toEqual(movedTo(MOVED))
     })
 
     describe('an end before the edited row (#873)', () => {
@@ -855,7 +902,9 @@ describe('updateSeriesDayFor: a time change', () => {
 
       function moveIndex(): number {
         return writes().findIndex((call) =>
-          shape(call.sql).startsWith('update "events" set "start_at" = ?, "end_at" = ?'),
+          shape(call.sql).startsWith(
+            `update "events" set "start_at" = ${START_ON_ITS_DAY}, "end_at" = ?`,
+          ),
         )
       }
 
@@ -871,7 +920,7 @@ describe('updateSeriesDayFor: a time change', () => {
         expect(shape(before!.sql)).toContain('"events"."id" <> ?')
         expect(before!.params).toContain(EVENT)
         expect(writes().indexOf(before!)).toBeLessThan(moveIndex())
-        expect(writes()[moveIndex()]!.params.slice(0, 2)).toEqual([EARLIER.startAt, EARLIER.endAt])
+        expect(writes()[moveIndex()]!.params.slice(0, 6)).toEqual(movedTo(EARLIER))
         // Moved onto or before the end: it stays in the series.
         expect(after).toEqual([])
       })
@@ -898,7 +947,7 @@ describe('updateSeriesDayFor: a time change', () => {
 
         await updateSeriesDayFor(USER, { eventId: EVENT, ...AT_END })
 
-        expect(writes()[moveIndex()]!.params.slice(0, 2)).toEqual([AT_END.startAt, AT_END.endAt])
+        expect(writes()[moveIndex()]!.params.slice(0, 6)).toEqual(movedTo(AT_END))
         const afterMove = writes().slice(moveIndex() + 1)
         expect(afterMove.filter((call) => shape(call.sql).includes(DETACH))).toEqual([])
         expect(afterMove.filter((call) => call.sql.startsWith('delete'))).toEqual([])

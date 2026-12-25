@@ -11,6 +11,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { keepHandCuts } from '@/lib/sharing-strictness'
@@ -80,7 +81,7 @@ describe('a rule change', () => {
       const ran = justBefore(SERIES_ROW_UPDATE, () => change(seriesId, HAND, to))
 
       expect(await save(seriesId)).toEqual({
-        error: expect.stringContaining('Save again to retry'),
+        error: SERIES_CHANGED,
       })
 
       expect(ran()).toBe(true)
@@ -139,7 +140,7 @@ describe('a rule change', () => {
     const ran = justBefore(SERIES_ROW_UPDATE, () => rewrite(seriesId, details))
 
     expect(await save(seriesId)).toEqual({
-      error: expect.stringContaining('Save again to retry'),
+      error: SERIES_CHANGED,
     })
 
     expect(ran()).toBe(true)
@@ -181,7 +182,7 @@ describe('a rule change', () => {
     const cut = justBefore(SERIES_ROW_UPDATE, () => step(seriesId, [exercise(33, false)]))
     expect(
       await updateSeriesFor(OWNER, { id: seriesId, startMinutes: NEW_START_MINUTES + 60 }),
-    ).toEqual({ error: expect.stringContaining('Save again to retry') })
+    ).toEqual({ error: SERIES_CHANGED })
     expect(cut()).toBe(true)
     expect(await seriesRow(seriesId)).toMatchObject({ startMinutes: NEW_START_MINUTES })
   })
@@ -280,7 +281,7 @@ describe('a rule change', () => {
       })
 
       expect(await save(seriesId)).toEqual({
-        error: expect.stringContaining('Save again to retry'),
+        error: SERIES_CHANGED,
       })
 
       expect(ran()).toBe(true)
@@ -325,7 +326,7 @@ describe('a rule change', () => {
         startMinutes: NEW_START_MINUTES,
         details: [exercise(30, true)],
       }),
-    ).toEqual({ error: expect.stringContaining('Save again to retry') })
+    ).toEqual({ error: SERIES_CHANGED })
 
     expect(ran()).toBe(true)
     expect(await seriesRow(seriesId)).toMatchObject({ details })
@@ -412,7 +413,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [OTHER, HAND], to),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
     expect(await sharesOn(seriesId, [HAND])).toEqual({ [HAND]: kept })
 
@@ -427,7 +428,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [OTHER, HAND], { visibility: 'private' }),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 
@@ -440,7 +441,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [OTHER, HAND]),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 
@@ -451,7 +452,7 @@ describe('a session that moves while a rule change is on its way', () => {
       move(seriesId, [HAND, FAR], { visibility: 'private' }),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 
@@ -464,7 +465,7 @@ describe('a session that moves while a rule change is on its way', () => {
       db.insert(events).values({ ...own, id: undefined, visibility: 'private' }),
     )
 
-    expect(answer).toEqual(RETRY)
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(stored).toEqual(left)
   })
 

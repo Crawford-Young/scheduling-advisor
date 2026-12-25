@@ -41,6 +41,7 @@ import { instantSchema } from '@/lib/schemas/instant'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import { wallClockToUtc } from '@/lib/series-generation'
+import { BASE_SLOT, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { mergeRoots } from '@/lib/series-merge'
 import { escapeLikePattern } from '@/lib/sql-like'
@@ -176,10 +177,24 @@ export interface McpHabits {
   readonly untrustedFields: readonly string[]
 }
 
-/** One weekday's own take on a series: its title and start time, when set. */
+/** One time of the day a series runs at (cybond-specs#58); slot 0 is the series' own. */
+export interface McpSeriesSlot {
+  readonly slot: number
+  /** Null when its events take the series' name. */
+  readonly title: string | null
+  /** Local start time, `HH:MM`. */
+  readonly time: string
+  readonly durationMin: number
+  /** The weekdays it runs on (0 is Sunday), or null for every day of the pattern. */
+  readonly weekdays: readonly number[] | null
+}
+
+/** One weekday's own take on one time of a series: its title and start time, when set. */
 export interface McpSeriesVariant {
   /** 0 is Sunday. */
   readonly weekday: number
+  /** The `slots` entry it changes. */
+  readonly slot: number
   readonly title: string | null
   /** Local start time, `HH:MM`. */
   readonly time: string | null
@@ -203,6 +218,7 @@ export interface McpSeries {
   /** Every occurrence on the calendar, past and upcoming. */
   readonly occurrenceCount: number
   readonly mergedFrom: readonly McpMergedSeries[]
+  readonly slots: readonly McpSeriesSlot[]
   readonly variants: readonly McpSeriesVariant[]
 }
 
@@ -235,6 +251,7 @@ export const HABIT_UNTRUSTED_FIELDS = Object.freeze(['title'] as const)
 export const SERIES_UNTRUSTED_FIELDS = Object.freeze([
   'name',
   'mergedFrom.name',
+  'slots.title',
   'variants.title',
 ] as const)
 /** A rating is a date and a number: no typed text. */
@@ -378,7 +395,12 @@ export const SERIES_PATTERN_COLUMNS = {
   nthWeekday: eventSeries.nthWeekday,
   month: eventSeries.month,
   dayVariants: eventSeries.dayVariants,
+  startMinutes: eventSeries.startMinutes,
+  slots: eventSeries.slots,
 }
+
+/** A tool names a series' times in the 24-hour clock. Exported for the write guard. */
+export const MCP_PATTERN_CLOCK = { use24h: true } as const
 
 type EventRow = (typeof events)['$inferSelect']
 type McpEventRow = Pick<EventRow, keyof typeof EVENT_COLUMNS>
@@ -478,7 +500,7 @@ async function seriesPatterns(
     .select({ id: eventSeries.id, ...SERIES_PATTERN_COLUMNS })
     .from(eventSeries)
     .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, ids)))
-  return new Map(rows.map((row) => [row.id, describeSeriesPattern(row)]))
+  return new Map(rows.map((row) => [row.id, describeSeriesPattern(row, MCP_PATTERN_CLOCK)]))
 }
 
 /** Each row as a tool answers it, with its series' words read in one query. */
@@ -757,12 +779,28 @@ export async function getHabitsFor(
   })
 }
 
+/** A series' times of the day as a tool answers them, its own first. */
+function toMcpSeriesSlots(
+  series: Pick<(typeof eventSeries)['$inferSelect'], 'startMinutes' | 'durationMin' | 'slots'>,
+): McpSeriesSlot[] {
+  const { startMinutes, durationMin } = series
+  const own: SeriesSlot = { slot: BASE_SLOT, startMinutes, durationMin }
+  return [own, ...series.slots].map((slot) => ({
+    slot: slot.slot,
+    title: slot.title === undefined ? null : sanitizeUntrusted(slot.title, UNTRUSTED_TITLE_MAX),
+    time: minutesToTimeString(slot.startMinutes),
+    durationMin: slot.durationMin,
+    weekdays: slot.weekdays ?? null,
+  }))
+}
+
 /** A series' per-weekday takes as a tool answers them, the title made safe. */
 function toMcpSeriesVariants(
   variants: (typeof eventSeries)['$inferSelect']['dayVariants'],
 ): McpSeriesVariant[] {
   return variants.map((variant) => ({
     weekday: variant.weekday,
+    slot: variant.slot ?? BASE_SLOT,
     title:
       variant.title === undefined ? null : sanitizeUntrusted(variant.title, UNTRUSTED_TITLE_MAX),
     time: variant.startMinutes === undefined ? null : minutesToTimeString(variant.startMinutes),
@@ -772,7 +810,7 @@ function toMcpSeriesVariants(
 /**
  * `userId`'s series, each with its pattern in words, its occurrence count,
  * its next occurrence (the first that starts now or later), the series
- * merged into it and its per-weekday variants. A series merged into another
+ * merged into it, its times of the day and its per-weekday variants. A series merged into another
  * is listed only under that one, in `mergedFrom`, and its events (its past,
  * and any upcoming one done or checked in that stayed) count under the series
  * it went into, at any depth (cybond-specs#57). One page: at most `limit`, in
@@ -795,6 +833,7 @@ export async function listSeriesFor(
         id: eventSeries.id,
         title: eventSeries.title,
         tracked: eventSeries.tracked,
+        durationMin: eventSeries.durationMin,
         ...SERIES_PATTERN_COLUMNS,
       })
       .from(eventSeries)
@@ -850,7 +889,7 @@ export async function listSeriesFor(
       return {
         id: row.id,
         name: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
-        pattern: describeSeriesPattern(row),
+        pattern: describeSeriesPattern(row, MCP_PATTERN_CLOCK),
         tracked: row.tracked,
         nextOccurrence: nexts.length === 0 ? null : new Date(Math.min(...nexts)).toISOString(),
         occurrenceCount: family.reduce((total, group) => total + group.count, 0),
@@ -860,6 +899,7 @@ export async function listSeriesFor(
             id: source.id,
             name: sanitizeUntrusted(source.title, UNTRUSTED_TITLE_MAX),
           })),
+        slots: toMcpSeriesSlots(row),
         variants: toMcpSeriesVariants(row.dayVariants),
       }
     })

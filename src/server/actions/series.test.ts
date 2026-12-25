@@ -71,6 +71,7 @@ vi.mock('@/db', () => ({
   },
 }))
 
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
@@ -92,7 +93,20 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 
+// Its own tests and the SQL suites hold what the two statements say. Here, where
+// a save sends them, each stands for itself in the batch.
+const TITLES_STOOD = vi.hoisted(() => ({ op: 'titlesStood' }))
+const TITLES_TIGHTENED = vi.hoisted(() => ({ op: 'titlesTightened' }))
+const mockTitleSharing = vi.hoisted(() =>
+  vi.fn(() => ({ before: [TITLES_STOOD], after: [TITLES_TIGHTENED] })),
+)
+vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/core/title-sharing')>()),
+  titleSharing: mockTitleSharing,
+}))
+
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: vi.fn((table: object) => table),
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
@@ -100,6 +114,8 @@ vi.mock('drizzle-orm', () => ({
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
+  inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   count: vi.fn(() => ({ op: 'count' })),
@@ -171,6 +187,7 @@ const RULE_COLUMNS: readonly string[] = [
   'timeZone',
   'until',
   'dayVariants',
+  'slots',
 ]
 
 const VALID_WEEKLY_CREATE = {
@@ -190,6 +207,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     id: VALID_ID,
     userId: 'user-123',
     dayVariants: [],
+    slots: [],
     title: 'Standup',
     description: null,
     location: null,
@@ -1289,6 +1307,40 @@ describe('updateSeries', () => {
     ])
     expect(written).not.toHaveProperty('detailsSharedChanged')
     expect(written).not.toHaveProperty('dayVariantsSharedChanged')
+  })
+
+  it('keeps the stored Shared of each time of a weekday on its own', async () => {
+    const note = (shared: boolean) => ({ id: 'n1', kind: 'note', text: 'n1', shared })
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        freq: 'daily',
+        weekdays: null,
+        details: [note(false)],
+        slots: [{ slot: 1, startMinutes: 1200, durationMin: 30 }],
+        dayVariants: [
+          { weekday: 1, details: [note(true)] },
+          { weekday: 1, slot: 1, details: [note(false)] },
+        ],
+      }),
+    ])
+
+    await updateSeries({
+      id: VALID_ID,
+      dayVariants: [
+        { weekday: 1, details: [note(false)] },
+        { weekday: 1, slot: 1, details: [note(true)] },
+      ],
+      dayVariantsSharedChanged: [
+        { weekday: 1, ids: [] },
+        { weekday: 1, slot: 1, ids: ['n1'] },
+      ],
+    })
+
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(written.dayVariants).toEqual([
+      { weekday: 1, details: [note(true)] },
+      { weekday: 1, slot: 1, details: [note(true)] },
+    ])
   })
 
   it('leaves the stored details untouched (not written) when the payload omits them', async () => {

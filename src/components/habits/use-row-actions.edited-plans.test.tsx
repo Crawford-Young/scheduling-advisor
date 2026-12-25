@@ -30,7 +30,13 @@ vi.mock('@/server/actions/series', () => ({
 
 const refusal = (...ids: string[]) => ({
   error: EDITED_PLANS_ERROR,
-  editedPlans: ids.map((id) => ({ id, title: `Session ${id}`, date: '2026-01-06' })),
+  editedPlans: ids.map((id) => ({
+    id,
+    title: `Session ${id}`,
+    date: '2026-01-06',
+    // 18:30 on the clock of wherever the test runs.
+    startAt: new Date(2026, 0, 6, 18, 30).toISOString(),
+  })),
 })
 
 beforeEach(() => {
@@ -40,13 +46,14 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
-function Harness(): React.JSX.Element {
-  return <>{useSeriesActions({ series: seriesActionsRow({}), initialEditOpen: true }).dialogs}</>
+function Harness({ use24h }: { readonly use24h?: boolean }): React.JSX.Element {
+  const series = seriesActionsRow({})
+  return <>{useSeriesActions({ series, use24h, initialEditOpen: true }).dialogs}</>
 }
 
-async function save(): Promise<ReturnType<typeof userEvent.setup>> {
+async function save(use24h?: boolean): Promise<ReturnType<typeof userEvent.setup>> {
   const user = userEvent.setup()
-  render(<Harness />)
+  render(<Harness use24h={use24h} />)
   await user.type(screen.getByRole('textbox', { name: /title/i }), ' work')
   await user.click(screen.getByRole('button', { name: /^save$/i }))
   await screen.findByRole('alertdialog')
@@ -54,6 +61,16 @@ async function save(): Promise<ReturnType<typeof userEvent.setup>> {
 }
 
 describe('useSeriesActions: a save that would remove edited plans', () => {
+  it.each([
+    ['12', undefined, 'Session a, Tue, Jan 6, 6:30 PM'],
+    ['24', true, 'Session a, Tue, Jan 6, 18:30'],
+  ])('names each session with its time on the %s-hour clock', async (_, use24h, line) => {
+    updateSeriesMock.mockResolvedValueOnce(refusal('a'))
+    await save(use24h)
+
+    expect(screen.getByText(line)).toBeInTheDocument()
+  })
+
   it('leaves the series and the typed form as they were on Cancel', async () => {
     updateSeriesMock.mockResolvedValueOnce(refusal('a'))
     const user = await save()

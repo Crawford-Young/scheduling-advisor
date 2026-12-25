@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   and,
+  between,
   eq,
   gt,
   gte,
@@ -61,8 +62,10 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
-  RDATE_ETAG,
+  FIRST_TIME_WALK_MS,
   seriesMatchKey,
+  RDATE_ETAG,
+  seriesTimes,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -362,7 +365,9 @@ async function readMatches(
 /**
  * The first sync's series candidates (#415): the person's series no link of
  * any calendar names, first starting where a listed master the mapper repeats
- * does, by `seriesMatchKey` (the plan compares title and rule).
+ * does, by `seriesMatchKey` (the plan compares title and rule). A series with
+ * extra times (cybond-specs#58) is one candidate per time (`seriesTimes`), so
+ * it is read when it first starts near enough for one of them to.
  */
 async function readSeriesMatches(
   userId: string,
@@ -376,6 +381,8 @@ async function readSeriesMatches(
     if (mapping.kind === 'series') starts.add(mapping.series.startsAt.getTime())
   }
   if (starts.size === 0) return new Map()
+  const first = Math.min(...starts)
+  const last = Math.max(...starts)
   const rows = await db
     .select({
       id: eventSeries.id,
@@ -389,14 +396,26 @@ async function readSeriesMatches(
       month: eventSeries.month,
       timeZone: eventSeries.timeZone,
       until: eventSeries.until,
+      slots: eventSeries.slots,
     })
     .from(eventSeries)
     .where(
       and(
         eq(eventSeries.userId, userId),
-        inArray(
-          eventSeries.startsAt,
-          [...starts].map((ms) => new Date(ms)),
+        or(
+          inArray(
+            eventSeries.startsAt,
+            [...starts].map((ms) => new Date(ms)),
+          ),
+          and(
+            ne(eventSeries.slots, []),
+            between(
+              eventSeries.startsAt,
+              new Date(first - FIRST_TIME_WALK_MS),
+              // Later in its first day than the time a master repeats.
+              new Date(last + MS_PER_DAY),
+            ),
+          ),
         ),
         // A series a link names is an import's, never the person's own.
         notExists(
@@ -412,7 +431,11 @@ async function readSeriesMatches(
         ),
       ),
     )
-  return new Map(rows.map(({ id, ...row }) => [seriesMatchKey(row), id]))
+  return new Map(
+    rows.flatMap(({ id, ...row }) =>
+      seriesTimes(row).map((time) => [seriesMatchKey(time), id] as const),
+    ),
+  )
 }
 
 /**
@@ -971,13 +994,14 @@ const eventColumns = {
 
 /**
  * A linked series' occurrence as the plan reads it: `checkedIn`, the row a
- * rebuild's series clear keeps (#771, as `noCheckIn()` spares it), and the
- * row's own sharing, the floor of the row the rebuild writes on its day
- * (`SharingFloor`).
+ * rebuild's series clear keeps (#771, as `noCheckIn()` spares it), the time of
+ * the day it is (cybond-specs#58), and the row's own sharing, the floor of the
+ * row the rebuild writes for that time of its day (`SharingFloor`).
  */
 const occurrenceColumns = {
   ...eventColumns,
   checkedIn: hasCheckIn(),
+  seriesSlot: events.seriesSlot,
   visibility: events.visibility,
   locationVisible: events.locationVisible,
   descriptionVisible: events.descriptionVisible,
@@ -1605,20 +1629,26 @@ function batchOf(
         ? [link.googleEventId]
         : [],
     )
-    for (const ids of chunks(retargeted)) {
-      writes.push(
-        db
-          .select({ matched: sql<number>`ln((count(*) = 0)::int)` })
-          .from(googleEventLinks)
-          .where(
-            and(
-              ownLinks(userId, calendarId),
-              inArray(googleEventLinks.googleEventId, ids),
-              eq(googleEventLinks.state, 'active'),
-              inArray(googleEventLinks.eventId, plan.eventDeletes),
-            ),
+    const noneSpared = (ids: string[], ...only: SQL[]) =>
+      db
+        .select({ matched: sql<number>`ln((count(*) = 0)::int)` })
+        .from(googleEventLinks)
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.googleEventId, ids),
+            eq(googleEventLinks.state, 'active'),
+            inArray(googleEventLinks.eventId, plan.eventDeletes),
+            ...only,
           ),
-      )
+        )
+    for (const ids of chunks(retargeted)) writes.push(noneSpared(ids))
+    // The same for an RDATE Google dropped (cybond-specs#1116): the plan counted
+    // its row as gone and may fill that slot from the rule, so a row the delete
+    // spared would stand beside its replacement. The next run reads it afresh: a
+    // kept row holds the slot, its link detached.
+    for (const ids of chunks(plan.linkDeletes)) {
+      writes.push(noneSpared(ids, eq(googleEventLinks.etag, RDATE_ETAG)))
     }
     // The links of rows that delete spared (#399): a row it removed took its
     // link's `event_id` with it (ON DELETE SET NULL), so an active link the plan

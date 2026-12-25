@@ -22,6 +22,8 @@ import {
 } from '@/lib/chat/context-format'
 import type { TurnRefs } from '@/lib/chat/turn-refs'
 
+// The whole label goes through the block's data cleaning, so typed titles may be in it.
+const SERIES_LABEL_OPTIONS = { slotTitles: true } as const
 // The repeating-series block (untracked event_series rows) has no natural time-window bound the way `eventLines` bounds itself to the
 // current week — cap the line count directly so an unbounded rule count can
 // never blow up the context block.
@@ -47,7 +49,7 @@ function repeatingSeriesLines(seriesList: readonly SeriesRowDb[], refs: TurnRefs
       formatContextSeriesLine({
         ref: refs.series.refFor(series.id),
         title: series.title,
-        label: formatSeriesLabel(series, SERIES_LABEL_USE_24H),
+        label: formatSeriesLabel(series, SERIES_LABEL_USE_24H, SERIES_LABEL_OPTIONS),
       }),
     )
     .join('\n')
@@ -124,7 +126,7 @@ export async function buildContextBlock(
       formatContextHabitLine({
         ref: refs.series.refFor(habit.id),
         title: habit.title,
-        label: formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H),
+        label: formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H, SERIES_LABEL_OPTIONS),
         completed: habit.fit.completed,
         target: habit.fit.target,
       }),

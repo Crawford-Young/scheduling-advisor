@@ -13,6 +13,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { Sharing } from '@/lib/sharing-strictness'
@@ -49,7 +50,6 @@ const PLAIN = 17
 const HAND_TOO = 24
 const LEAD_MINUTES = 10
 const SERIES_ROW_UPDATE = 'update "event_series"'
-const SAVE_AGAIN = expect.stringMatching(/again/i)
 
 /** A series that shares little: every part can open. */
 const CLOSED = {
@@ -498,7 +498,8 @@ describe('a series whose own sharing changed while the save was on its way', () 
     {
       path: 'the series form',
       send: (seriesId: string, sent: object) => updateSeriesFor(OWNER, { id: seriesId, ...sent }),
-      error: SAVE_AGAIN,
+      // The dialog that sent it still holds the old sharing (cybond-specs#58).
+      error: SERIES_CHANGED,
     },
     {
       path: '"All in series"',
@@ -522,7 +523,7 @@ describe('a series whose own sharing changed while the save was on its way', () 
   ]
 
   it.each(SAVES.flatMap((path) => AWAY.map((away) => ({ ...path, ...away }))))(
-    '$path, $name: writes nothing and says to save again',
+    '$path, $name: writes nothing and says why',
     async ({ send, error, series, set, sent }) => {
       const seriesId = await seedSeries({ series: { ...CLOSED, ...series } })
       const sessions = await sessionsOf(seriesId)
@@ -557,14 +558,14 @@ describe('a series whose own sharing changed while the save was on its way', () 
       set: { details: OPEN.details },
       sent: { details: CLOSED.details },
     },
-  ])('$name sent closed as it was read, opened since: says to save again', async (part) => {
+  ])('$name sent closed as it was read, opened since: says to reopen', async (part) => {
     const seriesId = await seedSeries({ series: CLOSED })
     const ran = justBefore(SERIES_ROW_UPDATE, () =>
       db.update(eventSeries).set(part.set).where(eq(eventSeries.id, seriesId)),
     )
     const input = { id: seriesId, color: 'red', ...part.sent }
 
-    expect(await updateSeriesFor(OWNER, input)).toEqual({ error: SAVE_AGAIN })
+    expect(await updateSeriesFor(OWNER, input)).toEqual({ error: SERIES_CHANGED })
 
     expect(ran()).toBe(true)
     expect(await seriesRow(seriesId)).toMatchObject({ ...part.set, color: null })
@@ -598,7 +599,7 @@ describe('a series whose own sharing changed while the save was on its way', () 
         read: [],
         sent: { dayVariants: [{ weekday }] },
       },
-    ])('$name, sent closed as it was read, opened since: says to save again', async (day) => {
+    ])('$name, sent closed as it was read, opened since: says to reopen', async (day) => {
       const seriesId = await seedDays(day.read)
       const ran = justBefore(SERIES_ROW_UPDATE, () =>
         db
@@ -608,7 +609,7 @@ describe('a series whose own sharing changed while the save was on its way', () 
       )
 
       expect(await updateSeriesFor(OWNER, { id: seriesId, color: 'red', ...day.sent })).toEqual({
-        error: SAVE_AGAIN,
+        error: SERIES_CHANGED,
       })
 
       expect(ran()).toBe(true)

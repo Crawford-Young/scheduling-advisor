@@ -126,6 +126,7 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
     startMinutes: 540,
     durationMin: 30,
     dayVariants: [],
+    slots: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,
@@ -204,8 +205,8 @@ describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and extract(dow from ("events"."start_at" at time zone ?)) = ?)`,
-        params: [...UPCOMING_PENDING_PARAMS, false, 'Europe/Berlin', 1],
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ("events"."start_at" at time zone ?)) = ? and "events"."series_slot" in (?)))`,
+        params: [...UPCOMING_PENDING_PARAMS, false, 'Europe/Berlin', 1, 0],
       },
     ])
   })
@@ -380,7 +381,7 @@ describe('the rule change is one batch (#295)', () => {
     expect(sent.slice(2, 5)).toEqual([
       BATCH,
       expect.stringMatching(
-        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \?\) and \(\("event_series"\."title" = \? and .* and "event_series"\."remind_minutes_before" is null\) and \("event_series"\."visibility" = \? and "event_series"\."location_visible" = \? and "event_series"\."description_visible" = \? and "event_series"\."details" = \?\)\) returning /,
+        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \? and "event_series"\."slots" = \?\) and \(\("event_series"\."title" = \? and .* and "event_series"\."remind_minutes_before" is null\) and \("event_series"\."visibility" = \? and "event_series"\."location_visible" = \? and "event_series"\."description_visible" = \? and "event_series"\."details" = \?\)\) returning /,
       ),
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])
@@ -457,7 +458,7 @@ describe('the rule change is one batch (#295)', () => {
     const change = ruleChangeOf({ remindMinutesBefore: 10 })
     proxy.respond = (call) =>
       call.sql.includes('order by "events"."reminder_sent_at"')
-        ? [[ROW, SERIES, START, 10]]
+        ? [[ROW, SERIES, START, 10, 0, 'Gym']]
         : change(call)
     vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
       rows: [
@@ -490,6 +491,10 @@ describe('the rule change is one batch (#295)', () => {
     expect(sent[4]).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
     expect(sent[4]).toContain(
       '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
+    )
+    // Written while it is on the day and under the title it was looked up with.
+    expect(sent[4]).toMatch(
+      /"start_at" = \?::timestamptz \+ interval '0' \* \(1 \/ \(.* is not distinct from \?::int and "events"\."title" = \?\)::int\)/,
     )
     // Only a row the DELETE would have taken: one fixed or checked in since stays as it is.
     expect(sent[4]).toContain(NO_CHECK_IN)
@@ -781,12 +786,81 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     })
 
     const [update, onMerged] = occurrenceUpdates()
-    const mondays = `(${HAS_SHARED} and extract(dow from ("events"."start_at" at time zone ?)) = ?)`
+    const onMonday = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    const mondays = `(${HAS_SHARED} and "events"."series_slot" in (?) and ${onMonday})`
     expect(update!.sql).toContain(`where (${SERIES_ROWS} and ${mondays})`)
-    expect(update!.params.slice(-5)).toEqual([SERIES, USER, SHARED_N1, 'Europe/Berlin', 1])
-    // The other weekdays still share it, so it goes off on that one there too.
-    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and ${mondays})`)
+    expect(update!.params.slice(-6)).toEqual([SERIES, USER, SHARED_N1, 0, 'Europe/Berlin', 1])
+    // The other weekdays still share it, so it goes off on that one there too,
+    // at every time: a merged series' rows have its own numbers.
+    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onMonday}))`)
     expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 1])
+  })
+
+  describe('a series several times a day', () => {
+    const evening = { slot: 1, startMinutes: 1080, durationMin: 30 }
+    const eveningWith = (shared: boolean) => ({ weekday: 1, slot: 1, details: [note(shared)] })
+    const stored = { ...SHARED, timeZone: 'Europe/Berlin', slots: [evening] }
+
+    it('a block switched off at one time reaches the rows of that time of that weekday alone', async () => {
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants: [eveningWith(true)] })
+
+      await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(false)] })
+
+      const [own] = occurrenceUpdates()
+      expect(own!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
+      expect(own!.params.slice(-6)).toEqual([SERIES, USER, SHARED_N1, 1, 'Europe/Berlin', 1])
+    })
+
+    it('a block switched on at one time does too, and no other row opens', async () => {
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants: [eveningWith(false)] })
+
+      await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(true)] })
+
+      const opened = occurrenceUpdates()
+      expect(opened).toHaveLength(1)
+      expect(opened[0]!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
+      expect(opened[0]!.params.join()).toContain(',1,Europe/Berlin,1')
+    })
+
+    it('the rows of a time the series no longer has follow the series’ own blocks', async () => {
+      const everyDay = [0, 1, 2, 3, 4, 5, 6]
+      // The morning and the evening have lists of their own on every weekday.
+      const dayVariants = everyDay.flatMap((weekday) => [
+        { weekday, details: [note(true)] },
+        { weekday, slot: 1, details: [note(true)] },
+      ])
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants })
+
+      await updateSeriesFor(USER, { id: SERIES, details: [note(false)] })
+
+      // Every weekday still shares it, so the sessions of merged series keep it.
+      const [own, ...others] = occurrenceUpdates()
+      expect(others).toEqual([])
+      expect(own!.sql).toContain('"events"."series_slot" not in (?, ?)')
+      expect(own!.params.slice(-5)).toEqual([SERIES, USER, SHARED_N1, 0, 1])
+    })
+  })
+
+  it('a merged series keeps a block on a weekday where another time still shares it', async () => {
+    const mondayOff = { weekday: 1, details: [note(false)] }
+    proxy.respond = ruleChangeOf({
+      ...SHARED,
+      timeZone: 'Europe/Berlin',
+      dayVariants: [mondayOff],
+      // Runs on Mondays alone, with the series' own shared block.
+      slots: [{ slot: 1, startMinutes: 1080, durationMin: 30, weekdays: [1] }],
+    })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      dayVariants: [mondayOff, { weekday: 2, details: [note(false)] }],
+    })
+
+    // Tuesday alone: Monday's own time shared nothing before, its evening still does.
+    const [, onMerged] = occurrenceUpdates()
+    const onTuesday = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onTuesday}))`)
+    expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 2])
   })
 
   it('on a rule change it goes after the DELETE and before the detach and the rebuilt rows', async () => {
@@ -904,6 +978,12 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       sent: 'a block it names under another weekday alone',
       day: { details: [note(false)] },
       changed: [{ weekday: 2, ids: ['n1'] }],
+      held: false,
+    },
+    {
+      sent: 'a block it names under another time of the weekday alone',
+      day: { details: [note(false)] },
+      changed: [{ weekday: 1, slot: 1, ids: ['n1'] }],
       held: false,
     },
     { sent: 'a block sent open', day: { details: [note(true)] }, held: false },

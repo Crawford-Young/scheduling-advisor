@@ -457,7 +457,8 @@ describe('series reads (cybond-specs#46): own series only, merged sources under 
         nextOccurrence: next.toISOString(),
         occurrenceCount: 3,
         mergedFrom: [{ id: jog, name: 'Robin jog' }],
-        variants: [{ weekday: 2, title: 'Long run', time: '07:00' }],
+        slots: [{ slot: 0, title: null, time: '10:00', durationMin: 60, weekdays: null }],
+        variants: [{ weekday: 2, slot: 0, title: 'Long run', time: '07:00' }],
       })
     }
     expect(core.nextCursor).toBeNull()

@@ -6,7 +6,15 @@
 // activity-schedule core, retired at A3) with day-iteration over any of the
 // four recurrence frequencies instead of week-anchor iteration over slots.
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { SeriesSlot } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
+import {
+  daySlots,
+  variantAt,
+  type DaySlot,
+  type SlotRule,
+  type SlotTimes,
+} from '@/lib/series-slots'
 
 const DAYS_PER_WEEK = 7
 const HOURS_PER_DAY = 24
@@ -24,6 +32,8 @@ const MS_PER_WEEK: number =
 const LAST_ORDINAL = -1
 // Divisor that takes the midpoint of a span in a binary search.
 const BISECT = 2
+// How far apart `zoneOffsets` looks for a change: closer than two changes ever fall today.
+const OFFSET_PROBE_MS = MS_PER_WEEK
 
 // Sliding-window horizon: how far past `now` a generation sweep fans a series
 // out. Raising it closes Undo early for merges still open at that release: their
@@ -47,6 +57,8 @@ export interface GenerationWindow {
 }
 
 export interface GeneratedEventSeed {
+  // The slot it is for: 0 for the series' own time (cybond-specs#58).
+  readonly seriesSlot: number
   readonly title: string
   readonly description: string | null
   readonly location: string | null
@@ -73,6 +85,8 @@ export interface GeneratedEventSeed {
  */
 export interface GenerationDayVariant {
   readonly weekday: number
+  // The slot it changes; absent, the series' own (cybond-specs#58).
+  readonly slot?: number
   readonly title?: string
   readonly description?: string | null
   readonly startMinutes?: number
@@ -109,7 +123,9 @@ export interface GenerationSeries {
   readonly timeZone: string | null
   readonly until: Date | null
   readonly generatedThrough: Date | null
-  // Per-weekday overrides (cybond-specs#46): at most one per weekday.
+  // Extra times a day, each with its number (cybond-specs#58).
+  readonly slots: readonly SeriesSlot[]
+  // Per-weekday overrides (cybond-specs#46): at most one per weekday and slot.
   readonly dayVariants: readonly GenerationDayVariant[]
 }
 
@@ -132,6 +148,12 @@ export interface GenerateSeriesSeedsArgs {
    */
   readonly keptStartAts?: readonly Date[]
   /**
+   * Kept occurrences that hold only their own slot of their local day
+   * (cybond-specs#58): the day's other slots are still made. One whose slot
+   * was removed holds none.
+   */
+  readonly keptSlotStarts?: readonly KeptSlotStart[]
+  /**
    * The kept occurrences that are all-day (#291), each as its stored span. An
    * all-day event holds the local 00:00–23:59 of the browser that saved it, so
    * in another zone its start is not a day boundary in the series' zone and the
@@ -152,6 +174,18 @@ export interface GenerateSeriesSeedsArgs {
    * (0 = Sunday, in the series' zone) get a seed; the others keep their rows.
    */
   readonly onlyWeekday?: number
+  /** A slot-scoped rebuild (cybond-specs#58): only these slots get a seed. */
+  readonly onlySlots?: readonly number[]
+}
+
+/**
+ * One kept occurrence and the slot it holds. `slot` is null for a row of a
+ * series merged into this one, whose number is that series' own: it holds the
+ * slot of its day that starts nearest to it.
+ */
+export interface KeptSlotStart {
+  readonly startAt: Date
+  readonly slot: number | null
 }
 
 export interface KeptSpan {
@@ -202,45 +236,35 @@ export function ruleEditWindow(
   return resolveGenerationWindow(new Date(Math.max(now.getTime(), firstDay.getTime())))
 }
 
-/** The parts of a series' rule that say where each weekday's session stands. */
-export interface SlotRule {
-  readonly freq: string
-  readonly weekdays: readonly number[] | null
-  readonly timeZone: string | null
-  readonly startMinutes: number
-  readonly durationMin: number
-  readonly dayVariants: readonly {
-    readonly weekday: number
-    readonly startMinutes?: number
-    readonly durationMin?: number
-  }[]
-}
-
 /** When a stored row stands. */
 export interface StoredSlot {
   readonly startAt: Date | null
   readonly endAt: Date | null
   readonly allDay: boolean
+  readonly seriesSlot: number
 }
 
 /**
  * Whether `row` stands where the rule generates it (cybond-specs#46): a timed
- * row on one of the rule's days, at that weekday's slot (its variant's start and
- * length, else the series'), resolved as generation resolves it
+ * row on one of the rule's days, at the time its own slot has that weekday (its
+ * variant's start and length, else the slot's), resolved as generation resolves it
  * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
  */
-export function onStoredSlot(series: SlotRule, row: StoredSlot): boolean {
+export function onStoredSlot(
+  series: SlotRule & { readonly timeZone: string | null },
+  row: StoredSlot,
+): boolean {
   if (row.startAt === null || row.endAt === null || row.allDay) return false
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
   const day = zonedWallClock(zone, row.startAt)
   const weekday = localWeekday(day.year, day.month, day.day)
   if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
-  const variant = series.dayVariants.find((v) => v.weekday === weekday)
-  const startMinutes = variant?.startMinutes ?? series.startMinutes
-  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-  const minute = startMinutes % MINUTES_PER_HOUR
+  const slot = daySlots(series, weekday).find((entry) => entry.slot === row.seriesSlot)
+  if (slot === undefined) return false
+  const hour = Math.floor(slot.startMinutes / MINUTES_PER_HOUR)
+  const minute = slot.startMinutes % MINUTES_PER_HOUR
   const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
-  const end = slotEnd(zone, day, hour, minute, variant?.durationMin ?? series.durationMin, start)
+  const end = slotEnd(zone, day, hour, minute, slot.durationMin, start)
   return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
 }
 
@@ -333,6 +357,31 @@ function offsetChangeInstant(timeZone: string, before: number, after: number): n
     else hi = mid
   }
   return hi
+}
+
+/** The offsets of a zone over a span of time: `seconds[i]` holds from `from[i]` (epoch ms) on. */
+export interface ZoneOffsets {
+  readonly from: readonly number[]
+  readonly seconds: readonly number[]
+}
+
+/** Every offset `timeZone` has from `start` until `end` (epoch ms), each with when it begins. */
+export function zoneOffsets(timeZone: string, start: number, end: number): ZoneOffsets {
+  const offsetAt = (at: number): number => zoneOffsetMs(timeZone, new Date(at)) / MS_PER_SECOND
+  const from = [start]
+  const seconds = [offsetAt(start)]
+  let at = start
+  while (at < end) {
+    const next = Math.min(at + OFFSET_PROBE_MS, end)
+    if (offsetAt(next) === seconds.at(-1)) {
+      at = next
+      continue
+    }
+    at = offsetChangeInstant(timeZone, at, next)
+    from.push(at)
+    seconds.push(offsetAt(at))
+  }
+  return { from, seconds }
 }
 
 // `found` is a real reading of the wall-clock `guess` (as UTC ms). Whether it
@@ -553,13 +602,35 @@ function matchesRule(series: GenerationSeries, year: number, month: number, day:
   }
 }
 
+// A slot of one local day as a set key.
+function daySlotKey(dayKey: string, slot: number): string {
+  return `${dayKey}/${slot}`
+}
+
+// The slot of its local day a kept occurrence holds, as a `daySlotKey`.
+function heldSlotKey(series: GenerationSeries, timeZone: string, kept: KeptSlotStart): string {
+  const slot = kept.slot ?? nearestSlot(series, timeZone, kept.startAt)
+  return daySlotKey(localDayKey(zonedWallClock(timeZone, kept.startAt)), slot)
+}
+
+/** The number of the series' time that starts nearest to `startAt` on its local day. */
+export function nearestSlot(series: SlotTimes, timeZone: string, startAt: Date): number {
+  const clock = zonedWallClock(timeZone, startAt)
+  const minutes = clock.hour * MINUTES_PER_HOUR + clock.minute
+  const away = ({ startMinutes }: DaySlot): number => Math.abs(startMinutes - minutes)
+  const nearest = daySlots(series, localWeekday(clock.year, clock.month, clock.day)).reduce(
+    (best, entry) => (away(entry) < away(best) ? entry : best),
+  )
+  return nearest.slot
+}
+
 /**
  * Every seed the series produces for `window`, TZ-aware and high-water gated.
  * Walks each local calendar day (in `series.timeZone`, UTC fallback when null)
- * from the window's start; for a day matching the recurrence rule, places the
- * event at the day's wall-clock `startMinutes` (its weekday variant's, when that
- * names one, cybond-specs#46), converts to a UTC instant, and
- * includes it only when it lands strictly after `generatedThrough`, within
+ * from the window's start; for a day matching the recurrence rule, places one
+ * event per slot that runs that day (cybond-specs#58) at the slot's wall-clock
+ * `startMinutes` (its weekday variant's, when that names one,
+ * cybond-specs#46), converts to a UTC instant, and includes it only when it lands strictly after `generatedThrough`, within
  * [window.from, window.to), at or before `until`, and not already present.
  */
 export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEventSeed[] {
@@ -572,8 +643,12 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
     from: span.startAt.getTime(),
     to: span.endAt.getTime(),
   }))
+  const heldSlots = new Set(
+    (args.keptSlotStarts ?? []).map((kept) => heldSlotKey(series, timeZone, kept)),
+  )
   const highWaterMark = series.generatedThrough ?? EPOCH
-  const variants = new Map(series.dayVariants.map((variant) => [variant.weekday, variant]))
+  // Two slots a spring-forward gap puts on one instant make one occurrence.
+  const seeded = new Set<number>()
   const seeds: GeneratedEventSeed[] = []
 
   let cursor: { year: number; month: number; day: number } = zonedWallClock(timeZone, window.from)
@@ -581,41 +656,37 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
     const dayStartUtc = wallClockToUtc(timeZone, cursor.year, cursor.month, cursor.day, 0, 0, 0, 0)
     if (dayStartUtc.getTime() >= window.to.getTime()) break
 
-    const weekday = localWeekday(cursor.year, cursor.month, cursor.day)
-    if (
+    const day = cursor
+    const weekday = localWeekday(day.year, day.month, day.day)
+    const dayKey = localDayKey(day)
+    const runs =
       (args.onlyWeekday === undefined || args.onlyWeekday === weekday) &&
-      matchesRule(series, cursor.year, cursor.month, cursor.day)
-    ) {
-      // The weekday's variant, if any; each absent key falls back to the series.
-      const variant = variants.get(weekday)
-      const startMinutes = variant?.startMinutes ?? series.startMinutes
-      const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-      const minute = startMinutes % MINUTES_PER_HOUR
-      const slotStart = wallClockToUtc(
-        timeZone,
-        cursor.year,
-        cursor.month,
-        cursor.day,
-        hour,
-        minute,
-        0,
-        0,
-      )
+      matchesRule(series, day.year, day.month, day.day) &&
+      !keptDays.has(dayKey) &&
+      !args.skipLocalDays?.has(dayKey)
+    for (const slot of runs ? daySlots(series, weekday) : []) {
+      if (args.onlySlots?.includes(slot.slot) === false) continue
+      const hour = Math.floor(slot.startMinutes / MINUTES_PER_HOUR)
+      const minute = slot.startMinutes % MINUTES_PER_HOUR
+      const slotStart = wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0)
       const t = slotStart.getTime()
-      const dayKey = localDayKey(cursor)
       if (
         t > highWaterMark.getTime() &&
         t >= window.from.getTime() &&
         t < window.to.getTime() &&
         (series.until === null || t <= series.until.getTime()) &&
         !existingStartAtMs?.has(t) &&
-        !keptDays.has(dayKey) &&
-        !args.skipLocalDays?.has(dayKey) &&
+        !seeded.has(t) &&
+        !heldSlots.has(daySlotKey(dayKey, slot.slot)) &&
         !keptSpans.some((span) => t >= span.from && t <= span.to)
       ) {
-        const durationMin = variant?.durationMin ?? series.durationMin
+        // The weekday's variant of this slot, if any; `daySlots` has already
+        // read its title, time and length, and the rest falls back to the series.
+        const variant = variantAt(series.dayVariants, weekday, slot.slot)
+        seeded.add(t)
         seeds.push({
-          title: variant?.title ?? series.title,
+          seriesSlot: slot.slot,
+          title: slot.title,
           description:
             variant?.description !== undefined ? variant.description : series.description,
           location: series.location,
@@ -629,12 +700,12 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           remindMinutesBefore: series.remindMinutesBefore,
           details: variant?.details ?? series.details,
           startAt: slotStart,
-          endAt: slotEnd(timeZone, cursor, hour, minute, durationMin, slotStart),
+          endAt: slotEnd(timeZone, day, hour, minute, slot.durationMin, slotStart),
         })
       }
     }
 
-    cursor = addCalendarDays(cursor.year, cursor.month, cursor.day, 1)
+    cursor = addCalendarDays(day.year, day.month, day.day, 1)
   }
 
   return seeds

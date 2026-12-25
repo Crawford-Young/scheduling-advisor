@@ -38,9 +38,12 @@ function planned(startAt: string, values: Partial<PlannedRow> = {}): PlannedRow 
   }
 }
 
-/** A stored row as the read answers it: id, series, start, lead. */
-function stored(id: string, startAt: string, lead: number | null = 10, series = SERIES) {
-  return [id, series, startAt, lead]
+/** The stored rows' title: not the planned ones', as after one is renamed alone. */
+const STORED_TITLE = 'Gym with Ana'
+
+/** A stored row as the read answers it: id, series, start, lead, slot, title. */
+function stored(id: string, startAt: string, lead: number | null = 10, series = SERIES, slot = 0) {
+  return [id, series, startAt, lead, slot, STORED_TITLE]
 }
 
 beforeEach(() => {
@@ -51,13 +54,16 @@ beforeEach(() => {
 describe('keepRemindedRows', () => {
   const TEN = '2026-01-05T10:00:00.000Z'
 
-  it('matches a planned row to the stored row of its series, start and lead', async () => {
+  it('matches a planned row to the stored row of its series, start and lead, and tells its title', async () => {
     const [ten, eleven] = [planned(TEN), planned('2026-01-05T10:15:00.000Z')]
     proxy.rows = [stored('row-ten', TEN)]
 
     const result = await keepRemindedRows([ten!, eleven!], REMOVED, NOW)
 
-    expect(result).toEqual({ kept: [{ id: 'row-ten', row: ten }], inserts: [eleven] })
+    expect(result).toEqual({
+      kept: [{ id: 'row-ten', title: STORED_TITLE, row: ten }],
+      inserts: [eleven],
+    })
   })
 
   it.each([
@@ -85,7 +91,7 @@ describe('keepRemindedRows', () => {
     proxy.rows = [stored('row', TEN), stored('stands-there', TEN, null, 'series-2')]
 
     await expect(keepRemindedRows([reminded, rdate], REMOVED, NOW)).resolves.toEqual({
-      kept: [{ id: 'row', row: reminded }],
+      kept: [{ id: 'row', title: STORED_TITLE, row: reminded }],
       inserts: [rdate],
     })
   })
@@ -101,6 +107,21 @@ describe('keepRemindedRows', () => {
       /where \("events"\."series_id" = \$1 and "events"\."start_at" in \(\$2\)\) order by "events"\."reminder_sent_at" asc/,
     )
     expect(proxy.calls[0]!.params).toEqual([SERIES, TEN])
+  })
+
+  it('takes a row of its own time, else of one the rebuild removes, never of one that stays', async () => {
+    proxy.rows = [stored('other', TEN, 10, SERIES, 1), stored('own', TEN)]
+    const row = planned(TEN)
+    const own = await keepRemindedRows([row], REMOVED, NOW)
+    expect(own.kept.map(({ id }) => id)).toEqual(['own'])
+
+    proxy.rows = [stored('other', TEN, 10, SERIES, 1)]
+    await expect(keepRemindedRows([row], REMOVED, NOW)).resolves.toEqual({
+      kept: [],
+      inserts: [row],
+    })
+    const removed = await keepRemindedRows([row], REMOVED, NOW, new Set([1]))
+    expect(removed.kept.map(({ id }) => id)).toEqual(['other'])
   })
 
   it.each([
@@ -136,5 +157,11 @@ describe('rewrittenRow', () => {
       reminderSentAt: rearmedReminderSentAt(events.startAt, row.startAt),
       updatedAt: NOW,
     })
+  })
+
+  it('keeps the number of the time of the day the row is for', () => {
+    const row = planned('2026-01-05T18:00:00.000Z', { seriesSlot: 2 })
+
+    expect(rewrittenRow(row, NOW)).toHaveProperty('seriesSlot', 2)
   })
 })

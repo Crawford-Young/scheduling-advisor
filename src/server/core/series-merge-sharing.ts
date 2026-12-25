@@ -61,8 +61,15 @@ function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> {
   }
 }
 
+/** Where a merge moves its events: the merged series, and each one's number there. */
+interface MoveTarget {
+  readonly seriesId: string
+  /** Left out when the merged series has no extra times: every event keeps its number. */
+  readonly seriesSlot?: SQL
+}
+
 /**
- * Moves the events merge `mergeId` recorded onto `targetId`, each taking the
+ * Moves the events merge `mergeId` recorded onto `target`, each taking the
  * stricter of its own sharing and the merged series' (`sharing`). In order:
  * the events locked, so none is reshared in between; each one's sharing and
  * stamp kept in its source's entry of the merge record (`sharingBefore`),
@@ -72,7 +79,7 @@ function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> {
 export function moveWithSharing(
   userId: string,
   mergeId: string,
-  targetId: string,
+  target: MoveTarget,
   sharing: MergedSharing,
 ): BatchItem<'pg'>[] {
   const moved = movedEvents(userId, mergeId)
@@ -96,7 +103,7 @@ export function moveWithSharing(
       .where(and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))),
     db
       .update(events)
-      .set({ seriesId: targetId, ...heldTo(mergedValues(sharing)) })
+      .set({ ...target, ...heldTo(mergedValues(sharing)) })
       .where(moved),
   ]
 }

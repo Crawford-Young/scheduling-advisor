@@ -85,6 +85,7 @@ async function progressOnce(input: ProgressionInput): Promise<boolean> {
         durationMin: eventSeries.durationMin,
         details: eventSeries.details,
         dayVariants: eventSeries.dayVariants,
+        slots: eventSeries.slots,
       })
       .from(eventSeries)
       .where(and(theSeries, eq(eventSeries.id, root.id))),

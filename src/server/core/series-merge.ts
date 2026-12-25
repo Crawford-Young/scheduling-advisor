@@ -9,6 +9,7 @@ import {
   gt,
   inArray,
   isNull,
+  max,
   min,
   notExists,
   or,
@@ -31,21 +32,27 @@ import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
 import { storedBlockShares } from '@/lib/schemas/detail-blocks'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import {
   MAX_MERGE_SOURCES,
   MIN_MERGE_SOURCES,
   inWeekOrder,
+  mergedSlotFor,
   mergedTargetMatches,
   mergeMark,
   mergeRefusals,
   planMergeUndo,
   planSeriesMerge,
   suggestedMergeName,
+  zoneOf,
   type MergeDay,
+  type MergedSlot,
   type MergedSharing,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
 import { holdLateSlots, markEdited, type LateSlot, type MadeSession } from '@/lib/series-merge-late'
+import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import { nextSlotNumber } from '@/lib/series-slots'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planSeriesGeneration } from '@/server/generation'
 import { googleLinkedSeries } from '@/server/google-import/links'
@@ -171,7 +178,7 @@ const EVENT_SEPARATOR = ','
 
 /**
  * What Undo plans from, of the merged series' events, as one value: each
- * event's id, status, start (in epoch milliseconds, so the session's time
+ * event's id, status, slot, start (in epoch milliseconds, so the session's time
  * zone does not matter), stamp, sharing and whether a check-in names it, in id
  * order, hashed; null when it has none. Read in the same statement as the
  * events Undo plans with, and compared again in its guard, so a write to any
@@ -179,7 +186,7 @@ const EVENT_SEPARATOR = ','
  * deleted) refuses the batch.
  */
 function undoFingerprint(userId: string, targetId: string): SQL<string | null> {
-  const parts = sql`concat_ws(${PART_SEPARATOR}, ${fingerprinted.id}, ${fingerprinted.status}, coalesce((extract(epoch from ${fingerprinted.startAt}) * 1000)::bigint::text, ${''}), extract(epoch from ${fingerprinted.updatedAt}), ${fingerprinted.visibility}, ${fingerprinted.locationVisible}, ${fingerprinted.descriptionVisible}, ${exists(
+  const parts = sql`concat_ws(${PART_SEPARATOR}, ${fingerprinted.id}, ${fingerprinted.status}, ${fingerprinted.seriesSlot}, coalesce((extract(epoch from ${fingerprinted.startAt}) * 1000)::bigint::text, ${''}), extract(epoch from ${fingerprinted.updatedAt}), ${fingerprinted.visibility}, ${fingerprinted.locationVisible}, ${fingerprinted.descriptionVisible}, ${exists(
     db.select({ id: checkIns.id }).from(checkIns).where(eq(checkIns.eventId, fingerprinted.id)),
   )})`
   // Nested, so the select list keeps the column's table name: `id` alone would be ambiguous.
@@ -285,23 +292,91 @@ export async function previewSeriesMergeFor(
   }
 }
 
+/**
+ * The plan of merging `userId`'s `sources`. When it needs extra times
+ * (cybond-specs#58) they are numbered above every number the sources' events
+ * have, so an event of a time since removed keeps its number on the merged
+ * series and never passes for one of the new times.
+ */
+async function numberedPlan(
+  userId: string,
+  sources: readonly SeriesRow[],
+  title: string,
+): Promise<SeriesMergePlan> {
+  const plan = planSeriesMerge(sources, title)
+  if (plan.slots.length === 0) return plan
+  const [row] = await db
+    .select({ highest: max(events.seriesSlot) })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        inArray(
+          events.seriesId,
+          sources.map((source) => source.id),
+        ),
+      ),
+    )
+  return planSeriesMerge(sources, title, nextSlotNumber([row?.highest ?? BASE_SLOT]))
+}
+
+/** An event's weekday on the wall clock of `zone`, in SQL. */
+function weekdayIn(zone: string): SQL {
+  return sql`extract(dow from (${events.startAt} at time zone ${zone}))::int`
+}
+
+/**
+ * The merged series' number for each moved event, as `mergedSlotFor` gives it:
+ * the number its source's time has there, unless on that weekday it is the
+ * merged series' own.
+ */
+function movedSlot(slots: readonly MergedSlot[], zone: string): SQL {
+  const cases = slots.map(({ sourceId, ownSlot, slot, baseDays }) => {
+    const here = and(
+      eq(events.seriesId, sourceId),
+      eq(events.seriesSlot, ownSlot),
+      ...baseDays.map((weekday) => sql`${weekdayIn(zone)} <> ${weekday}`),
+    )
+    return sql`when ${here} then ${bound(slot, events.seriesSlot)}`
+  })
+  return sql`case ${sql.join(cases, sql` `)} else ${events.seriesSlot} end`
+}
+
+/** The number each event moved back to `sourceId` had there: `movedSlot`, undone. */
+function ownSlotOf(slots: readonly MergedSlot[], sourceId: string): SQL | null {
+  const own = slots.filter((entry) => entry.sourceId === sourceId)
+  if (own.length === 0) return null
+  const cases = own.map(
+    ({ ownSlot, slot }) =>
+      sql`when ${eq(events.seriesSlot, slot)} then ${bound(ownSlot, events.seriesSlot)}`,
+  )
+  return sql`case ${sql.join(cases, sql` `)} else ${events.seriesSlot} end`
+}
+
 interface CatchUp {
   readonly rows: (EventInsert & { readonly id: string })[]
   readonly records: MergeEventInsert[]
   readonly generatedThrough: Date
 }
 
+/** The rows a merge writes, by id, and its extra times. */
+interface MergeIds {
+  readonly targetId: string
+  readonly mergeId: string
+  readonly slots: readonly MergedSlot[]
+}
+
 /**
  * The occurrences a source generated behind the others has not made yet, up
  * to the furthest source's mark, written onto the merged series so every day
  * of it stands generated through one mark, with its sharing. Each is
- * recorded as `inserted`, for Undo.
+ * recorded as `inserted`, for Undo, and holds the merged series' number for
+ * its time.
  */
 async function catchUp(
   sources: readonly SeriesRow[],
   now: Date,
-  targetId: string,
-  mergeId: string,
+  { targetId, mergeId, slots }: MergeIds,
   { visibility, locationVisible, descriptionVisible }: MergedSharing,
 ): Promise<CatchUp> {
   const generatedThrough = mergeMark(sources, now)
@@ -312,15 +387,24 @@ async function catchUp(
   plans.forEach((plan, index) => {
     for (const row of plan.rows) {
       const id = randomUUID()
+      const source = sources[index]!
+      // Non-null: a planned row always has its start and its slot.
+      const clock = zonedWallClock(zoneOf(source), row.startAt!)
+      const seriesSlot = mergedSlotFor(slots, {
+        sourceId: source.id,
+        slot: row.seriesSlot!,
+        weekday: localWeekday(clock.year, clock.month, clock.day),
+      })
       rows.push({
         ...row,
         id,
         seriesId: targetId,
+        seriesSlot,
         visibility,
         locationVisible,
         descriptionVisible,
       })
-      records.push({ mergeId, eventId: id, fromSeriesId: sources[index]!.id, kind: 'inserted' })
+      records.push({ mergeId, eventId: id, fromSeriesId: source.id, kind: 'inserted' })
     }
   })
   return { rows, records, generatedThrough }
@@ -328,7 +412,8 @@ async function catchUp(
 
 /**
  * Merges `userId`'s series `seriesIds` into a new series named `title`: each
- * source's days become that weekday of it. The sources end now, point at it
+ * source's days become that weekday of it, and an extra time of it where two
+ * share one (`planSeriesMerge`). The sources end now, point at it
  * (`merged_into_id`) and stop generating; their untouched upcoming events
  * move to it; their past, done and checked-in events stay and roll up.
  *
@@ -341,9 +426,10 @@ async function catchUp(
  *      refused (a sweep or an edit in between would otherwise double rows);
  *   3. the merge record, holding each source's end and stamp before;
  *   4. one record per untouched upcoming event of the sources, then
- *   5. those events moved onto the merged series by those records, taking its
- *      sharing where it is stricter than their own, which the merge record
- *      keeps for Undo (`moveWithSharing`);
+ *   5. those events moved onto the merged series by those records, each with
+ *      the merged series' number for its time, taking its sharing where it is
+ *      stricter than their own, which the merge record keeps for Undo
+ *      (`moveWithSharing`);
  *   6. the catch-up rows (`catchUp`) and their records;
  *   7. the sources' goal links copied onto the merged series.
  */
@@ -357,11 +443,11 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
   const refusals = await refusalsOf(userId, sources, now)
   if (refusals.length > 0) return { error: refusals.join(' ') }
 
-  const { target, sharing } = planSeriesMerge(sources, parsed.data.title)
+  const { target, slots, sharing } = await numberedPlan(userId, sources, parsed.data.title)
   const sourceIds = sources.map((row) => row.id)
   const targetId = randomUUID()
   const mergeId = randomUUID()
-  const caughtUp = await catchUp(sources, now, targetId, mergeId, sharing)
+  const caughtUp = await catchUp(sources, now, { targetId, mergeId, slots }, sharing)
 
   const ended = db.$with('ended').as(
     db
@@ -392,6 +478,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       userId,
       weekdays: [...target.weekdays],
       dayVariants: [...target.dayVariants],
+      slots: [...target.slots],
       generatedThrough: caughtUp.generatedThrough,
     }),
     db
@@ -421,7 +508,15 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
         .from(events)
         .where(movable(userId, sourceIds, now)),
     ),
-    ...moveWithSharing(userId, mergeId, targetId, sharing),
+    ...moveWithSharing(
+      userId,
+      mergeId,
+      {
+        seriesId: targetId,
+        ...(slots.length > 0 && { seriesSlot: movedSlot(slots, zoneOf(sources[0]!)) }),
+      },
+      sharing,
+    ),
     db
       .insert(goalSeriesLinks)
       .select(
@@ -462,8 +557,10 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
 type MergeRow = (typeof seriesMerges)['$inferSelect']
 
 /** A row a source's plan holds, with every value generation sets on it. */
-interface LateRow extends Omit<EventInsert, keyof LateSlot | 'seriesId'>, LateSlot {
+interface LateRow extends Omit<EventInsert, keyof LateSlot | 'seriesId' | 'seriesSlot'>, LateSlot {
   readonly seriesId: string
+  /** Its number on the source. */
+  readonly seriesSlot: number
 }
 
 /** What Undo writes of the late sessions: the rows, and the sources they are all of. */
@@ -477,15 +574,17 @@ interface LateSessions {
  * are deleted and their source generates those days again; a source with one
  * an edited session holds (`holdLateSlots`) gets every session it lacks up to
  * the merged series' mark here instead, and takes that mark, so nothing makes
- * them a second time. Any other source is left to its own generation. `taken`
- * has each source's starts Undo hands back to it. A held row counts as edited
+ * them a second time. Any other source is left to its own generation. A slot is
+ * matched with the sessions of its own time: `plan`, the merge's, says which
+ * number that time has on the merged series (cybond-specs#58). `taken` has each
+ * source's starts Undo hands back to it. A held row counts as edited
  * (its stamps differ), its sharing changed or not, so an Undo of an earlier
  * merge holds it again.
  */
 async function lateSessionsOf(
   merge: MergeRow,
   target: SeriesRow,
-  restored: readonly SeriesRow[],
+  { restored, plan: merged }: UndoPlan,
   sessions: readonly MadeSession[],
   { now, taken }: { readonly now: Date; readonly taken: ReadonlyMap<string, ReadonlySet<number>> },
 ): Promise<LateSessions> {
@@ -495,8 +594,9 @@ async function lateSessionsOf(
   const made = markEdited(sessions, {
     ...target,
     details: storedBlockShares(target.details),
-    dayVariants: target.dayVariants.map(({ weekday, details }) => ({
+    dayVariants: target.dayVariants.map(({ weekday, slot, details }) => ({
       weekday,
+      ...(slot !== undefined && { slot }),
       ...(details !== undefined && { details: storedBlockShares(details) }),
     })),
   })
@@ -513,7 +613,12 @@ async function lateSessionsOf(
     }),
   )
   const slots = plans.flatMap((plan) => plan.rows as LateRow[])
-  const upcoming = holdLateSlots(slots, made, target.timeZone).filter(
+  const mergedNumber = ({ seriesId, seriesSlot, startAt }: LateRow): number => {
+    const { year, month, day } = zonedWallClock(target.timeZone ?? DEFAULT_TIME_ZONE, startAt)
+    const weekday = localWeekday(year, month, day)
+    return mergedSlotFor(merged.slots, { sourceId: seriesId, slot: seriesSlot, weekday })
+  }
+  const upcoming = holdLateSlots(slots, made, target.timeZone, mergedNumber).filter(
     ({ slot }) => slot.startAt > now && !taken.get(slot.seriesId)?.has(slot.startAt.getTime()),
   )
   const sourceIds = new Set(upcoming.filter(({ held }) => held).map(({ slot }) => slot.seriesId))
@@ -634,7 +739,8 @@ function undoPlanOf(
       mergedIntoId: null,
     }
   })
-  const plan = planSeriesMerge(restored, target.title)
+  // Its extra times are numbered from the first one it holds, as the merge numbered them.
+  const plan = planSeriesMerge(restored, target.title, target.slots[0]?.slot)
   return mergedTargetMatches(target, plan.target) ? { restored, plan } : null
 }
 
@@ -762,13 +868,13 @@ export async function undoableMergesFor(
  * in id order, so none changes before the end; the guard (the merge record
  * marked undone, only while it was not and the merged series still has the
  * stamp and the events' fingerprint read here); the moved events' sharing
- * back; the events moved back; their check-ins after them; the merged series'
- * untouched upcoming rows deleted; the sources restored, then their sharing
- * where it was set since; the late sessions Undo makes itself; those and the
- * kept events the merged series made held to their source's;
- * the sources' goal links brought in line with the merged series'
- * (`goalLinksBack`); the merged series deleted, which takes the merge record,
- * its event records and its own goal links with it.
+ * back; the events moved back, each with the number its time has there; their
+ * check-ins after them; the merged series' untouched upcoming rows deleted;
+ * the sources restored, then their sharing where it was set since; the late
+ * sessions Undo makes itself; those and the kept events the merged series made
+ * held to their source's; the sources' goal links brought in line with the
+ * merged series' (`goalLinksBack`); the merged series deleted, which takes the
+ * merge record, its event records and its own goal links with it.
  *
  * A refused guard, or a deadlock Postgres breaks by aborting this batch,
  * answers `SERIES_MERGE_UNDO_MOVED`: nothing was written, and a retry reads
@@ -817,6 +923,7 @@ export async function undoSeriesMergeFor(
       startAt: events.startAt,
       status: events.status,
       checkedIn: sql<boolean>`${hasCheckIn()}`,
+      seriesSlot: events.seriesSlot,
       kind: seriesMergeEvents.kind,
       fromSeriesId: seriesMergeEvents.fromSeriesId,
       title: events.title,
@@ -837,19 +944,21 @@ export async function undoSeriesMergeFor(
   if (states.some((row) => row.kind === null && madeAgain(merge, undo, row.startAt))) {
     return { error: SERIES_MERGE_UNDO_REBUILT }
   }
-  const fallback = plan.days[0]!.sourceId
+  const fallback = plan.baseId
   const { moves, deletes } = planMergeUndo(
     states.map((row) => ({
       id: row.id,
       startAt: row.startAt,
       status: row.status,
       checkedIn: row.checkedIn,
+      seriesSlot: row.seriesSlot,
       record: row.kind === null ? null : { kind: row.kind, fromSeriesId: row.fromSeriesId },
     })),
     {
       now,
       timeZone: target.timeZone,
-      owners: new Map(plan.days.map((day) => [day.weekday, day.sourceId])),
+      owners: plan.baseOwners,
+      slots: plan.slots,
       fallback,
     },
   )
@@ -892,7 +1001,7 @@ export async function undoSeriesMergeFor(
   const late = await lateSessionsOf(
     merge,
     target,
-    restored,
+    undo,
     states
       .filter((row) => !reparented.has(row.id))
       .map((row) => ({ ...row, details: storedBlockShares(row.details) })),
@@ -919,12 +1028,13 @@ export async function undoSeriesMergeFor(
       .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })
       .from(claimed),
     ...(recorded ? [eventSharingBack(userId, merge.id, target.id)] : []),
-    ...[...moves].map(([seriesId, ids]) =>
-      db
+    ...[...moves].map(([seriesId, ids]) => {
+      const seriesSlot = ownSlotOf(plan.slots, seriesId)
+      return db
         .update(events)
-        .set({ seriesId })
-        .where(and(onTarget, inArray(events.id, ids))),
-    ),
+        .set({ seriesId, ...(seriesSlot !== null && { seriesSlot }) })
+        .where(and(onTarget, inArray(events.id, ids)))
+    }),
     db
       .update(checkIns)
       .set({ seriesId: sql`${events.seriesId}` })

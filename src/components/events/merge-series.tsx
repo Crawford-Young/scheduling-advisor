@@ -253,7 +253,7 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         </p>
         <ul aria-labelledby={weekId} className="space-y-1">
           {preview.days.map((day) => (
-            <li key={`${day.weekday} ${day.sourceId}`}>
+            <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
               {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
             </li>
           ))}

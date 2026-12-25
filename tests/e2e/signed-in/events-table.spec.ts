@@ -939,7 +939,8 @@ for (const viewport of [PHONE, DESKTOP]) {
 // cybond-specs#57 slice 2: two or more series merge into one, each source's
 // weekday becoming that day of the merged series, after a preview that names
 // it and counts what moves. The merged series offers Undo in its toast and on
-// its row until it is changed. Sources that share a weekday are refused.
+// its row until it is changed. Sources that share a weekday become two times of
+// that day (cybond-specs#58), refused only when they start together.
 const MERGED_NAME = 'Swim'
 
 /** Opens the merge dialog, retried until hydration makes its button live. */
@@ -1027,7 +1028,7 @@ test('the merge toast’s Undo restores the sources', async ({ page, eventsUser 
   ])
 })
 
-test('refuses, by keyboard, to merge series that share a weekday, and says why', async ({
+test('merges, by keyboard, series that share a weekday into two times of that day', async ({
   page,
 }) => {
   await openEvents(page)
@@ -1037,13 +1038,41 @@ test('refuses, by keyboard, to merge series that share a weekday, and says why',
     await expect(dialog.getByRole('checkbox', { name: title })).toBeChecked()
   }
   await dialog.getByRole('button', { name: 'Preview', exact: true }).press('Enter')
-  await expect(dialog.getByRole('alert')).toContainText(
-    `“${EVENTS_TABLE_TITLES.mobility}” and “${EVENTS_TABLE_TITLES.standup}” both fall on Monday.`,
-  )
+  const mondays = dialog
+    .getByRole('list', { name: 'The merged week' })
+    .getByRole('listitem')
+    .filter({ hasText: 'Monday' })
+  await expect(mondays).toHaveCount(2)
+  await expect(mondays.nth(0)).toContainText(`${EVENTS_TABLE_TITLES.mobility}, 7:00 AM`)
+  await expect(mondays.nth(1)).toContainText(`${EVENTS_TABLE_TITLES.standup}, 9:30 AM`)
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await dialog.getByRole('textbox', { name: 'Name' }).fill(MERGED_NAME)
+  // "press" does not wait for a disabled button, and Merge is until the preview settles.
+  const merge = dialog.getByRole('button', { name: 'Merge', exact: true })
+  await expect(merge).toBeEnabled()
+  await merge.press('Enter')
+  await expect(dialog).toBeHidden()
+  // Sorted by the next start, and the merged series has made its coming weeks.
+  await expect(titlesOf(page, 'Recurring')).toHaveText([MERGED_NAME, EVENTS_TABLE_TITLES.reading])
+})
+
+test('refuses to merge series that start together on a day, and says why', async ({
+  page,
+  eventsUser,
+}) => {
+  await seedMergePair(eventsUser.id, { sameStart: true })
+  await openEvents(page)
+  const dialog = await openMerge(page)
+  await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+  await expect(dialog.getByRole('alert')).toContainText('both start at the same time on Tuesday.')
   await expect(dialog.getByRole('button', { name: 'Merge', exact: true })).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
-  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+  await expect(titlesOf(page, 'Recurring')).toHaveText([
+    ...RECURRING_TITLES,
+    MERGE_PAIR_TITLES.drills,
+    MERGE_PAIR_TITLES.laps,
+  ])
 })
 
 test.describe('the merge dialog on a 375px phone', () => {
@@ -1067,12 +1096,14 @@ test.describe('the merge dialog on a 375px phone', () => {
 for (const theme of THEMES) {
   test(`the merge preview has no WCAG AA axe violations in the ${theme} theme`, async ({
     page,
+    eventsUser,
   }) => {
+    await seedMergePair(eventsUser.id, { sameStart: true })
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
     await openEvents(page)
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
     const dialog = await openMerge(page)
-    await previewMerge(dialog, [EVENTS_TABLE_TITLES.mobility, EVENTS_TABLE_TITLES.standup])
+    await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
     await expect(dialog.getByRole('alert')).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,

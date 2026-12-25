@@ -23,10 +23,10 @@ import {
   users,
 } from '@/db/schema'
 import { EDITED_PLANS_ERROR, editedPlansOf } from '@/lib/edited-plans'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import { findExerciseBlock, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
 import type { DayVariant } from '@/lib/schemas/series-variants'
-import { OCCURRENCES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -294,7 +294,12 @@ describe('a session that would go away is named first', () => {
   }
 
   const named = (...sessions: Session[]) =>
-    sessions.map(({ id, startAt }) => ({ id, title: TITLE, date: dateOf(startAt) }))
+    sessions.map(({ id, startAt }) => ({
+      id,
+      title: TITLE,
+      date: dateOf(startAt),
+      startAt: startAt.toISOString(),
+    }))
 
   it('by new days: nothing is written until the save names exactly them', async () => {
     const { seriesId, kept, first, second, weekdays } = await threeEdited()
@@ -407,7 +412,7 @@ describe('a session changed between the read and the write fails the save', () =
     const answer = await save(seriesId, { startMinutes: LATER_START_MINUTES })
 
     expect(ran()).toBe(true)
-    expect(answer).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect((await seriesRow(seriesId)).startMinutes).toBe(MOVED_START_MINUTES)
     const [row] = await db.select().from(events).where(eq(events.id, rows[raced]!.id))
     expect(itemsOf(row!.details)[0]!.name).toBe('Later')
@@ -425,7 +430,7 @@ describe('a session changed between the read and the write fails the save', () =
     const answer = await save(seriesId, { startMinutes: LATER_START_MINUTES })
 
     expect(ran()).toBe(true)
-    expect(answer).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     const [row] = await db.select().from(events).where(eq(events.id, first!.id))
     expect(row!.startAt).toEqual(moved)
   })
@@ -673,7 +678,7 @@ describe('a plan first written while the series is being changed', () => {
     const answer = await save(seriesId, { until: inDays(1) })
 
     expect(ran()).toBe(true)
-    expect(answer).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect(await flagOf(first!.id)).toBe(true)
   })
 })
@@ -748,7 +753,9 @@ describe('a session with its own plan, moved past the 8-week horizon', () => {
     const change = { startMinutes: LATER_START_MINUTES }
     const refused = await save(seriesId, change)
 
-    expect(editedPlansOf(refused)).toEqual([{ id: far!.id, title: TITLE, date: dateOf(startAt) }])
+    expect(editedPlansOf(refused)).toEqual([
+      { id: far!.id, title: TITLE, date: dateOf(startAt), startAt: startAt.toISOString() },
+    ])
     const agreed = await save(seriesId, { ...change, replaceEditedPlans: [far!.id] })
     expect(agreed).toHaveProperty('data')
     expect(await pastTheHorizon(seriesId)).toEqual([])
@@ -1217,7 +1224,7 @@ describe('a session un-fixed between the read and the write fails the save', () 
     const answer = await save(seriesId, { startMinutes: LATER_START_MINUTES })
 
     expect(ran()).toBe(true)
-    expect(answer).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+    expect(answer).toEqual({ error: SERIES_CHANGED })
     expect((await seriesRow(seriesId)).startMinutes).toBe(MOVED_START_MINUTES)
     expect(await namesOn(seriesId, dateOf(edited!.startAt))).toEqual(names)
   })

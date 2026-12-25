@@ -14,7 +14,7 @@ import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, seriesMergeEvents, seriesMerges, users } from '@/db/schema'
 import { updateEventFor } from '@/server/core/events'
-import { NOT_FOUND } from '@/lib/refusals'
+import { NOT_FOUND, SERIES_CHANGED } from '@/lib/refusals'
 import {
   createSeriesFor,
   deleteSeriesFor,
@@ -234,7 +234,7 @@ describe('a series save against a merge before its batch (cybond-specs#57)', () 
     const result = await updateSeriesFor(OWNER, { id: push, ...fields })
 
     expect(ran()).toBe(true)
-    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     expect(await snapshot()).toEqual(before)
     expect(await updateSeriesFor(OWNER, { id: push, ...fields })).toEqual({ error: SERIES_MERGED })
   })

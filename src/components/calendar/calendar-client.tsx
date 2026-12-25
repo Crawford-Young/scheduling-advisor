@@ -35,7 +35,7 @@ import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
-import { useSeriesScope } from '@/components/calendar/series-scope'
+import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
@@ -82,12 +82,15 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { isFixedSessionInTheWay } from '@/lib/refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
+import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import { clockTime } from '@/lib/time-of-day'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
@@ -180,6 +183,8 @@ interface AppCalendarEvent {
    * one asks "This event / All in series" (cybond-specs#26 part 2).
    */
   readonly seriesId?: string | null
+  /** Which of its series' times of the day it stands for (`events.series_slot`); absent is 0. */
+  readonly seriesSlot?: number
   /**
    * A Google change would rewrite this event while it is not fixed (#444); the
    * edit dialog then says so. The only fact of the import the client gets.
@@ -539,7 +544,7 @@ export function CalendarClient({
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
   const seriesScope = useSeriesScope()
-  const editedPlans = useEditedPlansConfirm()
+  const editedPlans = useEditedPlansConfirm(use24h)
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
@@ -736,7 +741,10 @@ export function CalendarClient({
         const sessions = editedPlansOf(result)
         if (sessions === null) {
           toast.error(
-            typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error) ? error : failure,
+            isFixedSessionInTheWay(error) ||
+              (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
+              ? error
+              : failure,
           )
           return
         }
@@ -750,20 +758,24 @@ export function CalendarClient({
     )
   }
 
-  // The weekday "Every <Weekday>" names (it adds the choice to the question),
-  // else undefined: offered only when the series has per-day variants, the
-  // edit `fits` the series' zone, and the stored row stands on one of the
-  // rule's days, its weekday read in that zone as core reads it.
-  function variantWeekday(
-    eventId: string,
-    start: string,
+  // The weekday and time "Every <Weekday>, <time>" names (it adds the choice to
+  // the question), else undefined: offered only when the series has per-day
+  // variants or several times a day ("All in series" then moves them all), the
+  // edit `fits` the series' zone, and the series runs the stored row's own time
+  // (`seriesSlot`) on its weekday, read in that zone as core reads it.
+  function scopeWeekday(
+    row: AppCalendarEvent,
     fits: (zone: string) => boolean,
-  ): string | undefined {
-    const link = seriesLinkByEvent.get(eventId)
-    if (link?.hasVariants !== true || !fits(link.timeZone)) return undefined
-    const wc = zonedWallClock(link.timeZone, new Date(start))
+  ): ScopeWeekday | undefined {
+    const link = seriesLinkByEvent.get(row.id)
+    if (link === undefined || !fits(link.timeZone)) return undefined
+    if (!link.hasVariants && link.times.every(({ slot }) => slot === BASE_SLOT)) return undefined
+    const wc = zonedWallClock(link.timeZone, new Date(row.start))
     const day = localWeekday(wc.year, wc.month, wc.day)
-    return link.ruleDays.includes(day) ? weekdayName(day) : undefined
+    const time = link.times.find(
+      ({ weekday, slot }) => weekday === day && slot === (row.seriesSlot ?? BASE_SLOT),
+    )
+    return time && { name: weekdayName(day), time: clockTime(time.startMinutes, use24h) }
   }
 
   // Persists the finished edit. A save that changes a series occurrence asks
@@ -805,9 +817,7 @@ export function CalendarClient({
       saveEdit(target, values, seed, persisted, keepDraft)
       return
     }
-    const weekday = variantWeekday(target.id, persisted.start, (zone) =>
-      fitsOneWeekday(seriesEdit, persisted, zone),
-    )
+    const weekday = scopeWeekday(persisted, (zone) => fitsOneWeekday(seriesEdit, persisted, zone))
     // The library asked "Edit anyway?" before opening a locked event.
     const allowFixed = target.locked === true ? { allowFixed: true } : {}
     // Against the series' sharing, as core measures it, never the edited row's:
@@ -982,7 +992,7 @@ export function CalendarClient({
       return
     }
     const { seriesId } = persisted
-    const weekday = variantWeekday(persisted.id, persisted.start, (zone) =>
+    const weekday = scopeWeekday(persisted, (zone) =>
       dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
     )
     // The question a refused save may ask hands focus back here.

@@ -113,6 +113,7 @@ function stored(holdSec: number): void {
       duration_min: 60,
       details: plan(holdSec),
       day_variants: [],
+      slots: [],
     },
   ]
   fake.sessions = [

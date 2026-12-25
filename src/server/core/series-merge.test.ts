@@ -92,7 +92,7 @@ const NO_CHECK_IN =
 /** A merged event's title, notes, sharing, blocks and whether it was edited, as Undo reads them. */
 const UNEDITED = ['Gym', null, 'private', false, false, [], false]
 /** Where a row Undo reads has its blocks. */
-const BLOCKS_AT = 11
+const BLOCKS_AT = 12
 /** What Undo read of the merged series' events, as its fingerprint. */
 const FINGERPRINT = 'fingerprint-as-read'
 const MARKER_MESSAGE = (marker: string): string =>
@@ -128,6 +128,7 @@ function sourceRow(overrides: Row = {}): Row {
     createdAt: STAMP,
     updatedAt: STAMP,
     dayVariants: [],
+    slots: [],
     mergedIntoId: null,
     ...overrides,
   }
@@ -245,10 +246,10 @@ describe('previewSeriesMergeFor', () => {
 })
 
 describe('mergeSeriesFor', () => {
-  function mergeable(): void {
+  function mergeable(rows: readonly Row[] = [push(), pull()]): void {
     proxy.respond = ({ sql }) => {
       if (sql.startsWith('select') && sql.includes('from "event_series"')) {
-        return seriesRows([push(), pull()])
+        return seriesRows(rows)
       }
       if (sql.startsWith('with "ended"')) return [[null]]
       return []
@@ -318,6 +319,7 @@ describe('mergeSeriesFor', () => {
                 title: 'Gym - pull',
                 startAt: new Date(NEXT_TUESDAY),
                 endAt: new Date(NEXT_TUESDAY),
+                seriesSlot: 0,
                 visibility: 'public',
               },
             ]
@@ -341,6 +343,42 @@ describe('mergeSeriesFor', () => {
     expect(events!.params).not.toContain('public')
     expect(records!.sql).toMatch(/^insert into "series_merge_events"/)
     expect(records!.params).toEqual(expect.arrayContaining([mergeId, PULL, 'inserted']))
+  })
+
+  // cybond-specs#58: Pull shares Push's Monday, so there it is an extra time,
+  // numbered above the highest number the sources' events have (4).
+  it('moves the events of a time that becomes an extra one onto its new number', async () => {
+    mergeable([push(), pull({ weekdays: [MONDAY, TUESDAY], startMinutes: START + 60 })])
+    const respond = proxy.respond
+    proxy.respond = (call) => (call.sql.includes('max(') ? [[4]] : respond(call))
+
+    expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toHaveProperty(
+      'data',
+    )
+
+    const highest = proxy.calls.find((call) => call.sql.includes('max('))
+    expect(highest!.params).toEqual([USER, PUSH, PULL])
+    const [insert] = batched()
+    const move = batched().find((call) => call.sql.includes('"series_slot" = case'))
+    expect(insert!.params).toContain(
+      JSON.stringify([
+        {
+          slot: 5,
+          startMinutes: START + 60,
+          durationMin: 30,
+          title: 'Gym - pull',
+          weekdays: [MONDAY],
+        },
+      ]),
+    )
+    expect(shape(move!.sql)).toContain(
+      '"series_slot" = case when ("events"."series_id" = ? and "events"."series_slot" = ? and ' +
+        'extract(dow from ("events"."start_at" at time zone ?))::int <> ?) then ?::smallint ' +
+        'else "events"."series_slot" end',
+    )
+    // After the merged series' id and its sharing, which every moved event is held to.
+    const at = move!.params.indexOf(PULL)
+    expect(move!.params.slice(at, at + 5)).toEqual([PULL, 0, 'UTC', TUESDAY, 5])
   })
 
   it('answers the refusals in words and writes nothing', async () => {
@@ -435,9 +473,9 @@ describe('undoSeriesMergeFor', () => {
       }
       if (sql.startsWith('select') && sql.includes('left join "series_merge_events"')) {
         return [
-          [MOVED, NEXT_TUESDAY, 'pending', false, 'reparented', PULL, ...UNEDITED, FINGERPRINT],
-          [MADE, NEXT_TUESDAY, 'pending', false, null, null, ...UNEDITED, FINGERPRINT],
-          [KEPT, LATE_MONDAY, 'completed', true, null, null, ...UNEDITED, FINGERPRINT],
+          [MOVED, NEXT_TUESDAY, 'pending', false, 0, 'reparented', PULL, ...UNEDITED, FINGERPRINT],
+          [MADE, NEXT_TUESDAY, 'pending', false, 0, null, null, ...UNEDITED, FINGERPRINT],
+          [KEPT, LATE_MONDAY, 'completed', true, 0, null, null, ...UNEDITED, FINGERPRINT],
         ]
       }
       if (sql.startsWith('with "claimed"')) return [[null]]
@@ -507,6 +545,28 @@ describe('undoSeriesMergeFor', () => {
     expect(restorePull!.params).toEqual(
       expect.arrayContaining([LATER.toISOString(), PULL, USER, TARGET]),
     )
+  })
+
+  it('gives an event moved back the number its time has on its own series', async () => {
+    const both = { weekdays: [MONDAY, TUESDAY], startMinutes: START + 60 }
+    stored({
+      target: targetOf([push({ until: LATER }), pull({ until: LATER, ...both })]),
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET }),
+        pull({ until: NOW, mergedIntoId: TARGET, ...both }),
+      ],
+    })
+
+    await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    const [, , , toPull, toPush] = batched()
+    expect(shape(toPull!.sql)).toContain(
+      'set "series_id" = ?, "series_slot" = case when "events"."series_slot" = ? then ?::smallint ' +
+        'else "events"."series_slot" end',
+    )
+    expect(toPull!.params).toEqual([PULL, 1, 0, USER, TARGET, MOVED])
+    // Push has no extra time on the merged series.
+    expect(toPush!.params).toEqual([PUSH, USER, TARGET, KEPT])
   })
 
   it('gives the events their recorded sharing back, and keeps on the sources what was set since', async () => {
@@ -645,7 +705,7 @@ describe('undoSeriesMergeFor', () => {
     await undoSeriesMergeFor(USER, { mergeId: MERGE })
 
     const fingerprint =
-      '(select md5(string_agg(concat_ws(?, "fingerprinted"."id", "fingerprinted"."status", ' +
+      '(select md5(string_agg(concat_ws(?, "fingerprinted"."id", "fingerprinted"."status", "fingerprinted"."series_slot", ' +
       'coalesce((extract(epoch from "fingerprinted"."start_at") * 1000)::bigint::text, ?), ' +
       'extract(epoch from "fingerprinted"."updated_at"), "fingerprinted"."visibility", ' +
       '"fingerprinted"."location_visible", "fingerprinted"."description_visible", ' +
@@ -668,6 +728,7 @@ describe('undoSeriesMergeFor', () => {
   const lateRow = (startAt: string): Row => ({
     userId: USER,
     seriesId: PULL,
+    seriesSlot: 0,
     title: 'Gym - pull',
     description: null,
     visibility: 'public',
@@ -686,6 +747,7 @@ describe('undoSeriesMergeFor', () => {
       startAt,
       'pending',
       false,
+      0,
       null,
       null,
       ...sharing,
@@ -731,6 +793,43 @@ describe('undoSeriesMergeFor', () => {
     expect(restores.map((call) => call.sql.includes('"generated_through"'))).toEqual([false, true])
     const statements = batched().map((call) => call.sql)
     expect(statements.indexOf(sql)).toBeGreaterThan(statements.indexOf(restores[1]!.sql))
+  })
+
+  it('makes them at the source’s own number, held to the sessions of its time alone', async () => {
+    const days = { weekdays: [MONDAY, TUESDAY] }
+    const twice = { ...days, startMinutes: START + 60 }
+    stored({
+      target: targetOf([push({ until: LATER, ...days }), pull({ until: LATER, ...twice })], {
+        generatedThrough: THROUGH,
+      }),
+      sources: [
+        push({ until: NOW, mergedIntoId: TARGET, ...days }),
+        pull({ until: NOW, mergedIntoId: TARGET, ...twice }),
+      ],
+    })
+    // Pull's own time is the extra time 1 of the merged series.
+    const SLOT_COLUMN = 4
+    const atExtraTime = (row: unknown[]): unknown[] =>
+      row.map((value, index) => (index === SLOT_COLUMN ? 1 : value))
+    madeRows(
+      atExtraTime(madeAt(NEXT_TUESDAY, true)),
+      atExtraTime(madeAt(LATE_TUESDAY, false)),
+      // Push's, edited private on the day whose Pull was left alone.
+      madeAt(LATE_TUESDAY, true),
+    )
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: series.id === PULL ? ([NEXT_TUESDAY, LATE_TUESDAY].map(lateRow) as never) : [],
+      generatedThrough: MARK,
+    }))
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    const { params } = written()!
+    expect(params.filter((value) => value === 'private' || value === 'public')).toEqual([
+      'private',
+      'public',
+    ])
+    expect(params.filter((value) => typeof value === 'number')).toEqual([0, 0])
   })
 
   it.each([
@@ -803,7 +902,7 @@ describe('undoSeriesMergeFor', () => {
       ],
     })
     const [, ...rest] = madeAt(LATE_TUESDAY, true)
-    madeRows(madeAt(null, true), [MOVED, ...rest.slice(0, 3), 'reparented', PULL, ...rest.slice(5)])
+    madeRows(madeAt(null, true), [MOVED, ...rest.slice(0, 4), 'reparented', PULL, ...rest.slice(6)])
     vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
       rows: series.id === PULL ? ([NEXT_TUESDAY, LATE_TUESDAY].map(lateRow) as never) : [],
       generatedThrough: MARK,

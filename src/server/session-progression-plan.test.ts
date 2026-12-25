@@ -132,6 +132,7 @@ function played({ input, series, sessions = [] }: World): PlannedProgression {
       durationMin: 60,
       details: own,
       dayVariants: [],
+      slots: [],
       ...series,
     },
     sessions,
@@ -335,6 +336,85 @@ describe('the track of a session', () => {
 })
 
 // The row does not say which slot it was dragged from.
+describe('a series several times a day', () => {
+  const evening = { slot: 1, startMinutes: 18 * 60, durationMin: 60 }
+  const at18 = (day: number): Date => new Date(dayStart(day).getTime() + 9 * 3_600_000)
+  const morningPlan = { weekday: 1, details: planOf(plank(30)) }
+  const eveningPlan = { weekday: 1, slot: 1, details: planOf(plank(30)) }
+
+  it('moves the plan of the time checked in alone, not the other one of that weekday', () => {
+    const planned = played({
+      series: { slots: [evening], dayVariants: [morningPlan, eveningPlan] },
+      sessions: [
+        session('morning', 7, planOf(plank(30))),
+        session('evening', 7, planOf(plank(30)), { startAt: at18(7) }),
+      ],
+    })
+    expect(planned.details).toEqual(planOf(plank(30)))
+    expect(planned.dayVariants).toEqual([
+      { ...morningPlan, details: planOf(plank(33)) },
+      eveningPlan,
+    ])
+    expect(written(planned)).toEqual({ morning: planOf(plank(33)) })
+  })
+
+  it('finds the plan of an extra time by that time, whatever the order they are stored in', () => {
+    const planned = played({
+      input: { startAt: at18(0), now: dayStart(1) },
+      series: { slots: [evening], dayVariants: [morningPlan, eveningPlan] },
+      sessions: [
+        session('morning', 7, planOf(plank(30))),
+        session('evening', 7, planOf(plank(30)), { startAt: at18(7) }),
+      ],
+    })
+    expect(planned.dayVariants).toEqual([
+      morningPlan,
+      { ...eveningPlan, details: planOf(plank(33)) },
+    ])
+    expect(written(planned)).toEqual({ evening: planOf(plank(33)) })
+  })
+
+  it('follows the series’ own plan at a time with none of its own', () => {
+    const planned = played({
+      input: { startAt: at18(0), now: dayStart(1) },
+      series: { slots: [evening], dayVariants: [morningPlan] },
+      sessions: [session('evening', 7, planOf(plank(30)), { startAt: at18(7) })],
+    })
+    expect(planned.details).toEqual(planOf(plank(33)))
+    expect(planned.dayVariants).toEqual([morningPlan])
+    expect(written(planned)).toEqual({ evening: planOf(plank(33)) })
+  })
+
+  it('has no plan at a time that does not run on that weekday', () => {
+    const planned = played({
+      input: { startAt: at18(0), now: dayStart(1) },
+      series: { slots: [{ ...evening, weekdays: [FRIDAY] }], dayVariants: [morningPlan] },
+    })
+    expect(planned.seriesChanged).toBe(false)
+  })
+
+  it('has to fit the shortest time that shares the plan', () => {
+    const own = planOf(run(20))
+    const input = { details: own, results: [ran(20)] }
+    const fits = played({ input, series: { slots: [evening] } })
+    expect(fits.seriesChanged).toBe(true)
+    const short = played({ input, series: { slots: [{ ...evening, durationMin: 20 }] } })
+    expect(short.seriesChanged).toBe(false)
+  })
+
+  it('has to fit its own length at an extra time with a plan of its own', () => {
+    const own = planOf(run(20))
+    const planned = played({
+      input: { startAt: at18(0), now: dayStart(1), details: own, results: [ran(20)] },
+      series: {
+        slots: [{ ...evening, durationMin: 20 }],
+        dayVariants: [{ ...eveningPlan, details: own }],
+      },
+    })
+    expect(planned.seriesChanged).toBe(false)
+  })
+})
+
 describe('a session dragged off its slot, in a series with several plans', () => {
   const before = (...results: CheckInResult[]) => ({ routeId: 'main', results })
   const FREE_DAY = { startAt: dayStart(3), now: dayStart(3.5) }

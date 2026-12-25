@@ -7,6 +7,7 @@ import {
   MAX_START_MINUTES,
   MIN_START_MINUTES,
   type DayVariant,
+  type SeriesSlot,
 } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
@@ -14,13 +15,12 @@ import {
   wallClockToUtc,
   zonedWallClock,
 } from '@/lib/series-generation'
+import { daySlots, ownsAField, type StartAndLength } from '@/lib/series-slots'
 
 const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_DAY = 24 * 60
 const DAYS_PER_WEEK = 7
 const MIN_DURATION_MIN = 1
-/** A variant's keys when it names its weekday and nothing else: it overrides nothing. */
-export const WEEKDAY_ONLY_KEYS = 1
 
 /** The rule fields of an `event_series` row. */
 export interface SeriesRule {
@@ -114,6 +114,7 @@ export function shiftSeriesRule(
 /** A series rule with its per-weekday variants (cybond-specs#46). */
 export interface VariantRule extends SeriesRule {
   readonly dayVariants: readonly DayVariant[]
+  readonly slots: readonly SeriesSlot[]
 }
 
 /** A variant series' rule fields to write: never its days, which a move here cannot change. */
@@ -121,19 +122,11 @@ export interface VariantRulePatch {
   readonly startMinutes: number
   readonly durationMin: number
   readonly dayVariants: readonly DayVariant[]
+  readonly slots: readonly SeriesSlot[]
 }
 
 function onItsDay(startMinutes: number): boolean {
   return startMinutes >= MIN_START_MINUTES && startMinutes <= MAX_START_MINUTES
-}
-
-// Whether some weekday the rule runs on has no start of its own, so reads the series'.
-function readsSeriesStart(rule: VariantRule): boolean {
-  const own = new Set(
-    rule.dayVariants.filter((v) => v.startMinutes !== undefined).map((v) => v.weekday),
-  )
-  const days = rule.weekdays ?? Array.from({ length: DAYS_PER_WEEK }, (_, d) => d)
-  return days.some((day) => !own.has(day))
 }
 
 /**
@@ -149,7 +142,8 @@ function readsSeriesStart(rule: VariantRule): boolean {
  * it. When every rule weekday has its own start the series' start is read by
  * no row, so it never blocks; it still moves with the shift but clamps to the
  * day, which keeps it a valid fallback for a weekday added later and for
- * generation (the schema bounds it to the day).
+ * generation (the schema bounds it to the day). Every extra time of the day
+ * moves and is refused the same way (cybond-specs#58), so no two can meet.
  */
 export function shiftVariantRule(
   rule: VariantRule,
@@ -159,21 +153,36 @@ export function shiftVariantRule(
   const minutes = Math.round(move.shiftSeconds / SECONDS_PER_MINUTE)
   const variantStarts = rule.dayVariants.flatMap((v) => v.startMinutes ?? [])
   if (!variantStarts.every((start) => onItsDay(start + minutes))) return null
-  const seriesStart = rule.startMinutes + minutes
-  if (!onItsDay(seriesStart) && readsSeriesStart(rule)) return null
+  const days = rule.weekdays ?? Array.from({ length: DAYS_PER_WEEK }, (_, day) => day)
+  const read = days.flatMap((day) => daySlots({ ...rule, title: '' }, day))
+  if (!read.every(({ startMinutes }) => onItsDay(startMinutes + minutes))) return null
+  const durationMin = Math.max(
+    MIN_DURATION_MIN,
+    Math.round(move.lengthSeconds / SECONDS_PER_MINUTE),
+  )
+  const moved = <T extends StartAndLength>(time: T): T => ({
+    ...time,
+    startMinutes: Math.min(
+      MAX_START_MINUTES,
+      Math.max(MIN_START_MINUTES, time.startMinutes + minutes),
+    ),
+    ...(keepLengths ? {} : { durationMin }),
+  })
   const dayVariants = rule.dayVariants.flatMap((stored) => {
     const variant: DayVariant = { ...stored }
     if (stored.startMinutes !== undefined) variant.startMinutes = stored.startMinutes + minutes
     if (keepLengths) return [variant]
     delete variant.durationMin
-    // Only its weekday left: it overrides nothing.
-    return Object.keys(variant).length > WEEKDAY_ONLY_KEYS ? [variant] : []
+    return ownsAField(variant) ? [variant] : []
+  })
+  const { startMinutes: start, durationMin: length } = moved({
+    startMinutes: rule.startMinutes,
+    durationMin: rule.durationMin,
   })
   return {
-    startMinutes: Math.min(MAX_START_MINUTES, Math.max(MIN_START_MINUTES, seriesStart)),
-    durationMin: keepLengths
-      ? rule.durationMin
-      : Math.max(MIN_DURATION_MIN, Math.round(move.lengthSeconds / SECONDS_PER_MINUTE)),
+    startMinutes: start,
+    durationMin: length,
+    slots: rule.slots.map(moved),
     dayVariants,
   }
 }
