@@ -11,6 +11,7 @@ import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
 import { getKnownViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
+import { getMyGearNames } from '@/server/queries/gear'
 import { getSeriesForUser } from '@/server/queries/series'
 import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
@@ -37,6 +38,7 @@ import { parseViewParam } from '@/lib/calendar-view'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
 import { buildSeriesLinks } from '@/lib/series-pattern-words'
+import { menuTemplates } from '@/lib/event-templates'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
@@ -49,6 +51,16 @@ const MINUTES_PER_HOUR = 60
  * that deadline. A literal, since Next reads it statically.
  */
 export const maxDuration = 60
+
+/** The names of the session user's gear. A failed read marks no template. */
+async function ownGearNames(): Promise<string[]> {
+  try {
+    return await getMyGearNames()
+  } catch (error) {
+    logger.error({ error }, 'calendar gear read failed')
+    return []
+  }
+}
 
 /**
  * The evening card is optional: a failed day read drops the card, never the page.
@@ -179,7 +191,7 @@ export default async function CalendarPage({
     await Promise.all([
       getUserEvents(),
       readPromptDay({ userId, timeZone }),
-      getMyTemplates(),
+      getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
       importedTargets(userId, now),
       importedColors(userId),
       getSeriesForUser(userId),

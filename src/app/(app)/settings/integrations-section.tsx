@@ -80,7 +80,7 @@ export function IntegrationsSection({
   function handleConnect(): void {
     startTransition(async () => {
       try {
-        await connectGoogleCalendar('/settings')
+        await connectGoogleCalendar('/settings#integrations')
       } catch (err) {
         // Success is a redirect to Google, which arrives as a rejection that
         // Next must handle; only a real failure reaches the toast.

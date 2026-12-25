@@ -6,8 +6,11 @@ import {
   createSession,
   deleteSession,
   deleteUser,
+  seedGear,
   seedGoalsUser,
   seedTimedEvent,
+  seriesVisibilities,
+  shareByDefault,
   templateGoalRows,
 } from '../support/database'
 import {
@@ -472,6 +475,37 @@ test.describe('goal templates', () => {
       await expect(page.getByText('Achieved', { exact: true })).toBeVisible()
     })
   }
+
+  test('offers a treadmill run unticked to someone with a treadmill, and adds it private', async ({
+    page,
+    owner,
+  }) => {
+    await seedGear(owner.id, [{ name: 'Treadmill' }])
+    await shareByDefault(owner.id)
+    await page.setViewportSize(PHONE)
+    await openBuilder(page, 'dark')
+    await pickTemplate(page, 'Run every week', 'Run every week')
+    const also = page.getByRole('group', { name: 'Also add' })
+    const treadmill = also.getByRole('checkbox', { name: 'Add the habit “Treadmill run”' })
+    await expect(treadmill).not.toBeChecked()
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    expect(overflow).toBeLessThanOrEqual(0)
+    const row = (await also.locator('label', { hasText: 'Treadmill run' }).boundingBox())!
+    expect(row.height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+    if (SCREENSHOT_DIR !== undefined) {
+      await also.screenshot({ path: `${SCREENSHOT_DIR}/tread-375.png` })
+    }
+    await treadmill.click()
+    await expect(treadmill).toBeChecked()
+    await saveGoal(page, 'Run every week')
+    // The outdoor habit takes the shared default; the one from gear does not.
+    expect(await seriesVisibilities(owner.id)).toEqual([
+      { title: 'Run', visibility: 'friends' },
+      { title: 'Treadmill run', visibility: 'private' },
+    ])
+  })
 
   for (const theme of THEMES) {
     test(`the builder with templates picked has no axe violations on a phone (${theme})`, async ({

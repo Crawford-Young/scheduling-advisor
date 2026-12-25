@@ -52,6 +52,8 @@ export interface HabitSuggestion {
   /** A default time of day, so the suggestion is a whole series; the person can move it. */
   readonly startMinutes: number
   readonly durationMin: number
+  /** Gear names: offered only to someone who lists them all, and unticked. */
+  readonly needs?: readonly string[]
 }
 
 export interface TemplateParam {
@@ -91,6 +93,7 @@ export const DEFAULT_HABIT_DURATION_MIN = 30
 const SUNDAY = 0
 const MONDAY = 1
 const TUESDAY = 2
+const WEDNESDAY = 3
 const THURSDAY = 4
 const DAYS_PER_WEEK = 7
 
@@ -128,6 +131,16 @@ const LONG_RUN: HabitSuggestion = {
   weekdays: [SUNDAY],
   weeklyTarget: 1,
   promptMeasure: 'run_distance',
+  ...HABIT_TIME,
+}
+// A day neither outdoor run takes (nor the Monday weigh-in).
+const TREADMILL_RUN: HabitSuggestion = {
+  title: 'Treadmill run',
+  freq: 'weekly',
+  weekdays: [WEDNESDAY],
+  weeklyTarget: 1,
+  promptMeasure: 'run_distance',
+  needs: ['treadmill'],
   ...HABIT_TIME,
 }
 
@@ -215,7 +228,7 @@ const WEEKLY_RUNNING: GoalTemplate = {
   params: [weeklyDistanceParam(WEEKLY_RUNNING_KM)],
   measures: [TEMPLATE_MEASURES.run_distance],
   targets: [WEEKLY_DISTANCE_TARGET],
-  habits: [RUN],
+  habits: [RUN, TREADMILL_RUN],
 }
 
 interface RaceDefaults {
@@ -270,7 +283,7 @@ function race(defaults: RaceDefaults): GoalTemplate {
         dueOn: { weeksBeforeTarget: defaults.checkpointWeeksOut },
       },
     ],
-    habits: [RUN, LONG_RUN],
+    habits: [RUN, LONG_RUN, TREADMILL_RUN],
   }
 }
 

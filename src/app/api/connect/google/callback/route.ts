@@ -44,6 +44,13 @@ const HTTP_SEE_OTHER = 303
  */
 const SAVE_LATEST_MS = GOOGLE_ACCOUNT_LOCK_TTL_MS / 2
 
+/**
+ * Seconds a callback may run, pinned rather than left to the platform's default:
+ * the exchange, the lock and Google's other answers can each take a while. A
+ * literal: Next reads it statically.
+ */
+export const maxDuration = 60
+
 /** Absolute on our own origin, so a path can never name another host. */
 function redirectTo(path: string): NextResponse {
   const response = NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL), HTTP_SEE_OTHER)
@@ -109,10 +116,13 @@ async function storeGrant(
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const userId = (await auth())?.user?.id
   if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: HTTP_UNAUTHORIZED })
-  if ((await checkRateLimit(userId)) === 'limited') return redirectTo(refusal('failed'))
+  const params = request.nextUrl.searchParams
+  // A code means they agreed at Google already, and that grant is not handed back.
+  if ((await checkRateLimit(userId)) === 'limited') {
+    return redirectTo(refusal('failed', params.has('code')))
+  }
 
   const now = new Date()
-  const params = request.nextUrl.searchParams
   const ticket = openConnect(request.cookies.get(COOKIE)?.value, {
     provider: PROVIDER,
     key: connectKey(env.AUTH_SECRET, PROVIDER),
@@ -131,8 +141,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   // A grant that is not kept goes back before the redirect: the person may
   // connect again at once, and a late revoke would end the new grant too.
   if ('refused' in outcome) {
-    const { refused, unwanted } = outcome
-    return unwanted ? refuse(userId, refused, unwanted) : finish(refusal(refused))
+    const { refused, unwanted, mayRemain } = outcome
+    return unwanted ? refuse(userId, refused, unwanted) : finish(refusal(refused, mayRemain))
   }
   const refused = await storeGrant(userId, outcome.grant)
   if (refused === null) return finish(ticket.returnTo)

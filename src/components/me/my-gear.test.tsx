@@ -131,7 +131,11 @@ describe('MyGear', () => {
     it('is a section labelled by its h2, with the privacy line', () => {
       render(<MyGear gear={gear({ workout: [BENCH] })} />)
       expect(within(section()).getByRole('heading', { level: 2, name: 'My gear' })).toBeVisible()
-      expect(within(section()).getByText('Private. Friends never see this.')).toBeInTheDocument()
+      expect(
+        within(section()).getByText(
+          'Private. Friends never see this. Cy can use it to help you plan.',
+        ),
+      ).toBeInTheDocument()
     })
 
     it('shows one h3 per marked activity in the order given, then Other', () => {

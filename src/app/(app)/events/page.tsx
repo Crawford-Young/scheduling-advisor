@@ -14,7 +14,9 @@ import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { importedTargets } from '@/server/google-import/links'
 import { getMyTemplates } from '@/server/queries/event-templates'
+import { getMyGearNames } from '@/server/queries/gear'
 import { getUndoableMerges } from '@/server/queries/series-merges'
+import { logger } from '@/lib/logger'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
 import { NewSeriesButton } from '@/components/habits/new-series-button'
@@ -25,9 +27,20 @@ import { MergeSeriesButton } from '@/components/events/merge-series'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
 import { SeriesEventsPanel } from '@/components/events/series-events-panel'
 import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
+import { menuTemplates } from '@/lib/event-templates'
 import { hasActiveFilters, parseEventsView, type EventsSearchParams } from '@/lib/events-view'
 
 const editParamSchema = z.uuid()
+
+/** The names of the session user's gear. A failed read marks no template. */
+async function ownGearNames(): Promise<string[]> {
+  try {
+    return await getMyGearNames()
+  } catch (error) {
+    logger.error({ error }, 'events gear read failed')
+    return []
+  }
+}
 
 interface EventsPageProps {
   readonly searchParams: Promise<EventsSearchParams>
@@ -71,8 +84,9 @@ export default async function EventsPage({
       getGoalLabelsBySeries(),
       importedTargets(userId, now),
       view.open === null ? Promise.resolve(null) : getSeriesEvents(view.open, now),
-      // A one-off's editor offers them, as the calendar's does (#799).
-      getMyTemplates(),
+      // A one-off's editor offers them, as the calendar's does (#799), each
+      // with only the gear it is missing.
+      getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
     ])
   const listed = [data.recurring, data.upcoming, data.past].flatMap((group) =>
     group.entries.flatMap((entry) => (entry.kind === 'series' ? [entry.series] : [])),

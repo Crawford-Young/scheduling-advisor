@@ -158,4 +158,24 @@ describe('goal templates', () => {
     expect(TEMPLATES_BY_KEY.sleep_floor.habits[0]?.startMinutes).toBe(EVENING_HABIT_START_MINUTES)
     expect(TEMPLATES_BY_KEY.lose_weight.habits[0]?.startMinutes).toBe(DEFAULT_HABIT_START_MINUTES)
   })
+
+  it('offers a treadmill run on the running templates alone, after the outdoor habits', () => {
+    for (const template of GOAL_TEMPLATES) {
+      const running = template.measures.some((m) => m.key === 'run_distance')
+      const needing = template.habits.filter((habit) => habit.needs !== undefined)
+      expect(needing.map((habit) => habit.title)).toEqual(running ? ['Treadmill run'] : [])
+      if (!running) continue
+      const treadmill = template.habits.at(-1)
+      expect(treadmill).toMatchObject({
+        needs: ['treadmill'],
+        freq: 'weekly',
+        weekdays: [3],
+        weeklyTarget: 1,
+        promptMeasure: 'run_distance',
+      })
+      // No weekday of its own is one of the outdoor runs'.
+      const outdoor = template.habits.slice(0, -1).flatMap((habit) => habit.weekdays ?? [])
+      expect(outdoor).not.toContain(3)
+    }
+  })
 })

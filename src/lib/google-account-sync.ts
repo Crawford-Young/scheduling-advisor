@@ -18,10 +18,11 @@ export function encryptAccountTokenFields<
 }
 
 /**
- * Keeps the stored sign-in current. While a calendar connect is still a sign-in
- * with more scopes (cybond-specs#63), the row also holds the calendar's grant:
- * a plain sign-in leaves that alone, because its tokens cannot reach the
- * calendar, and a sign-in that granted the calendar becomes the one in use.
+ * Keeps the stored sign-in current. The row also holds the grant of a calendar
+ * connected by signing in with more scopes (cybond-specs#63, the way while
+ * `GOOGLE_OWN_CONNECT` is off): a plain sign-in leaves that alone, because its
+ * tokens cannot reach the calendar, and a sign-in that granted the calendar
+ * becomes the one in use.
  */
 export async function syncGoogleAccount(account: Account): Promise<void> {
   const existing = await run(
