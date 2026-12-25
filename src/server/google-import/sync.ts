@@ -992,20 +992,27 @@ const eventColumns = {
   fixed: events.fixed,
 }
 
+/** Its own sharing: the floor of what a rebuild writes in its place (`SharingFloor`). */
+const sharingColumns = {
+  visibility: events.visibility,
+  locationVisible: events.locationVisible,
+  descriptionVisible: events.descriptionVisible,
+  details: events.details,
+}
+
 /**
  * A linked series' occurrence as the plan reads it: `checkedIn`, the row a
  * rebuild's series clear keeps (#771, as `noCheckIn()` spares it), the time of
- * the day it is (cybond-specs#58), and the row's own sharing, the floor of the
- * row the rebuild writes for that time of its day (`SharingFloor`).
+ * the day it is (cybond-specs#58), the row's own sharing, and whether it is as
+ * it was written: every edit moves `updated_at`, and a generated row starts with
+ * both stamps the same.
  */
 const occurrenceColumns = {
   ...eventColumns,
   checkedIn: hasCheckIn(),
   seriesSlot: events.seriesSlot,
-  visibility: events.visibility,
-  locationVisible: events.locationVisible,
-  descriptionVisible: events.descriptionVisible,
-  details: events.details,
+  ...sharingColumns,
+  asWritten: sql<boolean>`${events.updatedAt} <= ${events.createdAt}`,
 }
 
 /**
@@ -1048,7 +1055,7 @@ async function readSlotRows(
     for (const chunk of chunks([...own])) {
       const found = await db
         // `checkedIn`: a checked-in row holds its slot like a completed one (#813).
-        .select({ ...eventColumns, checkedIn: hasCheckIn() })
+        .select({ ...eventColumns, checkedIn: hasCheckIn(), ...sharingColumns })
         .from(events)
         .where(
           and(
@@ -1266,6 +1273,7 @@ async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
       title: rdateText(events.title),
       description: rdateText(events.description),
       location: rdateText(events.location),
+      ...sharingColumns,
     })
     .from(googleEventLinks)
     .innerJoin(

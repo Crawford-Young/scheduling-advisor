@@ -1228,7 +1228,7 @@ describe('the state read', () => {
     // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771); and each
     // row's own sharing, the floor of the row a rebuild writes on its day.
     expect(shape(occurrences!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "series_slot", "visibility", "location_visible", "description_visible", "details" from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "series_slot", "visibility", "location_visible", "description_visible", "details", "updated_at" <= "created_at" from "events" /,
     )
     expect(shape(occurrences!.sql)).toMatch(
       /where \("events"\."user_id" = \? and "events"\."series_id" in \(\?\) and "events"\."start_at" >= \?\)$/,
@@ -1522,7 +1522,7 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end, "events"\."visibility", "events"\."location_visible", "events"\."description_visible", "events"\."details" from /,
     )
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toEqual({
@@ -4267,7 +4267,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
     // and user_id, and both stamps come back (#901).
     const [targets] = callsMatching(DONOR_TARGET_READ)
     expect(shape(targets!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end, "events"\."visibility", "events"\."location_visible", "events"\."description_visible", "events"\."details" from /,
     )
     expect(shape(targets!.sql)).toContain(
       'where ("google_event_links"."user_id" = ? and "google_event_links"."id" in (?))',
@@ -4467,7 +4467,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
     // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813),
     // and their sharing, so a rebuild of the moved series loosens none.
     expect(shape(occurrences[0]!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "series_slot", "visibility", "location_visible", "description_visible", "details" from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "series_slot", "visibility", "location_visible", "description_visible", "details", "updated_at" <= "created_at" from "events" /,
     )
     expect(callsMatching(DONOR_TARGET_READ)).toEqual([])
     expect(vi.mocked(planSync).mock.calls[0]![0].series.get(SERIES)).toMatchObject({ id: SERIES })

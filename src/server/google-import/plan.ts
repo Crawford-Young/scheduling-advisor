@@ -26,6 +26,7 @@ import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
 import {
+  DEFAULT_TIME_ZONE,
   HORIZON_WEEKS,
   MINUTES_PER_HOUR,
   generateSeriesSeeds,
@@ -36,6 +37,7 @@ import {
   slotEnd,
   wallClockToUtc,
   zonedWallClock,
+  type GeneratedEventSeed,
   type GenerationWindow,
   type KeptSlotStart,
   type KeptSpan,
@@ -168,9 +170,14 @@ export interface TargetEvent {
    */
   readonly seriesSlot?: number
   /**
-   * The row's own sharing, read for a linked series' occurrences: a rebuild
-   * regenerates no session looser than the one it replaces (`SharingFloor`).
-   * Absent (a target read elsewhere): it sets no floor.
+   * A linked series' occurrence nobody has changed since it was written: its
+   * `updated_at` is its `created_at`. Absent: it counts as changed.
+   */
+  readonly asWritten?: boolean
+  /**
+   * The row's own sharing: a rebuild regenerates no session looser than the one
+   * it replaces (`SharingFloor`), or than one the organiser moved. Absent: it
+   * sets no floor.
    */
   readonly visibility?: Visibility
   readonly locationVisible?: boolean
@@ -359,6 +366,17 @@ export interface SeriesGeneration {
   readonly storedTimeZone?: string | null
   /** `floors`, keyed by each row's day in the series' NEW zone (`series.timeZone`). */
   readonly newZoneFloors?: ReadonlyMap<string, SharingFloor>
+  /**
+   * A rebuild's floors of single occurrences of the new rule (`placeKey`): each
+   * the one that takes the place (`placeTaker`) of a session the run replaces,
+   * or of one the organiser moved.
+   */
+  readonly placeFloors?: ReadonlyMap<string, SharingFloor>
+  /**
+   * How far the stored series' own sessions reach (epoch ms, inclusive): its
+   * mark or its end. One past it is new, so it takes the series' own level.
+   */
+  readonly storedThrough?: number
   /**
    * The NEW-zone days (`skipLocalDays`) of the all-day ones of the upcoming
    * rows a rebuild's clear keeps (completed, checked in or fixed,
@@ -644,8 +662,13 @@ function sharedBlockIds(details: unknown): Set<string> {
   return ids
 }
 
+type LevelFields = Pick<
+  TargetEvent,
+  'visibility' | 'locationVisible' | 'descriptionVisible' | 'details'
+>
+
 /** A row's sharing as a floor, or null when the read carried none. */
-function floorOf(row: TargetEvent): SharingFloor | null {
+function floorOf(row: Partial<LevelFields>): SharingFloor | null {
   if (row.visibility === undefined) return null
   return {
     visibility: row.visibility,
@@ -663,6 +686,26 @@ function stricterFloor(a: SharingFloor, b: SharingFloor): SharingFloor {
     descriptionVisible: a.descriptionVisible && b.descriptionVisible,
     sharedBlockIds: new Set([...a.sharedBlockIds].filter((id) => b.sharedBlockIds.has(id))),
   }
+}
+
+/** Whether a session shared as `own` shows more than `floor` allows. */
+function exceedsFloor(own: SharingFloor, floor: SharingFloor): boolean {
+  return (
+    stricterVisibility(own.visibility, floor.visibility) !== own.visibility ||
+    (own.locationVisible && !floor.locationVisible) ||
+    (own.descriptionVisible && !floor.descriptionVisible) ||
+    [...own.sharedBlockIds].some((id) => !floor.sharedBlockIds.has(id))
+  )
+}
+
+/** Whether `floor` shows nothing at all, as an imported exception starts out. */
+function showsNothing(floor: SharingFloor): boolean {
+  return (
+    floor.visibility === 'private' &&
+    !floor.locationVisible &&
+    !floor.descriptionVisible &&
+    floor.sharedBlockIds.size === 0
+  )
 }
 
 /** A generated row, shown no more than `floor` allows. */
@@ -704,6 +747,115 @@ function repeatsOnDayOf(series: PlannedSeries, at: number, slot: number): boolea
 }
 
 /**
+ * How many days either side of a session the one that takes its place can be, by
+ * how often the rule repeats: a whole period, and a skipped month.
+ */
+const PLACE_WITHIN_DAYS: Record<PlannedSeries['freq'], number> = {
+  daily: 8,
+  weekly: 8,
+  monthly: 63,
+  yearly: 367,
+}
+/** Days from a Monday to the epoch's own, a Thursday: weeks are counted from Mondays. */
+const EPOCH_WEEKDAY = 3
+const DAYS_PER_WEEK = 7
+
+/** One occurrence as a key: its instant, and the time of the day it is. */
+export function placeKey(at: number, slot: number): string {
+  return `${at}/${slot}`
+}
+
+/** The local date of `at` in `timeZone` (null is UTC), as a day count from the epoch. */
+function dayNumber(timeZone: string | null, at: number): number {
+  const { year, month, day } = zonedWallClock(timeZone ?? DEFAULT_TIME_ZONE, new Date(at))
+  return Date.UTC(year, month, day) / MS_PER_DAY
+}
+
+/** The Monday-first calendar week of a `dayNumber`. */
+function weekNumber(day: number): number {
+  return Math.floor((day + EPOCH_WEEKDAY) / DAYS_PER_WEEK)
+}
+
+/** An occurrence of a rule, and its date in the rule's zone (`dayNumber`). */
+interface DatedSeed {
+  readonly day: number
+  readonly seed: GeneratedEventSeed
+}
+
+/** The occurrences of a series' rule in a window, its end and its mark aside. */
+function datedSeeds(series: PlannedSeries, window: GenerationWindow): DatedSeed[] {
+  const endless = { ...series, until: null, generatedThrough: null }
+  return generateSeriesSeeds({ series: endless, window }).map((seed) => ({
+    day: dayNumber(series.timeZone, seed.startAt.getTime()),
+    seed,
+  }))
+}
+
+/** Reads the occurrences of a changed rule by the sessions of the stored one. */
+interface PlaceTaker {
+  /**
+   * The occurrence of the new rule that takes the place of the session at `at`
+   * of the time `slot`: the one at that instant when the change only renames the
+   * times (another zone, the same instants), else the one on its date, each read
+   * in its own rule's zone. Failing both, the nearest on a date the stored rule
+   * did not have, in the same week first for a weekly rule and the later of two
+   * as near. Null when none is near.
+   */
+  readonly placeOf: (at: number, slot: number) => GeneratedEventSeed | null
+  /** The new rule's occurrences on the local day of `at`, in either rule's zone. */
+  readonly onDayOf: (at: number) => readonly GeneratedEventSeed[]
+}
+
+/** A `PlaceTaker` for the sessions of `stored` between `from` and `to` (epoch ms). */
+function placeTaker(
+  stored: PlannedSeries,
+  next: PlannedSeries,
+  from: number,
+  to: number,
+): PlaceTaker {
+  const within = PLACE_WITHIN_DAYS[next.freq]
+  const reach = within * MS_PER_DAY + DAY_AROUND_MS
+  const window = { from: new Date(from - reach), to: new Date(to + reach) }
+  const was = datedSeeds(stored, window)
+  const will = datedSeeds(next, window)
+  const instants = (seeds: readonly DatedSeed[]): string =>
+    seeds.map(({ seed }) => placeKey(seed.startAt.getTime(), seed.seriesSlot)).join()
+  const sameInstants = instants(was) === instants(will)
+  const placeOf = (at: number, slot: number): GeneratedEventSeed | null => {
+    const own = will.filter(({ seed }) => seed.seriesSlot === slot)
+    const day = dayNumber(stored.timeZone, at)
+    const exact =
+      own.find(({ seed }) => sameInstants && seed.startAt.getTime() === at) ??
+      own.find((one) => one.day === day)
+    if (exact) return exact.seed
+    const taken = new Set(was.map((one) => one.day))
+    const distance = (one: DatedSeed): number => {
+      const elsewhere = next.freq === 'weekly' && weekNumber(one.day) !== weekNumber(day)
+      return Math.abs(one.day - day) + (elsewhere ? within : 0)
+    }
+    const near = own.filter((one) => !taken.has(one.day) && Math.abs(one.day - day) <= within)
+    // Each no nearer than the last: of two as near, the later stays.
+    return (
+      near.reduce<DatedSeed | null>(
+        (best, one) => (best && distance(best) < distance(one) ? best : one),
+        null,
+      )?.seed ?? null
+    )
+  }
+  const onDayOf = (at: number): readonly GeneratedEventSeed[] => {
+    const days = [stored.timeZone, next.timeZone].map((zone) => dayOf(zone, at))
+    return will
+      .map(({ seed }) => seed)
+      .filter((seed) =>
+        [stored.timeZone, next.timeZone].some(
+          (zone, i) => dayOf(zone, seed.startAt.getTime()) === days[i],
+        ),
+      )
+  }
+  return { placeOf, onDayOf }
+}
+
+/**
  * A rebuild's generated rows, read in both zones a Google zone change spans,
  * each time of the day on its own (cybond-specs#58). Each kept row whose
  * new-zone day the rule skips (`offRuleKept`; generation skipped the others'
@@ -711,10 +863,12 @@ function repeatsOnDayOf(series: PlannedSeries, at: number, slot: number): boolea
  * stored-zone day nearest it, so one kept row empties one slot at most. Each
  * other row is held to the stricter of the floors of its stored-zone day
  * (`floors`) and of its new-zone day (`newZoneFloors`), so a neighbouring day
- * may come out stricter, never looser. A row of a time no upcoming row stood at
- * that day in either zone (a weekday change, or a day past the old mark) takes
- * the strictest floor of the rebuild, kept rows' and every time's included, so
- * a moved rule never loses a level the person set by hand.
+ * may come out stricter, never looser, and to that of the session whose place it
+ * takes (`placeFloors`). A row of a time no upcoming row stood at that day in
+ * either zone (a weekday change) takes the strictest floor of the rebuild, kept
+ * rows' and every time's included, so a moved rule never loses a level the
+ * person set by hand. One past the sessions the stored series had
+ * (`storedThrough`) is new, and keeps the series' own level.
  */
 function heldRows(generation: SeriesGeneration | undefined, rows: EventInsert[]): EventInsert[] {
   if (generation?.storedTimeZone === undefined) return rows
@@ -737,12 +891,15 @@ function heldRows(generation: SeriesGeneration | undefined, rows: EventInsert[])
   const strictest = floors.size > 0 ? [...floors.values()].reduce(stricterFloor) : null
   return rows.flatMap((row) => {
     if (heldBack.has(row)) return []
-    if (strictest === null) return [row]
-    const newDay = dayOf(series.timeZone, row.startAt!.getTime())
+    const at = row.startAt!.getTime()
+    const place = generation.placeFloors!.get(placeKey(at, row.seriesSlot!))
+    const newDay = dayOf(series.timeZone, at)
     const stored = floors.get(storedKey(row))
     const moved = newZoneFloors.get(dayTimeKey(newDay, row.seriesSlot!))
-    const floor = stored && moved ? stricterFloor(stored, moved) : (stored ?? moved ?? strictest)
-    return [withinFloor(row, floor)]
+    const known = [stored, moved, place].filter((floor) => floor !== undefined)
+    // One on a day no session stood on answers to the strictest of them as well.
+    if (!stored && !moved && strictest && at <= generation.storedThrough!) known.push(strictest)
+    return [known.reduce(withinFloor, row)]
   })
 }
 
@@ -2397,6 +2554,98 @@ export function planSync(input: SyncState): SyncPlan {
     return kept
   }
 
+  const slotOf = (row: TargetEvent): number => row.seriesSlot ?? BASE_SLOT
+
+  /** A stored session of a series, with its sharing. */
+  interface LevelAt {
+    readonly at: number
+    readonly row: TargetEvent
+    readonly floor: SharingFloor
+  }
+
+  /** The stored sessions of a series that no link names. */
+  const looseLevels = (seriesId: string): LevelAt[] =>
+    [...state.events.values()].flatMap((row) => {
+      if (row.seriesId !== seriesId || rowLinks.has(row.id) || row.startAt === null) return []
+      const at = row.startAt.getTime()
+      const floor = floorOf(row)
+      return floor ? [{ at, row, floor }] : []
+    })
+
+  /** The stored exception links of a series, whatever their state. */
+  const exceptionsOf = (seriesId: string): LinkRow[] => {
+    const masters = new Set(
+      [...state.links.values()]
+        .filter((link) => link.kind === 'series' && link.seriesId === seriesId)
+        .map((link) => link.googleEventId),
+    )
+    return [...state.links.values()].filter(
+      (link) => link.kind === 'override' && masters.has(link.recurringEventId ?? ''),
+    )
+  }
+
+  /**
+   * The floors of a rebuild's single places (`placeFloors`), and the window that
+   * reaches them. Each session no link names holds the occurrence that takes its
+   * place (`placeTaker`), a past one too when that is still to come. So does one
+   * the organiser moved, read before this run changes it: for the place it was
+   * moved from, and for the day it stands on where no other session's place is.
+   * The window ends past the place of one shown less than the series, when the
+   * new rule puts it beyond the window: the generation that gets there later
+   * reads no floor.
+   */
+  const placeHolds = (
+    series: PlannedSeries,
+    window: GenerationWindow,
+  ): Pick<SeriesGeneration, 'placeFloors' | 'window'> => {
+    const stored = state.series.get(series.id)!
+    const movedRows = exceptionsOf(series.id).flatMap((link) => {
+      const row = link.eventId === null ? undefined : state.events.get(link.eventId)
+      const floor = row && floorOf(row)
+      if (!floor || !row.startAt || !link.originalStartAt) return []
+      const at = movedSeriesStarts(stored, link.originalStartAt)[0]!.getTime()
+      return [{ at, stands: row.startAt.getTime(), floor }]
+    })
+    const through = Math.max(window.to.getTime(), stored.generatedThrough?.getTime() ?? 0)
+    const replaced = [
+      ...looseLevels(series.id).map(({ at, row, floor }) => ({ at, slot: slotOf(row), floor })),
+      ...movedRows.map(({ at, floor }) => ({ at, slot: BASE_SLOT, floor })),
+    ].filter(({ at }) => at <= through)
+    const instants = [...replaced.map(({ at }) => at), ...movedRows.map(({ stands }) => stands)]
+    if (instants.length === 0) return { placeFloors: new Map(), window }
+    const { placeOf, onDayOf } = placeTaker(
+      stored,
+      series,
+      Math.min(...instants),
+      Math.max(...instants),
+    )
+    const holdAt = (
+      byPlace: Map<string, SharingFloor>,
+      seed: GeneratedEventSeed,
+      floor: SharingFloor,
+    ): void => {
+      const key = placeKey(seed.startAt.getTime(), seed.seriesSlot)
+      const prior = byPlace.get(key)
+      byPlace.set(key, prior ? stricterFloor(prior, floor) : floor)
+    }
+    const placeFloors = new Map<string, SharingFloor>()
+    let to = window.to.getTime()
+    for (const { at, slot, floor } of replaced) {
+      const seed = placeOf(at, slot)
+      if (!seed) continue
+      holdAt(placeFloors, seed, floor)
+      // Non-null: an occurrence always has its series' level.
+      if (exceedsFloor(floorOf(seed)!, floor)) to = Math.max(to, seed.startAt.getTime() + 1)
+    }
+    const standing = new Map<string, SharingFloor>()
+    for (const { stands, floor } of movedRows)
+      for (const seed of onDayOf(stands)) holdAt(standing, seed, floor)
+    return {
+      placeFloors: new Map([...standing, ...placeFloors]),
+      window: { ...window, to: new Date(to) },
+    }
+  }
+
   /**
    * What a rebuilt series' clear leaves, by local day in both zones a Google
    * zone change spans, each time of the day on its own (cybond-specs#58): the
@@ -2407,7 +2656,13 @@ export function planSync(input: SyncState): SyncPlan {
    * row of a time lands beside one whatever the new time, day or zone, and the
    * floor of its upcoming rows named by no link, the loose ones it removes and
    * the ones it keeps (`floors`, `newZoneFloors`), so no session written beside
-   * them is looser than the person left them (`heldRows`).
+   * them is looser than the person left them (`heldRows`). The floors of single
+   * places, and the window that reaches them, are `placeHolds`.
+   *
+   * An imported exception starts out showing nothing, and what a rebuild puts in
+   * its place keeps that. So a row that shows nothing and that nobody changed is
+   * not taken as the person's word on the whole series: it holds its own place
+   * alone.
    */
   const rebuildHolds = (
     series: PlannedSeries,
@@ -2416,25 +2671,22 @@ export function planSync(input: SyncState): SyncPlan {
     | 'floors'
     | 'storedTimeZone'
     | 'newZoneFloors'
+    | 'storedThrough'
     | 'newZoneKeptDays'
     | 'newZoneKeptSlots'
     | 'offRuleKept'
   > => {
     // A rebuild is always of a stored series (`updateSeries`); a null zone there is UTC.
-    const storedTimeZone = state.series.get(series.id)!.timeZone
+    const stored = state.series.get(series.id)!
+    const storedTimeZone = stored.timeZone
     const floors = new Map<string, SharingFloor>()
     const newZoneFloors = new Map<string, SharingFloor>()
     const hold = (byDay: Map<string, SharingFloor>, key: string, floor: SharingFloor): void => {
       const prior = byDay.get(key)
       byDay.set(key, prior ? stricterFloor(prior, floor) : floor)
     }
-    const slotOf = (row: TargetEvent): number => row.seriesSlot ?? BASE_SLOT
-    for (const row of state.events.values()) {
-      if (row.seriesId !== series.id || rowLinks.has(row.id) || row.startAt === null) continue
-      const at = row.startAt.getTime()
-      if (at <= now.getTime()) continue
-      const floor = floorOf(row)
-      if (floor === null) continue
+    for (const { at, row, floor } of looseLevels(series.id)) {
+      if (at <= now.getTime() || (row.asWritten && showsNothing(floor))) continue
       hold(floors, dayTimeKey(dayOf(storedTimeZone, at), slotOf(row)), floor)
       hold(newZoneFloors, dayTimeKey(dayOf(series.timeZone, at), slotOf(row)), floor)
     }
@@ -2448,6 +2700,10 @@ export function planSync(input: SyncState): SyncPlan {
       floors,
       storedTimeZone,
       newZoneFloors,
+      storedThrough: Math.min(
+        stored.generatedThrough?.getTime() ?? Infinity,
+        stored.until?.getTime() ?? Infinity,
+      ),
       newZoneKeptDays: localDayKeys(series.timeZone, allDay),
       newZoneKeptSlots: kept.filter((row) => !row.allDay).map(held),
       offRuleKept: kept
@@ -2483,7 +2739,7 @@ export function planSync(input: SyncState): SyncPlan {
     generations: generations.map((g) => ({
       ...g,
       keptStartAtMs: kept.get(g.series.id) ?? new Set<number>(),
-      ...(g.rebuild ? rebuildHolds(g.series) : {}),
+      ...(g.rebuild && { ...rebuildHolds(g.series), ...placeHolds(g.series, g.window) }),
     })),
     summary: { ...counts },
     unknownKinds,

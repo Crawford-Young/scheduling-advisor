@@ -37,6 +37,8 @@ import {
   type SyncPlan,
   type SyncState,
   type TargetEvent,
+  placeKey,
+  type SeriesGeneration,
 } from './plan'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
@@ -2583,6 +2585,267 @@ describe('a Google update never loosens a session', () => {
         }),
       )
       expect(plan.generations[0]!.offRuleKept).toEqual([{ startAt: at(checked), slot: 0 }])
+    })
+  })
+})
+
+describe('a rebuilt series holds the place of each session it replaces', () => {
+  const at = (iso: string): Date => new Date(iso)
+  const OPEN = { visibility: 'public', locationVisible: true, descriptionVisible: true } as const
+  const HIDDEN = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+  } as const
+  const NOTE = { id: 'n1', kind: 'note' as const, text: 'n1', shared: true }
+  const none = new Set<string>()
+  /** Mondays at 07:00 in New York (12:00 UTC), shared in full, made through February. */
+  const MONDAYS: Partial<SeriesRow> = {
+    ...OPEN,
+    weekdays: [1],
+    generatedThrough: at('2027-03-02T12:00:00Z'),
+  }
+  /** The series' master as Google now lists it: from `start` (local), on `days`. */
+  const listedAs = (days: string, start: string, timeZone = TZ): GoogleEvent => ({
+    ...GYM,
+    etag: '"new"',
+    start: { dateTime: start, timeZone },
+    end: { dateTime: start.replace(':00:00', ':30:00'), timeZone },
+    recurrence: [`RRULE:FREQ=WEEKLY;BYDAY=${days}`],
+  })
+  const session = (
+    id: string,
+    iso: string,
+    fields: Partial<TargetEvent> = {},
+  ): [string, TargetEvent] => [
+    id,
+    event(id, { seriesId: 's1', startAt: at(iso), endAt: at(iso), ...OPEN, ...fields }),
+  ]
+  /** A session the organiser moved: `row`, from the series' occurrence at `original`. */
+  const movedFrom = (row: string, original: string | null): [string, LinkRow] => [
+    `o-${row}`,
+    link(`o-${row}`, {
+      kind: 'override',
+      eventId: row,
+      recurringEventId: 'gym0001',
+      originalStartAt: original === null ? null : at(original),
+    }),
+  ]
+  const rebuild = (
+    item: GoogleEvent,
+    events: [string, TargetEvent][],
+    { links = [], series = {} }: { links?: [string, LinkRow][]; series?: Partial<SeriesRow> } = {},
+  ): SeriesGeneration =>
+    planSync(
+      state({
+        firstSync: false,
+        items: [item],
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })],
+          ...links,
+        ]),
+        series: map([['s1', seriesRow('s1', { ...MONDAYS, ...series })]]),
+        events: new Map(events),
+      }),
+    ).generations[0]!
+  const NINE = listedAs('MO', '2026-11-02T09:00:00-05:00')
+  const key = (iso: string): string => placeKey(at(iso).getTime(), 0)
+
+  it('reads the floor of a place from the session on its date, a new hour and all', () => {
+    const { placeFloors } = rebuild(NINE, [
+      session('a', '2027-01-11T12:00:00Z', HIDDEN),
+      session('b', '2027-01-18T12:00:00Z', { details: [NOTE] }),
+    ])
+    expect(placeFloors).toEqual(
+      new Map([
+        [key('2027-01-11T14:00:00Z'), { ...HIDDEN, sharedBlockIds: none }],
+        [key('2027-01-18T14:00:00Z'), { ...OPEN, sharedBlockIds: new Set(['n1']) }],
+      ]),
+    )
+  })
+
+  it('takes the strictest of two sessions of one place, each field its own', () => {
+    const { placeFloors } = rebuild(NINE, [
+      session('a', '2027-01-11T12:00:00Z', { visibility: 'busy', details: [NOTE] }),
+      session('b', '2027-01-11T13:00:00Z', { locationVisible: false }),
+    ])
+    expect(placeFloors).toEqual(
+      new Map([
+        [
+          key('2027-01-11T14:00:00Z'),
+          { ...OPEN, visibility: 'busy', locationVisible: false, sharedBlockIds: none },
+        ],
+      ]),
+    )
+  })
+
+  it('holds the place a session was moved from, and the day it stands on', () => {
+    const { placeFloors, floors } = rebuild(
+      listedAs('MO,WE', '2026-11-02T09:00:00-05:00'),
+      [session('m', '2027-01-13T17:00:00Z', HIDDEN)],
+      { links: [movedFrom('m', '2027-01-11T12:00:00Z')] },
+    )
+    const hidden = { ...HIDDEN, sharedBlockIds: none }
+    expect(placeFloors).toEqual(
+      new Map([
+        [key('2027-01-13T14:00:00Z'), hidden],
+        [key('2027-01-11T14:00:00Z'), hidden],
+      ]),
+    )
+    expect(floors).toEqual(new Map())
+  })
+
+  it('leaves the day a moved session stands on to the session whose place is there', () => {
+    const { placeFloors } = rebuild(
+      NINE,
+      [session('m', '2027-01-18T17:00:00Z', HIDDEN), session('b', '2027-01-18T12:00:00Z')],
+      { links: [movedFrom('m', '2027-01-11T12:00:00Z')] },
+    )
+    expect(placeFloors!.get(key('2027-01-18T14:00:00Z'))).toMatchObject({ visibility: 'public' })
+    expect(placeFloors!.get(key('2027-01-11T14:00:00Z'))).toMatchObject({ visibility: 'private' })
+  })
+
+  it('reads no place from an exception with no row, no time, or no sharing read', () => {
+    const { placeFloors } = rebuild(
+      NINE,
+      [
+        session('undated', '2027-01-13T17:00:00Z'),
+        session('unplaced', '2027-01-13T17:00:00Z', { startAt: null }),
+        ['unread', event('unread', { seriesId: 's1' })],
+      ],
+      {
+        links: [
+          movedFrom('undated', null),
+          movedFrom('unplaced', '2027-01-11T12:00:00Z'),
+          movedFrom('unread', '2027-01-18T12:00:00Z'),
+          movedFrom('gone', '2027-01-25T12:00:00Z'),
+          ['rowless', link('rowless', { kind: 'override', recurringEventId: 'gym0001' })],
+          ['masterless', link('masterless', { kind: 'override', eventId: 'undated' })],
+        ],
+      },
+    )
+    expect(placeFloors).toEqual(new Map())
+  })
+
+  it('keeps each session its own place when the new zone names the same instants', () => {
+    // 07:00 in New York is 21:00 in Tokyo, the same day.
+    const tokyo = listedAs('MO', '2026-11-02T21:00:00+09:00', 'Asia/Tokyo')
+    const { placeFloors } = rebuild(tokyo, [session('a', '2027-01-11T12:00:00Z', HIDDEN)])
+    expect([...placeFloors!.keys()]).toEqual([key('2027-01-11T12:00:00Z')])
+    // 20:00 in New York is 10:00 the next day in Tokyo: another date, the same session.
+    const next = listedAs('TU', '2026-11-03T10:00:00+09:00', 'Asia/Tokyo')
+    const later = rebuild(next, [session('a', '2027-01-12T01:00:00Z', HIDDEN)], {
+      series: { startMinutes: 1200, startsAt: at('2026-11-03T01:00:00Z') },
+    })
+    expect([...later.placeFloors!.keys()]).toEqual([key('2027-01-12T01:00:00Z')])
+  })
+
+  it.each([
+    ['the nearest day of the same week', 'TU,FR', '2026-11-03', ['2027-01-12T14:00:00Z']],
+    ['its week’s Sunday before the day before it', 'SU', '2026-11-08', ['2027-01-17T14:00:00Z']],
+    ['no day the stored rule had already', 'MO,WE', '2026-11-02', ['2027-01-11T14:00:00Z']],
+  ])('finds a session whose weekday changed on %s', (_, days, first, places) => {
+    const { placeFloors } = rebuild(listedAs(days, `${first}T09:00:00-05:00`), [
+      session('a', '2027-01-11T12:00:00Z', HIDDEN),
+    ])
+    expect([...placeFloors!.keys()]).toEqual(places.map(key))
+  })
+
+  it('takes the later of two days as near', () => {
+    const { placeFloors } = rebuild(
+      listedAs('MO,WE', '2026-11-02T09:00:00-05:00'),
+      [session('a', '2027-01-12T12:00:00Z', HIDDEN)],
+      { series: { weekdays: [2] } },
+    )
+    expect([...placeFloors!.keys()]).toEqual([key('2027-01-13T14:00:00Z')])
+  })
+
+  it('finds none for a session of a time the new rule does not have', () => {
+    const { placeFloors } = rebuild(NINE, [
+      session('a', '2027-01-11T20:00:00Z', { ...HIDDEN, seriesSlot: 1 }),
+    ])
+    expect(placeFloors).toEqual(new Map())
+  })
+
+  describe('the window', () => {
+    // The rebuild's window ends eight weeks on, 2027-03-02T12:00Z; so does the series.
+    const FAR = '2027-03-01T12:00:00Z'
+    const WEDNESDAYS = listedAs('WE', '2026-11-04T09:00:00-05:00')
+    const plain = rebuild(WEDNESDAYS, []).window.to
+    const edge = (fields: Partial<TargetEvent>): Date =>
+      rebuild(WEDNESDAYS, [session('a', FAR, fields)], { series: { details: [NOTE] } }).window.to
+
+    it.each([
+      ['level', { visibility: 'busy', details: [NOTE] }],
+      ['location', { locationVisible: false, details: [NOTE] }],
+      ['description', { descriptionVisible: false, details: [NOTE] }],
+      ['shared notes', { details: [] }],
+    ] as const)('reaches the place of a session with a stricter %s', (_, fields) => {
+      expect(edge(fields)).toEqual(new Date(at('2027-03-03T14:00:00Z').getTime() + 1))
+    })
+
+    it('stays where it is for one shared as its series is, or for one past the mark', () => {
+      expect(edge({ details: [NOTE] })).toEqual(plain)
+      const past = rebuild(WEDNESDAYS, [session('m', '2027-03-09T17:00:00Z', HIDDEN)], {
+        links: [movedFrom('m', '2027-03-08T12:00:00Z')],
+      })
+      expect(past.window.to).toEqual(plain)
+    })
+  })
+
+  it('counts a row that shows nothing for its place alone while nobody changed it', () => {
+    const read = (fields: Partial<TargetEvent>) =>
+      rebuild(NINE, [session('a', '2027-01-11T12:00:00Z', { ...fields, asWritten: true })])
+    const closed = read(HIDDEN)
+    expect(closed.floors).toEqual(new Map())
+    expect(closed.placeFloors!.size).toBe(1)
+    for (const open of [
+      { visibility: 'busy' },
+      { locationVisible: true },
+      { descriptionVisible: true },
+      { details: [NOTE] },
+    ] as const)
+      expect(read({ ...HIDDEN, ...open }).floors!.size).toBe(1)
+  })
+
+  describe('a row on a day no session stood on', () => {
+    const levelsOf = (series: Partial<SeriesRow>, starts: readonly string[]) => {
+      const item = listedAs('WE', '2026-11-04T09:00:00-05:00')
+      const plan = planSync(
+        state({
+          firstSync: false,
+          items: [item],
+          links: map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+          series: map([['s1', seriesRow('s1', { ...MONDAYS, ...series })]]),
+          events: new Map([session('a', '2027-01-11T12:00:00Z', { visibility: 'busy' })]),
+        }),
+      )
+      const rows = starts.map((iso) => ({
+        userId: 'u1',
+        seriesId: 's1',
+        seriesSlot: 0,
+        title: 'Gym',
+        startAt: at(iso),
+        endAt: at(iso),
+        ...OPEN,
+        details: [],
+      }))
+      const mark = { generatedThrough: at('2027-03-02T12:00:00Z') }
+      return withGenerations(plan, new Map([['s1', { rows, ...mark }]])).eventInserts.map(
+        (row) => row.visibility,
+      )
+    }
+    const STARTS = ['2027-01-20T14:00:00Z', '2027-02-17T14:00:00Z']
+
+    it('is as strict as the strictest, through the sessions the stored series had', () => {
+      expect(levelsOf({}, STARTS)).toEqual(['busy', 'busy'])
+      expect(levelsOf({ generatedThrough: null }, STARTS)).toEqual(['busy', 'busy'])
+    })
+
+    it('keeps the series’ level past its mark or its end', () => {
+      const mark = at('2027-02-01T12:00:00Z')
+      expect(levelsOf({ generatedThrough: mark }, STARTS)).toEqual(['busy', 'public'])
+      expect(levelsOf({ until: mark }, STARTS)).toEqual(['busy', 'public'])
     })
   })
 })
