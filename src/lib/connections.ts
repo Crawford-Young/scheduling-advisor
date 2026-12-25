@@ -44,13 +44,14 @@ const CONNECT_NOTICES = {
     'Your calendar connection to another Google account needs reconnecting. Reconnect it or disconnect it first.',
   'not-saved': "Couldn't save your calendar connection. Try again.",
   busy: "Couldn't save your calendar connection yet. Try again in a minute.",
-  expired: 'That Google connection request is no longer valid, so nothing changed. Try again.',
+  expired:
+    'That Google connection request is no longer valid, so nothing changed. If you still need to, try again.',
   failed: 'Could not connect Google Calendar. Try again.',
 } as const
 export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES
 
 const GRANT_LEFT_NOTICE =
-  "Google may still list Cybond for the account you chose. To remove it, open that Google Account's third-party access."
+  "Google may still list Cybond for the account you chose. If that account isn't the one connected here, you can remove it in that Google Account's third-party access."
 
 /** A query parameter as Next hands it over. */
 type Param = string | readonly string[] | undefined

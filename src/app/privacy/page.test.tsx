@@ -144,6 +144,18 @@ describe('PrivacyPage', () => {
     expect(accessed).toMatch(/see the list of Google calendars you're subscribed to/i)
   })
 
+  it('says what connecting shares about the Google account, and that only its ID is kept', () => {
+    render(<PrivacyPage />)
+    const accessed = bullet('Data accessed.')
+    expect(accessed).toMatch(
+      /Connecting also shares which Google account you chose: Google sends its name, email address, and profile image along with the permission/,
+    )
+    expect(accessed).toMatch(
+      /Of those details, connecting keeps only that account's ID, to know which account your calendar comes from/,
+    )
+    expect(accessed).toMatch(/It can be a different account from the one you sign in with/)
+  })
+
   it('says which calendars are read and which event fields are copied', () => {
     render(<PrivacyPage />)
     const accessed = bullet('Data accessed.')
@@ -374,9 +386,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 24, 2026', () => {
+  it('is effective December 25, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 24, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 25, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.

@@ -113,26 +113,6 @@ describe('google-calendar actions', () => {
       const requested = (mockSignIn.mock.calls[0]![2] as { scope: string }).scope.split(' ')
       expect(requested).toEqual(['openid', 'email', 'profile', OWNED])
     })
-    it('sanitizes non-relative redirectTo to /', async () => {
-      await connectGoogleCalendar('https://evil.example')
-      expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
-    })
-    it('sanitizes protocol-relative redirectTo to /', async () => {
-      await connectGoogleCalendar('//evil.example')
-      expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
-    })
-    it('rate limits', async () => {
-      mockLimit.mockResolvedValueOnce({ success: false })
-      await expect(connectGoogleCalendar('/settings')).rejects.toThrow('Too many requests')
-    })
-    it('fails OPEN when the rate limiter is unreachable: reports it and still connects', async () => {
-      mockLimit.mockRejectedValueOnce(new Error('upstash down'))
-      const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      await connectGoogleCalendar('/settings')
-      expect(mockSignIn).toHaveBeenCalledTimes(1)
-      expect(reported).toHaveBeenCalledTimes(1)
-      reported.mockRestore()
-    })
   })
 
   // One Google account per person at sign-in: the callback names a refused
@@ -152,14 +132,6 @@ describe('google-calendar actions', () => {
         expect(mockSignIn).toHaveBeenCalledTimes(1)
       },
     )
-    it('is not set when the connect is refused before Google', async () => {
-      mockAuth.mockResolvedValueOnce(null as never)
-      await expect(connectGoogleCalendar('/settings')).rejects.toThrow('Unauthorized')
-      mockLimit.mockResolvedValueOnce({ success: false })
-      await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Too many requests')
-      await expect(connectGoogleCalendar(42)).rejects.toThrow('Invalid input')
-      expect(mockSetCookie).not.toHaveBeenCalled()
-    })
   })
 
   describe('connectGoogleCalendarImport', () => {
@@ -171,11 +143,6 @@ describe('google-calendar actions', () => {
     it('checks auth before the redirect input', async () => {
       mockAuth.mockResolvedValueOnce(null as never)
       await expect(connectGoogleCalendarImport(42)).rejects.toThrow('Unauthorized')
-    })
-    it('rate limits', async () => {
-      mockLimit.mockResolvedValueOnce({ success: false })
-      await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Too many requests')
-      expect(mockSignIn).not.toHaveBeenCalled()
     })
     it('asks for the read scopes through the same incremental-consent flow', async () => {
       await connectGoogleCalendarImport('/settings')
@@ -192,44 +159,78 @@ describe('google-calendar actions', () => {
       const requested = (mockSignIn.mock.calls[0]![2] as { scope: string }).scope.split(' ')
       expect(requested).toEqual(['openid', 'email', 'profile', OWNED, EVENTS_READ, LIST_READ])
     })
-    it('sanitizes a non-relative redirectTo to /', async () => {
-      await connectGoogleCalendarImport('//evil.example')
-      expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
-    })
   })
 
-  // `redirectTo` is the client's value: only a same-origin path is kept (#514).
-  describe('connect redirect target', () => {
+  // Both connects: the Auth.js one while the switch is off, and Cybond's own.
+  describe.each([
+    ['the Auth.js connect', false],
+    ['Cybond\u2019s own connect', true],
+  ])('inputs and limits of %s', (_way, ownConnect) => {
     const CONNECTS = [connectGoogleCalendar, connectGoogleCalendarImport] as const
 
-    function redirectUsed(): unknown {
-      return (mockSignIn.mock.calls[0] as [string, { redirectTo: string }])[1].redirectTo
+    beforeEach(() => {
+      mockSwitch.on = ownConnect
+      mockRedirect.mockImplementation(() => {
+        throw new Error('NEXT_REDIRECT')
+      })
+    })
+
+    /** Runs a connect, and answers where the person comes back to. */
+    async function returnsTo(
+      connect: (to: unknown) => Promise<void>,
+      to: string,
+    ): Promise<unknown> {
+      mockSignIn.mockClear()
+      mockRedirect.mockClear()
+      mockSetCookie.mockClear()
+      if (!ownConnect) {
+        await connect(to)
+        expect(mockSignIn).toHaveBeenCalledExactlyOnceWith(
+          'google',
+          { redirectTo: expect.any(String) },
+          expect.anything(),
+        )
+        return (mockSignIn.mock.calls[0] as [string, { redirectTo: string }])[1].redirectTo
+      }
+      await expect(connect(to)).rejects.toThrow('NEXT_REDIRECT')
+      expect(mockSignIn).not.toHaveBeenCalled()
+      // What `startConnect` was given: the path sealed in the cookie, the state in the URL.
+      const url = new URL(mockRedirect.mock.lastCall![0] as string)
+      expect(url.searchParams.get('scope')).toBe(
+        connect === connectGoogleCalendar ? CALENDAR_CONNECT_SCOPE : CALENDAR_IMPORT_CONNECT_SCOPE,
+      )
+      const [, sealed] = mockSetCookie.mock.lastCall! as [string, string]
+      return openConnect(sealed, {
+        provider: 'google',
+        key: connectKey(mockEnv.AUTH_SECRET, 'google'),
+        nowSeconds: Math.floor(Date.now() / 1000),
+        userId: 'u1',
+        state: url.searchParams.get('state'),
+      })!.returnTo
+    }
+
+    function expectNotStarted(): void {
+      expect(mockSignIn).not.toHaveBeenCalled()
+      expect(mockRedirect).not.toHaveBeenCalled()
+      expect(mockSetCookie).not.toHaveBeenCalled()
     }
 
     it.each(['/calendar', '/settings#google-import'])(
       'keeps the same-origin path %s',
       async (to) => {
-        for (const connect of CONNECTS) {
-          mockSignIn.mockClear()
-          await connect(to)
-          expect(redirectUsed()).toBe(to)
-        }
+        for (const connect of CONNECTS) expect(await returnsTo(connect, to)).toBe(to)
       },
     )
 
     it.each(['/\\evil', '/\\\\evil', '//evil', 'https://evil.example', '/\t/evil', '/\n/evil'])(
       'falls back to / for %j',
       async (to) => {
-        for (const connect of CONNECTS) {
-          mockSignIn.mockClear()
-          await connect(to)
-          expect(redirectUsed()).toBe('/')
-        }
+        for (const connect of CONNECTS) expect(await returnsTo(connect, to)).toBe('/')
       },
     )
 
     // Zod at the boundary (#515): a value that is not a string is refused the
-    // way the file's other bad input is, before any sign-in starts.
+    // way the file's other bad input is, before any connect starts.
     it.each([
       ['a number', 42],
       ['null', null],
@@ -238,14 +239,38 @@ describe('google-calendar actions', () => {
       ['an array holding a path', ['/calendar']],
       ['an object that prints as a path', { toString: () => '/calendar' }],
       ['a path too long for the connect cookie', `/${'a'.repeat(1024)}`],
-      ['a short path of wide characters, too long in bytes', `/${'日'.repeat(342)}`],
+      ['a short path of wide characters, too long in bytes', `/${'\u65e5'.repeat(342)}`],
     ])('refuses %s with Invalid input', async (_label, to) => {
       for (const connect of CONNECTS) {
         const refusal = connect(to as never)
         await expect(refusal).rejects.toThrow('Invalid input')
         await expect(refusal).rejects.not.toBeInstanceOf(TypeError)
       }
-      expect(mockSignIn).not.toHaveBeenCalled()
+      expectNotStarted()
+    })
+
+    it.each(CONNECTS)('rate limits %o', async (connect) => {
+      mockLimit.mockResolvedValueOnce({ success: false })
+      await expect(connect('/settings')).rejects.toThrow('Too many requests')
+      expectNotStarted()
+    })
+
+    it('fails OPEN when the rate limiter is unreachable: reports it and still connects', async () => {
+      mockLimit.mockRejectedValueOnce(new Error('upstash down'))
+      const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      expect(await returnsTo(connectGoogleCalendar, '/settings')).toBe('/settings')
+      expect(reported).toHaveBeenCalledTimes(1)
+      reported.mockRestore()
+    })
+
+    it('starts nothing for a signed-out caller', async () => {
+      mockAuth.mockResolvedValue(null)
+      for (const connect of CONNECTS) {
+        await expect(connect('/settings')).rejects.toThrow('Unauthorized')
+        // Auth is looked at before the input.
+        await expect(connect(42)).rejects.toThrow('Unauthorized')
+      }
+      expectNotStarted()
     })
   })
 

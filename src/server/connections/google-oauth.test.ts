@@ -60,7 +60,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-// Compared with the address in Google's settings before GOOGLE_OWN_CONNECT is turned on.
+// Has to match an authorized redirect URI of the Google OAuth client, character for character.
 describe('googleRedirectUri', () => {
   afterEach(() => {
     mockEnv.NEXT_PUBLIC_APP_URL = 'https://app.example.test'
@@ -71,6 +71,11 @@ describe('googleRedirectUri', () => {
     ['https://app.example.test/', REDIRECT_URI],
     ['https://app.example.test/some/path?x=1', REDIRECT_URI],
     ['http://localhost:3000', 'http://localhost:3000/api/connect/google/callback'],
+    // Production.
+    [
+      'https://cybond.crawfordyoung.dev',
+      'https://cybond.crawfordyoung.dev/api/connect/google/callback',
+    ],
   ])('is the callback on the origin of %s, and what Google is sent', (appUrl, expected) => {
     mockEnv.NEXT_PUBLIC_APP_URL = appUrl
     expect(googleRedirectUri()).toBe(expected)
@@ -169,7 +174,7 @@ describe('exchangeGoogleCode', () => {
     ['nobody', { sub: '' }],
   ])('refuses an ID token for %s', async (_case, change) => {
     send.mockResolvedValue(Response.json({ ...answer, id_token: idToken(change) }))
-    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed' })
+    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed', mayRemain: true })
     expect(logger.error).toHaveBeenCalledWith(
       { fault: 'id-token', httpStatus: 200 },
       'Google Calendar connect failed',
@@ -187,7 +192,8 @@ describe('exchangeGoogleCode', () => {
     ['malformed', 200, () => Promise.resolve(Response.json({ access_token: 'the-access-token' }))],
   ])('fails on a %s fault (%s), logging no secret', async (fault, httpStatus, respond) => {
     send.mockImplementation(respond)
-    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed' })
+    const mayRemain = fault === 'malformed' ? { mayRemain: true } : {}
+    expect(await exchangeGoogleCode(args)).toEqual({ refused: 'failed', ...mayRemain })
     expect(vi.mocked(logger.error).mock.calls).toEqual([
       [{ fault, httpStatus }, 'Google Calendar connect failed'],
     ])
