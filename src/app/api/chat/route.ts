@@ -24,7 +24,9 @@ import { isCardLine, isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card
 import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
+import { getGearSummary } from '@/lib/chat/gear-summary'
 import { getMode } from '@/lib/chat/modes'
+import { toolNamesFor } from '@/lib/chat/modes/advisor-core'
 import { buildChatTools, retryNote, pickTools } from '@/lib/chat/tools'
 import { retrySince } from '@/lib/chat/retry-since'
 import { createTurnRefs } from '@/lib/chat/turn-refs'
@@ -76,6 +78,9 @@ import {
 // 270 s, also counted from the start of the request, #883) fits inside it with
 // room for the settle. A segment config value must be a literal.
 export const maxDuration = 300
+
+/** How long a turn waits for the gear read, from the read's start. */
+const GEAR_READ_LIMIT_MS = 2_000
 
 const MIN_CREDITS = 1
 const INSUFFICIENT_TOKENS_ERROR = 'insufficient_tokens'
@@ -177,6 +182,28 @@ function recordedLineStream(): ReadableStream<UIMessageChunk> {
       controller.close()
     },
   })
+}
+
+/**
+ * The person's gear for one turn. A read that fails, or is not back within the
+ * limit, costs the turn its gear tool, never its answer: null, as with no gear.
+ */
+async function readGear(conversationId: string): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new DOMException('The gear read took too long', 'TimeoutError')),
+      GEAR_READ_LIMIT_MS,
+    )
+  })
+  try {
+    return await Promise.race([getGearSummary(), limit])
+  } catch (err) {
+    safeLogError('Chat gear read failed', err, { conversationId })
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
@@ -373,6 +400,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     return createUIMessageStreamResponse({ stream: recordedLineStream() })
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
+    // Started here and awaited last, so it runs beside the reads below.
+    const gearRead = readGear(conversationId)
     // Cut-off markers (#894) are left out in SQL. Empty reply rows are read
     // inside the window but take no slot of it (#898, cybond-specs#52).
     const history = await readReplayHistory(conversationId, mode.historyWindow)
@@ -394,6 +423,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       since === undefined
         ? contextBlock
         : `${contextBlock}\n\n${await retryNote({ userId, since, timeZone, refs })}`
+    const gear = await gearRead
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
       // cybond-specs#52: the context block, built for this request only and
@@ -416,9 +446,10 @@ export async function POST(req: NextRequest): Promise<Response> {
               .filter(({ role }) => role === 'user')
               .map(({ content }) => extractText(content)),
           ),
+          gear,
           ...(since !== undefined && { retry: { since } }),
         }),
-        mode.toolNames,
+        toolNamesFor(mode.toolNames, gear),
       ),
     }
   }

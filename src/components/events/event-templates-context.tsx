@@ -1,10 +1,10 @@
 'use client'
 import * as React from 'react'
-import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 
 export interface EventTemplatesValue {
   /** The person's own templates (cybond-specs#31), offered in a one-off's editor. */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /** The `saveEventAsTemplate` server action, handed down by the page. */
   readonly saveEventAsTemplate?: (input: unknown) => Promise<SaveTemplateResult>
 }

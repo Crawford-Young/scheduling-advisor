@@ -57,7 +57,7 @@ beforeEach(() => {
   proxy.calls.length = 0
   proxy.respond = ({ sql }) =>
     sql.startsWith('insert into')
-      ? [[TEMPLATE_ID, 'Morning run', 'Run', 45, false, null, []]]
+      ? [[TEMPLATE_ID, 'Morning run', 'Run', 45, false, null, [], []]]
       : [['Run', START, END, false, null, []]]
   vi.mocked(auth).mockResolvedValue({ user: { id: USER } } as never)
   vi.mocked(checkRateLimit).mockResolvedValue('ok')
@@ -88,7 +88,7 @@ it('selects one expression per column, in table order, each under its own name',
 it('sends an all-day event as an all-day template, a whole day long (#368)', async () => {
   proxy.respond = ({ sql }) =>
     sql.startsWith('insert into')
-      ? [[TEMPLATE_ID, 'Rest day', 'Rest', 1440, true, null, []]]
+      ? [[TEMPLATE_ID, 'Rest day', 'Rest', 1440, true, null, [], []]]
       : [['Rest', '2026-12-10T00:00:00.000Z', '2026-12-10T23:59:00.000Z', true, null, []]]
 
   const result = await saveEventAsTemplate({ eventId: EVENT_ID, name: 'Rest day' })

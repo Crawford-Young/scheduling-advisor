@@ -74,6 +74,28 @@ describe('PrivacyPage', () => {
     expect(cookies.textContent).toMatch(/not a tracking cookie/i)
   })
 
+  it('says Cy can be sent the gear the person lists', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent).toMatch(
+      /If you list gear on your profile page, Cy can look up that list, with the activity titles it sits under, when it helps answer you, and it is then sent to Anthropic too\./,
+    )
+  })
+
+  it('says Cy can be sent the templates the person saved, with the gear they name', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent).toContain(
+      "If you save event templates, Cy can also look them up when it helps answer you: each one's name, title, length, short lines about its details and the gear it needs, which are then sent to Anthropic too.",
+    )
+  })
+
+  it('says in the Google section that an imported activity can be named in the gear list', () => {
+    render(<PrivacyPage />)
+    const google = screen.getByRole('heading', { name: 'Google user data' }).closest('section')
+    expect(google?.textContent).toMatch(
+      /If you mark an activity imported from Google "Uses gear", its title can be sent to Anthropic with your gear list\./,
+    )
+  })
+
   it('covers GDPR, CCPA, and data deletion', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('heading', { name: /your rights \(GDPR\)/i })).toBeInTheDocument()

@@ -2170,9 +2170,12 @@ export interface StoredEventTemplate {
   readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
+  readonly needs: readonly string[]
 }
 
-export type EventTemplateSeed = Omit<StoredEventTemplate, 'id'>
+/** `needs` may be left out: the column then takes its default. */
+export type EventTemplateSeed = Omit<StoredEventTemplate, 'id' | 'needs'> &
+  Partial<Pick<StoredEventTemplate, 'needs'>>
 
 /** Seeds one event, with its details, for `userId`; returns its id. */
 export async function seedTemplateSourceEvent(
@@ -2225,6 +2228,7 @@ export async function templatesOf(userId: string): Promise<StoredEventTemplate[]
       allDay: schema.eventTemplates.allDay,
       color: schema.eventTemplates.color,
       details: schema.eventTemplates.details,
+      needs: schema.eventTemplates.needs,
     })
     .from(schema.eventTemplates)
     .where(eq(schema.eventTemplates.userId, userId))
@@ -2332,6 +2336,26 @@ export async function templateGoalRows(userId: string): Promise<TemplateGoalRows
       .where(eq(schema.goalSeriesLinks.userId, userId)),
   ])
   return { goals, measures, targets, events, series, links }
+}
+
+/** Makes new events and series of a user's visible to friends unless a write says otherwise. */
+export async function shareByDefault(userId: string): Promise<void> {
+  await db
+    .insert(schema.calendarPrefs)
+    .values({ userId, defaultVisibility: 'friends' })
+    .onConflictDoUpdate({
+      target: schema.calendarPrefs.userId,
+      set: { defaultVisibility: 'friends' },
+    })
+}
+
+/** Each of a user's series with who may see it, by title. */
+export async function seriesVisibilities(userId: string) {
+  return db
+    .select({ title: schema.eventSeries.title, visibility: schema.eventSeries.visibility })
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.userId, userId))
+    .orderBy(asc(schema.eventSeries.title))
 }
 
 export interface MilestoneGoalSeed {

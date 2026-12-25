@@ -821,9 +821,9 @@ export const seriesMergeEvents = pgTable(
 // What a person owns, one row per item. `name` is the display form and
 // `name_key` the matching form (src/lib/gear.ts normalises both); a name
 // exists once per person whatever its series, since the series is only where
-// the item is shown. OWNER-ONLY: never in a friend, profile, search, Cy or MCP
-// shape (tests/unit/gear-privacy.test.ts, docs/agents/gear.md). Account
-// deletion cascades.
+// the item is shown. OWNER-ONLY: never in a friend, profile, search or MCP
+// shape; Cy reads the owner's own (tests/unit/gear-privacy.test.ts,
+// docs/agents/gear.md). Account deletion cascades.
 const GEAR_NAME_LENGTH_RANGE = sql.raw(`BETWEEN 1 AND ${MAX_GEAR_NAME_LENGTH}`)
 
 export const userGear = pgTable(
@@ -851,9 +851,10 @@ export const userGear = pgTable(
 // ── My templates (cybond-specs#31) ───────────────────────────────────────────
 // A person's own event templates: only the event's title, duration, color and
 // detail blocks are kept (never attendees, location, visibility, series links
-// or check-ins). OWNER-ONLY: never in a friend, profile, search, Cy or MCP
-// shape (tests/unit/event-templates-privacy.test.ts,
-// docs/agents/event-templates.md). The 50-per-person cap lives in the insert.
+// or check-ins), plus the gear the person says it needs. OWNER-ONLY: never in a
+// friend, profile, search or MCP shape; Cy reads only the signed-in person's own
+// (server/queries/cy-templates.ts). Guard: tests/unit/event-templates-privacy.test.ts,
+// docs/agents/event-templates.md. The 50-per-person cap lives in the insert.
 // Account deletion cascades.
 export const eventTemplates = pgTable(
   'event_templates',
@@ -870,6 +871,8 @@ export const eventTemplates = pgTable(
     allDay: boolean('all_day').notNull().default(false),
     color: text('color'),
     details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+    // Gear names, cleaned and capped by lib/event-templates.ts before every write.
+    needs: jsonb('needs').$type<readonly string[]>().notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
@@ -884,6 +887,7 @@ export const eventTemplates = pgTable(
       sql`char_length(${t.title}) BETWEEN 1 AND ${sql.raw(String(MAX_TEMPLATE_TITLE_LENGTH))}`,
     ),
     check('event_templates_duration_positive', sql`${t.durationMinutes} > 0`),
+    check('event_templates_needs_array', sql`jsonb_typeof(${t.needs}) = 'array'`),
   ],
 )
 

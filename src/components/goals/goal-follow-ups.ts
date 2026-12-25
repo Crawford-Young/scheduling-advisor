@@ -2,7 +2,7 @@ import { createEvent } from '@/server/actions/events'
 import { linkSeries } from '@/server/actions/goal-links'
 import { setGoalDoneEvent } from '@/server/actions/goals'
 import { createSeries } from '@/server/actions/series'
-import { habitSeriesInput } from '@/lib/goals/compose'
+import { habitSeriesInput, needsGear } from '@/lib/goals/compose'
 import type { HabitSuggestion } from '@/lib/goals/templates'
 import { noticeActionError } from '@/lib/action-error-notice'
 
@@ -18,11 +18,12 @@ const ALL_DAY_START = 'T00:00'
 const ALL_DAY_END = 'T23:59'
 const NOT_LINKED = ' (created, but not linked to this goal)'
 /**
- * Goals are owner-only and this event carries the goal's title, so it is never
- * left to the person's default visibility, which may put it on their profile.
- * They can share it from the event itself.
+ * For what would tell others something owner-only: the done event carries the
+ * goal's title, and a habit that needs gear is offered from the person's gear.
+ * Neither is left to their default visibility, which may put it on their
+ * profile. They can share it afterwards.
  */
-const DONE_EVENT_VISIBILITY = 'private'
+const OWNER_ONLY_VISIBILITY = 'private'
 
 export interface DoneEventPlan {
   readonly title: string
@@ -92,7 +93,7 @@ export async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise
       startAt: new Date(`${plan.date}${ALL_DAY_START}`).toISOString(),
       endAt: new Date(`${plan.date}${ALL_DAY_END}`).toISOString(),
       allDay: true,
-      visibility: DONE_EVENT_VISIBILITY,
+      visibility: OWNER_ONLY_VISIBILITY,
     }),
   )
   if (eventId === null) return { missed: name, unlinkedId: null }
@@ -105,8 +106,9 @@ export async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise
 async function addHabit(goalId: string, plan: HabitPlan): Promise<string | null> {
   const name = `the habit “${plan.habit.title}”`
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const visibility = needsGear(plan.habit) ? { visibility: OWNER_ONLY_VISIBILITY } : {}
   const seriesId = await createdId(() =>
-    createSeries({ ...habitSeriesInput(plan.habit), timeZone }),
+    createSeries({ ...habitSeriesInput(plan.habit), ...visibility, timeZone }),
   )
   if (seriesId === null) return name
   const { promptMeasureId } = plan
