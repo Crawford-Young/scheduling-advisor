@@ -78,10 +78,12 @@ vi.mock('drizzle-orm', () => ({
   })),
 }))
 
+import { events } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { zoneClock } from '@/server/zone-clock'
 
 const USER = 'user-46'
 const EVENT_ID = '550e8400-e29b-41d4-a716-446655440046'
@@ -109,6 +111,9 @@ function render(value: unknown): string {
     .map((text, i) => text + (i < value.values.length ? render(value.values[i]) : ''))
     .join('')
 }
+
+/** A row's weekday on the series' clock, as the fills read it. */
+const WEEKDAY = `extract(dow from ${render(zoneClock('UTC', new Date())(events.startAt))})::int`
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -484,7 +489,7 @@ describe('updateSeriesOccurrencesFor with day variants — fields', () => {
 
     const set = occurrenceSet()
     expect(render(set.title)).toBe(
-      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title ELSE Training END',
+      `CASE ${WEEKDAY} WHEN 1::int THEN events.title ELSE Training END`,
     )
     expect(render(set.startAt)).toContain(
       'WHEN 1::int THEN 600::int WHEN 3::int THEN 570::int ELSE 540::int END',
@@ -509,7 +514,7 @@ describe('updateSeriesOccurrencesFor with day variants — fields', () => {
     await updateSeriesOccurrencesFor(USER, { eventId: EVENT_ID, fields: { title: 'Training' } })
 
     expect(render(occurrenceSet().title)).toBe(
-      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title WHEN 5::int THEN events.title ELSE Training END',
+      `CASE ${WEEKDAY} WHEN 1::int THEN events.title WHEN 5::int THEN events.title ELSE Training END`,
     )
     expect(seriesSet()).not.toHaveProperty('dayVariants')
   })
@@ -524,11 +529,14 @@ describe('updateSeriesOccurrencesFor with day variants — fields', () => {
 
     const set = occurrenceSet()
     expect(render(set.title)).toBe(
-      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title ELSE Training END',
+      `CASE ${WEEKDAY} WHEN 1::int THEN events.title ELSE Training END`,
     )
     // Neither list has a plan, so each row takes the new list around its own plan.
-    expect(render(set.details)).toMatch(
-      /^CASE extract\(dow from \(events\.startAt AT TIME ZONE UTC\)\)::int WHEN 1::int THEN events\.details ELSE [\s\S]*jsonb_path_query_first\(events\.details,[\s\S]* END$/,
+    const details = render(set.details)
+    const kept = `CASE ${WEEKDAY} WHEN 1::int THEN events.details ELSE `
+    expect(details.slice(0, kept.length)).toBe(kept)
+    expect(details.slice(kept.length)).toMatch(
+      /jsonb_path_query_first\(events\.details,[\s\S]* END$/,
     )
     // No variant names a description: every row takes it.
     expect(set.description).toBe('Warm up first')

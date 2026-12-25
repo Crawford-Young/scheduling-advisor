@@ -1,8 +1,11 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { events } from '@/db/schema'
+import * as generation from '@/lib/series-generation'
 import { zoneClock } from './zone-clock'
+
+vi.mock('@/lib/series-generation', { spy: true })
 
 const NOW = new Date('2027-01-05T09:30:00.000Z')
 
@@ -48,11 +51,22 @@ describe('zoneClock', () => {
     expect(offsets.slice(autumn - 1, autumn + 1)).toEqual(['-14400', '-18000'])
   })
 
-  it('knows ten years either side of now', () => {
+  it('knows ten years back and fifty ahead', () => {
     const { bounds } = sent('America/New_York')
 
     expect(bounds[1]!.slice(0, 4)).toBe('2017')
-    expect(bounds.at(-1)!.slice(0, 4)).toBe('2036')
+    expect(bounds.at(-1)!.slice(0, 4)).toBe('2076')
+  })
+
+  it('works its offsets out once, on the first use', () => {
+    vi.mocked(generation.zoneOffsets).mockClear()
+    const clock = zoneClock('America/New_York', NOW)
+    expect(generation.zoneOffsets).not.toHaveBeenCalled()
+
+    clock(events.startAt)
+    clock(events.endAt)
+
+    expect(generation.zoneOffsets).toHaveBeenCalledTimes(1)
   })
 
   it('has one offset for a zone that never changes', () => {

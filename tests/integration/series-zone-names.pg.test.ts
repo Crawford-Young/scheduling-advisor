@@ -12,7 +12,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { createDaySeriesFor, createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   at,
@@ -256,5 +256,112 @@ describe.each([
     expect(new Set(moved.map((row) => clock.format(row.startAt!)))).toEqual(
       new Set([clock.format(new Date(+first.startAt! + shiftMs))]),
     )
+  })
+})
+
+// "All in series" text, on a series whose Mondays have their own.
+describe('text for every session, in a zone Postgres may not know', () => {
+  beforeEach(resetOwner)
+
+  it.each(ZONES)('leaves Mondays their own title, %s', async (zone) => {
+    const seriesId = await seedSeries()
+    expect(
+      await updateSeriesFor(OWNER, { id: seriesId, dayVariants: [{ weekday: 1, title: 'Own' }] }),
+    ).toHaveProperty('data')
+    await db.update(eventSeries).set({ timeZone: zone }).where(eq(eventSeries.id, seriesId))
+    const isMonday = localMonday(zone)
+    const rows = await sessionsOf(seriesId)
+    const before = new Map(rows.map((row) => [row.id, row.title]))
+    const other = rows.find((row) => !isMonday(row.startAt!))!
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, { eventId: other.id, fields: { title: 'New' } }),
+    ).toHaveProperty('data')
+
+    for (const row of await sessionsOf(seriesId)) {
+      expect(row.title).toBe(isMonday(row.startAt!) ? before.get(row.id) : 'New')
+    }
+  })
+})
+
+/** Monday in `zone`; a zone nobody knows is read as UTC. */
+function localMonday(zone: string): (start: Date) => boolean {
+  const clock = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone === NO_ZONE ? 'UTC' : zone,
+    weekday: 'short',
+  })
+  return (start) => clock.format(start) === 'Mon'
+}
+
+// 00:15 on a Monday and a Tuesday in Berlin's summer of 2040: with winter's
+// offset, Tuesday's session would read as a Monday.
+describe('sessions years ahead', () => {
+  beforeEach(resetOwner)
+
+  const isMonday = localMonday('Europe/Berlin')
+  const FIVE_MINUTES_MS = 5 * 60_000
+
+  async function seeded(): Promise<{ readonly seriesId: string; readonly mondayId: string }> {
+    const created = await createDaySeriesFor(OWNER, {
+      title: 'Early',
+      weekdays: [1, 2],
+      startMinutes: 15,
+      durationMin: 15,
+      timeZone: 'Europe/Berlin',
+      anchorStartAt: '2040-06-03T22:00:00.000Z',
+      until: '2040-06-06T22:00:00.000Z',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const seriesId = created.data.id
+    const rows = await sessionsOf(seriesId)
+    expect(rows.map((row) => isMonday(row.startAt!))).toEqual([true, false])
+    return { seriesId, mondayId: rows[0]!.id }
+  }
+
+  it('take a title for Mondays on Monday alone', async () => {
+    const { seriesId, mondayId } = await seeded()
+
+    expect(await updateSeriesDayFor(OWNER, { eventId: mondayId, title: 'New' })).toHaveProperty(
+      'data',
+    )
+
+    expect((await sessionsOf(seriesId)).map((row) => row.title)).toEqual(['New', 'Early'])
+  })
+
+  it('keep Tuesday when Mondays get a new time', async () => {
+    const { seriesId, mondayId } = await seeded()
+    const [monday, tuesday] = await sessionsOf(seriesId)
+
+    expect(
+      await updateSeriesDayFor(OWNER, {
+        eventId: mondayId,
+        startAt: new Date(+monday!.startAt! + FIVE_MINUTES_MS).toISOString(),
+        endAt: new Date(+monday!.endAt! + FIVE_MINUTES_MS).toISOString(),
+      }),
+    ).toHaveProperty('data')
+
+    const after = await sessionsOf(seriesId)
+    expect(after).toHaveLength(2)
+    expect(+after[0]!.startAt!).toBe(+monday!.startAt! + FIVE_MINUTES_MS)
+    expect(after[1]).toEqual(tuesday)
+  })
+
+  it('take the blocks of their own day', async () => {
+    const { seriesId } = await seeded()
+    const details = [note('n1', true)]
+    expect(await updateSeriesFor(OWNER, { id: seriesId, details })).toHaveProperty('data')
+    await db.update(events).set({ details }).where(eq(events.seriesId, seriesId))
+
+    expect(
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        dayVariants: [{ weekday: 1, details: [note('n1', false)] }],
+      }),
+    ).toHaveProperty('data')
+
+    expect((await sessionsOf(seriesId)).map((row) => row.details![0]!.shared)).toEqual([
+      false,
+      true,
+    ])
   })
 })

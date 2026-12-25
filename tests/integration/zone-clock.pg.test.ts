@@ -32,6 +32,17 @@ describe.each([
   })
 })
 
+describe('a start years ahead', () => {
+  it.each(['2040-06-03T22:15:00.000Z', '2075-06-02T22:15:00.000Z'])('%s', async (iso) => {
+    const at = sql`${iso}::timestamptz`
+    const { rows } = await db.execute(
+      sql`select ${zoneClock('Europe/Berlin', NOW)(at)} = (${at} at time zone 'Europe/Berlin') as "same"`,
+    )
+
+    expect(rows[0]).toEqual({ same: true })
+  })
+})
+
 describe('a start with no time', () => {
   it('has no wall clock', async () => {
     const at = sql`null::timestamptz`

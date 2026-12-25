@@ -482,7 +482,6 @@ interface EditedTime {
 
 function occurrenceFill(
   fields: SeriesOccurrenceFields,
-  zone: string,
   clock: ZoneClock,
   series: SeriesTimes,
   sharing: PgUpdateSetSource<typeof events>,
@@ -503,7 +502,8 @@ function occurrenceFill(
     // A row kept from a removed time is no other time's, so it takes them.
     if (series.slots.length === 0 && edited.slot === BASE_SLOT) {
       const whens = owners.map(({ weekday }) => sql` WHEN ${weekday}::int THEN ${events[key]}`)
-      fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${joined(whens)} ELSE ${given} END`
+      fill[key] =
+        sql`CASE extract(dow from ${clock(events.startAt)})::int${joined(whens)} ELSE ${given} END`
       continue
     }
     // Several times a day (cybond-specs#58): the variant of the row's own
@@ -1224,7 +1224,6 @@ export async function updateSeriesOccurrencesFor(
     .set({
       ...occurrenceFill(
         fields,
-        zone,
         clock,
         series,
         sharingFill(fields, eventId, seriesSharing, keptIds, lists),
