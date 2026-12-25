@@ -55,6 +55,7 @@ const INVALID_DETAILS: TemplateFailure = {
   code: 'invalid',
 }
 const CALENDAR_PATH = '/calendar'
+const EVENTS_PATH = '/events'
 const TEMPLATES_PATH = '/templates'
 const SAVE_FAILED: TemplateFailure = { error: 'Failed to save template', code: 'failed' }
 // What a template write answers with: the row as the owner's reads see it.
@@ -66,6 +67,7 @@ const TEMPLATE_FIELDS = {
   allDay: eventTemplates.allDay,
   color: eventTemplates.color,
   details: eventTemplates.details,
+  needs: eventTemplates.needs,
 }
 
 /** The session user's id when signed in and under the limit, else the refusal. */
@@ -85,6 +87,7 @@ function invalid(error: z.ZodError): TemplateFailure {
 // The pages that read templates (/settings only links to /templates).
 function revalidateTemplates(): void {
   revalidatePath(CALENDAR_PATH)
+  revalidatePath(EVENTS_PATH)
   revalidatePath(TEMPLATES_PATH)
 }
 
@@ -124,6 +127,7 @@ async function insertUnderCap(
           details: sql<EventTemplate['details']>`${JSON.stringify(template.details)}::jsonb`.as(
             'details',
           ),
+          needs: sql<EventTemplate['needs']>`${JSON.stringify(template.needs)}::jsonb`.as('needs'),
           // drizzle's insert ... select takes every column, in the table's order.
           createdAt: sql<Date>`now()`.as('created_at'),
           updatedAt: sql<Date>`now()`.as('updated_at'),
@@ -174,6 +178,7 @@ export async function saveEventAsTemplate(input: unknown): Promise<SaveTemplateR
       ...templateTime(event),
       color: event.color,
       details,
+      needs: [],
     })
   } catch (error) {
     logger.error({ error }, 'saveEventAsTemplate failed')
@@ -239,18 +244,30 @@ export async function createTemplate(input: unknown): Promise<SaveTemplateResult
   }
 }
 
-/** Replaces every field of one of the caller's own templates. A miss is `not_found`. */
+/**
+ * Replaces every field of one of the caller's own templates; `needs` left out of
+ * the input is left as stored. A miss is `not_found`.
+ */
 export async function updateTemplate(input: unknown): Promise<SaveTemplateResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
   const parsed = updateTemplateSchema.safeParse(input)
   if (!parsed.success) return invalid(parsed.error)
-  const { id, name, title, durationMinutes, allDay, color, details } = parsed.data
+  const { id, name, title, durationMinutes, allDay, color, details, needs } = parsed.data
 
   try {
     const [row] = await db
       .update(eventTemplates)
-      .set({ name, title, durationMinutes, allDay, color, details, updatedAt: sql`now()` })
+      .set({
+        name,
+        title,
+        durationMinutes,
+        allDay,
+        color,
+        details,
+        ...(needs !== undefined && { needs }),
+        updatedAt: sql`now()`,
+      })
       .where(and(eq(eventTemplates.id, id), eq(eventTemplates.userId, caller.userId)))
       .returning(TEMPLATE_FIELDS)
     if (!row) return NOT_FOUND_TEMPLATE

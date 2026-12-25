@@ -1,4 +1,4 @@
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
@@ -32,6 +32,7 @@ import {
   fakeSeriesMonday,
 } from '../support/fake-microsoft.mjs'
 import { integrationRow } from '../support/integrations'
+import { test as base, expect } from '../support/test'
 
 // cybond-specs#62: an Outlook calendar connected and imported against the fake
 // Microsoft (support/fake-microsoft.mjs), which is what turns Outlook on here.
@@ -66,7 +67,7 @@ const HOUR_MS = 60 * MINUTE_MS
 const WEEK_MS = 7 * 24 * HOUR_MS
 /** 09:00 in Kolkata, where the fake series lives. */
 const STANDUP_MS = 3.5 * HOUR_MS
-const STOPPED = /^Outlook Calendar stopped working\./
+const NO_ACCESS = /^Cybond no longer has access to Outlook Calendar\./
 const TEAM_ID = `outlook:${FAKE_OUTLOOK_TEAM.id}`
 
 const accountId = (sub: string): string => `${FAKE_MICROSOFT_ACCOUNT.tid}.${sub}`
@@ -240,10 +241,10 @@ for (const theme of THEMES) {
       .toBe('reconnect_needed')
 
     await page.goto('/calendar')
-    await expect(page.getByText(STOPPED)).toBeVisible()
+    await expect(page.getByText(NO_ACCESS)).toBeVisible()
     await expectAccessible(page)
-    await page.getByText(STOPPED).getByRole('link', { name: 'Settings' }).click()
-    await expect(outlook(page).getByText(STOPPED)).toBeVisible()
+    await page.getByText(NO_ACCESS).getByRole('link', { name: 'Settings' }).click()
+    await expect(outlook(page).getByText(NO_ACCESS)).toBeVisible()
     await page.waitForLoadState('networkidle')
 
     // Another account is refused: the one it was connected to still holds the place.
@@ -263,6 +264,6 @@ for (const theme of THEMES) {
     await expect(calendarBox(page, FAKE_OUTLOOK_TEAM.name)).toBeVisible()
     await expectAccessible(page)
     await page.goto('/calendar')
-    await expect(page.getByText(STOPPED)).toHaveCount(0)
+    await expect(page.getByText(NO_ACCESS)).toHaveCount(0)
   })
 }

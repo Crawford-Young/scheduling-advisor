@@ -1,3 +1,4 @@
+import { unmetNeeds } from '@/lib/gear'
 import { newTargetDraft, templateMeasureOption, type GoalTargetDraft } from '@/lib/goals/builder'
 import {
   TEMPLATES_BY_KEY,
@@ -33,6 +34,8 @@ export interface ComposeOptions {
   readonly baselines?: Readonly<Partial<Record<MeasureKey, string>>>
   /** Overrides of the templates' parameter defaults. */
   readonly params?: TemplateParamValues
+  /** The person's gear keys; left out means no gear. */
+  readonly gear?: readonly string[]
 }
 
 /** Something the person still has to enter before the goal can be saved. */
@@ -149,10 +152,11 @@ function uniqueHabits(habits: readonly HabitSuggestion[]): HabitSuggestion[] {
 
 /**
  * Any set of templates as one goal's drafts: targets in order, measures shared
- * by key (`template:<key>`), habits by title, the first template's title, and
- * a milestone when any part needs a target date. Nothing is invented: a
- * missing target date or baseline is listed in `required`, and a target that
- * would already be due is listed in `dropped`.
+ * by key (`template:<key>`), habits by title (less any whose gear the person
+ * does not list), the first template's title, and a milestone when any part
+ * needs a target date. Nothing is invented: a missing target date or baseline
+ * is listed in `required`, and a target that would already be due is listed in
+ * `dropped`.
  */
 export function composeGoal(
   templateKeys: readonly TemplateKey[],
@@ -179,11 +183,18 @@ export function composeGoal(
     targetDate,
     templateKeys: keys,
     drafts: present(outcomes.map((o) => o.draft)),
-    habits: uniqueHabits(parts.flatMap((part) => part.template.habits)),
+    habits: uniqueHabits(parts.flatMap((part) => part.template.habits)).filter(
+      (habit) => unmetNeeds(habit.needs, options.gear ?? []).length === 0,
+    ),
     doneEventTitle: milestone?.template.doneEventTitle ?? null,
     required: [...dateNeeded, ...present(outcomes.map((o) => o.required))],
     dropped: present(outcomes.map((o) => o.dropped)),
   }
+}
+
+/** Whether a habit is offered only to someone with the right gear; `[]` needs none. */
+export function needsGear(habit: HabitSuggestion): boolean {
+  return (habit.needs?.length ?? 0) > 0
 }
 
 export type HabitSeriesInput = Pick<

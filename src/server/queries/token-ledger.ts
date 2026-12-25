@@ -4,7 +4,7 @@ import { eq, desc } from 'drizzle-orm'
 
 export interface LedgerEntry {
   readonly id: string
-  readonly type: 'monthly_grant' | 'purchase' | 'usage' | 'promotion'
+  readonly type: 'monthly_grant' | 'purchase' | 'usage' | 'promotion' | 'refund'
   readonly amount: number
   readonly createdAt: Date
 }

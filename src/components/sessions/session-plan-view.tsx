@@ -1,13 +1,14 @@
 'use client'
 
 import * as React from 'react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   Check,
   ChevronDown,
   CircleCheck,
   ClipboardList,
+  Pencil,
   Play,
   Volume2,
   VolumeX,
@@ -48,11 +49,15 @@ import { DAY_DID_LABEL, DAY_DIDNT_LABEL, readWholeEventCheckIn } from '@/lib/day
 import { CheckInFields, CheckInResultChoice } from './check-in-fields'
 import { ExerciseDiagramView } from './exercise-diagram'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
+import { afterPlanEdit, type RouteEdits } from './plan-edit-drafts'
+import { PlanEditor } from './plan-editor'
 import { CircuitParts, CueList, formatIndex } from './plan-item'
 import { useCheckInSave } from './use-check-in-save'
 
 const MEDICAL_LINE = 'This plan is not medical advice.'
 const DONE_ANNOUNCEMENT = 'Done'
+const PLAN_SAVED_ANNOUNCEMENT = 'Plan saved'
+const SKIPPED_ANNOUNCEMENT = 'All exercises marked skipped'
 const NO_TIME_LINE = "This session has no time, so it can't be checked in."
 const DETAILS_HINT = 'Open Details on an exercise to see it here.'
 const ICON_CLASS = 'size-4'
@@ -123,7 +128,13 @@ interface OpenTimer {
 }
 
 /** Edited item drafts, by route id then item id; untouched items derive their draft. */
-type DraftEdits = Readonly<Record<string, Readonly<Record<string, ItemDraft>>>>
+type DraftEdits = Readonly<Record<string, RouteEdits>>
+
+/** What the plan editor started from, held while the page refreshes; both null for a first plan. */
+interface PlanEditing {
+  readonly base: SessionPlan | null
+  readonly route: SessionRoute | null
+}
 
 /**
  * True when the saved check-in has a result for every item of the route, each
@@ -305,10 +316,25 @@ export function SessionPlanView({
   const [savedMeasures, setSavedMeasures] = useState<MeasureDrafts>({})
   const checkedIn = checkIn !== null || savedHere
 
+  const [editing, setEditing] = useState<PlanEditing | null>(null)
+  // Closing the editor returns focus to the button that opens it. After a first
+  // plan that is Edit plan, which exists only once the refreshed page brings the
+  // plan, so the wish waits for it.
+  const editButtonRef = useRef<HTMLButtonElement>(null)
+  const writeButtonRef = useRef<HTMLButtonElement>(null)
+  const focusWish = useRef<typeof editButtonRef | null>(null)
+  useEffect(() => {
+    const button = focusWish.current?.current ?? null
+    if (button === null) return
+    focusWish.current = null
+    button.focus()
+  })
+
   function draftFor(r: SessionRoute, item: SessionItem): ItemDraft {
+    const edit = edits[r.id]?.[item.id]
     const saved = savedRoute === r.id ? checkIn?.results : undefined
     return (
-      edits[r.id]?.[item.id] ??
+      edit ??
       initialItemDraft(
         item,
         saved?.find((result) => result.itemId === item.id),
@@ -316,17 +342,35 @@ export function SessionPlanView({
     )
   }
 
-  function changeItem(r: SessionRoute, itemId: string, draft: ItemDraft): void {
-    setEdits((current) => ({ ...current, [r.id]: { ...current[r.id], [itemId]: draft } }))
-    setCleanRoute((current) => (current === r.id ? null : current))
+  function countEdit(): void {
     editCountRef.current += 1
     setEditCount(editCountRef.current)
   }
 
+  function markUnsaved(r: SessionRoute): void {
+    setCleanRoute((current) => (current === r.id ? null : current))
+    countEdit()
+  }
+
+  function changeItem(r: SessionRoute, itemId: string, draft: ItemDraft): void {
+    setEdits((current) => ({ ...current, [r.id]: { ...current[r.id], [itemId]: draft } }))
+    markUnsaved(r)
+  }
+
+  /** Every exercise becomes Skipped; numbers already typed stay in the drafts. */
+  function skipSession(r: SessionRoute): void {
+    const skipped = r.items.map((item): [string, ItemDraft] => [
+      item.id,
+      { ...draftFor(r, item), status: 'skipped' },
+    ])
+    setEdits((current) => ({ ...current, [r.id]: Object.fromEntries(skipped) }))
+    markUnsaved(r)
+    announce(SKIPPED_ANNOUNCEMENT)
+  }
+
   function changeMeasure(measureId: string, draft: MeasureDraft): void {
     setMeasureDrafts((current) => ({ ...current, [measureId]: draft }))
-    editCountRef.current += 1
-    setEditCount(editCountRef.current)
+    countEdit()
   }
 
   const measures = { fields: measureFields, drafts: measureDrafts, saved: savedMeasures }
@@ -432,7 +476,61 @@ export function SessionPlanView({
     save.clear()
   }
 
+  function openEditor(): void {
+    setOpenTimer(null)
+    // The error can name an exercise the edit renames or removes.
+    save.clear()
+    setEditing({ base: plan, route })
+  }
+
+  function closeEditor(focusTo: typeof editButtonRef): void {
+    focusWish.current = focusTo
+    setOpenDetail(undefined)
+    setEditing(null)
+  }
+
+  function handlePlanSaved(before: SessionRoute | null, after: SessionRoute): void {
+    if (before !== null) {
+      const { edits: kept, keepsCheckIn } = afterPlanEdit(
+        before,
+        after,
+        edits[before.id] ?? {},
+        (item) => draftFor(before, item),
+      )
+      setEdits((current) => ({ ...current, [before.id]: kept }))
+      if (!keepsCheckIn) markUnsaved(before)
+    }
+    closeEditor(editButtonRef)
+    announce(PLAN_SAVED_ANNOUNCEMENT)
+  }
+
   const showBar = route !== null && (timedItems.length > 0 || canCheckIn)
+
+  // Keyed, so it stays the same node (and is heard) when the editor closes.
+  const liveRegion = (
+    <p key="announcements" role="status" className="sr-only">
+      <span key={announcement.id}>{announcement.text}</span>
+    </p>
+  )
+
+  if (editing !== null) {
+    return (
+      <div data-page-fill className="relative">
+        <PlanEditor
+          eventId={eventId}
+          base={editing.base}
+          route={editing.route}
+          onSaved={(saved) => handlePlanSaved(editing.route, saved)}
+          onCancel={() => closeEditor(route === null ? writeButtonRef : editButtonRef)}
+        >
+          {hasChoice && editing.route !== null && (
+            <p className="text-muted-foreground -mt-4 text-sm">Editing {editing.route.name}</p>
+          )}
+        </PlanEditor>
+        {liveRegion}
+      </div>
+    )
+  }
 
   return (
     // `relative` keeps the sr-only live region from escaping into the scroller.
@@ -503,10 +601,13 @@ export function SessionPlanView({
             icon={ClipboardList}
             headingLevel={2}
             title="No session plan yet"
-            description="Cy or you can add one later, with the exercises and how much of each."
+            description="Write one here or ask Cy, with the exercises and how much of each."
             className="border-border rounded-xl border border-dashed"
             action={
               <>
+                <Button ref={writeButtonRef} type="button" onClick={openEditor}>
+                  Write a plan
+                </Button>
                 <OpenChatButton
                   label="Ask Cy for a plan"
                   prefill={planRequest(title, startAt, isClient)}
@@ -522,26 +623,48 @@ export function SessionPlanView({
           />
         ) : (
           <section aria-labelledby={`${baseId}-plan`} className="space-y-2">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id={`${baseId}-plan`} className="text-lg font-semibold">
                 Plan
               </h2>
-              {timedItems.length > 0 && (
-                <Toggle
+              <div className="flex items-center gap-2">
+                {canCheckIn && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="h-11 px-3"
+                    onClick={() => skipSession(route)}
+                  >
+                    Skip session
+                  </Button>
+                )}
+                <Button
+                  ref={editButtonRef}
+                  type="button"
                   variant="outline"
-                  size="lg"
-                  className="px-3"
-                  pressed={muted}
-                  onPressedChange={setMuted}
-                  aria-label="Mute timer sounds"
+                  className="h-11 px-3"
+                  onClick={openEditor}
                 >
-                  {muted ? (
-                    <VolumeX aria-hidden="true" className={ICON_CLASS} />
-                  ) : (
-                    <Volume2 aria-hidden="true" className={ICON_CLASS} />
-                  )}
-                </Toggle>
-              )}
+                  <Pencil aria-hidden="true" className={ICON_CLASS} />
+                  Edit plan
+                </Button>
+                {timedItems.length > 0 && (
+                  <Toggle
+                    variant="outline"
+                    size="lg"
+                    className="px-3"
+                    pressed={muted}
+                    onPressedChange={setMuted}
+                    aria-label="Mute timer sounds"
+                  >
+                    {muted ? (
+                      <VolumeX aria-hidden="true" className={ICON_CLASS} />
+                    ) : (
+                      <Volume2 aria-hidden="true" className={ICON_CLASS} />
+                    )}
+                  </Toggle>
+                )}
+              </div>
             </div>
             <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-6">
               <div className="space-y-4">
@@ -645,9 +768,6 @@ export function SessionPlanView({
                   />
                 )}
                 {!canCheckIn && <p className="text-muted-foreground text-sm">{NO_TIME_LINE}</p>}
-                <p role="status" className="sr-only">
-                  <span key={announcement.id}>{announcement.text}</span>
-                </p>
                 <p className="text-muted-foreground text-sm">{MEDICAL_LINE}</p>
               </div>
               {isWide && firstWithDetails !== undefined && (
@@ -739,6 +859,7 @@ export function SessionPlanView({
           </div>
         </StickyActionBar>
       )}
+      {liveRegion}
     </div>
   )
 }

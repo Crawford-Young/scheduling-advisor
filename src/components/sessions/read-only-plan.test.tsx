@@ -74,6 +74,13 @@ const TWO_ROUTES: SessionPlan = {
 }
 
 describe('ReadOnlyPlan', () => {
+  it('ends with the medical line, unless its parent shows it', () => {
+    const { rerender } = render(<ReadOnlyPlan plan={ONE_ROUTE} />)
+    expect(screen.getByText('This plan is not medical advice.')).toBeInTheDocument()
+    rerender(<ReadOnlyPlan plan={ONE_ROUTE} medicalLine={false} />)
+    expect(screen.queryByText('This plan is not medical advice.')).not.toBeInTheDocument()
+  })
+
   it('shows each item with its name, variant, dose, cues and diagram', () => {
     render(<ReadOnlyPlan plan={ONE_ROUTE} />)
     const list = screen.getByRole('list', { name: 'Plan items' })

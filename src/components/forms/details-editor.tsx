@@ -15,6 +15,7 @@ import {
   Input,
   Textarea,
 } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import {
   MAX_CHECKLIST_ITEMS,
   MAX_CHECKLIST_ITEM_LENGTH,
@@ -29,7 +30,7 @@ import {
   type NoteBlock,
 } from '@/lib/schemas/detail-blocks'
 import { DETAIL_TEMPLATES } from '@/lib/detail-templates'
-import { freshTemplateBlocks, type EventTemplate } from '@/lib/event-templates'
+import { freshTemplateBlocks, needsMarker, type MenuTemplate } from '@/lib/event-templates'
 import {
   detailBlockNames,
   newChecklistBlock,
@@ -74,9 +75,9 @@ export interface DetailsEditorProps {
   /** Id of the dialog's one "sharing does not apply" hint, or null while it applies. */
   readonly sharingHintId?: string | null
   /** The person's own templates (cybond-specs#31), listed above the built-in four. */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /** Called with a picked template of mine, after its blocks are appended, so the dialog fills the rest. */
-  readonly onApplyTemplate?: (template: EventTemplate) => void
+  readonly onApplyTemplate?: (template: MenuTemplate) => void
 }
 
 type MoveDirection = 'up' | 'down'
@@ -105,39 +106,45 @@ function BlockActions({
       {canMove && (
         <>
           {/* aria-disabled, not disabled: a natively disabled button drops focus. */}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            ref={moveButtonRef('up')}
-            aria-label={`Move ${name} up`}
-            aria-disabled={isFirst}
-            onClick={() => !isFirst && onMove(-STEP)}
-          >
-            <ArrowUp aria-hidden="true" className={ICON_CLASS} />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            ref={moveButtonRef('down')}
-            aria-label={`Move ${name} down`}
-            aria-disabled={isLast}
-            onClick={() => !isLast && onMove(STEP)}
-          >
-            <ArrowDown aria-hidden="true" className={ICON_CLASS} />
-          </Button>
+          <IconTooltip label="Move up">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              ref={moveButtonRef('up')}
+              aria-label={`Move ${name} up`}
+              aria-disabled={isFirst}
+              onClick={() => !isFirst && onMove(-STEP)}
+            >
+              <ArrowUp aria-hidden="true" className={ICON_CLASS} />
+            </Button>
+          </IconTooltip>
+          <IconTooltip label="Move down">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              ref={moveButtonRef('down')}
+              aria-label={`Move ${name} down`}
+              aria-disabled={isLast}
+              onClick={() => !isLast && onMove(STEP)}
+            >
+              <ArrowDown aria-hidden="true" className={ICON_CLASS} />
+            </Button>
+          </IconTooltip>
         </>
       )}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label={`Remove ${name}`}
-        onClick={onRemove}
-      >
-        <Trash2 aria-hidden="true" className={ICON_CLASS} />
-      </Button>
+      <IconTooltip label="Remove">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={`Remove ${name}`}
+          onClick={onRemove}
+        >
+          <Trash2 aria-hidden="true" className={ICON_CLASS} />
+        </Button>
+      </IconTooltip>
     </div>
   )
 }
@@ -261,15 +268,17 @@ function ChecklistFields({
                 onChange={(e) => setItem(index, { text: e.target.value })}
               />
               {removable && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Remove item ${index + FIRST_ORDINAL} from ${name}`}
-                  onClick={() => removeItem(index)}
-                >
-                  <X aria-hidden="true" className={ICON_CLASS} />
-                </Button>
+                <IconTooltip label="Remove item">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Remove item ${index + FIRST_ORDINAL} from ${name}`}
+                    onClick={() => removeItem(index)}
+                  >
+                    <X aria-hidden="true" className={ICON_CLASS} />
+                  </Button>
+                </IconTooltip>
               )}
             </li>
           )
@@ -514,7 +523,15 @@ export function DetailsEditor({
                           onApplyTemplate?.(template)
                         }}
                       >
-                        {template.name}
+                        <span className="flex max-w-64 flex-col">
+                          <span className="break-words">{template.name}</span>
+                          {template.missingGear !== undefined && (
+                            <span className="text-xs break-words">
+                              {/* The space parts the two lines in the item's name. */}{' '}
+                              {needsMarker(template.missingGear)}
+                            </span>
+                          )}
+                        </span>
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuGroup>

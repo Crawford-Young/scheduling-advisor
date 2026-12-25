@@ -7,9 +7,32 @@
 export const NOT_FOUND = 'Not found'
 /** The event is all-day, or has no start, so a time-based write cannot place it. */
 export const NO_TIME = 'This event has no time'
+/** The event's details are no longer what the plan editor read, so its save would undo a change. */
+export const PLAN_CHANGED =
+  'This plan changed while you were editing. Reload the page to see the latest version.'
 /**
  * The series was merged into another (cybond-specs#57): it keeps its past
  * events, but every change goes to the series it was merged into.
  */
 export const SERIES_MERGED =
   'This series was merged into another. Change the merged series instead.'
+/** Google Calendar gives a repeating event one time a day, so a series it keeps takes no other. */
+export const SERIES_SLOTS_IMPORTED =
+  'This series comes from Google Calendar, which gives a repeating event one time a day. Add the other time as its own series.'
+/** An edit that sent no extra times lost to another change of the series' rule (cybond-specs#58). */
+export const SERIES_CHANGED =
+  "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest."
+const FIXED_IN_THE_WAY_START = "Your changes weren't saved: the Fixed session on "
+/**
+ * A save that would take a time from a Fixed session while another session of its
+ * day goes (cybond-specs#58). `when` is that session's day and time.
+ */
+export function fixedSessionInTheWay(when: string): string {
+  return `${FIXED_IN_THE_WAY_START}${when} is in the way. Unfix it, or change one time at a time.`
+}
+export function isFixedSessionInTheWay(error: unknown): error is string {
+  return typeof error === 'string' && error.startsWith(FIXED_IN_THE_WAY_START)
+}
+/** An edit of a series' extra times opened before they changed elsewhere (cybond-specs#58). */
+export const SERIES_TIMES_CHANGED =
+  "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest times."

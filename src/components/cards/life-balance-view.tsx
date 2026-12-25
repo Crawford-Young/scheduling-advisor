@@ -25,7 +25,7 @@ export function LifeBalanceView({ categories }: LifeBalanceViewProps) {
   return (
     <Card>
       <CardHeader>
-        <p className="font-medium">Life Balance</p>
+        <p className="font-medium">Life balance</p>
         <p className="text-muted-foreground text-sm">How your time is spent this week</p>
       </CardHeader>
       <CardContent>
@@ -57,23 +57,25 @@ export function LifeBalanceView({ categories }: LifeBalanceViewProps) {
           </ResponsiveContainer>
         </div>
 
-        <table className="sr-only">
-          <caption>Time spent per category</caption>
-          <thead>
-            <tr>
-              <th>Category</th>
-              <th>Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            {categories.map((c) => (
-              <tr key={c.label}>
-                <td>{c.label}</td>
-                <td>{minutesToHours(c.minutes)}</td>
+        <div className="sr-only">
+          <table>
+            <caption>Time spent per category</caption>
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Time</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {categories.map((c) => (
+                <tr key={c.label}>
+                  <td>{c.label}</td>
+                  <td>{minutesToHours(c.minutes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </CardContent>
     </Card>
   )

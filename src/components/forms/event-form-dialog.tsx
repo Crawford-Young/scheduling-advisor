@@ -6,7 +6,6 @@ import {
   Button,
   ColorSwatchPicker,
   DatePicker,
-  FormDialog,
   Input,
   Label,
   NumberInput,
@@ -37,12 +36,16 @@ import {
 } from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
+import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
+import { loosensSharing } from '@/lib/sharing-strictness'
+import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 import { cn } from '@/lib/utils'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { FormSheet } from './form-sheet'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
-import { templateEndTime, type EventTemplate, type SaveTemplateResult } from '@/lib/event-templates'
+import { templateEndTime, type MenuTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
+import { useDiscardOnBack } from './discard-changes'
 import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
@@ -51,14 +54,18 @@ import { timeStringToMinutes } from '@/lib/time-of-day'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
+import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
+import { ownsAField, slotClash, slotsOnRuleDays, variantAt } from '@/lib/series-slots'
 import {
   isValidDayLength,
+  byDayAndSlot,
   PerDayFields,
   ruleDaysOf,
   variantsOnRuleDays,
   withSeededTimes,
 } from './per-day-fields'
+import { SeriesTimesFields } from './series-times-fields'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -177,6 +184,13 @@ export interface EventFormValues {
    */
   readonly dayVariants?: readonly DayVariant[]
   /**
+   * A daily or weekly series' extra times a day (cybond-specs#58), beside its
+   * own start and length. Emitted only while "Times a day" is shown and only
+   * when it differs from the baseline's, as the whole list, each time on days
+   * the rule runs. Absent, it keeps the stored list.
+   */
+  readonly slots?: readonly SeriesSlot[]
+  /**
    * The new series' id (#646). Emitted only by a create with a repeat: one id
    * per open dialog, the same on every Save, so a retry after a reply that was
    * lost when the create had already committed names the series it stored.
@@ -193,10 +207,17 @@ export interface EventFormDialogProps {
    * The STORED event or series an edit compares with, when `initialValues` is
    * not it: a draft kept after a refused save (#49) seeds the fields, but
    * details, Uses gear and Per day are sent only when they differ from this,
-   * and Fixed counts as stored (time restore, series hint) from this. Omitted,
+   * and Fixed counts as stored (time restore, series hint) from this. The time
+   * counts as untouched only while it reads as this one. Omitted,
    * `initialValues` is both.
    */
   readonly baselineValues?: Partial<EventFormValues>
+  /**
+   * `initialValues` holds something typed that is stored nowhere: a draft kept
+   * after a refused save (#49), or an edit begun in the calendar's popover. The
+   * browser's Back then asks before it closes, with no field touched here (#799).
+   */
+  readonly openedUnsaved?: boolean
   readonly isPending?: boolean
   /** Display event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
@@ -287,13 +308,15 @@ export interface EventFormDialogProps {
    * four in "Add from template". Picking one fills title, duration, color and
    * fresh-id blocks; nothing is written until Save.
    */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /**
    * Saves the STORED event as a template under the given name ("Save as
    * template", edit mode only); the caller binds the event id. Omit it for an
    * event not yet saved: the action re-reads the event by id.
    */
   readonly onSaveAsTemplate?: (name: string) => Promise<SaveTemplateResult>
+  /** Hands focus back to what opened the editor (`useReturnFocus`), when no Radix trigger did. */
+  readonly onCloseAutoFocus?: (event: Event) => void
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -393,6 +416,8 @@ const BLOCKED_REASON = {
   repeatOnGap: 'Fix the time or the days to save.',
   weekdays: 'Pick at least one repeat day.',
   dayLength: "Fix a day's length to save.",
+  timeLength: "Fix a time's length to save.",
+  timesClash: SERIES_SLOT_CLASH_ERROR,
   weeklyTarget: `Set a weekly target from ${MIN_WEEKLY_TARGET} to ${MAX_WEEKLY_TARGET}.`,
 } as const
 
@@ -404,6 +429,8 @@ interface SaveBlockers {
   readonly repeatOnInGap: boolean
   readonly weekdaysMissing: boolean
   readonly dayLengthInvalid: boolean
+  readonly timeLengthInvalid: boolean
+  readonly timesClash: boolean
   readonly weeklyTargetInvalid: boolean
 }
 
@@ -416,6 +443,8 @@ function saveBlockedReason(blockers: SaveBlockers): string | null {
   if (blockers.repeatOnInGap) return BLOCKED_REASON.repeatOnGap
   if (blockers.weekdaysMissing) return BLOCKED_REASON.weekdays
   if (blockers.dayLengthInvalid) return BLOCKED_REASON.dayLength
+  if (blockers.timeLengthInvalid) return BLOCKED_REASON.timeLength
+  if (blockers.timesClash) return BLOCKED_REASON.timesClash
   if (blockers.weeklyTargetInvalid) return BLOCKED_REASON.weeklyTarget
   return null
 }
@@ -452,7 +481,7 @@ const IMPORT_SERIES_NOTE =
   'A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
 /** An imported occurrence: a change to its series regenerates it, dropping the edits its calendar does not hold. */
 const IMPORT_OCCURRENCE_NOTE =
-  'A change to its series there regenerates this event, so colour, details and reminder edits are lost.'
+  'A change to its series there regenerates this event, so edits made to it here can be lost.'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
 // Owner ruling: a series' Fixed change also reaches its upcoming events.
 const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
@@ -614,7 +643,7 @@ function firstRepeatOnGapDay(
 
 // The library DatePicker trigger's look, for the labelled trigger below.
 const DATE_TRIGGER_CLASS =
-  'border-border bg-surface ring-offset-background hover:bg-item-hover focus-visible:ring-ring inline-flex min-w-[176px] items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'border-input bg-surface ring-offset-background hover:bg-item-hover focus-visible:ring-ring inline-flex min-w-[176px] items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
 
 interface LabelledDatePickerProps {
   readonly id: string
@@ -659,7 +688,7 @@ function LabelledDatePicker({
             aria-labelledby={`${labelId} ${valueId}`}
             className={DATE_TRIGGER_CLASS}
           >
-            <CalendarIcon className="text-accent h-4 w-4 shrink-0" aria-hidden="true" />
+            <CalendarIcon className="text-accent-text h-4 w-4 shrink-0" aria-hidden="true" />
             <span
               id={valueId}
               className={value ? 'flex-1 text-left' : 'text-muted-foreground flex-1 text-left'}
@@ -750,6 +779,7 @@ export function EventFormDialog({
   onSubmit,
   initialValues,
   baselineValues,
+  openedUnsaved = false,
   isPending = false,
   use24h = false,
   mode,
@@ -767,6 +797,7 @@ export function EventFormDialog({
   seriesLink,
   myTemplates,
   onSaveAsTemplate,
+  onCloseAutoFocus,
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
@@ -813,6 +844,9 @@ export function EventFormDialog({
   const [dayVariants, setDayVariants] = React.useState<readonly DayVariant[]>(
     () => initialValues?.dayVariants ?? [],
   )
+  // "Times a day" (cybond-specs#58), kept as the full stored list too.
+  const seededSlots = baseline?.slots ?? []
+  const [slots, setSlots] = React.useState<readonly SeriesSlot[]>(() => initialValues?.slots ?? [])
   // "Repeat on…" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
   // Seeded from `initialValues`, so a draft kept after a failed save (#49) keeps its days.
   const [repeatOn, setRepeatOn] = React.useState<number[]>(() =>
@@ -848,6 +882,16 @@ export function EventFormDialog({
   const [details, setDetails] = React.useState<readonly DetailBlock[]>(
     () => initialValues?.details ?? [],
   )
+  // Captured once, like `seeded`: a refresh behind the open form (a check-in moving the
+  // plan on) would otherwise read as an edit and send the list the form opened with.
+  const [storedDetails] = React.useState<readonly DetailBlock[]>(() => baseline?.details ?? [])
+  // The sharing the form opened with. Read by a series edit alone, which opens on the stored row.
+  const [openedSharing] = React.useState(() => ({
+    visibility,
+    locationVisible,
+    descriptionVisible,
+    details: storedDetails,
+  }))
   const [detailsError, setDetailsError] = React.useState<DetailsEditorError | null>(null)
   const errorCountRef = React.useRef(0)
 
@@ -866,6 +910,41 @@ export function EventFormDialog({
     details.some((block) => block.kind === 'exercise') ||
     baseline?.remindMinutesBefore != null
 
+  // What the browser's Back would lose (#799): every field's value, without the
+  // parts of a repeat rule that are not in force (switching Repeat on and off
+  // again changes nothing). Compared with what the form opened on.
+  const draftKey = JSON.stringify({
+    title,
+    taskDate,
+    startTime,
+    endTime,
+    allDay,
+    color,
+    visibility,
+    location,
+    locationVisible,
+    description,
+    descriptionVisible,
+    fixed,
+    freq,
+    weekdays: freq === 'weekly' ? sortedKey(weekdays) : null,
+    monthly: freq === 'monthly' && monthlyMode === 'nth' ? [nthOrdinal, nthWeekday] : null,
+    untilDate: repeats ? untilDate : null,
+    dayVariants,
+    repeatOn,
+    tracked,
+    weeklyTarget: isHabit ? weeklyTarget : null,
+    usesGear,
+    details,
+    remindMinutesBefore,
+  })
+  const [openedDraftKey] = React.useState(draftKey)
+  const discardQuestion = useDiscardOnBack({
+    open,
+    changed: openedUnsaved || draftKey !== openedDraftKey,
+    onClose: () => onOpenChange(false),
+  })
+
   function handleDetailsChange(next: DetailBlock[]): void {
     setDetails(next)
     // Any edit hides a stale error: it named the list as it was at the failed save.
@@ -873,7 +952,7 @@ export function EventFormDialog({
   }
 
   /** A picked template of mine: its blocks were appended by the editor; fill the rest. */
-  function applyTemplate(template: EventTemplate): void {
+  function applyTemplate(template: MenuTemplate): void {
     setTitle(template.title)
     setColor((template.color as CalendarEventColor | null) ?? DEFAULT_COLOR)
     // An all-day template makes the event all-day (#368), unless Fixed is on: Fixed
@@ -961,6 +1040,7 @@ export function EventFormDialog({
     if (!next || !storedFixed) return
     // The days' own starts and lengths are time too: back as stored, titles kept.
     setDayVariants((draft) => withSeededTimes(draft, seededVariants))
+    setSlots(seededSlots)
     const current: SeededTime = {
       taskDate,
       startTime,
@@ -989,15 +1069,10 @@ export function EventFormDialog({
   const colorLabelId = React.useId()
   const blockedReasonId = React.useId()
   const keptFixedLineId = React.useId()
+  const staysPrivateLineId = React.useId()
   const timeErrorId = React.useId()
   const nextDayHintId = React.useId()
 
-  // An end before the start ends the next day (#139); an end equal to the start
-  // can never be valid. Not for a row stored fixed that stays fixed: its save
-  // sends no time (a stored multi-day row can read so), so there is nothing to
-  // fix. A new or non-fixed row with Fixed switched on sends the time it shows,
-  // so it is checked.
-  const timeOrderInvalid = !(storedFixed && fixed) && !allDay && endTime === startTime
   // Untouched edit fields describe the stored instants, which the save keeps.
   const timeUntouched =
     isEdit &&
@@ -1005,10 +1080,23 @@ export function EventFormDialog({
     startTime === seeded.startTime &&
     endTime === seeded.endTime &&
     allDay === seeded.allDay
-  const nextDay =
+  const keptTime =
     timeUntouched && baseline?.startAt && baseline.endAt
-      ? storedEndsNextDay(baseline.startAt, baseline.endAt, allDay)
-      : endsNextDay(startTime, endTime, allDay)
+      ? { startAt: baseline.startAt, endAt: baseline.endAt }
+      : null
+  const nextDay = keptTime
+    ? storedEndsNextDay(keptTime.startAt, keptTime.endAt, allDay)
+    : endsNextDay(startTime, endTime, allDay)
+  // An end before the start ends the next day (#139); an end typed equal to the
+  // start can never be valid. A stored row can read so (it ends when it starts, or
+  // a day or more later): there is nothing to fix while its time is untouched, or
+  // while it is stored fixed and stays fixed, since that save sends no time.
+  const endIsStart = !allDay && endTime === startTime
+  const timeOrderInvalid = !(storedFixed && fixed) && keptTime === null && endIsStart
+  const shownLengthMinutes =
+    keptTime !== null && endIsStart
+      ? localWallClockMinutes(keptTime.startAt, keptTime.endAt)
+      : typedLengthMinutes(startTime, endTime)
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
   // one-off event is just its instants, which would land up to an hour later
@@ -1043,7 +1131,7 @@ export function EventFormDialog({
   const ruleDays = ruleDaysOf(freq, weekdays)
   const ruleVariants = variantsOnRuleDays(dayVariants, freq, weekdays)
   const perDayShown = isSeriesEdit && showRecurrence && ruleDays.length > 0
-  const savedVariants = ruleVariants.filter((v) => Object.keys(v).length > 1)
+  const savedVariants = ruleVariants.filter(ownsAField)
   const variantsChanged =
     perDayShown &&
     JSON.stringify(savedVariants) !==
@@ -1054,6 +1142,27 @@ export function EventFormDialog({
     perDayShown &&
     !allDay &&
     ruleVariants.some((v) => v.durationMin !== undefined && !isValidDayLength(v.durationMin))
+  // The extra times of a daily or weekly series, in a new one too; an all-day
+  // series has no time to add to.
+  const timesShown = showRecurrence && ruleDays.length > 0 && !allDay
+  const ruleSlots = slotsOnRuleDays(slots, ruleDays)
+  const slotsChanged =
+    timesShown &&
+    JSON.stringify(ruleSlots) !== JSON.stringify(slotsOnRuleDays(seededSlots, ruleDays))
+  const baseTimes = {
+    title,
+    startMinutes: timeStringToMinutes(startTime),
+    durationMin: Math.max(MIN_DAY_LENGTH_MIN, shownLengthMinutes),
+  }
+  const timesClash =
+    timesShown &&
+    slotClash({
+      ...baseTimes,
+      freq: freq === 'daily' ? 'daily' : 'weekly',
+      weekdays,
+      slots: ruleSlots,
+      dayVariants: ruleVariants,
+    }) !== null
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
     dateMissing: !taskDate,
@@ -1062,10 +1171,16 @@ export function EventFormDialog({
     repeatOnInGap: repeatOnGapDay !== null,
     weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
     dayLengthInvalid,
+    timeLengthInvalid: timesShown && ruleSlots.some((s) => !isValidDayLength(s.durationMin)),
+    timesClash,
     weeklyTargetInvalid: isHabit && !isValidWeeklyTarget(weeklyTarget),
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
   const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount) : null
+  // What the save opens on the series, "Per day" aside: it edits no block's Shared.
+  const opensSeries =
+    isSeriesEdit &&
+    loosensSharing(openedSharing, { visibility, locationVisible, descriptionVisible, details })
 
   /**
    * The listed days' edits into the full list, in weekday order: a day off the
@@ -1073,14 +1188,27 @@ export function EventFormDialog({
    */
   function handleDayVariantsChange(next: readonly DayVariant[]): void {
     setDayVariants((all) =>
-      [...all.filter((v) => !next.some((n) => n.weekday === v.weekday)), ...next].sort(
-        (a, b) => a.weekday - b.weekday,
-      ),
+      [
+        ...all.filter((v) => variantAt(next, v.weekday, v.slot ?? BASE_SLOT) === undefined),
+        ...next,
+      ].sort(byDayAndSlot),
     )
   }
-  // The footer notes Save is described by: the kept line, then the blocking reason.
+
+  /** The extra times as edited; a removed one takes its weekdays' own fields with it. */
+  function handleSlotsChange(next: readonly SeriesSlot[]): void {
+    setSlots(next)
+    setDayVariants((all) =>
+      all.filter((v) => v.slot === undefined || next.some((s) => s.slot === v.slot)),
+    )
+  }
+  // The footer notes Save is described by, as they show: the two lines, then the blocking reason.
   const footerNoteIds =
-    [keptLine !== null ? keptFixedLineId : null, blockedReason !== null ? blockedReasonId : null]
+    [
+      keptLine !== null ? keptFixedLineId : null,
+      opensSeries ? staysPrivateLineId : null,
+      blockedReason !== null ? blockedReasonId : null,
+    ]
       .filter((id) => id !== null)
       .join(' ') || undefined
 
@@ -1167,7 +1295,10 @@ export function EventFormDialog({
       ? { tracked: isTracked, weeklyTarget: isHabit ? (weeklyTarget ?? null) : null }
       : {}
 
-    const { startAt, endAt, slot } = built
+    const { slot } = built
+    // Fields that read an end equal to the start can't tell no time from whole
+    // days, so an untouched row goes out with the instants it is stored with.
+    const { startAt, endAt } = keptTime !== null && endIsStart ? keptTime : built
 
     onSubmit({
       title,
@@ -1188,17 +1319,17 @@ export function EventFormDialog({
       ...tracking,
       ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
       ...(variantsChanged ? { dayVariants: savedVariants } : {}),
+      ...(slotsChanged ? { slots: ruleSlots } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
-      ...(isEdit && sameDetails(savedDetails, baseline?.details ?? [])
-        ? {}
-        : { details: savedDetails }),
+      ...(isEdit && sameDetails(savedDetails, storedDetails) ? {} : { details: savedDetails }),
     })
   }
 
   return (
-    <FormDialog
+    <FormSheet
       open={open}
       onOpenChange={onOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       onSubmit={handleSubmit}
       title={dialogTitle}
       description={
@@ -1208,19 +1339,17 @@ export function EventFormDialog({
             ? 'A repeating event with a weekly target.'
             : 'Create an event.'
       }
-      isPending={isPending}
-      className={DIALOG_GUTTER_CLASS}
-      // Own footer (same Cancel/Save pair as FormDialog's default) so a disabled
-      // Save can name its reason via aria-describedby.
+      // A disabled Save names its reason via aria-describedby.
       // One row (the library footer is flex-col-reverse with no gap, so bare
       // buttons touched on phones): the reason first, then the buttons, 12px
       // apart; on phones Save stacks over Cancel 8px apart, and from sm up the
       // reason takes the left and centres on the buttons' 40px line.
-      // A series edit adds the kept-fixed line above the reason (#285). Its
-      // status region is always mounted, empty until the count arrives, so
+      // A series edit adds the kept-fixed line (#285) and, while its fields share
+      // more than the series does, what stays private, above the reason. Their
+      // status regions are always mounted, empty until there is a line, so
       // while the notes column is empty it takes back the 12px the stacked
       // phone footer's gap would still give it.
-      footer={({ formId: dialogFormId, isPending: pending, close }) => (
+      footer={({ formId: sheetFormId, close }) => (
         <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
           {(isSeriesEdit || blockedReason !== null) && (
             <div
@@ -1230,14 +1359,14 @@ export function EventFormDialog({
               )}
             >
               {isSeriesEdit && (
-                <p
-                  id={keptFixedLineId}
-                  role="status"
-                  data-testid="kept-fixed-line"
-                  className="text-muted-foreground text-sm"
-                >
-                  {keptLine !== null && <span>{keptLine}</span>}
-                </p>
+                <div className="text-muted-foreground text-sm">
+                  <p id={keptFixedLineId} role="status" data-testid="kept-fixed-line">
+                    {keptLine !== null && <span>{keptLine}</span>}
+                  </p>
+                  <p id={staysPrivateLineId} role="status" data-testid="stays-private-line">
+                    {opensSeries && <span>{STAYS_PRIVATE_LINE}</span>}
+                  </p>
+                </div>
               )}
               {blockedReason !== null && (
                 <p id={blockedReasonId} className="text-muted-foreground text-sm">
@@ -1252,11 +1381,11 @@ export function EventFormDialog({
             </Button>
             <Button
               type="submit"
-              form={dialogFormId}
-              disabled={blockedReason !== null || pending}
+              form={sheetFormId}
+              disabled={blockedReason !== null || isPending}
               aria-describedby={footerNoteIds}
             >
-              {pending ? 'Saving…' : 'Save'}
+              {isPending ? 'Saving…' : 'Save'}
             </Button>
           </div>
         </div>
@@ -1405,6 +1534,7 @@ export function EventFormDialog({
               use24h={use24h}
               aria-invalid={timeError !== null || undefined}
               aria-describedby={timeDescribedBy}
+              invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
             />
             {nextDayHint}
             {timeError !== null && (
@@ -1555,10 +1685,27 @@ export function EventFormDialog({
             variants={ruleVariants}
             ruleDays={ruleDays}
             onChange={handleDayVariantsChange}
+            slots={ruleSlots}
             baseTitle={title}
-            baseStartMinutes={timeStringToMinutes(startTime)}
-            baseDurationMin={Math.max(MIN_DAY_LENGTH_MIN, typedLengthMinutes(startTime, endTime))}
+            baseStartMinutes={baseTimes.startMinutes}
+            baseDurationMin={baseTimes.durationMin}
             showTime={!allDay}
+            timeDisabled={fixed}
+            timeDescribedBy={fixed ? fixedHintId : undefined}
+            use24h={use24h}
+          />
+        )}
+
+        {timesShown && (
+          <SeriesTimesFields
+            slots={slots}
+            onChange={handleSlotsChange}
+            takenNumbers={seededSlots.map(({ slot }) => slot)}
+            ruleDays={ruleDays}
+            imported={isSeriesEdit && imported}
+            baseTitle={title}
+            baseStartMinutes={baseTimes.startMinutes}
+            baseDurationMin={baseTimes.durationMin}
             timeDisabled={fixed}
             timeDescribedBy={fixed ? fixedHintId : undefined}
             use24h={use24h}
@@ -1722,7 +1869,8 @@ export function EventFormDialog({
           <SaveAsTemplate onSave={onSaveAsTemplate} defaultName={initialValues?.title ?? ''} />
         )}
       </div>
-    </FormDialog>
+      {discardQuestion}
+    </FormSheet>
   )
 }
 

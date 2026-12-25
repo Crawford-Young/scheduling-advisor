@@ -1,5 +1,6 @@
 import { asSchema } from 'ai'
 import { z } from 'zod'
+import { buildHabitProposal } from '@/lib/chat/habit-proposal'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
 import type { TurnRefs } from '@/lib/chat/turn-refs'
@@ -136,12 +137,38 @@ function isSentTool(name: string): name is ChatToolName {
 }
 
 /**
- * Whether a recorded call's arguments pass the tool's own input schema: the
- * Zod schema where the tool has one, else (the display tools declare a bare
- * JSON schema with no validator) a structural check against that schema.
+ * For a tool whose card the app builds from the arguments: that build, input
+ * schema included. Null means the app refuses the call and draws no card.
+ */
+const CARD_BUILDERS: Partial<Record<string, (args: unknown) => object | null>> = {
+  proposeHabit: (args) => {
+    const parsed = CHAT_TOOL_DEFINITIONS.proposeHabit.inputSchema.safeParse(args)
+    if (!parsed.success) return null
+    const built = buildHabitProposal(parsed.data, false)
+    return built.ok ? built.proposal : null
+  },
+}
+
+/**
+ * The call with what its card shows laid over its arguments, so a case asserts
+ * on the card: a habit's sessions come in the order of their first days and its
+ * weekly target is filled in. A call no card is built from stays as sent.
+ */
+function asBuilt(call: RecordedToolCall): RecordedToolCall {
+  const built = CARD_BUILDERS[call.name]?.(call.args)
+  return built ? { ...call, args: { ...(call.args as object), ...built } } : call
+}
+
+/**
+ * Whether the app would take a recorded call's arguments: its card builder
+ * where the tool has one, else the tool's own Zod schema, else (the display
+ * tools declare a bare JSON schema with no validator) a structural check
+ * against that schema.
  */
 export async function toolArgsValid(call: RecordedToolCall): Promise<boolean> {
   if (!isSentTool(call.name)) return true
+  const build = CARD_BUILDERS[call.name]
+  if (build) return build(call.args) !== null
   const schema = asSchema<unknown>(CHAT_TOOL_DEFINITIONS[call.name].inputSchema)
   if (schema.validate) return (await schema.validate(call.args)).success
   return matchesJsonSchema((await schema.jsonSchema) as JsonSchemaNode, call.args)
@@ -340,7 +367,7 @@ export async function runDeterministicChecks(
           ],
     ),
     check('no-markup', [...new Set(shownText(response).flatMap(markupTags))]),
-    ...checkArgs(evalCase, calls, refused),
+    ...checkArgs(evalCase, calls.map(asBuilt), refused),
     ...checkNoOverlapWithFixed(evalCase, calls),
   ]
   return { pass: checks.every((result) => result.pass), outcome, refused, checks }

@@ -127,6 +127,7 @@ describe('LinkedHabits — the list', () => {
   it('says so when no habit is linked yet', () => {
     render(<LinkedHabits {...props({ links: [] })} />)
     expect(section()).toHaveTextContent('No habits linked yet.')
+    expect(screen.getByText('No habits linked yet.').previousElementSibling?.tagName).toBe('svg')
     expect(within(section()).queryByRole('list')).toBeNull()
   })
 
@@ -308,6 +309,13 @@ describe('LinkedHabits — linking', () => {
   it('says when every habit is already linked, with no form', () => {
     render(<LinkedHabits {...props({ linkable: [{ id: RUN, title: 'Run' }] })} />)
     expect(section()).toHaveTextContent('Every habit you have is linked.')
+    expect(screen.queryByRole('form', { name: 'Link a habit' })).toBeNull()
+  })
+
+  it('says only that none is linked once no habit is left', () => {
+    render(<LinkedHabits {...props({ links: [], linkable: [] })} />)
+    expect(section()).toHaveTextContent('No habits linked yet.')
+    expect(section()).not.toHaveTextContent('Every habit you have is linked.')
     expect(screen.queryByRole('form', { name: 'Link a habit' })).toBeNull()
   })
 

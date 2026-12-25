@@ -9,6 +9,8 @@ import {
   FAKE_GOOGLE_PORT,
   FAKE_MICROSOFT_API_ROOT,
   FAKE_MICROSOFT_PORT,
+  FAKE_STRIPE_PORT,
+  FAKE_STRIPE_ROOT,
   FAKE_UPSTASH_PORT,
   FEEDBACK_SERVER_ENV,
   FAKE_UPSTASH_URL,
@@ -39,6 +41,11 @@ const HELPER_SERVER_TIMEOUT_MS = 30000
 const FETCH_REDIRECT = fileURLToPath(
   new URL('./tests/e2e/support/neon-fetch-redirect.mjs', import.meta.url),
 )
+// In both modes: with no fake named it refuses every Stripe host.
+const STRIPE_REDIRECT = fileURLToPath(
+  new URL('./tests/e2e/support/stripe-redirect.mjs', import.meta.url),
+)
+const STRIPE_NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import="${STRIPE_REDIRECT}"`.trim()
 const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
   ? {
       DATABASE_URL: E2E_DATABASE_URL,
@@ -49,7 +56,8 @@ const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
       OUTLOOK_CLIENT_SECRET: FAKE_MICROSOFT_CLIENT.secret,
       E2E_NEON_ENDPOINT: NEON_E2E_ENDPOINT,
       E2E_NEON_SHIM_URL: NEON_SHIM_SQL_URL,
-      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import="${FETCH_REDIRECT}"`.trim(),
+      E2E_FAKE_STRIPE_ROOT: FAKE_STRIPE_ROOT,
+      NODE_OPTIONS: `${STRIPE_NODE_OPTIONS} --import="${FETCH_REDIRECT}"`,
       TZ: E2E_TIMEZONE,
       ...FEEDBACK_SERVER_ENV,
     }
@@ -89,6 +97,13 @@ const helperServers: WebServerConfig[] = SIGNED_IN_ENABLED
         reuseExistingServer: false,
         timeout: HELPER_SERVER_TIMEOUT_MS,
         env: { E2E_FAKE_MICROSOFT_PORT: String(FAKE_MICROSOFT_PORT) },
+      },
+      {
+        command: 'node tests/e2e/support/fake-stripe.mjs',
+        url: FAKE_STRIPE_ROOT,
+        reuseExistingServer: false,
+        timeout: HELPER_SERVER_TIMEOUT_MS,
+        env: { E2E_FAKE_STRIPE_PORT: String(FAKE_STRIPE_PORT) },
       },
     ]
   : []
@@ -146,7 +161,9 @@ export default defineConfig({
         NEXT_PUBLIC_VAPID_PUBLIC_KEY:
           process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? 'playwright-vapid-public',
         NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL ?? BASE_URL,
-        STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY ?? 'sk_test_playwright',
+        // Always the placeholder: Stripe is a local fake here.
+        STRIPE_SECRET_KEY: 'sk_test_playwright',
+        NODE_OPTIONS: STRIPE_NODE_OPTIONS,
         STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET ?? 'whsec_playwright',
         STRIPE_PRICE_ID_STARTER: process.env.STRIPE_PRICE_ID_STARTER ?? 'price_playwright_starter',
         STRIPE_PRICE_ID_GROWTH: process.env.STRIPE_PRICE_ID_GROWTH ?? 'price_playwright_growth',

@@ -1,4 +1,5 @@
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { test as base, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { axeViolations } from '../support/axe'

@@ -14,7 +14,7 @@ vi.mock('@/server/actions/day-ratings', () => ({
 }))
 
 const ZONE = 'America/New_York'
-const DISMISSED_TODAY = `${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-07`
+const DISMISSED_TODAY = `${CHECK_IN_PROMPT_DISMISSED_PREFIX}user-a:2026-12-07`
 const MINUTE_MS = 60_000
 /** A key the prompt does not own: clearing old dismissals must leave it be. */
 const UNRELATED_KEY = 'theme'
@@ -34,9 +34,11 @@ function prompt(
   checkedIn = false,
   rating: DayRating | null = null,
   note: string | null = null,
+  userId = 'user-a',
 ): React.JSX.Element {
   return (
     <CheckInPrompt
+      userId={userId}
       timeZone={ZONE}
       events={EVENTS}
       checkedIn={checkedIn}
@@ -221,13 +223,13 @@ describe('CheckInPrompt', () => {
   })
 
   it('shows again the next evening after a dismissal', () => {
-    window.localStorage.setItem(`${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-06`, '1')
+    window.localStorage.setItem(`${CHECK_IN_PROMPT_DISMISSED_PREFIX}user-a:2026-12-06`, '1')
     renderPrompt()
     expect(card()).toBeInTheDocument()
   })
 
   it('drops older days’ dismissals when it stores today’s', () => {
-    const yesterday = `${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-06`
+    const yesterday = `${CHECK_IN_PROMPT_DISMISSED_PREFIX}user-a:2026-12-06`
     window.localStorage.setItem(yesterday, '1')
     window.localStorage.setItem(UNRELATED_KEY, 'dark')
     renderPrompt()
@@ -277,6 +279,13 @@ describe('CheckInPrompt', () => {
     renderPrompt()
     expect(screen.getByRole('link', { name: 'Check in' })).toHaveClass('min-h-11')
     expect(dismissButton()).toHaveClass('size-11')
+  })
+
+  it('outlines the link, leaving the filled button to the calendar header', () => {
+    renderPrompt()
+    const link = screen.getByRole('link', { name: 'Check in' })
+    expect(link).toHaveClass('border', 'border-input', 'bg-background')
+    expect(link).not.toHaveClass('bg-primary')
   })
 
   it('stops its clock when it unmounts', () => {
@@ -584,5 +593,53 @@ describe('CheckInPrompt', () => {
         expect(await axe(container)).toHaveNoViolations()
       }
     })
+  })
+})
+
+describe('CheckInPrompt: two accounts in one browser', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date(EVENING))
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('does not hide the card from user B after user A dismissed it', () => {
+    const a = render(prompt())
+    fireEvent.click(dismissButton())
+    a.unmount()
+
+    render(prompt(false, null, null, 'user-b'))
+    expect(card()).not.toBeNull()
+  })
+
+  it("keeps user A's dismissal for today when user B dismisses too", () => {
+    const a = render(prompt())
+    fireEvent.click(dismissButton())
+    a.unmount()
+    const b = render(prompt(false, null, null, 'user-b'))
+    fireEvent.click(dismissButton())
+    b.unmount()
+
+    render(prompt())
+    expect(card()).toBeNull()
+  })
+})
+
+describe('CheckInPrompt — dismiss tooltip', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(EVENING))
+    window.localStorage.clear()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('says "Dismiss" on keyboard focus', () => {
+    renderPrompt()
+    act(() => dismissButton().focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Dismiss$/)
   })
 })

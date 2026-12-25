@@ -85,6 +85,13 @@ describe('toSeriesActionsRow', () => {
     expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT).dayVariants).toEqual([])
   })
 
+  // cybond-specs#58: the edit dialog's extra times are seeded from the stored list.
+  it("carries the series' extra times a day", () => {
+    const slots = [{ slot: 1, startMinutes: 1080, durationMin: 45 }]
+    expect(toSeriesActionsRow(seriesRowDb({ slots }), NO_IMPORT).slots).toEqual(slots)
+    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT).slots).toEqual([])
+  })
+
   it('keeps a series with no end date open-ended', () => {
     expect(toSeriesActionsRow(seriesRowDb({ until: null }), NO_IMPORT).until).toBeNull()
   })

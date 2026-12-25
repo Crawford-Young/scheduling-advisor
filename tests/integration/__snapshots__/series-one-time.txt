@@ -1,0 +1,407 @@
+seed 0, 2027-02-28T12:00:00.000Z, fixed
+  {"startMinutes":1080,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Morning friends false pending new to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed busy true pending row 0 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending new to send
+seed 1, 2027-02-28T12:00:00.000Z, done
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+  {"startMinutes":540,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+seed 2, 2027-02-28T12:00:00.000Z, checked in
+  {"startMinutes":1080} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Morning friends false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false pending row 0 to send
+    2027-03-01T18:00:00.000Z 2027-03-01T19:00:00.000Z #0 Morning busy false pending new to send
+    2027-03-03T18:00:00.000Z 2027-03-03T19:00:00.000Z #0 Morning busy false pending new to send
+seed 3, 2027-03-01T08:30:00.000Z, checked in
+  {"startMinutes":900} saved
+    2027-03-01T15:00:00.000Z 2027-03-01T15:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T15:00:00.000Z 2027-03-01T16:00:00.000Z #0 Morning busy false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false pending row 1 to send
+    2027-03-03T15:00:00.000Z 2027-03-03T16:00:00.000Z #0 Morning busy false pending new to send
+seed 4, 2027-03-01T08:30:00.000Z, checked in
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed friends false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed friends false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+seed 5, 2027-03-01T08:30:00.000Z, done
+  {"startMinutes":540,"weekdays":[3]} saved
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false completed row 1 to send
+seed 6, 2027-03-01T08:30:00.000Z, checked in
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+seed 7, 2027-03-01T08:30:00.000Z, private
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Morning busy false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning private false pending new to send
+  {"startMinutes":1140} saved
+    2027-03-01T19:00:00.000Z 2027-03-01T20:00:00.000Z #0 Morning busy false pending new to send
+    2027-03-03T19:00:00.000Z 2027-03-03T20:00:00.000Z #0 Morning private false pending new to send
+seed 8, 2027-03-01T08:30:00.000Z, fixed
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed busy true pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":1080} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed busy true pending row 0 sent
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending new to send
+seed 9, 2027-02-28T12:00:00.000Z, none
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Morning busy false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Renamed busy false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Renamed busy false pending new to send
+seed 10, 2027-02-28T12:00:00.000Z, done
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Morning busy false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false completed row 1 to send
+  {"startMinutes":600,"weekdays":[3]} saved
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false completed row 1 to send
+    2027-03-03T10:00:00.000Z 2027-03-03T11:00:00.000Z #0 Morning busy false pending new to send
+seed 11, 2027-03-01T12:00:00.000Z, moved
+  {"startMinutes":1140} saved
+    2027-03-01T19:00:00.000Z 2027-03-01T19:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T19:00:00.000Z 2027-03-03T19:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":600} saved
+    2027-03-03T10:00:00.000Z 2027-03-03T10:30:00.000Z #0 Morning friends false pending new to send
+seed 12, 2027-03-01T08:30:00.000Z, checked in
+  {"startMinutes":1080} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Morning friends false pending new to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Renamed friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending new to send
+seed 13, 2027-03-01T12:00:00.000Z, moved
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending row 1 to send
+seed 14, 2027-03-01T08:30:00.000Z, checked in
+  {"startMinutes":600,"weekdays":[3]} saved
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T10:00:00.000Z 2027-03-03T10:30:00.000Z #0 Morning friends false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false pending row 1 to send
+    2027-03-03T10:00:00.000Z 2027-03-03T11:00:00.000Z #0 Morning busy false pending new to send
+seed 15, 2027-03-01T12:00:00.000Z, checked in
+  {"startMinutes":600} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T10:00:00.000Z 2027-03-03T10:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":1260,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T21:00:00.000Z 2027-03-03T21:30:00.000Z #0 Morning friends false pending new to send
+seed 16, 2027-03-01T08:30:00.000Z, fixed
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed friends false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed busy true pending row 1 to send
+  {"startMinutes":1080,"weekdays":[1]} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Renamed friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed busy true pending row 1 to send
+seed 17, 2027-03-01T08:30:00.000Z, private
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed private false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":1080} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Renamed private false pending new to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending new to send
+seed 18, 2027-02-28T12:00:00.000Z, moved
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Morning busy false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Renamed busy false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Renamed busy false pending new to send
+seed 19, 2027-02-28T12:00:00.000Z, private
+  {"startMinutes":1260,"weekdays":[3]} saved
+    2027-03-03T21:00:00.000Z 2027-03-03T21:30:00.000Z #0 Morning private false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-03T21:00:00.000Z 2027-03-03T22:00:00.000Z #0 Morning private false pending new to send
+seed 20, 2027-03-01T12:00:00.000Z, fixed
+  {"startMinutes":1080,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 to send
+  {"startMinutes":540} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 to send
+seed 21, 2027-02-28T12:00:00.000Z, moved
+  {"startMinutes":1080} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":1140} saved
+    2027-03-01T19:00:00.000Z 2027-03-01T19:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T19:00:00.000Z 2027-03-03T19:30:00.000Z #0 Morning friends false pending new to send
+seed 22, 2027-02-28T12:00:00.000Z, none
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T10:00:00.000Z 2027-03-01T10:30:00.000Z #0 Renamed friends false pending new to send
+seed 23, 2027-03-01T12:00:00.000Z, checked in
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false pending row 1 to send
+  {"startMinutes":540,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false pending row 1 to send
+seed 24, 2027-03-01T12:00:00.000Z, done
+  {"startMinutes":540} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+seed 25, 2027-03-01T08:30:00.000Z, done
+  {"startMinutes":1140} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-01T19:00:00.000Z 2027-03-01T19:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T19:00:00.000Z 2027-03-03T19:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-01T10:00:00.000Z 2027-03-01T10:30:00.000Z #0 Morning friends false pending new to send
+seed 26, 2027-03-01T08:30:00.000Z, fixed
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 sent
+  {"startMinutes":600} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 sent
+seed 27, 2027-03-01T08:30:00.000Z, moved
+  {"startMinutes":540,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T10:00:00.000Z 2027-03-01T10:30:00.000Z #0 Morning friends false pending new to send
+seed 28, 2027-02-28T12:00:00.000Z, checked in
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T10:00:00.000Z 2027-03-01T10:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T10:00:00.000Z 2027-03-01T10:30:00.000Z #0 Renamed friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T10:00:00.000Z 2027-03-03T10:30:00.000Z #0 Renamed friends false pending new to send
+seed 29, 2027-03-01T12:00:00.000Z, private
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+  {"startMinutes":900,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+seed 30, 2027-03-01T08:30:00.000Z, fixed
+  {"startMinutes":600} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 sent
+    2027-03-03T10:00:00.000Z 2027-03-03T10:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":1140,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 sent
+seed 31, 2027-02-28T12:00:00.000Z, private
+  {"startMinutes":600,"weekdays":[1]} saved
+    2027-03-01T10:00:00.000Z 2027-03-01T10:30:00.000Z #0 Morning private false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T10:00:00.000Z 2027-03-01T11:00:00.000Z #0 Morning private false pending new to send
+seed 32, 2027-02-28T12:00:00.000Z, private
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed private false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed private false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+seed 33, 2027-02-28T12:00:00.000Z, done
+  {"startMinutes":900,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-01T15:00:00.000Z 2027-03-01T15:30:00.000Z #0 Renamed friends false pending new to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Renamed friends false pending new to send
+seed 34, 2027-02-28T12:00:00.000Z, private
+  {"startMinutes":1140,"weekdays":[1]} saved
+    2027-03-01T19:00:00.000Z 2027-03-01T19:30:00.000Z #0 Morning private false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T19:00:00.000Z 2027-03-01T20:00:00.000Z #0 Morning private false pending new to send
+seed 35, 2027-03-01T08:30:00.000Z, private
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Morning private false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Morning private false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+seed 36, 2027-02-28T12:00:00.000Z, done
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":1080,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending new to send
+seed 37, 2027-02-28T12:00:00.000Z, moved
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T15:00:00.000Z 2027-03-01T15:30:00.000Z #0 Renamed friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":1080,"weekdays":[1]} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Renamed friends false pending new to send
+seed 38, 2027-03-01T08:30:00.000Z, done
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T10:00:00.000Z #0 Morning busy false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false completed row 1 to send
+  {"startMinutes":1080} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T19:00:00.000Z #0 Morning busy false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false completed row 1 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T19:00:00.000Z #0 Morning busy false pending new to send
+seed 39, 2027-03-01T12:00:00.000Z, done
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T10:00:00.000Z #0 Morning busy false pending new to send
+seed 40, 2027-03-01T08:30:00.000Z, moved
+  {"startMinutes":1080,"weekdays":[3]} saved
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":900} saved
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+seed 41, 2027-03-01T08:30:00.000Z, moved
+  {"startMinutes":1080,"weekdays":[1]} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":1080,"weekdays":[1]} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Morning friends false pending new to send
+seed 42, 2027-03-01T12:00:00.000Z, none
+  {"startMinutes":1080} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Morning friends false pending new to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T18:00:00.000Z 2027-03-03T18:30:00.000Z #0 Renamed friends false pending new to send
+seed 43, 2027-03-01T12:00:00.000Z, checked in
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false pending row 1 to send
+  {"startMinutes":900,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy false pending row 1 to send
+    2027-03-03T15:00:00.000Z 2027-03-03T16:00:00.000Z #0 Morning busy false pending new to send
+seed 44, 2027-03-01T12:00:00.000Z, checked in
+  {"startMinutes":900} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":1260,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+seed 45, 2027-03-01T08:30:00.000Z, done
+  {"startMinutes":1080,"weekdays":[1]} saved
+    2027-03-01T18:00:00.000Z 2027-03-01T18:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+  {"startMinutes":1260} saved
+    2027-03-01T21:00:00.000Z 2027-03-01T21:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+seed 46, 2027-03-01T08:30:00.000Z, done
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":900} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-01T15:00:00.000Z 2027-03-01T15:30:00.000Z #0 Renamed friends false pending new to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Renamed friends false pending new to send
+seed 47, 2027-03-01T08:30:00.000Z, private
+  {"startMinutes":900,"weekdays":[3]} saved
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":900} saved
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+seed 48, 2027-03-01T08:30:00.000Z, checked in
+  {"startMinutes":1260,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+    2027-03-01T21:00:00.000Z 2027-03-01T21:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":540} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 to send
+seed 49, 2027-02-28T12:00:00.000Z, fixed
+  {"startMinutes":1260} saved
+    2027-03-01T21:00:00.000Z 2027-03-01T21:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning busy true pending row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T21:00:00.000Z 2027-03-01T21:30:00.000Z #0 Renamed friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed busy true pending row 1 to send
+seed 50, 2027-03-01T08:30:00.000Z, done
+  {"startMinutes":900} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-01T15:00:00.000Z 2027-03-01T15:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":540,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending new to send
+seed 51, 2027-02-28T12:00:00.000Z, none
+  {"startMinutes":900} saved
+    2027-03-01T15:00:00.000Z 2027-03-01T15:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T15:00:00.000Z 2027-03-03T15:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":540} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending new to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending new to send
+seed 52, 2027-03-01T08:30:00.000Z, done
+  {"startMinutes":540} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed friends false pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+seed 53, 2027-03-01T12:00:00.000Z, done
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning friends false completed row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+seed 54, 2027-03-01T08:30:00.000Z, fixed
+  {"startMinutes":540,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending new to send
+  {"startMinutes":1260,"weekdays":[3]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 sent
+    2027-03-03T21:00:00.000Z 2027-03-03T21:30:00.000Z #0 Morning friends false pending new to send
+seed 55, 2027-03-01T08:30:00.000Z, fixed
+  {"startMinutes":540} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Morning busy true pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false pending row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed busy true pending row 0 sent
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+seed 56, 2027-02-28T12:00:00.000Z, private
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed private false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":1260} saved
+    2027-03-01T21:00:00.000Z 2027-03-01T21:30:00.000Z #0 Renamed private false pending new to send
+    2027-03-03T21:00:00.000Z 2027-03-03T21:30:00.000Z #0 Renamed friends false pending new to send
+seed 57, 2027-02-28T12:00:00.000Z, fixed
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed busy true pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Renamed friends false pending row 1 to send
+  {"startMinutes":1260,"weekdays":[1]} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed busy true pending row 0 to send
+seed 58, 2027-02-28T12:00:00.000Z, moved
+  {"startMinutes":1260,"weekdays":[3]} saved
+    2027-03-03T21:00:00.000Z 2027-03-03T21:30:00.000Z #0 Morning friends false pending new to send
+  {"durationMin":60,"visibility":"busy"} saved
+    2027-03-03T21:00:00.000Z 2027-03-03T22:00:00.000Z #0 Morning busy false pending new to send
+seed 59, 2027-02-28T12:00:00.000Z, done
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send
+  {"weekdays":[1,3],"title":"Renamed"} saved
+    2027-03-01T09:00:00.000Z 2027-03-01T09:30:00.000Z #0 Renamed friends false pending row 0 to send
+    2027-03-03T09:00:00.000Z 2027-03-03T09:30:00.000Z #0 Morning friends false completed row 1 to send

@@ -38,6 +38,7 @@ const naming = (pattern: RegExp): string[] =>
 /** Asks `calendar-provider.ts` or `calendarOf` whose calendar it has. */
 const BY_PROVIDER: readonly string[] = [
   'src/server/google-import/manage.ts',
+  'src/server/google-import/stop.ts',
   'src/server/google-import/sync.ts',
 ]
 /** Means the same for every provider: one calendar by its stored id, or all of a person's. */
@@ -45,6 +46,7 @@ const EVERY_PROVIDER: readonly string[] = [
   'src/db/schema.ts',
   'src/server/google-import/collapse.ts',
   'src/server/google-import/links.ts',
+  'src/server/google-import/released-starts.ts',
   'src/server/google-import/runs.ts',
   'src/server/google-import/skip-slots.ts',
 ]

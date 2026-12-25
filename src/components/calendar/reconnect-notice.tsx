@@ -6,14 +6,15 @@ interface ReconnectNoticeProps {
   readonly provider: CalendarProvider
 }
 
-/** A connected calendar stopped working for this person (cybond-specs#63): a row of its own over the calendar until they act. */
+/** Cybond lost or dropped this person's grant for a calendar (cybond-specs#63): a row of its own over the calendar until they act. */
 export function ReconnectNotice({ provider }: ReconnectNoticeProps): React.JSX.Element {
   return (
     <div className="mb-4 flex">
       <p className="text-muted-foreground flex items-start gap-2 text-sm">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span>
-          {PROVIDER_NAMES[provider]} Calendar stopped working. Reconnect it in{' '}
+          Cybond no longer has access to {PROVIDER_NAMES[provider]} Calendar. Reconnect or
+          disconnect it in{' '}
           <Link
             href="/settings?from=calendar#integrations"
             className="text-foreground font-medium underline underline-offset-4"

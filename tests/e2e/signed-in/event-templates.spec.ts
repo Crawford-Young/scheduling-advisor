@@ -1,13 +1,16 @@
-import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
+import { test, expect } from '../support/test'
 import { ALL_DAY_TEMPLATE_DURATION_MINUTES } from '@/lib/event-templates'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { axeViolations } from '../support/axe'
+import { backGuardGone } from '../support/back-guard'
 import {
   createSession,
   deleteSession,
   deleteUser,
   eventsWithDetailsOf,
+  seedGear,
   seedGoalsUser,
   seedTemplates,
   seedTemplateSourceEvent,
@@ -53,8 +56,8 @@ const UNSAVED_TITLE = 'Not saved yet'
 const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
 const ALL_DAY_TEMPLATE_NAME = 'Leg day, all day'
-const EMPTY_TITLE = 'No templates yet'
-const EMPTY_HINT = 'Choose New template, or Save as template on an event.'
+const EMPTY_TITLE = 'No templates yet.'
+const EMPTY_HINT = 'Choose New template or Browse templates, or Save as template on an event.'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 // The template the Templates page test makes, then edits.
 const MADE_NAME = 'Evening stretch'
@@ -68,6 +71,21 @@ const EDITED_LENGTH = 35
 const EDITED_COLOR = 'violet'
 const EDITED_ITEM = 'Shoulders'
 const EDITED_NOTE = 'Slow breaths between holds'
+// Gear: one item listed, one a template needs that is not.
+const OWNED_GEAR = 'Yoga mat'
+const MISSING_GEAR = 'Bench'
+const GEAR_MARKER = `Needs: ${MISSING_GEAR}`
+const MIN_TARGET_PX = 44
+// The official template the Browse tests use (src/lib/official-templates.ts).
+const OFFICIAL_NAME = 'Dumbbell full body'
+const OFFICIAL_TITLE = 'Full-body strength'
+const OFFICIAL_USE_PATH = '/calendar?template=dumbbell-full-body'
+const OFFICIAL_CHECKLIST = 'Circuit'
+const OFFICIAL_ITEM = 'Goblet squat, 3 × 10'
+const OFFICIAL_MARKER = 'Needs: Dumbbells'
+const OFFICIAL_LENGTH = 45
+const UNBROKEN_NAME = 'W'.repeat(60)
+const UNBROKEN_PLAIN_NAME = 'M'.repeat(60)
 const NOTE_TEXT = 'Warm up for ten minutes'
 const CHECKLIST_LABEL = 'Kit'
 const CHECKLIST_ITEMS = ['Water', 'Towel'] as const
@@ -208,6 +226,19 @@ async function openTemplatesPage(page: Page): Promise<Locator> {
   return main
 }
 
+async function openBrowsePage(page: Page): Promise<Locator> {
+  await page.goto('/templates/browse')
+  const main = page.getByRole('main')
+  await expect(main.getByRole('heading', { level: 1, name: 'Browse templates' })).toBeVisible()
+  await settle(page)
+  return main
+}
+
+async function openPreview(page: Page): Promise<Locator> {
+  const trigger = page.getByRole('main').getByRole('button', { name: `Preview ${OFFICIAL_NAME}` })
+  return openTemplateDialog(page, trigger, OFFICIAL_NAME)
+}
+
 /** Opens a template dialog by pressing `trigger`, retried: a press before hydration is lost. */
 async function openTemplateDialog(page: Page, trigger: Locator, title: string): Promise<Locator> {
   const dialog = page.getByRole('dialog', { name: title })
@@ -246,6 +277,14 @@ async function expectTime(
     'aria-valuenow',
     String(minute),
   )
+}
+
+async function expectTapTarget(control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded()
+  const box = await control.boundingBox()
+  if (box === null) throw new Error('The control has no box')
+  expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX)
+  expect(box.width).toBeGreaterThanOrEqual(MIN_TARGET_PX)
 }
 
 async function expectNoAxeViolations(page: Page): Promise<void> {
@@ -318,6 +357,7 @@ test.describe('at 1280px', () => {
 
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await backGuardGone(page)
     await expect.poll(async () => (await eventsWithDetailsOf(me())).length).toBe(2)
     const made = (await eventsWithDetailsOf(me())).find((event) => event.id !== sourceId)
     if (made === undefined) throw new Error('The new event was not stored')
@@ -421,6 +461,7 @@ test.describe('at 1280px', () => {
     await expect(dialog.getByRole('textbox', { name: 'Note 1 text' })).toHaveValue(NOTE_TEXT)
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await backGuardGone(page)
     await expect.poll(async () => (await eventsWithDetailsOf(me())).length).toBe(2)
     const made = (await eventsWithDetailsOf(me())).find((event) => event.id !== sourceId)
     if (made === undefined) throw new Error('The new event was not stored')
@@ -572,6 +613,95 @@ test.describe('at 1280px', () => {
   })
 })
 
+test.describe('gear a template needs, at 375px', () => {
+  test.use({ viewport: PHONE_VIEWPORT })
+
+  test('is set in the dialog, and marks the row and the menu item with what is missing', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+    await seedSourceEvent()
+    await seedGear(me(), [{ name: OWNED_GEAR }])
+    await seedTemplates(me(), [
+      {
+        name: TEMPLATE_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+      },
+      {
+        name: UNBROKEN_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+        needs: [MISSING_GEAR],
+      },
+      {
+        name: UNBROKEN_PLAIN_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+      },
+    ])
+    const main = await openTemplatesPage(page)
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(1)
+
+    const editButton = main.getByRole('button', { name: `Edit ${TEMPLATE_NAME}` })
+    const dialog = await openTemplateDialog(page, editButton, 'Edit template')
+    const owned = dialog.getByRole('button', { name: OWNED_GEAR })
+    await owned.click()
+    await expect(owned).toHaveAttribute('aria-pressed', 'true')
+    const typed = dialog.getByRole('textbox', { name: 'Gear needed' })
+    await typed.fill(MISSING_GEAR)
+    // A held Enter: the second press is the key's repeat, which must not save the dialog.
+    await page.keyboard.down('Enter')
+    await expect(typed).toHaveValue('')
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await expect(dialog.getByRole('status')).toHaveText(`Added ${MISSING_GEAR}`)
+    const added = dialog.getByRole('button', { name: MISSING_GEAR })
+    await expect(added).toHaveAttribute('aria-pressed', 'true')
+    for (const control of [added, owned, typed, dialog.getByRole('button', { name: 'Add gear' })]) {
+      await expectTapTarget(control)
+    }
+    await expectNoAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Save template' }).click()
+    await expect(dialog).toBeHidden()
+
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(2)
+    await expect
+      .poll(async () => (await templatesOf(me())).find(({ name }) => name === TEMPLATE_NAME)?.needs)
+      .toEqual([OWNED_GEAR, MISSING_GEAR])
+    await page.reload()
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(2)
+
+    await openSourceDay(page)
+    const menu = await openTemplateMenu(page, await openEditDialog(page))
+    const item = menu.getByRole('menuitem', { name: `${TEMPLATE_NAME} ${GEAR_MARKER}` })
+    await expect(item).toBeVisible()
+    await expect(item).toBeEnabled()
+    // A long name with no break in it wraps inside the item, marked or not.
+    for (const name of [`${UNBROKEN_NAME} ${GEAR_MARKER}`, UNBROKEN_PLAIN_NAME]) {
+      const long = menu.getByRole('menuitem', { name, exact: true })
+      await expect(long).toBeVisible()
+      const overflow = await long.evaluate((element) =>
+        Math.max(
+          ...[element, ...element.querySelectorAll('*')].map(
+            (node) => node.scrollWidth - node.clientWidth,
+          ),
+        ),
+      )
+      expect(overflow).toBeLessThanOrEqual(0)
+    }
+  })
+})
+
 for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
   test.describe(`at ${viewport.width}px`, () => {
     test.use({ viewport })
@@ -582,6 +712,8 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
       }) => {
         test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
         await seedSourceEvent()
+        // One item listed, another needed: both screens show the marker in the sweep.
+        await seedGear(me(), [{ name: OWNED_GEAR }])
         await seedTemplates(me(), [
           {
             name: TEMPLATE_NAME,
@@ -590,6 +722,7 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
             allDay: false,
             color: 'green',
             details: SOURCE_DETAILS,
+            needs: [MISSING_GEAR],
           },
         ])
         await setTheme(page, theme)
@@ -610,6 +743,167 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
         // The rename field too, since it replaces the row.
         await section.getByRole('button', { name: `Rename ${TEMPLATE_NAME}` }).click()
         await expect(section.getByRole('textbox', { name: 'Template name' })).toBeFocused()
+        await expectNoAxeViolations(page)
+      })
+    }
+  })
+}
+
+for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
+  test.describe(`Browse templates at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    test('is reached from an empty Templates page, searched, previewed, and saves a copy', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+      const main = await openTemplatesPage(page)
+      await expect(main.getByText(EMPTY_HINT)).toBeVisible()
+      const browse = main.getByRole('link', { name: 'Browse templates' })
+      await expectTapTarget(browse)
+      await expectTapTarget(main.getByRole('button', { name: 'New template' }))
+      await browse.click()
+      await expect(page).toHaveURL('/templates/browse')
+      await expect(main.getByRole('heading', { level: 1, name: 'Browse templates' })).toBeVisible()
+      await settle(page)
+      // The sidebar keeps Templates lit on its child page.
+      if (viewport === DESKTOP_VIEWPORT) {
+        await expect(
+          page.locator(SIDEBAR).getByRole('link', { name: 'Templates' }),
+        ).toHaveAttribute('aria-current', 'page')
+      }
+
+      const search = main.getByRole('searchbox', { name: 'Search templates' })
+      await expectTapTarget(search)
+      // Retried: a fill before hydration filters nothing.
+      await expect(async () => {
+        await search.fill('')
+        await search.fill('goblet')
+        await expect(main.getByRole('listitem')).toHaveCount(1, { timeout: 2_000 })
+      }).toPass()
+      await expect(main.getByText(OFFICIAL_NAME, { exact: true })).toBeVisible()
+      await search.fill('nothing like this')
+      await expect(main.getByRole('status').filter({ hasText: 'No templates found' })).toBeVisible()
+      await search.fill('')
+
+      const preview = await openPreview(page)
+      await expect(preview.getByText(`${OFFICIAL_TITLE} · ${OFFICIAL_LENGTH} min`)).toBeVisible()
+      await expect(
+        preview.getByRole('list', { name: OFFICIAL_CHECKLIST }).getByText(OFFICIAL_ITEM),
+      ).toBeVisible()
+      await expectTapTarget(preview.getByRole('link', { name: 'Use' }))
+      const save = preview.getByRole('button', { name: 'Save to my templates' })
+      await expectTapTarget(save)
+      await save.click()
+      await expect(preview.getByRole('status')).toHaveText('Saved to your templates.')
+      const close = preview.getByRole('button', { name: 'Close' })
+      await expectTapTarget(close)
+      await close.click()
+      await expect(main.getByRole('button', { name: `Preview ${OFFICIAL_NAME}` })).toBeFocused()
+
+      await main.getByRole('link', { name: 'Templates', exact: true }).click()
+      await expect(page).toHaveURL('/templates')
+      await expect(main.getByRole('button', { name: `Edit ${OFFICIAL_NAME}` })).toBeVisible()
+      const saved = await templatesOf(me())
+      expect(saved.map((row) => row.name)).toEqual([OFFICIAL_NAME])
+    })
+
+    test('Use opens the filled-in form once, writes nothing, and closing it focuses Add', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+      await openBrowsePage(page)
+      const form = page.getByRole('dialog', { name: 'New event' })
+      const add = page.getByRole('button', { name: 'Add', exact: true })
+      const use = async (): Promise<void> => {
+        await (await openPreview(page)).getByRole('link', { name: 'Use' }).click()
+        await expect(form).toBeVisible()
+        await expect(page).toHaveURL('/calendar')
+      }
+
+      await use()
+      // Whatever the page still loads or refreshes, the form stays open and filled.
+      await settle(page)
+      await expect(form.getByRole('textbox', { name: 'Title' })).toHaveValue(OFFICIAL_TITLE)
+      await expect(form.getByRole('textbox', { name: 'Checklist 1 label' })).toHaveValue(
+        OFFICIAL_CHECKLIST,
+      )
+      await page.keyboard.press('Escape')
+      await expect(form).toBeHidden()
+      await expect(add).toBeFocused()
+      // The form's own history entries go a moment after it (src/lib/back-guard.ts).
+      await backGuardGone(page)
+
+      await page.reload()
+      await settle(page)
+      await expect(add).toBeVisible()
+      await expect(form).toBeHidden()
+
+      // Back to Browse, use it again, then Back and Forward: Forward finds no param.
+      await page.goBack()
+      await expect(page).toHaveURL('/templates/browse')
+      await settle(page)
+      await use()
+      await form.getByRole('button', { name: 'Cancel' }).click()
+      await expect(add).toBeFocused()
+      // The form's own history entries go a moment after it (src/lib/back-guard.ts).
+      await backGuardGone(page)
+      await page.goBack()
+      await expect(page).toHaveURL('/templates/browse')
+      await page.goForward()
+      await expect(page).toHaveURL('/calendar')
+      await settle(page)
+      await expect(add).toBeVisible()
+      await expect(form).toBeHidden()
+      expect(await eventsWithDetailsOf(me())).toEqual([])
+    })
+
+    test('a saved Use keeps the other params, makes the event and focuses Add', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+      await page.goto(`${OFFICIAL_USE_PATH}&view=day`)
+      const form = page.getByRole('dialog', { name: 'New event' })
+      await expect(form).toBeVisible()
+      await expect(page).toHaveURL('/calendar?view=day')
+      await settle(page)
+      await form.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(form).toBeHidden()
+      await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeFocused()
+      await expect
+        .poll(async () => (await eventsWithDetailsOf(me())).map((event) => event.title))
+        .toEqual([OFFICIAL_TITLE])
+      const [event] = await eventsWithDetailsOf(me())
+      expect(Number(event?.endAt) - Number(event?.startAt)).toBe(OFFICIAL_LENGTH * MINUTE_MS)
+    })
+
+    test('marks missing gear only for a person who lists gear', async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const main = await openBrowsePage(page)
+      await expect(main.getByText(OFFICIAL_NAME, { exact: true })).toBeVisible()
+      await expect(main.getByText(/^Needs:/)).toHaveCount(0)
+      await seedGear(me(), [{ name: OWNED_GEAR }])
+      await page.reload()
+      await expect(main.getByText(/^Needs:/)).toHaveCount(2)
+      await settle(page)
+      await expect((await openPreview(page)).getByText(OFFICIAL_MARKER)).toBeVisible()
+    })
+
+    for (const theme of THEMES) {
+      test(`the list, the preview and the empty search have no WCAG AA axe violations in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await seedGear(me(), [{ name: OWNED_GEAR }])
+        await setTheme(page, theme)
+        const main = await openBrowsePage(page)
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+        await expectNoAxeViolations(page)
+        await openPreview(page)
+        await expectNoAxeViolations(page)
+        await page.keyboard.press('Escape')
+        await main.getByRole('searchbox').fill('nothing like this')
+        await expect(main.getByText('No templates found')).toBeVisible()
         await expectNoAxeViolations(page)
       })
     }

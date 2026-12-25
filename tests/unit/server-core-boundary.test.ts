@@ -1575,6 +1575,45 @@ describe('the fixed rule in the chat event writes', () => {
   })
 })
 
+// Session progression takes the caller's userId, like the core: saveCheckIn
+// hands it the id auth() gave, so it must never be an endpoint or be bundled.
+describe('the session progression module', () => {
+  const PROGRESSION = path.join(SRC, 'server', 'session-progression.ts')
+
+  it('is plain: no directive, no session read', () => {
+    const source = read(PROGRESSION)
+    expect(hasDirective(source, 'use server')).toBe(false)
+    expect(hasDirective(source, 'use client')).toBe(false)
+    expect(importsOf(PROGRESSION).filter((s) => SESSION_OR_GOOGLE.test(s))).toEqual([])
+  })
+
+  it('no client module reaches it through value imports', () => {
+    expect(existsSync(PROGRESSION)).toBe(true)
+    const offending = clientFiles.filter((file) => walkFrom(file).bundled.has(PROGRESSION))
+    expect(offending.map(relative)).toEqual([])
+  })
+})
+
+// The check-in's lock and series read take the caller's userId, like the core:
+// both saves hand them an id already verified, so the module must never be an
+// endpoint or be bundled.
+describe('the check-in writes module', () => {
+  const CHECK_IN_WRITES = path.join(SRC, 'server', 'check-in-writes.ts')
+
+  it('is plain: no directive, no session read', () => {
+    const source = read(CHECK_IN_WRITES)
+    expect(hasDirective(source, 'use server')).toBe(false)
+    expect(hasDirective(source, 'use client')).toBe(false)
+    expect(importsOf(CHECK_IN_WRITES).filter((s) => SESSION_OR_GOOGLE.test(s))).toEqual([])
+  })
+
+  it('no client module reaches it through value imports', () => {
+    expect(existsSync(CHECK_IN_WRITES)).toBe(true)
+    const offending = clientFiles.filter((file) => walkFrom(file).bundled.has(CHECK_IN_WRITES))
+    expect(offending.map(relative)).toEqual([])
+  })
+})
+
 // The check-in rules (docs/agents/mcp-core.md): an MCP tool has no person at
 // the screen, so its check-in save must pass `{ unattended: true }`, which
 // holds the save to the check-in window and keeps a `didnt` off a fixed event

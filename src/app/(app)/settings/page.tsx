@@ -10,6 +10,7 @@ import type { CalendarConnectionState } from './calendar-connection-row'
 import { IntegrationsSection } from './integrations-section'
 import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
+import { DeleteAccountSection } from './delete-account-section'
 import { SettingsSection } from './settings-section'
 import { ScrollToHash } from '@/components/common/scroll-to-hash'
 import { BackLink } from '@/components/layout/back-link'
@@ -29,6 +30,7 @@ import {
 import { getOutlookConnection } from '@/server/queries/outlook-connection'
 import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
+import { getTokenBalance } from '@/server/queries/tokens'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
 import {
@@ -49,7 +51,11 @@ import {
 export const maxDuration = 60
 
 interface SettingsPageProps {
-  readonly searchParams: Promise<{ from?: string | string[]; connect?: string | string[] }>
+  readonly searchParams: Promise<{
+    from?: string | string[]
+    connect?: string | string[]
+    left?: string | string[]
+  }>
 }
 
 interface ImportState extends CalendarConnectionState {
@@ -95,10 +101,13 @@ export default async function SettingsPage({
     // Null while Outlook is not offered: the page then names it nowhere.
     outlookStatus === null ? null : importState(session.user.id, 'outlook', outlookStatus),
   ])
-  const [connections, timeZone] = await Promise.all([
+  const [connections, timeZone, credits] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
+    getTokenBalance(session.user.id),
   ])
+  const plan = user?.plan ?? null
+  const hasStripeCustomer = Boolean(user?.stripeCustomerId)
   // The stored zone the MCP reads (#362), not the browser's `tz` cookie.
   const storedTimeZone = settingsTimeZone(user?.timezone)
 
@@ -149,7 +158,9 @@ export default async function SettingsPage({
           </SettingsSection>
           <IntegrationsSection
             status={google.status}
-            notice={connectNotice(params.connect, { outlookOffered: outlook !== null })}
+            notice={connectNotice(params.connect, params.left, {
+              outlookOffered: outlook !== null,
+            })}
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
             hasImportedCalendars={google.hasImportedCalendars}
@@ -179,6 +190,22 @@ export default async function SettingsPage({
             connections={connections}
             timeZone={timeZone}
             use24h={prefs?.use24h ?? false}
+          />
+          <DeleteAccountSection
+            username={user?.username ?? null}
+            // A comped plan was given, so there is no subscription behind it.
+            subscription={
+              plan !== null && plan !== 'comped'
+                ? 'active'
+                : hasStripeCustomer
+                  ? 'possible'
+                  : 'none'
+            }
+            credits={credits}
+            // Deleting asks Google nothing, so imported events and the ones Cybond
+            // added are still there. Also said to someone whose connection ended
+            // with a calendar still picked for import.
+            googleCalendarLinked={googleConnected || (google.importWithoutConnection ?? false)}
           />
         </SettingsForm>
       </div>

@@ -60,8 +60,9 @@ async function liveToken(
   now: Date,
 ): Promise<LiveToken | null> {
   const connection = await getConnection(userId, 'outlook')
-  if (!connection?.refreshToken) throw new CalendarNotConnectedError()
-  const read: ReadConnection = { id: connection.id, refreshToken: connection.refreshToken }
+  if (!connection?.id || !connection.refreshToken) throw new CalendarNotConnectedError()
+  const { id, providerAccountId, refreshToken } = connection
+  const read = { id, userId, providerAccountId, refreshToken }
   let stored: StoredTokens
   try {
     stored = tokensOf(connection, read, now)

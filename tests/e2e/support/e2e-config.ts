@@ -28,7 +28,8 @@ export const SIGNED_IN_SKIP_REASON =
 const DEFAULT_NEON_SHIM_PORT = 4600
 const DEFAULT_FAKE_UPSTASH_PORT = 4601
 const DEFAULT_FAKE_GOOGLE_PORT = 4602
-const DEFAULT_FAKE_MICROSOFT_PORT = 4603
+const DEFAULT_FAKE_MICROSOFT_PORT = 4604
+const DEFAULT_FAKE_STRIPE_PORT = 4603
 
 export const NEON_SHIM_PORT = Number(process.env.E2E_NEON_SHIM_PORT ?? DEFAULT_NEON_SHIM_PORT)
 export const FAKE_UPSTASH_PORT = Number(
@@ -54,6 +55,11 @@ export const FAKE_MICROSOFT_PORT = Number(
  * turns Outlook on in the signed-in dev server.
  */
 export const FAKE_MICROSOFT_API_ROOT = `http://127.0.0.1:${FAKE_MICROSOFT_PORT}/`
+
+export const FAKE_STRIPE_PORT = Number(process.env.E2E_FAKE_STRIPE_PORT ?? DEFAULT_FAKE_STRIPE_PORT)
+
+/** The fake Stripe API (support/fake-stripe.mjs), which stripe-redirect.mjs sends the app to. */
+export const FAKE_STRIPE_ROOT = `http://127.0.0.1:${FAKE_STRIPE_PORT}/`
 
 /** Where the local Neon `/sql` shim listens (plain HTTP, loopback only). */
 export const NEON_SHIM_SQL_URL = `http://127.0.0.1:${NEON_SHIM_PORT}/sql`

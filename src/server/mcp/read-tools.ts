@@ -253,7 +253,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
     ...READ_TOOL,
     name: 'list_series',
     title: 'List series',
-    description: `Lists the person's series (events that repeat), each with its pattern in words, whether it is tracked as a habit, how many of its events are on the calendar (occurrenceCount), the start of the next one now or later (nextOccurrence, null when none), the series merged into it (mergedFrom) and its per-weekday variants (weekday 0 is Sunday; time is the local start, HH:MM). A series merged into another is listed only in that one's mergedFrom. In a stable order with no meaning. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
+    description: `Lists the person's series (events that repeat), each with its pattern in words, whether it is tracked as a habit, how many of its events are on the calendar (occurrenceCount), the start of the next one now or later (nextOccurrence, null when none), the series merged into it (mergedFrom) its times of the day (slots; slot 0 is the series' own, title null means the series' name, weekdays null means every day of the pattern) and its per-weekday variants, each changing the slot it names (weekday 0 is Sunday; time is the local start, HH:MM). A series merged into another is listed only in that one's mergedFrom. In a stable order with no meaning. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
     inputSchema: z.strictObject({ limit: limitInput, cursor: cursorInput }),
     outputSchema: z.strictObject({
@@ -266,9 +266,19 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
           nextOccurrence: z.string().nullable(),
           occurrenceCount: z.number(),
           mergedFrom: z.array(z.strictObject({ id: z.string(), name: z.string() })),
+          slots: z.array(
+            z.strictObject({
+              slot: z.number(),
+              title: z.string().nullable(),
+              time: z.string(),
+              durationMin: z.number(),
+              weekdays: z.array(z.number()).nullable(),
+            }),
+          ),
           variants: z.array(
             z.strictObject({
               weekday: z.number(),
+              slot: z.number(),
               title: z.string().nullable(),
               time: z.string().nullable(),
             }),

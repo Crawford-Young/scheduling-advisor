@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import Link from 'next/link'
 import { LayoutTemplate, Plus } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import {
@@ -15,7 +16,6 @@ import {
   Button,
   Input,
   eventColorVariants,
-  type CalendarEventColor,
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { noticeActionError } from '@/lib/action-error-notice'
@@ -23,13 +23,15 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
 import {
+  missingGear,
+  needsMarker,
   templateNameSchema,
   type EventTemplate,
   type SaveTemplateResult,
   type TemplateFailure,
 } from '@/lib/event-templates'
 import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
-import { knownColor } from './template-color'
+import { colorName, knownColor } from './template-color'
 
 // The Templates page's list (#828, moved from Settings → My templates): the
 // person's own event templates, with New template, and per row Edit (the form
@@ -55,6 +57,8 @@ type DeleteResult = Deleted | TemplateFailure
 interface TemplateListProps {
   /** The session user's own templates (`getMyTemplates`), oldest first. */
   readonly templates: readonly EventTemplate[]
+  /** Names of the gear the person lists; empty when they list none or it could not be read. */
+  readonly ownedGear: readonly string[]
   readonly createTemplate: (input: TemplateFields) => Promise<SaveTemplateResult>
   readonly updateTemplate: (
     input: TemplateFields & { readonly id: string },
@@ -80,12 +84,14 @@ interface DialogState {
 
 export function TemplateList({
   templates,
+  ownedGear,
   createTemplate,
   updateTemplate,
   renameTemplate,
   deleteTemplate,
 }: TemplateListProps): React.JSX.Element {
   const [list, setList] = React.useState(templates)
+  const [read, setRead] = React.useState(templates)
   const [editingId, setEditingId] = React.useState<string | null>(null)
   const [dialog, setDialog] = React.useState<DialogState>({ open: false, template: null, key: 0 })
   const [status, setStatus] = React.useState('')
@@ -93,8 +99,20 @@ export function TemplateList({
   const attempt = React.useRef(0)
   const rootRef = React.useRef<HTMLDivElement>(null)
   // Focus to land once the list has re-rendered: a template id's Rename button, or the empty
-  // line. Every change that sets it also changes state, so the effect after that render runs it.
+  // panel's wrapper. Every change that sets it also changes state, so the effect after that
+  // render runs it.
   const focusTarget = React.useRef<string | null>(null)
+
+  // A newer read of the page lists what was saved elsewhere (a copy from Browse templates that
+  // landed after this page opened). Only additions are taken: this list already shows its own
+  // changes, which a read begun earlier may not have.
+  if (read !== templates) {
+    setRead(templates)
+    setList((current) => [
+      ...current,
+      ...templates.filter(({ id }) => ![...read, ...current].some((known) => known.id === id)),
+    ])
+  }
 
   React.useEffect(() => {
     if (focusTarget.current === null) return
@@ -143,7 +161,8 @@ export function TemplateList({
    */
   function saved(template: EventTemplate, session: number): void {
     if (dialog.template === null) {
-      setList((current) => [...current, template])
+      // The page's own read may have listed it already.
+      setList((current) => [...current.filter((t) => t.id !== template.id), template])
       setStatus(`Created ${template.name}`)
     } else {
       setList((current) => current.map((t) => (t.id === template.id ? template : t)))
@@ -173,8 +192,11 @@ export function TemplateList({
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <Button type="button" onClick={() => openDialog(null)}>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button asChild variant="outline" className="h-11">
+          <Link href="/templates/browse">Browse templates</Link>
+        </Button>
+        <Button type="button" className="h-11" onClick={() => openDialog(null)}>
           <Plus aria-hidden="true" />
           New template
         </Button>
@@ -184,8 +206,8 @@ export function TemplateList({
           <div data-focus-key={EMPTY_KEY} tabIndex={-1} className="outline-none">
             <EmptyPanel
               icon={LayoutTemplate}
-              title="No templates yet"
-              description="Choose New template, or Save as template on an event."
+              title="No templates yet."
+              description="Choose New template or Browse templates, or Save as template on an event."
               className="py-6"
             />
           </div>
@@ -205,6 +227,7 @@ export function TemplateList({
                 ) : (
                   <TemplateRow
                     template={template}
+                    missing={missingGear(template.needs, ownedGear)}
                     onEdit={() => openDialog(template)}
                     onRename={() => {
                       startAction()
@@ -231,17 +254,16 @@ export function TemplateList({
         template={dialog.template}
         onSave={saveFields}
         onSaved={(template) => saved(template, dialog.key)}
+        ownedGear={ownedGear}
       />
     </div>
   )
 }
 
-function colorName(color: CalendarEventColor): string {
-  return color.charAt(0).toUpperCase() + color.slice(1)
-}
-
 interface TemplateRowProps {
   readonly template: EventTemplate
+  /** Gear it needs that the person doesn't list. */
+  readonly missing: readonly string[]
   readonly onEdit: () => void
   readonly onRename: () => void
   readonly onDelete: () => void
@@ -249,6 +271,7 @@ interface TemplateRowProps {
 
 function TemplateRow({
   template,
+  missing,
   onEdit,
   onRename,
   onDelete,
@@ -265,8 +288,15 @@ function TemplateRow({
           className={cn(eventColorVariants({ color }), 'size-3 shrink-0 rounded-full p-0')}
         />
       }
-      label={<span className="break-words">{template.name}</span>}
-      description={`${template.title} · ${length} · ${colorName(color)}`}
+      label={<span className="wrap-anywhere">{template.name}</span>}
+      description={
+        <>
+          <span className="wrap-anywhere">{`${template.title} · ${length} · ${colorName(color)}`}</span>
+          {missing.length > 0 && (
+            <span className="text-foreground block wrap-anywhere">{needsMarker(missing)}</span>
+          )}
+        </>
+      }
       stackTrailing
       trailing={
         <div className="flex flex-wrap gap-2">
@@ -302,7 +332,7 @@ function TemplateRow({
             </AlertDialogTrigger>
             <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
               <AlertDialogHeader>
-                <AlertDialogTitle>{`Delete "${template.name}"?`}</AlertDialogTitle>
+                <AlertDialogTitle className="wrap-anywhere">{`Delete "${template.name}"?`}</AlertDialogTitle>
                 <AlertDialogDescription>
                   Events made from it stay as they are.
                 </AlertDialogDescription>

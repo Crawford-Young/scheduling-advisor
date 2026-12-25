@@ -3,16 +3,17 @@
 // (drizzle's DrizzleQueryError) holds the statement and its BOUND VALUES in
 // `query`, `params`, its message and the first lines of its stack: a day note,
 // a token or an email would land in the log. So an error is logged from an
-// allowlist (name, message, stack, a short code, a few driver identifiers, an
-// HTTP status, its cause), and a query error's message is replaced whole, as
-// is every cause below it and any driver error on its own (Postgres echoes a
-// bad value in its message). Pure, no runtime dependency (pino's types only),
-// so the client bundle can reach it through src/lib/report-error.ts, which
-// prints through the same allowlist. src/lib/logger.ts installs the
-// serializers and the log method hook, which cleans an error under any key,
-// at any depth and as a printf-style argument. Not covered: `logger.child()`
-// bindings, which skip the hook (only their top-level `error` / `err` get the
-// serializers); src has no child() today, so a new one must not bind an error.
+// allowlist (name, message with email addresses masked, stack, a short code, a
+// few driver identifiers, an HTTP status, its cause), and a query error's
+// message is replaced whole, as is every cause below it and any driver error
+// on its own (Postgres echoes a bad value in its message). Pure, no runtime
+// dependency (pino's types only), so the client bundle can reach it through
+// src/lib/report-error.ts, which prints through the same allowlist.
+// src/lib/logger.ts installs the serializers and the log method hook, which
+// cleans an error under any key, at any depth and as a printf-style argument.
+// Not covered: `logger.child()` bindings, which skip the hook (only their
+// top-level `error` / `err` get the serializers); src has no child() today,
+// so a new one must not bind an error.
 
 import type { LogFn, LoggerOptions } from 'pino'
 
@@ -34,6 +35,10 @@ type IdentifierField = (typeof IDENTIFIER_FIELDS)[number]
 
 /** Driver error classes whose message can echo a bound value (a bad uuid, a too-long text). */
 const DRIVER_ERROR_NAMES: ReadonlySet<string> = new Set(['NeonDbError', 'DatabaseError'])
+
+/** An API can echo an email address it refused; the lengths keep a long message cheap to read. */
+const EMAIL_ADDRESS = /[^\s@"'<>()]{1,64}@[^\s@"'<>()]{1,253}\.[^\s@"'<>()]{1,63}/g
+const MASKED_EMAIL = '[email]'
 
 const WITHHELD_QUERY_MESSAGE = 'Failed query (statement and parameters withheld)'
 
@@ -63,17 +68,22 @@ function isQueryError(error: Error): boolean {
   return 'params' in error || 'query' in error || DRIVER_ERROR_NAMES.has(error.name)
 }
 
+/** The message as it may be logged: whole, with its addresses masked, or none of it. */
+function safeMessage(error: Error, withheld: boolean): string {
+  return withheld ? WITHHELD_QUERY_MESSAGE : error.message.replace(EMAIL_ADDRESS, MASKED_EMAIL)
+}
+
 /**
- * The stack with a withheld message cut out of it: V8 starts a stack with
+ * The stack with the raw message cut out of it: V8 starts a stack with
  * `name: message`, and a bound value can itself hold a line that looks like a
  * frame, so the message is removed as one exact piece or the stack is dropped.
  */
-function framesOnly(error: Error, name: string): string | undefined {
+function framesOnly(error: Error, name: string, message: string): string | undefined {
   const stack = error.stack
   if (stack === undefined) return undefined
   const head = `${name}: ${error.message}`
   if (!stack.startsWith(head)) return undefined
-  return `${name}: ${WITHHELD_QUERY_MESSAGE}${stack.slice(head.length)}`
+  return `${name}: ${message}${stack.slice(head.length)}`
 }
 
 function safeCode(error: Error): string | number | undefined {
@@ -117,14 +127,15 @@ function serialize(
 ): LoggedError {
   const withheld = withheldAbove || isQueryError(error)
   const name = error.name
-  const stack = withheld ? framesOnly(error, name) : error.stack
+  const message = safeMessage(error, withheld)
+  const stack = message === error.message ? error.stack : framesOnly(error, name, message)
   const code = safeCode(error)
   const statusCode = safeStatusCode(error)
   const cause = error.cause
   const followCause = isError(cause) && depth < MAX_CAUSE_DEPTH && !seen.has(cause)
   return {
     name,
-    message: withheld ? WITHHELD_QUERY_MESSAGE : error.message,
+    message,
     ...(stack !== undefined && { stack }),
     ...(code !== undefined && { code }),
     ...safeIdentifiers(error),

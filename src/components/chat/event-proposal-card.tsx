@@ -1,71 +1,44 @@
 'use client'
 import * as React from 'react'
-import { Check, TriangleAlert, X } from 'lucide-react'
-import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
+import { useProposalWhen } from '@/components/chat/clock-setting'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import type { DayLookup } from '@/components/chat/use-day-events'
 import type { DayRange } from '@/lib/chat/day-range'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
-import { cn } from '@/lib/utils'
-import { localEndOfDay } from '@/lib/local-end-of-day'
-import { noticeActionError } from '@/lib/action-error-notice'
-import { wallClockSlotStart } from '@/components/forms/event-form-submit'
+import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
 import {
-  ACCEPTED_BADGE_CLASS,
-  CONFIRM_BUTTON_CLASS,
-  DECLINED_BADGE_CLASS,
-  DENY_BUTTON_CLASS,
-} from '@/components/chat/decision-styles'
-import { confirmedLine, denyLine, eventCardSummary } from '@/lib/chat/card-signal'
+  fixedWarning,
+  formatWeekdays,
+  localDateTime,
+  minutesSinceMidnight,
+  seriesSlotFields,
+  seriesUntil,
+  type SeriesSlotFields,
+} from '@/components/chat/proposal-series'
+import { eventCardSummary } from '@/lib/chat/card-signal'
+import { skippedProposalTime } from '@/lib/chat/proposal-date'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
-// keep pulling the recurrence type from the card.
-export type { RecurrenceFrequency }
-
-/**
- * Shape of a message appended to the chat transcript from an approval card.
- * With the ai@7 client stack there is no `append` helper on `useChat`; the
- * surface wraps `sendMessage`, and every card-driven line is a user turn
- * ([CONFIRMED]/[DENY]/[CONFIRM]).
- */
-export interface ChatAppendMessage {
-  readonly role: 'user'
-  readonly content: string
-}
-
-// Smallest run of consecutive weekdays rendered as a "First–Last" range rather
-// than a middot-joined list.
-const MIN_RANGE_LENGTH = 3
-
-/** Human weekday summary: contiguous runs collapse to `Mon–Fri`, else `Mon · Fri`. */
-function formatWeekdays(days: readonly DayOfWeek[]): string {
-  const sorted = [...days].sort((a, b) => WEEKDAY_ORDER.indexOf(a) - WEEKDAY_ORDER.indexOf(b))
-  const indices = sorted.map((d) => WEEKDAY_ORDER.indexOf(d))
-  const contiguous =
-    sorted.length >= MIN_RANGE_LENGTH &&
-    indices.every((n, i) => i === 0 || n === indices[i - 1]! + 1)
-  if (contiguous) return `${sorted[0]}–${sorted[sorted.length - 1]}`
-  return sorted.join(' · ')
-}
+// keep pulling the recurrence and append types from the card.
+export type { ChatAppendMessage, RecurrenceFrequency }
 
 // The count segment's unit noun per frequency — matches the proposeEvent
 // recurrence semantics: weekly's recurrenceCount is a WEEK count (weeks ×
 // selected weekdays), while daily/monthly's is a plain occurrence count in that
 // frequency's own unit.
 const COUNT_UNIT: Record<RecurrenceFrequency, string> = {
-  weekly: 'weeks',
-  daily: 'days',
-  monthly: 'months',
+  weekly: 'week',
+  daily: 'day',
+  monthly: 'month',
 }
 
-/** The count segment of the summary: `8 weeks` / `4 days` / `6 months`. */
+/** The count segment of the summary: `8 weeks` / `4 days` / `6 months` / `1 week`. */
 function formatCount(recurrence: RecurrenceFrequency, count: number): string {
-  return `${count} ${COUNT_UNIT[recurrence]}`
+  return `${count} ${COUNT_UNIT[recurrence]}${count === 1 ? '' : 's'}`
 }
 
 /** `Repeats weekly · Mon–Fri · 8 weeks` — frequency, weekly-only weekday list, optional count. */
@@ -91,22 +64,8 @@ function buildRecurrenceSummary(
 // use (createSeriesSchema's superRefine rejects stray extras from another
 // freq's rule shape).
 
-const MINUTES_PER_HOUR = 60
 // Noon on the typed date: no zone has a DST gap there (#628).
 const CLEAR_OF_ANY_GAP = '12:00'
-
-/** Local Date from a 'YYYY-MM-DD' date + 'HH:MM' time (wall-clock, host TZ). */
-function localDateTime(date: string, time: string): Date {
-  const [y, mo, d] = date.split('-').map(Number)
-  const [h, min] = time.split(':').map(Number)
-  return new Date(y!, mo! - 1, d!, h!, min!)
-}
-
-/** Minutes since local midnight from an 'HH:MM' time string. */
-function minutesSinceMidnight(time: string): number {
-  const [h, min] = time.split(':').map(Number)
-  return h! * MINUTES_PER_HOUR + min!
-}
 
 interface SeriesRuleFields {
   readonly weekdays?: readonly number[]
@@ -168,49 +127,32 @@ interface RecurringProposalInput extends TemplateFields {
 // createSeries' input shape as this card emits it (analog of calendar-client's
 // SeriesSubmitInput) — typed so a field-name typo fails tsc, not just the
 // runtime zod parse.
-interface SeriesSubmitInput extends SeriesRuleFields, TemplateFields {
+interface SeriesSubmitInput extends SeriesRuleFields, SeriesSlotFields, TemplateFields {
   readonly title: string
   readonly description?: string
   readonly freq: RecurrenceFrequency
-  readonly startMinutes: number
-  readonly durationMin: number
-  readonly timeZone: string
-  readonly anchorStartAt: string
   readonly until: Date | null
 }
 
 /** Maps a recurring proposal onto `createSeries`' input shape (see module doc above). */
-function buildSeriesInput(
-  input: RecurringProposalInput,
-  anchorStart: Date,
-  durationMin: number,
-): SeriesSubmitInput {
-  const startMinutes = minutesSinceMidnight(input.start)
-  // A time typed in a spring-forward gap builds past it, so the instant no longer
-  // reads as typed (#628): anchor where generation puts the slot, as the dialog does.
-  const anchorInstant = anchorStart.toISOString()
-  const inGap =
-    anchorStart.getHours() * MINUTES_PER_HOUR + anchorStart.getMinutes() !== startMinutes
+function buildSeriesInput(input: RecurringProposalInput, durationMin: number): SeriesSubmitInput {
   return {
     title: input.title,
     ...(input.description !== undefined && { description: input.description }),
     ...templateFields(input.details, input.color),
     freq: input.recurrence,
     ...buildSeriesRuleFields(input.recurrence, input.recurrenceDays, input.date),
-    startMinutes,
-    durationMin,
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    anchorStartAt: inGap
-      ? wallClockSlotStart(anchorInstant, { startMinutes, durationMin })
-      : anchorInstant,
-    until:
-      input.recurrenceCount !== undefined
-        ? localEndOfDay(computeUntilFromCount(input.date, input.recurrence, input.recurrenceCount))
-        : null,
+    ...seriesSlotFields(input.date, input.start, durationMin),
+    until: seriesUntil(input.date, input.recurrence, input.recurrenceCount),
   }
 }
 
 export interface EventProposalCardProps {
+  /**
+   * The id the event or series is made under, the same on every press: a create
+   * whose answer was lost then meets its own row instead of adding a second one.
+   */
+  readonly createId: string
   readonly title: string
   readonly date: string
   readonly start: string
@@ -244,20 +186,11 @@ export interface EventProposalCardProps {
   readonly dayLookup: DayLookup
 }
 
-type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
-
 const NO_OVERLAPS: readonly DayEvent[] = []
 const CHECKING_DAY_TEXT = 'Checking your day…'
 
-/** `This overlaps a fixed event: Work.` — names every overlapped fixed event. */
-function fixedWarning(overlaps: readonly DayEvent[]): string {
-  const names = overlaps.map((event) => event.title).join(', ')
-  return overlaps.length === 1
-    ? `This overlaps a fixed event: ${names}.`
-    : `This overlaps fixed events: ${names}.`
-}
-
 export function EventProposalCard({
+  createId,
   title,
   date,
   start,
@@ -276,12 +209,8 @@ export function EventProposalCard({
   dayRange,
   dayLookup,
 }: EventProposalCardProps): React.JSX.Element {
-  const [state, setState] = React.useState<CardState>('pending')
-  const [reason, setReason] = React.useState('')
-  const [submitting, setSubmitting] = React.useState(false)
-  const [overlapDismissed, setOverlapDismissed] = React.useState(false)
-  const confirmRef = React.useRef<HTMLButtonElement>(null)
   // Every line this card sends names the proposal (cybond-specs#52).
+  const when = useProposalWhen()
   const summary = eventCardSummary({ title, date, start, end, recurring: Boolean(recurrence) })
 
   // cybond-specs#9: warn before approval when the proposal overlaps a fixed
@@ -297,230 +226,98 @@ export function EventProposalCard({
     [dayLookup, dayRange, date, start, end],
   )
 
-  async function handleConfirm(): Promise<void> {
-    setSubmitting(true)
-    const anchorStart = localDateTime(date, start)
-    const anchorEnd = localDateTime(date, end)
-    // No recurrence → the plain single-event path (createEvent), byte-unchanged.
+  async function write(): Promise<
+    Awaited<ReturnType<typeof createSeries>> | Awaited<ReturnType<typeof createEvent>>
+  > {
+    // No recurrence → the plain single-event path (createEvent).
     // A recurrence proposal now creates a REAL event series (createSeries) —
     // the sliding-window generation sweep materialises its occurrences server-
     // side; there is no more client-side occurrence fan-out. Neither payload
     // carries `visibility`: both actions fall back to the account default
     // (calendarPrefs.defaultVisibility) when it is omitted.
-    let result: Awaited<ReturnType<typeof createSeries>> | Awaited<ReturnType<typeof createEvent>>
-    try {
-      result = recurrence
-        ? await createSeries(
-            buildSeriesInput(
-              {
-                title,
-                date,
-                start,
-                recurrence,
-                ...(description !== undefined && { description }),
-                ...templateFields(details, color),
-                ...(recurrenceDays !== undefined && { recurrenceDays }),
-                ...(recurrenceCount !== undefined && { recurrenceCount }),
-              },
-              anchorStart,
-              // The typed wall-clock length: the built instants misread a gap (#628).
-              minutesSinceMidnight(end) - minutesSinceMidnight(start),
-            ),
-          )
-        : await createEvent({
+    if (recurrence) {
+      return createSeries({
+        id: createId,
+        ...buildSeriesInput(
+          {
             title,
-            startAt: anchorStart.toISOString(),
-            endAt: anchorEnd.toISOString(),
+            date,
+            start,
+            recurrence,
             ...(description !== undefined && { description }),
             ...templateFields(details, color),
-          })
-    } catch (error) {
-      // Signed out or an older build (cybond-specs#49): the shared notice says
-      // what to do and the proposal stays open, since a retry here fails again.
-      if (noticeActionError(error)) return
-      result = { error: 'Request failed' }
-    } finally {
-      setSubmitting(false)
+            ...(recurrenceDays !== undefined && { recurrenceDays }),
+            ...(recurrenceCount !== undefined && { recurrenceCount }),
+          },
+          // The typed wall-clock length: the built instants misread a gap (#628).
+          minutesSinceMidnight(end) - minutesSinceMidnight(start),
+        ),
+      })
     }
-    if ('error' in result) {
-      setState('error')
-      return
-    }
-    setState('confirmed')
-    append?.({ role: 'user', content: confirmedLine(summary) })
+    return createEvent({
+      id: createId,
+      title,
+      startAt: localDateTime(date, start).toISOString(),
+      endAt: localDateTime(date, end).toISOString(),
+      ...(description !== undefined && { description }),
+      ...templateFields(details, color),
+    })
+  }
+
+  // A one-off time the spring change skips in this browser's zone: a create would land at the wrong time.
+  function skippedTimeRefusal(): string | null {
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const skipped = skippedProposalTime(browserZone, { date, start, end, recurrence })
+    return skipped === null
+      ? null
+      : `${when.time(skipped)} doesn't exist on ${when.day(date)} because the clocks change that night. Deny this and ask Cy for another time.`
+  }
+
+  function handleConfirmed({ id }: { readonly id: string }): void {
     onConfirmed(
       recurrence
         ? undefined
         : {
-            id: result.data.id,
+            id,
             title,
-            start: anchorStart.toISOString(),
-            end: anchorEnd.toISOString(),
+            start: localDateTime(date, start).toISOString(),
+            end: localDateTime(date, end).toISOString(),
           },
     )
   }
 
-  function handleDenyClick(): void {
-    setState('denying')
-  }
-
-  function handleCancel(): void {
-    setState('pending')
-    setReason('')
-  }
-
-  function handleSend(): void {
-    setState('denied')
-    append?.({ role: 'user', content: denyLine(summary, reason) })
-    onDenied(reason)
-  }
-
-  const timeLabel = `${date} · ${start}–${end}`
+  const timeLabel = `${when.day(date)} · ${when.times(start, end)}`
   const recurrenceSummary = recurrence
     ? buildRecurrenceSummary(recurrence, recurrenceDays, recurrenceCount)
     : null
-  const showActions = state === 'pending' || state === 'denying'
-  const warnFixed = showActions && fixedOverlaps.length > 0 && !overlapDismissed
-  const checkingDay = dayLookup.status === 'loading'
-  // The first render reads false, so the status region mounts EMPTY and the
-  // "Checking your day…" text is a later insertion into it: a live region
-  // mounted with its text already in it is not announced.
-  const checkingAnnounced = React.useDeferredValue(checkingDay, false)
-  const warning = warnFixed ? fixedWarning(fixedOverlaps) : null
-  const statusText =
-    warning ?? (showActions && checkingDay && checkingAnnounced ? CHECKING_DAY_TEXT : null)
-
-  // Focus is deliberately NOT moved when the warning arrives. ✓ is never on
-  // screen before it (loading shows no ✓, the lookup runs once, a failed lookup
-  // never warns), so the only action that can hold focus is ✗ Deny, which stays
-  // mounted: nothing is lost, and moving focus would turn an Enter meant for
-  // Deny into "Add anyway". The status region announces the warning, and "Add
-  // anyway" is the next Tab stop after Deny.
-
-  // "Add anyway" unmounts itself; hand focus to the Confirm button it reveals.
-  React.useEffect(() => {
-    if (overlapDismissed) confirmRef.current?.focus()
-  }, [overlapDismissed])
-
   return (
-    <Card className="shadow-sm">
-      <CardContent className="pt-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-card-foreground truncate text-sm font-medium">{title}</p>
-            <p className="text-muted-foreground mt-0.5 text-xs">{timeLabel}</p>
-            {recurrenceSummary && (
-              <p className="text-muted-foreground mt-0.5 text-xs">{recurrenceSummary}</p>
-            )}
-            {description && <p className="text-muted-foreground mt-1 text-xs">{description}</p>}
-            {templateName && (
-              <p className="text-muted-foreground mt-1 text-xs">{`From template: ${templateName}`}</p>
-            )}
-          </div>
-
-          {showActions ? (
-            <div className="flex shrink-0 items-center gap-2">
-              {!checkingDay && !warnFixed && (
-                <Button
-                  ref={confirmRef}
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Confirm: ${title}`}
-                  onClick={handleConfirm}
-                  disabled={submitting}
-                  className={CONFIRM_BUTTON_CLASS}
-                >
-                  <Check className="h-4 w-4" />
-                </Button>
-              )}
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Deny: ${title}`}
-                onClick={handleDenyClick}
-                disabled={submitting}
-                className={DENY_BUTTON_CLASS}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ) : state === 'confirmed' ? (
-            <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
-              Added
-            </Badge>
-          ) : state === 'denied' ? (
-            <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
-              Declined
-            </Badge>
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="Retry"
-              onClick={handleConfirm}
-              disabled={submitting}
-              className="shrink-0"
-            >
-              Retry
-            </Button>
+    <ProposalCardShell
+      title={title}
+      summary={summary}
+      heading={
+        <>
+          <p className="text-card-foreground truncate text-sm font-medium">{title}</p>
+          <p className="text-muted-foreground mt-0.5 text-xs">{timeLabel}</p>
+          {recurrenceSummary && (
+            <p className="text-muted-foreground mt-0.5 text-xs">{recurrenceSummary}</p>
           )}
-        </div>
-
-        {/* The card's ONE status region ("Checking your day…", then the warning).
-            Always mounted (and never display:none) so it is a live region before
-            any text arrives; the text sits in a span keyed by it, so each new
-            message is a new node and is announced. Empty, it has no height. */}
-        <div className={cn('flex flex-wrap items-center gap-2', statusText !== null && 'mt-3')}>
-          {warning !== null && (
-            <TriangleAlert className="text-foreground h-4 w-4 shrink-0" aria-hidden="true" />
+          {description && <p className="text-muted-foreground mt-1 text-xs">{description}</p>}
+          {templateName && (
+            <p className="text-muted-foreground mt-1 text-xs">{`From template: ${templateName}`}</p>
           )}
-          <p
-            role="status"
-            data-testid="fixed-warning"
-            className="text-foreground min-w-0 flex-1 text-xs"
-          >
-            {statusText !== null && (
-              <span
-                key={statusText}
-                className={warning === null ? 'text-muted-foreground' : undefined}
-              >
-                {statusText}
-              </span>
-            )}
-          </p>
-          {warning !== null && (
-            <Button variant="outline" size="sm" onClick={() => setOverlapDismissed(true)}>
-              Add anyway
-            </Button>
-          )}
-        </div>
-
-        {preview && <div className="mt-3">{preview}</div>}
-
-        {state === 'error' && (
-          <p role="alert" className="text-destructive-text mt-2 text-xs">
-            Couldn&apos;t create the event. Try again.
-          </p>
-        )}
-
-        {state === 'denying' && (
-          <div className="mt-3 space-y-2">
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Why not? (optional)"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" aria-label="Cancel" onClick={handleCancel}>
-                Cancel
-              </Button>
-              <Button size="sm" aria-label="Send" onClick={handleSend}>
-                Send
-              </Button>
-            </div>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+        </>
+      }
+      checking={dayLookup.status === 'loading'}
+      checkingText={CHECKING_DAY_TEXT}
+      overlapWarning={fixedWarning(fixedOverlaps)}
+      failureText="Couldn't create the event. Try again."
+      refusal={skippedTimeRefusal}
+      write={write}
+      onConfirmed={handleConfirmed}
+      onDenied={onDenied}
+      append={append}
+    >
+      {preview}
+    </ProposalCardShell>
   )
 }

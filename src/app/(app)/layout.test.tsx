@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import * as React from 'react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { KEPT_CHAT_PREFIXES } from '@/lib/chat/kept-chat'
+import { useProposalWhen } from '@/components/chat/clock-setting'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
 import {
   DEVICE_ENDPOINT,
@@ -60,8 +63,15 @@ const dealMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: () => dealMock() }))
 vi.mock('@/components/chat/chat-popup', () => ({
   ChatPopup: ({ signupDeal }: { readonly signupDeal?: { readonly label: string } | null }) => (
-    <p data-testid="chat-popup">{signupDeal ? signupDeal.label : 'no-deal'}</p>
+    <>
+      <p data-testid="chat-popup">{signupDeal ? signupDeal.label : 'no-deal'}</p>
+      <p data-testid="popup-times">{useProposalWhen().times('18:00', '18:30')}</p>
+    </>
   ),
+}))
+const prefsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/calendar-prefs', () => ({
+  getCalendarPrefsForUser: (userId: string) => prefsMock(userId),
 }))
 vi.mock('@/components/feedback/feedback-slot', () => ({ FeedbackSlot: () => null }))
 vi.mock('@/components/reminders/session-reminders', () => ({ SessionReminders: () => null }))
@@ -119,6 +129,7 @@ beforeEach(() => {
   redirectMock.mockClear()
   dealMock.mockReset().mockResolvedValue(null)
   storedZoneMock.mockReset().mockResolvedValue('UTC')
+  prefsMock.mockReset().mockResolvedValue(null)
   document.documentElement.removeAttribute('data-intro')
   localStorage.clear()
   resetResponsiveSidebarForTests()
@@ -183,6 +194,36 @@ describe('AppLayout stored time zone (#362)', () => {
   })
 })
 
+describe('AppLayout clock setting for the chat cards', () => {
+  function Times(): React.JSX.Element {
+    return <p data-testid="times">{useProposalWhen().times('18:00', '18:30')}</p>
+  }
+  const renderTimes = async (): Promise<void> => {
+    render(await AppLayout({ children: <Times /> }))
+  }
+
+  it("follows the session user's 24-hour setting", async () => {
+    prefsMock.mockResolvedValueOnce({ use24h: true })
+    await renderTimes()
+    expect(prefsMock).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(screen.getByTestId('times')).toHaveTextContent('18:00 – 18:30')
+    expect(screen.getByTestId('popup-times')).toHaveTextContent('18:00 – 18:30')
+  })
+
+  it('uses AM and PM for a person who never saved settings', async () => {
+    await renderTimes()
+    expect(screen.getByTestId('times')).toHaveTextContent('6:00 PM – 6:30 PM')
+  })
+
+  it('still renders, with AM and PM, when the setting cannot be read', async () => {
+    prefsMock.mockRejectedValueOnce(new Error('db down'))
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await renderTimes()
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'db down' }))
+    expect(screen.getByTestId('times')).toHaveTextContent('6:00 PM – 6:30 PM')
+  })
+})
+
 describe('AppLayout sidebar footer', () => {
   it('keeps a reachable Sign out control when the sidebar is collapsed', async () => {
     localStorage.setItem('sidebar-collapsed', 'true')
@@ -201,6 +242,34 @@ describe('AppLayout sidebar footer', () => {
     const signOut = screen.getByRole('button', { name: 'Sign out' })
     expect(hasMinTarget(signOut.className)).toBe(true)
   })
+
+  it.each(['true', 'false'])(
+    "clears this tab's kept chat data on Sign out (sidebar collapsed: %s)",
+    async (collapsed) => {
+      localStorage.setItem('sidebar-collapsed', collapsed)
+      const keptKey = `${KEPT_CHAT_PREFIXES[0]}conv-1`
+      sessionStorage.setItem(keptKey, '[]')
+      await renderLayout()
+      await act(async () => screen.getByRole('button', { name: 'Sign out' }).click())
+      expect(sessionStorage.getItem(keptKey)).toBeNull()
+    },
+  )
+
+  it.each(['true', 'false'])(
+    'shows a focus ring on Sign out (collapsed: %s)',
+    async (collapsed) => {
+      localStorage.setItem('sidebar-collapsed', collapsed)
+      await renderLayout()
+
+      const signOut = screen.getByRole('button', { name: 'Sign out' })
+      expect(signOut).toHaveClass(
+        'focus-visible:ring-ring',
+        'focus-visible:ring-2',
+        'focus-visible:outline-none',
+      )
+      expect(signOut.className).toMatch(/(^| )rounded/)
+    },
+  )
 
   it.each([
     ['expanded', 'false'],
@@ -353,6 +422,7 @@ describe('AppLayout topbar and shell', () => {
     expect(line).toHaveAttribute('data-quote-line')
     expect(within(line).getByRole('button', { name: /\(Next quote\)$/ })).toBeInTheDocument()
     expect(line.nextElementSibling).toBe(screen.getByRole('main'))
+    expect(line).toHaveClass('max-md:hidden')
   })
 
   it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {

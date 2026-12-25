@@ -84,6 +84,7 @@ function event(fields, start) {
     changeKey: fields.id,
     isAllDay: false,
     isCancelled: false,
+    sensitivity: 'normal',
     bodyPreview: '',
     location: { displayName: '' },
     originalStart: null,

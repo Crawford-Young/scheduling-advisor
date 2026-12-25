@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
-import { getEventsForDay } from '@/server/actions/day-events'
-import { localDayRange, type DayRange } from '@/lib/chat/day-range'
+import { getEventsForDay, getEventsForWeek } from '@/server/actions/day-events'
+import { localDayRange, localWeekRange, type DayRange } from '@/lib/chat/day-range'
 import { noticeActionError } from '@/lib/action-error-notice'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 
@@ -43,11 +43,22 @@ const LOADING: DayLookup = { status: 'loading' }
  */
 export function useDayEvents(date: string): DayEvents {
   const range = React.useMemo(() => localDayRange(date), [date])
+  return { range, lookup: useRangeLookup(range, getEventsForDay) }
+}
+
+/** The same lookup over the seven local days from `date` on: a habit's first week. */
+export function useWeekEvents(date: string): DayLookup {
+  const range = React.useMemo(() => localWeekRange(date), [date])
+  return useRangeLookup(range, getEventsForWeek)
+}
+
+/** One read per `range` object, so the caller memoises it. `read` is a server action. */
+function useRangeLookup(range: DayRange, read: typeof getEventsForDay): DayLookup {
   const [settled, setSettled] = React.useState<Settled | null>(null)
 
   React.useEffect(() => {
     let active = true
-    getEventsForDay(range)
+    read(range)
       .then((events) => {
         if (active) setSettled({ range, lookup: { status: 'ready', events } })
       })
@@ -58,7 +69,7 @@ export function useDayEvents(date: string): DayEvents {
     return () => {
       active = false
     }
-  }, [range])
+  }, [range, read])
 
-  return { range, lookup: settled?.range === range ? settled.lookup : LOADING }
+  return settled?.range === range ? settled.lookup : LOADING
 }

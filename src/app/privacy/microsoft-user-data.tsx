@@ -18,7 +18,8 @@ export function MicrosoftUserData(): React.JSX.Element {
           import, and reads events only from the calendars you pick. When you first load the list,
           your default calendar is picked for you; you can untick it. From each calendar you pick,
           Cybond copies each event&apos;s title, start and end time, location, and the short preview
-          Outlook keeps of its description, and for a repeating event its repeat pattern. The import
+          Outlook keeps of its description, and for a repeating event its repeat pattern. It also
+          reads whether you marked the event private, so the copy stays private too. The import
           reaches back 30 days. Cybond does not ask Microsoft for an event&apos;s guests, organizer,
           full description, or meeting links, and does not access your contacts, email messages, or
           files.

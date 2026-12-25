@@ -452,6 +452,7 @@ describe('google-calendar-read', () => {
       'summary', // plan.ts: title
       'description', // plan.ts: description
       'location', // plan.ts: location
+      'visibility', // plan.ts googlePrivacy: Google's private flag
       'extendedProperties/private', // google-import.ts: the Cybond marker
     ]
     const CALENDAR_FIELDS_READ = [

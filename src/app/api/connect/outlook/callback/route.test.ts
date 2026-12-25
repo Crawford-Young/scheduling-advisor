@@ -82,12 +82,22 @@ function expectCleared(response: Response): void {
   expect(response.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0`))
 }
 
-function expectRefused(response: Response, reason: string): void {
+/** An answer that matched no cookie: it may be a newer connect's, still open in another tab. */
+function expectCookieKept(response: Response): void {
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(response.headers.get('set-cookie')).toBeNull()
+}
+
+function expectRefused(
+  response: Response,
+  reason: string,
+  expectCookie: (response: Response) => void = expectCleared,
+): void {
   expect(response.status).toBe(303)
   expect(response.headers.get('location')).toBe(
     `${ORIGIN}/settings?connect=outlook-${reason}#integrations`,
   )
-  expectCleared(response)
+  expectCookie(response)
 }
 
 beforeEach(() => {
@@ -112,23 +122,20 @@ describe('GET /api/connect/outlook/callback', () => {
       ticket: expect.objectContaining({ verifier: ticket.verifier, nonce: ticket.nonce }),
       now: expect.any(Date),
     })
-    expect(mocks.saveConnection).toHaveBeenCalledExactlyOnceWith(
-      {
-        userId: 'user-1',
-        provider: 'outlook',
-        providerAccountId: 'ms-1',
-        ...tokens,
-        scopes: 'openid email offline_access Calendars.Read',
-      },
-      { replaceAccount: false },
-    )
+    expect(mocks.saveConnection).toHaveBeenCalledExactlyOnceWith({
+      userId: 'user-1',
+      provider: 'outlook',
+      providerAccountId: 'ms-1',
+      ...tokens,
+      scopes: 'openid email offline_access Calendars.Read',
+    })
   })
 
   it('refuses a signed-out caller before anything else', async () => {
     mocks.auth.mockResolvedValue(null)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(401)
-    expectCleared(response)
+    expectCookieKept(response)
     expect(mocks.checkRateLimit).not.toHaveBeenCalled()
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
@@ -137,7 +144,7 @@ describe('GET /api/connect/outlook/callback', () => {
     mocks.credentials.mockReturnValue(null)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(404)
-    expectCleared(response)
+    expectCookieKept(response)
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
@@ -153,7 +160,8 @@ describe('GET /api/connect/outlook/callback', () => {
       })(),
     ],
   ])('refuses as expired when %s', async (_case, answer: Answer) => {
-    expectRefused(await call({ ...answer, query: { code: 'c', ...answer.query } }), 'expired')
+    const response = await call({ ...answer, query: { code: 'c', ...answer.query } })
+    expectRefused(response, 'expired', expectCookieKept)
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
@@ -169,7 +177,8 @@ describe('GET /api/connect/outlook/callback', () => {
 
   it('is rate limited', async () => {
     mocks.checkRateLimit.mockResolvedValue('limited')
-    expectRefused(await call({ ticket: newTicket(), query: { code: 'c' } }), 'failed')
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expectRefused(response, 'failed', expectCookieKept)
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
@@ -191,14 +200,15 @@ describe('GET /api/connect/outlook/callback', () => {
   })
 
   it.each([
-    ['reading the session', mocks.auth, undefined],
-    ['the save', mocks.saveConnection, 'user-1'],
+    ['reading the session', mocks.auth, undefined, expectCookieKept],
+    ['the save', mocks.saveConnection, 'user-1', expectCleared],
   ])(
-    'says failed, clears the cookie and reports the error when %s throws',
-    async (_case, broken, userId) => {
+    'says failed and reports the error when %s throws, clearing a cookie it matched',
+    async (_case, broken, userId, expectCookie) => {
       const error = new Error('no database')
       broken.mockRejectedValue(error)
-      expectRefused(await call({ ticket: newTicket(), query: { code: 'the-code' } }), 'failed')
+      const response = await call({ ticket: newTicket(), query: { code: 'the-code' } })
+      expectRefused(response, 'failed', expectCookie)
       expect(mocks.logError).toHaveBeenCalledExactlyOnceWith(
         { userId, errorName: 'Error' },
         'Outlook connect failed',
@@ -214,7 +224,7 @@ describe('GET /api/connect/outlook/callback', () => {
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'Not found' })
-    expectCleared(response)
+    expectCookieKept(response)
     expect(mocks.reportError).toHaveBeenCalledExactlyOnceWith(error)
   })
 

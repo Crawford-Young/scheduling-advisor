@@ -8,6 +8,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // only, and never an override or an instance the sync has stopped writing.
 // `importedColors` (#674, #681) is read the same way: the owner's own
 // calendar's colour, on the owner's own rows, through any link with a target.
+// `importedRowIds` (#429) names every row any of the owner's links points at,
+// for the rows Cy's context block leaves out.
 
 vi.mock('server-only', () => ({}))
 
@@ -15,7 +17,12 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { storedCalendarId } from '@/lib/calendar-provider'
-import { googleLinkedSeries, importedColors, importedTargets } from '@/server/google-import/links'
+import {
+  googleLinkedSeries,
+  importedColors,
+  importedRowIds,
+  importedTargets,
+} from '@/server/google-import/links'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '8b000000-0000-4000-8000-00000000008b'
@@ -23,6 +30,7 @@ const STRANGER = '8c000000-0000-4000-8000-00000000008c'
 // The same calendar id for both people, as two members of one shared calendar have.
 const CAL = 'shared@example.test'
 const WORK = 'work@example.test'
+const OUTLOOK = storedCalendarId('outlook', CAL)
 const NOW = new Date('2027-01-05T12:00:00Z')
 const PAST = new Date('2027-01-01T09:00:00Z')
 const SOON = new Date('2027-01-08T09:00:00Z')
@@ -485,5 +493,93 @@ describe('importedColors (#674, #681 m4)', () => {
     await link({ googleEventId: 'work', kind: 'event', eventId: work }, OWNER, WORK)
 
     expect(await importedColors(OWNER)).toEqual({ events: new Map(), series: new Map() })
+  })
+})
+
+describe('importedRowIds (#429)', () => {
+  it("names the person's own linked rows only, never another person's links", async () => {
+    const mine = await newEvent()
+    const mySeries = await newSeries()
+    // Neither has a link: the person made them in Cybond.
+    await newEvent({ title: 'Dentist' })
+    await newSeries()
+    const theirs = await newEvent({}, STRANGER)
+    const theirSeries = await newSeries(false, STRANGER)
+    await link({ googleEventId: 'one-off', kind: 'event', eventId: mine })
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: mySeries })
+    await link({ googleEventId: 'one-off', kind: 'event', eventId: theirs }, STRANGER)
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: theirSeries }, STRANGER)
+
+    expect(await importedRowIds(OWNER)).toEqual({
+      events: new Set([mine]),
+      series: new Set([mySeries]),
+    })
+    expect(await importedRowIds(STRANGER)).toEqual({
+      events: new Set([theirs]),
+      series: new Set([theirSeries]),
+    })
+  })
+
+  it('names an override by its own link and a plain occurrence by its series alone', async () => {
+    const series = await newSeries()
+    const override = await newEvent({ seriesId: series })
+    await newEvent({ seriesId: series })
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: series })
+    await link(child('override', `${MASTER}_1`, override, MASTER))
+
+    expect(await importedRowIds(OWNER)).toEqual({
+      events: new Set([override]),
+      series: new Set([series]),
+    })
+  })
+
+  it('names kept, past, completed and fixed rows, in every calendar', async () => {
+    const kept = await newEvent()
+    const past = await newEvent({ startAt: PAST })
+    const done = await newEvent({ status: 'completed' })
+    const fixedSeries = await newSeries(true)
+    await link({ googleEventId: 'kept', kind: 'event', state: 'detached', eventId: kept })
+    await link({ googleEventId: 'past', kind: 'event', eventId: past }, OWNER, WORK)
+    await link(child('instance', `${FALLBACK}_1`, done, FALLBACK, 'detached'))
+    await link({
+      googleEventId: MASTER,
+      kind: 'series',
+      state: 'detached',
+      seriesId: fixedSeries,
+    })
+
+    expect(await importedRowIds(OWNER)).toEqual({
+      events: new Set([kept, past, done]),
+      series: new Set([fixedSeries]),
+    })
+  })
+
+  it('names the rows of an Outlook calendar as well', async () => {
+    await db.insert(googleImportCalendars).values({
+      userId: OWNER,
+      calendarId: OUTLOOK,
+      summary: 'Outlook',
+      accessRole: 'reader',
+      selected: true,
+    })
+    const event = await newEvent()
+    const series = await newSeries()
+    await link({ googleEventId: 'one-off', kind: 'event', eventId: event }, OWNER, OUTLOOK)
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: series }, OWNER, OUTLOOK)
+
+    expect(await importedRowIds(OWNER)).toEqual({
+      events: new Set([event]),
+      series: new Set([series]),
+    })
+  })
+
+  // The known limit (docs/agents/google-import.md, "Cy's context block").
+  it('names nothing for a series its link no longer points at', async () => {
+    const ended = await newSeries()
+    await newEvent({ seriesId: ended, startAt: PAST })
+    await link({ googleEventId: MASTER, kind: 'fallback' })
+    await link({ googleEventId: 'matched', kind: 'event', state: 'suppressed' })
+
+    expect(await importedRowIds(OWNER)).toEqual({ events: new Set(), series: new Set() })
   })
 })

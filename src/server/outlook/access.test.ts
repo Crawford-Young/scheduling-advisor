@@ -35,6 +35,7 @@ const clock = (): Date => NOW
 function row(over: Readonly<Record<string, unknown>> = {}) {
   return {
     id: 'connection-1',
+    providerAccountId: 'account-1',
     status: 'active',
     accessToken: encryptToken('live'),
     refreshToken: encryptToken('refresh'),
@@ -44,6 +45,14 @@ function row(over: Readonly<Record<string, unknown>> = {}) {
 }
 const spent = (over = {}) => row({ expiresAt: new Date('2027-01-04T12:00:30Z'), ...over })
 const tokens = { accessToken: 'new', refreshToken: 'refresh 2', expiresAt: LATER }
+
+/** The row as the store is told it was read. */
+const readOf = (stored: { readonly refreshToken: string }): Readonly<Record<string, string>> => ({
+  id: 'connection-1',
+  userId: 'user-1',
+  providerAccountId: 'account-1',
+  refreshToken: stored.refreshToken,
+})
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -100,10 +109,7 @@ describe('outlookAccess', () => {
       refreshToken: 'refresh',
       now: NOW,
     })
-    expect(mocks.saveRotatedTokens).toHaveBeenCalledExactlyOnceWith(
-      { id: 'connection-1', refreshToken: stored.refreshToken },
-      tokens,
-    )
+    expect(mocks.saveRotatedTokens).toHaveBeenCalledExactlyOnceWith(readOf(stored), tokens)
   })
 
   it('takes the tokens another run saved first', async () => {
@@ -135,10 +141,7 @@ describe('outlookAccess', () => {
       .mockResolvedValueOnce(row({ status: 'reconnect_needed', refreshToken: null }))
     mocks.refreshTokens.mockResolvedValue({ kind: 'reconnect' })
     await expect(outlookAccess('user-1', clock)()).rejects.toThrow(CalendarNotConnectedError)
-    expect(mocks.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith({
-      id: 'connection-1',
-      refreshToken: stored.refreshToken,
-    })
+    expect(mocks.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith(readOf(stored))
   })
 
   it('gives up, as a fault that can pass, when it loses every race', async () => {

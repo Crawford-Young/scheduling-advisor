@@ -101,6 +101,9 @@ const listConnectionsMock = vi.hoisted(() =>
 vi.mock('@/server/oauth/store', () => ({
   listConnections: (userId: string) => listConnectionsMock(userId),
 }))
+const balanceMock = vi.hoisted(() => vi.fn(async () => 0))
+vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: balanceMock }))
+vi.mock('@/server/actions/account', () => ({ deleteMyAccount: vi.fn() }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
 
@@ -114,7 +117,7 @@ afterEach(() => {
 
 async function renderPage(
   user: Record<string, unknown> = {},
-  searchParams: { readonly from?: string; readonly connect?: string } = {},
+  searchParams: { readonly from?: string; readonly connect?: string; readonly left?: string } = {},
 ): Promise<void> {
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
   findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada', ...user })
@@ -260,6 +263,9 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       'You cancelled at Google, so nothing changed.',
     )
+    cleanup()
+    await renderPage({}, { connect: 'no-access', left: '1' })
+    expect(screen.getByRole('alert')).toHaveTextContent(/Google may still list Cybond/)
     cleanup()
     await renderPage({}, { connect: 'made-up' })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -427,6 +433,58 @@ describe('SettingsPage', () => {
       integrations.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
   })
+
+  // Its own dialog confirms it, so it stands apart from what Save covers.
+  it('ends with Delete account', async () => {
+    await renderPage()
+    const sections = document.querySelectorAll('section')
+    expect(sections[sections.length - 1]).toHaveAccessibleName('Delete account')
+  })
+
+  async function openDeleteDialog(): Promise<HTMLElement> {
+    fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
+    return screen.findByRole('alertdialog')
+  }
+
+  const CUSTOMER = 'cus_1'
+  it.each([
+    ['starter', CUSTOMER, 0, /Your subscription ends now\. There's/],
+    ['pro', CUSTOMER, 40, /Your subscription ends now\. Your 40 unused tokens are lost\./],
+    [null, null, 40, /undo this\.\s*Your 40 unused tokens are lost\./],
+    // A failed payment or an ended plan leaves the customer and no plan.
+    [null, CUSTOMER, 0, /undo this\.\s*Any subscription you still have ends now\. There's/],
+    // A plan that was given, not paid for, is no subscription.
+    ['comped', null, 0, /undo this\.$/],
+    ['comped', CUSTOMER, 0, /undo this\.\s*Any subscription you still have ends now\./],
+    [null, null, 0, /undo this\.$/],
+  ])(
+    'says in the delete dialog what applies on plan %s, customer %s, %i credits',
+    async (plan, stripeCustomerId, credits, text) => {
+      balanceMock.mockResolvedValueOnce(credits)
+      await renderPage({ plan, stripeCustomerId })
+      expect(balanceMock).toHaveBeenCalledWith('user-1')
+      const dialog = await openDeleteDialog()
+      expect(dialog).toHaveAccessibleDescription(text)
+      expect(within(dialog).getByRole('textbox', { name: 'Type ada to confirm' })).toBeVisible()
+    },
+  )
+
+  it.each([
+    ['connected', false, true],
+    // Disconnected, with a calendar still picked for import.
+    ['not_connected', true, true],
+    ['not_connected', false, false],
+  ])(
+    'says that Google events stay: %s, still importing %s -> %s',
+    async (status, stillImporting, says) => {
+      connectionMock.mockResolvedValueOnce(status)
+      // Read only while not connected.
+      if (status === 'not_connected') hasSelectedMock.mockResolvedValueOnce(stillImporting)
+      await renderPage()
+      const text = (await openDeleteDialog()).textContent!
+      expect(text.includes('Events in your Google Calendar stay there.')).toBe(says)
+    },
+  )
 
   it('titles each section one level under the page heading', async () => {
     await renderPage()

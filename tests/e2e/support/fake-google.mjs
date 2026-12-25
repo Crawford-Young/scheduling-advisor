@@ -8,14 +8,19 @@
 //                                              its colour (#674)
 //   GET  /calendar/v3/calendars/:id/events     the Team calendar's one-offs;
 //                                              with a syncToken, no changes
-//   GET  /authorize                            agrees at once: back to redirect_uri
+//   GET  /authorize                            agrees at once: back to redirect_uri;
+//                                              with the "ask" cookie, a page to agree on
 //   POST /token                                code (PKCE checked) and refresh
-//   POST /revoke                               200 (disconnect)
+//   POST /revoke                               200 (disconnect, account delete);
+//                                              500 for FAKE_GOOGLE_REFUSED_TOKEN
 //   GET  /                                     200 (Playwright's readiness probe)
 // Anything else is a 404, so a new call the app makes fails loudly.
 import { createHash, randomUUID } from 'node:crypto'
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
+
+/** Revoking this token fails, so a spec can seed a grant Google does not end. */
+export const FAKE_GOOGLE_REFUSED_TOKEN = 'e2e-refused-refresh-token'
 
 export const FAKE_GOOGLE_PRIMARY = {
   id: 'e2e-import@example.test',
@@ -53,6 +58,8 @@ const SYNC_TOKEN = 'e2e-sync-token'
 export const FAKE_GOOGLE_ACCOUNT_COOKIE = 'fake-google-account'
 /** Google refuses this refresh token: the person took Cybond's access away. */
 export const FAKE_GOOGLE_REVOKED_TOKEN = 'e2e-revoked-refresh-token'
+/** Set to anything, the consent page waits for its "Allow" link to be pressed. */
+export const FAKE_GOOGLE_ASK_COOKIE = 'fake-google-ask'
 const DEFAULT_ACCOUNT = 'e2e-google-account'
 const TOKEN_SECONDS = 3600
 
@@ -108,6 +115,11 @@ function authorize(req, res, params) {
   })
   const back = new URL(params.get('redirect_uri'))
   back.search = new URLSearchParams({ code, state: params.get('state') }).toString()
+  if (req.headers.cookie?.includes(`${FAKE_GOOGLE_ASK_COOKIE}=`)) {
+    const href = back.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+    res.writeHead(200, { 'content-type': 'text/html' })
+    return res.end(`<!doctype html><title>Fake Google</title><a href="${href}">Allow</a>`)
+  }
   res.writeHead(302, { location: back.href })
   res.end()
 }
@@ -159,7 +171,12 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/token') {
     return token(res, new URLSearchParams(await bodyOf(req)))
   }
-  if (req.method === 'POST' && url.pathname === '/revoke') return json(res, 200, {})
+  if (req.method === 'POST' && url.pathname === '/revoke') {
+    const token = new URLSearchParams(await bodyOf(req)).get('token')
+    return token === FAKE_GOOGLE_REFUSED_TOKEN
+      ? json(res, 500, { error: 'server_error' })
+      : json(res, 200, {})
+  }
   if (req.method === 'GET' && url.pathname === '/calendar/v3/users/me/calendarList') {
     return json(res, 200, { kind: 'calendar#calendarList', items: CALENDAR_LIST })
   }

@@ -32,6 +32,14 @@ interface DisconnectCopy {
   readonly action: string
 }
 
+/** What a disconnect that ran came to. */
+export interface DisconnectOutcome {
+  /** The provider may still list Cybond among the person's apps. */
+  readonly leftAtProvider: boolean
+  /** The part that has to be tried again, in words, or null when nothing is left. */
+  readonly unfinished: string | null
+}
+
 /** One calendar provider's words and actions on the Integrations row. */
 export interface CalendarConnector {
   readonly label: string
@@ -47,13 +55,15 @@ export interface CalendarConnector {
   readonly disconnectError: string
   readonly disconnect: DisconnectCopy
   /**
-   * Not connected with calendars still selected (#407): a disconnect whose
-   * import step failed, or a grant refused before connections had their own
-   * table. The same action stops the import.
+   * Not connected, with no account on record, and calendars still selected
+   * (#407). While an account is on record the words are `disconnect`'s. The
+   * same action stops the import.
    */
   readonly stopImport: DisconnectCopy
   readonly onConnect: () => Promise<void>
-  readonly onDisconnect: (imported?: ImportDisconnectMode) => Promise<void>
+  readonly onDisconnect: (imported?: ImportDisconnectMode) => Promise<DisconnectOutcome>
+  /** On a phone, puts Reconnect and Disconnect under the words. */
+  readonly stackButtons?: boolean
   /** What is left to do at the provider once the person has disconnected here. */
   readonly afterDisconnect?: React.ReactNode
 }
@@ -64,8 +74,8 @@ export interface CalendarConnectionState {
   readonly hasImportedCalendars?: boolean
   /**
    * Not connected, yet a calendar is still selected for import (#407). Offers
-   * to reconnect, then to disconnect when the connection stopped working, or
-   * else to stop the import.
+   * to reconnect, then to disconnect while the account is on record, or else to
+   * stop the import.
    */
   readonly importWithoutConnection?: boolean
 }
@@ -74,6 +84,8 @@ interface CalendarConnectionRowProps extends CalendarConnectionState {
   readonly connector: CalendarConnector
   /** A refused connect's words are on the page: they leave its address on disconnect. */
   readonly hasNotice: boolean
+  /** The provider may still list Cybond after a disconnect, for words outside the row. */
+  readonly onLeft?: () => void
 }
 
 function describe(
@@ -92,6 +104,7 @@ function describe(
 export function CalendarConnectionRow({
   connector,
   hasNotice,
+  onLeft,
   status,
   hasImportedCalendars = false,
   importWithoutConnection = false,
@@ -120,8 +133,13 @@ export function CalendarConnectionRow({
   function handleDisconnect(imported?: ImportDisconnectMode): void {
     startTransition(async () => {
       try {
-        await connector.onDisconnect(imported)
-        setLetGo(true)
+        const { leftAtProvider, unfinished } = await connector.onDisconnect(imported)
+        // Kept once said: trying the import again finds no grant, and says nothing of it.
+        if (leftAtProvider) {
+          setLetGo(true)
+          onLeft?.()
+        }
+        if (unfinished) toast.error(unfinished)
         // A refused connect's words are in the address, and about the account just let go.
         if (hasNotice) router.replace('/settings#integrations', { scroll: false })
       } catch (error) {
@@ -155,7 +173,7 @@ export function CalendarConnectionRow({
     <Row
       label={connector.label}
       description={describe(connector, status, importWithoutConnection)}
-      stackTrailing={connect !== null && letGoControl !== null}
+      stackTrailing={connector.stackButtons && connect !== null && letGoControl !== null}
       trailing={
         connect && letGoControl ? (
           <div className="flex flex-wrap justify-end gap-2">

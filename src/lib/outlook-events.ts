@@ -48,6 +48,7 @@ export const outlookEventSchema = z.object({
   originalStartTimeZone: text,
   isAllDay: z.boolean(),
   isCancelled: z.boolean().nullish(),
+  sensitivity: text,
   subject: text,
   bodyPreview: text,
   location: z.object({ displayName: text }).nullish(),
@@ -283,8 +284,12 @@ function etagOf(event: OutlookEvent): string {
   return `"${event.changeKey}"`
 }
 
+/** Outlook's own flag: `normal`, or `personal`, `private` or `confidential`, which all stay private. */
+const OPEN_SENSITIVITY = 'normal'
+
 function fieldsOf(event: OutlookEvent): ImportedEvent {
   return {
+    ...((event.sensitivity ?? OPEN_SENSITIVITY) !== OPEN_SENSITIVITY && { visibility: 'private' }),
     id: event.id,
     etag: etagOf(event),
     status: event.isCancelled ? 'cancelled' : 'confirmed',

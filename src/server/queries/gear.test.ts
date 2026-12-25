@@ -56,7 +56,7 @@ vi.mock('drizzle-orm', () => ({
 import { auth } from '@/auth'
 import { eventSeries, userGear } from '@/db/schema'
 import { GEAR_SUGGESTIONS } from '@/lib/gear'
-import { getMyGear } from './gear'
+import { getMyGear, getMyGearNames } from './gear'
 
 const USER_ID = 'user-1'
 const LIFT = 'series-lift'
@@ -209,5 +209,28 @@ describe('getMyGear', () => {
     const gear = await getMyGear()
     expect(gear.sections).toEqual([])
     expect(gear.other.map((item) => item.id)).toEqual(GEAR.map((item) => item.id))
+  })
+})
+
+describe('getMyGearNames', () => {
+  it('reads every name the caller lists, under a series or Other, oldest first, in one query', async () => {
+    await expect(getMyGearNames()).resolves.toEqual(GEAR.map(({ name }) => name))
+    expect(reads.calls).toEqual([
+      {
+        fields: { name: 'userGear.name' },
+        table: userGear,
+        where: { op: 'eq', col: 'userGear.userId', val: USER_ID },
+        order: [
+          { op: 'asc', col: 'userGear.createdAt' },
+          { op: 'asc', col: 'userGear.id' },
+        ],
+      },
+    ])
+  })
+
+  it('is empty and reads nothing when signed out', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    await expect(getMyGearNames()).resolves.toEqual([])
+    expect(reads.calls).toEqual([])
   })
 })

@@ -4,6 +4,7 @@ import * as React from 'react'
 import { startTransition, useEffect, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Button, Input, Label } from '@/lib/ui'
+import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { addGear, removeGear } from '@/server/actions/gear'
 import {
   GEAR_OTHER_LABEL,
@@ -415,7 +416,9 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
         <h2 id={HEADING_ID} className="text-foreground text-base font-semibold">
           My gear
         </h2>
-        <p className={HELP_CLASS}>Private. Friends never see this.</p>
+        <p className={HELP_CLASS}>
+          Private. Friends never see this. Cy can use it to help you plan.
+        </p>
         {items.length === 0 && <p className={HELP_CLASS}>Add the equipment you have.</p>}
         {gear.sections.length === 0 && (
           <p className={HELP_CLASS}>
@@ -445,18 +448,20 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
                       className="bg-secondary text-secondary-foreground inline-flex h-11 max-w-full items-center rounded-full pl-4 text-sm"
                     >
                       <span className="min-w-0 truncate">{item.name}</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        id={`${REMOVE_ID_PREFIX}${item.id}`}
-                        className="h-11 w-11 shrink-0 rounded-full"
-                        aria-label={`Remove ${item.name}`}
-                        aria-disabled={isPending(item.id)}
-                        onClick={() => remove(item)}
-                      >
-                        <X aria-hidden="true" className={ICON_CLASS} />
-                      </Button>
+                      <IconTooltip label="Remove">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          id={`${REMOVE_ID_PREFIX}${item.id}`}
+                          className="h-11 w-11 shrink-0 rounded-full"
+                          aria-label={`Remove ${item.name}`}
+                          aria-disabled={isPending(item.id)}
+                          onClick={() => remove(item)}
+                        >
+                          <X aria-hidden="true" className={ICON_CLASS} />
+                        </Button>
+                      </IconTooltip>
                     </li>
                   ))}
                   {view.suggestions.map((suggestion, position) => (
@@ -506,7 +511,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
                   key={shownNotice.attempt}
                   id={errorId}
                   role="alert"
-                  className="text-destructive-text text-xs"
+                  className="text-destructive-text text-sm"
                 >
                   {typeof shownNotice.message === 'string'
                     ? shownNotice.message

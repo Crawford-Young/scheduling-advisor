@@ -1,5 +1,5 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { SharedDetailsView } from './shared-details-view'
 import type { SharedDetailBlock } from '@/server/queries/profile'
@@ -139,5 +139,44 @@ describe('SharedDetailsView', () => {
       document.documentElement.className = theme
       expect(await axe(container)).toHaveNoViolations()
     }
+  })
+})
+
+// happy-dom lays nothing out, so the measured heights are set by hand.
+function measure(scrollHeight: number, clientHeight: number): void {
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(scrollHeight)
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(clientHeight)
+}
+
+const REGION_NAME = 'Shared details'
+
+describe('SharedDetailsView scroll region', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('is a named, focusable region while it scrolls', async () => {
+    measure(900, 300)
+    const { container } = render(
+      <main>
+        <SharedDetailsView blocks={[NOTE, EXERCISE]} />
+      </main>,
+    )
+    const region = screen.getByRole('region', { name: REGION_NAME })
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(region).toHaveTextContent('Meet at the north gate')
+    expect(region).toHaveTextContent('Goblet squat')
+    expect(region).toHaveClass('overflow-y-auto', 'focus-visible:-outline-offset-2')
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('adds no tab stop and no region when everything fits', async () => {
+    measure(300, 300)
+    const { container } = render(
+      <main>
+        <SharedDetailsView blocks={[NOTE, EXERCISE]} />
+      </main>,
+    )
+    expect(screen.queryByRole('region', { name: REGION_NAME })).not.toBeInTheDocument()
+    expect(container.querySelector('[tabindex]')).toBeNull()
+    expect(await axe(container)).toHaveNoViolations()
   })
 })

@@ -29,6 +29,7 @@ const IMPORTERS: readonly string[] = [
   'src/app/api/connect/google/callback/route.ts',
   'src/app/api/connect/outlook/callback/route.ts',
   'src/lib/google-account-sync.ts',
+  'src/server/account-delete/google.ts',
   'src/server/actions/google-calendar.ts',
   'src/server/actions/outlook-calendar.ts',
   'src/server/outlook/access.ts',

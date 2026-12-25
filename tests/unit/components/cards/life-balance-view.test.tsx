@@ -50,6 +50,15 @@ describe('LifeBalanceView', () => {
     expect(screen.getByText('Work')).toBeInTheDocument()
   })
 
+  // Firefox sizes a table to its content, so sr-only on the table itself leaves
+  // a wide invisible box. A clipped wrapper holds at 1px in every engine.
+  it('hides the data table through a wrapper, never on the table itself', () => {
+    render(<LifeBalanceView {...baseProps} />)
+    const table = screen.getByRole('table', { name: 'Time spent per category' })
+    expect(table).not.toHaveClass('sr-only')
+    expect(table.parentElement).toHaveClass('sr-only')
+  })
+
   it('renders hours from minutes', () => {
     render(<LifeBalanceView {...baseProps} />)
     expect(screen.getByText('5.0h')).toBeInTheDocument()

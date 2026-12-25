@@ -28,6 +28,7 @@ const WARM_ROUTES = [
   '/events',
   // Templates (#828): the owner's list, with the a11y fixture's template once seeded.
   '/templates',
+  '/templates/browse',
   '/friends',
   '/settings',
   '/tokens',
@@ -46,6 +47,8 @@ const WARM_ROUTES = [
   `/chat/${CHAT_FIXTURE_ID}`,
   // MCP OAuth (cybond-specs#37): with no consent cookie it renders its problem view.
   '/oauth/consent',
+  // Signed in, /login offers Continue and Sign out (one Google account per person).
+  '/login',
 ]
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200

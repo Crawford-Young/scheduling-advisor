@@ -1,9 +1,11 @@
 // Google Calendar import (cybond-specs#44): which of the person's own rows the
 // import still writes, for the edit dialog's "a Google change replaces this"
-// note (scheduling-advisor#444), and the Google calendar colour of each of
-// them (#674 part C). A plain server-only module, never 'use server' and never
-// client-reachable: it takes the caller's `userId`, and only an `ImportMark` and
-// a colour per row leave the server, for the owner's own calendar page. Model:
+// note (scheduling-advisor#444), the Google calendar colour of each of them
+// (#674 part C), which rows Cy's context block leaves out (#429), and which
+// series a merge refuses (cybond-specs#57). A plain server-only module, never
+// 'use server' and never client-reachable: it takes the caller's `userId`. Only
+// an `ImportMark` and a colour per row, and the merge's refusal sentence, leave
+// the server, for the owner's own pages; `importedRowIds`' ids stay on it. Model:
 // docs/agents/google-import.md.
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
@@ -15,6 +17,28 @@ import { calendarOf } from '@/server/google-import/provider-sql'
 
 /** A child link's master (an override's series master, an instance's fallback master). */
 const masterLinks = alias(googleEventLinks, 'master_links')
+
+/**
+ * Whether Google's import still writes this series (an `active` `series` link
+ * names it, the test behind the dialog's `imported`): it writes its one rule
+ * back on every sync, so the series takes no extra time a day
+ * (cybond-specs#58). A released series is the person's own again.
+ */
+export async function isImportedSeries(userId: string, seriesId: string): Promise<boolean> {
+  const [link] = await db
+    .select({ seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(
+      and(
+        eq(googleEventLinks.userId, userId),
+        eq(googleEventLinks.seriesId, seriesId),
+        eq(googleEventLinks.kind, 'series'),
+        eq(googleEventLinks.state, 'active'),
+      ),
+    )
+    .limit(1)
+  return link !== undefined
+}
 
 /**
  * The events and series of `userId` that an import link points at. It returns
@@ -192,4 +216,33 @@ export async function importedColors(userId: string): Promise<ImportedColors> {
     if (seriesId !== null) seriesColors.set(seriesId, color)
   }
   return { events: eventColors, series: seriesColors }
+}
+
+/** The person's own rows an import link points at: Cybond ids only. */
+export interface ImportedRowIds {
+  readonly events: ReadonlySet<string>
+  readonly series: ReadonlySet<string>
+}
+
+/**
+ * Every event and series of `userId` that any import link points at (#429), so
+ * Cy's context block can leave them out. Wider than `importedTargets` on
+ * purpose: a kept (detached), past, completed or fixed row still holds Google's
+ * text, so no state, kind, status or time narrows it. An occurrence usually has
+ * no link of its own; it is imported when its series is. A row whose link is
+ * gone cannot be told from the person's own (docs/agents/google-import.md,
+ * "Cy's context block"). One statement.
+ */
+export async function importedRowIds(userId: string): Promise<ImportedRowIds> {
+  const rows = await db
+    .select({ eventId: googleEventLinks.eventId, seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(eq(googleEventLinks.userId, userId))
+  const eventIds = new Set<string>()
+  const seriesIds = new Set<string>()
+  for (const { eventId, seriesId } of rows) {
+    if (eventId !== null) eventIds.add(eventId)
+    if (seriesId !== null) seriesIds.add(seriesId)
+  }
+  return { events: eventIds, series: seriesIds }
 }

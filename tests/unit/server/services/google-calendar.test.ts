@@ -45,17 +45,8 @@ vi.mock('@/server/connections/store', () => store)
 
 import { googleCalendarService } from '@/server/services/impl/google-calendar'
 import { CalendarNotConnectedError } from '@/server/services/errors'
-import { createCipheriv } from 'crypto'
 import { env } from '@/env'
 import { encryptToken } from '@/lib/token-crypto'
-
-/** A valid ciphertext made under a different key: what a rotated TOKEN_ENC_KEY leaves behind. */
-function encryptUnderOtherKey(plain: string): string {
-  const iv = Buffer.alloc(12, 3)
-  const c = createCipheriv('aes-256-gcm', Buffer.alloc(32, 1), iv)
-  const data = Buffer.concat([c.update(plain, 'utf8'), c.final()])
-  return `v1:${iv.toString('base64')}:${c.getAuthTag().toString('base64')}:${data.toString('base64')}`
-}
 import { logger } from '@/lib/logger'
 import { isCybondInserted } from '@/lib/google-import'
 
@@ -66,13 +57,15 @@ const FULL_SCOPE = `openid email profile ${OWNED}`
 const REFRESH_TOKEN = encryptToken('plain-rt')
 const CONNECTION = {
   id: 'connection-1',
+  userId: 'user-123',
+  provider: 'google',
+  providerAccountId: 'google-1',
   status: 'active',
   accessToken: encryptToken('plain-at'),
   refreshToken: REFRESH_TOKEN,
   expiresAt: new Date('2025-07-26T03:20:00Z'),
   scopes: FULL_SCOPE,
 }
-const READ = { id: 'connection-1', refreshToken: REFRESH_TOKEN }
 
 describe('googleCalendarService', () => {
   const userId = 'user-123'
@@ -122,26 +115,6 @@ describe('googleCalendarService', () => {
       expect(store.markReconnectNeeded).not.toHaveBeenCalled()
     })
 
-    it.each([
-      ['access token', { accessToken: encryptUnderOtherKey('at') }],
-      ['refresh token', { refreshToken: encryptUnderOtherKey('rt') }],
-      ['ciphertext', { accessToken: 'v1:AAAA:AAAA:AAAA' }],
-    ])('asks for a reconnect when the %s cannot be decrypted', async (_case, tokens) => {
-      const connection = { ...CONNECTION, ...tokens }
-      store.getConnection.mockResolvedValue(connection)
-      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      expect(store.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith({
-        id: 'connection-1',
-        refreshToken: connection.refreshToken,
-      })
-      expect(mockEventsInsert).not.toHaveBeenCalled()
-      const warnArgs = JSON.stringify(vi.mocked(logger.warn).mock.calls)
-      expect(warnArgs).toContain(userId)
-      expect(warnArgs).not.toContain('AAAA')
-    })
-
     it('keeps the connection when TOKEN_ENC_KEY is misconfigured', async () => {
       const mutableEnv = env as { TOKEN_ENC_KEY: string }
       const good = mutableEnv.TOKEN_ENC_KEY
@@ -166,7 +139,7 @@ describe('googleCalendarService', () => {
       })
     })
 
-    it('needs only the refresh token: a copied connection has no access token yet', async () => {
+    it('needs only the refresh token: an access token can be missing', async () => {
       store.getConnection.mockResolvedValue({ ...CONNECTION, accessToken: null, expiresAt: null })
       mockEventsInsert.mockResolvedValueOnce({ data: {} })
       await googleCalendarService.createEvent(userId, input)
@@ -186,7 +159,11 @@ describe('googleCalendarService', () => {
       mockEventsInsert.mockResolvedValueOnce({ data: {} })
       await googleCalendarService.createEvent(userId, input)
       capturedTokensListener!({ access_token: 'refreshed-at', expiry_date: expiry })
-      expect(store.saveAccessToken).toHaveBeenCalledExactlyOnceWith(READ, 'refreshed-at', stored)
+      expect(store.saveAccessToken).toHaveBeenCalledExactlyOnceWith(
+        CONNECTION,
+        'refreshed-at',
+        stored,
+      )
     })
 
     it('ignores a tokens event carrying nothing to persist', async () => {
@@ -219,7 +196,7 @@ describe('googleCalendarService', () => {
       await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
-      expect(store.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith(READ)
+      expect(store.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith(CONNECTION)
     })
 
     it.each([

@@ -80,6 +80,7 @@ export function toSeriesActionsRow(
     ...seriesImportMark(series.id, imported),
     usesGear: series.usesGear,
     dayVariants: series.dayVariants,
+    slots: series.slots,
   }
 }
 

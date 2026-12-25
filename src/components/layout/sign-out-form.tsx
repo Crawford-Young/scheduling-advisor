@@ -5,6 +5,8 @@ import { signOut } from 'next-auth/react'
 import { unstable_rethrow } from 'next/navigation'
 import { usePushSubscription } from '@/hooks/use-push-subscription'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { clearKeptChat } from '@/lib/chat/kept-chat'
+import { inTime } from '@/lib/in-time'
 import { toast } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 
@@ -26,30 +28,41 @@ interface SignOutFormProps {
   readonly children: React.ReactNode
 }
 
-/** `work`'s answer, or false once `ms` runs out; `work` itself runs on. */
-async function inTime(work: Promise<boolean>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), ms)
-  })
-  try {
-    return await Promise.race([work, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
+/**
+ * The failure notice on screen, whichever form showed it: /me has two at desktop
+ * width. Its id is new each time: Sonner loses a toast shown again under an id
+ * that is still fading out, as after a retry that fails at once.
+ */
+let failureNotice: string | number | null = null
+/** Whether a form's sign-out landed since the last attempt began. */
+let signedOut = false
+
+function dismissFailure(): void {
+  if (failureNotice !== null) toast.dismiss(failureNotice)
+  failureNotice = null
 }
 
 /**
- * Removes this device's subscription through `unsubscribe`, only when there is
- * one: `getRegistration` answers at once, where the hook's wait on `ready` can
- * take seconds. True once settled, failed or not: a failure never stops the
- * sign-out. A server row left behind is pruned at the push service's 410 only if
- * the browser's half worked; with both refused, this device can still be reminded.
+ * `route`'s answer. A sign-out, even one landing after its cap, takes the failure
+ * notice away, and what the chat kept since the press: Cy can answer until then.
+ */
+async function landed(route: () => Promise<boolean>): Promise<boolean> {
+  if (!(await route())) return false
+  signedOut = true
+  clearKeptChat()
+  dismissFailure()
+  return true
+}
+
+/**
+ * Takes this device off push through `unsubscribe`. True once settled, failed or
+ * not: a failure never stops the sign-out. A server row left behind is pruned at
+ * the push service's 410 only if the browser's half worked; with both refused,
+ * this device can still be reminded until the app is next opened signed in here.
  */
 async function removalSettled(unsubscribe: () => Promise<void>): Promise<boolean> {
   try {
-    const registration = await navigator.serviceWorker.getRegistration()
-    if (await registration?.pushManager.getSubscription()) await unsubscribe()
+    await unsubscribe()
   } catch (error) {
     noticeActionError(error)
   }
@@ -90,10 +103,12 @@ async function signedOutDirectly(): Promise<boolean> {
 }
 
 /**
- * The one sign-out form (sidebar and /me). It takes this device off push first,
- * while the session can still delete the row, so a signed-out device gets no
- * reminders; the account's reminders switch is not touched. A failed removal
- * never stops the sign-out, and a failed sign-out stays on the page and says so.
+ * The sign-out form of the sidebar and /me (/login has a plain one of its own).
+ * A press clears this tab's kept chat data, so the next person here does not find
+ * it. The form then takes this device off push first, while the session can still
+ * delete the row, so a signed-out device gets no reminders; the account's
+ * reminders switch is not touched. A failed removal never stops the sign-out, and
+ * a failed sign-out stays on the page and says so.
  * `action` stays on the form, so a press before hydration, or without
  * JavaScript, posts it and signs out with no removal.
  */
@@ -109,6 +124,8 @@ export function SignOutForm({
   const busy = React.useRef(false)
 
   async function removeThenSignOut(): Promise<void> {
+    dismissFailure()
+    signedOut = false
     let noticed = false
     async function signedOutByAction(): Promise<boolean> {
       try {
@@ -130,11 +147,12 @@ export function SignOutForm({
       : [signedOutDirectly, signedOutByAction]
     for (const route of routes) {
       // Held until the page goes away.
-      if (await inTime(route(), SIGN_OUT_TIMEOUT_MS)) return
+      if (await inTime(landed(route), SIGN_OUT_TIMEOUT_MS)) return
     }
     busy.current = false
     setSigningOut(false)
-    if (!noticed) toast.error('Could not sign you out. Check your connection and try again.')
+    if (noticed || signedOut) return
+    failureNotice = toast.error('Could not sign you out. Check your connection and try again.')
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
@@ -142,6 +160,7 @@ export function SignOutForm({
     if (busy.current) return
     busy.current = true
     setSigningOut(true)
+    clearKeptChat()
     void removeThenSignOut()
   }
 

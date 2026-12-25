@@ -272,3 +272,40 @@ describe('formatSeriesTiming', () => {
     )
   })
 })
+
+// cybond-specs#58: a series with several times a day names every one of them.
+describe('several times a day', () => {
+  const twice = series({
+    weekdays: [1, 3],
+    slots: [
+      { startMinutes: 1080, durationMin: 45, title: 'Evening', weekdays: [1] },
+      { startMinutes: 720, durationMin: 20 },
+    ],
+  })
+
+  it('names each time with its length and its own weekdays, in time order', () => {
+    expect(formatSeriesLabel(twice, true)).toBe(
+      'Mon/Wed · 9:00 · 30m + 12:00 · 20m + 18:00 · 45m (Mon)',
+    )
+    expect(formatSeriesTiming(twice, false)).toBe(
+      '9:00 AM · 30m + 12:00 PM · 20m + 6:00 PM · 45m (Mon)',
+    )
+  })
+
+  it('leaves the typed title out unless asked, so a label is never typed text by default', () => {
+    expect(formatSeriesLabel(twice, true)).not.toContain('Evening')
+    expect(formatSeriesLabel(twice, true, { slotTitles: true })).toBe(
+      'Mon/Wed · 9:00 · 30m + 12:00 · 20m + 18:00 · 45m (Mon) Evening',
+    )
+  })
+
+  it('gives a daily series the length of each time, and the end last', () => {
+    const daily = series({
+      freq: 'daily',
+      weekdays: null,
+      slots: [{ startMinutes: 1080, durationMin: 45 }],
+      until: new Date(2026, 7, 1, 12),
+    })
+    expect(formatSeriesLabel(daily, true)).toBe('Daily · 9:00 · 30m + 18:00 · 45m · ends 8/1/2026')
+  })
+})

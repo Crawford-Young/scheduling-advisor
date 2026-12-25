@@ -21,6 +21,12 @@ const proxy = vi.hoisted(() => ({
   respond: (() => []) as (call: Call) => unknown[][],
 }))
 
+// Edited plans are read and carried in real Postgres
+// (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
+vi.mock('@/server/core/edited-plans', () => ({
+  reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
+  carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
+}))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
@@ -31,6 +37,8 @@ vi.mock('@/server/google-import/skip-slots', async () => {
   const { sql } = await import('drizzle-orm')
   return {
     importedSkipSlots: vi.fn(async () => new Map()),
+    importedFixedRows: vi.fn(async () => []),
+    importedAllDaySpans: vi.fn(async () => new Map()),
     linkedStartsAfter: vi.fn(async () => new Set()),
     notLinked: () => sql.raw('not linked'),
     linked: () => sql.raw('linked'),
@@ -56,6 +64,7 @@ vi.mock('@/db', async () => {
 
 import { getTableColumns } from 'drizzle-orm'
 import { eventSeries } from '@/db/schema'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
   createDaySeriesFor,
   createSeriesFor,
@@ -117,6 +126,7 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
     startMinutes: 540,
     durationMin: 30,
     dayVariants: [],
+    slots: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,
@@ -195,8 +205,8 @@ describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and extract(dow from ("events"."start_at" at time zone ?)) = ?)`,
-        params: [...UPCOMING_PENDING_PARAMS, false, 'Europe/Berlin', 1],
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ("events"."start_at" at time zone ?)) = ? and "events"."series_slot" in (?)))`,
+        params: [...UPCOMING_PENDING_PARAMS, false, 'Europe/Berlin', 1, 0],
       },
     ])
   })
@@ -341,7 +351,7 @@ describe('the reminder-changing rule change’s occurrence UPDATE (#480)', () =>
 })
 
 describe('the rule change is one batch (#295)', () => {
-  it('sends the series row, the DELETE and the rebuilt rows together, after the one read', async () => {
+  it('sends the series row, the DELETE and the rebuilt rows together, after the two reads', async () => {
     proxy.respond = ruleChangeOf({})
     vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
       rows: [
@@ -361,24 +371,134 @@ describe('the rule change is one batch (#295)', () => {
 
     expect(result).toHaveProperty('data')
     const sent = proxy.calls.map((call) => shape(call.sql))
-    expect(sent).toHaveLength(6)
+    expect(sent).toHaveLength(8)
     expect(sent[0]).toMatch(/^select .* from "event_series" where /)
-    // The series row is written only while it holds the rule it was read
-    // with (#851), and the batch's next statement, before any occurrence
+    // The rows the DELETE is about to remove, for the sharing set on them by hand.
+    expect(sent[1]).toMatch(/^select .* from "events" where /)
+    // The series row is written only while it holds the rule, the stamped fields and the sharing
+    // it was read with (#851, #898), and the batch's next statement, before any occurrence
     // write, fails it when another transaction wrote the row instead.
-    expect(sent.slice(1, 4)).toEqual([
+    expect(sent.slice(2, 5)).toEqual([
       BATCH,
       expect.stringMatching(
-        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \?\)\) returning /,
+        /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \? and "event_series"\."slots" = \?\) and \(\("event_series"\."title" = \? and .* and "event_series"\."remind_minutes_before" is null\) and \("event_series"\."visibility" = \? and "event_series"\."location_visible" = \? and "event_series"\."description_visible" = \? and "event_series"\."details" = \?\)\) returning /,
       ),
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])
-    expect(proxy.calls[3]!.params).toEqual([SERIES, USER])
-    expect(sent[4]).toMatch(/^delete from "events" where /)
-    expect(sent[5]).toMatch(/^insert into "events" /)
+    expect(proxy.calls[4]!.params).toEqual([SERIES, USER])
+    // The sharing the rebuilt rows were given, checked on the rows the DELETE takes.
+    expect(sent[5]).toMatch(/^select 1 \/ \(count\(\*\) .* from "events" where .* for update\) /)
+    expect(sent[6]).toMatch(/^delete from "events" where /)
+    expect(sent[7]).toMatch(/^insert into "events" /)
     // The stored mark is the plan's: where the rows inserted in the same batch end.
-    expect(proxy.calls[2]!.params).toContain(PLANNED_MARK.toISOString())
-    expect(proxy.calls[5]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
+    expect(proxy.calls[3]!.params).toContain(PLANNED_MARK.toISOString())
+    expect(proxy.calls[7]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
+  })
+
+  // What the steps are and what still refuses the save is held on Postgres:
+  // tests/integration/series-sharing-race.pg.test.ts.
+  describe('beside an exercise plan', () => {
+    const PLAN = {
+      id: 'ex',
+      kind: 'exercise',
+      shared: false,
+      plan: {
+        routes: [
+          {
+            id: 'main',
+            name: 'Main',
+            items: [
+              {
+                id: 'plank',
+                name: 'Plank',
+                dose: { kind: 'hold', holds: 3, holdSec: 30 },
+                cues: [],
+              },
+            ],
+          },
+        ],
+      },
+    }
+    const WHOLE = '"event_series"."details" = ?))'
+
+    /** How the series row's UPDATE takes the seconds of a hold out, once per side it does so on. */
+    async function heldSecondsLeftOut(
+      details: readonly unknown[],
+      save: Partial<Parameters<typeof updateSeriesFor>[1]> = {},
+    ): Promise<{ readonly times: number; readonly whole: boolean }> {
+      proxy.respond = ruleChangeOf({ details })
+      expect(
+        await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, ...save }),
+      ).toHaveProperty('data')
+      const { sql } = proxy.calls.find((call) => call.sql.startsWith('update "event_series"'))!
+      const condition = shape(sql).split(' where ')[1]!
+      return {
+        times: condition.split("when 'hold' then part.value - 'holdSec'").length - 1,
+        whole: condition.includes(WHOLE),
+      }
+    }
+
+    it('a save that sends no blocks leaves the steps of a check-in out of both lists', async () => {
+      expect(await heldSecondsLeftOut([PLAN])).toEqual({ times: 2, whole: false })
+    })
+
+    it.each([
+      ['a stored list without a plan', [], {}],
+      ['a stored list that does not parse', [PLAN, 1], {}],
+      ['a save that sends its blocks', [PLAN], { details: [] }],
+    ])('%s: the lists are compared whole', async (_, details, save) => {
+      expect(await heldSecondsLeftOut(details, save)).toEqual({ times: 0, whole: true })
+    })
+  })
+
+  // A reminder already pushed for a start that stands must not go out again.
+  it('rewrites the row whose reminder may have gone out, and neither deletes nor inserts it', async () => {
+    const ROW = '22222222-2222-4222-8222-222222222222'
+    const START = '2026-01-05T09:35:00.000Z'
+    const change = ruleChangeOf({ remindMinutesBefore: 10 })
+    proxy.respond = (call) =>
+      call.sql.includes('order by "events"."reminder_sent_at"')
+        ? [[ROW, SERIES, START, 10, 0, 'Gym']]
+        : change(call)
+    vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
+      rows: [
+        {
+          userId: USER,
+          seriesId: SERIES,
+          title: 'Gym',
+          startAt: new Date(START),
+          endAt: new Date('2026-01-05T10:35:00.000Z'),
+          status: 'pending',
+          remindMinutesBefore: 10,
+        },
+      ],
+      generatedThrough: PLANNED_MARK,
+    })
+
+    await updateSeriesFor(USER, { id: SERIES, durationMin: 60 })
+
+    const batch = proxy.calls.slice(proxy.calls.findIndex((call) => call.sql === BATCH) + 1)
+    const sent = batch.map((call) => shape(call.sql))
+    expect(sent.map((sql) => sql.split(' ')[0])).toEqual([
+      'update',
+      'select',
+      'select',
+      'delete',
+      'update',
+    ])
+    expect(sent[3]).toContain('"events"."id" not in (?)')
+    expect(batch[3]!.params).toContain(ROW)
+    expect(sent[4]).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
+    expect(sent[4]).toContain(
+      '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
+    )
+    // Written while it is on the day and under the title it was looked up with.
+    expect(sent[4]).toMatch(
+      /"start_at" = \?::timestamptz \+ interval '0' \* \(1 \/ \(.* is not distinct from \?::int and "events"\."title" = \?\)::int\)/,
+    )
+    // Only a row the DELETE would have taken: one fixed or checked in since stays as it is.
+    expect(sent[4]).toContain(NO_CHECK_IN)
+    expect(batch[4]!.params).toEqual(expect.arrayContaining([ROW, '2026-01-05T10:35:00.000Z']))
   })
 
   it('with nothing to rebuild, the batch is the series row, its commit point and the DELETE', async () => {
@@ -479,6 +599,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(shape(proxy.calls[2]!.sql)).toMatch(
@@ -501,6 +622,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(occurrenceUpdates()).toEqual([
@@ -523,6 +645,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
     expect(occurrenceUpdates()).toEqual([
@@ -549,6 +672,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'select "id",',
       BATCH,
       'update "event_series"',
+      'select 1',
       'update "events"',
     ])
   })
@@ -574,6 +698,322 @@ describe('a fixed or reminder save is one batch (#387)', () => {
 
     expect(statements()).toEqual(['select "id",', 'update "event_series"'])
   })
+})
+
+// A save that makes the sharing stricter carries it to every row of the series,
+// in the batch of its own write: one UPDATE that names the user and the series,
+// with no time or status bound, and only the rows still looser. A second one,
+// right after it, does the same to the rows left on the series merged into it.
+describe('the stricter sharing’s occurrence UPDATE', () => {
+  const note = (shared: boolean) => ({ id: 'n1', kind: 'note', text: 'Towel', shared })
+  const SHARED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [note(true)],
+  }
+  const SERIES_ROWS = '"events"."series_id" = ? and "events"."user_id" = ?'
+  const MERGED_ROWS =
+    '("events"."series_id" in (with recursive "family"("id") as (select "r"."id" from "event_series" as "r" where "r"."user_id" = ? and "r"."id" in (?) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = ?) select "family"."id" from "family") and "events"."series_id" <> ?) and "events"."user_id" = ?'
+  const MERGED_PARAMS = [USER, SERIES, USER, SERIES, USER]
+  const HAS_SHARED = '"events"."details" @> ?::jsonb'
+  const UNSHARED_BLOCKS =
+    '(select jsonb_agg(case when ?::jsonb @> jsonb_build_array(block -> \'id\') then block || \'{"shared": false}\'::jsonb else block end order by place) from jsonb_array_elements("events"."details") with ordinality as listed(block, place))'
+  const SHARED_N1 = JSON.stringify([{ id: 'n1', shared: true }])
+  const N1 = JSON.stringify(['n1'])
+
+  function occurrenceUpdates(): Call[] {
+    return proxy.calls
+      .filter((call) => call.sql.startsWith('update "events"'))
+      .map((call) => ({ sql: shape(call.sql), params: call.params }))
+  }
+
+  function statements(): string[] {
+    return proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 2).join(' '))
+  }
+
+  it('a stricter level: the looser levels alone are rewritten, beside any rule edit', async () => {
+    proxy.respond = ruleChangeOf(SHARED)
+
+    await updateSeriesFor(USER, { id: SERIES, visibility: 'busy' })
+
+    const looser = '("events"."visibility" = ? or "events"."visibility" = ?)'
+    const set = `update "events" set "visibility" = case when ${looser} then ? else "events"."visibility" end, "updated_at" = ?`
+    const setParams = ['public', 'friends', 'busy', NOW.toISOString()]
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `${set} where (${SERIES_ROWS} and ${looser})`,
+        params: [...setParams, SERIES, USER, 'public', 'friends'],
+      },
+      {
+        sql: `${set} where (${MERGED_ROWS} and ${looser})`,
+        params: [...setParams, ...MERGED_PARAMS, 'public', 'friends'],
+      },
+    ])
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'select 1',
+      'update "events"',
+      'update "events"',
+      'update "series_merges"',
+    ])
+  })
+
+  it('every share switched off: one UPDATE of the rows that still have one, its blocks bound as values', async () => {
+    proxy.respond = ruleChangeOf(SHARED)
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      locationVisible: false,
+      descriptionVisible: false,
+      details: [note(false)],
+    })
+
+    expect(occurrenceUpdates()[0]).toEqual({
+      sql: `update "events" set "location_visible" = ?, "description_visible" = ?, "details" = case when ${HAS_SHARED} then ${UNSHARED_BLOCKS} else "events"."details" end, "updated_at" = ? where (${SERIES_ROWS} and ("events"."location_visible" = ? or "events"."description_visible" = ? or ${HAS_SHARED}))`,
+      params: [false, false, SHARED_N1, N1, NOW.toISOString(), SERIES, USER, true, true, SHARED_N1],
+    })
+  })
+
+  it('a block switched off on one weekday: that weekday’s rows, in the series’ zone', async () => {
+    proxy.respond = ruleChangeOf({ ...SHARED, timeZone: 'Europe/Berlin' })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      dayVariants: [{ weekday: 1, details: [note(false)] }],
+    })
+
+    const [update, onMerged] = occurrenceUpdates()
+    const onMonday = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    const mondays = `(${HAS_SHARED} and "events"."series_slot" in (?) and ${onMonday})`
+    expect(update!.sql).toContain(`where (${SERIES_ROWS} and ${mondays})`)
+    expect(update!.params.slice(-6)).toEqual([SERIES, USER, SHARED_N1, 0, 'Europe/Berlin', 1])
+    // The other weekdays still share it, so it goes off on that one there too,
+    // at every time: a merged series' rows have its own numbers.
+    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onMonday}))`)
+    expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 1])
+  })
+
+  describe('a series several times a day', () => {
+    const evening = { slot: 1, startMinutes: 1080, durationMin: 30 }
+    const eveningWith = (shared: boolean) => ({ weekday: 1, slot: 1, details: [note(shared)] })
+    const stored = { ...SHARED, timeZone: 'Europe/Berlin', slots: [evening] }
+
+    it('a block switched off at one time reaches the rows of that time of that weekday alone', async () => {
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants: [eveningWith(true)] })
+
+      await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(false)] })
+
+      const [own] = occurrenceUpdates()
+      expect(own!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
+      expect(own!.params.slice(-6)).toEqual([SERIES, USER, SHARED_N1, 1, 'Europe/Berlin', 1])
+    })
+
+    it('a block switched on at one time does too, and no other row opens', async () => {
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants: [eveningWith(false)] })
+
+      await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(true)] })
+
+      const opened = occurrenceUpdates()
+      expect(opened).toHaveLength(1)
+      expect(opened[0]!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
+      expect(opened[0]!.params.join()).toContain(',1,Europe/Berlin,1')
+    })
+
+    it('the rows of a time the series no longer has follow the series’ own blocks', async () => {
+      const everyDay = [0, 1, 2, 3, 4, 5, 6]
+      // The morning and the evening have lists of their own on every weekday.
+      const dayVariants = everyDay.flatMap((weekday) => [
+        { weekday, details: [note(true)] },
+        { weekday, slot: 1, details: [note(true)] },
+      ])
+      proxy.respond = ruleChangeOf({ ...stored, dayVariants })
+
+      await updateSeriesFor(USER, { id: SERIES, details: [note(false)] })
+
+      // Every weekday still shares it, so the sessions of merged series keep it.
+      const [own, ...others] = occurrenceUpdates()
+      expect(others).toEqual([])
+      expect(own!.sql).toContain('"events"."series_slot" not in (?, ?)')
+      expect(own!.params.slice(-5)).toEqual([SERIES, USER, SHARED_N1, 0, 1])
+    })
+  })
+
+  it('a merged series keeps a block on a weekday where another time still shares it', async () => {
+    const mondayOff = { weekday: 1, details: [note(false)] }
+    proxy.respond = ruleChangeOf({
+      ...SHARED,
+      timeZone: 'Europe/Berlin',
+      dayVariants: [mondayOff],
+      // Runs on Mondays alone, with the series' own shared block.
+      slots: [{ slot: 1, startMinutes: 1080, durationMin: 30, weekdays: [1] }],
+    })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      dayVariants: [mondayOff, { weekday: 2, details: [note(false)] }],
+    })
+
+    // Tuesday alone: Monday's own time shared nothing before, its evening still does.
+    const [, onMerged] = occurrenceUpdates()
+    const onTuesday = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onTuesday}))`)
+    expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 2])
+  })
+
+  it('on a rule change it goes after the DELETE and before the detach and the rebuilt rows', async () => {
+    proxy.respond = ruleChangeOf(SHARED)
+    vi.mocked(planSeriesGeneration).mockResolvedValue({
+      rows: [{ userId: USER, title: 'Gym', startAt: NOW, endAt: NOW }],
+      generatedThrough: PLANNED_MARK,
+    })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      visibility: 'private',
+      startMinutes: 600,
+      until: '2026-02-01T00:00:00.000Z',
+    })
+
+    expect(statements()).toEqual([
+      'select "id",',
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'select 1',
+      'select 1',
+      'delete from',
+      'update "events"',
+      'update "events"',
+      'update "events"',
+      'insert into',
+      'update "series_merges"',
+    ])
+    const [cut, onMerged, detach] = occurrenceUpdates()
+    expect(cut!.sql).toContain('set "visibility" = ')
+    expect(onMerged!.sql).toContain('set "visibility" = ')
+    expect(detach!.sql).toContain('set "series_id" = ')
+  })
+
+  it.each([
+    ['a block switched off', { details: [note(false)] }],
+    ['a stricter level with a new time', { visibility: 'private', startMinutes: 600 }],
+    ['a stricter level with a new title', { visibility: 'private', title: 'Swim' }],
+  ])('%s writes nothing to events when the series write is refused', async (_, change) => {
+    const answer = ruleChangeOf(SHARED)
+    proxy.respond = (call) => {
+      if (call.sql.startsWith('select 1 /')) throw new Error('division by zero')
+      return answer(call)
+    }
+
+    const result = await updateSeriesFor(USER, { id: SERIES, ...change })
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(statements()).toEqual(['select "id",', BATCH, 'update "event_series"', 'select 1'])
+  })
+
+  it('a save that drops a block writes no session', async () => {
+    proxy.respond = ruleChangeOf({ ...SHARED, visibility: 'busy', locationVisible: false })
+
+    await updateSeriesFor(USER, { id: SERIES, details: [] })
+
+    expect(occurrenceUpdates()).toEqual([])
+    expect(statements()).toEqual(['select "id",', 'update "event_series"'])
+  })
+
+  it('a save that shares more writes the upcoming sessions at the old sharing alone, none fixed', async () => {
+    proxy.respond = ruleChangeOf({
+      ...SHARED,
+      visibility: 'busy',
+      locationVisible: false,
+      details: [note(false)],
+    })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      visibility: 'friends',
+      locationVisible: true,
+      details: [note(true)],
+    })
+
+    const stillOff = `("events"."details" @> ?::jsonb and not ${HAS_SHARED})`
+    const has = JSON.stringify([{ id: 'n1' }])
+    const [opened, ...others] = occurrenceUpdates()
+    expect(others).toEqual([])
+    expect(opened!.sql).toContain(
+      'set "visibility" = case when "events"."visibility" = ? then ? else "events"."visibility" end, "location_visible" = ?, "details" = case when',
+    )
+    expect(opened!.sql).toContain(
+      `where (${UPCOMING_PENDING} and "events"."fixed" = ? and ("events"."visibility" <> 'private' or ${NOT_LINKED}) and ("events"."visibility" = ? or "events"."location_visible" = ? or ${stillOff}))`,
+    )
+    expect(opened!.params.slice(0, 5)).toEqual(['busy', 'friends', true, has, SHARED_N1])
+    expect(opened!.params.slice(-5)).toEqual([false, 'busy', false, has, SHARED_N1])
+    // The series row holds the sharing the save was worked out from.
+    const series = proxy.calls.find((call) => call.sql.startsWith('update "event_series"'))!
+    expect(shape(series.sql)).toContain(
+      '"event_series"."visibility" = ? and "event_series"."location_visible" = ? and not "event_series"."details" @> ?::jsonb',
+    )
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'select 1',
+      'update "events"',
+      'update "series_merges"',
+    ])
+  })
+
+  // What each does on a database: tests/integration/series-sharing-open-up.pg.test.ts.
+  it.each([
+    { sent: 'a block sent closed', day: { details: [note(false)] }, held: true },
+    {
+      sent: 'a block it says it closed',
+      day: { details: [note(false)] },
+      changed: [{ weekday: 1, ids: ['n1'] }],
+      held: true,
+    },
+    {
+      sent: 'a block it names under another weekday alone',
+      day: { details: [note(false)] },
+      changed: [{ weekday: 2, ids: ['n1'] }],
+      held: false,
+    },
+    {
+      sent: 'a block it names under another time of the weekday alone',
+      day: { details: [note(false)] },
+      changed: [{ weekday: 1, slot: 1, ids: ['n1'] }],
+      held: false,
+    },
+    { sent: 'a block sent open', day: { details: [note(true)] }, held: false },
+    { sent: 'no list of its own', day: { title: 'Swim' }, held: true },
+    {
+      sent: 'its list left as it is',
+      day: { title: 'Swim', keepDetails: true },
+      read: { title: 'Swim', details: [note(false)] },
+      held: false,
+    },
+  ])(
+    'a weekday sent as it was read, with $sent: writes over the lists read alone: $held',
+    async ({ day, changed, read = day, held }) => {
+      const dayVariants = [{ weekday: 1, ...read }] as DayVariant[]
+      proxy.respond = ruleChangeOf({ ...SHARED, details: [], dayVariants })
+
+      await updateSeriesFor(USER, {
+        id: SERIES,
+        color: 'red',
+        dayVariants: [{ weekday: 1, ...day }],
+        dayVariantsSharedChanged: changed,
+      })
+
+      const series = proxy.calls.find((call) => call.sql.startsWith('update "event_series"'))!
+      const [set, where] = shape(series.sql).split(' where ') as [string, string]
+      expect(set).toContain('"color" = ?')
+      expect(where.includes('"event_series"."day_variants" = ?')).toBe(held)
+      expect(series.params.includes(JSON.stringify(dayVariants))).toBe(held)
+    },
+  )
 })
 
 describe('deleteSeriesFor’s DELETEs (#291)', () => {

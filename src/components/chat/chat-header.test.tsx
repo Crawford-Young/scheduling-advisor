@@ -147,6 +147,15 @@ describe('ChatHeader', () => {
       expect(onOpenConversations).toHaveBeenCalledOnce()
     })
 
+    it('names the icon-only list button in a tooltip on hover', async () => {
+      const user = userEvent.setup()
+      render(<ChatHeader title="Chat" {...baseProps} onOpenConversations={() => {}} />)
+      const button = screen.getByRole('button', { name: 'Conversations' })
+      await user.hover(button)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Conversations')
+      expect(button).not.toHaveAttribute('title')
+    })
+
     it('shows no list button without a list to open', () => {
       render(<ChatHeader title="Chat" {...baseProps} />)
       expect(screen.queryByRole('button', { name: 'Conversations' })).not.toBeInTheDocument()
@@ -154,10 +163,10 @@ describe('ChatHeader', () => {
 
     // The list button takes 44px of a phone's row; the avatar gives it back,
     // as in the popup header, so the title keeps its room.
-    it('hides the avatar at 420px and below', () => {
+    it('hides the avatar below sm', () => {
       render(<ChatHeader title="My chat" {...baseProps} />)
       const heading = screen.getByRole('heading', { level: 1, name: 'My chat' })
-      expect(heading.previousElementSibling).toHaveClass('max-[420px]:hidden')
+      expect(heading.previousElementSibling).toHaveClass('max-sm:hidden')
     })
   })
 

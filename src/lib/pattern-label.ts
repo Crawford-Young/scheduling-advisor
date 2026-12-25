@@ -39,6 +39,15 @@ const MONTH_OFFSET = 1
 const ORDINAL_TEEN_LOW = 11
 const ORDINAL_TEEN_HIGH = 13
 
+/** Another time of the day a series runs at (`event_series.slots`, cybond-specs#58). */
+export interface LabelSlot {
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly title?: string
+  /** The weekdays it runs on, when not every day of the rule. */
+  readonly weekdays?: readonly number[]
+}
+
 export interface SeriesLabelInput {
   readonly freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   readonly weekdays: readonly number[] | null
@@ -49,7 +58,19 @@ export interface SeriesLabelInput {
   readonly startMinutes: number
   readonly durationMin: number
   readonly until: Date | null
+  readonly slots?: readonly LabelSlot[]
 }
+
+export interface SeriesLabelOptions {
+  /**
+   * Name each extra time's own title too. It is typed text, so only a caller
+   * that treats the whole label as the person's data asks for it.
+   */
+  readonly slotTitles?: boolean
+}
+
+/** What goes between two times of one day. */
+const SLOT_SEPARATOR = ' + '
 
 /** English ordinal suffix ("st"/"nd"/"rd"/"th") for a positive integer. */
 function ordinalSuffix(n: number): string {
@@ -74,7 +95,7 @@ function ordinalLabel(n: number): string {
 }
 
 /** Local wall-clock time, e.g. "9:00 AM" (12h) or "18:00"/"7:00" (24h, unpadded hour). */
-function formatTime(startMinutes: number, use24h: boolean): string {
+export function formatTimeOfDay(startMinutes: number, use24h: boolean): string {
   const hour24 = Math.floor(startMinutes / MINUTES_PER_HOUR)
   const minute = startMinutes % MINUTES_PER_HOUR
   const mm = String(minute).padStart(2, '0')
@@ -116,36 +137,64 @@ function formatLocalDate(date: Date): string {
   return `${date.getMonth() + MONTH_OFFSET}/${date.getDate()}/${date.getFullYear()}`
 }
 
+/** " (Mon/Wed)" for a time that runs on some of its series' days, else nothing. */
+export function slotDaysSuffix(weekdays: readonly number[] | undefined): string {
+  return weekdays === undefined ? '' : ` (${collapseWeekdays(weekdays)})`
+}
+
+/** Every time of the day with its length, in time order: "9:00 · 30m + 18:00 · 45m (Mon)". */
+function formatTimes(
+  series: Pick<SeriesLabelInput, 'startMinutes' | 'durationMin' | 'slots'>,
+  use24h: boolean,
+  { slotTitles = false }: SeriesLabelOptions = {},
+): string {
+  const own: LabelSlot = { startMinutes: series.startMinutes, durationMin: series.durationMin }
+  return [own, ...(series.slots ?? [])]
+    .sort((a, b) => a.startMinutes - b.startMinutes)
+    .map((slot) => {
+      const time = formatTimeOfDay(slot.startMinutes, use24h)
+      const title = slotTitles && slot.title !== undefined ? ` ${slot.title}` : ''
+      return `${time}${SEPARATOR}${slot.durationMin}m${slotDaysSuffix(slot.weekdays)}${title}`
+    })
+    .join(SLOT_SEPARATOR)
+}
+
 /**
  * Compact series-rule label, e.g.:
  * 'Mon/Wed/Fri · 9:00 AM · 30m' | 'Daily · 7:00' | '3rd Thu monthly · 18:00 · 60m'
- * | 'Last Sun monthly · …' | 'Every year on Mar 5 · …' ; append ' · ends <local M/D/YYYY>' when until set
+ * | 'Last Sun monthly · …' | 'Every year on Mar 5 · …' | 'Mon · 9:00 · 30m + 18:00 · 45m'
+ * for several times a day; append ' · ends <local M/D/YYYY>' when until set
  */
-export function formatSeriesLabel(series: SeriesLabelInput, use24h: boolean): string {
-  const time = formatTime(series.startMinutes, use24h)
-  const duration = series.durationMin
+export function formatSeriesLabel(
+  series: SeriesLabelInput,
+  use24h: boolean,
+  options: SeriesLabelOptions = {},
+): string {
+  const times = formatTimes(series, use24h, options)
 
   let base: string
   switch (series.freq) {
     case 'daily': {
-      base = `Daily${SEPARATOR}${time}`
+      // One time a day is named without its length.
+      const once = (series.slots ?? []).length === 0
+      base = `Daily${SEPARATOR}${once ? formatTimeOfDay(series.startMinutes, use24h) : times}`
       break
     }
     case 'weekly': {
       const days = collapseWeekdays(series.weekdays ?? [])
-      base = `${days}${SEPARATOR}${time}${SEPARATOR}${duration}m`
+      base = `${days}${SEPARATOR}${times}`
       break
     }
     case 'monthly': {
       base =
         series.nthOrdinal !== null && series.nthWeekday !== null
-          ? `${ordinalLabel(series.nthOrdinal)} ${DAY_SHORT_NAMES[series.nthWeekday]} monthly${SEPARATOR}${time}${SEPARATOR}${duration}m`
-          : `Monthly on the ${ordinalLabel(series.dayOfMonth ?? 1)}${SEPARATOR}${time}${SEPARATOR}${duration}m`
+          ? `${ordinalLabel(series.nthOrdinal)} ${DAY_SHORT_NAMES[series.nthWeekday]} monthly${SEPARATOR}${times}`
+          : `Monthly on the ${ordinalLabel(series.dayOfMonth ?? 1)}${SEPARATOR}${times}`
       break
     }
     case 'yearly': {
       const monthName = MONTH_SHORT_NAMES[(series.month ?? 1) - MONTH_OFFSET]
-      base = `Every year on ${monthName} ${series.dayOfMonth ?? 1}${SEPARATOR}${time}${SEPARATOR}${duration}m`
+      base = `Every year on ${monthName} ${series.dayOfMonth ?? 1}${SEPARATOR}${times}`
       break
     }
   }
@@ -154,13 +203,13 @@ export function formatSeriesLabel(series: SeriesLabelInput, use24h: boolean): st
 }
 
 /**
- * The time, length and end of a series ("9:00 AM · 30m · ends 8/1/2026"): the
+ * Every time, its length and the end of a series ("9:00 AM · 30m · ends 8/1/2026"): the
  * tail the Events row shows after the pattern words (cybond-specs#46).
  */
 export function formatSeriesTiming(
-  series: Pick<SeriesLabelInput, 'startMinutes' | 'durationMin' | 'until'>,
+  series: Pick<SeriesLabelInput, 'startMinutes' | 'durationMin' | 'until' | 'slots'>,
   use24h: boolean,
 ): string {
-  const base = `${formatTime(series.startMinutes, use24h)}${SEPARATOR}${series.durationMin}m`
+  const base = formatTimes(series, use24h)
   return series.until ? `${base}${SEPARATOR}ends ${formatLocalDate(series.until)}` : base
 }

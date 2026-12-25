@@ -13,6 +13,8 @@ interface Call {
 }
 
 const BATCH = vi.hoisted(() => '-- batch')
+/** What every batch begins with. */
+const PERSON_LOCK = 'select "id" from "users" where "users"."id" = $1 for no key update'
 /** Each statement's rows, as pg-proxy's arrays, in the order the statements are sent. */
 const proxy = vi.hoisted(() => ({ calls: [] as Call[], rows: [] as unknown[][][] }))
 
@@ -51,11 +53,13 @@ const USER = 'user-a'
 const CAL = 'person@example.com'
 const NOW = new Date('2027-01-05T12:00:00.000Z')
 
-/** The statements after the batch marker. */
+/** The batch's statements after its first, the person's lock. */
 function batchStatements(): Call[] {
   const at = proxy.calls.findIndex((call) => call.sql === BATCH)
   expect(at).toBe(0)
-  return proxy.calls.slice(at + 1)
+  const [lock, ...rest] = proxy.calls.slice(at + 1)
+  expect(lock).toEqual({ sql: PERSON_LOCK, params: [USER] })
+  return rest
 }
 
 beforeEach(() => {

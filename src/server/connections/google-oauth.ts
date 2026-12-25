@@ -5,6 +5,7 @@ import { hasCalendarScopes } from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { googleAuthorizeUrl, googleTokenUrl } from '@/server/services/impl/google-api-root'
 import { challengeOf, type ConnectTicket } from './connect-cookie'
+import type { RevocableGrant } from './store'
 import { claimsOf } from './id-token'
 
 // The Google consent for a calendar connection (cybond-specs#63): code flow with
@@ -16,7 +17,7 @@ const CALLBACK_PATH = '/api/connect/google/callback'
 const ISSUERS: readonly string[] = ['https://accounts.google.com', 'accounts.google.com']
 const TIMEOUT_MS = 20_000
 const MS_PER_SECOND = 1000
-/** A code already spent or too old. */
+/** A code already spent or too old, or a grant that has ended. */
 const INVALID_GRANT = 'invalid_grant'
 
 /** Registered with Google, and sent on both legs: the two must match exactly. */
@@ -71,8 +72,19 @@ export interface GoogleGrant {
   readonly scopes: string
 }
 
-export type GoogleExchange =
-  { readonly grant: GoogleGrant } | { readonly refused: GoogleConnectRefusal }
+interface GrantedExchange {
+  readonly grant: GoogleGrant
+}
+
+interface RefusedExchange {
+  readonly refused: GoogleConnectRefusal
+  /** What Google granted all the same, for the caller to hand back. */
+  readonly unwanted?: RevocableGrant
+  /** Google may have granted something that names no account to hand it back for. */
+  readonly mayRemain?: true
+}
+
+export type GoogleExchange = GrantedExchange | RefusedExchange
 
 export interface GoogleExchangeArgs {
   readonly code: string
@@ -84,10 +96,16 @@ export interface GoogleExchangeArgs {
 /** What went wrong, for the log: never Google's message, a URL, the code or a token. */
 type Fault = 'network' | 'http' | 'malformed' | 'id-token'
 
-function failed(fault: Fault, httpStatus?: number): GoogleExchange {
+function failed(fault: Fault, httpStatus?: number): RefusedExchange {
   logger.error({ fault, httpStatus }, 'Google Calendar connect failed')
   return { refused: 'failed' }
 }
+
+/** A fault after Google accepted the code. */
+const failedAfterGrant = (fault: Fault, httpStatus: number): RefusedExchange => ({
+  ...failed(fault, httpStatus),
+  mayRemain: true,
+})
 
 interface TokenResponse {
   readonly ok: boolean
@@ -97,16 +115,13 @@ interface TokenResponse {
 }
 
 /** Null when there was no answer. A redirect is refused, so the client secret reaches no second host. */
-async function postCode({ code, ticket }: GoogleExchangeArgs): Promise<TokenResponse | null> {
+async function postToken(fields: Readonly<Record<string, string>>): Promise<TokenResponse | null> {
   try {
     const response = await fetch(googleTokenUrl(), {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        code_verifier: ticket.verifier,
-        redirect_uri: googleRedirectUri(),
+        ...fields,
         client_id: env.AUTH_GOOGLE_ID,
         client_secret: env.AUTH_GOOGLE_SECRET,
       }).toString(),
@@ -120,6 +135,9 @@ async function postCode({ code, ticket }: GoogleExchangeArgs): Promise<TokenResp
     return null
   }
 }
+
+const isInvalidGrant = (body: unknown): boolean =>
+  errorSchema.safeParse(body).data?.error === INVALID_GRANT
 
 /** The Google account the ID token names, or null when the token is not for this connect. */
 function subjectOf(idToken: string, { ticket, now }: GoogleExchangeArgs): string | null {
@@ -135,19 +153,26 @@ function subjectOf(idToken: string, { ticket, now }: GoogleExchangeArgs): string
 
 /** Trades the callback's code for tokens. A refusal is the person's to clear, and never throws. */
 export async function exchangeGoogleCode(args: GoogleExchangeArgs): Promise<GoogleExchange> {
-  const response = await postCode(args)
+  const response = await postToken({
+    grant_type: 'authorization_code',
+    code: args.code,
+    code_verifier: args.ticket.verifier,
+    redirect_uri: googleRedirectUri(),
+  })
   if (response === null) return failed('network')
   const { ok, status, body } = response
   if (!ok) {
-    const spent = errorSchema.safeParse(body).data?.error === INVALID_GRANT
-    return spent ? { refused: 'expired' } : failed('http', status)
+    return isInvalidGrant(body) ? { refused: 'expired' } : failed('http', status)
   }
   const answer = tokenSchema.safeParse(body)
-  if (!answer.success) return failed('malformed', status)
+  if (!answer.success) return failedAfterGrant('malformed', status)
   const { access_token, refresh_token, expires_in, scope, id_token } = answer.data
   const providerAccountId = subjectOf(id_token, args)
-  if (providerAccountId === null) return failed('id-token', status)
-  if (refresh_token === undefined || !hasCalendarScopes(scope)) return { refused: 'no-access' }
+  if (providerAccountId === null) return failedAfterGrant('id-token', status)
+  if (refresh_token === undefined || !hasCalendarScopes(scope)) {
+    const token = refresh_token ?? access_token
+    return { refused: 'no-access', unwanted: { providerAccountId, tokens: [{ token }] } }
+  }
   return {
     grant: {
       providerAccountId,
@@ -157,4 +182,15 @@ export async function exchangeGoogleCode(args: GoogleExchangeArgs): Promise<Goog
       scopes: scope,
     },
   }
+}
+
+/**
+ * Whether Google still honours a grant: a revoke for the same Google account ends
+ * every grant of it, one given a moment ago too. Throws when Google does not say.
+ */
+export async function isGrantLive(refreshToken: string): Promise<boolean> {
+  const response = await postToken({ grant_type: 'refresh_token', refresh_token: refreshToken })
+  if (response?.ok) return true
+  if (isInvalidGrant(response?.body)) return false
+  throw new Error(`Google did not confirm a grant (HTTP ${response?.status ?? 'no answer'})`)
 }

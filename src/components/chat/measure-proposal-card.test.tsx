@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { MeasureProposalCard } from './measure-proposal-card'
 import { logMeasureEntry } from '@/server/actions/measures'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -66,6 +67,16 @@ describe('MeasureProposalCard', () => {
     expect(screen.getByText('Body weight')).toBeInTheDocument()
     expect(screen.getByText('79.4 kg')).toBeInTheDocument()
     expect(screen.getByText('Feb 14, 2027')).toBeInTheDocument()
+  })
+
+  it('gives Confirm and Deny a 44px hit area on their 32px circles, 12px apart', () => {
+    render(<MeasureProposalCard proposal={proposal()} />)
+    const confirm = screen.getByRole('button', { name: /^Confirm/ })
+    const deny = screen.getByRole('button', { name: /^Deny/ })
+    for (const button of [confirm, deny]) {
+      expect(button).toHaveClass('h-8', 'w-8', ...HIT_AREA_44_CLASS.split(' '))
+    }
+    expect(confirm.parentElement).toHaveClass('gap-3')
   })
 
   it('writes nothing by being shown', () => {
@@ -192,6 +203,7 @@ describe('MeasureProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Log 79.4 kg for Body weight on 2027-02-14 reason: it was 80.1',
+      reason: 'it was 80.1',
     })
     expect(logMeasureEntryMock).not.toHaveBeenCalled()
   })
@@ -204,6 +216,7 @@ describe('MeasureProposalCard', () => {
     expect(append).toHaveBeenCalledWith({
       role: 'user',
       content: '[DENY] Log 79.4 kg for Body weight on 2027-02-14',
+      reason: '',
     })
     expect(logMeasureEntryMock).not.toHaveBeenCalled()
   })

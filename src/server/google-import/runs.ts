@@ -16,6 +16,7 @@ import { importErrorFields } from '@/lib/import-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import { noteReminderActivity } from '@/lib/redis'
 import { collapseDuplicates } from '@/server/google-import/collapse'
 import {
   calendarListOnce,
@@ -204,6 +205,8 @@ export type StaleSyncOutcome =
  * the next read waits out the hour rather than repeating it at once. Two
  * concurrent calls that both pass the read still import each calendar once:
  * the lease makes the loser's claim a skip. Never throws, so it cannot fail a read.
+ * No rate limiter need stand in front of a read, so a round notes the activity
+ * itself before it writes (src/lib/reminder-activity.ts).
  */
 export async function syncIfStale(
   userId: string,
@@ -227,6 +230,7 @@ export async function syncIfStale(
     if (state.newest !== null && started - state.newest.getTime() <= STALE_AFTER_MS) {
       return { kind: 'fresh' }
     }
+    await noteReminderActivity()
     const { tally, deferred } = await syncEach(
       await ownSelectedCalendars(userId),
       calendarListOnce(userId),

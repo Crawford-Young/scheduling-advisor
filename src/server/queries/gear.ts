@@ -5,10 +5,12 @@ import { eventSeries, userGear } from '@/db/schema'
 import { gearSuggestionsForTitle, type GearItem, type MyGearView } from '@/lib/gear'
 import { mergeRoots } from '@/lib/series-merge'
 
-// Plain module, not `'use server'`: called from the /me server component only,
-// never client-reachable. OWNER-ONLY: identity comes from `auth()` and both
-// reads bind the session user; nothing here takes a user id, so no friend,
-// profile, search, Cy or MCP path can reach another person's gear
+// Plain module, not `'use server'`: `getMyGear` is called from the /me
+// server component and Cy's summary (src/lib/chat/gear-summary.ts), and
+// `getMyGearNames` from the /goals/new, /templates, /templates/browse, /calendar
+// and /events ones; never client-reachable. OWNER-ONLY: identity comes from `auth()` and every read binds
+// the session user; nothing here takes a user id, so no friend, profile, search,
+// chat or MCP path can reach another person's gear
 // (tests/unit/gear-privacy.test.ts, docs/agents/gear.md).
 
 const NO_GEAR: MyGearView = { sections: [], other: [] }
@@ -59,4 +61,20 @@ export async function getMyGear(): Promise<MyGearView> {
     })),
     other: itemsWhere(null),
   }
+}
+
+/**
+ * The names of all the session user's own gear and nothing else about it,
+ * oldest first, for comparing with what a template or a habit needs. Empty
+ * when signed out.
+ */
+export async function getMyGearNames(): Promise<string[]> {
+  const session = await auth()
+  if (!session?.user?.id) return []
+  const rows = await db
+    .select({ name: userGear.name })
+    .from(userGear)
+    .where(eq(userGear.userId, session.user.id))
+    .orderBy(asc(userGear.createdAt), asc(userGear.id))
+  return rows.map(({ name }) => name)
 }

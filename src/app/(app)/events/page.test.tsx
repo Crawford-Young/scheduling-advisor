@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { eventRowDb, seriesRowDb } from '../../../../tests/mocks/events-table-fixtures'
 import type { EventTableData } from '@/server/queries/event-table'
 import type { EventsView, SeriesOpen } from '@/lib/events-view'
+import { useEventTemplates } from '@/components/events/event-templates-context'
 import EventsPage from './page'
 
 const authMock = vi.fn()
@@ -12,6 +13,9 @@ const sweepOrder: string[] = []
 const getCalendarPrefsMock = vi.fn()
 const getViewerTimeZoneMock = vi.fn()
 const getSeriesEventsMock = vi.fn()
+const getMyTemplatesMock = vi.fn()
+const getMyGearNamesMock = vi.fn()
+const logErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -44,6 +48,12 @@ vi.mock('@/server/queries/event-table', () => ({
     sweepOrder.push('read')
     return getEventTableMock(view, now, timeZone)
   },
+}))
+vi.mock('@/server/queries/event-templates', () => ({ getMyTemplates: () => getMyTemplatesMock() }))
+vi.mock('@/server/queries/gear', () => ({ getMyGearNames: () => getMyGearNamesMock() }))
+vi.mock('@/lib/logger', () => ({ logger: { error: logErrorMock } }))
+vi.mock('@/server/actions/event-templates', () => ({
+  saveEventAsTemplate: saveEventAsTemplateMock,
 }))
 vi.mock('@/server/queries/series-events', () => ({
   getSeriesEvents: (open: SeriesOpen, now: Date) => getSeriesEventsMock(open, now),
@@ -88,6 +98,7 @@ vi.mock('@/components/habits/new-series-button', () => ({
 // The "a Google change overwrites your edit" flag (#444): the reader is mocked,
 // and the real row builders turn its sets into one boolean per row.
 const importedTargetsMock = vi.hoisted(() => vi.fn())
+const saveEventAsTemplateMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/google-import/links', () => ({ importedTargets: importedTargetsMock }))
 
 vi.mock('@/components/events/events-toolbar', () => ({
@@ -102,6 +113,15 @@ interface MockRow {
   readonly goals?: readonly { readonly title: string }[]
   readonly undoMergeId?: string | null
 }
+function Templates(): React.JSX.Element {
+  const { myTemplates, saveEventAsTemplate } = useEventTemplates()
+  return (
+    <p data-testid="templates" data-saves={String(saveEventAsTemplate === saveEventAsTemplateMock)}>
+      {myTemplates?.map((template) => template.name).join(', ')}
+      <span data-testid="template-rows">{JSON.stringify(myTemplates)}</span>
+    </p>
+  )
+}
 vi.mock('@/components/events/events-list', () => ({
   EventsList: ({
     groups,
@@ -114,6 +134,7 @@ vi.mock('@/components/events/events-list', () => ({
     openSeries?: { seriesId: string; panel: React.ReactNode }
   }) => (
     <div data-testid="list" data-view={JSON.stringify(view)} data-rest={JSON.stringify(rest)}>
+      <Templates />
       {openSeries !== undefined && (
         <div data-testid="open-series" data-id={openSeries.seriesId}>
           {openSeries.panel}
@@ -211,6 +232,9 @@ beforeEach(() => {
   getCalendarPrefsMock.mockReset().mockResolvedValue(null)
   getViewerTimeZoneMock.mockReset().mockResolvedValue('UTC')
   getSeriesEventsMock.mockReset().mockResolvedValue(null)
+  getMyTemplatesMock.mockReset().mockResolvedValue([])
+  getMyGearNamesMock.mockReset().mockResolvedValue([])
+  logErrorMock.mockReset()
   getGoalLabelsBySeriesMock.mockReset().mockResolvedValue({})
   getUndoableMergesMock.mockReset().mockResolvedValue(new Map())
   importedTargetsMock.mockReset().mockResolvedValue({
@@ -475,6 +499,50 @@ describe('EventsPage', () => {
     const button = screen.getByRole('button', { name: 'New habit' })
     expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toMatchObject({
       defaultVisibility: 'private',
+    })
+  })
+
+  // #799: a one-off opened here has what the calendar's editor has.
+  it('hands the person’s templates, and saving one, to the editors in the list', async () => {
+    getMyTemplatesMock.mockResolvedValue([
+      { name: 'Leg day', needs: [] },
+      { name: 'Errands', needs: [] },
+    ])
+    await renderPage()
+    expect(screen.getByTestId('templates')).toHaveTextContent('Leg day, Errands')
+    expect(screen.getByTestId('templates')).toHaveAttribute('data-saves', 'true')
+  })
+
+  describe('gear on My templates', () => {
+    const NEEDY = { id: 't1', name: 'Leg day', needs: ['Bench', 'Desk'] }
+
+    async function rows(): Promise<unknown> {
+      await renderPage()
+      return JSON.parse(screen.getByTestId('template-rows').textContent!)
+    }
+
+    it('hands down only what is missing, never the gear list or what is owned', async () => {
+      getMyTemplatesMock.mockResolvedValue([NEEDY, { id: 't2', name: 'Read', needs: [] }])
+      getMyGearNamesMock.mockResolvedValue(['Desk', 'Kettle'])
+      expect(await rows()).toEqual([
+        { id: 't1', name: 'Leg day', missingGear: ['Bench'] },
+        { id: 't2', name: 'Read' },
+      ])
+      expect(document.body.innerHTML).not.toContain('Kettle')
+    })
+
+    it('reads no gear when no template needs any', async () => {
+      getMyTemplatesMock.mockResolvedValue([{ id: 't2', name: 'Read', needs: [] }])
+      await rows()
+      expect(getMyGearNamesMock).not.toHaveBeenCalled()
+    })
+
+    it('keeps the templates, unmarked, when the gear read fails', async () => {
+      const error = new Error('down')
+      getMyTemplatesMock.mockResolvedValue([NEEDY])
+      getMyGearNamesMock.mockRejectedValue(error)
+      expect(await rows()).toEqual([{ id: 't1', name: 'Leg day' }])
+      expect(logErrorMock).toHaveBeenCalledWith({ error }, 'events gear read failed')
     })
   })
 

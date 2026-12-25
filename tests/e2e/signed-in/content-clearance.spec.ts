@@ -1,4 +1,5 @@
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { test as base, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import {
   LONG_CONVERSATION_TITLE,
@@ -23,15 +24,14 @@ import { settle } from '../support/settle'
 // scrolled to the end, while the surfaces that fill the shell (chat, Month)
 // still end exactly one gutter above `main`'s bottom. Each test signs in as
 // its own fresh user (`seedEventsTableUser`: /events is a long grouped list).
-const AD_NETWORK = /googlesyndication\.com|doubleclick\.net|googletagservices\.com/
+// The ad hosts are blocked (support/test.ts): a blocked ad leaves no box (#129),
+// while a live one holds an invisible, network-timed box at the page's end that
+// would stand in for padding.
 const test = base.extend<{ readonly userId: string }>({
   timezoneId: E2E_TIMEZONE,
   userId: [
     async ({ context, baseURL }, use, testInfo) => {
       testInfo.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
-      // A blocked ad leaves no box (#129); a live one holds an invisible,
-      // network-timed box at the page's end that would stand in for padding.
-      await context.route(AD_NETWORK, (route) => route.abort())
       const user = await seedEventsTableUser()
       const token = await createSession(user.id)
       await context.addCookies([

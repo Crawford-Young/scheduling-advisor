@@ -31,3 +31,10 @@ describe('GoalLoading', () => {
     )
   })
 })
+
+describe('GoalLoading back link', () => {
+  it('holds a 44px place for the way back', () => {
+    render(<GoalLoading />)
+    expect(screen.getByTestId('goal-skeleton').firstElementChild).toHaveClass('h-11')
+  })
+})

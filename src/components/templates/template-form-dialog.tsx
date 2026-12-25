@@ -18,14 +18,16 @@ import {
   ALL_DAY_TEMPLATE_DURATION_MINUTES,
   DEFAULT_TEMPLATE_DURATION_MINUTES,
   MAX_TEMPLATE_DURATION_MINUTES,
+  addTemplateNeed,
   createTemplateSchema,
   type EventTemplate,
   type SaveTemplateResult,
 } from '@/lib/event-templates'
 import { DEFAULT_COLOR, knownColor } from './template-color'
+import { TemplateNeedsField } from './template-needs-field'
 
 // The one dialog behind New template and each row's Edit on /templates (#828):
-// name, title, all day or a length, colour and detail blocks. It checks the fields with the
+// name, title, all day or a length, colour, the gear it needs and detail blocks. It checks the fields with the
 // action's own schema before sending, so a refusal lands on its field; the
 // save itself is handed in (the page passes the action down as a prop).
 // Templates are OWNER-ONLY (docs/agents/event-templates.md).
@@ -46,12 +48,13 @@ export interface TemplateFields {
   readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
+  readonly needs: readonly string[]
 }
 
-type FieldKey = 'name' | 'title' | 'durationMinutes'
+type FieldKey = 'name' | 'title' | 'durationMinutes' | 'needs'
 type FieldErrors = Partial<Record<FieldKey, string>>
 
-const FIELD_ORDER: readonly FieldKey[] = ['name', 'title', 'durationMinutes']
+const FIELD_ORDER: readonly FieldKey[] = ['name', 'title', 'durationMinutes', 'needs']
 
 interface TemplateFormDialogProps {
   readonly open: boolean
@@ -61,6 +64,8 @@ interface TemplateFormDialogProps {
   readonly onSave: (fields: TemplateFields) => Promise<SaveTemplateResult>
   /** Called with the stored template once a save succeeds. */
   readonly onSaved: (template: EventTemplate) => void
+  /** Names of the gear the person lists, offered under Gear needed. */
+  readonly ownedGear: readonly string[]
 }
 
 function isFieldKey(key: unknown): key is FieldKey {
@@ -73,12 +78,14 @@ export function TemplateFormDialog({
   template,
   onSave,
   onSaved,
+  ownedGear,
 }: TemplateFormDialogProps): React.JSX.Element {
   const baseId = React.useId()
   const ids: Readonly<Record<FieldKey, string>> = {
     name: `${baseId}-name`,
     title: `${baseId}-title`,
     durationMinutes: `${baseId}-length`,
+    needs: `${baseId}-needs`,
   }
   const colorLabelId = `${baseId}-color`
   const allDayId = `${baseId}-all-day`
@@ -94,6 +101,8 @@ export function TemplateFormDialog({
   )
   const [color, setColor] = React.useState<CalendarEventColor>(knownColor(template?.color ?? null))
   const [details, setDetails] = React.useState<readonly DetailBlock[]>(template?.details ?? [])
+  const [needs, setNeeds] = React.useState<readonly string[]>(template?.needs ?? [])
+  const [needText, setNeedText] = React.useState('')
   const [fieldErrors, setFieldErrors] = React.useState<FieldErrors>({})
   const [detailsError, setDetailsError] = React.useState<DetailsEditorError | null>(null)
   const [formError, setFormError] = React.useState<string | null>(null)
@@ -128,6 +137,8 @@ export function TemplateFormDialog({
       return
     }
     setDetailsError(null)
+    // A gear name typed but not added yet is part of what is being saved.
+    const added = needText.trim() === '' ? { needs } : addTemplateNeed(needs, needText, ownedGear)
     const parsed = createTemplateSchema.safeParse({
       name,
       title,
@@ -135,10 +146,11 @@ export function TemplateFormDialog({
       allDay,
       color: color === DEFAULT_COLOR ? null : color,
       details: savedDetails,
+      needs: 'error' in added ? needs : added.needs,
     })
-    if (!parsed.success) {
-      const errors: FieldErrors = {}
-      for (const issue of parsed.error.issues) {
+    if (!parsed.success || 'error' in added) {
+      const errors: FieldErrors = 'error' in added ? { needs: added.error } : {}
+      for (const issue of parsed.error?.issues ?? []) {
         const key = issue.path[0]
         if (isFieldKey(key)) errors[key] ??= issue.message
       }
@@ -249,6 +261,16 @@ export function TemplateFormDialog({
           </span>
           <ColorSwatchPicker value={color} onChange={setColor} aria-labelledby={colorLabelId} />
         </div>
+        <TemplateNeedsField
+          inputId={ids.needs}
+          needs={needs}
+          onNeedsChange={setNeeds}
+          text={needText}
+          onTextChange={setNeedText}
+          ownedGear={ownedGear}
+          error={fieldErrors.needs}
+          onError={(needsError) => setFieldErrors((current) => ({ ...current, needs: needsError }))}
+        />
         <DetailsEditor
           blocks={details}
           onChange={(blocks) => {

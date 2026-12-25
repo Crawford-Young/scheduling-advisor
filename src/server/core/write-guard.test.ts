@@ -61,8 +61,10 @@ const SERIES_ROW = {
   nthWeekday: null,
   month: null,
   dayVariants: [],
+  startMinutes: 540,
+  slots: [{ slot: 1, startMinutes: 1080, durationMin: 30 }],
 }
-const RUN_WORDS = 'Mon, Wed, Fri'
+const RUN_WORDS = 'Mon, Wed, Fri at 9:00, 18:00'
 
 beforeEach(() => {
   vi.resetAllMocks()

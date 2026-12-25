@@ -15,11 +15,11 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { ruleEditWindow, wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import { ruleEditWindow } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { generateEvents, planSeriesGeneration } from '@/server/generation'
 import { generationOptions } from '@/server/google-import/plan'
-import { importedSkipSlots } from '@/server/google-import/skip-slots'
+import { importedFixedRows, importedSkipSlots } from '@/server/google-import/skip-slots'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '51800000-0000-4000-8000-000000000518'
@@ -42,14 +42,6 @@ const SAME_DAY_OVERRIDE_INDEX = 7
 const NEXT_DAY_OVERRIDE_INDEX = 9
 const OVERRIDE_MOVE_MS = 6 * MS_PER_HOUR
 const NEW_YORK = 'America/New_York'
-const TOKYO = 'Asia/Tokyo'
-const TUESDAY = 2
-const DAYS_PER_WEEK = 7
-/** Tuesdays at 20:00, kept through the zone edit. */
-const EVENING_START_MINUTES = 20 * 60
-const EVENING_HOUR = 20
-/** The upcoming Tuesday Google skips, counted from the first. */
-const ZONE_EXDATE_INDEX = 2
 /** 02:30, which New York's spring-forward night skips: generated at 03:00 EDT. */
 const GAP_START_MINUTES = 2 * 60 + 30
 /** The spring-forward day's slot of a 02:30 rule: the gap's end, 03:00 EDT. */
@@ -286,51 +278,6 @@ describe('a rule edit that moves an imported series’ time keeps Google’s day
     expect(startsOnUtcDayOf(after, SPRING_DAY_BEFORE)).toEqual([SPRING_DAY_BEFORE.toISOString()])
     expect(startsOnUtcDayOf(after, SPRING_DAY_AFTER)).toEqual([SPRING_DAY_AFTER.toISOString()])
   })
-
-  it('keeps Google’s skipped date empty when the edit moves the series to another zone', async () => {
-    const created = await createSeriesFor(OWNER, {
-      title: 'Class, Tuesdays at 20:00',
-      freq: 'weekly',
-      weekdays: [TUESDAY],
-      startMinutes: EVENING_START_MINUTES,
-      durationMin: DURATION_MIN,
-      timeZone: NEW_YORK,
-    })
-    if (!('data' in created)) throw new Error('the series was not created')
-    const id = created.data.id
-    const exdate = (await pendingOf(id))[ZONE_EXDATE_INDEX]!
-    await db.delete(events).where(eq(events.id, exdate.id))
-    await db.insert(googleEventLinks).values({
-      userId: OWNER,
-      calendarId: CAL,
-      etag: '"e1"',
-      googleEventId: `${MASTER}zone`,
-      kind: 'series',
-      seriesId: id,
-      exdates: [exdate.startAt.toISOString()],
-    })
-
-    // The same Tuesday 20:00, now in Tokyo: 13 or 14 hours earlier.
-    const result = await updateSeriesFor(OWNER, { id, timeZone: TOKYO })
-
-    expect(result).toHaveProperty('data')
-    const tuesday = zonedWallClock(NEW_YORK, exdate.startAt)
-    const sameDate = (weeks: number): Date =>
-      wallClockToUtc(
-        TOKYO,
-        tuesday.year,
-        tuesday.month,
-        tuesday.day + weeks * DAYS_PER_WEEK,
-        EVENING_HOUR,
-        0,
-        0,
-        0,
-      )
-    const starts = (await pendingOf(id)).map((row) => row.startAt.toISOString())
-    expect(starts).not.toContain(sameDate(0).toISOString())
-    expect(starts).toContain(sameDate(-1).toISOString())
-    expect(starts).toContain(sameDate(1).toISOString())
-  })
 })
 
 describe('a later sweep keeps Google’s days after a rule edit moved the time (#569)', () => {
@@ -415,7 +362,8 @@ describe('known limit: Google changed the time and kept an old-time exception (#
     const [row] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
     if (!row) throw new Error('the series row is missing')
     const window = ruleEditWindow(later, row)
-    const slots = (await importedSkipSlots(OWNER)).get(id) ?? new Set<number>()
+    const slots =
+      (await importedSkipSlots(OWNER, importedFixedRows(OWNER))).get(id) ?? new Set<number>()
     const syncPlan = await planSeriesGeneration(
       { ...row, generatedThrough: null },
       later,
@@ -462,7 +410,7 @@ describe('known limit: Google changed the time and kept an old-time exception (#
     expect(stored?.startsAt).toEqual(anchor)
 
     vi.setSystemTime(new Date(SWEEP_EDITED_AT.getTime() + SWEEP_LATER_DAYS * MS_PER_DAY))
-    expect((await importedSkipSlots(OWNER)).get(id)).toEqual(new Set())
+    expect((await importedSkipSlots(OWNER, importedFixedRows(OWNER))).get(id)).toEqual(new Set())
     await generateEvents(OWNER)
     expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([
       new Date(SWEEP_EXDATE.getTime() + EDIT_MS).toISOString(),

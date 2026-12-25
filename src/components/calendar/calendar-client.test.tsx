@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { EDITED_PLANS_ERROR } from '@/lib/edited-plans'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
@@ -15,6 +16,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { fixedSessionInTheWay } from '@/lib/refusals'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 
 // ── shared mock functions ──────────────────────────────────────────────────
@@ -124,6 +126,8 @@ const chipPressShift = vi.hoisted(() => [] as boolean[])
 
 const nav = vi.hoisted(() => ({
   view: 'week' as 'day' | '3day' | 'week' | 'month',
+  // Day of January 2026 the navigator is anchored on.
+  anchorDay: 6,
   picked: null as Date | null,
   expandedDate: undefined as string | undefined,
   goTo: vi.fn<(date: Date) => void>(),
@@ -141,6 +145,13 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
     readonly children: (n: unknown) => React.ReactNode
   }) => {
     nav.props = props
+    // As in the real navigator, moving its view or date re-renders only the
+    // navigator, never the page around it.
+    const [, setMoves] = React.useState(0)
+    const move = (to: { view?: typeof nav.view; anchorDay?: number }): void => {
+      Object.assign(nav, to)
+      setMoves((n) => n + 1)
+    }
     // The header's one row (#803): the sleeping-hours switch and the page's
     // Add menu, both handed in as props.
     return (
@@ -155,10 +166,25 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
         >
           nav-sleep-switch
         </button>
+        <button type="button" onClick={() => move({ view: 'day' })}>
+          nav-to-day
+        </button>
+        <button type="button" onClick={() => move({ view: 'week' })}>
+          nav-to-week
+        </button>
+        <button type="button" onClick={() => move({ view: 'month' })}>
+          nav-to-month
+        </button>
+        <button type="button" onClick={() => move({ anchorDay: 13 })}>
+          nav-next-week
+        </button>
+        <button type="button" onClick={() => move({})}>
+          nav-same-place
+        </button>
         {props.addMenu}
         {props.children({
           view: nav.view,
-          anchor: new Date(2026, 0, 6),
+          anchor: new Date(2026, 0, nav.anchorDay),
           picked: nav.picked,
           expandedDate: nav.expandedDate,
           goTo: nav.goTo,
@@ -307,6 +333,7 @@ interface MockEventFormDialogProps {
   readonly onSubmit: (values: MockEventFormValues) => void
   readonly initialValues?: Partial<MockEventFormValues>
   readonly baselineValues?: Partial<MockEventFormValues>
+  readonly openedUnsaved?: boolean
   readonly use24h?: boolean
   readonly mode?: 'create' | 'edit'
   readonly defaultVisibility?: string
@@ -331,6 +358,18 @@ const STUB_EDIT_LIB_EVENT: MockLibEvent = {
   location: 'Gym',
   description: 'leg day',
   allDay: true,
+}
+
+// What the library's popover can change before its Save hands over to the sheet.
+// It sends the time to the minute, and no location or description as undefined.
+const POPOVER_EDITS: Readonly<Record<string, Partial<MockLibEvent>>> = {
+  nothing: { location: undefined, description: undefined },
+  title: { title: 'Typed in the popover' },
+  start: { start: '2026-01-06T09:30:00.000Z' },
+  end: { end: '2026-01-06T10:30:00.000Z' },
+  color: { color: 'green' },
+  location: { location: 'Typed place' },
+  description: { description: 'Typed words' },
 }
 
 // The FINISHED edit the app-owned EventFormDialog emits on Save.
@@ -403,6 +442,9 @@ function gapSubmit(): MockEventFormValues {
 
 // A minimal edit (all optional fields omitted) → exercises the ?? fallbacks.
 const STUB_EDIT_VALUES_MIN: MockEventFormValues = { title: 'Minimal edit' }
+
+/** What `event-form-save-changed` sends over an untouched save; each test sets its own. */
+let changedValues: Partial<MockEventFormValues> = {}
 
 // evt-1 renamed and nothing else changed: the edit a weekday's own write can hold.
 const STUB_RENAMED_VALUES: MockEventFormValues = {
@@ -807,6 +849,18 @@ vi.mock('@/lib/ui', () => {
         >
           trigger-edit-fixed
         </button>
+        {/* The popover's Edit then Save on evt-done, with one field typed over there. */}
+        {Object.entries(POPOVER_EDITS).map(([what, edit]) => (
+          <button
+            key={what}
+            type="button"
+            onClick={() =>
+              props.onEventEdit?.({ ...props.events!.find((e) => e.id === 'evt-done')!, ...edit })
+            }
+          >
+            {`trigger-popover-edit-${what}`}
+          </button>
+        ))}
         {/* Edits evt-locked exactly as the library delivers it (mapped from props). */}
         <button
           type="button"
@@ -846,6 +900,16 @@ vi.mock('@/lib/ui', () => {
         >
           trigger-duplicate-min
         </button>
+        {/* Duplicate of a stored event, as the library delivers it (mapped from props). */}
+        {['evt-src', 'evt-1'].map((id) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => props.onEventDuplicate?.(props.events!.find((e) => e.id === id)!)}
+          >
+            {`trigger-duplicate-stored-${id}`}
+          </button>
+        ))}
         <button type="button" onClick={() => props.onDateChange?.(new Date(2026, 5, 7), 'next')}>
           trigger-date-change
         </button>
@@ -924,14 +988,23 @@ vi.mock('@/lib/ui', () => {
     AlertDialogContent: ({
       children,
       className,
+      onCloseAutoFocus,
     }: {
       children: React.ReactNode
       className?: string
-    }) => (
-      <div data-testid="alert-content" className={className}>
-        {children}
-      </div>
-    ),
+      onCloseAutoFocus?: (event: Event) => void
+    }) => {
+      // As Radix does once the content leaves the page.
+      React.useEffect(
+        () => () => onCloseAutoFocus?.(new Event('focus', { cancelable: true })),
+        [onCloseAutoFocus],
+      )
+      return (
+        <div data-testid="alert-content" className={className}>
+          {children}
+        </div>
+      )
+    },
     AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
@@ -964,6 +1037,10 @@ vi.mock('@/lib/ui', () => {
         </button>
       )
     },
+    TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipContent: () => null,
     // A stateful stand-in for the Radix menu: the trigger toggles it, an item
     // fires onSelect and closes it.
     DropdownMenu: ({ children }: { children: React.ReactNode }) => {
@@ -1034,6 +1111,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-initial-repeat-on={(props.initialValues?.repeatOn ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
         data-baseline={JSON.stringify(props.baselineValues ?? null)}
+        data-opened-unsaved={String(props.openedUnsaved ?? '')}
         data-show-repeat-on={String(props.showRepeatOn ?? '')}
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
@@ -1054,6 +1132,14 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         </button>
         <button type="button" onClick={() => props.onSubmit(untouchedSubmit(props.initialValues))}>
           event-form-save-untouched
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.onSubmit({ ...untouchedSubmit(props.initialValues), ...changedValues })
+          }
+        >
+          event-form-save-changed
         </button>
         <button type="button" onClick={() => props.onSubmit(gapSubmit())}>
           event-form-save-gap
@@ -1252,6 +1338,15 @@ describe('CalendarClient — empty calendar cue', () => {
     renderWith([])
     expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
+  })
+
+  // The label shows once the header has room for it (53rem); the name is the
+  // same word at every width, so the visible text is always in it (WCAG 2.5.3).
+  it('spells out Add beside its icon only in the widest header, under one name', () => {
+    renderWith([])
+    const add = screen.getByRole('button', { name: 'Add' })
+    expect(within(add).getByText('Add')).toHaveClass('@max-[53rem]:hidden')
+    expect(add).toHaveClass('h-11', 'w-11', '@min-[53rem]:w-auto')
   })
 
   // #803: the header holds every control, so the cue is the only thing above
@@ -1632,12 +1727,12 @@ describe('CalendarClient — edit persistence', () => {
         endAt: '2026-01-06T10:30:00.000Z',
         allDay: false,
         color: 'violet',
-        visibility: 'public',
         location: 'Office',
         description: 'notes',
         locationVisible: false,
         descriptionVisible: true,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+        detailsSharedChanged: [],
         remindMinutesBefore: 30,
       }),
     )
@@ -2562,6 +2657,140 @@ describe('CalendarClient — header Add menu', () => {
   })
 })
 
+// ── Use on /templates/browse ────────────────────────────────────────────────
+
+describe('CalendarClient — opened from an official template', () => {
+  const NOW = new Date('2026-01-06T14:22:00.000Z')
+  const USE_URL = '/calendar?view=week&template=dumbbell-full-body&date=2026-01-06#top'
+
+  beforeEach(() => {
+    resetMocks()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    window.history.replaceState(null, '', USE_URL)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    window.history.replaceState(null, '', '/')
+  })
+
+  function clientFor(
+    newEventTemplateKey?: string,
+    shareDetailsByDefault = false,
+  ): React.JSX.Element {
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault={shareDetailsByDefault}
+        newEventTemplateKey={newEventTemplateKey}
+      />
+    )
+  }
+
+  function detailsOf(dialog: HTMLElement): readonly { shared: boolean; kind: string }[] {
+    return JSON.parse(dialog.dataset.initialDetails ?? 'null')
+  }
+
+  it('opens the new-event form filled in, saves nothing, and drops only its own param', () => {
+    render(<React.StrictMode>{clientFor('dumbbell-full-body')}</React.StrictMode>)
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog).toHaveAttribute('data-mode', 'create')
+    expect(dialog).toHaveAttribute('data-initial-title', 'Full-body strength')
+    expect(dialog).toHaveAttribute('data-initial-color', 'green')
+    expect(dialog).toHaveAttribute('data-initial-all-day', 'false')
+    expect(dialog).toHaveAttribute('data-initial-start', '2026-01-06T15:00:00.000Z')
+    expect(dialog).toHaveAttribute('data-initial-end', '2026-01-06T15:45:00.000Z')
+    expect(detailsOf(dialog).map(({ kind, shared }) => [kind, shared])).toEqual([
+      ['checklist', false],
+      ['note', false],
+    ])
+    expect(createEventMock).not.toHaveBeenCalled()
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(
+      '/calendar?view=week&date=2026-01-06#top',
+    )
+  })
+
+  it('leaves no question mark behind when template was the only param', () => {
+    window.history.replaceState(null, '', '/calendar?template=birthday')
+    render(clientFor('birthday'))
+    expect(window.location.href.endsWith('/calendar')).toBe(true)
+  })
+
+  it('opens an all-day template as an all-day event, shared as the account default says', () => {
+    window.history.replaceState(null, '', '/calendar?template=birthday')
+    render(clientFor('birthday', true))
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog).toHaveAttribute('data-initial-all-day', 'true')
+    expect(dialog).toHaveAttribute('data-initial-start', '2026-01-06T15:00:00.000Z')
+    expect(dialog).toHaveAttribute('data-initial-end', '2026-01-06T16:00:00.000Z')
+    expect(detailsOf(dialog).every((block) => block.shared)).toBe(true)
+  })
+
+  it.each(['finished', 'was skipped'])(
+    'waits for a running page transition, which paints above the form, until it %s',
+    async (ending) => {
+      let settle: () => void = () => {}
+      const finished = new Promise<void>((resolve, reject) => {
+        settle = ending === 'finished' ? resolve : () => reject(new Error('skipped'))
+      })
+      Object.assign(document, { activeViewTransition: { finished } })
+      try {
+        render(<React.StrictMode>{clientFor('dumbbell-full-body')}</React.StrictMode>)
+        expect(window.location.search).toBe('?view=week&date=2026-01-06')
+        expect(screen.queryByRole('dialog')).toBeNull()
+        await act(async () => settle())
+        expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+      } finally {
+        Reflect.deleteProperty(document, 'activeViewTransition')
+      }
+    },
+  )
+
+  it('opens at once when the browser says no transition is running', () => {
+    Object.assign(document, { activeViewTransition: null })
+    try {
+      render(clientFor('dumbbell-full-body'))
+      expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    } finally {
+      Reflect.deleteProperty(document, 'activeViewTransition')
+    }
+  })
+
+  it('stays closed once closed, though the page still hands down the key', async () => {
+    const user = userEvent.setup()
+    const { rerender, unmount } = render(clientFor('dumbbell-full-body'))
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    rerender(clientFor('dumbbell-full-body'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // Back to a page the router kept from before the param was dropped.
+    unmount()
+    render(clientFor('dumbbell-full-body'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([undefined, 'no-such-template'])('opens nothing for the key %j', (key) => {
+    render(clientFor(key))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each(['event-form-close', 'event-form-save-min'])(
+    'hands focus to the Add button on %s',
+    async (button) => {
+      const user = userEvent.setup()
+      render(clientFor('dumbbell-full-body'))
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus())
+    },
+  )
+})
+
 // ── Add menu: Event ─────────────────────────────────────────────────────────
 
 describe('CalendarClient — Add menu Event', () => {
@@ -2886,6 +3115,272 @@ describe('CalendarClient — duplicate event', () => {
     await waitFor(() => expect(view.dataset.crDraftTitle).toBe('Bare'))
     expect(view.dataset.crStart).toBe('2026-01-08T14:00:00.000Z')
     expect(view.dataset.hasCreateRequest).toBe('true')
+  })
+})
+
+// ── duplicate keeps the source's sharing ──────────────────────────────────────
+
+describe('CalendarClient — duplicate keeps the source sharing', () => {
+  // Differs from the account default ('busy') in the level and in both switches'
+  // being sent at all.
+  const SOURCE = {
+    id: 'evt-src',
+    title: 'Source event',
+    start: '2026-01-07T14:00:00.000Z',
+    end: '2026-01-07T15:00:00.000Z',
+    status: 'pending' as const,
+    location: 'Studio',
+    description: 'practice',
+    visibility: 'private' as const,
+    locationVisible: false,
+    descriptionVisible: true,
+    imported: false,
+  }
+  const SOURCE_SHARING = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
+  }
+  /** A copy also names its source, so the server caps it at the source's sharing now. */
+  const FROM_SOURCE = { ...SOURCE_SHARING, duplicateOf: 'evt-src' }
+
+  beforeEach(() => {
+    resetMocks()
+    nav.view = 'week'
+    nav.anchorDay = 6
+    nav.picked = null
+    nav.expandedDate = undefined
+  })
+
+  afterEach(() => {
+    nav.view = 'week'
+    nav.anchorDay = 6
+  })
+
+  function setup(source: Record<string, unknown> = SOURCE): ReturnType<typeof userEvent.setup> {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={[...EVENTS, source as typeof SOURCE]}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+    return user
+  }
+
+  async function press(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
+    await user.click(screen.getByRole('button', { name }))
+  }
+
+  /** The input of the `nth` createEvent call (1-based), once it has been made. */
+  async function createdOne(nth: number): Promise<Record<string, unknown>> {
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(nth))
+    return createEventMock.mock.calls[nth - 1]![0] as Record<string, unknown>
+  }
+
+  /** Today's defaults: the account level, both switches left to the server. */
+  function expectDefaults(input: Record<string, unknown>): void {
+    expect(input.visibility).toBe('busy')
+    expect(input.locationVisible).toBeUndefined()
+    expect(input.descriptionVisible).toBeUndefined()
+    expect(input).not.toHaveProperty('duplicateOf')
+  }
+
+  /** The control for a dropped copy: a fresh duplicate still carries the source's sharing. */
+  async function expectNextDuplicateCarries(
+    user: ReturnType<typeof userEvent.setup>,
+    nth: number,
+  ): Promise<void> {
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+    expect(await createdOne(nth)).toMatchObject(FROM_SOURCE)
+  }
+
+  it('creates a one-off copy with the source level and both switches', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject(FROM_SOURCE)
+  })
+
+  it('takes each switch from the source it duplicates', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-1')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: false,
+      duplicateOf: 'evt-1',
+    })
+  })
+
+  it('sends both switches off for a source that leaves them unset', async () => {
+    const user = setup({
+      ...SOURCE,
+      visibility: 'friends',
+      locationVisible: undefined,
+      descriptionVisible: undefined,
+    })
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'friends',
+      locationVisible: false,
+      descriptionVisible: false,
+      duplicateOf: 'evt-src',
+    })
+  })
+
+  it('creates a repeating copy with the source level and both switches', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span')
+
+    await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+    expect(createDaySeriesMock).toHaveBeenCalledWith(expect.objectContaining(FROM_SOURCE))
+  })
+
+  it('creates every event of a several-day copy with the source sharing', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span-mismatched')
+
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
+    const { events } = createEventsMock.mock.calls[0]![0] as {
+      events: readonly Record<string, unknown>[]
+    }
+    expect(events).toHaveLength(3)
+    for (const input of events) expect(input).toMatchObject(FROM_SOURCE)
+  })
+
+  it('sends no detail blocks on any create path, even for a source that has them', async () => {
+    const user = setup({ ...SOURCE, details: [{ type: 'text', text: 'Warm up first' }] })
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+    expect(await createdOne(1)).not.toHaveProperty('details')
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span')
+    await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+    expect(createDaySeriesMock.mock.calls[0]![0]).not.toHaveProperty('details')
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-span-mismatched')
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
+    const { events } = createEventsMock.mock.calls[0]![0] as {
+      events: readonly Record<string, unknown>[]
+    }
+    expect(events).toHaveLength(3)
+    for (const input of events) expect(input).not.toHaveProperty('details')
+  })
+
+  it('keeps the sharing across a re-render of the same view and date', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'nav-same-place')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject(SOURCE_SHARING)
+  })
+
+  it('gives the create after a submitted duplicate the defaults', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-min')
+    expect(await createdOne(1)).toMatchObject(SOURCE_SHARING)
+
+    await press(user, 'trigger-create-min')
+    expectDefaults(await createdOne(2))
+  })
+
+  it('gives the create after a dismissed duplicate the defaults', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-create-request-dismiss')
+    await press(user, 'trigger-create-min')
+
+    expectDefaults(await createdOne(1))
+    await expectNextDuplicateCarries(user, 2)
+  })
+
+  it('replaces the sharing when another event is duplicated', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'trigger-duplicate-stored-evt-1')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: false,
+    })
+  })
+
+  it('shares nothing for a source that is not in state, over an earlier duplicate', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    // 'evt-dup' is no stored event.
+    await press(user, 'trigger-duplicate')
+    await press(user, 'trigger-create-min')
+
+    expect(await createdOne(1)).toMatchObject({
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      duplicateOf: 'evt-dup',
+    })
+    await expectNextDuplicateCarries(user, 2)
+  })
+
+  it.each([
+    ['the view changes', ['nav-to-day']],
+    ['the date changes', ['nav-next-week']],
+    ['Month replaces the grid and Week returns', ['nav-to-month', 'nav-to-week']],
+  ])('drops the sharing when %s', async (_when, moves) => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    for (const name of moves) await press(user, name)
+    await press(user, 'trigger-create-min')
+
+    expectDefaults(await createdOne(1))
+    await expectNextDuplicateCarries(user, 2)
+  })
+
+  it('leaves the Add menu dialog on the defaults while a duplicate is open', async () => {
+    const user = setup()
+
+    await press(user, 'trigger-duplicate-stored-evt-src')
+    await press(user, 'Add')
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    await press(user, 'event-form-save-min')
+
+    const input = await createdOne(1)
+    expect(input.visibility).toBeUndefined()
+    expect(input.locationVisible).toBeUndefined()
+    expect(input.descriptionVisible).toBeUndefined()
+    expect(input).not.toHaveProperty('duplicateOf')
   })
 })
 
@@ -3412,13 +3907,20 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
 
   // evt-1 and evt-locked are occurrences of series-1; evt-done is a one-off.
   const OCCURRENCES = EVENTS.map((e) => (e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' }))
+  const SHARING: SeriesPatternLink['sharing'] = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+    details: [],
+  }
   const SERIES_INFO = {
     'series-1': {
       pattern: 'Every weekday',
       href: '/events?edit=series-1',
       hasVariants: false,
       timeZone: 'UTC',
-      ruleDays: [1, 2, 3, 4, 5],
+      times: [],
+      sharing: SHARING,
     },
   }
 
@@ -3468,7 +3970,8 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
         href: '/events?edit=series-2',
         hasVariants: false,
         timeZone: 'UTC',
-        ruleDays: [0, 6],
+        times: [],
+        sharing: SHARING,
       },
     })
     expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
@@ -3492,6 +3995,308 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
       'data-series-link',
       'null',
     )
+  })
+})
+
+// The level and the two Shared switches: a save sends each only when the person
+// changed it from what the dialog opened with. The row can be refreshed under
+// the open dialog, and what was saved elsewhere since stands.
+describe('CalendarClient — the sharing an edit sends', () => {
+  beforeEach(resetMocks)
+
+  type ClientEvents = React.ComponentProps<typeof CalendarClient>['events']
+  type Shared = Pick<MockEventFormValues, 'visibility' | 'locationVisible' | 'descriptionVisible'>
+
+  const EDIT_QUESTION = 'Save the changes to only this "Test event"'
+  const LINE = 'Sessions you made more private stay that way.'
+  /** evt-1's own sharing, as its dialog opens and reports it untouched. */
+  const OPENED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: false,
+  } as const
+  /** evt-1 once every part was saved elsewhere. */
+  const RESHARED = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
+  } as const
+  const CHANGES: readonly Shared[] = [
+    { visibility: 'private' },
+    { locationVisible: false },
+    { descriptionVisible: true },
+  ]
+  const SERIES_INFO: Readonly<Record<string, SeriesPatternLink>> = {
+    'series-1': {
+      pattern: 'Every day: 1 variant',
+      href: '/events?edit=series-1',
+      hasVariants: true,
+      timeZone: 'UTC',
+      times: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, slot: 0, startMinutes: 540 })),
+      sharing: { ...RESHARED, details: [] },
+    },
+  }
+
+  function eventsWith(over: Partial<ClientEvents[number]>): ClientEvents {
+    return EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, ...over } : e))
+  }
+
+  function client(events: ClientEvents): React.JSX.Element {
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+        seriesInfo={SERIES_INFO}
+      />
+    )
+  }
+
+  /** What the open dialog reports: what it opened with, evt-1's stored colour, and `change`. */
+  function report(change: Partial<MockEventFormValues>): void {
+    changedValues = { ...OPENED, color: null, ...change }
+  }
+
+  /** Opens evt-1's dialog on `OPENED`, refreshes the row to `now`, and saves `change`. */
+  async function saveOver(
+    now: Partial<ClientEvents[number]>,
+    change: Partial<MockEventFormValues>,
+  ): Promise<ReturnType<typeof userEvent.setup>> {
+    report(change)
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({ ...now, ...OPENED })))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(eventsWith(now)))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+    return user
+  }
+
+  function sharingSent(): unknown {
+    const { visibility, locationVisible, descriptionVisible } = updateEventMock.mock
+      .lastCall![0] as Shared
+    return JSON.parse(JSON.stringify({ visibility, locationVisible, descriptionVisible }))
+  }
+
+  it.each([
+    ['the row as it opened', OPENED],
+    ['the row reshared since', RESHARED],
+  ])('a one-off sends none for an untouched level and switches, over %s', async (_name, now) => {
+    await saveOver(now, { title: 'Long run' })
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({ id: 'evt-1', title: 'Long run' })
+    for (const key of Object.keys(OPENED)) {
+      expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty(key)
+    }
+  })
+
+  // Each change is what the row already holds by now: it is still sent.
+  it.each(CHANGES)('a one-off sends %j alone when only that changed', async (change) => {
+    await saveOver(RESHARED, change)
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent()).toEqual(change)
+  })
+
+  it('keeps showing what it opened with after a refresh', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(eventsWith(RESHARED)))
+
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialVisibility).toBe('public')
+    expect(dialog.dataset.initialLocationVisible).toBe('true')
+    expect(dialog.dataset.initialDescriptionVisible).toBe('false')
+  })
+
+  // The dialog tells an edited list from an untouched one by the list it opened with.
+  it('compares the detail blocks with those it opened with after a refresh', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(eventsWith({ details: [] })))
+
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    const opened = EVENTS.find(({ id }) => id === 'evt-1')!.details
+    expect(opened).not.toEqual([])
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(opened)
+    expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({ details: opened })
+  })
+
+  it('opens on the current sharing, and sends none of it back', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    rerender(client(eventsWith(RESHARED)))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialVisibility).toBe('private')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent()).toEqual({})
+  })
+
+  // A chip still saving has no row here yet, and a row can come without its
+  // switches: the dialog shows the account defaults, so they are what it opened with.
+  it.each([
+    ['an event with no row yet', 'trigger-edit', [] as ClientEvents],
+    ['a row without its switches', 'trigger-edit-fixed', EVENTS as ClientEvents],
+  ])('%s is measured against the account defaults', async (_name, trigger, events) => {
+    changedValues = { visibility: 'busy', locationVisible: true, descriptionVisible: false }
+    const user = userEvent.setup()
+    render(client(events))
+    await user.click(screen.getByRole('button', { name: trigger }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialVisibility).toBe('busy')
+    expect(dialog.dataset.initialLocationVisible).toBe('true')
+    expect(dialog.dataset.initialDescriptionVisible).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-changed' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(sharingSent()).toEqual({ descriptionVisible: false })
+  })
+
+  it('a kept draft still sends its change, and only that, on the second try', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    report({ visibility: 'friends' })
+    const user = userEvent.setup()
+    const { rerender } = render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialVisibility).toBe('friends')
+
+    // The same level saved elsewhere meanwhile, and both switches turned.
+    rerender(client(eventsWith({ ...RESHARED, visibility: 'friends' })))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(sharingSent()).toEqual({ visibility: 'friends' })
+  })
+
+  it('a kept draft is measured against its own opening, not another dialog opened since', async () => {
+    let refuse: (error: Error) => void = () => {}
+    updateEventMock.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)))
+    report({ descriptionVisible: true })
+    const user = userEvent.setup()
+    render(client(eventsWith({})))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+    // evt-locked: another level, and fixed.
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    const other = await screen.findByRole('dialog', { name: 'event-form' })
+    refuse(staleBuild())
+    await waitFor(() =>
+      expect(screen.getByRole('dialog', { name: 'event-form' }).dataset.initialVisibility).toBe(
+        'public',
+      ),
+    )
+    // A dialog of its own: the other event's fields are not carried over to it.
+    expect(screen.getByRole('dialog', { name: 'event-form' })).not.toBe(other)
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({ id: 'evt-1' })
+    expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty('fixed')
+    expect(sharingSent()).toEqual({ descriptionVisible: true })
+  })
+
+  describe('on a session of a series', () => {
+    const SESSION = { ...RESHARED, seriesId: 'series-1' }
+
+    it('an untouched save asks nothing', async () => {
+      await saveOver(SESSION, {})
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(sharingSent()).toEqual({})
+    })
+
+    it('"This event" sends a new title with no sharing', async () => {
+      const user = await saveOver(SESSION, { title: 'Long run' })
+      await user.click(await screen.findByRole('button', { name: 'This event' }))
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toMatchObject({ title: 'Long run' })
+      expect(sharingSent()).toEqual({})
+    })
+
+    it('"All in series" sends a new title with no sharing', async () => {
+      const user = await saveOver(SESSION, { title: 'Long run' })
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          fields: { title: 'Long run' },
+        }),
+      )
+    })
+
+    // A weekday holds a title but no sharing, so the choice is there only when none is sent.
+    it('"Every Tuesday, 9:00 AM" is offered for a new title, and sends it with no sharing', async () => {
+      const user = await saveOver(SESSION, { title: 'Long run' })
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+
+      await waitFor(() =>
+        expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
+      )
+    })
+
+    it.each(CHANGES)('"All in series" sends %j alone when only that changed', async (change) => {
+      const user = await saveOver(SESSION, change)
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          fields: change,
+        }),
+      )
+    })
+
+    // The line follows what is sent: the series is stricter than the dialog
+    // opened, and a save that sends no level shares nothing more.
+    it('the question has no line about private sessions for a new title alone', async () => {
+      await saveOver(SESSION, { title: 'Long run' })
+
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(EDIT_QUESTION)
+      expect(question).not.toHaveTextContent(LINE)
+    })
+
+    it('the question has the line for a looser level the person picked', async () => {
+      await saveOver(SESSION, { visibility: 'friends' })
+
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(EDIT_QUESTION)
+      expect(question).toHaveTextContent(LINE)
+    })
+
+    it('a kept draft still sends its change to "All in series" on the second try', async () => {
+      updateSeriesOccurrencesMock.mockRejectedValueOnce(staleBuild())
+      report({ visibility: 'friends' })
+      const user = userEvent.setup()
+      const { rerender } = render(client(eventsWith({ seriesId: 'series-1' })))
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+      await findKeptDraft('edit')
+
+      rerender(client(eventsWith({ ...SESSION, visibility: 'friends' })))
+      await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+      await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesOccurrencesMock).toHaveBeenLastCalledWith({
+        eventId: 'evt-1',
+        fields: { visibility: 'friends' },
+      })
+    })
   })
 })
 
@@ -3795,6 +4600,7 @@ describe('CalendarClient — This event / All in series', () => {
           locationVisible: false,
           descriptionVisible: true,
           details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+          detailsSharedChanged: [],
           remindMinutesBefore: 30,
         },
       }),
@@ -4002,28 +4808,6 @@ describe('CalendarClient — This event / All in series', () => {
     expect(token()).toBe('1')
   })
 
-  it('says the series itself was not updated when only its write failed', async () => {
-    updateSeriesOccurrencesMock.mockResolvedValueOnce({
-      error:
-        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
-    })
-    const user = userEvent.setup()
-    renderSeries()
-
-    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
-    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
-    await screen.findByText(EDIT_QUESTION)
-    await user.click(screen.getByRole('button', { name: 'All in series' }))
-
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
-      ),
-    )
-    expect(toastErrorMock).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(token()).toBe('1'))
-  })
-
   it('toasts and still refreshes when an "All in series" edit fails', async () => {
     updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: 'Not found' })
     const user = userEvent.setup()
@@ -4072,6 +4856,183 @@ describe('CalendarClient — This event / All in series', () => {
 
     await expectStaleNotice()
   })
+
+  // Sharing changes reach the series' sessions, but for the ones set more
+  // private by hand: the question says so when the save shares more.
+  describe('the line about sessions made more private', () => {
+    const LINE = 'Sessions you made more private stay that way.'
+    const N1 = { id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }
+    const N2 = { id: 'n2', kind: 'note' as const, text: 'Water', shared: true }
+    /** evt-1 with something to share more and something to share less in every part. */
+    const STORED = {
+      visibility: 'friends' as 'friends' | 'public',
+      locationVisible: true,
+      descriptionVisible: false,
+      details: [N1, N2],
+    }
+
+    type Series = SeriesPatternLink['sharing']
+
+    /** Without `series`, the page has no link for the event's series. */
+    function renderStored(stored: Partial<typeof STORED> = {}, series?: Series): void {
+      const link = {
+        pattern: 'Every day',
+        href: '/events?edit=series-1',
+        hasVariants: false,
+        timeZone: 'UTC',
+        times: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          slot: 0,
+          startMinutes: 540,
+        })),
+      }
+      render(
+        <CalendarClient
+          date={WEEK_START}
+          events={SERIES_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, ...STORED, ...stored } : e))}
+          wakeHour={9}
+          sleepHour={17}
+          dayWindows={DAY_WINDOWS}
+          use24h={false}
+          defaultVisibility="busy"
+          shareDetailsByDefault
+          seriesInfo={
+            series === undefined ? undefined : { 'series-1': { ...link, sharing: series } }
+          }
+        />,
+      )
+    }
+
+    async function questionFor(
+      change: Partial<MockEventFormValues>,
+      stored?: Partial<typeof STORED>,
+      series?: Series,
+    ): Promise<HTMLElement> {
+      changedValues = change
+      const user = userEvent.setup()
+      renderStored(stored, series)
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(screen.getByRole('button', { name: 'event-form-save-changed' }))
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(EDIT_QUESTION)
+      return question
+    }
+
+    it.each<{ readonly name: string; readonly change: Partial<MockEventFormValues> }>([
+      { name: 'a looser level', change: { visibility: 'public' } },
+      { name: 'a share switched on', change: { descriptionVisible: true } },
+      { name: 'a block now shared', change: { details: [{ ...N1, shared: true }, N2] } },
+      {
+        name: 'one part looser beside a stricter one',
+        change: { visibility: 'private', descriptionVisible: true },
+      },
+    ])('is there for $name', async ({ change }) => {
+      expect(await questionFor(change)).toHaveTextContent(LINE)
+    })
+
+    it('is there for a location switched on', async () => {
+      const question = await questionFor({ locationVisible: true }, { locationVisible: false })
+
+      expect(question).toHaveTextContent(LINE)
+    })
+
+    it.each<{
+      readonly name: string
+      readonly change: Partial<MockEventFormValues>
+      readonly series?: Series
+    }>([
+      {
+        name: 'sharing less',
+        change: {
+          visibility: 'busy',
+          locationVisible: false,
+          details: [N1, { ...N2, shared: false }],
+        },
+      },
+      { name: 'a new title', change: { title: 'Long run' } },
+      {
+        name: 'a new shared block and a removed one',
+        change: { details: [N2, { ...N2, id: 'n3' }] },
+      },
+      {
+        name: 'a block with new text and the same sharing',
+        change: { details: [{ ...N1, text: 'Bring tape' }, N2] },
+      },
+      {
+        name: 'a shared block with new text its series has unshared',
+        change: { details: [N1, { ...N2, text: 'Milk' }] },
+        series: {
+          visibility: 'friends',
+          locationVisible: true,
+          descriptionVisible: false,
+          details: [{ id: 'n2', shared: false }],
+        },
+      },
+    ])('is not there for $name', async ({ change, series }) => {
+      expect(await questionFor(change, {}, series)).not.toHaveTextContent(LINE)
+    })
+
+    // The sessions are measured against their series, not against the edited one.
+    describe('measured against the series', () => {
+      const SERIES: Series = {
+        visibility: 'busy',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [
+          { id: 'n1', shared: false },
+          { id: 'n2', shared: false },
+        ],
+      }
+      const OPEN: Series = {
+        visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: true,
+        details: [
+          { id: 'n1', shared: true },
+          { id: 'n2', shared: true },
+        ],
+      }
+
+      it('is there for a session looser than its series, set to a level in between', async () => {
+        const question = await questionFor(
+          { visibility: 'friends' },
+          { visibility: 'public' },
+          SERIES,
+        )
+
+        expect(question).toHaveTextContent(LINE)
+      })
+
+      it.each<{ readonly name: string; readonly change: Partial<MockEventFormValues> }>([
+        { name: 'level', change: { visibility: 'public' } },
+        { name: 'description share', change: { descriptionVisible: true } },
+        { name: 'shared blocks', change: { details: [{ ...N1, shared: true }, N2] } },
+      ])('is not there for a stricter session set to its series’ own $name', async ({ change }) => {
+        expect(await questionFor(change, {}, OPEN)).not.toHaveTextContent(LINE)
+      })
+
+      it('is not there for a block only the session’s weekday has', async () => {
+        const question = await questionFor(
+          { details: [{ ...N1, shared: true }, N2] },
+          {},
+          { ...SERIES, details: [{ id: 'other', shared: false }] },
+        )
+
+        expect(question).toHaveTextContent(EDIT_QUESTION)
+        expect(question).not.toHaveTextContent(LINE)
+      })
+    })
+
+    it('is not there for a move', async () => {
+      const user = userEvent.setup()
+      renderStored()
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+
+      const question = await screen.findByRole('alertdialog')
+      expect(question).toHaveTextContent(MOVE_QUESTION)
+      expect(question).not.toHaveTextContent(LINE)
+    })
+  })
 })
 
 // ── Every <Weekday> (cybond-specs#46) ────────────────────────────────────────
@@ -4092,7 +5053,16 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     href: '/events?edit=series-1',
     hasVariants: true,
     timeZone: 'UTC',
-    ruleDays: [2, 4],
+    times: [
+      { weekday: 2, slot: 0, startMinutes: 540 },
+      { weekday: 4, slot: 0, startMinutes: 540 },
+    ],
+    sharing: {
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      details: [],
+    },
   }
   const WITH_VARIANTS = { 'series-1': TUE_THU }
   const WITHOUT_VARIANTS = {
@@ -4100,15 +5070,16 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
   }
 
   const MOVE_DAY_QUESTION =
-    'Move only this "Test event", this one and every upcoming one on a Tuesday, or this one and every upcoming one in its series?'
+    'Move only this "Test event", this one and every upcoming one on a Tuesday at 9:00 AM, or this one and every upcoming one in its series?'
   const EDIT_DAY_QUESTION =
-    'Save the changes to only this "Test event", to this one and every upcoming one on a Tuesday, or to this one and every upcoming one in its series?'
+    'Save the changes to only this "Test event", to this one and every upcoming one on a Tuesday at 9:00 AM, or to this one and every upcoming one in its series?'
   const EDIT_QUESTION =
     'Save the changes to only this "Test event", or to this one and every upcoming one in its series?'
 
   function renderSeries(
     seriesInfo: Readonly<Record<string, SeriesPatternLink>>,
     events: React.ComponentProps<typeof CalendarClient>['events'] = SERIES_EVENTS,
+    use24h = false,
   ): void {
     render(
       <CalendarClient
@@ -4117,7 +5088,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
         wakeHour={9}
         sleepHour={17}
         dayWindows={DAY_WINDOWS}
-        use24h={false}
+        use24h={use24h}
         defaultVisibility="busy"
         seriesInfo={seriesInfo}
       />,
@@ -4141,8 +5112,8 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     expect(await screen.findByText(MOVE_DAY_QUESTION)).toBeInTheDocument()
-    expect(choices()).toEqual(['Cancel', 'This event', 'Every Tuesday', 'All in series'])
-    await user.click(screen.getByRole('button', { name: 'Every Tuesday' }))
+    expect(choices()).toEqual(['Cancel', 'This event', 'Every Tuesday, 9:00 AM', 'All in series'])
+    await user.click(screen.getByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({
@@ -4193,13 +5164,54 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   it('keeps the two choices when the series has no variants', async () => {
     const user = userEvent.setup()
-    renderSeries(WITHOUT_VARIANTS)
+    renderSeries(WITHOUT_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     await screen.findByText(
       'Move only this "Test event", or this one and every upcoming one in its series?',
     )
     expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  describe('on a series with several times a day', () => {
+    // 9:00 and 18:00 on Tuesdays, 18:00 alone moved to 18:30; no other variant.
+    const TWICE: SeriesPatternLink = {
+      ...TUE_THU,
+      hasVariants: false,
+      times: [
+        { weekday: 2, slot: 0, startMinutes: 540 },
+        { weekday: 2, slot: 3, startMinutes: 1110 },
+        { weekday: 4, slot: 0, startMinutes: 540 },
+      ],
+    }
+
+    function atSlot(seriesSlot: number): typeof TIMED_EVENTS {
+      return TIMED_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, seriesSlot } : e))
+    }
+
+    it("offers the weekday with no variant too, at the edited event's own time", async () => {
+      const user = userEvent.setup()
+      renderSeries({ 'series-1': TWICE }, atSlot(3))
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByRole('alertdialog')
+      expect(choices()).toEqual(['Cancel', 'This event', 'Every Tuesday, 6:30 PM', 'All in series'])
+    })
+
+    it('leaves the weekday out for an event of a time the series no longer has', async () => {
+      const user = userEvent.setup()
+      renderSeries({ 'series-1': TWICE }, atSlot(2))
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByRole('alertdialog')
+      expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+    })
+
+    it('names the time on the 24-hour clock when asked', async () => {
+      const user = userEvent.setup()
+      renderSeries({ 'series-1': TWICE }, atSlot(0), true)
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByRole('alertdialog')
+      expect(choices()).toContain('Every Tuesday, 09:00')
+    })
   })
 
   it('"This event" and "All in series" still save as before', async () => {
@@ -4237,7 +5249,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
     expect(await screen.findByText(EDIT_DAY_QUESTION)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Every Tuesday' }))
+    await user.click(screen.getByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
@@ -4256,7 +5268,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-retimed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({
@@ -4290,7 +5302,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     rerender(client(true))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-retimed-unfixed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(updateSeriesDayMock).toHaveBeenCalledWith({
@@ -4345,13 +5357,14 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     SERIES_FIXED,
     FIXED_EVENT_ERROR,
     SERIES_EDIT_FAILED,
+    fixedSessionInTheWay('Tue, Jan 6, 9:00 AM'),
   ])('toasts the weekday refusal "%s" as it is', async (refusal) => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: refusal })
     const user = userEvent.setup()
     renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(refusal))
     expect(toastErrorMock).toHaveBeenCalledTimes(1)
@@ -4365,7 +5378,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await expectStaleNotice()
   })
@@ -4377,7 +5390,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await expectStaleNotice()
     const dialog = await findKeptDraft('edit')
@@ -4389,6 +5402,94 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     ])
   })
 
+  const EDITED_REFUSAL = {
+    error: EDITED_PLANS_ERROR,
+    editedPlans: [
+      {
+        id: 'evt-9',
+        title: 'Core',
+        date: '2026-01-13',
+        startAt: new Date(2026, 0, 13, 18, 30).toISOString(),
+      },
+    ],
+  }
+
+  async function renameEveryTuesday(): Promise<ReturnType<typeof userEvent.setup>> {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+    expect(await screen.findByText('Core, Tue, Jan 13, 6:30 PM')).toBeInTheDocument()
+    return user
+  }
+
+  it('names the sessions on the 24-hour clock when asked', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS, true)
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 09:00' }))
+
+    expect(await screen.findByText('Core, Tue, Jan 13, 18:30')).toBeInTheDocument()
+  })
+
+  it('saves "Every Tuesday" again with the sessions the person agreed to lose', async () => {
+    const user = await renameEveryTuesday()
+
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
+
+    await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(2))
+    expect(updateSeriesDayMock).toHaveBeenLastCalledWith({
+      eventId: 'evt-1',
+      title: 'Long run',
+      replaceEditedPlans: ['evt-9'],
+    })
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('reopens the typed form, sending nothing more, when the person cancels', async () => {
+    const user = await renameEveryTuesday()
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect((await findKeptDraft('edit')).dataset.initialTitle).toBe('Long run')
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['Cancel', 'Save anyway'])(
+    'hands focus back to what was dragged from once the question closes on %s',
+    async (answer) => {
+      updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+      const user = userEvent.setup()
+      renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+      const dragged = screen.getByRole('button', { name: 'trigger-move' })
+      await user.click(dragged)
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+
+      await screen.findByText('Edited plans would be lost')
+      await user.click(screen.getByRole('button', { name: answer }))
+
+      await waitFor(() => expect(dragged).toHaveFocus())
+    },
+  )
+
+  it('leaves a dragged session where it was when the person cancels', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
   it('toasts the generic failure for any other weekday refusal', async () => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
     const user = userEvent.setup()
@@ -4396,7 +5497,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
-    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith('Could not save event — calendar restored'),
@@ -4425,7 +5526,16 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       else process.env['TZ'] = ORIGINAL_TZ
     })
 
-    const IN_TOKYO = { 'series-1': { ...TUE_THU, timeZone: 'Asia/Tokyo', ruleDays: [2, 3, 4] } }
+    const IN_TOKYO = {
+      'series-1': {
+        ...TUE_THU,
+        timeZone: 'Asia/Tokyo',
+        times: [
+          { weekday: 2, slot: 0, startMinutes: 540 },
+          { weekday: 3, slot: 0, startMinutes: 300 },
+        ],
+      },
+    }
     // Tue 6 Jan 20:00Z: Tuesday noon in Los Angeles, Wednesday 05:00 in Tokyo.
     const LATE_TUESDAY = timedAt('2026-01-06T20:00:00.000Z', '2026-01-06T21:00:00.000Z')
 
@@ -4435,8 +5545,13 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
       await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
       await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
-      expect(await screen.findByText(editDayQuestion('Wednesday'))).toBeInTheDocument()
-      expect(choices()).toEqual(['Cancel', 'This event', 'Every Wednesday', 'All in series'])
+      expect(await screen.findByText(editDayQuestion('Wednesday at 5:00 AM'))).toBeInTheDocument()
+      expect(choices()).toEqual([
+        'Cancel',
+        'This event',
+        'Every Wednesday, 5:00 AM',
+        'All in series',
+      ])
     })
 
     // The drop at Tue 09:00Z stays on Tuesday in Los Angeles but leaves
@@ -4459,7 +5574,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       renderSeries(WITH_VARIANTS, timedAt('2026-01-06T07:00:00.000Z', '2026-01-06T08:00:00.000Z'))
 
       await user.click(screen.getByRole('button', { name: 'trigger-move' }))
-      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
       await waitFor(() =>
         expect(updateSeriesDayMock).toHaveBeenCalledWith({
           eventId: 'evt-1',
@@ -4585,6 +5700,61 @@ describe('CalendarClient — My templates', () => {
 
 // ── a tab on an older build (cybond-specs#49) ────────────────────────────────
 
+// The browser's Back asks before it closes a sheet opened over typed text (#799).
+describe('CalendarClient — a sheet that opens on something unsaved says so', () => {
+  beforeEach(resetMocks)
+
+  const openedUnsaved = async (): Promise<string | undefined> =>
+    (await screen.findByRole('dialog', { name: 'event-form' })).dataset.openedUnsaved
+
+  it.each(['title', 'start', 'end', 'color', 'location', 'description'])(
+    'a changed %s from the popover',
+    async (what) => {
+      const user = userEvent.setup()
+      renderClient()
+      await user.click(screen.getByRole('button', { name: `trigger-popover-edit-${what}` }))
+      expect(await openedUnsaved()).toBe('true')
+    },
+  )
+
+  it('not an event the popover left as stored, also right after a changed one', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-popover-edit-title' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-close' }))
+    await user.click(screen.getByRole('button', { name: 'trigger-popover-edit-nothing' }))
+    expect(await openedUnsaved()).toBe('false')
+  })
+
+  it('an edit kept from an older build', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-popover-edit-nothing' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    expect(await openedUnsaved()).toBe('true')
+  })
+
+  it('a new event kept from an older build, not the next new one', async () => {
+    createEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    const openNew = async (): Promise<void> => {
+      await user.click(screen.getByRole('button', { name: 'Add' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    }
+    await openNew()
+    expect(await openedUnsaved()).toBe('false')
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    expect(await openedUnsaved()).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    await openNew()
+    expect(await openedUnsaved()).toBe('false')
+  })
+})
+
 describe('CalendarClient — a save from an older build', () => {
   beforeEach(resetMocks)
 
@@ -4659,10 +5829,11 @@ describe('CalendarClient — a save from an older build', () => {
     const dialog = await findKeptDraft('edit')
     expect(dialog.dataset.initialFixed).toBe('false')
     expect(dialog.dataset.initialStart).toBe(STUB_UNFIXED_MOVED_VALUES.startAt)
+    // evt-locked as stored, not the time the popover handed over.
     expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({
       fixed: true,
-      startAt: STUB_EDIT_LIB_EVENT.start,
-      endAt: STUB_EDIT_LIB_EVENT.end,
+      startAt: '2026-01-06T20:00:00.000Z',
+      endAt: '2026-01-06T21:00:00.000Z',
     })
   })
 

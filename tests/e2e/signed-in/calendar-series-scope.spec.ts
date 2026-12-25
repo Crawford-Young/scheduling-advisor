@@ -610,7 +610,7 @@ test.describe('at 1280px', () => {
 
       await dragOneHourLater(page, region, prefix, MONDAY)
       await expect(question(page)).toContainText('every upcoming one on a Monday')
-      await question(page).getByRole('button', { name: 'Every Monday' }).click()
+      await question(page).getByRole('button', { name: 'Every Monday, 10:00 AM' }).click()
 
       await expect
         .poll(() => seriesDayVariants(seriesId), { timeout: SETTLE_TIMEOUT_MS })

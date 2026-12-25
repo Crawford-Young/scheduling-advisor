@@ -34,12 +34,14 @@ describe('TokenBanners', () => {
 
   it('renders success message when success is true', () => {
     render(<TokenBanners success canceled={false} />)
-    expect(screen.getByText(/tokens added to your account/i)).toBeInTheDocument()
+    expect(
+      screen.getByText('Thanks. Your tokens show here once the payment goes through.'),
+    ).toBeInTheDocument()
   })
 
   it('does not render success message when success is false', () => {
     render(<TokenBanners success={false} canceled={false} />)
-    expect(screen.queryByText(/tokens added/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/thanks/i)).not.toBeInTheDocument()
   })
 
   it('renders canceled message when canceled is true', () => {
@@ -56,7 +58,9 @@ describe('TokenBanners', () => {
 
   it('can show both banners simultaneously', () => {
     render(<TokenBanners success canceled />)
-    expect(screen.getByText(/tokens added to your account/i)).toBeInTheDocument()
+    expect(
+      screen.getByText('Thanks. Your tokens show here once the payment goes through.'),
+    ).toBeInTheDocument()
     expect(screen.getByText(/checkout canceled/i)).toBeInTheDocument()
   })
 

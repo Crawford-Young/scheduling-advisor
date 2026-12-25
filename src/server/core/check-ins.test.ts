@@ -31,6 +31,9 @@ const mockUpdateReturning = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
 
+/** One transaction on neon-http: every statement's rows, in order. */
+const mockBatch = vi.hoisted(() => vi.fn())
+
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
 
@@ -38,8 +41,27 @@ vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// Their SQL is pinned in src/server/check-in-writes.test.ts: here each stands for itself.
+vi.mock('@/server/check-in-writes', () => ({
+  lockSeriesOfEvents: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockSeriesOfEvents',
+    userId,
+    eventIds,
+  }),
+  lockEvents: (userId: string, eventIds: readonly string[], strength: string) => ({
+    op: 'lockEvents',
+    userId,
+    eventIds,
+    strength,
+  }),
+  currentSeriesId: (userId: string, eventId: string) => ({
+    op: 'currentSeriesId',
+    userId,
+    eventId,
+  }),
+}))
 vi.mock('@/db', () => ({
-  db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
+  db: { select: mockSelect, insert: mockInsert, update: mockUpdate, batch: mockBatch },
 }))
 vi.mock('@/db/schema', () => ({
   events: {
@@ -75,7 +97,7 @@ vi.mock('drizzle-orm', () => ({
   sql: { raw: vi.fn((text: string) => ({ op: 'raw', text })) },
 }))
 
-import { notExists } from 'drizzle-orm'
+import { inArray, notExists } from 'drizzle-orm'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { calendarPrefs, checkIns, events, goals } from '@/db/schema'
@@ -134,6 +156,7 @@ const NOT_GOAL_DONE_EVENT = {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mockBatch.mockImplementation(async (queries: unknown[]) => Promise.all(queries))
   mockOnConflict.mockReturnValue({ returning: mockReturning })
   mockValues.mockReturnValue({ onConflictDoUpdate: mockOnConflict })
   mockInsert.mockReturnValue({ values: mockValues })
@@ -203,6 +226,59 @@ describe('saveDayCheckInFor', () => {
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
       ],
     })
+  })
+
+  it('sends the check-ins in one batch, after the locks on their series, then on the events', async () => {
+    const written = Promise.resolve([{ id: 'c1' }])
+    mockReturning.mockReturnValueOnce(written)
+
+    await saveDayCheckInFor(USER_B, INPUT)
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    const [series, own, insert, ...rest] = mockBatch.mock.calls[0]![0] as unknown[]
+    expect(series).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds: [EVENT_ID] })
+    expect(own).toEqual({
+      op: 'lockEvents',
+      userId: USER_B,
+      eventIds: [EVENT_ID],
+      strength: 'key share',
+    })
+    expect(insert).toBe(written)
+    expect(rest).toEqual([])
+  })
+
+  it('locks and writes its events in id order, whatever order the entries came in', async () => {
+    const [low, middle, high] = [1, 2, 3].map((n) => `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${n}`)
+    const entries = [high, low, middle].map((eventId) => ({ eventId, answer: 'did' }))
+    const sent = structuredClone(entries)
+    const row = { startAt: new Date('2026-08-29T10:00:00.000Z'), endAt: null }
+    mockEventWhere.mockResolvedValueOnce(entries.map(({ eventId }) => ({ id: eventId, ...row })))
+    mockReturning.mockResolvedValueOnce([{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }])
+
+    expect(await saveDayCheckInFor(USER_B, { entries })).toEqual({
+      data: { savedAt: expect.any(String) },
+    })
+
+    const eventIds = [low, middle, high]
+    const [[series, own], [status, write]] = mockBatch.mock.calls.map(
+      ([statements]) => statements as unknown[],
+    ) as [unknown[], unknown[]]
+    expect(series).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds })
+    expect(own).toEqual({ op: 'lockEvents', userId: USER_B, eventIds, strength: 'key share' })
+    // The status UPDATE's own lock is a statement before it, never in its WHERE.
+    expect(mockBatch).toHaveBeenCalledTimes(2)
+    expect(status).toEqual({
+      op: 'lockEvents',
+      userId: USER_B,
+      eventIds,
+      strength: 'no key update',
+    })
+    expect(write).toBe(mockUpdateWhere.mock.results[0]!.value)
+    expect(inArray).toHaveBeenLastCalledWith('events.id', eventIds)
+    const [values] = mockValues.mock.calls[0] as [{ readonly eventId: string }[]]
+    expect(values.map(({ eventId }) => eventId)).toEqual(eventIds)
+    // The caller's own list keeps its order.
+    expect(entries).toEqual(sent)
   })
 
   it('answers Event not found for another user’s event id, and writes nothing', async () => {
@@ -523,6 +599,32 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
       expect(mockInsert).not.toHaveBeenCalled()
       // Part of a save of several may have been written, so the pages are refreshed.
       expect(revalidatePath).toHaveBeenCalled()
+    })
+
+    it('unattended: each event has its own UPDATE, in id order, and one refused stops the rest', async () => {
+      const [low, middle, high] = [1, 2, 3].map((n) => `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${n}`)
+      const ids = [high, low, middle]
+      mockEventWhere.mockResolvedValue(
+        ids.map((id) => ({ id, seriesId: null, startAt: START, endAt: END, ...PLAIN })),
+      )
+      mockUpdateReturning.mockResolvedValueOnce([{ id: low }]).mockResolvedValueOnce([])
+
+      expect(
+        await saveDayCheckInFor(
+          USER_B,
+          { entries: ids.map((eventId) => ({ eventId, answer: 'did' })) },
+          WINDOW,
+        ),
+      ).toEqual({ error: CHECK_IN_WINDOW_ERROR })
+
+      const named = mockUpdateWhere.mock.calls.map(
+        ([where]) => (where as { readonly args: readonly unknown[] }).args[1],
+      )
+      expect(named).toEqual(
+        [low, middle].map((id) => ({ op: 'inArray', col: 'events.id', val: [id] })),
+      )
+      expect(mockBatch).not.toHaveBeenCalled()
+      expect(mockInsert).not.toHaveBeenCalled()
     })
 
     it('unattended: an answer that was not saved after its status was is a failure', async () => {

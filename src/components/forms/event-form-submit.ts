@@ -2,6 +2,7 @@
 // createSeries action inputs. Shared by the calendar's Add menu (Event /
 // Habit) and the Events page's "New habit" button. All day math reads
 // LOCAL Date getters, per the local-wall-clock invariant.
+import type { SeriesSlot } from '@/lib/schemas/series-variants'
 import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -236,6 +237,8 @@ export interface SeriesSubmitInput {
   readonly timeZone: string
   readonly anchorStartAt: string
   readonly until: Date | null
+  /** The extra times a day (cybond-specs#58), when the dialog has any. */
+  readonly slots?: readonly SeriesSlot[]
 }
 
 // Local minutes-since-midnight reading of a real UTC instant.
@@ -300,5 +303,6 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     anchorStartAt: slot ? wallClockSlotStart(startAt, slot) : startAt,
     until: recurrence.until ? localEndOfDay(recurrence.until) : null,
+    ...(values.slots === undefined ? {} : { slots: values.slots }),
   }
 }

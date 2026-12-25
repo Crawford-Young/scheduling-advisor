@@ -1,7 +1,7 @@
 import { hasCalendarScopes, hasImportScopes } from '@/lib/google-calendar-scopes'
 import { getConnection } from '@/server/connections/store'
 
-/** `reconnect_needed`: they connected it, and it stopped working. They are told. */
+/** `reconnect_needed`: the account is on record with no grant that works. They are told. */
 export type CalendarConnectionStatus = 'connected' | 'reconnect_needed' | 'not_connected'
 
 export async function getCalendarConnection(userId: string): Promise<CalendarConnectionStatus> {

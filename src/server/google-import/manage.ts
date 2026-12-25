@@ -36,9 +36,16 @@ import {
 } from '@/lib/google-import'
 import { providerOf, type CalendarProvider } from '@/lib/calendar-provider'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
-import { calendarOf } from '@/server/google-import/provider-sql'
 import { readerFor } from '@/server/google-import/reader'
 import { notLinked } from '@/server/google-import/skip-slots'
+import {
+  deselectAll,
+  detachAll,
+  userCalendars,
+  userLinks,
+  type LinkScope,
+} from '@/server/google-import/stop'
+import { lockPerson } from '@/server/person-lock'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import type { GoogleCalendarListEntry } from '@/server/services/impl/google-calendar-read'
 
@@ -60,43 +67,6 @@ const UNTITLED_CALENDAR = 'Untitled calendar'
 /** The roles a pre-selected primary may have: never a subscribed or read-only one. */
 const PRESELECT_ROLES: readonly GoogleCalendarAccessRole[] = ['owner', 'writer']
 const PRIMARY_ALIAS = 'primary'
-
-/** The links a statement may touch: one calendar's, or those of one provider's every calendar. */
-type LinkScope = { readonly calendarId: string } | { readonly provider: CalendarProvider }
-
-function userLinks(userId: string, scope: LinkScope): SQL {
-  return and(
-    eq(googleEventLinks.userId, userId),
-    'calendarId' in scope
-      ? eq(googleEventLinks.calendarId, scope.calendarId)
-      : calendarOf(scope.provider, googleEventLinks.calendarId),
-  )!
-}
-
-/** `userId`'s calendars at `provider`. */
-function userCalendars(userId: string, provider: CalendarProvider): SQL {
-  return and(
-    eq(googleImportCalendars.userId, userId),
-    calendarOf(provider, googleImportCalendars.calendarId),
-  )!
-}
-
-/**
- * The statements a disconnect (a provider's every calendar) and a deselect (one) share: detach
- * the active links and let a reselect expand fallback masters afresh.
- */
-function detachAll(userId: string, now: Date, scope: LinkScope): BatchItem<'pg'>[] {
-  return [
-    db
-      .update(googleEventLinks)
-      .set({ state: 'detached', updatedAt: now })
-      .where(and(userLinks(userId, scope), eq(googleEventLinks.state, 'active'))),
-    db
-      .update(googleEventLinks)
-      .set({ expandedThrough: null, updatedAt: now })
-      .where(and(userLinks(userId, scope), eq(googleEventLinks.kind, 'fallback'))),
-  ]
-}
 
 function isAccessRole(value: unknown): value is GoogleCalendarAccessRole {
   return (GOOGLE_CALENDAR_ACCESS_ROLES as readonly unknown[]).includes(value)
@@ -214,6 +184,7 @@ export async function setImportCalendarSelected(
   )
   if (selected) {
     await db.batch([
+      lockPerson(userId),
       db
         .update(googleImportCalendars)
         .set({ selected: true, updatedAt: now })
@@ -240,6 +211,7 @@ export async function setImportCalendarSelected(
     return
   }
   await db.batch([
+    lockPerson(userId),
     db
       .update(googleImportCalendars)
       .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
@@ -545,12 +517,13 @@ export async function disconnectImport(
   now: Date,
   provider: CalendarProvider = 'google',
 ): Promise<void> {
-  const deselect = db
-    .update(googleImportCalendars)
-    .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
-    .where(userCalendars(userId, provider))
   const removal = mode === 'remove' ? removeRows(userId, now, { provider }) : []
-  await db.batch([deselect, ...removal, ...detachAll(userId, now, { provider })])
+  await db.batch([
+    lockPerson(userId),
+    deselectAll(userId, now, provider),
+    ...removal,
+    ...detachAll(userId, now, { provider }),
+  ])
 }
 
 /**
@@ -568,6 +541,7 @@ export async function disconnectImport(
 export async function restoreImport(userId: string, calendarId: string, now: Date): Promise<void> {
   const own = userLinks(userId, { calendarId })
   await db.batch([
+    lockPerson(userId),
     db
       .delete(googleEventLinks)
       .where(

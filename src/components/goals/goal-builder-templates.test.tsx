@@ -87,8 +87,15 @@ beforeEach(() => {
   linkSeriesMock.mockResolvedValue({ data: {} })
 })
 
-function setup(measures: readonly ExistingMeasure[] = []): UserEvent {
-  render(<GoalBuilder measures={measures} prefs={METRIC} today={TODAY} />)
+function setup(measures: readonly ExistingMeasure[] = [], gear?: readonly string[]): UserEvent {
+  render(
+    <GoalBuilder
+      measures={measures}
+      prefs={METRIC}
+      today={TODAY}
+      {...(gear === undefined ? {} : { gear })}
+    />,
+  )
   return userEvent.setup()
 }
 
@@ -128,6 +135,18 @@ describe('GoalBuilder: starting from templates', () => {
     expect(screen.getByLabelText('Goal kind')).toHaveValue('ongoing')
     expect(screen.queryByLabelText('Target date')).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Also add' })).not.toBeInTheDocument()
+  })
+
+  it('tints the picked pill, leaving the solid fill to the submit button', async () => {
+    const user = setup()
+    const blank = startFrom().getByRole('button', { name: 'Start blank' })
+    const marathon = startFrom().getByRole('button', { name: 'Marathon' })
+    expect(blank).toHaveClass('bg-accent-subtle', 'border-accent-text')
+    expect(marathon).not.toHaveClass('bg-accent-subtle')
+    expect(marathon).not.toHaveClass('hover:bg-accent')
+    await pick(user, 'Marathon')
+    expect(marathon).toHaveClass('bg-accent-subtle', 'border-accent-text')
+    expect(blank).not.toHaveClass('bg-accent-subtle')
   })
 
   it('fills the form from Marathon and asks for the target date before saving', async () => {
@@ -176,6 +195,10 @@ describe('GoalBuilder: starting from templates', () => {
     ).toBeChecked()
     expect(also.getByRole('checkbox', { name: 'Add the habit “Run”' })).toBeChecked()
     expect(also.getByRole('checkbox', { name: 'Add the habit “Long run”' })).toBeChecked()
+    // No gear passed: no habit that needs any.
+    expect(
+      also.queryByRole('checkbox', { name: 'Add the habit “Treadmill run”' }),
+    ).not.toBeInTheDocument()
     await save(user)
 
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith(`/goals/${GOAL_ID}`))
@@ -382,6 +405,95 @@ describe('GoalBuilder: starting from templates', () => {
     await pick(user, 'Read every week')
     expect(startFrom().getByRole('button', { name: '10k' })).toBeDisabled()
     expect(startFrom().getByRole('button', { name: 'Sleep enough' })).toBeEnabled()
+  })
+})
+
+describe('GoalBuilder: a habit that needs gear', () => {
+  const treadmill = (): HTMLElement | null =>
+    screen.queryByRole('checkbox', { name: 'Add the habit “Treadmill run”' })
+
+  it.each(['Run every week', '10k', 'Half marathon', 'Marathon'])(
+    'offers a treadmill run unticked on %s',
+    async (name) => {
+      const user = setup([], ['treadmill'])
+      await pick(user, name)
+      expect(treadmill()).not.toBeChecked()
+      expect(screen.getByRole('checkbox', { name: 'Add the habit “Run”' })).toBeChecked()
+    },
+  )
+
+  it('offers none without a treadmill, or on a template that is not about running', async () => {
+    const user = setup([], ['bike'])
+    await pick(user, 'Marathon')
+    expect(treadmill()).not.toBeInTheDocument()
+    await user.click(startFrom().getByRole('button', { name: 'Start blank' }))
+    await pick(user, 'Read every week')
+    expect(treadmill()).not.toBeInTheDocument()
+  })
+
+  it('leaves it out of the save while unticked', async () => {
+    const user = setup([], ['treadmill'])
+    await pick(user, 'Run every week')
+    await save(user)
+    await waitFor(() => expect(pushMock).toHaveBeenCalled())
+    expect(createSeriesMock).toHaveBeenCalledOnce()
+    expect(createSeriesMock.mock.lastCall?.[0]).toMatchObject({ title: 'Run' })
+    // An outdoor habit takes the person's default visibility, as before.
+    expect(createSeriesMock.mock.lastCall?.[0]).not.toHaveProperty('visibility')
+  })
+
+  it('once ticked, creates an ordinary tracked series and tells the goal nothing of gear', async () => {
+    const user = setup([], ['treadmill'])
+    await pick(user, 'Run every week')
+    await user.click(treadmill()!)
+    expect(treadmill()).toBeChecked()
+    await user.click(screen.getByRole('checkbox', { name: 'Add the habit “Run”' }))
+    await save(user)
+    await waitFor(() => expect(pushMock).toHaveBeenCalled())
+
+    expect(JSON.stringify(createGoalMock.mock.lastCall?.[0])).not.toMatch(/treadmill|gear|needs/i)
+    expect(createSeriesMock).toHaveBeenCalledExactlyOnceWith({
+      title: 'Treadmill run',
+      freq: 'weekly',
+      weekdays: [3],
+      startMinutes: 420,
+      durationMin: 30,
+      tracked: true,
+      weeklyTarget: 1,
+      // Offered from owner-only gear, so never left to the default visibility.
+      visibility: 'private',
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    })
+    expect(linkSeriesMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the tick while a second template is added and removed', async () => {
+    const user = setup([], ['treadmill'])
+    await pick(user, 'Run every week')
+    await user.click(treadmill()!)
+    await pick(user, 'Marathon')
+    expect(treadmill()).toBeChecked()
+    await pick(user, 'Marathon')
+    expect(treadmill()).toBeChecked()
+  })
+
+  it('forgets the tick when the form is cleared', async () => {
+    const user = setup([], ['treadmill'])
+    await pick(user, 'Run every week')
+    await user.click(treadmill()!)
+    await user.click(startFrom().getByRole('button', { name: 'Start blank' }))
+    await pick(user, 'Run every week')
+    expect(treadmill()).not.toBeChecked()
+  })
+
+  it.each(['dark', 'light'])('has no axe violations with it shown (%s theme)', async (theme) => {
+    document.documentElement.className = theme
+    const { container } = render(
+      <GoalBuilder measures={[]} prefs={METRIC} today={TODAY} gear={['treadmill']} />,
+    )
+    await pick(userEvent.setup(), 'Run every week')
+    expect(treadmill()).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
   })
 })
 

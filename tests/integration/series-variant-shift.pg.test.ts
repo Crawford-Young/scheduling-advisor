@@ -292,6 +292,32 @@ describe('"All in series" moves day variants with the series (cybond-specs#46)',
     expect(series.dayVariants).toEqual([{ weekday: MONDAY, title: 'Legs' }])
   })
 
+  it('a title change from a Monday with its own title renames Mondays too, keeping their time', async () => {
+    const seriesId = await seedSeries()
+    const [monday] = await upcomingOn(seriesId, MONDAY)
+    await updateSeriesDayFor(OWNER, { eventId: monday!.id, title: 'Legs' })
+    const before = (await rowsOf(seriesId)).map(({ id, startAt, endAt }) => ({
+      id,
+      startAt,
+      endAt,
+    }))
+    const stored = (await seriesRow(seriesId)).dayVariants
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: monday!.id,
+      fields: { title: 'Training' },
+    })
+
+    expect(result).toHaveProperty('data')
+    const after = await rowsOf(seriesId)
+    expect(after.every((row) => row.title === 'Training')).toBe(true)
+    expect(after.map(({ id, startAt, endAt }) => ({ id, startAt, endAt }))).toEqual(before)
+    const series = await seriesRow(seriesId)
+    expect(series.title).toBe('Training')
+    expect(stored).toEqual([{ weekday: MONDAY, title: 'Legs' }])
+    expect(series.dayVariants).toEqual([])
+  })
+
   it("a slot typed on a Sunday row in the gap moves from Sunday's own start, not the row's (#616)", async () => {
     // Berlin skips 02:00-03:00 on Sunday 2026-03-29: Sunday's own 02:30 row
     // stands at the gap's end, 03:00 CEST (01:00Z), and so does 02:45.
