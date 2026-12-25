@@ -141,6 +141,7 @@ import {
 } from '@/server/core/title-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
+import { zoneClock, type ZoneClock } from '@/server/zone-clock'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
 // Shift-drag day series, the whole-series edit and delete. A PLAIN module,
@@ -292,7 +293,7 @@ export function sharingCarries(
   seriesId: string,
   userId: string,
   { blocks, mergedBlocks, ...cut }: SeriesCut,
-  zone: string,
+  clock: ZoneClock,
   now: Date,
   onlyWhen?: SQL,
 ) {
@@ -302,7 +303,7 @@ export function sharingCarries(
     sql`${events.seriesId} in ${seriesFamilyOf([seriesId], userId)}`,
     ne(events.seriesId, seriesId),
   )
-  const ofOwn = sharingCarry(userId, { ...cut, blocks }, zone, now, allOf(own, ...only))
+  const ofOwn = sharingCarry(userId, { ...cut, blocks }, clock, now, allOf(own, ...only))
   // A block cut at removed times alone is still shared on every weekday, so no merged row loses it.
   const { visibility, locationOff, descriptionOff } = cut
   const nothingOnMerged =
@@ -310,7 +311,7 @@ export function sharingCarries(
   if (nothingOnMerged) return [ofOwn] as const
   return [
     ofOwn,
-    sharingCarry(userId, { ...cut, blocks: mergedBlocks }, zone, now, allOf(merged, ...only)),
+    sharingCarry(userId, { ...cut, blocks: mergedBlocks }, clock, now, allOf(merged, ...only)),
   ] as const
 }
 
@@ -324,8 +325,8 @@ function blockUnshared(details: Column, id: string): SQL {
   return sql`(${details} @> ${JSON.stringify([{ id }])}::jsonb and not ${blockShared(details, id)})`
 }
 
-/** Each of `blocks` with the rows of its weekdays and slots, read in `zone`, where `holds` is true of one of its ids. */
-function rowsWithBlock(blocks: readonly BlockCut[], zone: string, holds: (id: string) => SQL) {
+/** Each of `blocks` with the rows of its weekdays and slots, read on `clock`, where `holds` is true of one of its ids. */
+function rowsWithBlock(blocks: readonly BlockCut[], clock: ZoneClock, holds: (id: string) => SQL) {
   return blocks.map(({ blockIds, weekdays, slots }) => ({
     blockIds,
     rows: allOf(
@@ -337,7 +338,7 @@ function rowsWithBlock(blocks: readonly BlockCut[], zone: string, holds: (id: st
           : [notInArray(events.seriesSlot, [...slots.notIn])]),
       ...(weekdays.length === WEEKDAYS.length
         ? []
-        : [or(...weekdays.map((weekday) => onWeekday(zone, weekday)))]),
+        : [or(...weekdays.map((weekday) => onWeekday(clock, weekday)))]),
     ),
   }))
 }
@@ -355,12 +356,12 @@ function rowsWithBlock(blocks: readonly BlockCut[], zone: string, holds: (id: st
 function openingCarry(
   upcoming: SQL,
   { from, to }: SeriesOpening,
-  zone: string,
+  clock: ZoneClock,
   now: Date,
 ): BatchItem<'pg'> {
   const { visibility, locationOff, descriptionOff, blocks } = from
   const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
-  const stillUnshared = rowsWithBlock(blocks, zone, (id) => blockUnshared(events.details, id))
+  const stillUnshared = rowsWithBlock(blocks, clock, (id) => blockUnshared(events.details, id))
   const set: CarriedValues = {
     ...(atOldLevel === null
       ? {}
@@ -402,12 +403,12 @@ function openingCarry(
  * One UPDATE of `sharingCarries`, on the user's `rows`. It writes the sharing
  * columns alone, and only the rows still looser than `cut`, so a stricter row
  * keeps its level and its stamp. A block is matched by id, on the weekdays and
- * times its share was switched off, read in `zone`.
+ * times its share was switched off, read on `clock`.
  */
 function sharingCarry(
   userId: string,
   cut: Omit<SeriesCut, 'mergedBlocks'>,
-  zone: string,
+  clock: ZoneClock,
   now: Date,
   rows: SQL,
 ) {
@@ -422,7 +423,7 @@ function sharingCarry(
               .map((level) => eq(events.visibility, level)),
           ),
         )
-  const stillShared = rowsWithBlock(blocks, zone, (id) => blockShared(events.details, id))
+  const stillShared = rowsWithBlock(blocks, clock, (id) => blockShared(events.details, id))
   const set: CarriedValues = {
     ...(looser === null
       ? {}
@@ -1625,10 +1626,10 @@ function sharesLess(planned: SQL): SQL {
  * whatever it shares and wherever it stands. To the millisecond, as a `Date`
  * holds them.
  * A CASE, for its order: the day is read only for a moved row that shares less
- * than some planned day, so a stored zone Postgres refuses stops no other save.
+ * than some planned day.
  */
 function movedOntoStricter(
-  zone: string,
+  clock: ZoneClock,
   { rows, stood, days, anyTime }: PlannedRows,
   outside: readonly number[],
 ): SQL {
@@ -1636,7 +1637,7 @@ function movedOntoStricter(
   const moved = sql`${at} is distinct from ${JSON.stringify(stood)}::jsonb ->> ${events.id}::text`
   const onSomeDay = sql`${JSON.stringify(sharedOnAnyOf(Object.values(days)))}::jsonb`
   // The day as `localDayOf` writes it, the day and time as `dayTimeKey` does.
-  const day = sql`to_char(${events.startAt} at time zone ${zone}, 'FMYYYY-FMMM-FMDD')`
+  const day = sql`to_char(${clock(events.startAt)}, 'FMYYYY-FMMM-FMDD')`
   const ofItsTime = sql`${JSON.stringify(days)}::jsonb -> (${day} || ${DAY_TIME_SEPARATOR} || ${events.seriesSlot})`
   const ofAnyTime = sql`${JSON.stringify(anyTime)}::jsonb -> ${day}`
   const starts = rows.flatMap(({ startAt }) => (startAt ? [String(startAt.getTime())] : []))
@@ -1667,7 +1668,7 @@ function movedOntoStricter(
 function sharingAsRead(
   removable: SQL,
   scope: readonly (SQL | undefined)[],
-  zone: string,
+  clock: ZoneClock,
   planned: PlannedRows,
   outside: readonly number[],
 ): BatchItem<'pg'> {
@@ -1683,7 +1684,7 @@ function sharingAsRead(
   const standing = db
     .select({
       changed: sql<boolean>`${allOf(changed, ...scope)}`.as('changed'),
-      arrived: sql<boolean>`${movedOntoStricter(zone, planned, outside)}`.as('arrived'),
+      arrived: sql<boolean>`${movedOntoStricter(clock, planned, outside)}`.as('arrived'),
     })
     .from(events)
     .where(removable)
@@ -1730,18 +1731,18 @@ async function upcomingOnPattern(
   return rows.every((row) => onStoredSlot(current, row))
 }
 
-/** The row's start falls on `weekday` (0 = Sunday) on the wall clock of `zone`. */
-export function onWeekday(zone: string, weekday: number): SQL {
-  return sql`extract(dow from (${events.startAt} at time zone ${zone})) = ${weekday}`
+/** The row's start falls on `weekday` (0 = Sunday) on `clock`. */
+export function onWeekday(clock: ZoneClock, weekday: number): SQL {
+  return sql`extract(dow from ${clock(events.startAt)}) = ${weekday}`
 }
 
-/** The row is for the time `slot` of a day its start falls on, on the wall clock of `zone`. */
-export function atWeekdaySlot(zone: string, { weekday, slot }: WeekdaySlot): SQL {
-  return allOf(onWeekday(zone, weekday), eq(events.seriesSlot, slot))
+/** The row is for the time `slot` of a day its start falls on, on `clock`. */
+export function atWeekdaySlot(clock: ZoneClock, { weekday, slot }: WeekdaySlot): SQL {
+  return allOf(onWeekday(clock, weekday), eq(events.seriesSlot, slot))
 }
 
 /**
- * The UPDATEs a save's fills make, read on the wall clock of `zone`. One per
+ * The UPDATEs a save's fills make, read on `clock`. One per
  * weekday fill (cybond-specs#46, #887): the `upcoming` rows on that weekday
  * take its title or description. Fixed and linked rows too, as "Every
  * <Weekday>" fills them: a fill moves nothing. A row a check-in names only
@@ -1750,7 +1751,7 @@ export function atWeekdaySlot(zone: string, { weekday, slot }: WeekdaySlot): SQL
  * fill (#888): the `upcoming` rows no check-in names, on every weekday but
  * those that keep their own, take the series' new title or description.
  */
-function fillWrites(upcoming: SQL, zone: string, fills: SaveFills, now: Date) {
+function fillWrites(upcoming: SQL, clock: ZoneClock, fills: SaveFills, now: Date) {
   const unchecked = fills.daysFillCheckedIn ? [] : [noCheckIn()]
   const days = fills.days
     .filter(({ fill }) => Object.keys(fill).length > 0)
@@ -1758,13 +1759,13 @@ function fillWrites(upcoming: SQL, zone: string, fills: SaveFills, now: Date) {
       db
         .update(events)
         .set({ ...fill, updatedAt: now })
-        .where(allOf(upcoming, ...unchecked, atWeekdaySlot(zone, at))),
+        .where(allOf(upcoming, ...unchecked, atWeekdaySlot(clock, at))),
     )
   const base = fills.base.map(({ fill, besides }) =>
     db
       .update(events)
       .set({ ...fill, updatedAt: now })
-      .where(allOf(upcoming, noCheckIn(), ...besides.map((at) => not(atWeekdaySlot(zone, at))))),
+      .where(allOf(upcoming, noCheckIn(), ...besides.map((at) => not(atWeekdaySlot(clock, at))))),
   )
   return [...days, ...base]
 }
@@ -2123,6 +2124,7 @@ async function editRule(
     // The zone the rebuild plans in: the scoped DELETE's weekday, every fill
     // (#888) and the sharing cut are read on its wall clock. No save changes it.
     const zone = current.timeZone ?? DEFAULT_TIME_ZONE
+    const clock = zoneClock(zone)
     const end = next.until
     // A weekday-scoped rebuild removes that weekday's rows alone, and every
     // weekday's past the end (#888), unless a row was moved on its own or the
@@ -2152,7 +2154,7 @@ async function editRule(
     const scopeOf = (inSlots: SQL | undefined): SQL[] =>
       !scoped || inSlots === undefined
         ? []
-        : [pastEnd(oneDay ? allOf(onWeekday(zone, weekday), inSlots) : inSlots)]
+        : [pastEnd(oneDay ? allOf(onWeekday(clock, weekday), inSlots) : inSlots)]
     const outside = scoped ? slotNumbers(next).filter((slot) => !day!.slots.includes(slot)) : []
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -2327,10 +2329,10 @@ async function editRule(
       ...titles.before,
       ...plans.held,
       ...(Object.keys(plannedRows.days).length > 0
-        ? [sharingAsRead(removable, scope, zone, plannedRows, outside)]
+        ? [sharingAsRead(removable, scope, clock, plannedRows, outside)]
         : []),
       db.delete(events).where(replaced),
-      ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, zone, now) : []),
+      ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, clock, now) : []),
       // Before the other carries, on the rows as they stood: one of them first
       // (the `fixed` one above all) could leave the WHERE missing them. A detached
       // row is out of the series, so it takes none of the carries below.
@@ -2343,7 +2345,7 @@ async function editRule(
           ]
         : []),
       // Before the `fixed` carry, so a row counts as fixed as it stood.
-      ...(fills.opening ? [openingCarry(upcoming, fills.opening, zone, now)] : []),
+      ...(fills.opening ? [openingCarry(upcoming, fills.opening, clock, now)] : []),
       // After the sharing carries, so they never widen what this writes, and
       // before the `fixed` one, which the condition reads. Under the DELETE's own
       // condition: a row completed, fixed, linked or checked in since the plan's
@@ -2415,7 +2417,7 @@ async function editRule(
       // title or description as the rebuilt ones did from the plan
       // (cybond-specs#46), on that weekday alone even when the whole rule was
       // rebuilt, and the series' own new one on the rest (#888).
-      ...fillWrites(upcoming, zone, fills, now),
+      ...fillWrites(upcoming, clock, fills, now),
       // After every write that reads a row's time by its number: one that stays
       // where another time now runs is that time's session from here on.
       ...(plan.renumbered ?? []).map(({ id, slot }) =>
@@ -2519,9 +2521,10 @@ async function carryToOccurrences(
         : []
     const retracked =
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
-    const unshared = cut ? sharingCarries(seriesId, userId, cut, change.zone, now) : []
-    const opened = opening ? [openingCarry(upcoming, opening, change.zone, now)] : []
-    const filled = fillWrites(upcoming, change.zone, change.fills, now)
+    const clock = zoneClock(change.zone)
+    const unshared = cut ? sharingCarries(seriesId, userId, cut, clock, now) : []
+    const opened = opening ? [openingCarry(upcoming, opening, clock, now)] : []
+    const filled = fillWrites(upcoming, clock, change.fills, now)
     const titles = renames(change.fills)
       ? titleSharing({
           userId,

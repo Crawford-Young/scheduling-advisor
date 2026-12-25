@@ -62,7 +62,8 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { getTableColumns } from 'drizzle-orm'
+import { getTableColumns, sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { eventSeries } from '@/db/schema'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
@@ -73,10 +74,16 @@ import {
 } from '@/server/core/series'
 import { planSeriesGeneration } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
+import { zoneClock } from '@/server/zone-clock'
 
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const NOW = new Date('2026-01-05T09:30:00.000Z')
+/** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
+const ON_CLOCK =
+  '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
+const clockParams = (zone: string): unknown[] =>
+  new PgDialect().sqlToQuery(zoneClock(zone)(sql``)).params
 const STAMP = '2026-01-01 00:00:00+00'
 
 const UPCOMING_PENDING = [
@@ -205,8 +212,8 @@ describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ("events"."start_at" at time zone ?)) = ? and "events"."series_slot" in (?)))`,
-        params: [...UPCOMING_PENDING_PARAMS, false, 'Europe/Berlin', 1, 0],
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ${ON_CLOCK}) = ? and "events"."series_slot" in (?)))`,
+        params: [...UPCOMING_PENDING_PARAMS, false, ...clockParams('Europe/Berlin'), 1, 0],
       },
     ])
   })
@@ -786,14 +793,21 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     })
 
     const [update, onMerged] = occurrenceUpdates()
-    const onMonday = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    const onMonday = `extract(dow from ${ON_CLOCK}) = ?`
     const mondays = `(${HAS_SHARED} and "events"."series_slot" in (?) and ${onMonday})`
     expect(update!.sql).toContain(`where (${SERIES_ROWS} and ${mondays})`)
-    expect(update!.params.slice(-6)).toEqual([SERIES, USER, SHARED_N1, 0, 'Europe/Berlin', 1])
+    expect(update!.params.slice(-7)).toEqual([
+      SERIES,
+      USER,
+      SHARED_N1,
+      0,
+      ...clockParams('Europe/Berlin'),
+      1,
+    ])
     // The other weekdays still share it, so it goes off on that one there too,
     // at every time: a merged series' rows have its own numbers.
     expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onMonday}))`)
-    expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 1])
+    expect(onMerged!.params.slice(-4)).toEqual([SHARED_N1, ...clockParams('Europe/Berlin'), 1])
   })
 
   describe('a series several times a day', () => {
@@ -808,7 +822,14 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
 
       const [own] = occurrenceUpdates()
       expect(own!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
-      expect(own!.params.slice(-6)).toEqual([SERIES, USER, SHARED_N1, 1, 'Europe/Berlin', 1])
+      expect(own!.params.slice(-7)).toEqual([
+        SERIES,
+        USER,
+        SHARED_N1,
+        1,
+        ...clockParams('Europe/Berlin'),
+        1,
+      ])
     })
 
     it('a block switched on at one time does too, and no other row opens', async () => {
@@ -819,7 +840,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       const opened = occurrenceUpdates()
       expect(opened).toHaveLength(1)
       expect(opened[0]!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
-      expect(opened[0]!.params.join()).toContain(',1,Europe/Berlin,1')
+      expect(opened[0]!.params.join()).toContain([',1', ...clockParams('Europe/Berlin'), 1].join())
     })
 
     it('the rows of a time the series no longer has follow the series’ own blocks', async () => {
@@ -858,9 +879,9 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
 
     // Tuesday alone: Monday's own time shared nothing before, its evening still does.
     const [, onMerged] = occurrenceUpdates()
-    const onTuesday = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    const onTuesday = `extract(dow from ${ON_CLOCK}) = ?`
     expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onTuesday}))`)
-    expect(onMerged!.params.slice(-3)).toEqual([SHARED_N1, 'Europe/Berlin', 2])
+    expect(onMerged!.params.slice(-4)).toEqual([SHARED_N1, ...clockParams('Europe/Berlin'), 2])
   })
 
   it('on a rule change it goes after the DELETE and before the detach and the rebuilt rows', async () => {

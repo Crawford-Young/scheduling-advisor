@@ -131,6 +131,7 @@ async function event(seed: EventSeed): Promise<void> {
 // later is too, so New York and UTC put them in different weeks.
 const WEEK_SESSIONS = [
   '2030-03-02T15:00:00.000Z',
+  '2030-03-02T20:00:00.000Z',
   '2030-03-10T04:30:00.000Z',
   '2030-03-10T05:30:00.000Z',
   '2030-03-10T07:30:00.000Z',
@@ -475,7 +476,16 @@ describe('per-week completions', () => {
     ])
   })
 
-  it('a zone Postgres does not know falls back to UTC weeks instead of failing', async () => {
+  it('keys the weeks in a zone Postgres was built without', async () => {
+    const data = await read(WEEKLY, {}, 'Asia/Calcutta')
+
+    expect(data.weekZone).not.toBe('UTC')
+    expect(weeksOf(data)).toEqual(expectedWeeks('Asia/Calcutta'))
+    // 20:00 UTC on the first Saturday is Sunday there, so a week of its own.
+    expect(expectedWeeks('Asia/Calcutta')).not.toEqual(expectedWeeks('UTC'))
+  })
+
+  it('a zone nobody knows falls back to UTC weeks instead of failing', async () => {
     const data = await read(WEEKLY, {}, 'Mars/Olympus_Mons')
 
     expect(data.weekZone).toBe('UTC')

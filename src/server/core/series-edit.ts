@@ -108,6 +108,7 @@ import {
 } from '@/server/core/title-sharing'
 import { linked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
+import { zoneClock, type ZoneClock } from '@/server/zone-clock'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -481,7 +482,7 @@ interface EditedTime {
 
 function occurrenceFill(
   fields: SeriesOccurrenceFields,
-  zone: string,
+  clock: ZoneClock,
   series: SeriesTimes,
   sharing: PgUpdateSetSource<typeof events>,
   edited: EditedTime,
@@ -501,19 +502,20 @@ function occurrenceFill(
     // A row kept from a removed time is no other time's, so it takes them.
     if (series.slots.length === 0 && edited.slot === BASE_SLOT) {
       const whens = owners.map(({ weekday }) => sql` WHEN ${weekday}::int THEN ${events[key]}`)
-      fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${joined(whens)} ELSE ${given} END`
+      fill[key] =
+        sql`CASE extract(dow from ${clock(events.startAt)})::int${joined(whens)} ELSE ${given} END`
       continue
     }
     // Several times a day (cybond-specs#58): the variant of the row's own
     // time, or that time's own title, is what keeps it. The edited time comes
     // first, so its own title keeps a row on its other weekdays alone.
     const kept = [
-      ...owners.map(({ weekday, slot = BASE_SLOT }) => atWeekdaySlot(zone, { weekday, slot })),
+      ...owners.map(({ weekday, slot = BASE_SLOT }) => atWeekdaySlot(clock, { weekday, slot })),
       ...named.map(({ slot }) => eq(events.seriesSlot, slot)),
     ]
     const taken =
       key === 'title'
-        ? edited.renamedOn.map((weekday) => atWeekdaySlot(zone, { weekday, slot: edited.slot }))
+        ? edited.renamedOn.map((weekday) => atWeekdaySlot(clock, { weekday, slot: edited.slot }))
         : []
     const whens = [
       ...taken.map((own) => sql` WHEN ${own} THEN ${given}`),
@@ -902,6 +904,7 @@ export async function updateSeriesOccurrencesFor(
   // merged series. Its writes below hold the rule as read, whose end a merge sets.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const clock = zoneClock(zone)
   const ownsTimes = series.dayVariants.length > 0 || series.slots.length > 0
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
   const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
@@ -1221,7 +1224,7 @@ export async function updateSeriesOccurrencesFor(
     .set({
       ...occurrenceFill(
         fields,
-        zone,
+        clock,
         series,
         sharingFill(fields, eventId, seriesSharing, keptIds, lists),
         { slot: edited.seriesSlot, renamedOn: dropped?.weekdays ?? [] },
@@ -1283,7 +1286,7 @@ export async function updateSeriesOccurrencesFor(
               seriesId,
               userId,
               { ...cut, blocks: everyDay, mergedBlocks: everyDay },
-              zone,
+              clock,
               now,
               noneFixed,
             )),
@@ -1532,7 +1535,11 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       eq(events.seriesId, seriesId),
       or(
         eq(events.id, eventId),
-        and(eq(events.status, 'pending'), gt(events.startAt, now), atWeekdaySlot(zone, at)),
+        and(
+          eq(events.status, 'pending'),
+          gt(events.startAt, now),
+          atWeekdaySlot(zoneClock(zone), at),
+        ),
       ),
     )
     const titles =
