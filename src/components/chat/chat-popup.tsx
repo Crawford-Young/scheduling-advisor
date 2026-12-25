@@ -67,8 +67,7 @@ const CLOSE_LABEL = 'Close panel'
 // class reaches them. The bar sits a step above the panel and follows its
 // rounded corners, which the panel does not clip. From md, where the boxes are
 // 32px (Close 36px), the gap keeps their 44px tap areas apart; the full 44px
-// boxes of a phone or a touch screen keep the library's 4px, just enough for
-// Close's own overhang.
+// boxes of a phone or a touch screen need no more than the library's 4px.
 const PANEL_HEADER_CLASS = cn(
   '[&>div:first-child]:bg-surface-raised',
   '[&>div:first-child]:rounded-t-[inherit]',

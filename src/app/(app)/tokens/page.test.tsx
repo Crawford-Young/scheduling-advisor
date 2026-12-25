@@ -272,6 +272,22 @@ describe('TokensPage', () => {
     expect(screen.queryByText(/\bAI\b/)).not.toBeInTheDocument()
   })
 
+  it('keeps the library table spacing on the ledger, with no override', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const table = screen.getByRole('table')
+    for (const head of within(table).getAllByRole('columnheader')) {
+      expect(head).toHaveClass('h-10', 'px-3')
+    }
+    for (const cell of within(table).getAllByRole('cell')) {
+      expect(cell).toHaveClass('h-12', 'px-3', 'py-1.5')
+    }
+    // The cell carries the 48px height, so no row sets its own.
+    for (const row of within(table).getAllByRole('row')) {
+      expect(row).not.toHaveClass('h-12')
+    }
+  })
+
   // The tone-as-text shades clear 4.5:1 in both themes; the base tones and the
   // raw palette (green-500 measured 2.2:1 on the light card) do not.
   it('colours credits and debits with the tone-as-text tokens', async () => {

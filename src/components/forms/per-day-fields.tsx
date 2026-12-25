@@ -226,7 +226,8 @@ export function TimeRow<T extends TimeFields>({
                   )}
                 </div>
               </div>
-              <div className="flex w-24 flex-col gap-1.5">
+              {/* On touch the library's steppers make the field at least 136 px wide. */}
+              <div className="flex w-24 flex-col gap-1.5 [@media(pointer:coarse)]:w-34">
                 <Label htmlFor={lengthId}>Length (min)</Label>
                 <NumberInput
                   id={lengthId}

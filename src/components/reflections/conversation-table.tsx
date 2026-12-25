@@ -8,7 +8,6 @@ import { MessageSquare, SearchX, Trash2 } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { clearComposerDraft } from '@/lib/chat/composer-draft'
 import { announceConversationDeleted } from '@/lib/chat/conversation-deleted'
-import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   AlertDialog,
@@ -31,11 +30,6 @@ import {
 } from '@/lib/ui'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { noticeActionError } from '@/lib/action-error-notice'
-
-// Dense data rows (design system: cells px-3, rows h-12): py-1 around the
-// 40px delete button makes a 48px row; the library default is p-4 (57px).
-const CELL = 'px-3 py-1'
-const HEAD = 'px-3'
 
 const UNTITLED = 'Untitled'
 const DELETE_TITLE = 'Delete this conversation?'
@@ -158,10 +152,10 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
         <TableHeader>
           <TableRow>
             {/* Phones keep Title, Date and delete; Type and Preview return at sm/md. */}
-            <TableHead className={cn(HEAD, 'hidden sm:table-cell')}>Type</TableHead>
-            <TableHead className={HEAD}>Title</TableHead>
-            <TableHead className={HEAD}>Date</TableHead>
-            <TableHead className={cn(HEAD, 'hidden md:table-cell')}>Preview</TableHead>
+            <TableHead className="hidden sm:table-cell">Type</TableHead>
+            <TableHead>Title</TableHead>
+            <TableHead>Date</TableHead>
+            <TableHead className="hidden md:table-cell">Preview</TableHead>
             <TableHead className="w-px px-0">
               <span className="sr-only">Actions</span>
             </TableHead>
@@ -174,10 +168,10 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
               onClick={() => router.push(`/chat/${row.id}`)}
               className="cursor-pointer"
             >
-              <TableCell className={cn(CELL, 'hidden sm:table-cell')}>
+              <TableCell className="hidden sm:table-cell">
                 <TypeBadge type={row.type} />
               </TableCell>
-              <TableCell className={cn(CELL, 'max-w-[200px] truncate font-medium')}>
+              <TableCell className="max-w-[200px] truncate font-medium">
                 {/* The link is the keyboard and screen-reader path; the row
                     click is a pointer convenience, so the link stops it. */}
                 <Link
@@ -188,18 +182,14 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                   {row.title ?? UNTITLED}
                 </Link>
               </TableCell>
-              <TableCell className={cn(CELL, 'whitespace-nowrap tabular-nums sm:font-mono')}>
+              <TableCell className="whitespace-nowrap tabular-nums sm:font-mono">
                 {formatDate(row.updatedAt)}
               </TableCell>
               {/* w-full + max-w-0: Preview takes the free width and truncates in it. */}
-              <TableCell
-                className={cn(
-                  CELL,
-                  'text-muted-foreground hidden w-full max-w-0 truncate md:table-cell',
-                )}
-              >
+              <TableCell className="text-muted-foreground hidden w-full max-w-0 truncate md:table-cell">
                 {row.lastMessagePreview || '—'}
               </TableCell>
+              {/* py-1 around the 40px button keeps the library's 48px row. */}
               <TableCell className="w-px px-0 py-1">
                 <IconTooltip label="Delete">
                   <Button
