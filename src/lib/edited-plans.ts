@@ -15,6 +15,8 @@ export interface EditedPlanSession {
   readonly title: string
   /** The session's local date, YYYY-MM-DD. */
   readonly date: string
+  /** When a timed session starts, an ISO instant; null for an all-day one. */
+  readonly startAt: string | null
 }
 
 export interface EditedPlansRefusal {

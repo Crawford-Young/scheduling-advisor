@@ -294,7 +294,12 @@ describe('a session that would go away is named first', () => {
   }
 
   const named = (...sessions: Session[]) =>
-    sessions.map(({ id, startAt }) => ({ id, title: TITLE, date: dateOf(startAt) }))
+    sessions.map(({ id, startAt }) => ({
+      id,
+      title: TITLE,
+      date: dateOf(startAt),
+      startAt: startAt.toISOString(),
+    }))
 
   it('by new days: nothing is written until the save names exactly them', async () => {
     const { seriesId, kept, first, second, weekdays } = await threeEdited()
@@ -748,7 +753,9 @@ describe('a session with its own plan, moved past the 8-week horizon', () => {
     const change = { startMinutes: LATER_START_MINUTES }
     const refused = await save(seriesId, change)
 
-    expect(editedPlansOf(refused)).toEqual([{ id: far!.id, title: TITLE, date: dateOf(startAt) }])
+    expect(editedPlansOf(refused)).toEqual([
+      { id: far!.id, title: TITLE, date: dateOf(startAt), startAt: startAt.toISOString() },
+    ])
     const agreed = await save(seriesId, { ...change, replaceEditedPlans: [far!.id] })
     expect(agreed).toHaveProperty('data')
     expect(await pastTheHorizon(seriesId)).toEqual([])

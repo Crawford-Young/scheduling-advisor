@@ -2145,7 +2145,9 @@ describe('useSeriesActions', () => {
   it('sends the extra times again when the person agrees to lose an edited plan', async () => {
     updateSeriesMock.mockResolvedValueOnce({
       error: EDITED_PLANS_ERROR,
-      editedPlans: [{ id: 'evt-9', title: 'Core', date: '2026-01-06' }],
+      editedPlans: [
+        { id: 'evt-9', title: 'Core', date: '2026-01-06', startAt: '2026-01-06T18:30:00.000Z' },
+      ],
     })
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)

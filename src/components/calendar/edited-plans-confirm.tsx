@@ -17,13 +17,23 @@ import { useReturnFocus } from '@/lib/use-return-focus'
 // Phone-sized hit area (44px) on both buttons.
 const BUTTON_CLASS = 'h-11'
 
-/** "Tue, Jan 6" for a calendar date `YYYY-MM-DD`, the same in every zone. */
-const DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
-  weekday: 'short',
-  month: 'short',
-  day: 'numeric',
-  timeZone: 'UTC',
-})
+const DAY = { weekday: 'short', month: 'short', day: 'numeric' } as const
+
+/**
+ * "Tue, Jan 6, 9:05 AM", both parts in the browser's zone, where the calendar
+ * draws the session. An all-day one is its date alone, the same in every zone.
+ */
+function whenLabel({ date, startAt }: EditedPlanSession, use24h: boolean): string {
+  if (startAt === null) {
+    return new Date(date).toLocaleDateString('en-US', { ...DAY, timeZone: 'UTC' })
+  }
+  return new Date(startAt).toLocaleString('en-US', {
+    ...DAY,
+    hour: 'numeric',
+    minute: '2-digit',
+    hourCycle: use24h ? 'h23' : 'h12',
+  })
+}
 
 export interface EditedPlansConfirm {
   /** True once the person chose to save and remove `sessions`. */
@@ -38,9 +48,9 @@ export interface EditedPlansConfirm {
  * plan (#1152), answered as a Promise. Any close other than "Save anyway"
  * (Cancel, Escape, a newer question, unmount) answers false, and focus returns
  * to what had it at `remember`. Escape is kept from the calendar, as in
- * `useFixedConfirm`.
+ * `useFixedConfirm`. Times are on the 24-hour clock with `use24h`.
  */
-export function useEditedPlansConfirm(): EditedPlansConfirm {
+export function useEditedPlansConfirm(use24h = false): EditedPlansConfirm {
   const [open, setOpen] = React.useState(false)
   // Kept after close so the list does not blank out during the exit animation.
   const [sessions, setSessions] = React.useState<readonly EditedPlanSession[]>([])
@@ -83,9 +93,9 @@ export function useEditedPlansConfirm(): EditedPlansConfirm {
         </AlertDialogHeader>
         {/* Focusable so a long list scrolls from the keyboard. */}
         <ul tabIndex={0} aria-label="Sessions" className="max-h-48 overflow-y-auto text-sm">
-          {sessions.map(({ id, title, date }) => (
-            <li key={id} className="py-1 break-words">
-              {`${title}, ${DATE_FORMAT.format(new Date(date))}`}
+          {sessions.map((session) => (
+            <li key={session.id} className="py-1 break-words">
+              {`${session.title}, ${whenLabel(session, use24h)}`}
             </li>
           ))}
         </ul>

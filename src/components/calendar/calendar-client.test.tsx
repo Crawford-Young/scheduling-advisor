@@ -5246,7 +5246,14 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   const EDITED_REFUSAL = {
     error: EDITED_PLANS_ERROR,
-    editedPlans: [{ id: 'evt-9', title: 'Core', date: '2026-01-13' }],
+    editedPlans: [
+      {
+        id: 'evt-9',
+        title: 'Core',
+        date: '2026-01-13',
+        startAt: new Date(2026, 0, 13, 18, 30).toISOString(),
+      },
+    ],
   }
 
   async function renameEveryTuesday(): Promise<ReturnType<typeof userEvent.setup>> {
@@ -5256,9 +5263,19 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
     await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
-    expect(await screen.findByText('Core, Tue, Jan 13')).toBeInTheDocument()
+    expect(await screen.findByText('Core, Tue, Jan 13, 6:30 PM')).toBeInTheDocument()
     return user
   }
+
+  it('names the sessions on the 24-hour clock when asked', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED_REFUSAL)
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS, true)
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 09:00' }))
+
+    expect(await screen.findByText('Core, Tue, Jan 13, 18:30')).toBeInTheDocument()
+  })
 
   it('saves "Every Tuesday" again with the sessions the person agreed to lose', async () => {
     const user = await renameEveryTuesday()

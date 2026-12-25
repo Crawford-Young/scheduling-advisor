@@ -59,6 +59,10 @@ const BY_HAND = [exercise([BY_HAND_ITEM, { id: 'b' }])]
 
 const at = (day: number, hour = 9): Date => new Date(Date.UTC(2026, 0, day, hour))
 
+// When the rows below start, as the answer names it.
+const START_6 = '2026-01-06T09:00:00.000Z'
+const START_8 = '2026-01-08T09:00:00.000Z'
+
 function row(id: string, day: number, details: unknown, seriesSlot = 0) {
   const times = { startAt: at(day), endAt: at(day, 10), allDay: false }
   return { id, title: `Session ${id}`, ...times, details, seriesSlot, stamp: id, parts: {} }
@@ -248,7 +252,12 @@ describe('carryEditedPlans', () => {
     const result = await carry([planned(6, SERIES_PLAN)], undefined, RULE)
 
     expect(result).toHaveProperty('refusal.editedPlans', [
-      { id: 'moved', title: 'Session moved', date: '2026-01-06' },
+      {
+        id: 'moved',
+        title: 'Session moved',
+        date: '2026-01-06',
+        startAt: '2026-01-06T07:00:00.000Z',
+      },
     ])
   })
 
@@ -267,11 +276,22 @@ describe('carryEditedPlans', () => {
       refusal: {
         error: EDITED_PLANS_ERROR,
         editedPlans: [
-          { id: '2', title: 'Session 2', date: '2026-01-06' },
-          { id: '3', title: 'Session 3', date: '2026-01-08' },
+          { id: '2', title: 'Session 2', date: '2026-01-06', startAt: START_6 },
+          { id: '3', title: 'Session 3', date: '2026-01-08', startAt: START_8 },
         ],
       },
     })
+  })
+
+  it('names an all-day session by its date alone, in the series’ zone', async () => {
+    const midnight = new Date('2026-01-06T05:00:00.000Z')
+    queued.push([{ ...row('1', 6, BY_HAND), startAt: midnight, allDay: true }])
+
+    const result = await carry([], undefined, { timeZone: 'America/New_York' })
+
+    expect(result).toHaveProperty('refusal.editedPlans', [
+      { id: '1', title: 'Session 1', date: '2026-01-06', startAt: null },
+    ])
   })
 
   it('goes through once every lost session is agreed to', async () => {
@@ -329,7 +349,7 @@ describe('carryEditedPlans with several times a day', () => {
     const result = await carry([planned(6)], undefined, {}, pairs([[at(6, 18), '1']], ['2']))
 
     expect(result).toHaveProperty('refusal.editedPlans', [
-      { id: '2', title: 'Session 2', date: '2026-01-06' },
+      { id: '2', title: 'Session 2', date: '2026-01-06', startAt: START_6 },
     ])
   })
 
@@ -369,7 +389,7 @@ describe('carryEditedPlans with several times a day', () => {
     const result = await carry([], undefined, { dayVariants }, pairs([], ['1', '2']))
 
     expect(result).toHaveProperty('refusal.editedPlans', [
-      { id: '1', title: 'Session 1', date: '2026-01-06' },
+      { id: '1', title: 'Session 1', date: '2026-01-06', startAt: START_6 },
     ])
   })
 })

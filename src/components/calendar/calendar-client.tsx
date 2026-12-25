@@ -544,7 +544,7 @@ export function CalendarClient({
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
   const seriesScope = useSeriesScope()
-  const editedPlans = useEditedPlansConfirm()
+  const editedPlans = useEditedPlansConfirm(use24h)
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])

@@ -307,7 +307,14 @@ export async function carryEditedPlans(edit: RuleEdit): Promise<Refused | Carrie
   const lost = own.flatMap(({ row }) =>
     placed.has(row.id) || takes(row)
       ? []
-      : [{ id: row.id, title: row.title, date: localDate(zone, row.startAt!) }],
+      : [
+          {
+            id: row.id,
+            title: row.title,
+            date: localDate(zone, row.startAt!),
+            startAt: row.allDay ? null : row.startAt!.toISOString(),
+          },
+        ],
   )
 
   const agreedIds = new Set(agreed)

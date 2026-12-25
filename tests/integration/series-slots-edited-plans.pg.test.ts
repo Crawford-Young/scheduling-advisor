@@ -289,11 +289,11 @@ describe('an edited plan of a time that goes', () => {
 
     const refused = await save(id, { slots: [] })
 
-    expect(refused).toMatchObject({
+    const startAt = at(MON, SIX_PM).toISOString()
+    expect(refused).toEqual({
       error: EDITED_PLANS_ERROR,
-      editedPlans: [{ id: second, title: 'Evening', date: MON }],
+      editedPlans: [{ id: second, title: 'Evening', date: MON, startAt }],
     })
-    expect(editedPlansOf(refused)).toHaveLength(1)
     expect(await everything(id)).toEqual(before)
 
     expect(await save(id, { slots: [], replaceEditedPlans: [second] })).toHaveProperty('data')
@@ -318,7 +318,10 @@ describe('an edited plan of a time that goes', () => {
 
     const refused = await save(id, change)
 
-    expect(editedPlansOf(refused)?.map((session) => session.id)).toEqual([first, second])
+    expect(editedPlansOf(refused)).toEqual([
+      { id: first, title: TITLE, date: MON, startAt: at(MON, NINE).toISOString() },
+      { id: second, title: 'Evening', date: MON, startAt: at(MON, SIX_PM).toISOString() },
+    ])
     const short = await save(id, { ...change, replaceEditedPlans: [first] })
     expect(editedPlansOf(short)?.map((session) => session.id)).toEqual([first, second])
     const agreed = await save(id, { ...change, replaceEditedPlans: [first, second] })
