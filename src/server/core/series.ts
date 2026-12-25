@@ -2217,6 +2217,8 @@ async function editRule(
             { from: bounded.to, to: window.to },
             {
               ...imported,
+              // With no `replacing`, the plan is told of the kept starts here.
+              skipStartAtMs: new Set([...(skipSlots.get(seriesId) ?? []), ...keptStartAtMs]),
               onlySlots: outside,
             },
           )

@@ -14,7 +14,7 @@ vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn(async () => 'ok
 
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, eventSeries, users } from '@/db/schema'
+import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { EDITED_PLANS_ERROR, editedPlansOf } from '@/lib/edited-plans'
 import { SERIES_CHANGED } from '@/lib/refusals'
 import { findExerciseBlock, type DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -492,6 +492,48 @@ describe('"Every <weekday>" past the stored mark, for a session with its own pla
 
     expect((await dayRows(id, NEXT_MON)).map((row) => row.id)).toContain(kept!.id)
     expect(await plans(id, NEXT_MON)).toEqual([`13:00 #0 ${MORNING_PLAN}`, '18:00 #1 Plank'])
+  })
+
+  it('makes no second session where a kept one of the import stands', async () => {
+    const { id } = await pastTheMark(true)
+    const calendarId = 'work@example.test'
+    await db
+      .insert(googleImportCalendars)
+      .values({ userId: OWNER, calendarId, summary: 'Work', accessRole: 'owner' })
+    // Outside the series, at the evening time: moved there from the next day.
+    const [kept] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        title: 'Evening',
+        startAt: at(NEXT_MON, SIX_PM),
+        endAt: at(NEXT_MON, SIX_PM + LENGTH),
+      })
+      .returning({ id: events.id })
+    const link = {
+      userId: OWNER,
+      calendarId,
+      etag: '"1"',
+      state: 'detached' as const,
+      icalUid: 'u',
+    }
+    await db.insert(googleEventLinks).values([
+      { ...link, googleEventId: 'master', kind: 'series', seriesId: id, releasedAt: SUNDAY },
+      {
+        ...link,
+        googleEventId: 'instance',
+        kind: 'instance',
+        eventId: kept!.id,
+        recurringEventId: 'master',
+        originalStartAt: at('2027-03-09', SIX_PM),
+      },
+    ])
+
+    expect(await everyWeekday(id, MON, [NINE, ONE_PM])).toHaveProperty('data')
+
+    expect(await plans(id, NEXT_MON)).toEqual([`13:00 #0 ${MORNING_PLAN}`])
+    await generateEvents(OWNER)
+    expect(await plans(id, NEXT_MON)).toEqual([`13:00 #0 ${MORNING_PLAN}`])
   })
 
   it('holds the sessions it makes there to the sharing of a title they have too', async () => {
