@@ -280,6 +280,30 @@ describe('OfficialTemplateBrowser: save', () => {
     expect(createTemplate).toHaveBeenCalledOnce()
   })
 
+  it('taken away by a search and brought back, sends no second copy', async () => {
+    const shown = vi.spyOn(toast, 'success').mockReturnValue('id')
+    let answer: (result: unknown) => void = () => {}
+    createTemplate.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    renderBrowser()
+    const search = screen.getByRole('searchbox', { name: 'Search templates' })
+    await userEvent.click(saveButton(await openPreview()))
+    await userEvent.keyboard('{Escape}')
+    await userEvent.type(search, 'passport')
+    expect(screen.queryByRole('button', { name: `Preview ${DUMBBELL}` })).toBeNull()
+    await userEvent.clear(search)
+    expect(saveButton(await openPreview())).toHaveTextContent('Saving…')
+    await userEvent.keyboard('{Escape}')
+    await userEvent.type(search, 'passport')
+    await act(async () => answer({ data: SAVED_ROW }))
+    expect(shown).toHaveBeenCalledOnce()
+    expect(refreshMock).not.toHaveBeenCalled()
+    await userEvent.clear(search)
+    const again = await openPreview()
+    expect(saveButton(again)).toHaveTextContent('Saved')
+    await userEvent.click(saveButton(again))
+    expect(createTemplate).toHaveBeenCalledOnce()
+  })
+
   it('opened again after a failure, starts clean', async () => {
     createTemplate.mockResolvedValue({ error: TEMPLATE_CAP_ERROR, code: 'cap' })
     renderBrowser()

@@ -52,6 +52,7 @@ export function OfficialTemplateBrowser({
 }: OfficialTemplateBrowserProps): React.JSX.Element {
   const baseId = React.useId()
   const [query, setQuery] = React.useState('')
+  const copyOf = useSaveCopies(createTemplate)
   const found = OFFICIAL_TEMPLATES.filter((template) => matchesOfficialTemplate(template, query))
 
   return (
@@ -79,7 +80,7 @@ export function OfficialTemplateBrowser({
                   <OfficialTemplateRow
                     template={template}
                     missing={missingGear(template.needs, ownedGear)}
-                    createTemplate={createTemplate}
+                    copy={copyOf(template)}
                   />
                 </li>
               ))}
@@ -126,12 +127,14 @@ interface OfficialTemplateProps {
   readonly template: OfficialTemplate
   /** Gear it needs that the person doesn't list. */
   readonly missing: readonly string[]
-  readonly createTemplate: OfficialTemplateBrowserProps['createTemplate']
+  readonly copy: SaveCopy
 }
 
-function OfficialTemplateRow(props: OfficialTemplateProps): React.JSX.Element {
-  const { template, missing, createTemplate } = props
-  const copy = useSaveCopy(template, createTemplate)
+function OfficialTemplateRow({
+  template,
+  missing,
+  copy,
+}: OfficialTemplateProps): React.JSX.Element {
   return (
     <Row
       leading={
@@ -184,23 +187,29 @@ const SAVE_LABELS: Readonly<Record<SaveState, string>> = {
   saved: 'Saved',
 }
 
-interface SaveCopy {
+interface CopyStatus {
   readonly state: SaveState
   readonly error: string | null
+}
+
+const NOT_SAVED: CopyStatus = { state: 'idle', error: null }
+
+interface SaveCopy extends CopyStatus {
   readonly save: () => Promise<void>
   readonly onOpenChange: (open: boolean) => void
 }
 
-/** One row's save. It outlives the preview, so opening it again doesn't offer a second copy. */
-function useSaveCopy(
-  template: OfficialTemplate,
+/**
+ * Each template's save, held by the page: it outlives the preview and a search
+ * that takes the row away, so neither offers a second copy.
+ */
+function useSaveCopies(
   createTemplate: OfficialTemplateBrowserProps['createTemplate'],
-): SaveCopy {
+): (template: OfficialTemplate) => SaveCopy {
   const router = useRouter()
-  const [state, setState] = React.useState<SaveState>('idle')
-  const [error, setError] = React.useState<string | null>(null)
-  const started = React.useRef(false)
-  const open = React.useRef(false)
+  const [statuses, setStatuses] = React.useState<Readonly<Record<string, CopyStatus>>>({})
+  const started = React.useRef(new Set<string>())
+  const openKey = React.useRef<string | null>(null)
   const mounted = React.useRef(false)
 
   React.useEffect(() => {
@@ -210,58 +219,63 @@ function useSaveCopy(
     }
   }, [])
 
-  const onScreen = (): boolean => mounted.current && open.current
+  return (template) => {
+    const { key, name, title, durationMinutes, allDay, color, needs, build } = template
+    const status = statuses[key] ?? NOT_SAVED
 
-  function onOpenChange(next: boolean): void {
-    open.current = next
-    // An old failure isn't news when the preview opens again.
-    if (next) setError(null)
-  }
+    const setStatus = (next: CopyStatus): void =>
+      setStatuses((current) => ({ ...current, [key]: next }))
+    const onScreen = (): boolean => mounted.current && openKey.current === key
 
-  function refuse(text: string | null): void {
-    started.current = false
-    setState('idle')
-    if (onScreen()) setError(text)
-    else if (text !== null) toast.error(text)
-  }
-
-  async function save(): Promise<void> {
-    if (started.current) return
-    started.current = true
-    setState('pending')
-    setError(null)
-    const { name, title, durationMinutes, allDay, color, needs, build } = template
-    try {
-      const result = await createTemplate({
-        name,
-        title,
-        durationMinutes,
-        allDay,
-        color,
-        needs,
-        details: build(),
-      })
-      if ('error' in result) {
-        refuse(result.code === 'cap' ? result.error : SAVE_FAILURE)
-        return
-      }
-      setState('saved')
-      if (!onScreen()) toast.success(`Saved ${name} to your templates.`)
-      // The page gone to meanwhile was read before the copy existed.
-      if (!mounted.current) router.refresh()
-    } catch (thrown) {
-      refuse(noticeActionError(thrown) ? null : SAVE_FAILURE)
+    function onOpenChange(open: boolean): void {
+      openKey.current = open ? key : null
+      // An old failure isn't news when the preview opens again.
+      if (open)
+        setStatuses(({ [key]: old = NOT_SAVED, ...rest }) => ({
+          ...rest,
+          [key]: { ...old, error: null },
+        }))
     }
+
+    function refuse(text: string | null): void {
+      started.current.delete(key)
+      const shown = onScreen()
+      setStatus({ state: 'idle', error: shown ? text : null })
+      if (!shown && text !== null) toast.error(text)
+    }
+
+    async function save(): Promise<void> {
+      if (started.current.has(key)) return
+      started.current.add(key)
+      setStatus({ state: 'pending', error: null })
+      try {
+        const result = await createTemplate({
+          name,
+          title,
+          durationMinutes,
+          allDay,
+          color,
+          needs,
+          details: build(),
+        })
+        if ('error' in result) {
+          refuse(result.code === 'cap' ? result.error : SAVE_FAILURE)
+          return
+        }
+        setStatus({ state: 'saved', error: null })
+        if (!onScreen()) toast.success(`Saved ${name} to your templates.`)
+        // The page gone to meanwhile was read before the copy existed.
+        if (!mounted.current) router.refresh()
+      } catch (thrown) {
+        refuse(noticeActionError(thrown) ? null : SAVE_FAILURE)
+      }
+    }
+
+    return { ...status, save, onOpenChange }
   }
-
-  return { state, error, save, onOpenChange }
 }
 
-interface TemplatePreviewProps extends Omit<OfficialTemplateProps, 'createTemplate'> {
-  readonly copy: SaveCopy
-}
-
-function TemplatePreview({ template, missing, copy }: TemplatePreviewProps): React.JSX.Element {
+function TemplatePreview({ template, missing, copy }: OfficialTemplateProps): React.JSX.Element {
   const [views] = React.useState(() => toDetailViews(template.build()))
 
   return (
