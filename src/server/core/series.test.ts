@@ -1250,7 +1250,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     return {
       op: 'sql',
       text: expect.stringContaining('extract(dow from'),
-      values: [zoneClock(zone, new Date())('events.startAt' as never), weekday],
+      values: [zoneClock(zone)('events.startAt' as never), weekday],
     }
   }
   /** A stored mark: a weekday-scoped rebuild stops there. */

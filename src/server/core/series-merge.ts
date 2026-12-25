@@ -515,7 +515,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       {
         seriesId: targetId,
         ...(slots.length > 0 && {
-          seriesSlot: movedSlot(slots, zoneClock(zoneOf(sources[0]!), now)),
+          seriesSlot: movedSlot(slots, zoneClock(zoneOf(sources[0]!))),
         }),
       },
       sharing,

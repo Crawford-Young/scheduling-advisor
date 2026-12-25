@@ -96,11 +96,10 @@ async function readWeekCounts(
   userId: string,
   seriesIds: readonly string[],
   timeZone: string,
-  now: Date,
 ): Promise<Pick<EventTableData, 'weekCounts' | 'weekZone'>> {
   const weekZone = resolveViewerTimeZone(timeZone)
   if (seriesIds.length === 0) return { weekCounts: [], weekZone }
-  const local = zoneClock(weekZone, now)(events.startAt)
+  const local = zoneClock(weekZone)(events.startAt)
   const weekCounts = await db
     .select({
       seriesId: sql<string>`${seriesRoot(sql`${events.seriesId}`, userId)}`,
@@ -299,7 +298,7 @@ export async function getEventTable(
           .select()
           .from(events)
           .where(and(eq(events.userId, userId), inArray(events.id, pastEventIds))),
-    readWeekCounts(userId, shownSeriesIds, timeZone, now),
+    readWeekCounts(userId, shownSeriesIds, timeZone),
   ])
 
   const seriesById = new Map(pastSeriesRows.map((row) => [row.id, row]))

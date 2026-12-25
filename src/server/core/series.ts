@@ -2124,7 +2124,7 @@ async function editRule(
     // The zone the rebuild plans in: the scoped DELETE's weekday, every fill
     // (#888) and the sharing cut are read on its wall clock. No save changes it.
     const zone = current.timeZone ?? DEFAULT_TIME_ZONE
-    const clock = zoneClock(zone, now)
+    const clock = zoneClock(zone)
     const end = next.until
     // A weekday-scoped rebuild removes that weekday's rows alone, and every
     // weekday's past the end (#888), unless a row was moved on its own or the
@@ -2521,7 +2521,7 @@ async function carryToOccurrences(
         : []
     const retracked =
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
-    const clock = zoneClock(change.zone, now)
+    const clock = zoneClock(change.zone)
     const unshared = cut ? sharingCarries(seriesId, userId, cut, clock, now) : []
     const opened = opening ? [openingCarry(upcoming, opening, clock, now)] : []
     const filled = fillWrites(upcoming, clock, change.fills, now)

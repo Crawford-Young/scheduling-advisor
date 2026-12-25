@@ -41,7 +41,7 @@ const ZONE = 'America/New_York'
 /** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
 const ON_CLOCK = String.raw`\(\("events"\."start_at" at time zone 'UTC'\) \+ \(\$\d+::int\[\]\)\[width_bucket\("events"\."start_at", \$\d+::timestamptz\[\]\)\] \* interval '1 second'\)`
 const clockParams = (zone: string): unknown[] =>
-  new PgDialect().sqlToQuery(zoneClock(zone, NOW)(sqlTag``)).params
+  new PgDialect().sqlToQuery(zoneClock(zone)(sqlTag``)).params
 // A series and every series merged into it, at any depth, within the user
 // (cybond-specs#57): the occurrence subqueries read them all.
 const FAMILY = String.raw`\(with recursive "family"\("id"\) as \(select "event_series"."id" union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = \$\d+\) select "family"."id" from "family"\)`

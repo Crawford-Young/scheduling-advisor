@@ -904,7 +904,7 @@ export async function updateSeriesOccurrencesFor(
   // merged series. Its writes below hold the rule as read, whose end a merge sets.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const clock = zoneClock(zone, now)
+  const clock = zoneClock(zone)
   const ownsTimes = series.dayVariants.length > 0 || series.slots.length > 0
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
   const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
@@ -1538,7 +1538,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
         and(
           eq(events.status, 'pending'),
           gt(events.startAt, now),
-          atWeekdaySlot(zoneClock(zone, now), at),
+          atWeekdaySlot(zoneClock(zone), at),
         ),
       ),
     )

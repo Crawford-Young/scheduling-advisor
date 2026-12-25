@@ -7,8 +7,6 @@ import { zoneClock } from './zone-clock'
 
 vi.mock('@/lib/series-generation', { spy: true })
 
-const NOW = new Date('2027-01-05T09:30:00.000Z')
-
 function query(statement: SQL): { readonly text: string; readonly params: readonly unknown[] } {
   const { sql: text, params } = new PgDialect().sqlToQuery(statement)
   return { text, params }
@@ -16,13 +14,13 @@ function query(statement: SQL): { readonly text: string; readonly params: readon
 
 /** The offsets and the bounds a clock of `zone` sends. */
 function sent(zone: string): { readonly seconds: string; readonly bounds: string[] } {
-  const [seconds, bounds] = query(zoneClock(zone, NOW)(events.startAt)).params as string[]
+  const [seconds, bounds] = query(zoneClock(zone)(events.startAt)).params as string[]
   return { seconds: seconds!, bounds: bounds!.slice(1, -1).split(',') }
 }
 
 describe('zoneClock', () => {
   it('reads a start on the wall clock of the zone, with two array params and no zone name', () => {
-    const { text, params } = query(zoneClock('America/New_York', NOW)(events.startAt))
+    const { text, params } = query(zoneClock('America/New_York')(events.startAt))
 
     expect(text).toBe(
       `(("events"."start_at" at time zone 'UTC') + ($1::int[])[width_bucket("events"."start_at", $2::timestamptz[])] * interval '1 second')`,
@@ -32,7 +30,7 @@ describe('zoneClock', () => {
   })
 
   it('reads any SQL value too', () => {
-    const { text } = query(zoneClock('UTC', NOW)(sql`planned.at`))
+    const { text } = query(zoneClock('UTC')(sql`planned.at`))
 
     expect(text).toContain("((planned.at at time zone 'UTC')")
     expect(text).toContain('width_bucket(planned.at, ')
@@ -45,26 +43,26 @@ describe('zoneClock', () => {
     expect(bounds[0]).toBe('-infinity')
     expect(bounds).not.toContain('infinity')
     expect(offsets).toHaveLength(bounds.length)
-    const spring = bounds.indexOf('2027-03-14T07:00:00.000Z')
+    const spring = bounds.indexOf('2027-03-14T07:00Z')
     expect(offsets.slice(spring - 1, spring + 1)).toEqual(['-18000', '-14400'])
-    const autumn = bounds.indexOf('2027-11-07T06:00:00.000Z')
+    const autumn = bounds.indexOf('2027-11-07T06:00Z')
     expect(offsets.slice(autumn - 1, autumn + 1)).toEqual(['-14400', '-18000'])
   })
 
-  it('knows ten years back and fifty ahead', () => {
+  it('knows the years from 2000 to 2100', () => {
     const { bounds } = sent('America/New_York')
 
-    expect(bounds[1]!.slice(0, 4)).toBe('2017')
-    expect(bounds.at(-1)!.slice(0, 4)).toBe('2076')
+    expect(bounds[1]!.slice(0, 4)).toBe('2000')
+    expect(bounds.at(-1)!.slice(0, 4)).toBe('2100')
   })
 
-  it('works its offsets out once, on the first use', () => {
+  it("works a zone's offsets out on the first use, and only then", () => {
     vi.mocked(generation.zoneOffsets).mockClear()
-    const clock = zoneClock('America/New_York', NOW)
+    const clock = zoneClock('Pacific/Chatham')
     expect(generation.zoneOffsets).not.toHaveBeenCalled()
 
     clock(events.startAt)
-    clock(events.endAt)
+    zoneClock('pacific/chatham')(events.endAt)
 
     expect(generation.zoneOffsets).toHaveBeenCalledTimes(1)
   })

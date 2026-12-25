@@ -54,7 +54,7 @@ const NOW = new Date('2026-01-05T08:00:00.000Z')
 const ON_CLOCK =
   '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
 const clockParams = (zone: string): unknown[] =>
-  new PgDialect().sqlToQuery(zoneClock(zone, NOW)(sql``)).params
+  new PgDialect().sqlToQuery(zoneClock(zone)(sql``)).params
 const STAMP = '2026-01-01 00:00:00+00'
 const MONDAY = 1
 const WEDNESDAY = 3

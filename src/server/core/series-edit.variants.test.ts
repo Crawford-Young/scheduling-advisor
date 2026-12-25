@@ -113,7 +113,7 @@ function render(value: unknown): string {
 }
 
 /** A row's weekday on the series' clock, as the fills read it. */
-const WEEKDAY = `extract(dow from ${render(zoneClock('UTC', new Date())(events.startAt))})::int`
+const WEEKDAY = `extract(dow from ${render(zoneClock('UTC')(events.startAt))})::int`
 
 beforeEach(() => {
   vi.resetAllMocks()
