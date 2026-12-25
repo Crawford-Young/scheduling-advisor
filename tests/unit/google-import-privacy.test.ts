@@ -36,11 +36,15 @@ const TABLE_READERS = [
   'src/db/schema-google-import.test.ts',
   // The sync engine: the slots generation skips, and the run. Its plan (plan.ts)
   // is pure and names neither table.
+  'src/server/google-import/released-starts.ts',
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
   // The picker (refresh, select, list), disconnect (keep or remove) and Restore,
   // owner-scoped by their userId argument.
   'src/server/google-import/manage.ts',
+  // The statements that stop an import and keep its rows: writes only, each
+  // owner-scoped by its userId argument. The picker and `connections` run them.
+  'src/server/google-import/stop.ts',
   // The rounds: one person's "Sync now" and the on-demand sync's staleness read,
   // both owner-scoped by their userId argument. No cross-person read remains.
   'src/server/google-import/runs.ts',
@@ -58,9 +62,11 @@ const TABLE_READERS = [
 /** The readers the scan must find reading, so it cannot quietly go empty. */
 const KNOWN_READERS = [
   'src/db/schema.ts',
+  'src/server/google-import/released-starts.ts',
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
   'src/server/google-import/manage.ts',
+  'src/server/google-import/stop.ts',
   'src/server/google-import/runs.ts',
   'src/server/google-import/links.ts',
   'src/server/google-import/collapse.ts',

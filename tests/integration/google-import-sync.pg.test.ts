@@ -56,9 +56,11 @@ import { collapseDuplicates } from '@/server/google-import/collapse'
 import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
 import { logger } from '@/lib/logger'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
-import { updateSeriesFor } from '@/server/core/series'
+import { deleteEventFor } from '@/server/core/events'
+import { deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { sendReminders } from '@/server/cron/send-reminders'
+import { generateEvents } from '@/server/generation'
 import {
   ADOPT_SETTLE_MS,
   MAX_ADOPTIONS_PER_RUN,
@@ -237,7 +239,8 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  vi.clearAllMocks()
+  // Reset, not clear: an answer a failed test left queued never reaches the next.
+  vi.resetAllMocks()
   // A planted calendar has no colour, so each run reads calendarList once (#674).
   read.listGoogleCalendars.mockResolvedValue([])
   // No copy of a released meeting in the calendar a run looks it up in (#377 adoption).
@@ -3225,6 +3228,51 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           await expectOnePerSlot()
         })
 
+        it(`${label}: a kept fixed row moved within its day stands alone that day, through a rebuild`, async () => {
+          await firstSync()
+          const [fixed] = await allAt(FIXED_SLOT)
+          const moved = '2027-01-08T15:00:00Z'
+          await db
+            .update(events)
+            .set({
+              fixed: true,
+              startAt: new Date(moved),
+              endAt: new Date(Date.parse(moved) + HOUR_MS),
+            })
+            .where(eq(events.id, fixed!.id))
+          const expectAlone = async (): Promise<void> => {
+            const day = (await eventsOf()).filter(
+              (e) => e.startAt?.toISOString().slice(0, 10) === moved.slice(0, 10),
+            )
+            expect(day.filter((e) => e.title === fixed!.title).map((e) => e.id)).toEqual([
+              fixed!.id,
+            ])
+          }
+
+          await endThenImport([master])
+          await expectAlone()
+          const other = await linkOf(otherId, OTHER_CAL)
+          expect(await rowsAt(other!.seriesId, FREE_SLOT)).toBe(1)
+
+          // Google changes the length: the series is rebuilt, the day stays the row's.
+          const longer = {
+            ...master,
+            etag: '"longer"',
+            end: { ...master.end, dateTime: master.end!.dateTime!.replace(':00:00', ':30:00') },
+          }
+          read.listGoogleEvents.mockResolvedValueOnce(listed([longer], TOKEN_2))
+          const rebuiltAt = new Date(LATEST.getTime() + HOUR_MS)
+          expect(await syncGoogleCalendar(OWNER, OTHER_CAL, rebuiltAt)).toMatchObject({
+            kind: 'synced',
+          })
+          const [rebuilt] = await db
+            .select()
+            .from(eventSeries)
+            .where(eq(eventSeries.id, other!.seriesId!))
+          expect(rebuilt).toMatchObject({ durationMin: 90 })
+          await expectAlone()
+        })
+
         it(`${label}: a kept override holds its original slot and stays the one row at its own, through a rebuild`, async () => {
           await firstSync()
           const override = await linkOf(OVERRIDE_ID)
@@ -3262,6 +3310,278 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           await held()
         })
       }
+
+      describe('in a later sweep and a rule edit in Cybond (#900)', () => {
+        /** Past the new series' generation mark, inside a sweep two weeks on. */
+        const BEYOND_FIXED = '2027-03-08T12:00:00Z'
+        const BEYOND_CHECKED_IN = '2027-03-10T12:00:00Z'
+        const BEYOND_FREE = '2027-03-05T12:00:00Z'
+        const SWEPT_AT = new Date('2027-01-19T14:00:00Z')
+        const HOURS_3 = 3 * 60 * 60 * 1000
+        const MON_TUE_WED_FRI = [1, 2, 3, 5]
+
+        const hoursAfter = (iso: string): string =>
+          new Date(Date.parse(iso) + HOURS_3).toISOString()
+        const at = async <T>(now: Date, run: () => Promise<T>): Promise<T> => {
+          vi.useFakeTimers({ toFake: ['Date'], now })
+          try {
+            return await run()
+          } finally {
+            vi.useRealTimers()
+          }
+        }
+        /** Moves the row at `from` to `to`: fixed there, or checked in. */
+        const keepAt = async (from: string, to: string, as: 'fixed' | 'checkedIn') => {
+          const [row] = await allAt(from)
+          const startAt = new Date(to)
+          await db
+            .update(events)
+            .set({ startAt, endAt: new Date(startAt.getTime() + 1), fixed: as === 'fixed' })
+            .where(eq(events.id, row!.id))
+          if (as === 'checkedIn')
+            await db.insert(checkIns).values({
+              userId: OWNER,
+              eventId: row!.id,
+              seriesId: row!.seriesId,
+              occurredAt: startAt,
+              results: [],
+            })
+          return row!.id
+        }
+
+        it('the sweep past the new mark leaves a kept row alone: a fixed one all day, a checked-in one at its instant', async () => {
+          await firstSync()
+          const fixed = await keepAt(FIXED_SLOT, hoursAfter(BEYOND_FIXED), 'fixed')
+          const checkedIn = await keepAt(CHECKED_IN_SLOT, BEYOND_CHECKED_IN, 'checkedIn')
+          await endThenImport([shared(GYM, 'gym-b')])
+          const other = (await linkOf('gym-b', OTHER_CAL))!.seriesId
+          expect(await rowsAt(other, BEYOND_FREE)).toBe(0)
+
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+
+          expect(await rowsAt(other, BEYOND_FREE)).toBe(1)
+          expect(await allAt(BEYOND_FIXED)).toEqual([])
+          expect(await allAt(hoursAfter(BEYOND_FIXED))).toEqual([
+            expect.objectContaining({ id: fixed }),
+          ])
+          expect(await allAt(BEYOND_CHECKED_IN)).toEqual([
+            expect.objectContaining({ id: checkedIn }),
+          ])
+        })
+
+        it('a checked-in row moved within its day holds its instant alone: the slot still fills', async () => {
+          await firstSync()
+          await keepAt(CHECKED_IN_SLOT, hoursAfter(BEYOND_CHECKED_IN), 'checkedIn')
+          await endThenImport([shared(GYM, 'gym-b')])
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+          expect(await allAt(BEYOND_CHECKED_IN)).toHaveLength(1)
+        })
+
+        it('a rule edit leaves the kept rows and a kept override’s original slot alone', async () => {
+          await firstSync()
+          await keepAt(FIXED_SLOT, FIXED_SLOT, 'fixed')
+          await keepAt(CHECKED_IN_SLOT, CHECKED_IN_SLOT, 'checkedIn')
+          const override = (await linkOf(OVERRIDE_ID))!
+          await db.update(events).set({ fixed: true }).where(eq(events.id, override.eventId!))
+          await endThenImport([shared(GYM, 'gym-b')])
+          const other = (await linkOf('gym-b', OTHER_CAL))!.seriesId!
+          const original = override.originalStartAt!.toISOString()
+          expect(await linkOf(OVERRIDE_ID)).toMatchObject({ releasedAt: null })
+          expect(await rowsAt(other, original)).toBe(0)
+
+          const edited = await at(LATEST, () =>
+            updateSeriesFor(OWNER, { id: other, weekdays: MON_TUE_WED_FRI }),
+          )
+
+          expect(edited).toHaveProperty('data')
+          expect(await rowsAt(other, FREE_SLOT)).toBe(1)
+          expect(await rowsAt(other, '2027-01-19T12:00:00Z')).toBe(1)
+          expect(await allAt(FIXED_SLOT)).toHaveLength(1)
+          expect(await allAt(CHECKED_IN_SLOT)).toHaveLength(1)
+          expect(await rowsAt(other, original)).toBe(0)
+        })
+
+        /** Every start of `seriesId`'s rows on `day` (UTC, the Gym slots' own date). */
+        const startsOn = async (seriesId: string, day: string): Promise<string[]> =>
+          (await eventsOf())
+            .filter((e) => e.seriesId === seriesId)
+            .map((e) => e.startAt!.toISOString())
+            .filter((iso) => iso.startsWith(day))
+        /** The new series' id, once Google ended the first copy and the other calendar listed its own. */
+        const importOther = async (): Promise<string> => {
+          await endThenImport([shared(GYM, 'gym-b')])
+          return (await linkOf('gym-b', OTHER_CAL))!.seriesId!
+        }
+        const EIGHT = 8 * 60
+        const OVERRIDE_DAY = ORIGINAL_SLOT.slice(0, 10)
+
+        it.each(['deleted in Cybond', 'moved to another day'])(
+          'a new time in Cybond leaves the whole day of a kept override %s',
+          async (as) => {
+            await firstSync()
+            const eventId = (await linkOf(OVERRIDE_ID))!.eventId!
+            const startAt = new Date('2027-01-14T23:00:00Z')
+            const endAt = new Date(startAt.getTime() + HOUR_MS)
+            await db
+              .update(events)
+              .set({ fixed: true, ...(as === 'moved to another day' && { startAt, endAt }) })
+              .where(eq(events.id, eventId))
+            const other = await importOther()
+            if (as === 'deleted in Cybond') await deleteEventFor(OWNER, { id: eventId })
+            expect(await linkOf(OVERRIDE_ID)).toMatchObject({ releasedAt: null })
+
+            const edited = await at(LATEST, () =>
+              updateSeriesFor(OWNER, { id: other, startMinutes: EIGHT }),
+            )
+
+            expect(edited).toHaveProperty('data')
+            expect(await startsOn(other, '2027-01-22')).toEqual(['2027-01-22T13:00:00.000Z'])
+            expect(await startsOn(other, OVERRIDE_DAY)).toEqual([])
+          },
+        )
+
+        it('a kept override still holds its slot once the ended series is deleted in Cybond', async () => {
+          await firstSync()
+          const override = (await linkOf(OVERRIDE_ID))!
+          await db.update(events).set({ fixed: true }).where(eq(events.id, override.eventId!))
+          const ended = (await linkOf('gym0001'))!.seriesId!
+          const other = await importOther()
+          expect(await deleteSeriesFor(OWNER, { id: ended, mode: 'keep' })).toHaveProperty('data')
+          expect(await linkOf('gym0001')).toMatchObject({ seriesId: null })
+
+          await at(LATEST, () => updateSeriesFor(OWNER, { id: other, weekdays: MON_TUE_WED_FRI }))
+
+          expect(await rowsAt(other, '2027-01-19T12:00:00Z')).toBe(1)
+          expect(await startsOn(other, OVERRIDE_DAY)).toEqual([])
+        })
+
+        it('a kept fixed row moved to another rule day holds that day, in the import and in the sweep', async () => {
+          await firstSync()
+          // Friday to the next Monday: one inside the import's window, one past its mark.
+          await keepAt(FIXED_SLOT, '2027-01-18T15:00:00Z', 'fixed')
+          await keepAt(CHECKED_IN_SLOT, hoursAfter(BEYOND_FIXED), 'fixed')
+          const other = await importOther()
+          expect(await startsOn(other, '2027-01-18')).toEqual([])
+          expect(await startsOn(other, FIXED_SLOT.slice(0, 10))).toHaveLength(1)
+
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+
+          expect(await startsOn(other, '2027-03-08')).toEqual([])
+          expect(await startsOn(other, '2027-03-05')).toHaveLength(1)
+        })
+
+        it('a kept fixed all-day row holds every day it covers, in the import and in the sweep', async () => {
+          await firstSync()
+          /** Makes the row at `from` all-day, Sunday to Wednesday, 00:00 to 23:59 in New York. */
+          const spanAt = async (from: string, startAt: string, endAt: string) => {
+            const [row] = await allAt(from)
+            await db
+              .update(events)
+              .set({
+                fixed: true,
+                allDay: true,
+                startAt: new Date(startAt),
+                endAt: new Date(endAt),
+              })
+              .where(eq(events.id, row!.id))
+          }
+          await spanAt(FIXED_SLOT, '2027-01-17T05:00:00Z', '2027-01-21T04:59:00Z')
+          await spanAt(CHECKED_IN_SLOT, '2027-03-07T05:00:00Z', '2027-03-11T04:59:00Z')
+          const other = await importOther()
+          expect(await startsOn(other, '2027-01-18')).toEqual([])
+          expect(await startsOn(other, '2027-01-20')).toEqual([])
+          expect(await startsOn(other, '2027-01-22')).toHaveLength(1)
+
+          await at(SWEPT_AT, () => generateEvents(OWNER))
+
+          expect(await startsOn(other, '2027-03-05')).toHaveLength(1)
+          expect(await startsOn(other, '2027-03-08')).toEqual([])
+          expect(await startsOn(other, '2027-03-10')).toEqual([])
+        })
+
+        // The row's New York day, whatever local day the series' own zone puts its slot on.
+        it.each([
+          ['Asia/Tokyo', '+09:00', 21, '12'],
+          ['Asia/Tokyo', '+09:00', 7, '22'],
+          ['Pacific/Kiritimati', '+14:00', 21, '07'],
+        ])(
+          'an all-day row saved in New York holds its own span of a daily %s meeting (%s, %i:00)',
+          async (timeZone, offset, hour, utcHour) => {
+            const on = (h: number) => ({
+              dateTime: `2026-11-02T${String(h).padStart(2, '0')}:00:00${offset}`,
+              timeZone,
+            })
+            const daily = {
+              ...GYM,
+              start: on(hour),
+              end: on(hour + 1),
+              recurrence: ['RRULE:FREQ=DAILY'],
+            }
+            read.listGoogleEvents.mockResolvedValueOnce(listed([daily], TOKEN_1))
+            await syncGoogleCalendar(OWNER, CAL, NOW)
+            /** Makes the row at `from` all-day on `day`, New York's 00:00 to 23:59. */
+            const allDayOn = async (from: string, day: string) => {
+              const startAt = new Date(`${day}T05:00:00Z`)
+              const [row] = await allAt(`${from}T${utcHour}:00:00Z`)
+              await db
+                .update(events)
+                .set({
+                  fixed: true,
+                  allDay: true,
+                  startAt,
+                  endAt: new Date(startAt.getTime() + 24 * HOUR_MS - 60_000),
+                })
+                .where(eq(events.id, row!.id))
+            }
+            await allDayOn('2027-01-20', '2027-01-20')
+            await allDayOn('2027-01-26', '2027-03-10')
+            await endThenImport([shared(daily, 'gym-b')])
+            const other = (await linkOf('gym-b', OTHER_CAL))!.seriesId!
+            const around = async (days: readonly string[]) =>
+              (await Promise.all(days.map((day) => startsOn(other, day)))).flat()
+            const at19to21 = (hh: string) =>
+              ['2027-01-19', '2027-01-21'].map((day) => `${day}T${hh}:00:00.000Z`)
+            const at9to11 = (hh: string) =>
+              ['2027-03-09', '2027-03-11'].map((day) => `${day}T${hh}:00:00.000Z`)
+            const JANUARY = ['2027-01-19', '2027-01-20', '2027-01-21']
+            const MARCH = ['2027-03-09', '2027-03-10', '2027-03-11']
+            expect(await around(JANUARY)).toEqual(at19to21(utcHour))
+
+            await at(SWEPT_AT, () => generateEvents(OWNER))
+            expect(await around(MARCH)).toEqual(at9to11(utcHour))
+
+            const later = String(Number(utcHour) + 1).padStart(2, '0')
+            const edit = { id: other, startMinutes: (hour + 1) * 60 }
+            expect(await at(LATEST, () => updateSeriesFor(OWNER, edit))).toHaveProperty('data')
+            await at(SWEPT_AT, () => generateEvents(OWNER))
+            expect(await around(JANUARY)).toEqual(at19to21(later))
+            expect(await around(MARCH)).toEqual(at9to11(later))
+          },
+        )
+
+        it('a kept fixed all-day row already under way holds the days left of it', async () => {
+          await firstSync()
+          const [row] = await allAt(FIXED_SLOT)
+          // Tuesday to Friday in New York; the other calendar's copy comes on the Tuesday.
+          await db
+            .update(events)
+            .set({
+              fixed: true,
+              allDay: true,
+              startAt: new Date('2027-01-05T05:00:00Z'),
+              endAt: new Date('2027-01-09T04:59:00Z'),
+            })
+            .where(eq(events.id, row!.id))
+          const other = await importOther()
+          const week = async () =>
+            Promise.all(['2027-01-06', '2027-01-08', '2027-01-11'].map((d) => startsOn(other, d)))
+          expect(await week()).toEqual([[], [], ['2027-01-11T12:00:00.000Z']])
+
+          await at(LATEST, () => updateSeriesFor(OWNER, { id: other, startMinutes: EIGHT }))
+
+          expect(await week()).toEqual([[], [], ['2027-01-11T13:00:00.000Z']])
+        })
+      })
     })
 
     describe('a Google delete in one calendar lets the other calendars adopt a copy they skipped (review 4 and 6 Major)', () => {
@@ -4417,6 +4737,87 @@ describe('#377 deselect moves the link', () => {
     expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
       state: 'suppressed',
       eventId: null,
+    })
+  })
+
+  describe('an edited row’s mark outlives the move (#908)', () => {
+    /** The start the person gave the row in Cybond, a day after Google's. */
+    const DENTIST_MOVED = new Date(DENTIST_START.getTime() + 24 * HOUR_MS)
+    const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', etag: '"b1"' }
+
+    /** The dentist, moved in Cybond when `edit`, then moved to the second calendar. */
+    const moveDentist = async ({ edit = true, legacy = false } = {}) => {
+      await setUp([DENTIST])
+      const row = (await linkOf('dentist0001'))!.eventId!
+      if (edit) {
+        await db
+          .update(events)
+          .set({
+            startAt: DENTIST_MOVED,
+            endAt: new Date(DENTIST_MOVED.getTime() + HOUR_MS / 2),
+            updatedAt: EDITED_AT,
+          })
+          .where(eq(events.id, row))
+      }
+      await setImportCalendarSelected(OWNER, CAL, false, LATER)
+      // As a deselect before #901 stamped it: `updated_at` with `released_at`.
+      if (legacy) await db.update(googleEventLinks).set({ updatedAt: LATER })
+      lookups([COPY])
+      expect(await deltaRun(OTHER_CAL, MOVE_AT)).toMatchObject({ kind: 'synced' })
+      expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({ state: 'active', eventId: row })
+      return row
+    }
+
+    /** The second calendar's 410 resync, whose full list does not hold the dentist. */
+    const resyncWithout = async () => {
+      read.listGoogleEvents
+        .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+        .mockResolvedValueOnce(listed([], 'token-full'))
+      expect(await syncGoogleCalendar(OWNER, OTHER_CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    }
+
+    for (const legacy of [false, true]) {
+      it(`a full list without its item keeps the row${legacy ? ', a legacy release’s too' : ''}`, async () => {
+        const row = await moveDentist({ legacy })
+        await resyncWithout()
+        expect(await eventById(row)).toMatchObject({ startAt: DENTIST_MOVED })
+        expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
+          state: 'active',
+          eventId: row,
+        })
+      })
+    }
+
+    it('a full list without the item of an unedited moved row deletes it', async () => {
+      const row = await moveDentist({ edit: false })
+      await resyncWithout()
+      expect(await eventById(row)).toBeUndefined()
+    })
+
+    it('a second deselect and move leave the row as the person has it', async () => {
+      const row = await moveDentist()
+      await setImportCalendarSelected(OWNER, OTHER_CAL, false, AFTER)
+      await addCalendar(THIRD_CAL)
+      read.listGoogleEvents.mockResolvedValueOnce(listed([{ ...COPY, id: 'dentist-c' }], TOKEN_1))
+      const third = new Date(AFTER.getTime() + HOUR_MS)
+      expect(await syncGoogleCalendar(OWNER, THIRD_CAL, third)).toMatchObject({ kind: 'synced' })
+      expect(await linkOf('dentist-c', THIRD_CAL)).toMatchObject({ state: 'active', eventId: row })
+      expect(await eventById(row)).toMatchObject({ startAt: DENTIST_MOVED })
+    })
+
+    it('a row deleted in Cybond while the move is in flight fails nothing', async () => {
+      await setUp([DENTIST])
+      const row = (await linkOf('dentist0001'))!.eventId!
+      await db.update(events).set({ updatedAt: EDITED_AT }).where(eq(events.id, row))
+      await setImportCalendarSelected(OWNER, CAL, false, LATER)
+      lookups([COPY])
+      const deleted = justBefore('with "guard"', () => db.delete(events).where(eq(events.id, row)))
+      expect(await deltaRun(OTHER_CAL, MOVE_AT)).toMatchObject({ kind: 'synced' })
+      expect(deleted()).toBe(true)
+      expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
+        state: 'suppressed',
+        eventId: null,
+      })
     })
   })
 

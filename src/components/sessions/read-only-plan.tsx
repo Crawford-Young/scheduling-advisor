@@ -3,8 +3,14 @@ import { useId } from 'react'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { PlanItem } from './plan-item'
 
-const MEDICAL_LINE = 'This plan is not medical advice.'
+export const MEDICAL_LINE = 'This plan is not medical advice.'
 const SINGLE_ROUTE_LIST_NAME = 'Plan items'
+
+interface ReadOnlyPlanProps {
+  readonly plan: SessionPlan
+  /** False for a parent that shows several plans and says the line once itself. */
+  readonly medicalLine?: boolean
+}
 
 /**
  * A session plan shown read-only, for another person's shared exercise block
@@ -12,7 +18,7 @@ const SINGLE_ROUTE_LIST_NAME = 'Plan items'
  * diagrams. No timers, no route chooser, no check-in — those belong to the
  * owner's session page. Compact, for a narrow popover.
  */
-export function ReadOnlyPlan({ plan }: { readonly plan: SessionPlan }): React.JSX.Element {
+export function ReadOnlyPlan({ plan, medicalLine = true }: ReadOnlyPlanProps): React.JSX.Element {
   const baseId = useId()
   const hasChoice = plan.routes.length > 1
   return (
@@ -44,7 +50,7 @@ export function ReadOnlyPlan({ plan }: { readonly plan: SessionPlan }): React.JS
           </div>
         )
       })}
-      <p className="text-muted-foreground text-xs">{MEDICAL_LINE}</p>
+      {medicalLine && <p className="text-muted-foreground text-xs">{MEDICAL_LINE}</p>}
     </div>
   )
 }

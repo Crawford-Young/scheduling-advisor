@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { findExerciseBlock, MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
-import { dropMarks, markEdited } from './edited-marks'
+import { dropMarks, markEdited, samePlan, withOwnPlanFlag } from './edited-marks'
 
 const HOLD_SEC = 30
 const LONGER_HOLD_SEC = 45
@@ -127,6 +127,59 @@ describe('markEdited', () => {
     expect(item).not.toHaveProperty('edited')
   })
 
+  const withDose = (dose: SessionItem['dose']): SessionItem => ({ ...plank, dose })
+  const pushUps = { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 30 } as const
+  const circuitOf = (perSide?: boolean): SessionItem =>
+    withDose({
+      kind: 'circuit',
+      rounds: 2,
+      parts: [{ id: 'part', name: 'Push-ups', dose: { ...pushUps, perSide } }],
+    })
+  const drawn = (emphasis?: boolean): SessionItem => ({
+    ...plank,
+    diagram: { shapes: [{ kind: 'line', x1: 0, y1: 0, x2: 10, y2: 10, emphasis }] },
+  })
+  const OFF_FLAGS: readonly [string, SessionItem, SessionItem, SessionItem][] = [
+    [
+      'a dose per side',
+      withDose({ ...pushUps, perSide: false }),
+      withDose(pushUps),
+      withDose({ ...pushUps, perSide: true }),
+    ],
+    ['a circuit part per side', circuitOf(false), circuitOf(), circuitOf(true)],
+    ['an emphasised shape', drawn(false), drawn(), drawn(true)],
+  ]
+
+  it.each(OFF_FLAGS)('takes %s switched off and left out as the same', (_flag, off, absent) => {
+    expect(itemsOf(markEdited([block([absent])], [block([off])]))).toStrictEqual([absent])
+    expect(itemsOf(markEdited([block([off])], [block([absent])]))).toStrictEqual([off])
+  })
+
+  it.each(OFF_FLAGS)('marks %s switched on or off', (_flag, off, absent, on) => {
+    expect(itemsOf(markEdited([block([on])], [block([absent])]))).toStrictEqual([marked(on)])
+    expect(itemsOf(markEdited([block([off])], [block([on])]))).toStrictEqual([marked(off)])
+    expect(itemsOf(markEdited([block([absent])], [block([on])]))).toStrictEqual([marked(absent)])
+  })
+
+  it('marks what differs from the list the person started from, though stored already', () => {
+    const now = [block([longerPlank, squat])]
+
+    expect(itemsOf(markEdited(now, now, [block([plank, squat])]))).toStrictEqual([
+      marked(longerPlank),
+      squat,
+    ])
+    expect(itemsOf(markEdited(now, now, []))).toStrictEqual([marked(longerPlank), marked(squat)])
+  })
+
+  it('still marks what differs from the stored list, whatever the person started from', () => {
+    const sent = [block([longerPlank, squat])]
+
+    expect(itemsOf(markEdited(sent, [block([plank, marked(squat)])], sent))).toStrictEqual([
+      marked(longerPlank),
+      marked(squat),
+    ])
+  })
+
   it('leaves other blocks alone and adds none', () => {
     expect(markEdited([note], [block([plank])])).toStrictEqual([note])
     expect(markEdited([note, block([longerPlank])], [block([plank])])[0]).toStrictEqual(note)
@@ -168,5 +221,77 @@ describe('dropMarks', () => {
 
     expect(dropMarks(input)).toStrictEqual([note, block([plank, squat])])
     expect(input).toStrictEqual(before)
+  })
+})
+
+describe('samePlan', () => {
+  const planOf = (...items: readonly SessionItem[]): SessionPlan => ({
+    routes: [{ id: 'route-a', name: 'Main', items: [...items] }],
+  })
+
+  it('looks past the marks, on either side', () => {
+    expect(samePlan(planOf(marked(plank)), planOf(plank))).toBe(true)
+    expect(samePlan(planOf(plank), planOf(marked(plank)))).toBe(true)
+  })
+
+  it('tells apart another item, another order and another route name', () => {
+    const plan = planOf(plank, squat)
+    const [route] = plan.routes
+
+    expect(samePlan(plan, planOf(plank))).toBe(false)
+    expect(samePlan(plan, planOf(squat, plank))).toBe(false)
+    expect(samePlan(plan, { routes: [{ ...route!, name: 'Other' }] })).toBe(false)
+  })
+
+  it('takes two missing plans as the same, and one missing as another', () => {
+    expect(samePlan(null, null)).toBe(true)
+    expect(samePlan(planOf(plank), null)).toBe(false)
+  })
+})
+
+describe("the record of a session's own plan", () => {
+  const own = (entry: DetailBlock): DetailBlock => ({ ...entry, ownPlan: true }) as DetailBlock
+  const flags = (list: readonly DetailBlock[]) =>
+    list.map((entry) => (entry.kind === 'exercise' ? entry.ownPlan : undefined))
+
+  it('is dropped with the marks', () => {
+    const result = dropMarks([note, own(block([marked(plank)]))])
+
+    expect(result).toStrictEqual([note, block([plank])])
+  })
+
+  it('counts for nothing as a caller sends it', () => {
+    const result = markEdited([own(block([plank]))], [block([plank])])
+
+    expect(result).toStrictEqual([block([plank])])
+  })
+
+  it('stays as the stored list holds it', () => {
+    const result = markEdited([block([plank])], [own(block([plank]))])
+
+    expect(flags(result)).toEqual([true])
+  })
+
+  it('does not count in a comparison of plans', () => {
+    const bare = block([plank])
+    const flagged = own(bare)
+
+    expect(samePlan(findExerciseBlock([flagged])!.plan, findExerciseBlock([bare])!.plan)).toBe(true)
+  })
+
+  it('is set on the exercise block alone', () => {
+    expect(withOwnPlanFlag([note, block([plank])], true)).toStrictEqual([note, own(block([plank]))])
+    expect(withOwnPlanFlag([block([plank])], undefined)).toStrictEqual([block([plank])])
+  })
+
+  it('goes without where it would take the list over the cap', () => {
+    const filled = (text: string): DetailBlock[] => [
+      { id: 'n', kind: 'note', text, shared: false },
+      block([plank]),
+    ]
+    const full = filled('x'.repeat(MAX_DETAILS_CHARS - JSON.stringify(filled('')).length))
+    expect(JSON.stringify(full)).toHaveLength(MAX_DETAILS_CHARS)
+
+    expect(withOwnPlanFlag(full, true)).toStrictEqual(full)
   })
 })

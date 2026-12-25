@@ -19,6 +19,7 @@ import {
   foreignKey,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
+import { CONNECTION_PROVIDERS, CONNECTION_STATUSES } from '@/lib/connections'
 import { MAX_TEMPLATE_NAME_LENGTH, MAX_TEMPLATE_TITLE_LENGTH } from '@/lib/event-templates'
 import { MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import {
@@ -227,8 +228,10 @@ export const tokenLedger = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    // A plain text column: 'promotion' (cybond-specs#21) needed no SQL change.
-    type: text('type', { enum: ['monthly_grant', 'purchase', 'usage', 'promotion'] }).notNull(),
+    // A plain text column: a new value needs no SQL change.
+    type: text('type', {
+      enum: ['monthly_grant', 'purchase', 'usage', 'promotion', 'refund'],
+    }).notNull(),
     amount: integer('amount').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
@@ -818,9 +821,9 @@ export const seriesMergeEvents = pgTable(
 // What a person owns, one row per item. `name` is the display form and
 // `name_key` the matching form (src/lib/gear.ts normalises both); a name
 // exists once per person whatever its series, since the series is only where
-// the item is shown. OWNER-ONLY: never in a friend, profile, search, Cy or MCP
-// shape (tests/unit/gear-privacy.test.ts, docs/agents/gear.md). Account
-// deletion cascades.
+// the item is shown. OWNER-ONLY: never in a friend, profile, search or MCP
+// shape; Cy reads the owner's own (tests/unit/gear-privacy.test.ts,
+// docs/agents/gear.md). Account deletion cascades.
 const GEAR_NAME_LENGTH_RANGE = sql.raw(`BETWEEN 1 AND ${MAX_GEAR_NAME_LENGTH}`)
 
 export const userGear = pgTable(
@@ -848,9 +851,10 @@ export const userGear = pgTable(
 // ── My templates (cybond-specs#31) ───────────────────────────────────────────
 // A person's own event templates: only the event's title, duration, color and
 // detail blocks are kept (never attendees, location, visibility, series links
-// or check-ins). OWNER-ONLY: never in a friend, profile, search, Cy or MCP
-// shape (tests/unit/event-templates-privacy.test.ts,
-// docs/agents/event-templates.md). The 50-per-person cap lives in the insert.
+// or check-ins), plus the gear the person says it needs. OWNER-ONLY: never in a
+// friend, profile, search or MCP shape; Cy reads only the signed-in person's own
+// (server/queries/cy-templates.ts). Guard: tests/unit/event-templates-privacy.test.ts,
+// docs/agents/event-templates.md. The 50-per-person cap lives in the insert.
 // Account deletion cascades.
 export const eventTemplates = pgTable(
   'event_templates',
@@ -867,6 +871,8 @@ export const eventTemplates = pgTable(
     allDay: boolean('all_day').notNull().default(false),
     color: text('color'),
     details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+    // Gear names, cleaned and capped by lib/event-templates.ts before every write.
+    needs: jsonb('needs').$type<readonly string[]>().notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
@@ -881,6 +887,51 @@ export const eventTemplates = pgTable(
       sql`char_length(${t.title}) BETWEEN 1 AND ${sql.raw(String(MAX_TEMPLATE_TITLE_LENGTH))}`,
     ),
     check('event_templates_duration_positive', sql`${t.durationMinutes} > 0`),
+    check('event_templates_needs_array', sql`jsonb_typeof(${t.needs}) = 'array'`),
+  ],
+)
+
+// ── Connections (cybond-specs#63) ─────────────────────────────────────────────
+
+const CONNECTION_PROVIDER_LITERALS = sql.raw(CONNECTION_PROVIDERS.map((p) => `'${p}'`).join(','))
+const CONNECTION_STATUS_LITERALS = sql.raw(CONNECTION_STATUSES.map((s) => `'${s}'`).join(','))
+
+// A person's outside calendar account, apart from how they sign in: one per
+// provider. Both tokens are AES-256-GCM ciphertext (`src/lib/token-crypto.ts`),
+// which the CHECK holds. An `active` row has a refresh token; a
+// `reconnect_needed` one has no tokens and stays so the person is told. Read and
+// written only through `src/server/connections/store.ts`. Disconnect deletes it.
+export const connections = pgTable(
+  'connections',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider', { enum: CONNECTION_PROVIDERS }).notNull(),
+    // The provider's stable id for the account, never its email.
+    providerAccountId: text('provider_account_id').notNull(),
+    accessToken: text('access_token'),
+    refreshToken: text('refresh_token'),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }),
+    // Space separated, as the provider granted them.
+    scopes: text('scopes').notNull(),
+    status: text('status', { enum: CONNECTION_STATUSES }).notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('connections_user_provider_unq').on(t.userId, t.provider),
+    check('connections_provider_valid', sql`${t.provider} IN (${CONNECTION_PROVIDER_LITERALS})`),
+    check('connections_status_valid', sql`${t.status} IN (${CONNECTION_STATUS_LITERALS})`),
+    check(
+      'connections_tokens_encrypted',
+      sql`${t.accessToken} LIKE 'v1:%' AND ${t.refreshToken} LIKE 'v1:%'`,
+    ),
+    check(
+      'connections_status_matches_tokens',
+      sql`(${t.status} = 'active') = (${t.refreshToken} IS NOT NULL) AND (${t.status} = 'active' OR ${t.accessToken} IS NULL)`,
+    ),
   ],
 )
 

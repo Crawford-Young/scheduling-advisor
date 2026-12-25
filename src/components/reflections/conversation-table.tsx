@@ -7,6 +7,7 @@ import type { ConversationRow } from '@/server/queries/conversations'
 import { MessageSquare, SearchX, Trash2 } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { clearComposerDraft } from '@/lib/chat/composer-draft'
+import { announceConversationDeleted } from '@/lib/chat/conversation-deleted'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   AlertDialog,
@@ -94,7 +95,10 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
       try {
         const result = await deleteConversation(id)
         if (result.error) restore(id)
-        else clearComposerDraft(id)
+        else {
+          clearComposerDraft(id)
+          announceConversationDeleted(id)
+        }
       } catch (error) {
         noticeActionError(error)
         restore(id)

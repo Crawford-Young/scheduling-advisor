@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { accounts, sessions, users, verificationTokens } from '@/db/schema'
 import { encryptAccountTokenFields } from '@/lib/google-account-sync'
 import { refuseGoogleLink } from '@/server/google-link-refusal'
+import { lockPerson } from '@/server/person-lock'
 
 const GOOGLE = 'google'
 
@@ -27,9 +28,7 @@ function text(value: string | null | undefined, column: string) {
  * own snapshot is then taken and writes only while the person has no Google
  * account with another id. That fresh snapshot is READ COMMITTED's, which the
  * client pins for every batch (src/db/index.ts). It answers whether it wrote
- * the row, and throws when there is no such person. The lock is
- * `for no key update`: it orders links, and leaves rows that reference the
- * person (a new session) free to be written meanwhile.
+ * the row, and throws when there is no such person.
  */
 async function linkGoogleAccount(account: AdapterAccount): Promise<boolean> {
   const { userId, providerAccountId } = account
@@ -44,7 +43,7 @@ async function linkGoogleAccount(account: AdapterAccount): Promise<boolean> {
       ),
     )
   const [person, written] = await db.batch([
-    db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update'),
+    lockPerson(userId),
     db
       .insert(accounts)
       .select(

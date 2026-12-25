@@ -1,7 +1,8 @@
 import { redis } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { errorName } from '@/lib/log-error'
-import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
+import { CHAT_TURN_LOCK_TTL_MS } from '@/lib/chat/reply-pending'
+import { acquireRedisLock, type RedisLock } from '@/server/redis-lock'
 
 // cybond-specs#48: one Cy turn in flight per user. The balance is read before
 // a turn and charged after it, so without this a user could start many turns
@@ -12,32 +13,21 @@ import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 const KEY_PREFIX = 'chat-turn:'
 // What the stored value holds: the conversation, then the turn's own token.
 const VALUE_SEPARATOR = ':'
-// Past the reply-pending window no turn can still be running, so a lock its
-// release never reached (a function killed mid-turn) frees the user then.
-const TTL_MARGIN_MS = 10_000
+
+const LOCK_NAME = 'chat turn lock'
 
 // An Upstash error can carry the command it failed on (the key, so the user
-// id, and the value): only the class name of what was thrown is logged.
-function logFailure(error: unknown, step: 'acquire' | 'release' | 'read' | 'clear'): void {
-  logger.error({ errorName: errorName(error) }, `chat turn lock: ${step} failed`)
+// id): only the class name of what was thrown is logged.
+function logFailure(error: unknown, step: 'read' | 'clear'): void {
+  logger.error({ errorName: errorName(error) }, `${LOCK_NAME}: ${step} failed`)
 }
-
-/** How long an unreleased lock lasts: just over the reply-pending window. */
-export const CHAT_TURN_LOCK_TTL_MS = REPLY_PENDING_WINDOW_MS + TTL_MARGIN_MS
-
-// Compare-and-delete in one step: a lock that lapsed and was taken by a newer
-// turn holds another value, so the older turn's release leaves it alone.
-const RELEASE_SCRIPT = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0`
 
 /**
  * `held` (this turn may run; `release` ends it, and never throws), `busy`
  * (another turn of the user's is in flight) or `unavailable` (Redis failed:
  * the turn is refused, as a Cy turn spends model credits).
  */
-export type ChatTurnLock =
-  | { readonly status: 'held'; readonly release: () => Promise<void> }
-  | { readonly status: 'busy' }
-  | { readonly status: 'unavailable' }
+export type ChatTurnLock = RedisLock
 
 function lockKey(userId: string): string {
   return `${KEY_PREFIX}${userId}`
@@ -48,30 +38,12 @@ export async function acquireChatTurnLock(
   userId: string,
   conversationId: string,
 ): Promise<ChatTurnLock> {
-  const key = lockKey(userId)
-  const value = `${conversationId}${VALUE_SEPARATOR}${crypto.randomUUID()}`
-  const release = async (): Promise<void> => {
-    try {
-      await redis.eval(RELEASE_SCRIPT, [key], [value])
-    } catch (error) {
-      logFailure(error, 'release')
-    }
-  }
-  try {
-    const set = await redis.set(key, value, { nx: true, px: CHAT_TURN_LOCK_TTL_MS })
-    // #898: the client retries a request whose answer was lost, so a SET that
-    // landed can answer null to its own retry. The key then holds this turn's
-    // value, which no other turn can have written: the lock is this turn's.
-    if (set !== 'OK' && (await redis.get<unknown>(key)) !== value) return { status: 'busy' }
-  } catch (error) {
-    logFailure(error, 'acquire')
-    // #898: a SET that threw (or whose read-back did) may have landed. The
-    // turn is refused either way, so the key is freed if it holds this turn's
-    // own value, and the next try meets no lock; the release never throws.
-    await release()
-    return { status: 'unavailable' }
-  }
-  return { status: 'held', release }
+  return acquireRedisLock({
+    key: lockKey(userId),
+    value: `${conversationId}${VALUE_SEPARATOR}${crypto.randomUUID()}`,
+    ttlMs: CHAT_TURN_LOCK_TTL_MS,
+    name: LOCK_NAME,
+  })
 }
 
 /**

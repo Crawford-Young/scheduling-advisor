@@ -1,60 +1,70 @@
 // The Google half of deleting an account, in two steps around the deletion:
-// the tokens are read while the person's rows are there, and Google is asked
+// the grants are read while the person's rows are there, and Google is asked
 // once they are gone. Plain server module: the caller passes the userId it got
 // from auth().
 import 'server-only'
 
-import { and, eq } from 'drizzle-orm'
-import { db } from '@/db'
-import { accounts } from '@/db/schema'
-import { hasAnyCalendarScope } from '@/lib/google-calendar-scopes'
-import { readGoogleToken, revokeGoogleGrant } from '@/server/google-revoke'
-
-/** The person waits for this; the page's server actions may run for 60 s. */
-export const GOOGLE_REVOKE_TIMEOUT_MS = 10_000
+import { after } from 'next/server'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
+import { withDeadline } from '@/lib/with-deadline'
+import { endStoredGrant, type GrantEnd } from '@/server/connections/google-revoke'
+import { readGoogleGrants, type RevocableGrant } from '@/server/connections/store'
 
 const STILL_AT_GOOGLE =
-  "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
+  "Google may still list Cybond. To remove it, open your Google Account's third-party access."
 
-interface Grant {
-  /** Null for a stored token that cannot be decrypted: nothing can revoke it from here. */
-  readonly token: string | null
-  readonly hasCalendar: boolean
-}
+/**
+ * The person waits for this, and the page allows the whole deletion 60 s, half of which
+ * billing may have used (`BILLING_TIMEOUT_MS`). Room for a revoke that takes Google its
+ * full ten seconds, after a wait for the account's lock.
+ */
+export const GOOGLE_REVOKE_LIMIT_MS = 15_000
 
-async function isRevoked(userId: string, { token }: Grant): Promise<boolean> {
-  if (token === null) return false
-  // The account is gone by now: nothing that happens here may fail the deletion.
-  return revokeGoogleGrant(userId, token, { timeoutMs: GOOGLE_REVOKE_TIMEOUT_MS }).catch(
-    () => false,
-  )
+/** The account is gone by now, so nothing may be thrown. */
+async function end(userId: string, grant: RevocableGrant): Promise<GrantEnd> {
+  try {
+    return await endStoredGrant(userId, grant)
+  } catch (error) {
+    // By name only: an error could carry the token.
+    logger.error({ userId, errorName: errorName(error) }, 'A Google grant was not ended')
+    return 'left'
+  }
 }
 
 /**
- * Reads and decrypts what the person allowed at Google, and returns the call
- * that revokes it. Call that once the account is deleted: it never throws, and
- * answers with what the person should still know, if anything. A Google account
- * belongs to one person (the accounts key is the provider and its account id),
- * so nobody else loses anything. A plain sign-in stores a token too: it is
- * revoked, and a failure there is only logged.
+ * Keeps the server up for what is still running once the person has their answer: a
+ * revoke's last steps mark who has to reconnect, and free the account's lock.
+ */
+function finishAfterAnswer(userId: string, ending: Promise<unknown>): void {
+  try {
+    after(ending)
+  } catch (error) {
+    // It runs on all the same, for as long as the server does.
+    logger.warn({ userId, errorName: errorName(error) }, 'A Google revoke was not handed over')
+  }
+}
+
+/**
+ * Reads what the person allowed at Google, and returns the call that ends it.
+ * Call that once the account is deleted: it never throws, and answers with what
+ * the person should still know, if anything. Their own rows are gone by then, so
+ * a Google account still in use is someone else's, and is left alone. A plain
+ * sign-in is a grant too: Google lists Cybond for it until it is ended.
  */
 export async function prepareGoogleRevoke(
   userId: string,
 ): Promise<() => Promise<string | undefined>> {
-  const held = await db.query.accounts.findMany({
-    where: and(eq(accounts.userId, userId), eq(accounts.provider, 'google')),
-    columns: { refresh_token: true, access_token: true, scope: true },
-  })
-  const grants = held.flatMap(({ refresh_token, access_token, scope }): Grant[] => {
-    // Either token ends the whole grant; an access token lives for an hour.
-    const stored = refresh_token ?? access_token
-    if (stored === null) return []
-    return [{ token: readGoogleToken(userId, stored), hasCalendar: hasAnyCalendarScope(scope) }]
-  })
+  const grants = await readGoogleGrants(userId)
   return async () => {
-    const revoked = await Promise.all(grants.map((grant) => isRevoked(userId, grant)))
-    return grants.some((grant, index) => grant.hasCalendar && !revoked[index])
-      ? STILL_AT_GOOGLE
-      : undefined
+    const ending = Promise.all(grants.map((grant) => end(userId, grant)))
+    try {
+      const ends = await withDeadline(ending, GOOGLE_REVOKE_LIMIT_MS, 'Google took too long')
+      return ends.includes('left') ? STILL_AT_GOOGLE : undefined
+    } catch {
+      logger.warn({ userId }, 'Google took too long: a grant may be left')
+      finishAfterAnswer(userId, ending)
+      return STILL_AT_GOOGLE
+    }
   }
 }

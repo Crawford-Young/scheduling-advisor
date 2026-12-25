@@ -46,6 +46,14 @@ const LEDGER_TYPE_LABELS: Record<LedgerEntry['type'], string> = {
   purchase: 'Purchase',
   usage: 'Cy chat',
   promotion: 'Promotion',
+  refund: 'Refund',
+}
+
+// By the amount's sign: a refund with nothing left to take back is a zero.
+const AMOUNT_CLASS: Readonly<Record<number, string>> = {
+  [-1]: 'text-destructive-text',
+  0: 'text-muted-foreground',
+  1: 'text-success-text',
 }
 
 // Offers: hairline-separated 48px+ rows on phones; from lg a 3-up grid of
@@ -200,10 +208,10 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                           <TableCell>{LEDGER_TYPE_LABELS[entry.type]}</TableCell>
                           <TableCell
                             className={`text-right font-mono tabular-nums ${
-                              entry.amount >= 0 ? 'text-success-text' : 'text-destructive-text'
+                              AMOUNT_CLASS[Math.sign(entry.amount)]
                             }`}
                           >
-                            {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                            {entry.amount > 0 ? `+${entry.amount}` : entry.amount}
                           </TableCell>
                           <TableCell className="text-muted-foreground text-right font-mono whitespace-nowrap tabular-nums">
                             {new Date(entry.createdAt).toLocaleDateString(undefined, {

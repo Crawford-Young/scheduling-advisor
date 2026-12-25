@@ -4,7 +4,7 @@ import { db } from '@/db'
 import { events } from '@/db/schema'
 import { and, eq, gt, gte, lt, or } from 'drizzle-orm'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
-import { dayRangeSchema, type DayRange } from '@/lib/chat/day-range'
+import { dayRangeSchema, weekRangeSchema, type DayRange } from '@/lib/chat/day-range'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 
 /**
@@ -18,13 +18,29 @@ import { checkRateLimit } from '@/lib/rate-limit-guard'
  * approval.
  */
 export async function getEventsForDay(range: DayRange): Promise<readonly DayEvent[]> {
+  return eventsInRange(range, dayRangeSchema)
+}
+
+/**
+ * The same read over the first week of a habit proposal: one call for the whole
+ * week, where a day at a time would spend the rate limit on one card.
+ */
+export async function getEventsForWeek(range: DayRange): Promise<readonly DayEvent[]> {
+  return eventsInRange(range, weekRangeSchema)
+}
+
+// Not exported, so it is no endpoint: the caller's identity comes from the session here.
+async function eventsInRange(
+  range: DayRange,
+  schema: typeof dayRangeSchema | typeof weekRangeSchema,
+): Promise<readonly DayEvent[]> {
   const session = await auth()
   if (!session?.user?.id) return []
 
   const limit = await checkRateLimit(session.user.id)
   if (limit === 'limited') return []
 
-  const parsed = dayRangeSchema.safeParse(range)
+  const parsed = schema.safeParse(range)
   if (!parsed.success) return []
 
   const dayStart = new Date(parsed.data.dayStart)

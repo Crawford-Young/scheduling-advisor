@@ -102,7 +102,7 @@ describe('getSessionForEvent', () => {
     expect(mockLimit).toHaveBeenCalledWith(1)
   })
 
-  it("reads only the event's own columns: no series join, no series details", async () => {
+  it("reads the event's own columns and whether a series change replaces it, never the series' details", async () => {
     await getSessionForEvent(EVENT_ID)
 
     expect(mockSelect).toHaveBeenCalledWith({

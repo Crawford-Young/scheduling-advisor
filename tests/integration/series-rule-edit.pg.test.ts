@@ -120,11 +120,13 @@ describe('a series rule edit is all or nothing (#295)', () => {
     })
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    // One request: the series row, its commit point (#851), the check that the
-    // rows' sharing is as read, then the DELETE, then the INSERT that was refused.
+    // One request: the series row, its commit point (#851), the checks that the
+    // rows' plans (#1152) and sharing are as read, then the DELETE, then the
+    // INSERT that was refused.
     expect(batches).toHaveLength(1)
     expect(batches[0]!.map((statement) => statement.split(' ').slice(0, 2).join(' '))).toEqual([
       'update "event_series"',
+      'select 1',
       'select 1',
       'select 1',
       'delete from',

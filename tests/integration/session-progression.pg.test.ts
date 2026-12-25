@@ -772,8 +772,10 @@ describe('one session a person changed by hand', () => {
     expect(await planks([ids[3]!, edited, ids[5]!])).toEqual([33, 33, 33])
     await save(ids[3]!, [plankDone(33), pressDone(10, '22.5 lb')])
 
+    // The record that the plan is this session's own stays through each check-in.
+    const moved = marked(details({ plank: 33, press: '25 lb' }), 'plank')
     expect((await rowOf(edited)).details).toEqual(
-      marked(details({ plank: 33, press: '25 lb' }), 'plank'),
+      moved.map((block) => (block.kind === 'exercise' ? { ...block, ownPlan: true } : block)),
     )
     expect(await plankOf(ids[5]!)).toBe(36)
     expect(plankIn(await templateOf(seriesId))).toBe(36)
@@ -1143,6 +1145,15 @@ describe('a plan changed while a new time is on its way', () => {
           updateSeriesFor(OWNER, {
             id: seriesId,
             dayVariants: [{ weekday: MONDAY, details: details({ plank: 50 }) }],
+          }),
+      ],
+      [
+        "a new colour, that day's plan sent as it was read, on the Events page",
+        ({ seriesId }: Seeded) =>
+          updateSeriesFor(OWNER, {
+            id: seriesId,
+            color: 'red',
+            dayVariants: [{ weekday: FRIDAY, details: own }],
           }),
       ],
       [

@@ -6,7 +6,12 @@ import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { ArrowDown, Send } from 'lucide-react'
 import { ActionCardBatch } from '@/components/chat/action-card-batch'
-import { ProposeEventResult, ToolResultRenderer } from '@/components/chat/tool-result-renderer'
+import {
+  ProposeEventResult,
+  ProposeHabitResult,
+  ToolResultRenderer,
+} from '@/components/chat/tool-result-renderer'
+import { isHabitCard, type CarriedProposal, type PendingHabit } from '@/lib/chat/pending-proposals'
 import type {
   AppEvent,
   CreatedEvent,
@@ -24,6 +29,7 @@ import { isStoppedEarlyMessage, STOPPED_EARLY_NOTE } from '@/lib/chat/turn-endin
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_PAYMENT_REQUIRED } from '@/lib/chat/final-error'
+import { confirmedRows } from '@/lib/chat/confirmed-record'
 import { SIGN_IN_AGAIN_LABEL, SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
@@ -59,13 +65,19 @@ function scrollBehavior(): ScrollBehavior {
 
 // cybond-specs#50: new content is followed only from this close to the end.
 const FOLLOW_THRESHOLD_PX = 80
+// A zoomed screen reports fractions of a pixel short of the end at the end.
+const END_SLACK_PX = 1
 const JUMP_TO_LATEST_LABEL = 'Jump to latest message'
 const SEND_LABEL = 'Send'
 // The log takes focus after a jump, so it is a named region.
 const LOG_LABEL = 'Chat messages'
 
-function isNearEnd({ scrollTop, scrollHeight, clientHeight }: HTMLElement): boolean {
-  return scrollHeight - scrollTop - clientHeight <= FOLLOW_THRESHOLD_PX
+function distanceToEnd({ scrollTop, scrollHeight, clientHeight }: HTMLElement): number {
+  return scrollHeight - scrollTop - clientHeight
+}
+
+function isNearEnd(log: HTMLElement): boolean {
+  return distanceToEnd(log) <= FOLLOW_THRESHOLD_PX
 }
 
 /** A user turn the person sees as their own send. */
@@ -88,7 +100,8 @@ interface RecoveryAction {
 
 /**
  * What the error row says and the one way on it offers: no `action` means
- * Retry, and a null one offers nothing (the unsent text waits in the composer).
+ * Retry, and a null one offers nothing (the unsent text waits in the composer),
+ * or Retry when the refused request was one (`retryRefused`).
  */
 interface ErrorRecovery {
   readonly message: string
@@ -239,9 +252,12 @@ export interface ChatMessagesPanelProps {
   readonly loadingNote?: string
   // Said at the composer when a send never left, e.g. a failed lazy create (#266).
   readonly composerError?: string
+  /** Changes with each press that ends in the same error, so it is read out again. */
+  readonly composerErrorKey?: number
   // Said above the composer, or above what replaces it (cybond-specs#50).
   readonly notice?: string
-  readonly append: (message: ChatAppendMessage) => void
+  /** `replyId` is the reply whose card sent the line; a carried card has none. */
+  readonly append: (message: ChatAppendMessage, replyId?: string) => void
   readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
   readonly onItemConfirmed?: (
     action: string,
@@ -249,6 +265,7 @@ export interface ChatMessagesPanelProps {
     date?: string,
     time?: string,
   ) => void
+  readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -257,13 +274,18 @@ export interface ChatMessagesPanelProps {
   ) => void
   // Proposals carried across the popup → /chat expand handoff. Re-rendered here as
   // fully-actionable ✓/✗ cards outside the message loop (history is text-only).
-  readonly carriedProposals?: readonly EventProposal[]
+  readonly carriedProposals?: readonly CarriedProposal[]
   readonly inlineDayPreview?: boolean
   /** Offers prompts to start from in an empty chat (the popup; /chat has none). */
   readonly showStarters?: boolean
   readonly inputReplacement?: React.ReactNode
   readonly error?: Error
   readonly onRetry?: () => void
+  /**
+   * The request that failed was a Retry, so no text waits in the composer: a
+   * row that would offer nothing offers Retry again (#898).
+   */
+  readonly retryRefused?: boolean
   /**
    * The error row's reload: ChatSurface's keeps the composer's text across it
    * (#883). Without one, the page simply reloads.
@@ -279,10 +301,12 @@ export function ChatMessagesPanel({
   isLoading,
   loadingNote,
   composerError,
+  composerErrorKey,
   notice,
   append,
   onScheduleUpdate,
   onItemConfirmed,
+  onHabitProposed,
   onEventProposed,
   onEventResolved,
   carriedProposals,
@@ -291,14 +315,21 @@ export function ChatMessagesPanel({
   inputReplacement,
   error,
   onRetry,
+  retryRefused = false,
   onReload = reloadPage,
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
   const counterId = React.useId()
+  const composerErrorId = React.useId()
   const recovery = error === undefined ? undefined : recoveryFor(error)
   const showCounter = input.length >= COUNTER_FROM_LENGTH
   const atLimit = input.length >= MAX_CHAT_MESSAGE_LENGTH
+  const tooLong = composerError !== undefined && input.trim().length > MAX_CHAT_MESSAGE_LENGTH
+  const composerNoteIds = [
+    composerError !== undefined && composerErrorId,
+    showCounter && counterId,
+  ].filter(Boolean)
 
   // The composer grows with its text (max-h-32 then caps it and it scrolls),
   // and shrinks back to the 44px CSS floor when a send clears it. Measured before paint, so a new
@@ -312,6 +343,7 @@ export function ChatMessagesPanel({
   }, [input])
 
   const logRef = React.useRef<HTMLDivElement>(null)
+  const contentRef = React.useRef<HTMLDivElement>(null)
   const followingRef = React.useRef(true)
   const lastScrollTopRef = React.useRef(0)
   const seenOwnLinesRef = React.useRef(new Set<string>())
@@ -335,7 +367,9 @@ export function ChatMessagesPanel({
 
   // Content that shrinks, or a log that grows (a taller window, the popup
   // expanding), can bring the end into view with no scroll event, so the button
-  // is checked again when the log's content or size changes.
+  // is checked again when the log's content or size changes. The other way
+  // round, a card can grow after the scroll (its day preview loads), so a
+  // resize of the log or its content keeps the end in view while following.
   React.useEffect(() => {
     const log = logRef.current!
     const recheck = (): void => {
@@ -350,13 +384,23 @@ export function ChatMessagesPanel({
       childList: true,
       subtree: true,
     })
-    const resizes = new ResizeObserver(recheck)
+    const onResize = (): void => {
+      if (!followingRef.current) {
+        recheck()
+        return
+      }
+      // Moved up, with the scroll event that says so still to come.
+      if (log.scrollTop < lastScrollTopRef.current) return
+      if (distanceToEnd(log) > END_SLACK_PX) scrollToLatest()
+    }
+    const resizes = new ResizeObserver(onResize)
     resizes.observe(log)
+    resizes.observe(contentRef.current!)
     return () => {
       mutations.disconnect()
       resizes.disconnect()
     }
-  }, [])
+  }, [scrollToLatest])
 
   // Only an upward move stops following: a smooth scroll of our own reports
   // positions short of the end on its way down.
@@ -375,6 +419,13 @@ export function ChatMessagesPanel({
   function jumpToLatest(): void {
     logRef.current?.focus({ preventScroll: true })
     scrollToLatest()
+  }
+
+  // Retry's button unmounts on press too. Called bare, so the click event never
+  // reaches regenerate (#486).
+  function retryFromRow(): void {
+    logRef.current?.focus({ preventScroll: true })
+    onRetry?.()
   }
 
   // Only fills the composer: a message costs the person tokens, so they send it.
@@ -405,171 +456,206 @@ export function ChatMessagesPanel({
           role="region"
           aria-label={LOG_LABEL}
           onScroll={onScroll}
-          className="focus-visible:ring-ring h-full space-y-4 overflow-y-auto p-4 focus-visible:ring-2 focus-visible:ring-inset"
+          // While following, a card growing above the view must not make the browser
+          // shift it: the smooth scroll undoes that shift, which reads as moving up.
+          className={cn(
+            'focus-visible:ring-ring h-full overflow-y-auto p-4 focus-visible:ring-2 focus-visible:ring-inset',
+            !scrolledUp && '[overflow-anchor:none]',
+          )}
           data-testid="chat-scroll"
         >
-          {messages.length === 0 && (
-            <div className="flex flex-col items-center gap-3 pt-8">
-              <CyAvatar size="md" />
-              <p className="text-muted-foreground text-center text-sm">
-                Ask me anything about your schedule.
-              </p>
-              {startersShown && <StarterPrompts onPick={pickStarter} />}
-            </div>
-          )}
-          {messages.map((message, index) => {
-            if (isCutOffMessage(message)) {
-              // #894: a turn its deadline cut short, replayed after a reload. Only
-              // the newest one, with nothing running and no error row, offers Retry.
-              const retryable = index === messages.length - 1 && !isLoading && !recovery
-              return (
+          <div ref={contentRef} className="space-y-4">
+            {messages.length === 0 && (
+              <div className="flex flex-col items-center gap-3 pt-8">
+                <CyAvatar size="md" />
+                <p className="text-muted-foreground text-center text-sm">
+                  Ask me anything about your schedule.
+                </p>
+                {startersShown && <StarterPrompts onPick={pickStarter} />}
+              </div>
+            )}
+            {messages.map((message, index) => {
+              if (isCutOffMessage(message)) {
+                // #894: a turn its deadline cut short, live or after a reload. Only
+                // the newest one, with nothing running and no error row, offers Retry.
+                const retryable = index === messages.length - 1 && !isLoading && !recovery
+                return (
+                  <div key={message.id} className="flex justify-start gap-2">
+                    <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                    <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                      <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
+                      {retryable && (
+                        <Button type="button" variant="ghost" size="sm" onClick={retryFromRow}>
+                          {RETRY_LABEL}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )
+              }
+              const confirmed = confirmedRows(message)
+              if (confirmed !== undefined) {
+                return (
+                  <div key={message.id} className="flex justify-start gap-2">
+                    <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                    <div className="bg-surface-raised flex min-w-0 flex-col gap-1 rounded-lg px-3 py-2 break-words">
+                      {confirmed.map((row, i) => (
+                        <LiveNote key={i} text={row} />
+                      ))}
+                    </div>
+                  </div>
+                )
+              }
+              const text = extractText(message.parts)
+              const appendFromReply = (line: ChatAppendMessage): void => append(line, message.id)
+              if (message.role === 'user' && isHiddenSignal(text)) return null
+              // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
+              const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
+              if (
+                message.role !== 'user' &&
+                !text &&
+                !stoppedEarly &&
+                !message.parts.some(drawsSomething)
+              )
+                return null
+              return message.role === 'user' ? (
+                <div key={message.id} className="flex justify-end">
+                  <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
+                    <p className="text-accent-foreground text-sm whitespace-pre-wrap">
+                      {userBubbleText(text)}
+                    </p>
+                  </div>
+                </div>
+              ) : (
                 <div key={message.id} className="flex justify-start gap-2">
                   <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                  <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-                    <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
-                    {retryable && (
-                      // A bare call: the click event must never reach regenerate (#486).
-                      <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
-                        {RETRY_LABEL}
-                      </Button>
+                  <div className="max-w-[85%] min-w-0 space-y-2">
+                    {text && (
+                      <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
+                        <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
+                      </div>
                     )}
+                    {stoppedEarly && (
+                      <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
+                    )}
+                    {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
+                    <ActionCardBatch append={appendFromReply} onItemConfirmed={onItemConfirmed}>
+                      {message.parts.map((part) => {
+                        const toolResult = toToolResultPart(part)
+                        if (!toolResult) return null
+                        return (
+                          <ToolResultRenderer
+                            key={toolResult.toolCallId}
+                            toolInvocation={toolResult}
+                            append={appendFromReply}
+                            onScheduleUpdate={onScheduleUpdate}
+                            onItemConfirmed={onItemConfirmed}
+                            onHabitProposed={onHabitProposed}
+                            onEventProposed={onEventProposed}
+                            onEventResolved={onEventResolved}
+                            inlineDayPreview={inlineDayPreview}
+                          />
+                        )
+                      })}
+                    </ActionCardBatch>
                   </div>
                 </div>
               )
-            }
-            const text = extractText(message.parts)
-            if (message.role === 'user' && isHiddenSignal(text)) return null
-            // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
-            const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
-            if (
-              message.role !== 'user' &&
-              !text &&
-              !stoppedEarly &&
-              !message.parts.some(drawsSomething)
-            )
-              return null
-            return message.role === 'user' ? (
-              <div key={message.id} className="flex justify-end">
-                <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
-                  <p className="text-accent-foreground text-sm whitespace-pre-wrap">
-                    {userBubbleText(text)}
+            })}
+            {carriedProposals?.map((p) => (
+              <div key={p.toolCallId} className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div className="max-w-[85%] min-w-0">
+                  {isHabitCard(p) ? (
+                    <ProposeHabitResult
+                      toolCallId={p.toolCallId}
+                      seriesId={p.seriesId}
+                      proposal={p.proposal}
+                      append={append}
+                      onHabitProposed={onHabitProposed}
+                      onEventResolved={onEventResolved}
+                    />
+                  ) : (
+                    <ProposeEventResult
+                      toolCallId={p.toolCallId}
+                      createId={p.createId}
+                      result={{
+                        title: p.title,
+                        date: p.date,
+                        start: p.start,
+                        end: p.end,
+                        description: p.description,
+                        recurrence: p.recurrence,
+                        recurrenceDays: p.recurrenceDays,
+                        recurrenceCount: p.recurrenceCount,
+                        details: p.details,
+                        color: p.color,
+                        templateName: p.templateName,
+                      }}
+                      append={append}
+                      onEventProposed={onEventProposed}
+                      onEventResolved={onEventResolved}
+                      inlineDayPreview={inlineDayPreview}
+                    />
+                  )}
+                </div>
+              </div>
+            ))}
+            {recovery ? (
+              <div className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                  <p role="alert" className="text-destructive-text text-sm">
+                    {recovery.message}
                   </p>
+                  {recovery.action === null && !retryRefused ? null : recovery.action?.href ? (
+                    // A replaced composer (zero balance) already offers this link; one is enough.
+                    inputReplacement === undefined && (
+                      <Button asChild variant="ghost" size="sm">
+                        <Link href={recovery.action.href}>{recovery.action.label}</Link>
+                      </Button>
+                    )
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      // Bare calls: the click event must never reach regenerate (#486).
+                      onClick={() =>
+                        (recovery.action?.reload
+                          ? onReload
+                          : (recovery.action?.run ?? retryFromRow))()
+                      }
+                    >
+                      {recovery.action?.label ?? RETRY_LABEL}
+                    </Button>
+                  )}
                 </div>
               </div>
             ) : (
-              <div key={message.id} className="flex justify-start gap-2">
-                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                <div className="max-w-[85%] min-w-0 space-y-2">
-                  {text && (
-                    <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
-                      <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
-                    </div>
-                  )}
-                  {stoppedEarly && (
-                    <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
-                  )}
-                  {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
-                  <ActionCardBatch append={append} onItemConfirmed={onItemConfirmed}>
-                    {message.parts.map((part) => {
-                      const toolResult = toToolResultPart(part)
-                      if (!toolResult) return null
-                      return (
-                        <ToolResultRenderer
-                          key={toolResult.toolCallId}
-                          toolInvocation={toolResult}
-                          append={append}
-                          onScheduleUpdate={onScheduleUpdate}
-                          onItemConfirmed={onItemConfirmed}
-                          onEventProposed={onEventProposed}
-                          onEventResolved={onEventResolved}
-                          inlineDayPreview={inlineDayPreview}
-                        />
-                      )
-                    })}
-                  </ActionCardBatch>
-                </div>
-              </div>
-            )
-          })}
-          {carriedProposals?.map((p) => (
-            <div key={p.toolCallId} className="flex justify-start gap-2">
-              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div className="max-w-[85%] min-w-0">
-                <ProposeEventResult
-                  toolCallId={p.toolCallId}
-                  result={{
-                    title: p.title,
-                    date: p.date,
-                    start: p.start,
-                    end: p.end,
-                    description: p.description,
-                    recurrence: p.recurrence,
-                    recurrenceDays: p.recurrenceDays,
-                    recurrenceCount: p.recurrenceCount,
-                    details: p.details,
-                    color: p.color,
-                    templateName: p.templateName,
-                  }}
-                  append={append}
-                  onEventProposed={onEventProposed}
-                  onEventResolved={onEventResolved}
-                  inlineDayPreview={inlineDayPreview}
-                />
-              </div>
-            </div>
-          ))}
-          {recovery ? (
-            <div className="flex justify-start gap-2">
-              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-                <p role="alert" className="text-destructive-text text-sm">
-                  {recovery.message}
-                </p>
-                {recovery.action === null ? null : recovery.action?.href ? (
-                  // A replaced composer (zero balance) already offers this link; one is enough.
-                  inputReplacement === undefined && (
-                    <Button asChild variant="ghost" size="sm">
-                      <Link href={recovery.action.href}>{recovery.action.label}</Link>
-                    </Button>
-                  )
-                ) : (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    // Bare calls: the click event must never reach regenerate (#486).
-                    onClick={() =>
-                      (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
-                    }
+              isLoading && (
+                <div className="flex justify-start gap-2">
+                  <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                  <div
+                    className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
+                    data-testid="loading-dots"
                   >
-                    {recovery.action?.label ?? RETRY_LABEL}
-                  </Button>
-                )}
-              </div>
-            </div>
-          ) : (
-            isLoading && (
-              <div className="flex justify-start gap-2">
-                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                <div
-                  className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
-                  data-testid="loading-dots"
-                >
-                  <div className="flex gap-1">
-                    <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
-                    <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
-                      •
-                    </span>
-                    <span className="text-muted-foreground [animation-delay:0.2s] motion-safe:animate-bounce">
-                      •
-                    </span>
+                    <div className="flex gap-1">
+                      <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
+                      <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
+                        •
+                      </span>
+                      <span className="text-muted-foreground [animation-delay:0.2s] motion-safe:animate-bounce">
+                        •
+                      </span>
+                    </div>
+                    {loadingNote && <LiveNote text={loadingNote} />}
                   </div>
-                  {loadingNote && <LiveNote text={loadingNote} />}
                 </div>
-              </div>
-            )
-          )}
-          <div ref={bottomRef} />
+              )
+            )}
+            <div ref={bottomRef} />
+          </div>
         </div>
         {scrolledUp && (
           <IconTooltip label={JUMP_TO_LATEST_LABEL}>
@@ -594,7 +680,9 @@ export function ChatMessagesPanel({
       )}
 
       {inputReplacement ?? (
-        <form onSubmit={handleSubmit} className="border-border border-t p-3">
+        // noValidate: past maxLength the browser may refuse the submit with its own
+        // bubble, before the surface can say by how much the text is too long.
+        <form onSubmit={handleSubmit} noValidate className="border-border border-t p-3">
           <div className="flex items-end gap-2">
             <Textarea
               ref={composerRef}
@@ -602,7 +690,8 @@ export function ChatMessagesPanel({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               aria-label={COMPOSER_LABEL}
-              aria-describedby={showCounter ? counterId : undefined}
+              aria-describedby={composerNoteIds.join(' ') || undefined}
+              aria-invalid={tooLong || undefined}
               maxLength={MAX_CHAT_MESSAGE_LENGTH}
               placeholder="Ask about your schedule..."
               rows={1}
@@ -621,7 +710,12 @@ export function ChatMessagesPanel({
             </IconTooltip>
           </div>
           {composerError !== undefined && (
-            <p role="alert" className="text-destructive-text mt-1 text-sm">
+            <p
+              key={composerErrorKey}
+              id={composerErrorId}
+              role="alert"
+              className="text-destructive-text mt-1 text-sm"
+            >
               {composerError}
             </p>
           )}

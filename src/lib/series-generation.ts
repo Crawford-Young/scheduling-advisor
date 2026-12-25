@@ -26,7 +26,8 @@ const LAST_ORDINAL = -1
 const BISECT = 2
 
 // Sliding-window horizon: how far past `now` a generation sweep fans a series
-// out.
+// out. Raising it closes Undo early for merges still open at that release: their
+// mark is worked out again with this value (`src/lib/series-merge.ts`), not stored.
 export const HORIZON_WEEKS = 8
 
 // Zone used when a series has no `timeZone` — recurrence wall-clock is read as
@@ -199,6 +200,48 @@ export function ruleEditWindow(
   if (series.startsAt === null) return resolveGenerationWindow(now)
   const firstDay = localDayStart(series.timeZone, series.startsAt)
   return resolveGenerationWindow(new Date(Math.max(now.getTime(), firstDay.getTime())))
+}
+
+/** The parts of a series' rule that say where each weekday's session stands. */
+export interface SlotRule {
+  readonly freq: string
+  readonly weekdays: readonly number[] | null
+  readonly timeZone: string | null
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly dayVariants: readonly {
+    readonly weekday: number
+    readonly startMinutes?: number
+    readonly durationMin?: number
+  }[]
+}
+
+/** When a stored row stands. */
+export interface StoredSlot {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+}
+
+/**
+ * Whether `row` stands where the rule generates it (cybond-specs#46): a timed
+ * row on one of the rule's days, at that weekday's slot (its variant's start and
+ * length, else the series'), resolved as generation resolves it
+ * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
+ */
+export function onStoredSlot(series: SlotRule, row: StoredSlot): boolean {
+  if (row.startAt === null || row.endAt === null || row.allDay) return false
+  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const day = zonedWallClock(zone, row.startAt)
+  const weekday = localWeekday(day.year, day.month, day.day)
+  if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
+  const variant = series.dayVariants.find((v) => v.weekday === weekday)
+  const startMinutes = variant?.startMinutes ?? series.startMinutes
+  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+  const minute = startMinutes % MINUTES_PER_HOUR
+  const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
+  const end = slotEnd(zone, day, hour, minute, variant?.durationMin ?? series.durationMin, start)
+  return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
 }
 
 /** Midnight of `instant`'s local calendar day in `timeZone` (UTC when null). */

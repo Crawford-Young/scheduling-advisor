@@ -42,6 +42,8 @@ vi.mock('@/db', () => ({
     select: mockSelect,
   },
 }))
+// The Retry guard is tools-retry.test.ts's concern; its reads need the whole schema.
+vi.mock('@/server/chat-retry-guard', () => ({}))
 vi.mock('@/db/schema', () => ({
   users: {},
   messages: {},
@@ -118,6 +120,7 @@ vi.mock('@/lib/chat/tools', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/chat/tools')>()
   return { ...actual, buildChatTools: vi.fn(actual.buildChatTools) }
 })
+vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn().mockResolvedValue(null) }))
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
@@ -348,8 +351,9 @@ describe('POST /api/chat', () => {
     ])
     // No system message leaks into the conversation turns.
     expect((args.messages as Array<{ role: string }>).some((m) => m.role === 'system')).toBe(false)
-    // Advisor drops the direct event-create pair (createEvent/createEvents) — 15 registry tools − 2.
-    expect(Object.keys(args.tools!)).toHaveLength(13)
+    // Advisor drops the direct event-create pair (createEvent/createEvents) — 16 registry tools − 2.
+    expect(Object.keys(args.tools!)).toHaveLength(14)
+    expect(Object.keys(args.tools!)).toContain('proposeHabit')
     expect(Object.keys(args.tools!)).toContain('getGoals')
     expect(Object.keys(args.tools!)).toContain('getTemplates')
     expect(Object.keys(args.tools!)).toContain('proposeMeasureEntry')
@@ -520,7 +524,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       expect.any(Number),
       expect.any(Object),
-      { legacyConfirm: false, confirmed: [] },
+      { legacyConfirm: false, confirmed: [], gear: null },
     )
   })
 
@@ -622,6 +626,7 @@ describe('POST /api/chat', () => {
         'Delete Swim · 2027-01-06 · 06:30–07:30',
         'Move Swim · 2027-01-07 · 07:00',
       ],
+      gear: null,
     })
   })
 
@@ -665,7 +670,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       REQUEST_START,
       expect.any(Object),
-      { legacyConfirm: false, confirmed: [] },
+      { legacyConfirm: false, confirmed: [], gear: null },
     )
   })
 

@@ -19,7 +19,7 @@ const CONTEXT_MARKER = /\s*\p{Pd}+\s*(?:current|end)\s+context\s*\p{Pd}+\s*/giu
  * around it into another), so no text can close the block early or open a
  * fake one. Ordinary text passes byte for byte.
  */
-function contextData(text: string): string {
+export function contextData(text: string): string {
   let cleaned = text.replace(LINE_BREAKS, ' ')
   for (let previous = ''; previous !== cleaned;) {
     previous = cleaned
@@ -122,6 +122,11 @@ export function formatContextHabitLine(habit: ContextHabit): string {
   const fit = fitLabel(habit.completed, habit.target)
   return `  [${habit.ref}] ${contextData(habit.title)} — ${contextData(habit.label)} · ${fit}`
 }
+
+// `formatSeriesLabel`'s time rendering — the context block is a fixed
+// convention (not user-preference-threaded), 24h keeps it compact/unambiguous
+// for the model.
+export const SERIES_LABEL_USE_24H = true
 
 export interface ContextSeries {
   /** The series' ref for this turn, never its id. */

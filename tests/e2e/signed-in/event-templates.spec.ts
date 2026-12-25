@@ -10,6 +10,7 @@ import {
   deleteSession,
   deleteUser,
   eventsWithDetailsOf,
+  seedGear,
   seedGoalsUser,
   seedTemplates,
   seedTemplateSourceEvent,
@@ -70,6 +71,13 @@ const EDITED_LENGTH = 35
 const EDITED_COLOR = 'violet'
 const EDITED_ITEM = 'Shoulders'
 const EDITED_NOTE = 'Slow breaths between holds'
+// Gear: one item listed, one a template needs that is not.
+const OWNED_GEAR = 'Yoga mat'
+const MISSING_GEAR = 'Bench'
+const GEAR_MARKER = `Needs: ${MISSING_GEAR}`
+const MIN_TARGET_PX = 44
+const UNBROKEN_NAME = 'W'.repeat(60)
+const UNBROKEN_PLAIN_NAME = 'M'.repeat(60)
 const NOTE_TEXT = 'Warm up for ten minutes'
 const CHECKLIST_LABEL = 'Kit'
 const CHECKLIST_ITEMS = ['Water', 'Towel'] as const
@@ -248,6 +256,14 @@ async function expectTime(
     'aria-valuenow',
     String(minute),
   )
+}
+
+async function expectTapTarget(control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded()
+  const box = await control.boundingBox()
+  if (box === null) throw new Error('The control has no box')
+  expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX)
+  expect(box.width).toBeGreaterThanOrEqual(MIN_TARGET_PX)
 }
 
 async function expectNoAxeViolations(page: Page): Promise<void> {
@@ -576,6 +592,95 @@ test.describe('at 1280px', () => {
   })
 })
 
+test.describe('gear a template needs, at 375px', () => {
+  test.use({ viewport: PHONE_VIEWPORT })
+
+  test('is set in the dialog, and marks the row and the menu item with what is missing', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+    await seedSourceEvent()
+    await seedGear(me(), [{ name: OWNED_GEAR }])
+    await seedTemplates(me(), [
+      {
+        name: TEMPLATE_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+      },
+      {
+        name: UNBROKEN_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+        needs: [MISSING_GEAR],
+      },
+      {
+        name: UNBROKEN_PLAIN_NAME,
+        title: SOURCE_TITLE,
+        durationMinutes: SOURCE_LENGTH_MINUTES,
+        allDay: false,
+        color: 'green',
+        details: [],
+      },
+    ])
+    const main = await openTemplatesPage(page)
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(1)
+
+    const editButton = main.getByRole('button', { name: `Edit ${TEMPLATE_NAME}` })
+    const dialog = await openTemplateDialog(page, editButton, 'Edit template')
+    const owned = dialog.getByRole('button', { name: OWNED_GEAR })
+    await owned.click()
+    await expect(owned).toHaveAttribute('aria-pressed', 'true')
+    const typed = dialog.getByRole('textbox', { name: 'Gear needed' })
+    await typed.fill(MISSING_GEAR)
+    // A held Enter: the second press is the key's repeat, which must not save the dialog.
+    await page.keyboard.down('Enter')
+    await expect(typed).toHaveValue('')
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await expect(dialog.getByRole('status')).toHaveText(`Added ${MISSING_GEAR}`)
+    const added = dialog.getByRole('button', { name: MISSING_GEAR })
+    await expect(added).toHaveAttribute('aria-pressed', 'true')
+    for (const control of [added, owned, typed, dialog.getByRole('button', { name: 'Add gear' })]) {
+      await expectTapTarget(control)
+    }
+    await expectNoAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Save template' }).click()
+    await expect(dialog).toBeHidden()
+
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(2)
+    await expect
+      .poll(async () => (await templatesOf(me())).find(({ name }) => name === TEMPLATE_NAME)?.needs)
+      .toEqual([OWNED_GEAR, MISSING_GEAR])
+    await page.reload()
+    await expect(main.getByText(GEAR_MARKER, { exact: true })).toHaveCount(2)
+
+    await openSourceDay(page)
+    const menu = await openTemplateMenu(page, await openEditDialog(page))
+    const item = menu.getByRole('menuitem', { name: `${TEMPLATE_NAME} ${GEAR_MARKER}` })
+    await expect(item).toBeVisible()
+    await expect(item).toBeEnabled()
+    // A long name with no break in it wraps inside the item, marked or not.
+    for (const name of [`${UNBROKEN_NAME} ${GEAR_MARKER}`, UNBROKEN_PLAIN_NAME]) {
+      const long = menu.getByRole('menuitem', { name, exact: true })
+      await expect(long).toBeVisible()
+      const overflow = await long.evaluate((element) =>
+        Math.max(
+          ...[element, ...element.querySelectorAll('*')].map(
+            (node) => node.scrollWidth - node.clientWidth,
+          ),
+        ),
+      )
+      expect(overflow).toBeLessThanOrEqual(0)
+    }
+  })
+})
+
 for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
   test.describe(`at ${viewport.width}px`, () => {
     test.use({ viewport })
@@ -586,6 +691,8 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
       }) => {
         test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
         await seedSourceEvent()
+        // One item listed, another needed: both screens show the marker in the sweep.
+        await seedGear(me(), [{ name: OWNED_GEAR }])
         await seedTemplates(me(), [
           {
             name: TEMPLATE_NAME,
@@ -594,6 +701,7 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
             allDay: false,
             color: 'green',
             details: SOURCE_DETAILS,
+            needs: [MISSING_GEAR],
           },
         ])
         await setTheme(page, theme)

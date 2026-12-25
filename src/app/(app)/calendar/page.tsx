@@ -11,6 +11,7 @@ import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
 import { getKnownViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
+import { getMyGearNames } from '@/server/queries/gear'
 import { getSeriesForUser } from '@/server/queries/series'
 import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
@@ -18,6 +19,7 @@ import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { importedColors, importedTargets } from '@/server/google-import/links'
 import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
+import { ReconnectNotice } from '@/components/calendar/reconnect-notice'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { logger } from '@/lib/logger'
@@ -36,6 +38,7 @@ import { parseViewParam } from '@/lib/calendar-view'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
 import { buildSeriesLinks } from '@/lib/series-pattern-words'
+import { menuTemplates } from '@/lib/event-templates'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
@@ -48,6 +51,16 @@ const MINUTES_PER_HOUR = 60
  * that deadline. A literal, since Next reads it statically.
  */
 export const maxDuration = 60
+
+/** The names of the session user's gear. A failed read marks no template. */
+async function ownGearNames(): Promise<string[]> {
+  try {
+    return await getMyGearNames()
+  } catch (error) {
+    logger.error({ error }, 'calendar gear read failed')
+    return []
+  }
+}
 
 /**
  * The evening card is optional: a failed day read drops the card, never the page.
@@ -116,6 +129,11 @@ export default async function CalendarPage({
     ])
     return (
       <ViewTransition enter="reveal-enter" default="none">
+        {connection === 'reconnect_needed' && (
+          <div className="mx-auto w-full max-w-md">
+            <ReconnectNotice />
+          </div>
+        )}
         <FirstRun
           profile={firstRun}
           wakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
@@ -173,7 +191,7 @@ export default async function CalendarPage({
     await Promise.all([
       getUserEvents(),
       readPromptDay({ userId, timeZone }),
-      getMyTemplates(),
+      getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
       importedTargets(userId, now),
       importedColors(userId),
       getSeriesForUser(userId),
@@ -268,6 +286,7 @@ export default async function CalendarPage({
             note={promptDay.note}
           />
         )}
+        {connection === 'reconnect_needed' && <ReconnectNotice />}
         <CalendarClient
           view={view}
           date={date}
@@ -279,7 +298,7 @@ export default async function CalendarPage({
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
-          calendarConnected={connection === 'connected'}
+          calendarConnected={connection !== 'not_connected'}
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
           seriesInfo={seriesInfo}

@@ -26,10 +26,14 @@ const AUDITED_OUTSIDE_MAIN: Readonly<Record<string, string>> = {
   'src/app/(app)/layout.tsx':
     'collapsed sidebar rail header, inside the fixed shell root, not main',
   'src/components/splash/intro-splash.tsx': 'inside the fixed inset-0 splash cover',
+  'src/components/chat/chat-popup.tsx':
+    'the Expand note in the popup header, whose ChatPanel is fixed',
   'src/components/chat/chat-messages-panel.tsx':
     'inside the fixed chat popup, a sibling of the shell',
   'src/components/chat/chat-popup-skeleton.tsx':
     'the loading label, in the fixed chat popup where the messages panel goes',
+  'src/components/chat/chat-surface.tsx':
+    'the cut-off announcement: in the popup, whose ChatPanel is fixed, or in main on /chat, which is relative',
   'src/components/feedback/feedback-report-button.tsx':
     'a label span inside a button in the topbar',
   'src/components/cards/life-balance-view.tsx':

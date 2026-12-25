@@ -40,6 +40,8 @@ import type { DayVariant, SentDayVariant } from '@/lib/schemas/series-variants'
 import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
+import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
+import { editedPlansOf } from '@/lib/edited-plans'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 
 const DELETE_EVENT_TITLE = 'Delete this event?'
@@ -95,6 +97,41 @@ interface TitleField {
  */
 function changedTitle(title: string, shown: string): TitleField {
   return title === shown ? {} : { title }
+}
+
+/** The description, location and color a series dialog is seeded with when it opens. */
+interface SeriesText {
+  readonly description: string | null
+  readonly location: string | null
+  readonly color: string | null
+}
+
+/**
+ * As the dialog hands an untouched one back: trimmed, with an empty text and
+ * the default color as null. A stored "Home " would otherwise count as changed.
+ */
+function seriesText({ description, location, color }: SeriesActionsRow): SeriesText {
+  return {
+    description: description?.trim() || null,
+    location: location?.trim() || null,
+    color: color === 'default' ? null : color,
+  }
+}
+
+/**
+ * The description, location and color of a series save, each present only when
+ * the person changed it from the one the dialog showed, so one saved elsewhere
+ * since the dialog opened stands. A cleared one is sent as null.
+ */
+function changedText(values: EventFormValues, shown: SeriesText): Partial<SeriesText> {
+  const description = values.description ?? null
+  const location = values.location ?? null
+  const color = values.color ?? null
+  return {
+    ...(description === shown.description ? {} : { description }),
+    ...(location === shown.location ? {} : { location }),
+    ...(color === shown.color ? {} : { color }),
+  }
 }
 
 const TITLE_TOO_LONG = `A title can be up to ${MAX_TITLE_LENGTH} characters`
@@ -776,9 +813,12 @@ export function useSeriesActions({
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
   // The title as the dialog showed it: a save sends it only when it changed (#423).
   const [seededTitle, setSeededTitle] = useState(() => series.title)
+  // The description, location and color the same way.
+  const [seededText, setSeededText] = useState(() => seriesText(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
+  const editedPlans = useEditedPlansConfirm()
   // Asked each time either dialog opens; zero until the answer lands (#285).
   const keptFixedCount = useKeptFixedCount(
     series.id,
@@ -856,28 +896,47 @@ export function useSeriesActions({
     const dayVariants =
       values.dayVariants === undefined ? [] : changedDayVariants(values.dayVariants, seededVariants)
 
+    editedPlans.remember()
+    saveSeries({
+      id: series.id,
+      ...changedTitle(values.title, seededTitle),
+      ...changedText(values, seededText),
+      ...rule,
+      ...changedSharing(values, seededSharing),
+      // Present only when the dialog's list changed; absent leaves it stored.
+      ...changedDetails(values.details, seededDetails),
+      ...changedSeriesFlags(values, seededFlags, seededTarget),
+      ...reminderField(values),
+      // Present only when the switch changed: a switch-only save touches no occurrence.
+      ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
+      // The weekdays "Per day" changed alone: absent keeps the stored list.
+      ...(dayVariants.length > 0 ? { dayVariants } : {}),
+      ...variantsSharedChanged(dayVariants, seededVariants, seededDetails),
+    })
+  }
+
+  // A save that would remove sessions with an edited plan writes nothing and
+  // names them (#1152): the dialog stays open behind the question, and a yes
+  // sends the same save with their ids.
+  function saveSeries(
+    input: Readonly<Record<string, unknown>>,
+    replaceEditedPlans?: readonly string[],
+  ): void {
     startTransition(async () => {
-      const result = await updateSeries({
-        id: series.id,
-        ...changedTitle(values.title, seededTitle),
-        description: values.description ?? null,
-        location: values.location ?? null,
-        color: values.color ?? null,
-        ...rule,
-        ...changedSharing(values, seededSharing),
-        // Present only when the dialog's list changed; absent leaves it stored.
-        ...changedDetails(values.details, seededDetails),
-        ...changedSeriesFlags(values, seededFlags, seededTarget),
-        ...reminderField(values),
-        // Present only when the switch changed: a switch-only save touches no occurrence.
-        ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
-        // The weekdays "Per day" changed alone: absent keeps the stored list.
-        ...(dayVariants.length > 0 ? { dayVariants } : {}),
-        ...variantsSharedChanged(dayVariants, seededVariants, seededDetails),
-      }).catch(noticeOrThrow)
+      const sent = replaceEditedPlans ? { ...input, replaceEditedPlans } : input
+      const result = await updateSeries(sent).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
-        toast.error(seriesSaveRefusal(result.error))
+        const sessions = editedPlansOf(result)
+        if (sessions === null) toast.error(seriesSaveRefusal(result.error))
+        else
+          void editedPlans.confirm(sessions).then((ok) => {
+            if (ok)
+              saveSeries(
+                input,
+                sessions.map(({ id }) => id),
+              )
+          })
         return
       }
       setEditOpen(false)
@@ -921,10 +980,10 @@ export function useSeriesActions({
             title: seededTitle,
             ...seed,
             allDay: false,
-            color: series.color ?? undefined,
+            color: seededText.color ?? undefined,
             ...seededSharing,
-            location: series.location ?? undefined,
-            description: series.description ?? undefined,
+            location: seededText.location ?? undefined,
+            description: seededText.description ?? undefined,
             details: seededDetails,
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
@@ -932,6 +991,7 @@ export function useSeriesActions({
           }}
         />
       )}
+      {editedPlans.dialog}
       <ConfirmDeleteSeriesDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
@@ -955,6 +1015,7 @@ export function useSeriesActions({
       setSeededVariants(series.dayVariants)
       setSeededTarget(shownWeeklyTarget(series))
       setSeededTitle(series.title)
+      setSeededText(seriesText(series))
       setEditOpen(true)
     },
     openDelete: () => {

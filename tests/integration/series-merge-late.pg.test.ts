@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Undo of a series merge against a real Postgres (cybond-specs#57,
 // docs/agents/series-and-habits.md): the sessions the merged series made
@@ -39,6 +39,8 @@ const DURATION_MIN = 30
 const MS_PER_HOUR = 3_600_000
 const MS_PER_DAY = 24 * MS_PER_HOUR
 const WEEKS_MADE = 3
+/** Past every session a merge moved or made: a series is made 8 weeks ahead. */
+const WEEKS_PAST_MERGE = 9
 const DAYS_PER_WEEK = 7
 const BLOCK = '57b10c00-0000-4000-8000-000000000001'
 const SHOWN: Sharing = { visibility: 'public', locationVisible: true, descriptionVisible: true }
@@ -52,6 +54,10 @@ beforeEach(async () => {
   await db.delete(events).where(eq(events.userId, OWNER))
   await db.delete(seriesMerges).where(eq(seriesMerges.userId, OWNER))
   await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 async function rowsOf(seriesId: string): Promise<EventRow[]> {
@@ -72,6 +78,12 @@ async function behind(id: string): Promise<void> {
   const mark = new Date(Date.now() + WEEKS_MADE * DAYS_PER_WEEK * MS_PER_DAY)
   await db.delete(events).where(and(eq(events.seriesId, id), gt(events.startAt, mark)))
   await db.update(eventSeries).set({ generatedThrough: mark }).where(eq(eventSeries.id, id))
+}
+
+/** Moves the clock on some weeks, so what is made next goes past every mark. */
+function weeksOn(): void {
+  const later = Date.now() + WEEKS_MADE * DAYS_PER_WEEK * MS_PER_DAY
+  vi.useFakeTimers({ toFake: ['Date'], now: later })
 }
 
 /** A weekly series on one weekday, generated only a few weeks ahead. */
@@ -302,11 +314,17 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     ['time', 'startMinutes', [START_MINUTES + 60, START_MINUTES]],
     ['length', 'durationMin', [DURATION_MIN + 15, DURATION_MIN]],
   ] as const)(
-    'holds the day of one made again when the merged series’ %s changed and changed back',
+    'holds the day of one made again when the merged series’ %s changed and changed back, the merge’s own sessions past',
     async (_name, field, values) => {
       const push = await seed('Push', MONDAY, SHOWN, [block(true)])
       const m = await mergePair(push, await seed('Pull', TUESDAY))
-      const [closed, unshared, noPlace, next] = m.latePush
+      // Before then, sessions made again close Undo (series-merge-rebuild.pg.test.ts).
+      const later = Date.now() + WEEKS_PAST_MERGE * DAYS_PER_WEEK * MS_PER_DAY
+      vi.useFakeTimers({ toFake: ['Date'], now: later })
+      await generateEvents(OWNER)
+      const [closed, unshared, noPlace, next] = (await rowsOf(m.target)).filter(
+        (row) => row.title === 'Push' && row.startAt!.getTime() > later,
+      )
       await edit(closed!, { visibility: 'private' })
       await edit(unshared!, { details: [block(false)], detailsSharedChanged: [BLOCK] })
       await edit(noPlace!, { locationVisible: false })
@@ -417,12 +435,12 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
 
   it('holds the day of one a later visit made', async () => {
     const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
-    await behind(m.target)
+    const merged = new Set((await rowsOf(m.target)).map((event) => event.id))
+    weeksOn()
     await generateEvents(OWNER)
-    const [row, next] = (await rowsOf(m.target)).filter((event) =>
-      m.latePush.some((made) => made.startAt!.getTime() === event.startAt!.getTime()),
+    const [row, next] = (await rowsOf(m.target)).filter(
+      (event) => event.title === 'Push' && !merged.has(event.id),
     )
-    expect(m.latePush.map((made) => made.id)).not.toContain(row!.id)
     await edit(row!, { visibility: 'private' })
 
     await undone(m)
@@ -457,7 +475,7 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     })
     if (!('data' in first)) throw new Error(JSON.stringify(first))
     const { seriesId, mergeId } = first.data
-    await behind(seriesId)
+    weeksOn()
     const [push] = (await db.select().from(seriesMerges).where(eq(seriesMerges.id, mergeId)))[0]!
       .sources
     const legs = await seed('Legs', WEDNESDAY)
@@ -481,10 +499,12 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     // The merged series is already private, so the edit makes this day no stricter than it.
     const pull = await seed('Pull', TUESDAY, { ...SHOWN, visibility: 'private' })
     const first = await mergePair(await seed('Push', MONDAY), pull)
-    await behind(first.target)
+    weeksOn()
     const m = await mergePair(first.target, await seed('Legs', WEDNESDAY))
     const [row, next] = m.latePush
     await edit(row!, values)
+    // The clock stands still once moved: an Undo is never at the instant of its merge.
+    vi.advanceTimersByTime(MS_PER_HOUR)
 
     await undone(m)
     expect((await sessionAt(first.target, row!)).visibility).toBe('private')

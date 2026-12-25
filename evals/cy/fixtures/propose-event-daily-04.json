@@ -1,0 +1,44 @@
+{
+  "id": "propose-event-daily-04",
+  "notes": "Monday 2031-09-08 09:15 local (EDT, UTC-4): tomorrow is 2031-09-09. The user says it is only a block of time, and a set number of days is no weekly habit, so it is an event: system-prompt.ts §'a set number of days (at most 52) goes to' (proposeEvent). system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Starting tomorrow, just block time on my calendar for 'Greenhouse watering', daily 18:10 to 18:35 for 12 days. It's not a habit.",
+  "context": {
+    "now": "2031-09-08T13:15:00.000Z",
+    "timeZone": "America/New_York",
+    "credits": 310,
+    "events": [
+      {
+        "id": "3b8e4a57-60c1-4d2f-9a35-7e1f0c6d9b21",
+        "title": "Seed order call",
+        "startAt": "2031-09-10T14:00:00.000Z"
+      },
+      {
+        "id": "a94d1f06-2c7b-4e83-b6d0-58f3e2917c4a",
+        "title": "Neighbour's barbecue",
+        "startAt": "2031-09-13T20:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          { "path": "title", "contains": "Greenhouse watering" },
+          { "path": "date", "localDate": "2031-09-09" },
+          { "path": "start", "localTime": "18:10" },
+          { "path": "start", "until": "end", "durationMinutes": 25 },
+          { "path": "recurrence", "equals": "daily" },
+          { "path": "recurrenceCount", "equals": 12 }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeAction"]
+  }
+}

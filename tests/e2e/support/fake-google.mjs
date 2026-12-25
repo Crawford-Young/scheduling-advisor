@@ -8,10 +8,14 @@
 //                                              its colour (#674)
 //   GET  /calendar/v3/calendars/:id/events     the Team calendar's one-offs;
 //                                              with a syncToken, no changes
+//   GET  /authorize                            agrees at once: back to redirect_uri;
+//                                              with the "ask" cookie, a page to agree on
+//   POST /token                                code (PKCE checked) and refresh
 //   POST /revoke                               200 (disconnect, account delete);
 //                                              500 for FAKE_GOOGLE_REFUSED_TOKEN
 //   GET  /                                     200 (Playwright's readiness probe)
 // Anything else is a 404, so a new call the app makes fails loudly.
+import { createHash, randomUUID } from 'node:crypto'
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 
@@ -50,6 +54,15 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const SYNC_TOKEN = 'e2e-sync-token'
 
+/** The browser cookie naming the Google account that is signed in, as Google's own does. */
+export const FAKE_GOOGLE_ACCOUNT_COOKIE = 'fake-google-account'
+/** Google refuses this refresh token: the person took Cybond's access away. */
+export const FAKE_GOOGLE_REVOKED_TOKEN = 'e2e-revoked-refresh-token'
+/** Set to anything, the consent page waits for its "Allow" link to be pressed. */
+export const FAKE_GOOGLE_ASK_COOKIE = 'fake-google-ask'
+const DEFAULT_ACCOUNT = 'e2e-google-account'
+const TOKEN_SECONDS = 3600
+
 const CALENDAR_LIST = [
   { ...FAKE_GOOGLE_PRIMARY, accessRole: 'owner', primary: true, timeZone: 'UTC' },
   { ...FAKE_GOOGLE_TEAM, accessRole: 'writer', timeZone: 'UTC' },
@@ -80,20 +93,90 @@ function json(res, status, body) {
   res.end(JSON.stringify(body))
 }
 
-const EVENTS_PATH = /^\/calendar\/v3\/calendars\/([^/]+)\/events$/
-
-/** Answers a revoke, whose token is in the form body. */
-async function revoke(req, res) {
-  let body = ''
-  for await (const chunk of req) body += chunk
-  const refused = new URLSearchParams(body).get('token') === FAKE_GOOGLE_REFUSED_TOKEN
-  return refused ? json(res, 500, { error: 'server_error' }) : json(res, 200, {})
+async function bodyOf(req) {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  return Buffer.concat(chunks).toString()
 }
 
-function handle(req, res) {
+/** Codes handed out and not yet spent, each with what its consent asked for. */
+const codes = new Map()
+
+function authorize(req, res, params) {
+  const cookie = new RegExp(`${FAKE_GOOGLE_ACCOUNT_COOKIE}=([^;]+)`).exec(req.headers.cookie ?? '')
+  const code = randomUUID()
+  codes.set(code, {
+    account: cookie?.[1] ?? DEFAULT_ACCOUNT,
+    challenge: params.get('code_challenge'),
+    clientId: params.get('client_id'),
+    nonce: params.get('nonce'),
+    redirectUri: params.get('redirect_uri'),
+    scope: params.get('scope'),
+  })
+  const back = new URL(params.get('redirect_uri'))
+  back.search = new URLSearchParams({ code, state: params.get('state') }).toString()
+  if (req.headers.cookie?.includes(`${FAKE_GOOGLE_ASK_COOKIE}=`)) {
+    const href = back.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+    res.writeHead(200, { 'content-type': 'text/html' })
+    return res.end(`<!doctype html><title>Fake Google</title><a href="${href}">Allow</a>`)
+  }
+  res.writeHead(302, { location: back.href })
+  res.end()
+}
+
+const segment = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+
+function token(res, form) {
+  const answer = {
+    token_type: 'Bearer',
+    access_token: `access-${randomUUID()}`,
+    expires_in: TOKEN_SECONDS,
+  }
+  if (form.get('grant_type') === 'refresh_token') {
+    return form.get('refresh_token') === FAKE_GOOGLE_REVOKED_TOKEN
+      ? json(res, 400, { error: 'invalid_grant' })
+      : json(res, 200, answer)
+  }
+  const held = codes.get(form.get('code'))
+  codes.delete(form.get('code'))
+  const challenge = createHash('sha256')
+    .update(form.get('code_verifier') ?? '')
+    .digest('base64url')
+  if (held?.challenge !== challenge || held.redirectUri !== form.get('redirect_uri')) {
+    return json(res, 400, { error: 'invalid_grant' })
+  }
+  const claims = {
+    aud: held.clientId,
+    iss: 'https://accounts.google.com',
+    exp: Math.floor(Date.now() / 1000) + TOKEN_SECONDS,
+    nonce: held.nonce,
+    sub: held.account,
+  }
+  return json(res, 200, {
+    ...answer,
+    refresh_token: `refresh-${randomUUID()}`,
+    scope: held.scope,
+    id_token: `${segment({ alg: 'RS256' })}.${segment(claims)}.unsigned`,
+  })
+}
+
+const EVENTS_PATH = /^\/calendar\/v3\/calendars\/([^/]+)\/events$/
+
+async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   if (req.method === 'GET' && url.pathname === '/') return json(res, 200, { ok: true })
-  if (req.method === 'POST' && url.pathname === '/revoke') return revoke(req, res)
+  if (req.method === 'GET' && url.pathname === '/authorize') {
+    return authorize(req, res, url.searchParams)
+  }
+  if (req.method === 'POST' && url.pathname === '/token') {
+    return token(res, new URLSearchParams(await bodyOf(req)))
+  }
+  if (req.method === 'POST' && url.pathname === '/revoke') {
+    const token = new URLSearchParams(await bodyOf(req)).get('token')
+    return token === FAKE_GOOGLE_REFUSED_TOKEN
+      ? json(res, 500, { error: 'server_error' })
+      : json(res, 200, {})
+  }
   if (req.method === 'GET' && url.pathname === '/calendar/v3/users/me/calendarList') {
     return json(res, 200, { kind: 'calendar#calendarList', items: CALENDAR_LIST })
   }

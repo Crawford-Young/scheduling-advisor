@@ -42,14 +42,6 @@ export function hasImportScopes(scope: string | null | undefined): boolean {
   return GOOGLE_IMPORT_SCOPES.every((s) => present.has(s))
 }
 
-/**
- * True when any calendar permission was ever granted, whether or not it still
- * works here: every one of them starts with the broad `auth/calendar`.
- */
-export function hasAnyCalendarScope(scope: string | null | undefined): boolean {
-  return tokens(scope).some((s) => s.startsWith('https://www.googleapis.com/auth/calendar'))
-}
-
 export function stripCalendarScopes(scope: string | null): string {
   const calendar = new Set([
     ...GOOGLE_CALENDAR_SCOPES,

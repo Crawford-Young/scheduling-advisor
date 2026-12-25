@@ -36,6 +36,8 @@ import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calen
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useSeriesScope } from '@/components/calendar/series-scope'
+import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
+import { editedPlansOf } from '@/lib/edited-plans'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -84,7 +86,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
-import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
@@ -142,6 +144,9 @@ function fitsOneWeekday(edit: SeriesScopeEdit, row: AppCalendarEvent, zone: stri
 }
 
 // ─── Types ───────────────────────────────────────────────────────────────────
+
+/** The stored time an edit dialog opened over, in the form's own field names. */
+type OpeningTime = Pick<EventFormValues, 'startAt' | 'endAt' | 'allDay'>
 
 interface AppCalendarEvent {
   readonly id: string
@@ -289,7 +294,7 @@ interface CalendarClientProps {
    * dialog here.
    */
   readonly shareDetailsByDefault?: boolean
-  /** Google Calendar is already connected, so the empty cue suggests no connect. */
+  /** Google Calendar is connected, or was and needs a reconnect: the empty cue suggests no connect. */
   readonly calendarConnected?: boolean
   /**
    * Event id → one-line session-plan summary, for events whose own or series
@@ -309,7 +314,7 @@ interface CalendarClientProps {
    */
   readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /**
    * The `saveEventAsTemplate` server action, handed down by the page (never
    * imported here). Bound to the edited event's id; omitted, the edit dialog
@@ -482,6 +487,9 @@ export function CalendarClient({
   // `fixed: false` never lifts updateEvent's fixed guard on an event fixed since
   // then (#945), and sharing saved elsewhere since then stands.
   const [editSeed, setEditSeed] = useState<EditSeed>(() => openingSeed(undefined))
+  // The stored row's time as the edit dialog opened, which can differ from the
+  // one it shows: the popover's own Save may have moved that one already.
+  const [editStoredTime, setEditStoredTime] = useState<OpeningTime | null>(null)
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
   const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
@@ -531,6 +539,7 @@ export function CalendarClient({
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
   const seriesScope = useSeriesScope()
+  const editedPlans = useEditedPlansConfirm()
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
@@ -624,6 +633,16 @@ export function CalendarClient({
     }
   }
 
+  // A row not stored here yet has no stored time: the dialog's own stands in.
+  function openingTime(persisted: AppCalendarEvent | undefined): OpeningTime | null {
+    if (persisted === undefined) return null
+    return {
+      startAt: persisted.start,
+      endAt: persisted.end,
+      allDay: persisted.allDay ?? false,
+    }
+  }
+
   // The library popover's Edit action fires onEventEdit; the app opens its own
   // EventFormDialog seeded from the event. An event carrying `recurrenceDays`
   // is the library's Shift-press "recurrence select" (cybond-specs#26), which
@@ -639,6 +658,7 @@ export function CalendarClient({
     const stored = events.find((e) => e.id === libEvent.id)
     const seed = openingSeed(stored)
     setEditSeed(seed)
+    setEditStoredTime(openingTime(stored))
     setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored, seed))
     setEditDraft(null)
     setEditTarget(libEvent)
@@ -695,21 +715,33 @@ export function CalendarClient({
 
   // "Every <Weekday>" (cybond-specs#46): the edited occurrence and its series'
   // upcoming ones on that weekday in ONE updateSeriesDay call, which also
-  // writes the weekday's own title or time. Ends in refreshAndResync() too.
+  // writes the weekday's own title or time. Ends in refreshAndResync() too. One
+  // that would remove sessions with an edited plan writes nothing and names
+  // them (#1152): a yes sends it again with their ids, a no opens the form it
+  // came from over what was typed.
   function saveSeriesDay(
     input: Readonly<Record<string, unknown>>,
     failure: string,
     keepDraft?: () => void,
+    replaceEditedPlans?: readonly string[],
   ): void {
     persist(
-      () => updateSeriesDay(input),
+      () => updateSeriesDay(replaceEditedPlans ? { ...input, replaceEditedPlans } : input),
       (result) => {
-        if ('error' in result) {
-          const { error } = result
+        if (!('error' in result)) return
+        const { error } = result
+        const sessions = editedPlansOf(result)
+        if (sessions === null) {
           toast.error(
             typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error) ? error : failure,
           )
+          return
         }
+        void editedPlans.confirm(sessions).then((ok) => {
+          const ids = sessions.map(({ id }) => id)
+          if (ok) saveSeriesDay(input, failure, keepDraft, ids)
+          else keepDraft?.()
+        })
       },
       keepDraft,
     )
@@ -758,6 +790,7 @@ export function CalendarClient({
       // Its own opening again, whatever dialog has opened since: what the person
       // changed is still a change on the next try.
       setEditSeed(seed)
+      setEditStoredTime(openingTime(persisted))
       setEditDraft(values)
       setEditOpenedUnsaved(true)
       setEditTarget(target)
@@ -784,6 +817,8 @@ export function CalendarClient({
       details: persisted.details ?? [],
     }
     const loosens = loosensSharing(sharing, seriesEdit.fields)
+    // The question a refused save may ask hands focus back here.
+    editedPlans.remember()
     void seriesScope
       .ask({ title: target.title, action: 'edit', weekday, loosens })
       .then((scope) => {
@@ -947,6 +982,8 @@ export function CalendarClient({
     const weekday = variantWeekday(persisted.id, persisted.start, (zone) =>
       dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
     )
+    // The question a refused save may ask hands focus back here.
+    editedPlans.remember()
     void seriesScope.ask({ title: persisted.title, action: 'move', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one') saveMoves()
@@ -1354,11 +1391,13 @@ export function CalendarClient({
       ? undefined
       : (name: string): Promise<SaveTemplateResult> =>
           saveEventAsTemplate({ eventId: editedEvent.id, name })
+  const editOpening =
+    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
   // What the edit dialog compares with: the stored event and what the dialog
   // opened with, even under a kept draft (#49), so a resubmitted draft still
-  // sends its details and Fixed.
-  const editBaseline =
-    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeed)
+  // sends its details and Fixed. The time is the stored one, so the dialog holds
+  // a move made in the popover to its rules.
+  const editBaseline = editOpening && { ...editOpening, ...editStoredTime }
 
   return (
     <>
@@ -1423,7 +1462,7 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={{ ...editBaseline, ...editDraft }}
+          initialValues={{ ...editOpening, ...editDraft }}
           baselineValues={editBaseline}
           openedUnsaved={editOpenedUnsaved}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
@@ -1481,6 +1520,7 @@ export function CalendarClient({
 
       {fixed.dialog}
       {seriesScope.dialog}
+      {editedPlans.dialog}
     </>
   )
 }

@@ -1,23 +1,25 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { readGoogleToken, revokeGoogleGrant, findAccounts } = vi.hoisted(() => ({
-  readGoogleToken: vi.fn(),
-  revokeGoogleGrant: vi.fn(),
-  findAccounts: vi.fn(),
+const { endStoredGrant, readGoogleGrants } = vi.hoisted(() => ({
+  endStoredGrant: vi.fn(),
+  readGoogleGrants: vi.fn(),
 }))
-vi.mock('@/server/google-revoke', () => ({ readGoogleToken, revokeGoogleGrant }))
-vi.mock('@/db', () => ({ db: { query: { accounts: { findMany: findAccounts } } } }))
+vi.mock('@/server/connections/google-revoke', () => ({ endStoredGrant }))
+vi.mock('@/server/connections/store', () => ({ readGoogleGrants }))
+const { error, warn } = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { error, warn } }))
 
-import { CALENDAR_CONNECT_SCOPE, LEGACY_CALENDAR_SCOPES } from '@/lib/google-calendar-scopes'
-import { GOOGLE_REVOKE_TIMEOUT_MS, prepareGoogleRevoke } from '@/server/account-delete/google'
+const { after } = vi.hoisted(() => ({ after: vi.fn() }))
+vi.mock('next/server', () => ({ after }))
+
+import { GOOGLE_REVOKE_LIMIT_MS, prepareGoogleRevoke } from '@/server/account-delete/google'
 
 const USER = 'user-1'
-const LIMIT = { timeoutMs: GOOGLE_REVOKE_TIMEOUT_MS }
 const NOTICE =
-  "Cybond no longer has your calendar. To remove it at Google too, open your Google Account's third-party access."
-const SIGN_IN_ONLY = { refresh_token: null, access_token: 'access', scope: 'openid email profile' }
-const CALENDAR = { refresh_token: 'refresh', access_token: 'access', scope: CALENDAR_CONNECT_SCOPE }
+  "Google may still list Cybond. To remove it, open your Google Account's third-party access."
+const CALENDAR = { providerAccountId: 'google-1', tokens: [{ token: 'stored-1' }] }
+const SIGN_IN_ONLY = { providerAccountId: 'google-2', tokens: [{ token: 'stored-2' }] }
 
 /** Both halves in a row, as around the deletion. */
 async function endGoogleAccess(): Promise<string | undefined> {
@@ -26,87 +28,107 @@ async function endGoogleAccess(): Promise<string | undefined> {
 }
 
 beforeEach(() => {
-  readGoogleToken.mockReset().mockImplementation((_, stored: string) => `plain-${stored}`)
-  revokeGoogleGrant.mockReset().mockResolvedValue(true)
-  findAccounts.mockReset().mockResolvedValue([CALENDAR])
+  after.mockReset()
+  error.mockReset()
+  endStoredGrant.mockReset().mockResolvedValue('ended')
+  readGoogleGrants.mockReset().mockResolvedValue([CALENDAR])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('prepareGoogleRevoke', () => {
-  it('reads and decrypts first, and sends Google nothing until it is told to', async () => {
+  it('reads first, and ends nothing until it is told to', async () => {
     const revoke = await prepareGoogleRevoke(USER)
-    expect(readGoogleToken).toHaveBeenCalledExactlyOnceWith(USER, 'refresh')
-    expect(revokeGoogleGrant).not.toHaveBeenCalled()
-    findAccounts.mockRejectedValue(new Error('the rows are gone'))
+    expect(readGoogleGrants).toHaveBeenCalledExactlyOnceWith(USER)
+    expect(endStoredGrant).not.toHaveBeenCalled()
+    readGoogleGrants.mockRejectedValue(new Error('the rows are gone'))
     await expect(revoke()).resolves.toBeUndefined()
-    expect(readGoogleToken).toHaveBeenCalledOnce()
-    expect(revokeGoogleGrant).toHaveBeenCalledOnce()
+    expect(endStoredGrant).toHaveBeenCalledExactlyOnceWith(USER, CALENDAR)
   })
 
-  it('treats a token that cannot be decrypted as a failed revoke', async () => {
-    readGoogleToken.mockReturnValue(null)
+  it('tells the person when Google may still have it', async () => {
+    endStoredGrant.mockResolvedValue('left')
     await expect(endGoogleAccess()).resolves.toBe(NOTICE)
-    findAccounts.mockResolvedValue([SIGN_IN_ONLY])
+  })
+
+  it('says nothing when someone else uses that Google account', async () => {
+    endStoredGrant.mockResolvedValue('in-use')
     await expect(endGoogleAccess()).resolves.toBeUndefined()
-    expect(revokeGoogleGrant).not.toHaveBeenCalled()
   })
 
   it('gives the notice, and does not throw, when the revoke throws', async () => {
-    revokeGoogleGrant.mockRejectedValue(new Error('unexpected'))
+    readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
+    endStoredGrant.mockRejectedValueOnce(new TypeError('bad token stored-1'))
     await expect(endGoogleAccess()).resolves.toBe(NOTICE)
+    expect(endStoredGrant).toHaveBeenCalledTimes(2)
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER, errorName: 'TypeError' },
+      expect.any(String),
+    )
   })
 
-  it('revokes with the refresh token and has nothing to say when Google agrees', async () => {
-    await expect(endGoogleAccess()).resolves.toBeUndefined()
-    expect(revokeGoogleGrant).toHaveBeenCalledExactlyOnceWith(USER, 'plain-refresh', LIMIT)
+  describe('when Google takes too long', () => {
+    // Billing may have used half of the page's 60 s before this.
+    async function outlastTheLimit(): Promise<(end: 'ended') => void> {
+      vi.useFakeTimers()
+      readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
+      let finish: (end: 'ended') => void = () => undefined
+      endStoredGrant.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+      )
+      const ending = endGoogleAccess()
+      await vi.advanceTimersByTimeAsync(GOOGLE_REVOKE_LIMIT_MS)
+      await expect(ending).resolves.toBe(NOTICE)
+      return finish
+    }
+
+    it('gives up in time, and says it may be left', async () => {
+      await outlastTheLimit()
+      expect(warn).toHaveBeenCalledOnce()
+    })
+
+    it('hands over what is still running, so it can finish after the answer', async () => {
+      const finish = await outlastTheLimit()
+      expect(after).toHaveBeenCalledOnce()
+      const [handedOver] = after.mock.calls[0] as [Promise<unknown>]
+      finish('ended')
+      await expect(handedOver).resolves.toEqual(['ended', 'ended'])
+    })
+
+    it('still answers where nothing can be handed over', async () => {
+      after.mockImplementation(() => {
+        throw new Error('outside a request scope')
+      })
+      await outlastTheLimit()
+      expect(warn).toHaveBeenCalledTimes(2)
+    })
   })
 
-  it('takes the access token only when there is no refresh token', async () => {
-    findAccounts.mockResolvedValue([{ ...CALENDAR, refresh_token: null }])
+  it('hands nothing over when Google answers in time', async () => {
     await endGoogleAccess()
-    expect(revokeGoogleGrant).toHaveBeenCalledExactlyOnceWith(USER, 'plain-access', LIMIT)
+    expect(after).not.toHaveBeenCalled()
   })
 
-  it('tells a person with a linked calendar when Google did not confirm it', async () => {
-    revokeGoogleGrant.mockResolvedValue(false)
-    await expect(endGoogleAccess()).resolves.toBe(NOTICE)
+  it('asks nothing and says nothing with no grant', async () => {
+    readGoogleGrants.mockResolvedValue([])
+    await expect(endGoogleAccess()).resolves.toBeUndefined()
+    expect(endStoredGrant).not.toHaveBeenCalled()
   })
-
-  it.each([...LEGACY_CALENDAR_SCOPES, 'https://www.googleapis.com/auth/calendar'])(
-    'counts an earlier connection with %s as a linked calendar',
-    async (scope) => {
-      findAccounts.mockResolvedValue([{ ...CALENDAR, scope: `openid ${scope}` }])
-      revokeGoogleGrant.mockResolvedValue(false)
-      await expect(endGoogleAccess()).resolves.toBe(NOTICE)
-    },
-  )
-
-  it.each(['openid email profile', null])(
-    'revokes a sign-in without a calendar (scope %s), and never names one',
-    async (scope) => {
-      findAccounts.mockResolvedValue([{ ...SIGN_IN_ONLY, scope }])
-      revokeGoogleGrant.mockResolvedValue(false)
-      await expect(endGoogleAccess()).resolves.toBeUndefined()
-      expect(revokeGoogleGrant).toHaveBeenCalledExactlyOnceWith(USER, 'plain-access', LIMIT)
-    },
-  )
 
   it.each([
-    ['no Google account', []],
-    ['no stored token', [{ ...CALENDAR, refresh_token: null, access_token: null }]],
-  ])('asks nothing and says nothing with %s', async (_, rows) => {
-    findAccounts.mockResolvedValue(rows)
-    revokeGoogleGrant.mockResolvedValue(false)
-    await expect(endGoogleAccess()).resolves.toBeUndefined()
-    expect(revokeGoogleGrant).not.toHaveBeenCalled()
-  })
-
-  it('asks for every Google account of the person, and speaks when one failed', async () => {
-    findAccounts.mockResolvedValue([CALENDAR, { ...CALENDAR, refresh_token: 'other' }])
-    revokeGoogleGrant.mockResolvedValueOnce(false)
+    ['the calendar', ['left', 'ended']],
+    ['a plain sign-in', ['ended', 'left']],
+  ])('ends every grant of the person, and speaks when %s was left', async (_case, ends) => {
+    readGoogleGrants.mockResolvedValue([CALENDAR, SIGN_IN_ONLY])
+    for (const end of ends) endStoredGrant.mockResolvedValueOnce(end)
     await expect(endGoogleAccess()).resolves.toBe(NOTICE)
-    expect(revokeGoogleGrant.mock.calls).toEqual([
-      [USER, 'plain-refresh', LIMIT],
-      [USER, 'plain-other', LIMIT],
+    expect(endStoredGrant.mock.calls).toEqual([
+      [USER, CALENDAR],
+      [USER, SIGN_IN_ONLY],
     ])
   })
 })

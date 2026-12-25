@@ -2,7 +2,7 @@ import 'server-only'
 import type Stripe from 'stripe'
 import { stripe } from '@/lib/stripe'
 
-// A plain module (never 'use server'): what a renewal invoice billed.
+// A plain module (never 'use server'): what an invoice billed.
 
 // The webhook endpoint's API version decides the payload shape. Before `parent`
 // and `pricing`, a line carried its type, its proration flag and its price itself.
@@ -31,6 +31,15 @@ async function allLines(invoice: Stripe.Invoice): Promise<readonly InvoiceLine[]
     lines.push(line)
   }
   return lines
+}
+
+/** The invoice's subscription: under `parent` since API version basil, at the top level before. */
+export function invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefined {
+  const ref =
+    invoice.parent?.subscription_details?.subscription ??
+    (invoice as { subscription?: string | null }).subscription
+  if (!ref) return undefined
+  return typeof ref === 'string' ? ref : ref.id
 }
 
 /**

@@ -422,6 +422,29 @@ describe('updateSeriesFor: the series’ own new title fills its upcoming rows (
     expect(await rowById(past)).toEqual(pastBefore)
     expect(await rowById(completed)).toEqual(completedBefore)
   })
+
+  it('gives them a new description too, a Monday with its own and a checked-in row aside', async () => {
+    const seriesId = await seedSeries()
+    const [edited] = await upcomingOn(seriesId, MONDAY)
+    await updateSeriesDayFor(OWNER, { eventId: edited!.id, description: 'Squats' })
+    const [checked, ...others] = await upcomingOn(seriesId, WEDNESDAY)
+    await checkIn(seriesId, checked!)
+
+    const result = await updateSeriesFor(OWNER, { id: seriesId, description: 'Bring chalk' })
+
+    expect(result).toHaveProperty('data')
+    const mondays = (await upcomingOn(seriesId, MONDAY)).map((row) => row.id)
+    const described = await db
+      .select({ id: events.id, description: events.description })
+      .from(events)
+      .where(eq(events.seriesId, seriesId))
+    const idsWith = (description: string | null): string[] =>
+      described.filter((row) => row.description === description).map((row) => row.id)
+    expect(others.length).toBeGreaterThan(0)
+    expect(idsWith('Bring chalk').sort()).toEqual(others.map((row) => row.id).sort())
+    expect(idsWith('Squats').sort()).toEqual(mondays.sort())
+    expect(idsWith(null)).toEqual([checked!.id])
+  })
 })
 
 /** `row`'s time moved an hour on, as the edit sends it. */
@@ -646,6 +669,35 @@ describe('updateSeriesDayFor: the edited row always moves (cybond-specs#46)', ()
     expect(moved?.title).toBe('Legs')
     const mondays = await upcomingOn(seriesId, MONDAY)
     expect(mondays.length).toBeGreaterThan(0)
+    expect(mondays.every((row) => hourOf(row.startAt) === MOVED_HOUR)).toBe(true)
+  })
+})
+
+// #888: an end in the middle of a day can leave a row past it on a weekday the
+// scoped DELETE does not name; the rebuild takes it, as a whole one would.
+describe('updateSeriesDayFor: a scoped rebuild leaves no row past the series’ end (#888)', () => {
+  it('a Monday time edit deletes the Wednesday past the end and keeps the ones before it', async () => {
+    const seriesId = await seedSeries()
+    const [edited] = await upcomingOn(seriesId, MONDAY)
+    const wednesdays = await upcomingOn(seriesId, WEDNESDAY)
+    const past = wednesdays[2]!
+    const until = new Date(past.startAt.getTime() - MS_PER_HOUR)
+    await db
+      .delete(events)
+      .where(and(eq(events.seriesId, seriesId), gt(events.startAt, past.startAt)))
+    await db.update(eventSeries).set({ until }).where(eq(eventSeries.id, seriesId))
+
+    const result = await updateSeriesDayFor(OWNER, {
+      eventId: edited!.id,
+      ...movedTimes(edited!),
+    })
+
+    expect(result).toHaveProperty('data')
+    expect((await upcomingOn(seriesId, WEDNESDAY)).map((row) => row.id)).toEqual(
+      wednesdays.slice(0, 2).map((row) => row.id),
+    )
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.length).toBeGreaterThan(1)
     expect(mondays.every((row) => hourOf(row.startAt) === MOVED_HOUR)).toBe(true)
   })
 })

@@ -9,6 +9,7 @@ import {
   accounts,
   calendarPrefs,
   checkIns,
+  connections,
   conversations,
   dayRatings,
   eventSeries,
@@ -39,7 +40,9 @@ import {
   users,
   verificationTokens,
 } from '@/db/schema'
+import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { encryptToken } from '@/lib/token-crypto'
 
 const DAY = '2026-12-01'
 const TARGET_DAY = '2027-12-01'
@@ -94,6 +97,14 @@ async function seedAccount(person: PersonSeed): Promise<void> {
     providerAccountId: `google-${person.id}`,
     refresh_token: `refresh-${person.id}`,
     access_token: `access-${person.id}`,
+  })
+  // Another Google account than the one they sign in with.
+  await db.insert(connections).values({
+    userId: person.id,
+    provider: 'google',
+    providerAccountId: `calendar-${person.id}`,
+    refreshToken: encryptToken(`calendar-refresh-${person.id}`),
+    scopes: CALENDAR_CONNECT_SCOPE,
   })
   await db
     .insert(sessions)

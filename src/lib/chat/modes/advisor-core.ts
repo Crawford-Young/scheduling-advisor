@@ -20,11 +20,12 @@ export const ADVISOR_MAX_STEPS = 5
 // updateEvent/deleteEvent for the [CONFIRM] line an older action card sends: they
 // write only when the request's latest user turn is that line, and refuse
 // otherwise (tools.ts, `ChatToolTurn`); a proposeAction card makes its own change
-// (cybond-specs#52). They stay listed so the cached tools never change. There is no
-// habit create tool: habits arrive through proposeEvent (habits slice 8).
+// (cybond-specs#52). They stay listed so the cached tools never change. No tool
+// creates a habit: proposeHabit writes nothing, and its card creates the series.
 // getGoals is read-only and session-bound (cybond-specs#39 slice 4);
 // proposeMeasureEntry writes nothing: its card logs the entry on the person's confirm.
 // getTemplates is read-only and session-bound too (cybond-specs#45).
+// getGear is not in this list: `toolNamesFor` adds it for a person who lists gear.
 export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'getWeekSchedule',
   'getHabits',
@@ -36,7 +37,22 @@ export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'proposeAction',
   'proposeChanges',
   'proposeEvent',
+  'proposeHabit',
   'proposeMeasureEntry',
   'updateEvent',
   'deleteEvent',
 ] as const
+
+/**
+ * The tools one request offers: the mode's own, and getGear for a person who
+ * lists gear. It goes last and its definition is fixed text, so the cached
+ * prefix holds from turn to turn; it changes only when a person's list gains
+ * its first item or loses its last (or a read fails). Without gear the list is
+ * the mode's own, unchanged.
+ */
+export function toolNamesFor(
+  modeToolNames: readonly ChatToolName[],
+  gear: string | null,
+): readonly ChatToolName[] {
+  return gear === null ? modeToolNames : [...modeToolNames, 'getGear']
+}

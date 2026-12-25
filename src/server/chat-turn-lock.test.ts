@@ -7,9 +7,12 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 
 import { redis } from '@/lib/redis'
 import { logger } from '@/lib/logger'
-import { CHAT_ROUTE_MAX_DURATION_S, REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import {
+  CHAT_ROUTE_MAX_DURATION_S,
   CHAT_TURN_LOCK_TTL_MS,
+  REPLY_PENDING_WINDOW_MS,
+} from '@/lib/chat/reply-pending'
+import {
   acquireChatTurnLock,
   clearChatTurnLock,
   getChatTurnInFlight,

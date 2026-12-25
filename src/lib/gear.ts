@@ -100,6 +100,20 @@ export function gearKey(name: string): string {
   return name.toLowerCase()
 }
 
+/**
+ * The gear names in `needs` that the person's gear keys do not cover: empty when
+ * nothing is needed. `needs` are already clean names (as `normaliseGearName`
+ * writes them) and `gearKeys` are stored keys, so a name matches whole, by
+ * `gearKey`.
+ */
+export function unmetNeeds(
+  needs: readonly string[] | undefined,
+  gearKeys: readonly string[],
+): string[] {
+  const owned = new Set(gearKeys)
+  return (needs ?? []).filter((need) => !owned.has(gearKey(need)))
+}
+
 interface GearNameError {
   readonly error: string
 }
@@ -134,7 +148,8 @@ export function normaliseGearName(raw: string): NormalisedGearName | null {
   return 'error' in cleaned ? null : cleaned
 }
 
-const gearNameSchema = z
+/** One item name at the boundary: its cleaned name and key out, a readable error otherwise. */
+export const gearNameSchema = z
   .string()
   .max(MAX_RAW_GEAR_NAME_LENGTH, GEAR_NAME_TOO_LONG_ERROR)
   .transform((raw, context) => {

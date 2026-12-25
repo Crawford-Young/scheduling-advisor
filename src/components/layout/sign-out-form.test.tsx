@@ -18,6 +18,7 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
 
 import { PUSH_REMOVED_KEY } from '@/hooks/use-push-subscription'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import {
   DEVICE_ENDPOINT,
   installPushBrowser,
@@ -120,6 +121,24 @@ describe('SignOutForm', () => {
     expect(unsubscribeFromPush).toHaveBeenCalledWith(DEVICE_ENDPOINT)
     expect(authSignOut).not.toHaveBeenCalled()
     expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('clears what the chat keeps while the sign-out is on its way', async () => {
+    let end: () => void = () => {}
+    signOutAction.mockImplementation(async () => {
+      await new Promise<void>((resolve) => {
+        end = resolve
+      })
+      redirect('/login')
+    })
+    renderForm()
+    await press()
+    // The page is still up, and Cy can still be answering on it.
+    saveComposerDraft('late', 'Move my run')
+    end()
+    await wait(0)
+
+    expect(takeComposerDraft('late')).toBeFalsy()
   })
 
   it('signs out at once in a browser that cannot push', async () => {
@@ -499,6 +518,27 @@ describe('SignOutForm', () => {
     await wait(0)
 
     expect(signOutAction).toHaveBeenCalledTimes(1)
+  })
+
+  it("clears this tab's kept chat data before anything else runs", async () => {
+    pushBrowser()
+    unsubscribeFromPush.mockReturnValue(never)
+    saveComposerDraft('conv-1', 'And on Friday?')
+    renderForm()
+    await press()
+
+    expect(takeComposerDraft('conv-1')).toBeNull()
+    expect(signOutAction).not.toHaveBeenCalled()
+  })
+
+  it('still signs out when storage is blocked', async () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    renderForm()
+    await press()
+
+    expect(order).toEqual(['sign-out'])
   })
 
   it('names an icon-only button by its label, with no accessibility violations', async () => {

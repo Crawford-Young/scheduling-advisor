@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
 const mockInsertValues = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockInsertReturning }),
+  vi.fn().mockReturnValue({
+    returning: mockInsertReturning,
+    onConflictDoNothing: () => ({ returning: mockInsertReturning }),
+  }),
 )
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 
@@ -841,7 +844,8 @@ describe('updateEvent', () => {
           ...planOf(plank(45)),
         ])
 
-        expect(written).toStrictEqual(planOf(marked(45)))
+        // The plan is recorded as this session's own.
+        expect(written).toStrictEqual([{ ...planOf(marked(45))[0], ownPlan: true }])
       })
 
       it('keeps the stored mark and drops a sent one when the item is the same', async () => {

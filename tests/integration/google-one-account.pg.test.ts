@@ -338,13 +338,27 @@ describe('a signed-in person keeps one Google account', () => {
       type: 'oidc',
       providerAccountId: OWNER_GOOGLE,
       access_token: 'owner-access-2',
-      scope: BASE_SIGNIN_SCOPE,
+      scope: CALENDAR_CONNECT_SCOPE,
     })
 
     const [after] = await accountRow(OWNER_GOOGLE)
     expect(decryptToken(after!.access_token!)).toBe('owner-access-2')
     expect(after!.refresh_token).toBe(before!.refresh_token)
     expect(after!.scope).toBe(before!.scope)
+  })
+
+  it('the token sync of a plain sign-in leaves the calendar grant the row holds', async () => {
+    const before = await accountRow(OWNER_GOOGLE)
+
+    await syncGoogleAccount({
+      provider: 'google',
+      type: 'oidc',
+      providerAccountId: OWNER_GOOGLE,
+      access_token: 'cannot-reach-the-calendar',
+      scope: BASE_SIGNIN_SCOPE,
+    })
+
+    expect(await accountRow(OWNER_GOOGLE)).toEqual(before)
   })
 })
 

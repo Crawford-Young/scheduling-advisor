@@ -4,6 +4,7 @@ import {
   STRIPE_LEDGER_ID_NAMESPACE,
   stripeEventLedgerId,
   stripeObjectLedgerId,
+  stripeRefundLedgerId,
 } from './stripe-ledger-id'
 
 // 8-4-4-4-12 hex, version nibble 8 (RFC 9562 custom, name-based SHA-256),
@@ -59,5 +60,22 @@ describe('stripeObjectLedgerId', () => {
       stripeEventLedgerId('invoice.paid:in_1'),
     ]
     expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+describe('stripeRefundLedgerId', () => {
+  const credit = stripeObjectLedgerId('invoice.paid', 'in_1')
+
+  it('is a version 8, RFC variant uuid, one per credit and never the credit itself', () => {
+    expect(stripeRefundLedgerId(credit)).toMatch(UUID_V8)
+    expect(stripeRefundLedgerId(credit)).toBe(stripeRefundLedgerId(credit))
+    expect(stripeRefundLedgerId(credit)).not.toBe(credit)
+    expect(stripeRefundLedgerId(credit)).not.toBe(
+      stripeRefundLedgerId(stripeObjectLedgerId('invoice.paid', 'in_2')),
+    )
+  })
+
+  it('is fixed: stored rows carry these ids', () => {
+    expect(stripeRefundLedgerId(credit)).toBe('89ca0eba-1f9d-820c-ba5f-548c64601238')
   })
 })
