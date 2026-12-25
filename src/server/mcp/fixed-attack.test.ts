@@ -286,6 +286,10 @@ describe('each series write carries the rule itself (a row fixed after the read)
    */
   const GUARDED_COMMIT_POINT = `select 1 / (coalesce("event_series".xmin = pg_current_xact_id()::xid or ${RULE_AS_READ}, false))::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
 
+  /** The sharing of a session that took a new title (docs/agents/series-and-habits.md), and the time of the write. */
+  const TITLES_TIGHTENED =
+    /^update "events" set "visibility" = (?:(?!"(?:title|start_at|end_at|fixed|status)" = ).)*, "updated_at" = \? from \(select /
+
   it('edit: both UPDATEs refuse when any occurrence or the series row is fixed', async () => {
     proxy.respond = fixedAfterTheRead
 
@@ -300,6 +304,9 @@ describe('each series write carries the rule itself (a row fixed after the read)
     expect(statements('update')).toEqual([
       GUARDED_SERIES_WRITE,
       `update "events" set "title" = ?, "updated_at" = ? where (${EDIT_TARGETS} and "events"."fixed" = ? and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
+      // Only makes a session stricter whose title or day this batch changed: with
+      // both refused, none. It writes no title and no time.
+      expect.stringMatching(TITLES_TIGHTENED),
     ])
   })
 

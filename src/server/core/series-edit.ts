@@ -96,7 +96,16 @@ import {
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
-import { holdsLeftTime, seriesSessions, titleSharing } from '@/server/core/title-sharing'
+import {
+  CLOCK_CHANGE_REACH_MS,
+  movedOnItsDay,
+  movingStarts,
+  NO_TITLE_STEP,
+  seriesSessions,
+  startOnItsDay,
+  staysOnDay,
+  titleSharing,
+} from '@/server/core/title-sharing'
 import { linked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -858,6 +867,7 @@ export async function updateSeriesOccurrencesFor(
   }
 
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+  const now = new Date()
   const [series] = await db
     .select({
       freq: eventSeries.freq,
@@ -880,6 +890,9 @@ export async function updateSeriesOccurrencesFor(
       mergedIntoId: eventSeries.mergedIntoId,
       ...seriesSessions(seriesId, userId),
       title: eventSeries.title,
+      ...(startAt === undefined
+        ? {}
+        : { movingStartsMs: movingStarts(seriesId, userId, now, sent.fixed === false) }),
     })
     .from(eventSeries)
     .where(seriesWhere)
@@ -910,7 +923,6 @@ export async function updateSeriesOccurrencesFor(
           ),
         )
 
-  const now = new Date()
   const targets = and(
     eq(events.userId, userId),
     eq(events.seriesId, seriesId),
@@ -921,8 +933,10 @@ export async function updateSeriesOccurrencesFor(
   let rule: PgUpdateSetSource<typeof eventSeries> = {}
   let ruleVariants: readonly DayVariant[] = series.dayVariants
   let ruleSlots = series.slots
-  // Where the save may put a session past the last one there is (`titleSharing`).
-  let movedToMs: readonly number[] = []
+  // The days a title step or a guard in its place tells: what the save may reach (`titleSharing`).
+  let reach = { zone, now, startsMs: [series.lastStartMs, edited.startAt?.getTime() ?? null] }
+  // Whether it gives a session a title, or takes one onto another day.
+  let titled = fields.title !== undefined
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
@@ -953,7 +967,18 @@ export async function updateSeriesOccurrencesFor(
       // ends at the same wall-clock time on a DST night too.
       const length = typed?.lengthSeconds ?? wallLength(zone, start, end)
       const move = { shiftSeconds: shift, lengthSeconds: length }
-      movedToMs = [start.getTime(), (series.lastStartMs ?? start.getTime()) + shift * MS_PER_SECOND]
+      const shiftMs = shift * MS_PER_SECOND
+      reach = {
+        ...reach,
+        startsMs: [
+          ...reach.startsMs,
+          start.getTime(),
+          (series.lastStartMs ?? start.getTime()) + shiftMs,
+          now.getTime() + shiftMs - CLOCK_CHANGE_REACH_MS,
+        ],
+      }
+      const moving = [edited.startAt.getTime(), ...(series.movingStartsMs ?? [])]
+      titled ||= shift !== 0 && !moving.every((at) => staysOnDay(zone, at, shiftMs))
       // A plain move (the edited row's length unchanged in whole minutes, its
       // rule's where generation ended it, #917 `editedLength`) keeps every row
       // its own length (#853, `ownLength`: a row's seconds survive, a weekday's
@@ -1030,7 +1055,11 @@ export async function updateSeriesOccurrencesFor(
           start.getTime() === edited.startAt.getTime()
             ? { endAt: resized }
             : {
-                startAt: onEditedRow(eventId, instantSql(start), events.startAt),
+                startAt: onEditedRow(
+                  eventId,
+                  titled ? instantSql(start) : startOnItsDay(reach, start),
+                  events.startAt,
+                ),
                 endAt: onEditedRow(eventId, instantSql(end), resized),
                 reminderSentAt: onEditedRow(
                   eventId,
@@ -1044,7 +1073,7 @@ export async function updateSeriesOccurrencesFor(
         const asked = shifted(from, shift)
         const newStart = resolvedWallClock(asked, zone, true)
         time = {
-          startAt: newStart,
+          startAt: titled ? newStart : movedOnItsDay(reach, newStart),
           // Measured from the new start's own wall clock when a spring-forward
           // moved it past `asked` (#584), so it always ends after it, as
           // generation's `slotEnd` does.
@@ -1217,16 +1246,9 @@ export async function updateSeriesOccurrencesFor(
     fields.locationVisible !== undefined ||
     fields.descriptionVisible !== undefined
   const marks = sharingSent ? [sharingSetMark(userId, seriesId)] : []
-  const titles = titleSharing({
-    userId,
-    seriesId,
-    before: series,
-    passes: fields.title !== undefined && (series.slots.length > 0 || holdsLeftTime(series, zone)),
-    zone,
-    now,
-    startsMs: [series.lastStartMs, ...movedToMs],
-    editedStart: edited.startAt,
-  })
+  const titles = titled
+    ? titleSharing({ ...reach, userId, seriesId, before: series, editedId: eventId })
+    : NO_TITLE_STEP
   let updated: { id: string }[]
   let refused = false
   let seriesGone = false
@@ -1511,16 +1533,18 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
         and(eq(events.status, 'pending'), gt(events.startAt, now), atWeekdaySlot(zone, at)),
       ),
     )
-    const titles = titleSharing({
-      userId,
-      seriesId,
-      before: series,
-      passes: title !== undefined && (series.slots.length > 0 || holdsLeftTime(series, zone)),
-      zone,
-      now,
-      startsMs: [series.lastStartMs],
-      editedStart: edited.startAt,
-    })
+    const titles =
+      title === undefined
+        ? NO_TITLE_STEP
+        : titleSharing({
+            userId,
+            seriesId,
+            before: series,
+            zone,
+            now,
+            startsMs: [series.lastStartMs, edited.startAt.getTime()],
+            editedId: eventId,
+          })
     try {
       // ONE batch, the series row FIRST (#446): a sweep that read the old row
       // fails its guarded claim, and one that claimed it first has committed

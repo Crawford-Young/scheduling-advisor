@@ -16,9 +16,9 @@ import { SERIES_CHANGED } from '@/lib/refusals'
 import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
-import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, restoreFetch } from './support/race'
+import { justBefore, recordSql, restoreFetch } from './support/race'
 
 const OWNER = '58200000-0000-4000-8000-000000000058'
 const HOUR = 60
@@ -229,5 +229,284 @@ describe('a session stored centuries away', () => {
 
     expect(await rowAt(id, first)).toMatchObject({ title: 'Walk', visibility: 'busy' })
     expect((await rowAt(id, at(zone, day, 0, own))).visibility).toBe('friends')
+  })
+})
+
+describe('a series with one session a day', () => {
+  const zone = 'America/New_York'
+  /** A Monday, five days after the clock. */
+  const day = '2027-03-08'
+  const own = 9 * HOUR
+  const later = 18 * HOUR
+  const early = 7 * HOUR
+  /** What the first of the two statements about titles holds, whatever else it says. */
+  const TITLE_STEP = 'set_config('
+
+  beforeEach(() => {
+    vi.setSystemTime(Date.parse(`${day}T12:00:00Z`) - 5 * DAY_MS)
+  })
+
+  function placed(start: Date, set: object = {}): object {
+    return { ...set, startAt: start, endAt: new Date(+start + LENGTH * MINUTE_MS) }
+  }
+
+  async function weekly(set: object = {}): Promise<string> {
+    const created = await createSeriesFor(OWNER, {
+      title: 'Stretch',
+      freq: 'weekly',
+      weekdays: [1],
+      startMinutes: own,
+      durationMin: LENGTH,
+      timeZone: zone,
+      visibility: 'friends',
+      ...set,
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    return created.data.id
+  }
+
+  /** The session of `eventId` to `start`, and its series with it. */
+  function allTo(eventId: string, start: Date, fields?: object) {
+    const { startAt, endAt } = placed(start) as { startAt: Date; endAt: Date }
+    return updateSeriesOccurrencesFor(OWNER, {
+      eventId,
+      startAt: startAt.toISOString(),
+      endAt: endAt.toISOString(),
+      ...(fields && { fields }),
+    })
+  }
+
+  /** The session of `eventId` to `start`, and those of its weekday with it. */
+  function dayTo(eventId: string, start: Date) {
+    const { startAt, endAt } = placed(start) as { startAt: Date; endAt: Date }
+    return updateSeriesDayFor(OWNER, {
+      eventId,
+      startAt: startAt.toISOString(),
+      endAt: endAt.toISOString(),
+    })
+  }
+
+  it.each([
+    ['at a new time', { startMinutes: later }, later],
+    ['with a new length', { durationMin: 2 * LENGTH }, own],
+  ])(
+    'holds the session it makes beside one completed ahead to its level: %s',
+    async (_what, change, start) => {
+      const id = await weekly({ visibility: 'private' })
+      const { id: eventId } = await rowAt(id, at(zone, day, 0, own))
+      await db
+        .update(events)
+        .set(placed(at(zone, day, 0, early), { title: 'Walk', status: 'completed' }))
+        .where(eq(events.id, eventId))
+
+      expect(
+        await updateSeriesFor(OWNER, { id, title: 'Walk', visibility: 'friends', ...change }),
+      ).toHaveProperty('data')
+
+      expect(await around(id, zone, day)).toEqual([
+        '0 07:00 Walk private',
+        `0 ${clock(start)} Walk private`,
+      ])
+      expect((await rowAt(id, at(zone, day, 7, start))).visibility).toBe('friends')
+    },
+  )
+
+  const renames: Readonly<Record<string, (id: string, eventId: string) => Promise<unknown>>> = {
+    ...renamed,
+    'every weekday': (_, eventId) => updateSeriesDayFor(OWNER, { eventId, title: 'Walk' }),
+    'the series, at a new time': (id) =>
+      updateSeriesFor(OWNER, { id, title: 'Walk', startMinutes: own + HOUR }),
+  }
+
+  it.each(Object.keys(renames))(
+    'counts one that moved onto another’s day since the save read them: %s',
+    async (way) => {
+      const id = await daily(zone, own)
+      // The only session of its day, two days on, so no day has two as the save reads them.
+      const moving = await setRow(id, at(zone, day, 2, own), {
+        title: 'Walk',
+        visibility: 'private',
+      })
+      const { id: eventId } = await rowAt(id, at(zone, day, 0, own))
+      const ran = justBefore('update "event_series"', () =>
+        db
+          .update(events)
+          .set(placed(at(zone, day, 0, later), { status: 'completed' }))
+          .where(eq(events.id, moving)),
+      )
+
+      expect(await renames[way]!(id, eventId)).toHaveProperty('data')
+
+      expect(ran()).toBe(true)
+      const rows = await around(id, zone, day)
+      expect(rows.filter((row) => row.startsWith('0 '))).toEqual([
+        `0 ${way.endsWith('time') ? '10:00' : '09:00'} Walk private`,
+        '0 18:00 Walk private',
+      ])
+    },
+  )
+
+  it.each([
+    ['its new title', 'Walk', { title: 'Walk' }],
+    ['the title it keeps', 'Stretch', undefined],
+  ])(
+    'holds one it moves onto another day to the level %s had there',
+    async (_what, title, fields) => {
+      const id = await weekly()
+      // Next week's, moved by hand to the Tuesday after `day`.
+      await setRow(
+        id,
+        at(zone, day, 7, own),
+        placed(at(zone, day, 1, later), { title, visibility: 'private' }),
+      )
+      const { id: eventId } = await rowAt(id, at(zone, day, 0, own))
+
+      expect(await allTo(eventId, at(zone, day, 1, own), fields)).toHaveProperty('data')
+
+      expect(await around(id, zone, day)).toEqual([`1 09:00 ${title} private`])
+      expect(await rowAt(id, at(zone, day, 2, later))).toMatchObject({
+        title,
+        visibility: 'private',
+      })
+      expect((await rowAt(id, at(zone, day, 15, own))).visibility).toBe('friends')
+    },
+  )
+
+  it('holds a past one it moves further back to the level its title had there', async () => {
+    const id = await weekly()
+    // Two sessions of weeks before: the save moves the first onto the day of the second.
+    const eventId = await setRow(id, at(zone, day, 14, own), placed(at(zone, day, -21, own)))
+    await setRow(
+      id,
+      at(zone, day, 21, own),
+      placed(at(zone, day, -23, later), { title: 'Walk', visibility: 'busy' }),
+    )
+
+    expect(await allTo(eventId, at(zone, day, -23, own), { title: 'Walk' })).toHaveProperty('data')
+
+    expect((await rowAt(id, at(zone, day, -23, own))).visibility).toBe('busy')
+    expect((await rowAt(id, at(zone, day, -2, own))).visibility).toBe('friends')
+  })
+
+  it.each([
+    ['the series', (id: string) => updateSeriesFor(OWNER, { id, startMinutes: later })],
+    ['all in series', (_: string, eventId: string) => allTo(eventId, at(zone, day, 0, later))],
+    ['every weekday', (_: string, eventId: string) => dayTo(eventId, at(zone, day, 0, later))],
+    [
+      'a description',
+      (id: string) => updateSeriesFor(OWNER, { id, description: 'Round the park' }),
+    ],
+  ])(
+    'is sent no statement about titles by a save that changes none and moves none to another day: %s',
+    async (_way, save) => {
+      const id = await daily(zone, own)
+      const { id: eventId } = await rowAt(id, at(zone, day, 0, own))
+      const sent = recordSql()
+
+      expect(await save(id, eventId)).toHaveProperty('data')
+
+      expect(sent.some((sql) => sql.startsWith('update "event_series"'))).toBe(true)
+      expect(sent.filter((sql) => sql.includes(TITLE_STEP))).toEqual([])
+    },
+  )
+
+  it('leaves a session that stays Fixed out of what a move of the rest takes past midnight', async () => {
+    const id = await daily(zone, own)
+    await setRow(id, at(zone, day, 1, own), placed(at(zone, day, 1, LATE), { fixed: true }))
+    const { id: eventId } = await rowAt(id, at(zone, day, 0, own))
+    const { startAt, endAt } = placed(at(zone, day, 0, later)) as { startAt: Date; endAt: Date }
+    const sent = recordSql()
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, {
+        eventId,
+        startAt: startAt.toISOString(),
+        endAt: endAt.toISOString(),
+        allowFixed: true,
+      }),
+    ).toHaveProperty('data')
+
+    expect(sent.filter((sql) => sql.includes(TITLE_STEP))).toEqual([])
+    expect(await around(id, zone, day)).toContain(`1 ${clock(LATE)} Stretch friends`)
+  })
+
+  it('refuses a move that a session of its own moved late meanwhile would take past midnight', async () => {
+    const id = await daily(zone, own)
+    const { id: eventId } = await rowAt(id, at(zone, day, 0, own))
+    const moving = (await rowAt(id, at(zone, day, 1, own))).id
+    const ran = justBefore('update "event_series"', () =>
+      db
+        .update(events)
+        .set(placed(at(zone, day, 1, LATE)))
+        .where(eq(events.id, moving)),
+    )
+
+    expect(await allTo(eventId, at(zone, day, 0, own + HOUR))).toEqual({
+      error: SERIES_EDIT_FAILED,
+    })
+
+    expect(ran()).toBe(true)
+    expect(await around(id, zone, day)).toContain('0 09:00 Stretch friends')
+    expect(await allTo(eventId, at(zone, day, 0, own + HOUR))).toHaveProperty('data')
+    expect((await rowAt(id, at(zone, day, 2, HOUR - 10))).id).toBe(moving)
+  })
+
+  it('refuses to put back the session it names from the day it moved to meanwhile', async () => {
+    const id = await daily(zone, own)
+    const { id: eventId } = await rowAt(id, at(zone, day, 0, own))
+    const ran = justBefore('update "event_series"', () =>
+      db
+        .update(events)
+        .set(placed(at(zone, day, 1, later), { fixed: true }))
+        .where(eq(events.id, eventId)),
+    )
+
+    expect(await dayTo(eventId, at(zone, day, 0, own + HOUR))).toHaveProperty('error')
+
+    expect(ran()).toBe(true)
+    expect((await rowAt(id, at(zone, day, 1, later))).id).toBe(eventId)
+  })
+
+  describe('whose first reminder went out', () => {
+    async function reminded() {
+      const id = await daily(zone, own)
+      const start = at(zone, day, 0, own)
+      await updateSeriesFor(OWNER, { id, remindMinutesBefore: HOUR })
+      const { id: eventId } = await rowAt(id, start)
+      vi.setSystemTime(+start - (HOUR / 2) * MINUTE_MS)
+      return { id, eventId, start }
+    }
+
+    it.each([
+      ['a name of its own', () => ({ title: 'Walk' })],
+      ['another day', () => placed(at(zone, day, 1, later))],
+    ])('refuses to write over it once it has %s', async (_what, set) => {
+      const { id, eventId } = await reminded()
+      const ran = justBefore('update "event_series"', () =>
+        db.update(events).set(set()).where(eq(events.id, eventId)),
+      )
+
+      expect(await updateSeriesFor(OWNER, { id, durationMin: 2 * LENGTH })).toEqual({
+        error: SERIES_CHANGED,
+      })
+
+      expect(ran()).toBe(true)
+      expect(await db.select().from(events).where(eq(events.id, eventId))).toMatchObject([set()])
+    })
+
+    it('holds the title it gives it back to the level the title had that day', async () => {
+      const { id, eventId } = await reminded()
+      await db.update(events).set({ title: 'Walk' }).where(eq(events.id, eventId))
+      await setRow(
+        id,
+        at(zone, day, 3, own),
+        placed(at(zone, day, 0, later), { visibility: 'busy', status: 'completed' }),
+      )
+
+      expect(await updateSeriesFor(OWNER, { id, durationMin: 2 * LENGTH })).toHaveProperty('data')
+
+      const [row] = await db.select().from(events).where(eq(events.id, eventId))
+      expect(row).toMatchObject({ title: 'Stretch', visibility: 'busy' })
+    })
   })
 })

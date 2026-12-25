@@ -62,6 +62,18 @@ vi.mock('@/db/schema', () => ({
     slots: 'eventSeries.slots',
   },
 }))
+// Its own tests and the SQL suites hold what the two statements say. Here, where
+// a save sends them, each stands for itself in the batch.
+const TITLES_STOOD = vi.hoisted(() => ({ op: 'titlesStood' }))
+const TITLES_TIGHTENED = vi.hoisted(() => ({ op: 'titlesTightened' }))
+const mockTitleSharing = vi.hoisted(() =>
+  vi.fn(() => ({ before: [TITLES_STOOD], after: [TITLES_TIGHTENED] })),
+)
+vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/core/title-sharing')>()),
+  titleSharing: mockTitleSharing,
+}))
+
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
@@ -511,16 +523,20 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     const [occurrences, seriesRow] = mockReturningResults()
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const sent = mockBatch.mock.calls[0]![0]
-    expect(sent).toHaveLength(4)
+    expect(sent).toHaveLength(6)
     expect(sent[0]).toBe(seriesRow)
     // The commit point (#851), before any occurrence write: it reads the
     // series row by id and owner, and fails the batch when another wrote it.
     expect(sent[1]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
     expect(mockSelect).toHaveBeenLastCalledWith({ held: { op: 'sql' } })
-    expect(sent[2]).toBe(occurrences)
+    // A new title: how the sessions stood is kept before the first occurrence
+    // write, and what takes the title is held to it after the last one.
+    expect(sent[2]).toBe(TITLES_STOOD)
+    expect(sent[3]).toBe(occurrences)
+    expect(sent[4]).toBe(TITLES_TIGHTENED)
     // The second commit point, after the last event write: it fails the batch
     // when a row fixed or unfixed meanwhile parted the two UPDATEs' answers.
-    expect(sent[3]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
+    expect(sent[5]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
     expect(mockSelect).toHaveBeenCalledWith({ alike: { op: 'sql' } })
   })
 

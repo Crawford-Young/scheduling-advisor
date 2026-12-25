@@ -29,6 +29,7 @@ import {
   pushSubscriptions,
   users,
 } from '@/db/schema'
+import { OCCURRENCES_UPDATE_ERROR, SERIES_DAY_CROSSING_ERROR } from '@/lib/schemas/event-bulk'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
 import { sendReminders } from '@/server/cron/send-reminders'
@@ -46,7 +47,7 @@ const LEAD = 10
 const DURATION_MIN = 45
 const LONGER_MIN = 60
 const LOOKUP =
-  'select "id", "series_id", "start_at", "remind_minutes_before", "series_slot" from "events" where'
+  'select "id", "series_id", "start_at", "remind_minutes_before", "series_slot", "title" from "events" where'
 
 async function dailySeries(): Promise<string> {
   const created = await createSeriesFor(OWNER, {
@@ -287,12 +288,16 @@ describe('a rule edit after the reminder went out', () => {
   describe('“Every <Weekday>” from next week’s row', () => {
     const NEXT_WEEK = minutesAfter(START, 7 * MINUTES_PER_DAY)
 
-    async function lengthenTuesdays(eventId: string) {
-      const result = await updateSeriesDayFor(OWNER, {
+    function longerTuesday(eventId: string) {
+      return {
         eventId,
         startAt: NEXT_WEEK.toISOString(),
         endAt: minutesAfter(NEXT_WEEK, LONGER_MIN).toISOString(),
-      })
+      }
+    }
+
+    async function lengthenTuesdays(eventId: string, fields: { readonly title?: string } = {}) {
+      const result = await updateSeriesDayFor(OWNER, { ...longerTuesday(eventId), ...fields })
       expect(result).toHaveProperty('data')
     }
 
@@ -311,21 +316,49 @@ describe('a rule edit after the reminder went out', () => {
       expect(await rowsAt(id, change.startAt)).toEqual([{ ...today, ...change }])
     })
 
-    it('keeps today’s row when the edited one was moved onto its start before the lookup', async () => {
-      const id = await dailySeries()
-      const [today] = await rowsAt(id, START)
-      const [nextWeek] = await rowsAt(id, NEXT_WEEK)
-      const ran = justBefore(LOOKUP, () =>
-        db
-          .update(events)
-          .set({ startAt: START, reminderSentAt: NOW })
-          .where(eq(events.id, nextWeek!.id)),
-      )
+    describe('when the edited one was moved onto today’s start before the lookup', () => {
+      function movedBeforeLookup(eventId: string): () => boolean {
+        return justBefore(LOOKUP, () =>
+          db
+            .update(events)
+            .set({ startAt: START, reminderSentAt: NOW })
+            .where(eq(events.id, eventId)),
+        )
+      }
 
-      await lengthenTuesdays(nextWeek!.id)
+      it('keeps today’s row', async () => {
+        const id = await dailySeries()
+        const [today] = await rowsAt(id, START)
+        const [nextWeek] = await rowsAt(id, NEXT_WEEK)
+        const ran = movedBeforeLookup(nextWeek!.id)
 
-      expect(ran()).toBe(true)
-      expect((await rowsAt(id, START)).map((row) => row.id)).toContain(today!.id)
+        await lengthenTuesdays(nextWeek!.id, { title: 'Heavy strength' })
+
+        expect(ran()).toBe(true)
+        expect((await rowsAt(id, START)).map((row) => row.id)).toContain(today!.id)
+      })
+
+      // Read on the day it is written to, it is not written over once on another.
+      it('asks for a retry with no new title, and writes nothing', async () => {
+        const id = await dailySeries()
+        const [today] = await rowsAt(id, START)
+        const [nextWeek] = await rowsAt(id, NEXT_WEEK)
+        const ran = movedBeforeLookup(nextWeek!.id)
+
+        expect(await updateSeriesDayFor(OWNER, longerTuesday(nextWeek!.id))).toEqual({
+          error: OCCURRENCES_UPDATE_ERROR,
+        })
+
+        expect(ran()).toBe(true)
+        const there = await rowsAt(id, START)
+        expect(there).toHaveLength(2)
+        expect(there).toContainEqual(today)
+        expect(there).toContainEqual({ ...nextWeek, startAt: START, reminderSentAt: NOW })
+        // Sent again it is told so: such an edit stays on the session's own date.
+        expect(await updateSeriesDayFor(OWNER, longerTuesday(nextWeek!.id))).toEqual({
+          error: SERIES_DAY_CROSSING_ERROR,
+        })
+      })
     })
   })
 })

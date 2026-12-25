@@ -13,6 +13,7 @@ import { asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events, eventSeries, pushSubscriptions, users } from '@/db/schema'
 import { fixedSessionInTheWay } from '@/lib/refusals'
+import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { claimDueReminders } from '@/server/cron/reminder-claims'
@@ -44,7 +45,7 @@ const LOOSEST_FIRST = ['public', 'friends', 'busy', 'private']
 const RUNS = 120
 const ONE_TIME_RUNS = 60
 const DRAGGED_RUNS = 60
-const TITLED_RUNS = 140
+const TITLED_RUNS = 200
 const SAVES = 3
 /** Seeds this far apart share no roll: one seed's rolls are the next one's, a step on. */
 const SEED_STRIDE = 1019
@@ -640,8 +641,9 @@ function titleOnDay(series: SeriesRow, day: string, slot: number): string | unde
 /**
  * What a save must leave of the rule "a session takes the sharing its new title
  * had that day", told from the rows before and after alone: one with a title new
- * to it is no looser than any that had the title that day. While the save names
- * no sharing, each session kept also ends no stricter than that and itself.
+ * to it, or that the save moved to another day, is no looser than any that had the
+ * title that day. While the save names no sharing, each session kept also ends no
+ * stricter than that and itself.
  */
 function offTheRule(
   before: readonly Row[],
@@ -662,7 +664,7 @@ function offTheRule(
       old === undefined
         ? titleOnDay(series, day, row.seriesSlot) === row.title &&
           namesakes.some(({ seriesSlot }) => seriesSlot === row.seriesSlot)
-        : old.title === row.title
+        : old.title === row.title && dayIn(old) === day
     const held = known ? [] : namesakes
     const found = strictest([row])
     const exact = old !== undefined && !sharingSent
@@ -671,7 +673,13 @@ function offTheRule(
   })
 }
 
-/** Marks sessions near the clock by hand, so that some of a day stay and some are stricter. */
+/** `row`'s start and end `hours` later. */
+function hoursOn({ startAt, endAt }: Row, hours: number): Pick<Row, 'startAt' | 'endAt'> {
+  const later = (at: Date): Date => new Date(+at + hours * HOUR * MINUTE_MS)
+  return { startAt: later(startAt!), endAt: later(endAt!) }
+}
+
+/** Marks sessions near the clock by hand, so that some of a day stay, some are stricter, some have a name of their own and some another time. */
 async function markNear(rows: readonly Row[], { below, pick }: Dice, now: Date): Promise<void> {
   for (const row of rows) {
     const set = {
@@ -679,6 +687,8 @@ async function markNear(rows: readonly Row[], { below, pick }: Dice, now: Date):
       ...(below(4) === 0 ? { status: 'completed' as const } : {}),
       ...(below(2) === 0 ? { visibility: pick(LEVELS) } : {}),
       ...(below(6) === 0 ? { locationVisible: false } : {}),
+      ...(below(4) === 0 ? { title: pick(NAMES) } : {}),
+      ...(below(6) === 0 ? hoursOn(row, 2) : {}),
     }
     if (Object.keys(set).length > 0) await db.update(events).set(set).where(eq(events.id, row.id))
     if (below(8) === 0) await checkIn(row.id, now)
@@ -691,7 +701,7 @@ function takesPlace(slots: readonly Slot[], chosen: Slot): object {
   return { title, startMinutes, slots: slots.filter((slot) => slot !== chosen) }
 }
 
-/** The fields of a save of the whole series: `title`, two exchanged, a time that takes the first's place, or one added. */
+/** The fields of a save of the whole series: `title`, a new start, both, two exchanged, a time that takes the first's place, or one added. */
 function wholeSave(series: SeriesRow, title: string, { below, pick }: Dice): object {
   const slots = series.slots as Slot[]
   const { startMinutes } = series
@@ -699,8 +709,9 @@ function wholeSave(series: SeriesRow, title: string, { below, pick }: Dice): obj
   const others = slots.filter((slot) => slot !== chosen)
   const taken = [startMinutes, ...slots.map((slot) => slot.startMinutes)]
   const free = pick(HOURS.filter((start) => !taken.includes(start)))
-  const kind = pick(['rename', 'rename', 'move', 'exchange', 'take', 'add'])
+  const kind = pick(['rename', 'rename', 'move', 'start', 'exchange', 'take', 'add'])
   if (kind === 'move') return { title, startMinutes: free }
+  if (kind === 'start') return { startMinutes: free }
   if (kind === 'add' && slots.length < 2) {
     return { slots: [...slots, { slot: 90, startMinutes: free, durationMin: LENGTH, title }] }
   }
@@ -710,18 +721,29 @@ function wholeSave(series: SeriesRow, title: string, { below, pick }: Dice): obj
     : takesPlace(slots, chosen)
 }
 
-describe('saves that rename sessions, through each way to save a series', () => {
-  it('leave each the sharing its new title had that day', async () => {
+/** `row`'s start and end as many days on as `days`, at the same time of day in `zone`. */
+function daysOn(zone: string, { startAt, endAt }: Row, days: number): object {
+  const { year, month, day, hour, minute } = zonedWallClock(zone, startAt!)
+  const start = wallClockToUtc(zone, year, month, day + days, hour, minute, 0, 0)
+  const end = new Date(+start + (+endAt! - +startAt!))
+  return { startAt: start.toISOString(), endAt: end.toISOString(), allowFixed: true }
+}
+
+describe('saves that rename or move sessions, through each way to save a series', () => {
+  it('leave each the sharing its title had on the day it is on', async () => {
     const failures: string[] = []
-    const saved = { series: 0, all: 0, day: 0 }
+    const saved = { series: 0, all: 0, moved: 0, day: 0 }
     for (let seed = 0; seed < TITLED_RUNS; seed += 1) {
       const roll = dice(seed * SEED_STRIDE)
       const { below, pick } = roll
       const { zone, clocks } = pick(PLACES)
       await freshOwner()
       const now = new Date(pick(clocks))
-      // Half begin with a save that leaves the series one time a day, the sessions that stay beside it.
-      const back = seed % 2 === 0
+      // A third begin with a save that leaves the series one time a day, the sessions that stay
+      // beside it. A third have one time a day all along, a session done early under a name of
+      // its own, and begin with a save that gives the series that name and a new start.
+      const shape = pick(['back', 'one', 'any'] as const)
+      const extra = { back: 1, one: 0, any: below(3) }[shape]
       const [first, ...more] = [0, 1, 2].map((slot) => ({
         slot,
         startMinutes: HOURS[(seed + slot * 3) % HOURS.length]!,
@@ -739,7 +761,7 @@ describe('saves that rename sessions, through each way to save a series', () => 
         timeZone: zone,
         visibility: pick(LEVELS),
         locationVisible: true,
-        slots: more.slice(0, back ? 1 : below(3)),
+        slots: more.slice(0, extra),
       })
       if (!('data' in made)) throw new Error('the series was not created')
       const { id } = made.data
@@ -749,26 +771,59 @@ describe('saves that rename sessions, through each way to save a series', () => 
         rows.filter(({ startAt }) => Math.abs(+startAt! - +now) < NEAR_MS)
       vi.setSystemTime(now)
       await markNear(near(await allRows()), roll, now)
+      const ahead = (await allRows()).find(({ startAt }) => +startAt! > +now)!
+      if (shape === 'one') {
+        await db
+          .update(events)
+          .set({ ...hoursOn(ahead, 2), title: pick(NAMES), status: 'completed' })
+          .where(eq(events.id, ahead.id))
+      }
       for (let step = 0; step < SAVES; step += 1) {
         const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
         const before = await allRows()
-        const leaving = back && step === 0
-        const way = leaving ? 'series' : pick(['series', 'all', 'day'] as const)
+        const close = near(before)
+        // Moved a day at a time, a week's sessions can end up away from the clock.
+        if (close.length === 0) break
+        const leaving = shape === 'back' && step === 0
+        const following = shape === 'one' && step === 0
+        const way =
+          leaving || following ? 'series' : pick(['series', 'all', 'moved', 'day'] as const)
         const sharing =
-          !leaving && way !== 'day' && below(3) === 0 ? { visibility: pick(LEVELS) } : {}
+          following || (!leaving && way !== 'day' && below(3) === 0)
+            ? { visibility: pick(LEVELS) }
+            : {}
         // Often one a session near the clock has.
-        const title = below(3) === 0 ? pick(NAMES) : pick(near(before)).title
-        const eventId = pick(near(before)).id
+        const title = below(3) === 0 ? pick(NAMES) : pick(close).title
+        const edited = pick(close)
+        const eventId = edited.id
+        // A series with one time a day alone can move to another day.
+        const onto = daysOn(zone, edited, pick([-1, 1]))
+        const renamed = below(2) === 0 ? { title } : {}
         const slots = series!.slots as Slot[]
+        const whole = (): object => {
+          if (leaving) return takesPlace(slots, slots[0]!)
+          if (!following) return wholeSave(series!, title, roll)
+          const { title: its } = before.find((row) => row.id === ahead.id)!
+          return {
+            title: its,
+            startMinutes: pick(HOURS.filter((at) => at !== series!.startMinutes)),
+          }
+        }
         const save = {
           series: () =>
             updateSeriesFor(OWNER, {
               id,
               expectedSlots: series!.slots,
-              ...(leaving ? takesPlace(slots, slots[0]!) : wholeSave(series!, title, roll)),
+              ...whole(),
               ...sharing,
             }),
           all: () => updateSeriesOccurrencesFor(OWNER, { eventId, fields: { title, ...sharing } }),
+          moved: () =>
+            updateSeriesOccurrencesFor(OWNER, {
+              eventId,
+              ...onto,
+              fields: { ...renamed, ...sharing },
+            }),
           day: () => updateSeriesDayFor(OWNER, { eventId, title }),
         }
         const result = await save[way]()
@@ -785,7 +840,10 @@ describe('saves that rename sessions, through each way to save a series', () => 
       }
     }
     expect(failures).toEqual([])
-    // Each way is run enough to tell: most of its saves go through.
-    expect(Math.min(...Object.values(saved))).toBeGreaterThan(TITLED_RUNS / 3)
+    // Each way is run enough to tell. Most of its saves go through, but for the moves
+    // to another day, which a series with several times a day refuses.
+    const { moved, ...others } = saved
+    expect(Math.min(...Object.values(others))).toBeGreaterThan(TITLED_RUNS / 3)
+    expect(moved).toBeGreaterThan(TITLED_RUNS / 6)
   }, 300_000)
 })

@@ -38,9 +38,12 @@ function planned(startAt: string, values: Partial<PlannedRow> = {}): PlannedRow 
   }
 }
 
-/** A stored row as the read answers it: id, series, start, lead. */
+/** The stored rows' title: not the planned ones', as after one is renamed alone. */
+const STORED_TITLE = 'Gym with Ana'
+
+/** A stored row as the read answers it: id, series, start, lead, slot, title. */
 function stored(id: string, startAt: string, lead: number | null = 10, series = SERIES, slot = 0) {
-  return [id, series, startAt, lead, slot]
+  return [id, series, startAt, lead, slot, STORED_TITLE]
 }
 
 beforeEach(() => {
@@ -51,13 +54,16 @@ beforeEach(() => {
 describe('keepRemindedRows', () => {
   const TEN = '2026-01-05T10:00:00.000Z'
 
-  it('matches a planned row to the stored row of its series, start and lead', async () => {
+  it('matches a planned row to the stored row of its series, start and lead, and tells its title', async () => {
     const [ten, eleven] = [planned(TEN), planned('2026-01-05T10:15:00.000Z')]
     proxy.rows = [stored('row-ten', TEN)]
 
     const result = await keepRemindedRows([ten!, eleven!], REMOVED, NOW)
 
-    expect(result).toEqual({ kept: [{ id: 'row-ten', row: ten }], inserts: [eleven] })
+    expect(result).toEqual({
+      kept: [{ id: 'row-ten', title: STORED_TITLE, row: ten }],
+      inserts: [eleven],
+    })
   })
 
   it.each([
@@ -85,7 +91,7 @@ describe('keepRemindedRows', () => {
     proxy.rows = [stored('row', TEN), stored('stands-there', TEN, null, 'series-2')]
 
     await expect(keepRemindedRows([reminded, rdate], REMOVED, NOW)).resolves.toEqual({
-      kept: [{ id: 'row', row: reminded }],
+      kept: [{ id: 'row', title: STORED_TITLE, row: reminded }],
       inserts: [rdate],
     })
   })

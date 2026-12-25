@@ -15,6 +15,8 @@ export type PlannedRow = typeof events.$inferInsert
 /** The stored row a planned one is written over. */
 export interface KeptRow {
   readonly id: string
+  /** The title it had when looked up. */
+  readonly title: string
   readonly row: PlannedRow
 }
 
@@ -82,6 +84,7 @@ export async function keepRemindedRows(
       startAt: events.startAt,
       remindMinutesBefore: events.remindMinutesBefore,
       seriesSlot: events.seriesSlot,
+      title: events.title,
     })
     .from(events)
     .where(and(among, inArray(events.startAt, starts)))
@@ -103,7 +106,7 @@ export async function keepRemindedRows(
               slotKey(old) === slotKey(row) &&
               (old.seriesSlot === slot || rebuiltSlots.has(old.seriesSlot)),
           )
-          .map((old) => ({ id: old.id, slot: old.seriesSlot, startAtMs }))
+          .map((old) => ({ id: old.id, slot: old.seriesSlot, startAtMs, title: old.title }))
       : []
     const match = sessionAtStart(there, { slot, startAtMs })
     if (match === undefined) {
@@ -111,7 +114,7 @@ export async function keepRemindedRows(
       continue
     }
     taken.add(match.id)
-    kept.push({ id: match.id, row })
+    kept.push({ id: match.id, title: match.title, row })
   }
   return { kept, inserts }
 }

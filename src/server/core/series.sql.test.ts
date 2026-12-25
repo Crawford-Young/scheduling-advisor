@@ -452,7 +452,7 @@ describe('the rule change is one batch (#295)', () => {
     const change = ruleChangeOf({ remindMinutesBefore: 10 })
     proxy.respond = (call) =>
       call.sql.includes('order by "events"."reminder_sent_at"')
-        ? [[ROW, SERIES, START, 10, 0]]
+        ? [[ROW, SERIES, START, 10, 0, 'Gym']]
         : change(call)
     vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
       rows: [
@@ -485,6 +485,10 @@ describe('the rule change is one batch (#295)', () => {
     expect(sent[4]).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
     expect(sent[4]).toContain(
       '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
+    )
+    // Written while it is on the day and under the title it was looked up with.
+    expect(sent[4]).toMatch(
+      /"start_at" = \?::timestamptz \+ interval '0' \* \(1 \/ \(.* is not distinct from \?::int and "events"\."title" = \?\)::int\)/,
     )
     // Only a row the DELETE would have taken: one fixed or checked in since stays as it is.
     expect(sent[4]).toContain(NO_CHECK_IN)

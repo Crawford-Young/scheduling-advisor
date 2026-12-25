@@ -53,6 +53,18 @@ vi.mock('@/db/schema', () => ({
     details: 'eventSeries.details',
   },
 }))
+// Its own tests and the SQL suites hold what the two statements say. Here, where
+// a save sends them, each stands for itself in the batch.
+const TITLES_STOOD = vi.hoisted(() => ({ op: 'titlesStood' }))
+const TITLES_TIGHTENED = vi.hoisted(() => ({ op: 'titlesTightened' }))
+const mockTitleSharing = vi.hoisted(() =>
+  vi.fn(() => ({ before: [TITLES_STOOD], after: [TITLES_TIGHTENED] })),
+)
+vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/core/title-sharing')>()),
+  titleSharing: mockTitleSharing,
+}))
+
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),

@@ -151,6 +151,18 @@ vi.mock('@/server/core/series-merge-sharing', () => ({
   sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
 }))
 
+// Its own tests and the SQL suites hold what the two statements say. Here, where
+// a save sends them, each stands for itself in the batch.
+const TITLES_STOOD = vi.hoisted(() => ({ op: 'titlesStood' }))
+const TITLES_TIGHTENED = vi.hoisted(() => ({ op: 'titlesTightened' }))
+const mockTitleSharing = vi.hoisted(() =>
+  vi.fn(() => ({ before: [TITLES_STOOD], after: [TITLES_TIGHTENED] })),
+)
+vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/core/title-sharing')>()),
+  titleSharing: mockTitleSharing,
+}))
+
 vi.mock('drizzle-orm', () => ({
   getTableColumns: vi.fn((table: object) => table),
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -1808,6 +1820,17 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       return mockBatch.mock.calls[0]![0] as unknown[]
     }
 
+    /**
+     * The batch holds `writes` occurrence writes, of which one at least gives a
+     * title, between the two statements that go with a new title.
+     */
+    function expectRetitled(writes: number): void {
+      const sent = batched()
+      expect(sent).toHaveLength(writes + 4)
+      expect(sent[2]).toBe(TITLES_STOOD)
+      expect(sent.at(-1)).toBe(TITLES_TIGHTENED)
+    }
+
     it('a title-only variant edit: the series row, then that weekday’s upcoming rows, one batch', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'Europe/Berlin' })])
       mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
@@ -1816,7 +1839,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants })
 
       expect(result).toHaveProperty('data')
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining({ dayVariants }))
       expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
@@ -1883,7 +1906,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         ],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
         args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 1)],
@@ -1909,7 +1932,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }],
       })
 
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Legs',
         description: 'Squats',
@@ -1936,7 +1959,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 1 }],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Training',
         updatedAt: expect.any(Date),
@@ -1977,7 +2000,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training' })
 
       expect(result).toHaveProperty('data')
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(
         1,
@@ -2019,7 +2042,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
       await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training', description: 'Warm up' })
 
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Training',
         description: 'Warm up',
@@ -2040,7 +2063,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
       await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training', description: 'Warm up' })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Training',
         updatedAt: expect.any(Date),
@@ -2069,7 +2092,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 5, title: 'Long' }],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenCalledWith({ title: 'Long', updatedAt: expect.any(Date) })
       expect(mockUpdateSet).toHaveBeenCalledWith({ title: 'Training', updatedAt: expect.any(Date) })
       expect(mockUpdateWhere).toHaveBeenCalledWith({
@@ -2140,7 +2163,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 1, title: 'Legs' }],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
       expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
         title: 'Legs',
@@ -3169,9 +3192,12 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow({ title: 'Renamed' }) })
     expect(ruleColumnsWritten()).toEqual([])
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_RULE_AS_READ)
-    // The series row, its commit point, then the base fill (#888).
+    // The series row, its commit point, then the base fill (#888) between the
+    // two statements that go with a new title.
     const [sent] = mockBatch.mock.calls[0]!
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(5)
+    expect(sent[2]).toBe(TITLES_STOOD)
+    expect(sent[4]).toBe(TITLES_TIGHTENED)
     expect(sent[1]).toBe(mockSelectWhere.mock.results[1]!.value)
     expect(mockSelect).toHaveBeenNthCalledWith(2, HELD)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)

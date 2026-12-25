@@ -89,6 +89,18 @@ vi.mock('@/db/schema', () => ({
     importOffsetMin: 'eventSeries.importOffsetMin',
   },
 }))
+// Its own tests and the SQL suites hold what the two statements say. Here, where
+// a save sends them, each stands for itself in the batch.
+const TITLES_STOOD = vi.hoisted(() => ({ op: 'titlesStood' }))
+const TITLES_TIGHTENED = vi.hoisted(() => ({ op: 'titlesTightened' }))
+const mockTitleSharing = vi.hoisted(() =>
+  vi.fn(() => ({ before: [TITLES_STOOD], after: [TITLES_TIGHTENED] })),
+)
+vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/core/title-sharing')>()),
+  titleSharing: mockTitleSharing,
+}))
+
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
@@ -119,6 +131,8 @@ const NOW = new Date('2026-01-01T12:00:00.000Z')
 const STORED_START = '2026-01-05T09:00:00.000Z'
 const STORED_END = '2026-01-05T10:00:00.000Z'
 const HOUR_S = 3600
+const DAY_S = 86_400
+const DAY_MS = DAY_S * 1000
 /** The stored rule's start: 04:00 in the series' zone. */
 const STORED_START_MINUTES = 240
 
@@ -296,6 +310,45 @@ function movedStart(zone: string, shift: number, ruleMinutes = STORED_START_MINU
   return generationAt(movedFrom(zone, ruleMinutes), zone, shift)
 }
 
+/** `at`'s local day, by offsets worked out here: the statement names no zone. */
+function localDay(at: unknown): unknown {
+  return expect.objectContaining({
+    op: 'sql',
+    text: 'floor((extract(epoch from ?) + ?) / ?::int)::int',
+    values: [
+      at,
+      expect.objectContaining({
+        op: 'sql',
+        values: [expect.any(String), at, expect.any(String), at],
+      }),
+      DAY_S,
+    ],
+  })
+}
+
+/** `at`, failing the batch where `sameDay` does not hold. */
+function whileOnDay(at: unknown, sameDay: unknown): unknown {
+  return { op: 'sql', text: "? + interval '0' * (1 / (?)::int)", values: [at, sameDay] }
+}
+
+/**
+ * A start moved within the day, as read: `start` as worked out for the row, held
+ * to the local day the row is on when the save reaches it.
+ */
+function keptOnDay(start: unknown): unknown {
+  const landing = { op: 'sql', text: 'landing.at', values: [] }
+  const sameDay = {
+    op: 'sql',
+    text: '? is not distinct from ?',
+    values: [localDay(landing), localDay('events.startAt')],
+  }
+  return {
+    op: 'sql',
+    text: '(select ? from (select ? as at offset 0) as landing)',
+    values: [whileOnDay(landing, sameDay), start],
+  }
+}
+
 /** The series' start or mark, moved as its rows are (#555, #561). */
 function seriesMoved(column: string, zone: string, shift: number): unknown {
   return generationAt(ruleWall(column, zone, STORED_START_MINUTES), zone, shift)
@@ -458,7 +511,7 @@ describe('updateSeriesOccurrences — time', () => {
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
     // Start: one wall-clock hour later in the series' zone, on every row,
     // resolved as generation resolves a slot (#555).
-    expect(set.startAt).toEqual(movedStart('America/New_York', HOUR_S))
+    expect(set.startAt).toEqual(keptOnDay(movedStart('America/New_York', HOUR_S)))
     // End: the row's own wall clock plus the shift and the edited event's new
     // wall-clock length (1.5 h), resolved in the series' zone (#393).
     expect(set.endAt).toEqual(movedEnd('America/New_York', HOUR_S, HOUR_S * 1.5))
@@ -474,7 +527,7 @@ describe('updateSeriesOccurrences — time', () => {
     reads(edited(), null)
     await updateSeriesOccurrences(MOVE)
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    expect(set.startAt).toEqual(movedStart('UTC', HOUR_S))
+    expect(set.startAt).toEqual(keptOnDay(movedStart('UTC', HOUR_S)))
   })
 
   it('keeps the reminder armed on a resize that leaves the start alone', async () => {
@@ -647,7 +700,15 @@ describe('updateSeriesOccurrences — time', () => {
           [FALL_0100, FALL_0130_FIRST],
           [FALL_0100_SECOND, FALL_0200],
         )
-        expect(set.startAt).toEqual(onEditedRow(instant(FALL_0100_SECOND), 'events.startAt'))
+        // While the row is still on the day it was read on, Sunday 1 November.
+        const sameDay = {
+          op: 'sql',
+          text: '? is not distinct from ?::int',
+          values: [localDay('events.startAt'), Date.parse('2026-11-01T00:00:00.000Z') / DAY_MS],
+        }
+        expect(set.startAt).toEqual(
+          onEditedRow(whileOnDay(instant(FALL_0100_SECOND), sameDay), 'events.startAt'),
+        )
         expect(set.endAt).toEqual(
           onEditedRow(instant(FALL_0200), resizedEnd(ZONE, HOUR_S, RULE_MINUTES)),
         )
@@ -757,7 +818,10 @@ describe('updateSeriesOccurrences — the series rule', () => {
       startAt: '2026-01-05T08:00:00.000Z',
       endAt: '2026-01-05T09:00:00.000Z',
     })
-    const occurrence = mockUpdateSet.mock.calls[0]![0].startAt as { text: string }
+    // The rows' own is that SQL inside the guard that keeps them on their day.
+    const { startAt } = mockUpdateSet.mock.calls[0]![0] as { startAt: { values: unknown[] } }
+    expect(startAt).toEqual(keptOnDay(movedStart('UTC', -HOUR_S)))
+    const occurrence = startAt.values[1] as { text: string }
     const series = mockUpdateSet.mock.calls[1]![0] as Record<string, { text: string }>
     expect(series.generatedThrough?.text).toBe(occurrence.text)
     expect(series.generatedThrough).toEqual(
@@ -964,7 +1028,9 @@ describe('updateSeriesOccurrences — fixed', () => {
       reads(edited({ fixed: true }), 'UTC')
       await updateSeriesOccurrences({ ...MOVE, allowFixed: true })
       const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-      expect(set.startAt).toEqual(heldOnOtherFixed('events.startAt', movedStart('UTC', HOUR_S)))
+      expect(set.startAt).toEqual(
+        heldOnOtherFixed('events.startAt', keptOnDay(movedStart('UTC', HOUR_S))),
+      )
       expect(set.endAt).toEqual(
         heldOnOtherFixed('events.endAt', movedEnd('UTC', HOUR_S, HOUR_S * 1.5)),
       )
@@ -1008,7 +1074,7 @@ describe('updateSeriesOccurrences — fixed', () => {
       reads(edited({ fixed: true }), 'UTC', [], { fixed: true })
       await updateSeriesOccurrences({ ...MOVE, allowFixed: true })
       const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-      expect(set.startAt).toEqual(movedStart('UTC', HOUR_S))
+      expect(set.startAt).toEqual(keptOnDay(movedStart('UTC', HOUR_S)))
       expect(set.endAt).toEqual(movedEnd('UTC', HOUR_S, HOUR_S * 1.5))
       expect(set.reminderSentAt).toBeNull()
       expect(mockUpdateSet.mock.calls[1]![0]).toMatchObject({ startMinutes: 300 })
@@ -1027,7 +1093,7 @@ describe('updateSeriesOccurrences — fixed', () => {
       reads(edited({ fixed: true }), 'UTC')
       await updateSeriesOccurrences({ ...MOVE, fields: { fixed: false }, allowFixed: true })
       const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-      expect(set.startAt).toEqual(movedStart('UTC', HOUR_S))
+      expect(set.startAt).toEqual(keptOnDay(movedStart('UTC', HOUR_S)))
       expect(set.reminderSentAt).toBeNull()
     })
   })
@@ -1036,7 +1102,7 @@ describe('updateSeriesOccurrences — fixed', () => {
     reads(edited(), 'UTC')
     await updateSeriesOccurrences(MOVE)
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    expect(set.startAt).toEqual(movedStart('UTC', HOUR_S))
+    expect(set.startAt).toEqual(keptOnDay(movedStart('UTC', HOUR_S)))
   })
 
   it('moves fixed rows when the same call un-fixes them', async () => {
@@ -1311,7 +1377,7 @@ describe('updateSeriesOccurrences — a slot typed in a spring-forward gap (#616
         wallClockSlot: { startMinutes: 165, durationMin: 30 },
       },
     )
-    expect(set.startAt).toEqual(slotStart(NY, 15 * MIN_S, 150))
+    expect(set.startAt).toEqual(keptOnDay(slotStart(NY, 15 * MIN_S, 150)))
     expect(series).toMatchObject({ startMinutes: 165, durationMin: 30 })
   })
 
@@ -1347,7 +1413,7 @@ describe('updateSeriesOccurrences — a slot typed in a spring-forward gap (#616
       wallClockSlot: { startMinutes: 150, durationMin: 30 },
     })
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    expect(set.startAt).toEqual(movedStart(NY, HOUR_S))
+    expect(set.startAt).toEqual(keptOnDay(movedStart(NY, HOUR_S)))
     expect(set.endAt).toEqual(movedEnd(NY, HOUR_S, HOUR_S * 1.5))
     expect(mockUpdateSet.mock.calls[1]![0]).toMatchObject({ startMinutes: 300, durationMin: 90 })
   })

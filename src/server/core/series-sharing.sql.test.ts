@@ -414,7 +414,8 @@ describe('a rule change and the sessions it replaces', () => {
       expect(proxy.calls[held + 1]!.sql).toMatch(/^select length\(set_config\([^]* for update\)/)
       const last = proxy.calls.at(-1)!
       expect(last.sql).toMatch(/^update "events" .* jsonb_to_recordset\(current_setting\(/)
-      expect(last.sql).toContain('stood.title = "events"."title" and stood.day = ')
+      expect(last.sql).toMatch(/ as stood\(id uuid, day date, [^)]*\) on stood\.day = /)
+      expect(last.sql).toContain('max(stood.level) filter (where stood.title = "events"."title")')
     })
 
     it('gives a session that stays the number of the time it now has, after every other write', async () => {
@@ -728,8 +729,10 @@ describe('"All in series" and what the other sessions keep', () => {
     await save({ visibility: 'public', locationVisible: true, details: [note(true)] })
     await save({ title: 'Swim' })
 
-    expect(occurrenceUpdates()).toHaveLength(2)
+    // The title goes with the step that holds it to its days, which names no level.
+    expect(occurrenceUpdates()).toHaveLength(3)
     expect(sets()[1]).toBe('"title" = ?')
+    expect(sets()[2]).toMatch(/^"visibility" = case when array_position\(/)
   })
 
   it.each([

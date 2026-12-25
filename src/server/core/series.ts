@@ -131,9 +131,11 @@ import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import {
-  holdsLeftTime,
   SAME_DAY_REACH_MS,
   seriesSessions,
+  startOnItsDay,
+  titlesDiffer,
+  NO_TITLE_STEP,
   titleSharing,
   type SeriesSessions,
 } from '@/server/core/title-sharing'
@@ -1105,6 +1107,10 @@ interface SaveFills {
   readonly daysFillCheckedIn: boolean
   readonly cut: SeriesCut | null
   readonly opening: SeriesOpening | null
+}
+
+function renames({ days, base }: SaveFills): boolean {
+  return [...days, ...base].some(({ fill }) => fill.title !== undefined)
 }
 
 /**
@@ -2106,7 +2112,9 @@ async function fixedInTheWay(userId: string, startAtMs: number, zone: string): P
  * between, or when a stricter one has moved onto a planned day. A row updated in
  * place is still one the DELETE's condition names, so the same check covers it.
  * Last, a row whose title is new to it is as strict as the ones that had that
- * title that day (`titleSharing`), unless the series has one session a day alone.
+ * title that day (`titleSharing`). A save that gives no row another title, as
+ * read, is sent no such step: a kept row and the edited one then hold the batch
+ * to the day, and a kept one to the title, they were read with (`startOnItsDay`).
  */
 async function editRule(
   userId: string,
@@ -2263,16 +2271,22 @@ async function editRule(
         ? null
         : allOf(upcoming, eq(events.id, edited.id), ...unlocked)
     const variants = variantsWrite(current.dayVariants, values.dayVariants)
-    const titles = titleSharing({
-      userId,
-      seriesId,
-      before: current,
-      passes: severalTimes || holdsLeftTime(current, zone),
+    // With one time a day alone a rebuilt row has the title its time had. One
+    // written over may have had another, given it by hand.
+    const retitled =
+      severalTimes ||
+      current.holdsExtraTime ||
+      titlesDiffer(current, next) ||
+      renames(fills) ||
+      kept.some(({ title, row }) => title !== row.title)
+    const reach = {
       zone,
       now,
-      startsMs: [current.lastStartMs, window.to.getTime()],
-      editedStart: edited?.startAt,
-    })
+      startsMs: [current.lastStartMs, window.to.getTime(), edited?.startAt.getTime() ?? null],
+    }
+    const titles = retitled
+      ? titleSharing({ ...reach, userId, seriesId, before: current, editedId: edited?.id })
+      : NO_TITLE_STEP
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -2313,10 +2327,15 @@ async function editRule(
       // before the `fixed` one, which the condition reads. Under the DELETE's own
       // condition: a row completed, fixed, linked or checked in since the plan's
       // read stays as it is, alone on its slot.
-      ...kept.map(({ id, row }) =>
+      ...kept.map(({ id, title, row }) =>
         db
           .update(events)
-          .set(rewrittenRow(row, now))
+          .set({
+            ...rewrittenRow(row, now),
+            ...(!retitled && row.startAt
+              ? { startAt: startOnItsDay(reach, row.startAt, title) }
+              : {}),
+          })
           .where(allOf(eq(events.id, id), removed)),
       ),
       ...(stale ? [db.update(events).set({ fixed: next.fixed, updatedAt: now }).where(stale)] : []),
@@ -2341,7 +2360,7 @@ async function editRule(
               .update(events)
               .set({
                 ...fill,
-                startAt: edited.startAt,
+                startAt: retitled ? edited.startAt : startOnItsDay(reach, edited.startAt),
                 endAt: edited.endAt,
                 reminderSentAt: rearmedReminderSentAt(events.startAt, edited.startAt),
                 updatedAt: now,
@@ -2429,8 +2448,7 @@ async function editRule(
  * lands beside such an edit. Sharing sent is written only while `sharingHeld`
  * holds, so a series made stricter since the read stays so, and one opened since
  * is not left open by a save that sends it closed. A new title brings the
- * sharing it had that day (`titleSharing`), unless the series has one session a
- * day alone.
+ * sharing it had that day (`titleSharing`).
  */
 async function carryToOccurrences(
   userId: string,
@@ -2478,18 +2496,16 @@ async function carryToOccurrences(
     const unshared = cut ? sharingCarries(seriesId, userId, cut, change.zone, now) : []
     const opened = opening ? [openingCarry(upcoming, opening, change.zone, now)] : []
     const filled = fillWrites(upcoming, change.zone, change.fills, now)
-    const renames = [...change.fills.days, ...change.fills.base].some(
-      ({ fill }) => fill.title !== undefined,
-    )
-    const titles = titleSharing({
-      userId,
-      seriesId,
-      before: read,
-      passes: renames && (read.slots.length > 0 || holdsLeftTime(read, change.zone)),
-      zone: change.zone,
-      now,
-      startsMs: [read.lastStartMs],
-    })
+    const titles = renames(change.fills)
+      ? titleSharing({
+          userId,
+          seriesId,
+          before: read,
+          zone: change.zone,
+          now,
+          startsMs: [read.lastStartMs],
+        })
+      : NO_TITLE_STEP
     const [[updated]] = await db.batch([
       seriesWrite,
       ruleWriteHeld(seriesId, userId),
