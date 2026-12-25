@@ -351,11 +351,11 @@ function withoutLinks<T extends Pick<SyncState, 'links'>>(state: T, ids: Readonl
 
 /**
  * The occurrences the plan puts back in their place, each from its series'
- * stored rule and never looser than the row it replaces.
+ * rule and never looser than the row it replaces.
  */
 function refillRows(plan: SyncPlan): GenerationPlan['rows'] {
   return plan.refills.flatMap(({ series, starts, floor }) =>
-    occurrenceAt(series, starts).map((row) => (floor ? withinFloor(row, floor) : row)),
+    occurrenceAt(series, starts).map((row) => withinFloor(row, floor)),
   )
 }
 

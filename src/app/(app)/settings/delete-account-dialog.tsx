@@ -44,6 +44,7 @@ export interface DeleteAccountPerson {
   readonly subscription: HeldSubscription
   readonly credits: number
   readonly googleCalendarLinked: boolean
+  readonly outlookCalendarLinked: boolean
 }
 
 type Answer = Awaited<ReturnType<typeof deleteMyAccount>>
@@ -132,6 +133,7 @@ export function DeleteAccountDialog({
   subscription,
   credits,
   googleCalendarLinked,
+  outlookCalendarLinked,
   onClose,
 }: DeleteAccountDialogProps): React.JSX.Element {
   const inputId = React.useId()
@@ -215,6 +217,7 @@ export function DeleteAccountDialog({
               connected apps. You will be signed out on every device. You cannot undo this.
             </p>
             {googleCalendarLinked && <p>Events in your Google Calendar stay there.</p>}
+            {outlookCalendarLinked && <p>Events in your Outlook Calendar stay there.</p>}
             {hasMoney && (
               <MoneyLine
                 subscription={subscriptionEnded ? 'none' : subscription}

@@ -27,6 +27,7 @@ const IMPORTERS: readonly string[] = [
   'src/app/privacy/page.tsx',
   'src/server/actions/outlook-calendar.ts',
   'src/server/google-import/reader.ts',
+  'src/server/google-import/runs.ts',
   'src/server/queries/outlook-connection.ts',
   'src/app/api/connect/outlook/callback/route.ts',
 ]

@@ -486,6 +486,26 @@ describe('SettingsPage', () => {
     },
   )
 
+  it.each([
+    ['connected', false, true],
+    ['reconnect_needed', true, true],
+    ['reconnect_needed', false, false],
+    ['not_connected', true, true],
+    ['not_connected', false, false],
+    // Not offered.
+    [null, false, false],
+  ])(
+    'says that Outlook events stay: %s, still importing %s -> %s',
+    async (status, stillImporting, says) => {
+      outlookMock.mockResolvedValueOnce(status)
+      if (stillImporting) hasSelectedOutlookMock.mockResolvedValueOnce(true)
+      await renderPage()
+      const text = (await openDeleteDialog()).textContent!
+      expect(text.includes('Events in your Outlook Calendar stay there.')).toBe(says)
+      expect(text).not.toContain('Google Calendar stay')
+    },
+  )
+
   it('titles each section one level under the page heading', async () => {
     await renderPage()
     for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps', 'My templates']) {

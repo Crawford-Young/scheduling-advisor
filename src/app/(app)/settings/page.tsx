@@ -80,6 +80,10 @@ async function importState(
   return { status, calendars, hasImportedCalendars: calendars.length > 0 }
 }
 
+/** Also of someone whose connection ended with a calendar still picked for import. */
+const isLinked = ({ status, importWithoutConnection }: ImportState): boolean =>
+  status === 'connected' || (importWithoutConnection ?? false)
+
 export default async function SettingsPage({
   searchParams,
 }: SettingsPageProps): Promise<React.JSX.Element> {
@@ -202,10 +206,10 @@ export default async function SettingsPage({
                   : 'none'
             }
             credits={credits}
-            // Deleting asks Google nothing, so imported events and the ones Cybond
-            // added are still there. Also said to someone whose connection ended
-            // with a calendar still picked for import.
-            googleCalendarLinked={googleConnected || (google.importWithoutConnection ?? false)}
+            // Deleting asks Google and Microsoft nothing, so imported events, and the
+            // ones Cybond added to Google, are still there.
+            googleCalendarLinked={isLinked(google)}
+            outlookCalendarLinked={outlook !== null && isLinked(outlook)}
           />
         </SettingsForm>
       </div>

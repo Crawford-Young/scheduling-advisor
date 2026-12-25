@@ -1,9 +1,8 @@
-import { logger } from '@/lib/logger'
 import { OutlookError } from '@/lib/outlook-error'
-import { TokenDecryptError, decryptToken } from '@/lib/token-crypto'
+import { decryptToken } from '@/lib/token-crypto'
 import {
   getConnection,
-  markReconnectNeeded,
+  markRefreshRefused,
   saveRotatedTokens,
   type Connection,
   type ReadConnection,
@@ -49,10 +48,14 @@ function tokensOf(
 }
 
 /**
- * The connection's token, refreshed when it has to be, or null when another run
- * changed the connection meanwhile. A refresh token is good once, so of two runs
- * at once one is refused: each write holds only while the row still has the grant
- * that was read, and the loser reads the winner's tokens.
+ * The connection's token, refreshed when it has to be, or null when the caller has
+ * to look again. A refresh token is good once, so of two runs at once one may be
+ * refused. The other's tokens are kept whichever of the two writes first: a refusal
+ * changes only the grant it was for, and `saveRotatedTokens` stores over that one
+ * even once it is marked refused. Neither writes over a later connect or disconnect.
+ *
+ * The store answers a token it cannot read as a reconnect, so a decrypt that throws
+ * here is a fault to surface, and nothing is written.
  */
 async function liveToken(
   userId: string,
@@ -60,23 +63,16 @@ async function liveToken(
   now: Date,
 ): Promise<LiveToken | null> {
   const connection = await getConnection(userId, 'outlook')
-  if (!connection?.id || !connection.refreshToken) throw new CalendarNotConnectedError()
-  const { id, providerAccountId, refreshToken } = connection
-  const read = { id, userId, providerAccountId, refreshToken }
-  let stored: StoredTokens
-  try {
-    stored = tokensOf(connection, read, now)
-  } catch (err) {
-    // Only unreadable ciphertext asks for a reconnect; a misconfigured key must surface.
-    if (!(err instanceof TokenDecryptError)) throw err
-    logger.warn({ userId }, 'Stored Outlook tokens are undecryptable; asking for a reconnect')
-    await markReconnectNeeded(read)
+  if (!connection?.id || !connection.updatedAt || !connection.refreshToken) {
     throw new CalendarNotConnectedError()
   }
+  const { id, providerAccountId, refreshToken, updatedAt } = connection
+  const read = { id, userId, providerAccountId, refreshToken, updatedAt }
+  const stored = tokensOf(connection, read, now)
   if (stored.live !== null) return stored.live
   const result = await refreshTokens({ credentials, refreshToken: stored.refreshToken, now })
   if (result.kind === 'reconnect') {
-    await markReconnectNeeded(read)
+    await markRefreshRefused(read)
     return null
   }
   return (await saveRotatedTokens(read, result.tokens)) ? result.tokens : null

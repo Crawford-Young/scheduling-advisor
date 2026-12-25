@@ -18,9 +18,11 @@ vi.mock('@/server/google-import/reader', async (importActual) => {
 
 import { and, asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { storedCalendarId } from '@/lib/calendar-provider'
 import type { OutlookEvent } from '@/lib/outlook-events'
+import { HORIZON_WEEKS } from '@/lib/series-generation'
+import { generateEvents } from '@/server/generation'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -335,4 +337,111 @@ it('keeps a moved occurrence marked completed, and puts no second one in its slo
   await sync()
   expect(await rowsOf('done moved')).toMatchObject([{ status: 'completed', startAt: MOVED }])
   expect(await startsOf('done')).toEqual(starts)
+})
+
+describe('the sharing of an occurrence deleted in Outlook and put back', () => {
+  type Level = 'private' | 'busy' | 'friends' | 'public'
+  const levels = async (title: string): Promise<Map<number, string>> =>
+    new Map((await rowsOf(title)).map((row) => [row.startAt!.getTime(), row.visibility]))
+  const far = slotOf(HORIZON_WEEKS + 2)
+
+  /** A series and all its rows at `shared`, but for the row at `slot`, at `own`. */
+  async function share(title: string, shared: Level, slot: Date, own: Level): Promise<void> {
+    const [row] = await rowsOf(title)
+    await db
+      .update(eventSeries)
+      .set({ visibility: shared })
+      .where(eq(eventSeries.id, row!.seriesId!))
+    await db.update(events).set({ visibility: shared }).where(eq(events.seriesId, row!.seriesId!))
+    await db
+      .update(events)
+      .set({ visibility: own })
+      .where(and(eq(events.seriesId, row!.seriesId!), eq(events.startAt, slot)))
+  }
+
+  /** The sweep of a month from now, which generates past `far`. */
+  async function sweepLater(): Promise<void> {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 4 * DAYS_PER_WEEK * MS_PER_DAY })
+    await generateEvents(OWNER).finally(() => vi.useRealTimers())
+  }
+
+  it.each([
+    ['public', 'private'],
+    ['friends', 'busy'],
+    ['public', 'friends'],
+  ] as const)('is the strictest, in a %s series, after it stood at %s', async (shared, own) => {
+    const title = `level-${shared}-${own}`
+    const one = weekly(title)
+    series = [one]
+    await sync()
+    await share(title, shared, SLOT, own)
+    const before = await levels(title)
+    expect(before.get(SLOT.getTime())).toBe(own)
+
+    one.cancelled = [dayOf(SLOT)]
+    await sync()
+    expect((await levels(title)).has(SLOT.getTime())).toBe(false)
+
+    one.cancelled = []
+    await sync()
+    expect(await levels(title)).toEqual(new Map(before).set(SLOT.getTime(), 'private'))
+  })
+
+  it('is the strictest when the series changed in the same run', async () => {
+    const one = weekly('level-rebuilt')
+    series = [one]
+    await sync()
+    await share('level-rebuilt', 'public', SLOT, 'private')
+    const before = await levels('level-rebuilt')
+    one.cancelled = [dayOf(SLOT)]
+    await sync()
+
+    one.cancelled = []
+    one.master = { ...one.master, '@odata.etag': 'W/"level-rebuilt-2"' }
+    await sync()
+    expect(await levels('level-rebuilt')).toEqual(before)
+  })
+
+  it.each([
+    ['level-far', 'an unchanged series', 1],
+    ['level-far-changed', 'a series changed in the same run', 2],
+  ])('holds past the generated part, once a sweep reaches it (%s, %s)', async (title, _n, tag) => {
+    const one = weekly(title)
+    one.exceptions = [exceptionOf(one, far, new Date(far.getTime() + MS_PER_HOUR))]
+    series = [one]
+    await sync()
+    await share(title, 'public', far, 'public')
+    await db
+      .update(events)
+      .set({ visibility: 'private' })
+      .where(eq(events.title, `${title} moved`))
+
+    one.exceptions = []
+    one.master = { ...one.master, '@odata.etag': `W/"${title}-${tag}"` }
+    await sync()
+    await sweepLater()
+    const after = await levels(title)
+    expect(after.get(far.getTime())).toBe('private')
+    expect(after.get(slotOf(HORIZON_WEEKS + 1).getTime())).toBe('public')
+    expect(await startsOf(title)).toHaveLength(after.size)
+  })
+
+  it('holds past the generated part when the series changes later', async () => {
+    const title = 'level-far-later'
+    const one = weekly(title)
+    one.cancelled = [dayOf(far)]
+    series = [one]
+    await sync()
+    await share(title, 'public', SLOT, 'public')
+    one.cancelled = []
+    await sync()
+    expect((await levels(title)).get(far.getTime())).toBe('private')
+
+    one.master = { ...one.master, '@odata.etag': `W/"${title}-2"` }
+    await sync()
+    await sweepLater()
+    const after = await levels(title)
+    expect(after.get(far.getTime())).toBe('private')
+    expect(after.get(slotOf(HORIZON_WEEKS + 1).getTime())).toBe('public')
+  })
 })

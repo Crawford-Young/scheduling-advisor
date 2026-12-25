@@ -53,6 +53,8 @@ export interface Connection {
   readonly expiresAt: Date | null
   readonly scopes: string
   readonly status: ConnectionStatus
+  /** Missing while the grant is still in `accounts`. */
+  readonly updatedAt?: Date
 }
 
 /** A failed query, by its SQLSTATE alone: the driver's own error quotes the values it sent. */
@@ -312,6 +314,34 @@ export async function saveAccessToken(
   )
 }
 
+/** What a request read of a connection whose refresh token is good once. */
+export interface RotatingRead extends ReadConnection {
+  readonly id: string
+  /** Every grant stored sets a new one, so it also names the grant that was read. */
+  readonly updatedAt: Date
+}
+
+/**
+ * `markReconnectNeeded` for a provider whose refresh token is good once. A refusal
+ * may only mean that another run spent the token, so the row keeps its `updatedAt`:
+ * by it, `saveRotatedTokens` knows the grant that run is about to replace.
+ */
+export async function markRefreshRefused(read: RotatingRead): Promise<void> {
+  await run(db.update(connections).set(NO_GRANT).where(connectionStillHolds(read.id, read)))
+}
+
+/**
+ * Whether the row is the one `markRefreshRefused` left of the grant that was read.
+ * A disconnect deletes the row, and a reconnect sets a new `updatedAt`, so neither
+ * passes. The column holds microseconds and a `Date` milliseconds.
+ */
+const refusedSince = ({ id, updatedAt }: RotatingRead) =>
+  and(
+    eq(connections.id, id),
+    eq(connections.status, 'reconnect_needed'),
+    sql`date_trunc('milliseconds', ${connections.updatedAt}) = ${updatedAt.toISOString()}::timestamptz`,
+  )
+
 export interface RotatedTokens {
   readonly accessToken: string
   readonly refreshToken: string
@@ -320,11 +350,12 @@ export interface RotatedTokens {
 
 /**
  * `saveAccessToken` for a provider whose refresh token is good once: stores both
- * new tokens under the same guard. False when the row no longer holds the grant
- * they came from, so the caller reads it again.
+ * new tokens over the grant they came from, also when another run's refusal has
+ * dropped it meanwhile. False when the person has disconnected or connected again,
+ * or another run has saved its tokens, so the caller reads the row again.
  */
 export async function saveRotatedTokens(
-  read: ReadConnection & { readonly id: string },
+  read: RotatingRead,
   { accessToken, refreshToken, expiresAt }: RotatedTokens,
 ): Promise<boolean> {
   const saved = await run(
@@ -334,9 +365,10 @@ export async function saveRotatedTokens(
         accessToken: encryptToken(accessToken),
         refreshToken: encryptToken(refreshToken),
         expiresAt,
+        status: 'active',
         updatedAt: new Date(),
       })
-      .where(connectionStillHolds(read.id, read))
+      .where(or(connectionStillHolds(read.id, read), refusedSince(read)))
       .returning({ id: connections.id }),
   )
   return saved.length > 0

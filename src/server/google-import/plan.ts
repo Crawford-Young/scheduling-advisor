@@ -411,14 +411,14 @@ export interface Adoption {
 
 /**
  * An occurrence the provider put back in its place (`undoneChildren`): sync.ts
- * inserts the one the stored series generates at the first of `starts` it
- * generates at. The series is not rebuilt, so its other rows stay as they are.
+ * inserts the one the series generates at the first of `starts` it generates
+ * at, whether or not it is generated that far yet, and no other row of it.
  */
 export interface Refill {
   readonly series: PlannedSeries
   readonly starts: readonly Date[]
-  /** The sharing of the row it replaces; null when a deleted occurrence comes back. */
-  readonly floor: SharingFloor | null
+  /** The sharing of the row it replaces, or the strictest when that is not known. */
+  readonly floor: SharingFloor
 }
 
 /** A row this run rewrites from Google. */
@@ -1068,7 +1068,7 @@ interface UndoneChild {
 /** A slot an undone exception freed, and the floor of the row put back there. */
 interface FreedSlot {
   readonly link: LinkRow
-  readonly floor: SharingFloor | null
+  readonly floor: SharingFloor
 }
 
 /**
@@ -2431,10 +2431,13 @@ export function planSync(input: SyncState): SyncPlan {
   // A row that must stay (fixed, completed, checked in or begun) stands for its
   // occurrence: its link is detached and goes on holding the slot.
   const unfilled: FreedSlot[] = []
-  /** The level the exception's own row stood at, which its series' row must not loosen. */
-  const removedFloor = (eventId: string | null): SharingFloor | null => {
-    if (eventId === null) return null
-    const row = state.occurrences?.get(eventId)
+  /**
+   * The level the exception's own row stood at, which its series' row must not
+   * loosen. The row of a deleted occurrence is gone, and its level with it, so
+   * that one comes back at the strictest.
+   */
+  const removedFloor = (eventId: string | null): SharingFloor => {
+    const row = eventId === null ? undefined : state.occurrences?.get(eventId)
     return (row && floorOf(row)) ?? HIDDEN_FLOOR
   }
   for (const { link, restored } of state.fullReads ? undoneChildren(items, state) : []) {
@@ -2619,7 +2622,7 @@ export function planSync(input: SyncState): SyncPlan {
     }
     const slotOf = (row: TargetEvent): number => row.seriesSlot ?? BASE_SLOT
     for (const { link, floor } of unfilled) {
-      if (floor === null || current(link.recurringEventId!)?.seriesId !== series.id) continue
+      if (current(link.recurringEventId!)?.seriesId !== series.id) continue
       const stored = state.series.get(series.id)!
       for (const at of seriesOccurrenceStarts(stored, link.originalStartAt!)) {
         hold(floors, dayTimeKey(dayOf(storedTimeZone, at.getTime()), BASE_SLOT), floor)
@@ -2653,18 +2656,19 @@ export function planSync(input: SyncState): SyncPlan {
     }
   }
 
+  const kept = keptStarts()
   /**
-   * Puts back the occurrence of each slot an undone exception freed, in a
-   * series this run does not rebuild: upcoming, in the part already generated
-   * (a later sweep fills the rest), and with no row of the series on it.
+   * Puts back the occurrence of each slot an undone exception freed, when it is
+   * upcoming and no row of the series is on it. One past the part already
+   * generated goes in now too: the sweep that gets there would give it the
+   * series' level, and skips a slot that has a row.
    */
   const refill = ({ link, floor }: FreedSlot): void => {
     const master = current(link.recurringEventId!)
     const series = master?.kind === 'series' ? state.series.get(master.seriesId!) : undefined
     if (!series || master!.state !== 'active' || rewrittenSeries.has(series.id)) return
     const starts = seriesOccurrenceStarts(series, link.originalStartAt!)
-    const through = series.generatedThrough?.getTime() ?? 0
-    if (starts.some((at) => at.getTime() <= now.getTime() || at.getTime() > through)) return
+    if (starts.some((at) => at.getTime() <= now.getTime())) return
     const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
     const standing = [...state.events.values()]
       .filter((row) => row.seriesId === series.id && !plan.eventDeletes.includes(row.id))
@@ -2675,9 +2679,35 @@ export function planSync(input: SyncState): SyncPlan {
     )
     if (!starts.some((at) => taken.has(at.getTime()))) plan.refills.push({ series, starts, floor })
   }
+  /**
+   * The same in a series this run rebuilds, by its new rule: only past what the
+   * rebuild generates, which fills and holds the rest (`rebuildHolds`). An
+   * earlier run may have put a row there, which the rebuild's clear removes, so
+   * those go back in too, each no looser than it stood.
+   */
+  const refillRebuilt = ({ series, window, skipStartAtMs }: (typeof generations)[number]): void => {
+    const end = window.to.getTime()
+    const spared = new Set(clearKeptRows(series.id).map((row) => row.id))
+    const undone = unfilled
+      .filter(({ link }) => current(link.recurringEventId!)?.seriesId === series.id)
+      .map(({ link, floor }) => ({ slot: link.originalStartAt!, floor }))
+    const cleared = [...state.events.values()]
+      .filter((row) => row.seriesId === series.id && !rowLinks.has(row.id) && !spared.has(row.id))
+      .filter((row) => !plan.eventDeletes.includes(row.id))
+      .flatMap((row) =>
+        row.startAt ? [{ slot: row.startAt, floor: floorOf(row) ?? HIDDEN_FLOOR }] : [],
+      )
+    const taken = new Set([...skipStartAtMs, ...(kept.get(series.id) ?? [])])
+    for (const { slot, floor } of [...undone, ...cleared]) {
+      const starts = seriesOccurrenceStarts(series, slot).filter((at) => at.getTime() >= end)
+      if (starts.length === 0 || starts.some((at) => taken.has(at.getTime()))) continue
+      for (const at of starts) taken.add(at.getTime())
+      plan.refills.push({ series, starts, floor })
+    }
+  }
   for (const slot of unfilled) refill(slot)
+  if (state.fullReads) for (const g of generations) if (g.rebuild) refillRebuilt(g)
 
-  const kept = keptStarts()
   plan.links.push(...written.values())
   // A donor link the plan drops moves here first too (#773): the batch's drop
   // and adoption read this calendar's links only.

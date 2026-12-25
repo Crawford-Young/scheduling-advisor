@@ -29,6 +29,7 @@ const SUBSCRIPTION = 'Your subscription ends now.'
 const ANY_SUBSCRIPTION = 'Any subscription you still have ends now.'
 const NO_REFUND = "There's no automatic refund."
 const GOOGLE_STAYS = 'Events in your Google Calendar stay there.'
+const OUTLOOK_STAYS = 'Events in your Outlook Calendar stay there.'
 const mockAssign = vi.fn()
 
 function renderSection(props: Partial<Props> = {}): ReturnType<typeof render> {
@@ -38,6 +39,7 @@ function renderSection(props: Partial<Props> = {}): ReturnType<typeof render> {
       subscription="none"
       credits={0}
       googleCalendarLinked={false}
+      outlookCalendarLinked={false}
       {...props}
     />,
   )
@@ -99,6 +101,14 @@ describe('what the dialog says', () => {
     )
   })
 
+  it.each([
+    [false, OUTLOOK_STAYS],
+    [true, `${GOOGLE_STAYS} ${OUTLOOK_STAYS}`],
+  ])('says the same of a linked Outlook Calendar, Google linked: %s', async (google, text) => {
+    renderSection({ googleCalendarLinked: google, outlookCalendarLinked: true })
+    expect(await openDialog()).toHaveAccessibleDescription(`${GOES} ${text}`)
+  })
+
   it('says nothing of a balance below zero', async () => {
     renderSection({ credits: -3 })
     expect(await openDialog()).not.toHaveTextContent(/token|credit/)
@@ -109,6 +119,7 @@ describe('what the dialog says', () => {
       subscription: 'active',
       credits: 5,
       googleCalendarLinked: true,
+      outlookCalendarLinked: true,
     })
     expect(await axe(container)).toHaveNoViolations()
     expect(await axe(await openDialog())).toHaveNoViolations()

@@ -18,11 +18,13 @@ import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { noteReminderActivity } from '@/lib/redis'
 import { collapseDuplicates } from '@/server/google-import/collapse'
+import { calendarOf } from '@/server/google-import/provider-sql'
 import {
   calendarListOnce,
   syncGoogleCalendar,
   type CalendarListReader,
 } from '@/server/google-import/sync'
+import { outlookCredentials } from '@/server/outlook/config'
 
 /** The most of one person's selected calendars a "Sync now" syncs. */
 export const MAX_SYNC_NOW_CALENDARS = 20
@@ -130,6 +132,20 @@ async function syncEach(
 const lastAttempt = sql`greatest(${googleImportCalendars.lastSyncedAt}, ${googleImportCalendars.lastErrorAt}, ${googleImportCalendars.syncLockedUntil})`
 
 /**
+ * `userId`'s own selected calendars, as a round takes them. While Outlook is off, its
+ * calendars stay picked but cannot be read: a round leaves them out, so they
+ * use none of its places and none of their attempts counts as the newest.
+ */
+const selectedBy = (userId: string) =>
+  and(
+    eq(googleImportCalendars.userId, userId),
+    eq(googleImportCalendars.selected, true),
+    outlookCredentials() === null
+      ? calendarOf('google', googleImportCalendars.calendarId)
+      : undefined,
+  )
+
+/**
  * `userId`'s own selected calendars, least recently attempted first (never
  * attempted before all; the primary breaks a tie), at most
  * `MAX_SYNC_NOW_CALENDARS`: a round cut short by its deadline starts the next
@@ -139,7 +155,7 @@ function ownSelectedCalendars(userId: string): Promise<Target[]> {
   return db
     .select({ userId: googleImportCalendars.userId, calendarId: googleImportCalendars.calendarId })
     .from(googleImportCalendars)
-    .where(and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)))
+    .where(selectedBy(userId))
     .orderBy(
       sql`${lastAttempt} asc nulls first`,
       desc(googleImportCalendars.isPrimary),
@@ -222,9 +238,7 @@ export async function syncIfStale(
         busy: sql<boolean>`coalesce(bool_or(${googleImportCalendars.syncLockedUntil} > now()), false)`,
       })
       .from(googleImportCalendars)
-      .where(
-        and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)),
-      )
+      .where(selectedBy(userId))
     if (state === undefined || state.selected === 0) return { kind: 'none-selected' }
     if (state.busy) return { kind: 'busy' }
     if (state.newest !== null && started - state.newest.getTime() <= STALE_AFTER_MS) {

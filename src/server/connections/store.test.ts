@@ -40,6 +40,7 @@ import {
   isGoogleCalendarInUse,
   markGoogleAccountEnded,
   markReconnectNeeded,
+  markRefreshRefused,
   readGoogleGrants,
   saveAccessToken,
   saveConnection,
@@ -371,19 +372,42 @@ describe('writes after a read', () => {
     expect(guard()).toEqual(SIGN_IN_GUARD)
   })
 
+  /** A connection whose refresh token is good once, as it was read. */
+  const rotating = { ...read, updatedAt: new Date('2027-01-04T12:00:00.123Z') }
+
+  // The time stays, for `saveRotatedTokens`: it says which grant was dropped.
+  it('markRefreshRefused drops the tokens, under the same guard, and leaves the time', async () => {
+    await markRefreshRefused(rotating)
+    expect(db.update).toHaveBeenCalledExactlyOnceWith(connections)
+    expect(set).toHaveBeenCalledWith({
+      accessToken: null,
+      refreshToken: null,
+      expiresAt: null,
+      status: 'reconnect_needed',
+    })
+    expect(guard()).toEqual(CONNECTION_GUARD)
+  })
+
   it.each([
     [true, [{ id: 'connection-1' }]],
     [false, []],
-  ])('saveRotatedTokens encrypts both, under the same guard, and says %s', async (saved, rows) => {
+  ])('saveRotatedTokens encrypts both, for the grant it read, and says %s', async (saved, rows) => {
     where.mockReturnValue({ returning: () => Promise.resolve(rows) })
     const expiresAt = new Date('2027-01-04T13:00:00Z')
     const tokens = { accessToken: 'new access', refreshToken: 'new refresh', expiresAt }
-    expect(await saveRotatedTokens(read, tokens)).toBe(saved)
+    expect(await saveRotatedTokens(rotating, tokens)).toBe(saved)
     const change = set.mock.lastCall![0] as Record<'accessToken' | 'refreshToken', string>
     expect(decryptToken(change.accessToken)).toBe('new access')
     expect(decryptToken(change.refreshToken)).toBe('new refresh')
-    expect(change).toMatchObject({ expiresAt, updatedAt: expect.any(Date) })
-    expect(guard()).toEqual(CONNECTION_GUARD)
+    expect(change).toMatchObject({ expiresAt, status: 'active', updatedAt: expect.any(Date) })
+    expect(guard()).toEqual([
+      'connection-1',
+      fingerprint('as-read'),
+      // Or the row its refusal left.
+      'connection-1',
+      'reconnect_needed',
+      '2027-01-04T12:00:00.123Z',
+    ])
   })
 })
 

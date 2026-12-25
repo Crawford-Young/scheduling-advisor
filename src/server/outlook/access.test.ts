@@ -5,29 +5,28 @@ const mocks = vi.hoisted(() => ({
   env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') },
   credentials: vi.fn(),
   getConnection: vi.fn(),
-  markReconnectNeeded: vi.fn(),
+  markRefreshRefused: vi.fn(),
   refreshTokens: vi.fn(),
   saveRotatedTokens: vi.fn(),
-  warn: vi.fn(),
 }))
 vi.mock('@/env', () => ({ env: mocks.env }))
-vi.mock('@/lib/logger', () => ({ logger: { warn: mocks.warn } }))
 vi.mock('./config', () => ({ outlookCredentials: mocks.credentials }))
 vi.mock('./oauth', () => ({ refreshTokens: mocks.refreshTokens }))
 vi.mock('@/server/connections/store', () => ({
   getConnection: mocks.getConnection,
-  markReconnectNeeded: mocks.markReconnectNeeded,
+  markRefreshRefused: mocks.markRefreshRefused,
   saveRotatedTokens: mocks.saveRotatedTokens,
 }))
 
 import { OutlookError } from '@/lib/outlook-error'
-import { encryptToken } from '@/lib/token-crypto'
+import { TokenDecryptError, encryptToken } from '@/lib/token-crypto'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 import { outlookAccess } from './access'
 
 const CREDENTIALS = { clientId: 'client', clientSecret: 'secret' }
 const NOW = new Date('2027-01-04T12:00:00Z')
 const LATER = new Date('2027-01-04T13:00:00Z')
+const CONNECTED = new Date('2027-01-04T10:00:00.123Z')
 const KEY = mocks.env.TOKEN_ENC_KEY
 const clock = (): Date => NOW
 
@@ -40,6 +39,7 @@ function row(over: Readonly<Record<string, unknown>> = {}) {
     accessToken: encryptToken('live'),
     refreshToken: encryptToken('refresh'),
     expiresAt: LATER,
+    updatedAt: CONNECTED,
     ...over,
   }
 }
@@ -47,11 +47,12 @@ const spent = (over = {}) => row({ expiresAt: new Date('2027-01-04T12:00:30Z'), 
 const tokens = { accessToken: 'new', refreshToken: 'refresh 2', expiresAt: LATER }
 
 /** The row as the store is told it was read. */
-const readOf = (stored: { readonly refreshToken: string }): Readonly<Record<string, string>> => ({
+const readOf = (stored: { readonly refreshToken: string }): Readonly<Record<string, unknown>> => ({
   id: 'connection-1',
   userId: 'user-1',
   providerAccountId: 'account-1',
   refreshToken: stored.refreshToken,
+  updatedAt: CONNECTED,
 })
 
 beforeEach(() => {
@@ -141,7 +142,7 @@ describe('outlookAccess', () => {
       .mockResolvedValueOnce(row({ status: 'reconnect_needed', refreshToken: null }))
     mocks.refreshTokens.mockResolvedValue({ kind: 'reconnect' })
     await expect(outlookAccess('user-1', clock)()).rejects.toThrow(CalendarNotConnectedError)
-    expect(mocks.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith(readOf(stored))
+    expect(mocks.markRefreshRefused).toHaveBeenCalledExactlyOnceWith(readOf(stored))
   })
 
   it('gives up, as a fault that can pass, when it loses every race', async () => {
@@ -155,7 +156,7 @@ describe('outlookAccess', () => {
     mocks.getConnection.mockResolvedValue(spent())
     mocks.refreshTokens.mockRejectedValue(new OutlookError('token', 'timeout'))
     await expect(outlookAccess('user-1', clock)()).rejects.toThrow(OutlookError)
-    expect(mocks.markReconnectNeeded).not.toHaveBeenCalled()
+    expect(mocks.markRefreshRefused).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -172,17 +173,20 @@ describe('outlookAccess', () => {
     expect(mocks.getConnection).not.toHaveBeenCalled()
   })
 
-  it('asks for a reconnect when the stored tokens cannot be read', async () => {
+  // The store answers a token no key opens as one that needs a reconnect, and
+  // writes nothing: it may be readable again on the next read.
+  it('writes nothing when a stored token cannot be read', async () => {
     mocks.getConnection.mockResolvedValue(row({ refreshToken: 'v1:garbage' }))
-    await expect(outlookAccess('user-1', clock)()).rejects.toThrow(CalendarNotConnectedError)
-    expect(mocks.markReconnectNeeded).toHaveBeenCalledOnce()
-    expect(mocks.warn).toHaveBeenCalledWith({ userId: 'user-1' }, expect.any(String))
+    await expect(outlookAccess('user-1', clock)()).rejects.toThrow(TokenDecryptError)
+    expect(mocks.refreshTokens).not.toHaveBeenCalled()
+    expect(mocks.markRefreshRefused).not.toHaveBeenCalled()
+    expect(mocks.saveRotatedTokens).not.toHaveBeenCalled()
   })
 
   it('surfaces a misconfigured key without touching the connection', async () => {
     mocks.getConnection.mockResolvedValue(row())
     mocks.env.TOKEN_ENC_KEY = 'short'
     await expect(outlookAccess('user-1', clock)()).rejects.not.toThrow(CalendarNotConnectedError)
-    expect(mocks.markReconnectNeeded).not.toHaveBeenCalled()
+    expect(mocks.markRefreshRefused).not.toHaveBeenCalled()
   })
 })

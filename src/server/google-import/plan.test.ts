@@ -6,7 +6,12 @@ import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
-import { generateSeriesSeeds, localDayKeys, ruleEditWindow } from '@/lib/series-generation'
+import {
+  HORIZON_WEEKS,
+  generateSeriesSeeds,
+  localDayKeys,
+  ruleEditWindow,
+} from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import {
@@ -6881,6 +6886,12 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
       descriptionVisible: false,
       sharedBlockIds: new Set(['a']),
     }
+    const HIDDEN = {
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      sharedBlockIds: new Set(),
+    }
     const read = (...rows: TargetEvent[]): Partial<SyncState> => ({
       occurrences: map(rows.map((row): [string, TargetEvent] => [row.id, row])),
     })
@@ -6891,20 +6902,14 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
     })
 
     it('is private when that row was not read, or without its sharing', () => {
-      const hidden = {
-        visibility: 'private',
-        locationVisible: false,
-        descriptionVisible: false,
-        sharedBlockIds: new Set(),
-      }
       for (const occurrences of [read(), read(movedRow())]) {
         const plan = run([master(), child('override')], [movedRow()], occurrences)
-        expect(plan.refills[0]!.floor).toEqual(hidden)
+        expect(plan.refills[0]!.floor).toEqual(HIDDEN)
       }
     })
 
-    it('is the series’ own for a deleted occurrence, which has no row', () => {
-      expect(run([master(), child('cancelled')]).refills[0]!.floor).toBeNull()
+    it('is private for a deleted occurrence, whose row is gone', () => {
+      expect(run([master(), child('cancelled')]).refills[0]!.floor).toEqual(HIDDEN)
     })
 
     it('holds the row a rebuild writes there, in the zone before and after', () => {
@@ -6918,9 +6923,14 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
       expect(plan.generations[0]!.newZoneFloors).toEqual(new Map([[day, FLOOR]]))
     })
 
-    it('sets no floor for a rebuild that frees a deleted occurrence, or another series’ slot', () => {
-      const deleted = run([master({ etag: '"m0"' }), child('cancelled')])
-      expect(deleted.generations[0]!.floors).toEqual(new Map())
+    it('is private where a rebuild frees a deleted occurrence', () => {
+      const plan = run([master({ etag: '"m0"' }), child('cancelled')])
+      const [day] = localDayKeys(TZ, [SLOT.getTime()])
+      expect(plan.generations[0]!.floors).toEqual(new Map([[day, HIDDEN]]))
+      expect(plan.generations[0]!.newZoneFloors).toEqual(new Map([[day, HIDDEN]]))
+    })
+
+    it('sets no floor for a rebuild that frees another series’ slot', () => {
       const other = child('override', { recurringEventId: 'other' })
       const plan = run(
         [
@@ -7012,11 +7022,68 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
     expect(plan.linkDrops).toEqual([])
   })
 
-  it('fills no slot that has passed, is not generated yet, or is taken', () => {
+  // The sweep that reaches it later knows nothing of its level, and skips a slot with a row.
+  it.each([
+    ['its series is not rebuilt', master()],
+    ['its series is rebuilt', master({ etag: '"m0"' })],
+  ])('fills a slot past the generated part now, when %s', (_name, stored) => {
+    const far = new Date(SLOT.getTime() + (HORIZON_WEEKS + 1) * 7 * 86_400_000)
+    const plan = run([stored, child('cancelled', { originalStartAt: far })])
+    expect(plan.linkDrops).toEqual(['weekly_x'])
+    expect(plan.refills).toMatchObject([
+      { series: { id: 's1' }, starts: [far], floor: { visibility: 'private' } },
+    ])
+  })
+
+  describe('the rows past the generated part when its series is rebuilt (cybond-specs#62)', () => {
+    const FAR = new Date(SLOT.getTime() + (HORIZON_WEEKS + 1) * 7 * 86_400_000)
+    const FRIENDS = {
+      visibility: 'friends',
+      locationVisible: false,
+      descriptionVisible: false,
+    } as const
+    const row = (fields: Partial<TargetEvent> = {}): TargetEvent =>
+      event('far', { seriesId: 's1', startAt: FAR, ...FRIENDS, ...fields })
+    const rebuilt = (
+      rows: TargetEvent[],
+      overrides: Partial<SyncState> = {},
+      links: LinkRow[] = [],
+    ): ReturnType<typeof planSync> => run([master({ etag: '"m0"' }), ...links], rows, overrides)
+
+    it('go back in, no looser than they stood', () => {
+      expect(rebuilt([row()]).refills).toMatchObject([
+        { series: { id: 's1' }, starts: [FAR], floor: { visibility: 'friends' } },
+      ])
+    })
+
+    it('go back in at the strictest when their level was not read', () => {
+      const unread = row({ visibility: undefined })
+      expect(rebuilt([unread]).refills[0]!.floor.visibility).toBe('private')
+    })
+
+    it('go back in once for a day', () => {
+      const later = row({ id: 'later', startAt: new Date(FAR.getTime() + 3_600_000) })
+      expect(rebuilt([row(), later]).refills).toHaveLength(1)
+    })
+
+    it.each([
+      ['the clear keeps', row({ status: 'completed' }), {}, []],
+      ['stand in the generated part', row({ startAt: SLOT }), {}, []],
+      ['have no start', row({ startAt: null }), {}, []],
+      ['are of another series', row({ seriesId: 's2' }), {}, []],
+      ['a link names', row(), {}, [child('override', { eventId: 'far', originalStartAt: FAR })]],
+      ['came from a provider that sends its changes', row(), { fullReads: undefined }, []],
+    ])('stay out when %s', (_name, standing, overrides, links) => {
+      const item = { id: 'weekly_x', etag: '"old"', recurringEventId: 'weekly' } as GoogleEvent
+      const items = links.length > 0 ? [WEEKLY, item] : [WEEKLY]
+      expect(rebuilt([standing], { items, ...overrides }, links).refills).toEqual([])
+    })
+  })
+
+  it('fills no slot that has passed, or is taken', () => {
     const past = child('cancelled', { originalStartAt: new Date('2027-01-04T12:00:00Z') })
     const cases = [
       run([master(), past]),
-      run([master(), child('cancelled')], [], {}, { generatedThrough: null }),
       run([master(), child('cancelled')], [event('e2', { seriesId: 's1', startAt: SLOT })]),
       run([master(), child('cancelled')], [], {
         items: [

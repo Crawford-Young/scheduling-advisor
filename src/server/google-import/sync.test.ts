@@ -4771,46 +4771,40 @@ describe('a provider that lists in full on every run (cybond-specs#62)', () => {
   })
 
   it.each([
-    ['at its series’ level when no row stood there', null, 'public'],
-    [
-      'no looser than the row it replaces',
-      {
-        visibility: 'busy',
-        locationVisible: false,
-        descriptionVisible: false,
-        sharedBlockIds: new Set<string>(),
-      } as const,
-      'busy',
-    ],
-  ] as const)(
-    'writes the occurrence an undone exception leaves free, %s',
-    async (_name, floor, level) => {
-      const series = { id: SERIES } as SyncPlan['refills'][number]['series']
-      const starts = [new Date('2026-01-08T14:00:00.000Z')]
-      const row = {
-        userId: USER,
-        seriesId: SERIES,
-        title: 'Put back',
-        visibility: 'public',
-        startAt: starts[0]!,
-        endAt: new Date('2026-01-08T14:30:00.000Z'),
-      } as GenerationPlan['rows'][number]
-      vi.mocked(occurrenceAt).mockReturnValueOnce([row])
-      const actual = await vi.importActual<typeof import('@/server/google-import/plan')>(
-        '@/server/google-import/plan',
-      )
-      vi.mocked(planSync).mockImplementationOnce((input) => ({
-        ...actual.planSync(input),
-        refills: [{ series, starts, floor }],
-      }))
-      play({ claimed: FULL })
+    ['at its series’ level when the row it replaces stood no lower', 'public'],
+    ['no looser than the row it replaces', 'busy'],
+  ] as const)('writes the occurrence an undone exception leaves free, %s', async (_name, level) => {
+    const floor = {
+      visibility: level,
+      locationVisible: false,
+      descriptionVisible: false,
+      sharedBlockIds: new Set<string>(),
+    }
+    const series = { id: SERIES } as SyncPlan['refills'][number]['series']
+    const starts = [new Date('2026-01-08T14:00:00.000Z')]
+    const row = {
+      userId: USER,
+      seriesId: SERIES,
+      title: 'Put back',
+      visibility: 'public',
+      startAt: starts[0]!,
+      endAt: new Date('2026-01-08T14:30:00.000Z'),
+    } as GenerationPlan['rows'][number]
+    vi.mocked(occurrenceAt).mockReturnValueOnce([row])
+    const actual = await vi.importActual<typeof import('@/server/google-import/plan')>(
+      '@/server/google-import/plan',
+    )
+    vi.mocked(planSync).mockImplementationOnce((input) => ({
+      ...actual.planSync(input),
+      refills: [{ series, starts, floor }],
+    }))
+    play({ claimed: FULL })
 
-      await syncGoogleCalendar(USER, CAL, NOW)
+    await syncGoogleCalendar(USER, CAL, NOW)
 
-      expect(vi.mocked(occurrenceAt).mock.calls).toEqual([[series, starts]])
-      const inserts = batchCalls().filter((call) => call.sql.startsWith('insert into "events"'))
-      const written = inserts.find((call) => call.params.includes('Put back'))!
-      expect(written.params).toContain(level)
-    },
-  )
+    expect(vi.mocked(occurrenceAt).mock.calls).toEqual([[series, starts]])
+    const inserts = batchCalls().filter((call) => call.sql.startsWith('insert into "events"'))
+    const written = inserts.find((call) => call.params.includes('Put back'))!
+    expect(written.params).toContain(level)
+  })
 })
