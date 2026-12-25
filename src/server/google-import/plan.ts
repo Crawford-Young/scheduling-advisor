@@ -86,6 +86,12 @@ export const UNTITLED = '(No title)'
  * exception of that instance never matches it and is always applied.
  */
 export const RDATE_ETAG = 'rdate'
+/**
+ * The etag of a link that goes on holding the slot of an occurrence put back at
+ * the provider until its series is generated that far (cybond-specs#62): no
+ * item has it, so the next exception of that occurrence is always applied.
+ */
+const HELD_ETAG = 'held'
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 
 /** A stored `google_event_links` row, as the sync reads it. */
@@ -411,8 +417,9 @@ export interface Adoption {
 
 /**
  * An occurrence the provider put back in its place (`undoneChildren`): sync.ts
- * inserts the one the series generates at the first of `starts` it generates
- * at, whether or not it is generated that far yet, and no other row of it.
+ * inserts the one the stored series generates at the first of `starts` it
+ * generates at. The series is not rebuilt, so its other rows stay as they are,
+ * and none is past the part already generated.
  */
 export interface Refill {
   readonly series: PlannedSeries
@@ -1062,7 +1069,18 @@ export function revivedLinks(
 
 interface UndoneChild {
   readonly link: LinkRow
+  /** Its master as listed, and that one's stored link. */
+  readonly item: Item
+  readonly master: LinkRow
   readonly restored: boolean
+}
+
+/** A series as a run leaves it (`seriesAfter`). */
+interface SeriesAfter {
+  readonly series: SeriesRow
+  /** Its mark (`generatedThrough`), in epoch ms. */
+  readonly through: number
+  readonly rewritten: boolean
 }
 
 /** A slot an undone exception freed, and the floor of the row put back there. */
@@ -1099,10 +1117,10 @@ function undoneChildren(items: readonly Item[], state: SyncState): UndoneChild[]
     if (master.kind === 'fallback' && link.kind === 'override') return []
     // A changed master detaches from a fixed series, which stays whole.
     if (master.etag !== item.etag && state.series.get(master.seriesId!)?.fixed) return []
-    if (link.originalStartAt!.getTime() >= edge) return [{ link, restored: true }]
+    if (link.originalStartAt!.getTime() >= edge) return [{ link, item, master, restored: true }]
     const row = link.eventId === null ? undefined : state.events.get(link.eventId)
     const stale = !row?.editedSinceSync && (row?.endAt?.getTime() ?? 0) >= edge
-    return stale ? [{ link, restored: false }] : []
+    return stale ? [{ link, item, master, restored: false }] : []
   })
 }
 
@@ -2152,6 +2170,16 @@ export function planSync(input: SyncState): SyncPlan {
   /** The series this run rewrites from Google: `state.series` still holds their old rule. */
   const rewrittenSeries = new Set<string>()
 
+  /** Whether a changed master rewrites its series, a donor's only when its schedule changed (#909). */
+  const rewrites = (link: LinkRow, series: SeriesRow, item: Item, mapped: MappedGoogleSeries) =>
+    !merge.donated.has(link.googleEventId) ||
+    !importedAs(
+      series,
+      { ...seriesFields(item, mapped), ...googlePrivacy(item) },
+      link.exdates,
+      mapped.exdates.map((d) => d.toISOString()),
+    )
+
   /**
    * Rewrites a linked series from its master: clears its upcoming loose
    * occurrences, rebuilds it and takes Google's text, or detaches the link of
@@ -2170,8 +2198,7 @@ export function planSync(input: SyncState): SyncPlan {
     }
     const fields = { ...seriesFields(item, mapped), ...googlePrivacy(item) }
     const exdates = mapped.exdates.map((d) => d.toISOString())
-    const donated = merge.donated.has(link.googleEventId)
-    const rewritten = !donated || !importedAs(current, fields, link.exdates, exdates)
+    const rewritten = rewrites(link, current, item, mapped)
     if (rewritten) {
       rewrittenSeries.add(current.id)
       clearSeries(current.id)
@@ -2440,14 +2467,58 @@ export function planSync(input: SyncState): SyncPlan {
     const row = eventId === null ? undefined : state.occurrences?.get(eventId)
     return (row && floorOf(row)) ?? HIDDEN_FLOOR
   }
-  for (const { link, restored } of state.fullReads ? undoneChildren(items, state) : []) {
+  /**
+   * Where a series stands once this run has changed it or not: its schedule and
+   * how far it is generated. Null when the master has no series then.
+   */
+  const seriesAfter = (master: LinkRow, item: Item): SeriesAfter | null => {
+    const series = state.series.get(master.seriesId!)
+    if (!series) return null
+    const stored = { series, through: series.generatedThrough?.getTime() ?? 0, rewritten: false }
+    if (master.etag === item.etag) return stored
+    const mapping = mapGoogleRecurrence(item, timeZone)
+    if (mapping.kind !== 'series') return null
+    if (!rewrites(master, series, item, mapping.series)) return stored
+    const next = { ...series, ...seriesFields(item, mapping.series) }
+    // A generation stops short of its window's end.
+    const last = ruleEditWindow(now, next).to.getTime() - 1
+    const through = Math.min(last, next.until?.getTime() ?? last)
+    return { series: next, through, rewritten: true }
+  }
+  /**
+   * The slot of an occurrence put back past the part of its series generated so
+   * far, or null. No row may stand there: whatever becomes of it, the sweep that
+   * gets there would make a second one, and at the series' own level. So the
+   * link holds the slot, which the sweep then passes, and a later run finds it
+   * undone again and fills it. On a rewritten series it holds the new rule's
+   * time that day, as only a slot at the rule's time is passed
+   * (`onGoogleRuleTime`, skip-slots.ts).
+   */
+  const heldSlot = (link: LinkRow, after: SeriesAfter): Date | null => {
+    const starts = seriesOccurrenceStarts(after.series, link.originalStartAt!)
+    if (starts.every((at) => at.getTime() <= after.through)) return null
+    return after.rewritten ? starts.at(-1)! : link.originalStartAt!
+  }
+  const undone = state.fullReads ? undoneChildren(items, state) : []
+  for (const { link, item, master, restored } of undone) {
     if (!removeEvent(link.eventId)) {
       write(linkWrite(link, { state: 'detached' }))
       continue
     }
+    // Not when the list has another exception of it, which holds the slot itself.
+    const listed = listedSlots(item.id)
+    const after = restored ? seriesAfter(master, item) : null
+    const slot = after && heldSlot(link, after)
+    if (slot && !listed.has(slot.getTime())) {
+      if (link.kind === 'cancelled' && slot.getTime() === link.originalStartAt!.getTime()) continue
+      const held = { kind: 'cancelled', eventId: null, originalStartAt: slot } as const
+      write(linkWrite(link, { ...held, seriesId: master.seriesId }, HELD_ETAG))
+      continue
+    }
     plan.linkDrops.push(link.googleEventId)
     links.delete(link.googleEventId)
-    if (restored) unfilled.push({ link, floor: removedFloor(link.eventId) })
+    if (restored && !listed.has(link.originalStartAt!.getTime()))
+      unfilled.push({ link, floor: removedFloor(link.eventId) })
   }
 
   // Masters first, so their children find the link this run writes.
@@ -2656,12 +2727,10 @@ export function planSync(input: SyncState): SyncPlan {
     }
   }
 
-  const kept = keptStarts()
   /**
-   * Puts back the occurrence of each slot an undone exception freed, when it is
-   * upcoming and no row of the series is on it. One past the part already
-   * generated goes in now too: the sweep that gets there would give it the
-   * series' level, and skips a slot that has a row.
+   * Puts back the occurrence of each slot an undone exception freed, in a
+   * series this run does not rebuild: upcoming, and with no row of the series
+   * on it. All are in the part already generated (`heldSlot`).
    */
   const refill = ({ link, floor }: FreedSlot): void => {
     const master = current(link.recurringEventId!)
@@ -2679,35 +2748,9 @@ export function planSync(input: SyncState): SyncPlan {
     )
     if (!starts.some((at) => taken.has(at.getTime()))) plan.refills.push({ series, starts, floor })
   }
-  /**
-   * The same in a series this run rebuilds, by its new rule: only past what the
-   * rebuild generates, which fills and holds the rest (`rebuildHolds`). An
-   * earlier run may have put a row there, which the rebuild's clear removes, so
-   * those go back in too, each no looser than it stood.
-   */
-  const refillRebuilt = ({ series, window, skipStartAtMs }: (typeof generations)[number]): void => {
-    const end = window.to.getTime()
-    const spared = new Set(clearKeptRows(series.id).map((row) => row.id))
-    const undone = unfilled
-      .filter(({ link }) => current(link.recurringEventId!)?.seriesId === series.id)
-      .map(({ link, floor }) => ({ slot: link.originalStartAt!, floor }))
-    const cleared = [...state.events.values()]
-      .filter((row) => row.seriesId === series.id && !rowLinks.has(row.id) && !spared.has(row.id))
-      .filter((row) => !plan.eventDeletes.includes(row.id))
-      .flatMap((row) =>
-        row.startAt ? [{ slot: row.startAt, floor: floorOf(row) ?? HIDDEN_FLOOR }] : [],
-      )
-    const taken = new Set([...skipStartAtMs, ...(kept.get(series.id) ?? [])])
-    for (const { slot, floor } of [...undone, ...cleared]) {
-      const starts = seriesOccurrenceStarts(series, slot).filter((at) => at.getTime() >= end)
-      if (starts.length === 0 || starts.some((at) => taken.has(at.getTime()))) continue
-      for (const at of starts) taken.add(at.getTime())
-      plan.refills.push({ series, starts, floor })
-    }
-  }
   for (const slot of unfilled) refill(slot)
-  if (state.fullReads) for (const g of generations) if (g.rebuild) refillRebuilt(g)
 
+  const kept = keptStarts()
   plan.links.push(...written.values())
   // A donor link the plan drops moves here first too (#773): the batch's drop
   // and adoption read this calendar's links only.

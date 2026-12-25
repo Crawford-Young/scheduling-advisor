@@ -22,6 +22,8 @@ import { events, eventSeries, googleEventLinks, googleImportCalendars, users } f
 import { storedCalendarId } from '@/lib/calendar-provider'
 import type { OutlookEvent } from '@/lib/outlook-events'
 import { HORIZON_WEEKS } from '@/lib/series-generation'
+import { deleteEventFor, updateEventFor } from '@/server/core/events'
+import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import { resetDatabase } from '../e2e/support/database'
@@ -50,6 +52,8 @@ let oneOffs: OutlookEvent[]
 let series: Series[]
 /** Items the next list misses though the calendar still holds them. */
 let missed: Set<string>
+/** The ids of the series whose occurrences are whole days. */
+const allDay = new Set<string>()
 let calendarId: string
 let calendars = 0
 
@@ -114,8 +118,9 @@ function instancesOf(one: Series, params: URLSearchParams): OutlookEvent[] {
   const [from, to] = ['startDateTime', 'endDateTime'].map((key) => Date.parse(params.get(key)!))
   const { interval } = one.master.recurrence!.pattern as { interval: number }
   const out: OutlookEvent[] = []
+  const whole = allDay.has(one.master.id)
   for (let week = 0; slotOf(week).getTime() < to!; week += interval) {
-    const slot = slotOf(week)
+    const slot = new Date(slotOf(week).getTime() - (whole ? START_HOUR * MS_PER_HOUR : 0))
     const iso = slot.toISOString()
     if (one.cancelled.includes(dayOf(slot))) continue
     const moved = one.exceptions.find((item) => item.originalStart === iso)
@@ -126,6 +131,7 @@ function instancesOf(one: Series, params: URLSearchParams): OutlookEvent[] {
           iCalUId: one.master.iCalUId,
           subject: one.master.subject,
           originalStart: iso,
+          ...(whole && { isAllDay: true, end: graphTime(new Date(slot.getTime() + MS_PER_DAY)) }),
         }),
     )
   }
@@ -339,12 +345,11 @@ it('keeps a moved occurrence marked completed, and puts no second one in its slo
   expect(await startsOf('done')).toEqual(starts)
 })
 
+const levels = async (title: string): Promise<Map<number, string>> =>
+  new Map((await rowsOf(title)).map((row) => [row.startAt!.getTime(), row.visibility]))
+
 describe('the sharing of an occurrence deleted in Outlook and put back', () => {
   type Level = 'private' | 'busy' | 'friends' | 'public'
-  const levels = async (title: string): Promise<Map<number, string>> =>
-    new Map((await rowsOf(title)).map((row) => [row.startAt!.getTime(), row.visibility]))
-  const far = slotOf(HORIZON_WEEKS + 2)
-
   /** A series and all its rows at `shared`, but for the row at `slot`, at `own`. */
   async function share(title: string, shared: Level, slot: Date, own: Level): Promise<void> {
     const [row] = await rowsOf(title)
@@ -357,12 +362,6 @@ describe('the sharing of an occurrence deleted in Outlook and put back', () => {
       .update(events)
       .set({ visibility: own })
       .where(and(eq(events.seriesId, row!.seriesId!), eq(events.startAt, slot)))
-  }
-
-  /** The sweep of a month from now, which generates past `far`. */
-  async function sweepLater(): Promise<void> {
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 4 * DAYS_PER_WEEK * MS_PER_DAY })
-    await generateEvents(OWNER).finally(() => vi.useRealTimers())
   }
 
   it.each([
@@ -401,47 +400,284 @@ describe('the sharing of an occurrence deleted in Outlook and put back', () => {
     await sync()
     expect(await levels('level-rebuilt')).toEqual(before)
   })
+})
 
-  it.each([
-    ['level-far', 'an unchanged series', 1],
-    ['level-far-changed', 'a series changed in the same run', 2],
-  ])('holds past the generated part, once a sweep reaches it (%s, %s)', async (title, _n, tag) => {
+describe('an occurrence put back past the generated part of its series', () => {
+  const MOVE_MS = 3 * MS_PER_HOUR
+  const MINUTES_PER_HOUR = 60
+  const LATER_HOUR = START_HOUR + 5
+  const NEW_YORK = 'America/New_York'
+
+  interface Case {
+    readonly one: Series
+    /** The time the series is imported at. */
+    readonly now: number
+    readonly far: Date
+    /** An occurrence near it that nothing touches. */
+    readonly beside: Date
+  }
+
+  /** `far` is ten weeks out: past the eight weeks the import generates. */
+  const inUtc = (title: string): Case => ({
+    one: weekly(title),
+    now: Date.now(),
+    far: slotOf(HORIZON_WEEKS + 2),
+    beside: slotOf(HORIZON_WEEKS + 1),
+  })
+  /** Mondays at 09:00 in New York, whose clocks go forward on 14 March 2027, before `far`. */
+  const acrossClockChange = (title: string): Case => {
     const one = weekly(title)
-    one.exceptions = [exceptionOf(one, far, new Date(far.getTime() + MS_PER_HOUR))]
-    series = [one]
+    const recurrence = structuredClone(one.master.recurrence!)
+    recurrence.range.startDate = '2027-01-25'
+    recurrence.range.recurrenceTimeZone = NEW_YORK
+    one.master = {
+      ...one.master,
+      ...graphEvent(title, new Date('2027-01-25T14:00:00Z')),
+      type: 'seriesMaster',
+      originalStartTimeZone: NEW_YORK,
+      recurrence,
+    }
+    return {
+      one,
+      now: Date.parse('2027-01-20T12:00:00Z'),
+      far: new Date('2027-04-05T13:00:00Z'),
+      beside: new Date('2027-03-29T13:00:00Z'),
+    }
+  }
+
+  /** Runs `act` as if `weeks` weeks had passed since `now`. */
+  async function after<T>(now: number, weeks: number, act: () => Promise<T>): Promise<T> {
+    vi.useFakeTimers({ toFake: ['Date'], now: now + weeks * DAYS_PER_WEEK * MS_PER_DAY })
+    return act().finally(() => vi.useRealTimers())
+  }
+  const sweep = (): Promise<number> => generateEvents(OWNER)
+
+  const seriesIdOf = async (title: string): Promise<string> =>
+    (await rowsOf(title)).find((row) => row.seriesId !== null)!.seriesId!
+  /** Every row of the series is in the part its mark covers, and on a time of its own. */
+  async function expectInsideMark(title: string): Promise<void> {
+    const [stored] = await db
+      .select()
+      .from(eventSeries)
+      .where(eq(eventSeries.id, await seriesIdOf(title)))
+    const starts = await startsOf(title)
+    expect(Math.max(...starts)).toBeLessThanOrEqual(stored!.generatedThrough!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+  }
+
+  const CHANGES = {
+    deleted: ({ one, far }: Case) => void (one.cancelled = [dayOf(far)]),
+    moved: ({ one, far }: Case) =>
+      void (one.exceptions = [exceptionOf(one, far, new Date(far.getTime() + MS_PER_HOUR))]),
+  }
+
+  /** Imports a public series whose `far` occurrence was changed, then puts it back. */
+  async function putBack(at: Case, change: keyof typeof CHANGES, etag?: string): Promise<string> {
+    const title = at.one.master.id
+    CHANGES[change](at)
+    series = [at.one]
+    await after(at.now, 0, sync)
+    const id = await seriesIdOf(title)
+    await db.update(eventSeries).set({ visibility: 'public' }).where(eq(eventSeries.id, id))
+    await db.update(events).set({ visibility: 'public' }).where(eq(events.title, title))
+    at.one.cancelled = []
+    at.one.exceptions = []
+    if (etag) at.one.master = { ...at.one.master, '@odata.etag': etag }
+    await after(at.now, 0, sync)
+    return id
+  }
+
+  describe.each([
+    ['in UTC', inUtc],
+    ['across a clock change', acrossClockChange],
+  ])('%s', (zone, caseOf) => {
+    it.each([
+      ['deleted', 'unchanged'],
+      ['deleted', 'changed in the same run'],
+      ['deleted', 'changed later'],
+      ['moved', 'unchanged'],
+      ['moved', 'changed in the same run'],
+      ['moved', 'changed later'],
+    ] as const)(
+      'is private once the series reaches it, when it was %s and the series is %s',
+      async (change, when) => {
+        const title = `far ${zone} ${change} ${when}`
+        const at = caseOf(title)
+        await putBack(at, change, when === 'changed in the same run' ? 'W/"again"' : undefined)
+        expect(await rowsOf(`${title} moved`)).toEqual([])
+        expect((await levels(title)).has(at.far.getTime())).toBe(false)
+        expect(await linksOf()).toMatchObject([
+          { kind: 'series', state: 'active' },
+          { kind: 'cancelled', state: 'active', eventId: null },
+        ])
+        await expectInsideMark(title)
+        const held = await snapshot(title)
+        if (when === 'changed later') at.one.master['@odata.etag'] = 'W/"later"'
+        await after(at.now, 0, sync)
+        if (when === 'unchanged') expect(await snapshot(title)).toEqual(held)
+        else expect((await levels(title)).has(at.far.getTime())).toBe(false)
+
+        await after(at.now, 4, sweep)
+        const swept = await levels(title)
+        expect(swept.has(at.far.getTime())).toBe(false)
+        expect(swept.get(at.beside.getTime())).toBe('public')
+
+        await after(at.now, 4, sync)
+        expect(await levels(title)).toEqual(new Map(swept).set(at.far.getTime(), 'private'))
+        await after(at.now, 4, sync)
+        await after(at.now, 5, sweep)
+        expect((await levels(title)).get(at.far.getTime())).toBe('private')
+        expect(await linksOf()).toHaveLength(1)
+        await expectInsideMark(title)
+      },
+    )
+
+    /** What the person does to the row at `far` once it is back, and where it stands then. */
+    type Edit = (id: string, seriesId: string, far: Date) => Promise<Date | null>
+    const EDITS = {
+      'is deleted': async (id) => {
+        expect(await deleteEventFor(OWNER, { id })).not.toHaveProperty('error')
+        return null
+      },
+      'is moved': async (id, _seriesId, far) => {
+        const startAt = new Date(far.getTime() + MOVE_MS)
+        const endAt = new Date(startAt.getTime() + MS_PER_HOUR)
+        const move = { id, startAt: startAt.toISOString(), endAt: endAt.toISOString() }
+        expect(await updateEventFor(OWNER, move)).not.toHaveProperty('error')
+        return startAt
+      },
+      'gets a new time with its series': async (_id, seriesId, far) => {
+        const startMinutes = LATER_HOUR * MINUTES_PER_HOUR
+        const edit = { id: seriesId, startMinutes }
+        expect(await updateSeriesFor(OWNER, edit)).not.toHaveProperty('error')
+        return new Date(far.getTime() + (LATER_HOUR - START_HOUR) * MS_PER_HOUR)
+      },
+    } satisfies Record<string, Edit>
+
+    it.each(
+      (['deleted', 'moved'] as const).flatMap((change) =>
+        (Object.keys(EDITS) as (keyof typeof EDITS)[]).map((edit) => [change, edit] as const),
+      ),
+    )('stays as the person left it, when it was %s and then %s', async (change, edit) => {
+      const title = `act ${zone} ${change} ${edit}`
+      const at = caseOf(title)
+      const seriesId = await putBack(at, change)
+      await after(at.now, 4, sweep)
+      await after(at.now, 4, sync)
+      const row = (await rowsOf(title)).find(
+        ({ startAt }) => startAt!.getTime() === at.far.getTime(),
+      )!
+      const stands = await after(at.now, 4, () => EDITS[edit](row.id, seriesId, at.far))
+
+      await after(at.now, 8, sweep)
+      await after(at.now, 8, sync)
+      await after(at.now, 8, sweep)
+      const day = (await rowsOf(title)).filter(({ startAt }) => dayOf(startAt!) === dayOf(at.far))
+      expect(day.map(({ startAt, visibility }) => ({ startAt, visibility }))).toEqual(
+        stands ? [{ startAt: stands, visibility: 'private' }] : [],
+      )
+      await expectInsideMark(title)
+    })
+
+    it.each(['deleted', 'moved'] as const)(
+      'takes the time its series was given before it was back, when it was %s',
+      async (change) => {
+        const title = `early ${zone} ${change}`
+        const at = caseOf(title)
+        const seriesId = await putBack(at, change)
+        const stands = await after(at.now, 0, () =>
+          EDITS['gets a new time with its series']('', seriesId, at.far),
+        )
+        await expectInsideMark(title)
+        await after(at.now, 4, sweep)
+        expect(await startsOf(title)).not.toContain(stands.getTime())
+        await after(at.now, 4, sync)
+        await after(at.now, 5, sweep)
+        const found = await levels(title)
+        expect(found.get(stands.getTime())).toBe('private')
+        expect(found.has(at.far.getTime())).toBe(false)
+        await expectInsideMark(title)
+      },
+    )
+  })
+
+  it('takes the time Outlook gave its series in the same run', async () => {
+    const at = inUtc('far-retimed')
+    CHANGES.deleted(at)
+    series = [at.one]
     await sync()
-    await share(title, 'public', far, 'public')
+    const later = new Date(MONDAY_SLOT.getTime() + MOVE_MS)
+    const { start, end } = graphEvent('far-retimed', later)
+    at.one.cancelled = []
+    at.one.master = { ...at.one.master, start, end, '@odata.etag': 'W/"again"' }
+    await sync()
     await db
-      .update(events)
-      .set({ visibility: 'private' })
-      .where(eq(events.title, `${title} moved`))
-
-    one.exceptions = []
-    one.master = { ...one.master, '@odata.etag': `W/"${title}-${tag}"` }
-    await sync()
-    await sweepLater()
-    const after = await levels(title)
-    expect(after.get(far.getTime())).toBe('private')
-    expect(after.get(slotOf(HORIZON_WEEKS + 1).getTime())).toBe('public')
-    expect(await startsOf(title)).toHaveLength(after.size)
+      .update(eventSeries)
+      .set({ visibility: 'public' })
+      .where(eq(eventSeries.title, 'far-retimed'))
+    const stands = new Date(at.far.getTime() + MOVE_MS)
+    await after(at.now, 4, sweep)
+    expect(await startsOf('far-retimed')).not.toContain(stands.getTime())
+    await after(at.now, 4, sync)
+    expect((await levels('far-retimed')).get(stands.getTime())).toBe('private')
+    await expectInsideMark('far-retimed')
   })
 
-  it('holds past the generated part when the series changes later', async () => {
-    const title = 'level-far-later'
-    const one = weekly(title)
-    one.cancelled = [dayOf(far)]
-    series = [one]
-    await sync()
-    await share(title, 'public', SLOT, 'public')
-    one.cancelled = []
-    await sync()
-    expect((await levels(title)).get(far.getTime())).toBe('private')
-
-    one.master = { ...one.master, '@odata.etag': `W/"${title}-2"` }
-    await sync()
-    await sweepLater()
-    const after = await levels(title)
-    expect(after.get(far.getTime())).toBe('private')
-    expect(after.get(slotOf(HORIZON_WEEKS + 1).getTime())).toBe('public')
+  it('puts nothing past the end of its series', async () => {
+    const at = inUtc('far-ended')
+    at.one.master.recurrence!.range = {
+      type: 'endDate',
+      startDate: dayOf(MONDAY_SLOT),
+      endDate: dayOf(at.beside),
+      recurrenceTimeZone: 'UTC',
+    }
+    await putBack(at, 'moved')
+    for (const weeks of [4, 8]) {
+      await after(at.now, weeks, sweep)
+      await after(at.now, weeks, sync)
+    }
+    expect((await startsOf('far-ended')).at(-1)).toBe(at.beside.getTime())
+    expect(await rowsOf('far-ended moved')).toEqual([])
+    await expectInsideMark('far-ended')
   })
+
+  it.each(['deleted', 'moved'] as const)(
+    'comes back private and once in an all-day series, when it was %s',
+    async (change) => {
+      const title = `far-all-day-${change}`
+      const day = (week: number): Date =>
+        new Date(slotOf(week).getTime() - START_HOUR * MS_PER_HOUR)
+      allDay.add(title)
+      const one = weekly(title)
+      one.master = {
+        ...one.master,
+        isAllDay: true,
+        start: graphTime(day(0)),
+        end: graphTime(new Date(day(0).getTime() + MS_PER_DAY)),
+      }
+      const at = { ...inUtc(title), one, far: day(HORIZON_WEEKS + 2) }
+      if (change === 'deleted') one.cancelled = [dayOf(at.far)]
+      else {
+        const start = new Date(at.far.getTime() + MS_PER_DAY)
+        const end = graphTime(new Date(start.getTime() + MS_PER_DAY))
+        one.exceptions = [{ ...exceptionOf(one, at.far, start), isAllDay: true, end }]
+      }
+      series = [one]
+      await sync()
+      one.cancelled = []
+      one.exceptions = []
+      await sync()
+      await after(at.now, 4, sweep)
+      await after(at.now, 4, sync)
+      const back = (await rowsOf(title)).filter(
+        ({ startAt }) => startAt!.getTime() === at.far.getTime(),
+      )
+      expect(back).toMatchObject([{ allDay: true, visibility: 'private' }])
+
+      await after(at.now, 4, () => deleteEventFor(OWNER, { id: back[0]!.id }))
+      await after(at.now, 5, sync)
+      expect(await startsOf(title)).not.toContain(at.far.getTime())
+      expect(await rowsOf(`${title} moved`)).toEqual([])
+    },
+  )
 })

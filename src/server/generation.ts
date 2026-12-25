@@ -360,7 +360,7 @@ function seedRow(
  * occurrence undone at the provider (cybond-specs#62). Only the series' own
  * time, the one the provider knows (cybond-specs#58). It reads nothing, and
  * looks past the series' mark, which stays where it is: the caller knows the
- * place is free, and a sweep that reaches it later skips it.
+ * place is free and already generated.
  */
 export function occurrenceAt(
   series: PlannedSeries,
