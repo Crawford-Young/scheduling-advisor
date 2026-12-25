@@ -43,7 +43,7 @@ import {
   newConnectTicket,
   sealConnect,
 } from '@/server/connections/connect-cookie'
-import { GET } from './route'
+import { GET, maxDuration } from './route'
 
 const ORIGIN = 'https://app.example.test'
 const COOKIE = connectCookieName('google')
@@ -55,10 +55,10 @@ const grant = {
   expiresAt: new Date('2027-01-04T13:00:00Z'),
   scopes: 'openid',
 }
-const newTicket = (userId = 'user-1') =>
+const newTicket = (userId = 'user-1', returnTo = '/calendar?view=day') =>
   newConnectTicket({
     userId,
-    returnTo: '/calendar?view=day',
+    returnTo,
     nowSeconds: Math.floor(Date.now() / 1000),
   })
 
@@ -89,6 +89,7 @@ beforeEach(() => {
   mocks.auth.mockResolvedValue({ user: { id: 'user-1' } })
   mocks.checkRateLimit.mockResolvedValue('ok')
   mocks.exchange.mockResolvedValue({ grant })
+  mocks.returnGrant.mockReset()
   mocks.saveConnection.mockResolvedValue(true)
   mocks.isGrantLive.mockResolvedValue(true)
   mocks.lock.mockResolvedValue({ status: 'held', release: mocks.release })
@@ -184,7 +185,7 @@ describe('GET /api/connect/google/callback', () => {
   })
 
   it('refuses a signed-out caller before anything else', async () => {
-    mocks.auth.mockResolvedValue(null)
+    mocks.auth.mockResolvedValueOnce(null)
     const response = await call({ ticket: newTicket(), query: { code: 'c' } })
     expect(response.status).toBe(401)
     expect(mocks.exchange).not.toHaveBeenCalled()
@@ -212,6 +213,12 @@ describe('GET /api/connect/google/callback', () => {
     expect(mocks.exchange).not.toHaveBeenCalled()
   })
 
+  it('returns to the section the connect started from', async () => {
+    const ticket = newTicket('user-1', '/settings#integrations')
+    const response = await call({ ticket, query: { code: 'the-code' } })
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/settings#integrations`)
+  })
+
   it('finishes the newest of two connects, whichever answer comes first', async () => {
     const older = newTicket()
     const newer = newTicket()
@@ -228,10 +235,38 @@ describe('GET /api/connect/google/callback', () => {
 
   it('is rate limited, and leaves the connect open', async () => {
     mocks.checkRateLimit.mockResolvedValue('limited')
-    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    const response = await call({ ticket: newTicket(), query: { error: 'access_denied' } })
     expectRefused(response, 'failed')
     expect(response.headers.get('set-cookie')).toBeNull()
     expect(mocks.exchange).not.toHaveBeenCalled()
+  })
+
+  // They have agreed at Google by then, and nothing here hands that grant back.
+  it('says Google may still list Cybond when a rate limited answer carries a code', async () => {
+    mocks.checkRateLimit.mockResolvedValue('limited')
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.headers.get('location')).toBe(
+      `${ORIGIN}/settings?connect=failed&left=1#integrations`,
+    )
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(mocks.exchange).not.toHaveBeenCalled()
+    expect(mocks.returnGrant).not.toHaveBeenCalled()
+  })
+
+  it('says Google may still list Cybond when the exchange left no account to hand back', async () => {
+    mocks.exchange.mockResolvedValue({ refused: 'failed', mayRemain: true })
+    const response = await call({ ticket: newTicket(), query: { code: 'c' } })
+    expect(response.headers.get('location')).toBe(
+      `${ORIGIN}/settings?connect=failed&left=1#integrations`,
+    )
+    expect(response.headers.get('set-cookie')).toMatch(CLEARED)
+    expect(mocks.returnGrant).not.toHaveBeenCalled()
+  })
+
+  // The exchange and the lock's wait run well past a platform's short default.
+  it('pins its maxDuration to 60 seconds', () => {
+    const SIXTY_SECONDS = 60
+    expect(maxDuration).toBe(SIXTY_SECONDS)
   })
 
   it('passes on why the exchange was refused', async () => {

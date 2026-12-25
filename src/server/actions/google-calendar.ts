@@ -62,7 +62,8 @@ async function connectWithScope(redirectTo: unknown, scope: string): Promise<voi
   // Reconnecting asks again for the import access they already gave, so the import resumes.
   const held = await getConnection(session.user.id, PROVIDER)
   const wanted = hasImportScopes(held?.scopes) ? CALENDAR_IMPORT_CONNECT_SCOPE : scope
-  // The e2e fake Google has a consent page and no Auth.js sign-in.
+  // Below this branch is the Auth.js connect, the way back while the switch is off.
+  // The e2e fake Google has no Auth.js sign-in, so it always takes the branch.
   if (GOOGLE_OWN_CONNECT || googleApiRootOverride() !== null) {
     return startConnect(session.user.id, returnTo, wanted)
   }

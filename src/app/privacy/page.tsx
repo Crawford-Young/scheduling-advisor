@@ -128,12 +128,16 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">Data accessed.</strong> Signing in gives Cybond
               your name, email address, and profile image. If you connect Google Calendar, Cybond
               asks Google for permission to see, create, change, and delete events on Google
-              calendars you own. If you also choose to import events, Cybond asks for two more
-              permissions, both read-only: to view events on all your calendars, and to see the list
-              of Google calendars you&apos;re subscribed to. Cybond lists your calendars so you can
-              pick which ones to import, and reads events only from the calendars you pick. When you
-              first load the list, your primary calendar is picked for you; you can untick it. From
-              each calendar you pick, Cybond copies each event&apos;s title, start and end time,
+              calendars you own. Connecting also shares which Google account you chose: Google sends
+              its name, email address, and profile image along with the permission. Of those
+              details, connecting keeps only that account&apos;s ID, to know which account your
+              calendar comes from. It can be a different account from the one you sign in with. If
+              you also choose to import events, Cybond asks for two more permissions, both
+              read-only: to view events on all your calendars, and to see the list of Google
+              calendars you&apos;re subscribed to. Cybond lists your calendars so you can pick which
+              ones to import, and reads events only from the calendars you pick. When you first load
+              the list, your primary calendar is picked for you; you can untick it. From each
+              calendar you pick, Cybond copies each event&apos;s title, start and end time,
               location, and description, and for a repeating event its repeat pattern. The first
               import reaches back 30 days; later syncs pick up the events Google reports as new or
               changed. On the first sync, a one-time event whose title and start time exactly match

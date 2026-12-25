@@ -80,6 +80,8 @@ interface RefusedExchange {
   readonly refused: GoogleConnectRefusal
   /** What Google granted all the same, for the caller to hand back. */
   readonly unwanted?: RevocableGrant
+  /** Google may have granted something that names no account to hand it back for. */
+  readonly mayRemain?: true
 }
 
 export type GoogleExchange = GrantedExchange | RefusedExchange
@@ -94,10 +96,16 @@ export interface GoogleExchangeArgs {
 /** What went wrong, for the log: never Google's message, a URL, the code or a token. */
 type Fault = 'network' | 'http' | 'malformed' | 'id-token'
 
-function failed(fault: Fault, httpStatus?: number): GoogleExchange {
+function failed(fault: Fault, httpStatus?: number): RefusedExchange {
   logger.error({ fault, httpStatus }, 'Google Calendar connect failed')
   return { refused: 'failed' }
 }
+
+/** A fault after Google accepted the code. */
+const failedAfterGrant = (fault: Fault, httpStatus: number): RefusedExchange => ({
+  ...failed(fault, httpStatus),
+  mayRemain: true,
+})
 
 interface TokenResponse {
   readonly ok: boolean
@@ -157,10 +165,10 @@ export async function exchangeGoogleCode(args: GoogleExchangeArgs): Promise<Goog
     return isInvalidGrant(body) ? { refused: 'expired' } : failed('http', status)
   }
   const answer = tokenSchema.safeParse(body)
-  if (!answer.success) return failed('malformed', status)
+  if (!answer.success) return failedAfterGrant('malformed', status)
   const { access_token, refresh_token, expires_in, scope, id_token } = answer.data
   const providerAccountId = subjectOf(id_token, args)
-  if (providerAccountId === null) return failed('id-token', status)
+  if (providerAccountId === null) return failedAfterGrant('id-token', status)
   if (refresh_token === undefined || !hasCalendarScopes(scope)) {
     const token = refresh_token ?? access_token
     return { refused: 'no-access', unwanted: { providerAccountId, tokens: [{ token }] } }
