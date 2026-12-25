@@ -57,4 +57,14 @@ describe('BrowseTemplatesPage', () => {
     expect(browserProps.mock.lastCall?.[0]).toMatchObject({ ownedGear: [] })
     expect(logError).toHaveBeenCalledWith({ error }, 'browse templates gear read failed')
   })
+
+  // The read asks for the request's headers, which throws this during `next build`.
+  it('passes on the error Next.js throws to mark the page dynamic', async () => {
+    const error = Object.assign(new Error('Dynamic server usage'), {
+      digest: 'DYNAMIC_SERVER_USAGE',
+    })
+    getMyGearNamesMock.mockRejectedValue(error)
+    await expect(BrowseTemplatesPage()).rejects.toBe(error)
+    expect(logError).not.toHaveBeenCalled()
+  })
 })

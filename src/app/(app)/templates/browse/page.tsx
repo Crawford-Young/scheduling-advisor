@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { ViewTransition } from 'react'
+import { unstable_rethrow } from 'next/navigation'
 import { StaggerReveal } from '@/lib/ui'
 import { BackLink } from '@/components/layout/back-link'
 import { OfficialTemplateBrowser } from '@/components/templates/official-template-browser'
@@ -14,6 +15,7 @@ async function ownGearNames(): Promise<string[]> {
   try {
     return await getMyGearNames()
   } catch (error) {
+    unstable_rethrow(error)
     logger.error({ error }, 'browse templates gear read failed')
     return []
   }
