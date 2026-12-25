@@ -128,7 +128,7 @@ Repeating series (not tracked as habits):
 // #429: the builder leaves imported rows out and has the block say so.
 describe('renderContextBlock and left-out imports', () => {
   const NOTE =
-    'Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
+    'Some items imported from a connected calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
   const PARTS = {
     todayStr: '2031-03-12',
     weekRange: '2031-03-09 – 2031-03-15',

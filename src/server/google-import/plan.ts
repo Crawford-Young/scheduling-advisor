@@ -18,6 +18,7 @@ import {
 import {
   MAPPER_VERSION,
   mapGoogleRecurrence,
+  providerSlotOn,
   type GoogleEventDateTime,
   type MappedGoogleSeries,
   type RruleUnsupportedReason,
@@ -26,6 +27,7 @@ import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
 import {
+  DEFAULT_TIME_ZONE,
   HORIZON_WEEKS,
   MINUTES_PER_HOUR,
   generateSeriesSeeds,
@@ -36,12 +38,13 @@ import {
   slotEnd,
   wallClockToUtc,
   zonedWallClock,
+  type GeneratedEventSeed,
   type GenerationWindow,
   type KeptSlotStart,
   type KeptSpan,
 } from '@/lib/series-generation'
 import { ruleWeekdays } from '@/lib/series-slots'
-import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
+import { movedSeriesSlot, movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
@@ -384,6 +387,8 @@ export interface SeriesGeneration {
   readonly storedTimeZone?: string | null
   /** `floors`, keyed by each row's day in the series' NEW zone (`series.timeZone`). */
   readonly newZoneFloors?: ReadonlyMap<string, SharingFloor>
+  /** Whether a rebuild's new rule repeats at its stored one's instants (`keepsInstants`). */
+  readonly sameInstants?: boolean
   /**
    * The NEW-zone days (`skipLocalDays`) of the all-day ones of the upcoming
    * rows a rebuild's clear keeps (completed, checked in or fixed,
@@ -692,7 +697,9 @@ function sharedBlockIds(details: unknown): Set<string> {
 }
 
 /** A row's sharing as a floor, or null when the read carried none. */
-function floorOf(row: TargetEvent): SharingFloor | null {
+function floorOf(
+  row: Pick<TargetEvent, 'visibility' | 'locationVisible' | 'descriptionVisible' | 'details'>,
+): SharingFloor | null {
   if (row.visibility === undefined) return null
   return {
     visibility: row.visibility,
@@ -710,6 +717,16 @@ function stricterFloor(a: SharingFloor, b: SharingFloor): SharingFloor {
     descriptionVisible: a.descriptionVisible && b.descriptionVisible,
     sharedBlockIds: new Set([...a.sharedBlockIds].filter((id) => b.sharedBlockIds.has(id))),
   }
+}
+
+/** Whether a session shared as `own` shows more than `floor` allows. */
+function exceedsFloor(own: SharingFloor, floor: SharingFloor): boolean {
+  return (
+    stricterVisibility(own.visibility, floor.visibility) !== own.visibility ||
+    (own.locationVisible && !floor.locationVisible) ||
+    (own.descriptionVisible && !floor.descriptionVisible) ||
+    [...own.sharedBlockIds].some((id) => !floor.sharedBlockIds.has(id))
+  )
 }
 
 /** A generated row, shown no more than `floor` allows. */
@@ -751,6 +768,70 @@ function repeatsOnDayOf(series: PlannedSeries, at: number, slot: number): boolea
 }
 
 /**
+ * Days ahead, by how often a rule repeats, that hold at least one of its
+ * occurrences on another date: the next one, or the one after a skipped month.
+ */
+const NEXT_WITHIN_DAYS: Record<PlannedSeries['freq'], number> = {
+  daily: 8,
+  weekly: 8,
+  monthly: 63,
+  yearly: 367,
+}
+
+/** The local date of `at` in `timeZone` (null is UTC), as a number that dates compare by. */
+function dateNumber(timeZone: string | null, at: number): number {
+  const { year, month, day } = zonedWallClock(timeZone ?? DEFAULT_TIME_ZONE, new Date(at))
+  return Date.UTC(year, month, day)
+}
+
+/**
+ * Whether `next` repeats at the very instants `stored` does over the weeks from
+ * `from`, their ends aside: a zone change that only renames the times. Each
+ * occurrence is then the one at its own instant, not the one on its date.
+ */
+function keepsInstants(stored: PlannedSeries, next: PlannedSeries, from: number): boolean {
+  const window = { from: new Date(from), to: new Date(from + HORIZON_WEEKS * MS_PER_WEEK) }
+  const [was, will] = [stored, next].map((series) =>
+    generateSeriesSeeds({ series: { ...series, until: null, generatedThrough: null }, window })
+      .map((seed) => seed.startAt.getTime())
+      .join(),
+  )
+  return was === will
+}
+
+/**
+ * The occurrence of `next` that takes the place of the one `stored` has at `at`,
+ * at its time `slot`: the one at that instant when the rules differ in zone
+ * alone (`keepsInstants`), else the one on the same date, each read in its own
+ * rule's zone, else the first later one on a date `stored` has none of its own. Null
+ * when there is none, as when the series ends before it.
+ */
+function successorOf(
+  stored: PlannedSeries,
+  next: PlannedSeries,
+  at: number,
+  slot: number,
+): GeneratedEventSeed | null {
+  const date = dateNumber(stored.timeZone, at)
+  const span = NEXT_WITHIN_DAYS[next.freq] * MS_PER_DAY
+  const window = { from: new Date(at - DAY_AROUND_MS), to: new Date(at + span + DAY_AROUND_MS) }
+  const datesOf = (series: PlannedSeries): (readonly [number, GeneratedEventSeed])[] =>
+    generateSeriesSeeds({
+      series: { ...series, generatedThrough: null },
+      window,
+      onlySlots: [slot],
+    }).map((seed) => [dateNumber(series.timeZone, seed.startAt.getTime()), seed] as const)
+  const found = datesOf(next)
+  const same = keepsInstants(stored, next, at)
+  const exact =
+    found.find(([, seed]) => same && seed.startAt.getTime() === at) ??
+    found.find(([on]) => on === date)
+  if (exact) return exact[1]
+  const own = new Set(datesOf(stored).map(([on]) => on))
+  return found.find(([on]) => on > date && !own.has(on))?.[1] ?? null
+}
+
+/**
  * A rebuild's generated rows, read in both zones a Google zone change spans,
  * each time of the day on its own (cybond-specs#58). Each kept row whose
  * new-zone day the rule skips (`offRuleKept`; generation skipped the others'
@@ -758,7 +839,8 @@ function repeatsOnDayOf(series: PlannedSeries, at: number, slot: number): boolea
  * stored-zone day nearest it, so one kept row empties one slot at most. Each
  * other row is held to the stricter of the floors of its stored-zone day
  * (`floors`) and of its new-zone day (`newZoneFloors`), so a neighbouring day
- * may come out stricter, never looser. A row of a time no upcoming row stood at
+ * may come out stricter, never looser; and to the floor of the row it takes the
+ * place of, the one its new-zone date was in the stored zone. A row of a time no upcoming row stood at
  * that day in either zone (a weekday change, or a day past the old mark) takes
  * the strictest floor of the rebuild, kept rows' and every time's included, so
  * a moved rule never loses a level the person set by hand.
@@ -789,7 +871,12 @@ function heldRows(generation: SeriesGeneration | undefined, rows: EventInsert[])
     const stored = floors.get(storedKey(row))
     const moved = newZoneFloors.get(dayTimeKey(newDay, row.seriesSlot!))
     const floor = stored && moved ? stricterFloor(stored, moved) : (stored ?? moved ?? strictest)
-    return [withinFloor(row, floor)]
+    // The row it takes the place of (`successorOf`): the date it had in the old
+    // zone is the one this has in the new, unless each kept its instant.
+    const replaced = generation.sameInstants
+      ? undefined
+      : floors.get(dayTimeKey(newDay, row.seriesSlot!))
+    return [withinFloor(row, replaced ? stricterFloor(floor, replaced) : floor)]
   })
 }
 
@@ -1073,14 +1160,6 @@ interface UndoneChild {
   readonly item: Item
   readonly master: LinkRow
   readonly restored: boolean
-}
-
-/** A series as a run leaves it (`seriesAfter`). */
-interface SeriesAfter {
-  readonly series: SeriesRow
-  /** Its mark (`generatedThrough`), in epoch ms. */
-  readonly through: number
-  readonly rewritten: boolean
 }
 
 /** A slot an undone exception freed, and the floor of the row put back there. */
@@ -2467,58 +2546,17 @@ export function planSync(input: SyncState): SyncPlan {
     const row = eventId === null ? undefined : state.occurrences?.get(eventId)
     return (row && floorOf(row)) ?? HIDDEN_FLOOR
   }
-  /**
-   * Where a series stands once this run has changed it or not: its schedule and
-   * how far it is generated. Null when the master has no series then.
-   */
-  const seriesAfter = (master: LinkRow, item: Item): SeriesAfter | null => {
-    const series = state.series.get(master.seriesId!)
-    if (!series) return null
-    const stored = { series, through: series.generatedThrough?.getTime() ?? 0, rewritten: false }
-    if (master.etag === item.etag) return stored
-    const mapping = mapGoogleRecurrence(item, timeZone)
-    if (mapping.kind !== 'series') return null
-    if (!rewrites(master, series, item, mapping.series)) return stored
-    const next = { ...series, ...seriesFields(item, mapping.series) }
-    // A generation stops short of its window's end.
-    const last = ruleEditWindow(now, next).to.getTime() - 1
-    const through = Math.min(last, next.until?.getTime() ?? last)
-    return { series: next, through, rewritten: true }
-  }
-  /**
-   * The slot of an occurrence put back past the part of its series generated so
-   * far, or null. No row may stand there: whatever becomes of it, the sweep that
-   * gets there would make a second one, and at the series' own level. So the
-   * link holds the slot, which the sweep then passes, and a later run finds it
-   * undone again and fills it. On a rewritten series it holds the new rule's
-   * time that day, as only a slot at the rule's time is passed
-   * (`onGoogleRuleTime`, skip-slots.ts).
-   */
-  const heldSlot = (link: LinkRow, after: SeriesAfter): Date | null => {
-    const starts = seriesOccurrenceStarts(after.series, link.originalStartAt!)
-    if (starts.every((at) => at.getTime() <= after.through)) return null
-    return after.rewritten ? starts.at(-1)! : link.originalStartAt!
-  }
   const undone = state.fullReads ? undoneChildren(items, state) : []
-  for (const { link, item, master, restored } of undone) {
+  for (const { link, item, restored } of undone) {
     if (!removeEvent(link.eventId)) {
       write(linkWrite(link, { state: 'detached' }))
       continue
     }
-    // Not when the list has another exception of it, which holds the slot itself.
-    const listed = listedSlots(item.id)
-    const after = restored ? seriesAfter(master, item) : null
-    const slot = after && heldSlot(link, after)
-    if (slot && !listed.has(slot.getTime())) {
-      if (link.kind === 'cancelled' && slot.getTime() === link.originalStartAt!.getTime()) continue
-      const held = { kind: 'cancelled', eventId: null, originalStartAt: slot } as const
-      write(linkWrite(link, { ...held, seriesId: master.seriesId }, HELD_ETAG))
-      continue
-    }
-    plan.linkDrops.push(link.googleEventId)
     links.delete(link.googleEventId)
-    if (restored && !listed.has(link.originalStartAt!.getTime()))
+    // Not when the list has another exception of it, which holds the slot itself.
+    if (restored && !listedSlots(item.id).has(link.originalStartAt!.getTime()))
       unfilled.push({ link, floor: removedFloor(link.eventId) })
+    else plan.linkDrops.push(link.googleEventId)
   }
 
   // Masters first, so their children find the link this run writes.
@@ -2679,6 +2717,7 @@ export function planSync(input: SyncState): SyncPlan {
     | 'floors'
     | 'storedTimeZone'
     | 'newZoneFloors'
+    | 'sameInstants'
     | 'newZoneKeptDays'
     | 'newZoneKeptSlots'
     | 'offRuleKept'
@@ -2719,6 +2758,7 @@ export function planSync(input: SyncState): SyncPlan {
       floors,
       storedTimeZone,
       newZoneFloors,
+      sameInstants: keepsInstants(state.series.get(series.id)!, series, now.getTime()),
       newZoneKeptDays: localDayKeys(series.timeZone, allDay),
       newZoneKeptSlots: kept.filter((row) => !row.allDay).map(held),
       offRuleKept: kept
@@ -2728,14 +2768,10 @@ export function planSync(input: SyncState): SyncPlan {
   }
 
   /**
-   * Puts back the occurrence of each slot an undone exception freed, in a
-   * series this run does not rebuild: upcoming, and with no row of the series
-   * on it. All are in the part already generated (`heldSlot`).
+   * Puts back the occurrence of a slot an undone exception freed, in a series
+   * this run does not rebuild: upcoming, and with no row of the series on it.
    */
-  const refill = ({ link, floor }: FreedSlot): void => {
-    const master = current(link.recurringEventId!)
-    const series = master?.kind === 'series' ? state.series.get(master.seriesId!) : undefined
-    if (!series || master!.state !== 'active' || rewrittenSeries.has(series.id)) return
+  const refill = (series: SeriesRow, { link, floor }: FreedSlot): void => {
     const starts = seriesOccurrenceStarts(series, link.originalStartAt!)
     if (starts.some((at) => at.getTime() <= now.getTime())) return
     const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
@@ -2746,9 +2782,103 @@ export function planSync(input: SyncState): SyncPlan {
     const taken = new Set(
       [...standing, ...added.map((row) => row.startAt)].map((at) => at?.getTime()),
     )
-    if (!starts.some((at) => taken.has(at.getTime()))) plan.refills.push({ series, starts, floor })
+    if (starts.some((at) => taken.has(at.getTime()))) return
+    // Two links can have held one slot, as a retimed exception gets a new id.
+    const same = plan.refills.findIndex(
+      (other) =>
+        other.series.id === series.id && other.starts[0]!.getTime() === starts[0]!.getTime(),
+    )
+    if (same === -1) plan.refills.push({ series, starts, floor })
+    else
+      plan.refills[same] = {
+        series,
+        starts,
+        floor: stricterFloor(plan.refills[same]!.floor, floor),
+      }
   }
-  for (const slot of unfilled) refill(slot)
+
+  /**
+   * How far a rebuild generates so that no session it replaces comes back looser
+   * (`keepLevels`): its own window, or past the occurrence that takes the place
+   * of an upcoming row shown less than the series shows its own, when the
+   * new rule puts that one beyond it.
+   */
+  const rebuiltTo = ({ series, window }: Pick<SeriesGeneration, 'series' | 'window'>): Date => {
+    const stored = state.series.get(series.id)!
+    const mark = stored.generatedThrough?.getTime() ?? 0
+    const reach = NEXT_WITHIN_DAYS[series.freq] * MS_PER_DAY + DAY_AROUND_MS
+    let to = window.to.getTime()
+    for (const row of state.events.values()) {
+      if (row.seriesId !== series.id || rowLinks.has(row.id) || row.startAt === null) continue
+      const at = row.startAt.getTime()
+      const floor = floorOf(row)
+      if (floor === null || at > mark || at <= now.getTime() || at + reach < to) continue
+      const next = successorOf(stored, series, at, row.seriesSlot ?? BASE_SLOT)
+      // Non-null: a planned occurrence always has its series' level.
+      if (next && exceedsFloor(floorOf(next)!, floor)) to = Math.max(to, next.startAt.getTime() + 1)
+    }
+    return new Date(to)
+  }
+
+  /**
+   * The one rule of what a run leaves shared, whatever path it took: no session
+   * is shown more than the row it replaces or restores was (cybond-specs#62).
+   * Applied once every item has been, on the series as they then stand.
+   *
+   * What a rebuild generates is held to the rows it replaces (`rebuildHolds`,
+   * `heldRows`), so it has to reach each of them (`rebuiltTo`). A slot an undone
+   * exception freed is filled at the level that occurrence had: by the rebuild,
+   * or as a refill. Past the part of its series generated by then no row may
+   * stand, as the sweep that gets there would make a second one, and at the
+   * series' own level. So the link goes on holding the slot, at the new rule's
+   * time on the date that takes its place: the sweep passes it (skip-slots.ts),
+   * and a later run finds it undone again and fills it.
+   */
+  const keepLevels = (): void => {
+    const rebuilt = new Map<string, Omit<SeriesGeneration, 'keptStartAtMs'>>()
+    for (const [i, generation] of generations.entries()) {
+      if (!generation.rebuild) continue
+      const window = { ...generation.window, to: rebuiltTo(generation) }
+      generations[i] = { ...generation, window }
+      rebuilt.set(generation.series.id, generations[i])
+    }
+    for (const slot of unfilled) {
+      const { link } = slot
+      const master = current(link.recurringEventId!)
+      const stored = master?.kind === 'series' ? state.series.get(master.seriesId!) : undefined
+      const drop = (): void => void plan.linkDrops.push(link.googleEventId)
+      if (!stored || master!.state !== 'active') {
+        drop()
+        continue
+      }
+      const generation = rebuilt.get(stored.id)
+      const series = generation?.series ?? stored
+      // A generation stops short of its window's end.
+      const through = generation
+        ? generation.window.to.getTime() - 1
+        : (stored.generatedThrough?.getTime() ?? 0)
+      // An ended series' slot past its end stays held, in case it is let run on.
+      const at = movedSeriesSlot(stored, link.originalStartAt!).getTime()
+      const next = successorOf(stored, { ...series, until: null }, at, BASE_SLOT)
+      const last = Math.min(through, series.until?.getTime() ?? through)
+      if (next === null || next.startAt.getTime() <= last) {
+        drop()
+        if (!generation) refill(stored, slot)
+        continue
+      }
+      const originalStartAt = providerSlotOn(series, next.startAt)
+      // Another exception on that slot holds it itself.
+      if (listedSlots(link.recurringEventId!).has(originalStartAt.getTime())) drop()
+      else if (
+        link.kind !== 'cancelled' ||
+        link.originalStartAt!.getTime() !== originalStartAt.getTime()
+      ) {
+        const held = { kind: 'cancelled', eventId: null, originalStartAt } as const
+        write(linkWrite(link, { ...held, seriesId: stored.id }, HELD_ETAG))
+      }
+    }
+  }
+  keepLevels()
 
   const kept = keptStarts()
   plan.links.push(...written.values())
