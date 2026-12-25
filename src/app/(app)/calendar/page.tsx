@@ -39,6 +39,7 @@ import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
 import { buildSeriesLinks } from '@/lib/series-pattern-words'
 import { menuTemplates } from '@/lib/event-templates'
+import { officialTemplate } from '@/lib/official-templates'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
@@ -103,7 +104,13 @@ async function readPromptDay(viewer: DayViewer): Promise<PromptDay | null> {
 }
 
 interface CalendarPageProps {
-  readonly searchParams: Promise<{ view?: string; date?: string; week?: string }>
+  readonly searchParams: Promise<{
+    view?: string
+    date?: string
+    week?: string
+    /** An official template's key, from Use on /templates/browse. */
+    template?: string | string[]
+  }>
 }
 
 export default async function CalendarPage({
@@ -304,6 +311,7 @@ export default async function CalendarPage({
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
           seriesInfo={seriesInfo}
+          newEventTemplateKey={officialTemplate(params.template)?.key}
           myTemplates={myTemplates}
           saveEventAsTemplate={saveEventAsTemplate}
         />

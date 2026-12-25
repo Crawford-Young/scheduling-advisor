@@ -68,6 +68,11 @@ const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
     imports: ['src/server/queries/gear.ts'],
     namesTable: false,
   },
+  // Browse templates: hands the names down to be compared with each official template's needs.
+  'src/app/(app)/templates/browse/page.tsx': {
+    imports: ['src/server/queries/gear.ts'],
+    namesTable: false,
+  },
   // The calendar page: compares on the server and passes on only what a template is missing.
   'src/app/(app)/calendar/page.tsx': {
     imports: ['src/server/queries/gear.ts'],
@@ -569,7 +574,7 @@ describe('gear privacy: the schema names the table only where it declares it', (
 })
 
 describe('gear privacy: a page that needs names reads names', () => {
-  it.each(['goals/new', 'templates', 'calendar', 'events'])(
+  it.each(['goals/new', 'templates', 'templates/browse', 'calendar', 'events'])(
     '/%s imports the names read alone',
     (route) => {
       const source = read(`src/app/(app)/${route}/page.tsx`)

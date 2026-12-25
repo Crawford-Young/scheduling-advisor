@@ -23,6 +23,7 @@ const ROUTES = [
   { path: '/check-in', ready: 'Save check-in' },
   // Templates (#828): the seeded user's one template.
   { path: '/templates', ready: A11Y_TEMPLATE_NAME },
+  { path: '/templates/browse', ready: 'Team meeting' },
 ] as const
 const THEMES = ['light', 'dark'] as const
 // A first visit to a route the setup does not warm compiles it on the dev server.
@@ -48,6 +49,7 @@ const PHONE_ROUTES = [
   { path: '/check-in', ready: 'Save check-in' },
   { path: '/settings', ready: 'Show intro animation' },
   { path: '/templates', ready: A11Y_TEMPLATE_NAME },
+  { path: '/templates/browse', ready: 'Team meeting' },
 ] as const
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.

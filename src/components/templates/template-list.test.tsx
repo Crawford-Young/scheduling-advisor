@@ -50,11 +50,11 @@ const TEMPLATES: readonly EventTemplate[] = [
 /** An outer form proves Enter in the rename field never submits one. */
 const outerSubmit = vi.fn((e: React.FormEvent) => e.preventDefault())
 
-function renderList(
+function listPage(
   templates: readonly EventTemplate[] = TEMPLATES,
   ownedGear: readonly string[] = [],
-): void {
-  render(
+): React.JSX.Element {
+  return (
     <main>
       <form aria-label="outer" onSubmit={outerSubmit}>
         <TemplateList
@@ -66,8 +66,15 @@ function renderList(
           deleteTemplate={deleteMock}
         />
       </form>
-    </main>,
+    </main>
   )
+}
+
+function renderList(
+  templates?: readonly EventTemplate[],
+  ownedGear?: readonly string[],
+): ReturnType<typeof render> {
+  return render(listPage(templates, ownedGear))
 }
 
 function list(): HTMLElement {
@@ -96,7 +103,9 @@ describe('TemplateList', () => {
     renderList([])
     expect(within(list()).getByText('No templates yet.')).toBeInTheDocument()
     expect(
-      within(list()).getByText('Choose New template, or Save as template on an event.'),
+      within(list()).getByText(
+        'Choose New template or Browse templates, or Save as template on an event.',
+      ),
     ).toBeInTheDocument()
     expect(within(list()).queryByRole('list')).toBeNull()
   })
@@ -110,6 +119,17 @@ describe('TemplateList', () => {
     expect(items[1]).toHaveTextContent('Reading')
     expect(items[1]).toHaveTextContent('Read · 30 min')
     expect(within(list()).queryByText(/No templates yet\./)).toBeNull()
+  })
+
+  it.each([
+    ['no templates', []],
+    ['a template', TEMPLATES],
+  ])('links to Browse templates with %s', (_name, templates) => {
+    renderList(templates)
+    const browse = screen.getByRole('link', { name: 'Browse templates' })
+    expect(browse).toHaveAttribute('href', '/templates/browse')
+    expect(browse).toHaveClass('h-11')
+    expect(screen.getByRole('button', { name: 'New template' })).toHaveClass('h-11')
   })
 
   describe('the gear marker', () => {
@@ -525,6 +545,51 @@ describe('TemplateList', () => {
     expect(within(page).getByRole('status', { hidden: true })).toHaveTextContent('Created Yoga')
     expect(formDialog()).toHaveAccessibleName('Edit template')
     expect(within(formDialog()).getByRole('textbox', { name: 'Name' })).toHaveValue('Leg day')
+  })
+
+  describe('a newer read of the page', () => {
+    const COPY: EventTemplate = { ...TEMPLATES[1]!, id: 'copy', name: 'Yoga', title: 'Yoga' }
+
+    it('lists a template saved elsewhere, in place of the empty state', () => {
+      const { rerender } = renderList([])
+      rerender(listPage([COPY]))
+
+      expect(screen.getAllByRole('listitem')).toHaveLength(1)
+      expect(screen.getByText('Yoga')).toBeInTheDocument()
+      expect(screen.queryByText('No templates yet.')).toBeNull()
+    })
+
+    it('does not bring back a template deleted here', async () => {
+      deleteMock.mockResolvedValue({ data: { id: LEG_ID } })
+      const user = userEvent.setup()
+      const { rerender } = renderList()
+      await user.click(screen.getByRole('button', { name: 'Delete Leg day' }))
+      await user.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
+      )
+      await waitFor(() => expect(screen.queryByText('Leg day')).toBeNull())
+      rerender(listPage([...TEMPLATES, COPY]))
+
+      expect(screen.queryByText('Leg day')).toBeNull()
+      expect(screen.getAllByRole('listitem')).toHaveLength(2)
+    })
+
+    it('lists a template made here once when the read arrives before the answer', async () => {
+      let answer: (value: SaveTemplateResult) => void = () => {}
+      createMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const user = userEvent.setup()
+      const { rerender } = renderList()
+      await user.click(screen.getByRole('button', { name: 'New template' }))
+      await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), 'Yoga')
+      await user.type(within(formDialog()).getByRole('textbox', { name: 'Title' }), 'Yoga')
+      await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+      rerender(listPage([...TEMPLATES, COPY]))
+      await act(async () => answer({ data: COPY }))
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(screen.getAllByRole('listitem')).toHaveLength(3)
+      expect(screen.getAllByText('Yoga')).toHaveLength(1)
+    })
   })
 
   it('opens each dialog fresh: a closed edit leaves nothing in the next one', async () => {

@@ -88,6 +88,7 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import { officialTemplate, type OfficialTemplate } from '@/lib/official-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import { clockTime } from '@/lib/time-of-day'
@@ -318,6 +319,11 @@ interface CalendarClientProps {
    * and edit dialog, and the question an edit of one asks.
    */
   readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
+  /**
+   * The official template `?template=` names (Use on /templates/browse), checked by
+   * the page: the new-event form opens filled in from it, once.
+   */
+  readonly newEventTemplateKey?: string
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
   readonly myTemplates?: readonly MenuTemplate[]
   /**
@@ -459,6 +465,47 @@ function SessionPopoverBlock({
   )
 }
 
+/** The new-event form's values for an official template, from today's next full hour. */
+function officialTemplateValues(
+  { title, durationMinutes, allDay, color, build }: OfficialTemplate,
+  shared: boolean,
+): Partial<EventFormValues> {
+  const range = nextFullHourRange()
+  const values = { title, allDay, color, details: build(shared) }
+  if (allDay) return { ...range, ...values }
+  // Wall-clock minutes, as `nextFullHourRange` counts its hour.
+  const end = new Date(range.startAt)
+  end.setMinutes(end.getMinutes() + durationMinutes)
+  return { ...range, ...values, endAt: end.toISOString() }
+}
+
+/** Drops `?template=<key>` from the address, keeping the rest; false when it isn't there. */
+function takeTemplateParam(key: string): boolean {
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('template') !== key) return false
+  params.delete('template')
+  const { pathname, hash } = window.location
+  const search = params.size === 0 ? '' : `?${params.toString()}`
+  window.history.replaceState(null, '', `${pathname}${search}${hash}`)
+  return true
+}
+
+/** Runs `next` once the page's own transition ends, or now: until then it paints over the form. */
+function afterPageTransition(next: () => void): void {
+  // TypeScript's DOM types don't have it yet, nor does every browser.
+  const { activeViewTransition: running } = document as {
+    readonly activeViewTransition?: { readonly finished: Promise<unknown> } | null
+  }
+  if (running === undefined || running === null) next()
+  else running.finished.then(next, next)
+}
+
+/** Focuses the visible Add button (two mount on a phone; the hidden one takes no focus). */
+function focusAddButton(): void {
+  const buttons = document.querySelectorAll<HTMLElement>('[data-calendar-add]')
+  for (const button of buttons) button.focus()
+}
+
 export function CalendarClient({
   view,
   date,
@@ -474,6 +521,7 @@ export function CalendarClient({
   sessionSummaries = NO_SESSION_SUMMARIES,
   detailViews = NO_DETAIL_VIEWS,
   seriesInfo = NO_SERIES_INFO,
+  newEventTemplateKey,
   myTemplates,
   saveEventAsTemplate,
 }: CalendarClientProps): React.JSX.Element {
@@ -1132,6 +1180,7 @@ export function CalendarClient({
   }
 
   function openNewEvent(): void {
+    setOpenedFromTemplate(false)
     setNewEventDefaults(newEventValues())
   }
 
@@ -1152,11 +1201,32 @@ export function CalendarClient({
     dialogReturnFocus.current = addTrigger.current
     setNewEventDefaults(values)
   }
+  // A form a template link opened has no element to go back to, and focus would
+  // fall to the page: it goes to the visible Add button.
+  const [openedFromTemplate, setOpenedFromTemplate] = useState(false)
   React.useEffect(() => {
     if (newEventDefaults !== null) return
-    dialogReturnFocus.current?.focus()
+    if (dialogReturnFocus.current !== null) dialogReturnFocus.current.focus()
+    else if (openedFromTemplate) focusAddButton()
     dialogReturnFocus.current = null
-  }, [newEventDefaults])
+  }, [newEventDefaults, openedFromTemplate])
+
+  // The live address decides, not the prop alone: the param goes before the form
+  // opens, so neither Strict Mode's second effect, nor a refresh, nor Back to a page
+  // the router kept opens it again.
+  const openFromTemplate = React.useEffectEvent((key: string): void => {
+    const template = officialTemplate(key)
+    if (template === null || !takeTemplateParam(template.key)) return
+    afterPageTransition(() => {
+      setOpenedFromTemplate(true)
+      setNewEventDefaults(officialTemplateValues(template, shareDetailsByDefault))
+    })
+  })
+  React.useEffect(() => {
+    if (!isClient || newEventTemplateKey === undefined) return
+    // The address is read and rewritten once mounted: a render can do neither.
+    openFromTemplate(newEventTemplateKey)
+  }, [isClient, newEventTemplateKey])
 
   function handleNewEventOpenChange(open: boolean): void {
     if (open) return
@@ -1374,6 +1444,7 @@ export function CalendarClient({
             // navigator's widest tier); the name is that word at every width.
             className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
             aria-label={ADD_LABEL}
+            data-calendar-add=""
             onPointerDown={rememberAddTrigger}
             onKeyDown={rememberAddTrigger}
           >

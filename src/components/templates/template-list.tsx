@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import Link from 'next/link'
 import { LayoutTemplate, Plus } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import {
@@ -15,7 +16,6 @@ import {
   Button,
   Input,
   eventColorVariants,
-  type CalendarEventColor,
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { noticeActionError } from '@/lib/action-error-notice'
@@ -31,7 +31,7 @@ import {
   type TemplateFailure,
 } from '@/lib/event-templates'
 import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
-import { knownColor } from './template-color'
+import { colorName, knownColor } from './template-color'
 
 // The Templates page's list (#828, moved from Settings → My templates): the
 // person's own event templates, with New template, and per row Edit (the form
@@ -91,6 +91,7 @@ export function TemplateList({
   deleteTemplate,
 }: TemplateListProps): React.JSX.Element {
   const [list, setList] = React.useState(templates)
+  const [read, setRead] = React.useState(templates)
   const [editingId, setEditingId] = React.useState<string | null>(null)
   const [dialog, setDialog] = React.useState<DialogState>({ open: false, template: null, key: 0 })
   const [status, setStatus] = React.useState('')
@@ -101,6 +102,17 @@ export function TemplateList({
   // panel's wrapper. Every change that sets it also changes state, so the effect after that
   // render runs it.
   const focusTarget = React.useRef<string | null>(null)
+
+  // A newer read of the page lists what was saved elsewhere (a copy from Browse templates that
+  // landed after this page opened). Only additions are taken: this list already shows its own
+  // changes, which a read begun earlier may not have.
+  if (read !== templates) {
+    setRead(templates)
+    setList((current) => [
+      ...current,
+      ...templates.filter(({ id }) => ![...read, ...current].some((known) => known.id === id)),
+    ])
+  }
 
   React.useEffect(() => {
     if (focusTarget.current === null) return
@@ -149,7 +161,8 @@ export function TemplateList({
    */
   function saved(template: EventTemplate, session: number): void {
     if (dialog.template === null) {
-      setList((current) => [...current, template])
+      // The page's own read may have listed it already.
+      setList((current) => [...current.filter((t) => t.id !== template.id), template])
       setStatus(`Created ${template.name}`)
     } else {
       setList((current) => current.map((t) => (t.id === template.id ? template : t)))
@@ -179,8 +192,11 @@ export function TemplateList({
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <Button type="button" onClick={() => openDialog(null)}>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button asChild variant="outline" className="h-11">
+          <Link href="/templates/browse">Browse templates</Link>
+        </Button>
+        <Button type="button" className="h-11" onClick={() => openDialog(null)}>
           <Plus aria-hidden="true" />
           New template
         </Button>
@@ -191,7 +207,7 @@ export function TemplateList({
             <EmptyPanel
               icon={LayoutTemplate}
               title="No templates yet."
-              description="Choose New template, or Save as template on an event."
+              description="Choose New template or Browse templates, or Save as template on an event."
               className="py-6"
             />
           </div>
@@ -242,10 +258,6 @@ export function TemplateList({
       />
     </div>
   )
-}
-
-function colorName(color: CalendarEventColor): string {
-  return color.charAt(0).toUpperCase() + color.slice(1)
 }
 
 interface TemplateRowProps {

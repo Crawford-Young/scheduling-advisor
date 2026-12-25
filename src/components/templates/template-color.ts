@@ -12,3 +12,8 @@ export const DEFAULT_COLOR: CalendarEventColor = 'default'
 export function knownColor(color: string | null): CalendarEventColor {
   return EVENT_COLORS.find((c) => c === color) ?? DEFAULT_COLOR
 }
+
+/** The colour in words ("Blue"), so a swatch never says it alone. */
+export function colorName(color: CalendarEventColor): string {
+  return color.charAt(0).toUpperCase() + color.slice(1)
+}
