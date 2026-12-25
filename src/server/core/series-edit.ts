@@ -69,6 +69,7 @@ import {
   type Sharing,
   type SharingCut,
 } from '@/lib/sharing-strictness'
+import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
@@ -95,7 +96,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
-import { holdsLeftTime, titleSharing } from '@/server/core/title-sharing'
+import { holdsLeftTime, seriesSessions, titleSharing } from '@/server/core/title-sharing'
 import { linked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -877,7 +878,7 @@ export async function updateSeriesOccurrencesFor(
       descriptionVisible: eventSeries.descriptionVisible,
       details: eventSeries.details,
       mergedIntoId: eventSeries.mergedIntoId,
-      leftTime: holdsLeftTime(seriesId, userId),
+      ...seriesSessions(seriesId, userId),
       title: eventSeries.title,
     })
     .from(eventSeries)
@@ -920,6 +921,8 @@ export async function updateSeriesOccurrencesFor(
   let rule: PgUpdateSetSource<typeof eventSeries> = {}
   let ruleVariants: readonly DayVariant[] = series.dayVariants
   let ruleSlots = series.slots
+  // Where the save may put a session past the last one there is (`titleSharing`).
+  let movedToMs: readonly number[] = []
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
@@ -950,6 +953,7 @@ export async function updateSeriesOccurrencesFor(
       // ends at the same wall-clock time on a DST night too.
       const length = typed?.lengthSeconds ?? wallLength(zone, start, end)
       const move = { shiftSeconds: shift, lengthSeconds: length }
+      movedToMs = [start.getTime(), (series.lastStartMs ?? start.getTime()) + shift * MS_PER_SECOND]
       // A plain move (the edited row's length unchanged in whole minutes, its
       // rule's where generation ended it, #917 `editedLength`) keeps every row
       // its own length (#853, `ownLength`: a row's seconds survive, a weekday's
@@ -1164,7 +1168,11 @@ export async function updateSeriesOccurrencesFor(
       ? null
       : titleDropped(
           { ...series, slots: ruleSlots, dayVariants: ruleVariants },
-          { weekday: wallClockDay(zone, edited.startAt).weekday, slot: edited.seriesSlot },
+          {
+            // A title alone saves whatever the stored zone names, so the day is read as UTC in none.
+            weekday: wallClockDay(resolveViewerTimeZone(zone), edited.startAt).weekday,
+            slot: edited.seriesSlot,
+          },
         )
   // Over the variants a new time, length or title has already rewritten.
   const newVariants = dropped?.dayVariants ?? ruleVariants
@@ -1213,9 +1221,10 @@ export async function updateSeriesOccurrencesFor(
     userId,
     seriesId,
     before: series,
-    passes: fields.title !== undefined && (series.slots.length > 0 || series.leftTime),
+    passes: fields.title !== undefined && (series.slots.length > 0 || holdsLeftTime(series, zone)),
     zone,
     now,
+    startsMs: [series.lastStartMs, ...movedToMs],
     editedStart: edited.startAt,
   })
   let updated: { id: string }[]
@@ -1417,7 +1426,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
 
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
   const [series] = await db
-    .select({ ...getTableColumns(eventSeries), leftTime: holdsLeftTime(seriesId, userId) })
+    .select({ ...getTableColumns(eventSeries), ...seriesSessions(seriesId, userId) })
     .from(eventSeries)
     .where(seriesWhere)
     .limit(1)
@@ -1506,9 +1515,10 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       userId,
       seriesId,
       before: series,
-      passes: title !== undefined && (series.slots.length > 0 || series.leftTime),
+      passes: title !== undefined && (series.slots.length > 0 || holdsLeftTime(series, zone)),
       zone,
       now,
+      startsMs: [series.lastStartMs],
       editedStart: edited.startAt,
     })
     try {

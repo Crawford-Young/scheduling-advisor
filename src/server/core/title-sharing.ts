@@ -4,8 +4,10 @@ import { db } from '@/db'
 import { events } from '@/db/schema'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { BASE_SLOT, type DayVariant } from '@/lib/schemas/series-variants'
+import { localDayKeys, resolveGenerationWindow, zoneOffsets } from '@/lib/series-generation'
 import { ALL_WEEKDAYS, daySlots, type SlotTimes } from '@/lib/series-slots'
 import { LOOSEST_FIRST } from '@/lib/sharing-strictness'
+import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { isOneOfSql, withBlocksUnshared } from '@/server/core/shared-blocks'
 
 // Sharing follows the title (cybond-specs#58, docs/agents/series-and-habits.md,
@@ -14,6 +16,13 @@ import { isOneOfSql, withBlocksUnshared } from '@/server/core/shared-blocks'
 
 /** Two starts on one local day are never further apart, a 25-hour day included. */
 export const SAME_DAY_REACH_MS = 25 * 60 * 60 * 1000
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const DAY_SECONDS = DAY_MS / 1000
+/** How far past the last start it knows of a save still tells the day of a session. */
+const START_MARGIN_MS = 31 * DAY_MS
+/** Past this either way a zone keeps the offset it has there, so no stored start makes a long list. */
+const LONGEST_REACH_MS = 50 * 365 * DAY_MS
 
 /** Holds, for the transaction alone, how the sessions stood before the save. */
 const STOOD_SETTING = 'cybond.titles_stood'
@@ -32,9 +41,11 @@ interface TitledSave {
   readonly before: SharedSeries
   /** Whether the save may bring a session a title another had: see `holdsLeftTime`. */
   readonly passes: boolean
-  /** The zone days are read in, the series' own. */
+  /** The zone days are read in, the series' own as stored. */
   readonly zone: string
   readonly now: Date
+  /** The latest start of the series as read, and any the save writes past the usual horizon (epoch ms). */
+  readonly startsMs: readonly (number | null)[]
   /** The start of the row an edit names, which may be past. */
   readonly editedStart?: Date | null
 }
@@ -46,23 +57,73 @@ interface TitleSharing {
   readonly after: readonly BatchItem<'pg'>[]
 }
 
+/** What a save reads of the series' sessions beside the series itself. */
+export interface SeriesSessions {
+  /** The latest start of any (epoch ms); null for a series with none. */
+  readonly lastStartMs: number | null
+  /** Each session's start (epoch ms) and number; null for a series with none. */
+  readonly sessions: readonly (readonly [startAtMs: number | null, slot: number])[] | null
+}
+
+/** The columns of `SeriesSessions`, for the read of the series row. */
+export function seriesSessions(
+  seriesId: string,
+  userId: string,
+): { readonly [Key in keyof SeriesSessions]: SQL<SeriesSessions[Key]> } {
+  const own = sql`from events as other where other.series_id = ${seriesId} and other.user_id = ${userId}`
+  return {
+    lastStartMs: sql`(select (extract(epoch from max(other.start_at)) * 1000)::float8 ${own})`,
+    sessions: sql`(select json_agg(json_build_array(floor(extract(epoch from other.start_at) * 1000), other.series_slot)) ${own})`,
+  }
+}
+
 /**
  * Whether a series holds a session numbered for a time beside its base one, or
  * two sessions on one local day, as it may after the last of its extra times is
  * removed or a session is moved by hand. The number alone does not tell: a
  * rebuild gives a session that stays the number of the time now at its start, so
- * both of a day may be numbered 0. Read with the series: one with neither, and no
- * extra time, is sent none of the statements below.
- *
- * Every save of a series reads this, so a stored zone Postgres refuses (an older
- * offset such as `-0500`) must not stop it: only a zone written as a name is read,
- * and a series in any other counts its session numbers alone.
+ * both of a day may be numbered 0. A series with neither, and no extra time, is
+ * sent none of the statements below.
  */
-export function holdsLeftTime(seriesId: string, userId: string): SQL<boolean> {
-  // 'UTC' is `DEFAULT_TIME_ZONE`, and the pattern is `ZONE_NAME_START`.
-  const zone = sql`coalesce(event_series.time_zone, 'UTC')`
-  const day = sql`case when ${zone} ~ '^[A-Za-z]' then (other.start_at at time zone ${zone})::date end`
-  return sql<boolean>`exists (select from events as other where other.series_id = ${seriesId} and other.user_id = ${userId} group by ${day} having count(${day}) > 1 or bool_or(other.series_slot <> ${BASE_SLOT}))`
+export function holdsLeftTime({ sessions }: SeriesSessions, zone: string): boolean {
+  const all = sessions ?? []
+  const starts = all.flatMap(([startAtMs]) => (startAtMs === null ? [] : [startAtMs]))
+  return (
+    all.some(([, slot]) => slot !== BASE_SLOT) ||
+    localDayKeys(resolveViewerTimeZone(zone), starts).size < starts.length
+  )
+}
+
+/**
+ * The local date of a session's start in SQL, by the offsets the zone has. A
+ * stored zone may be a name Postgres was built without, an offset, or none at
+ * all (read as UTC, `resolveViewerTimeZone`), so it is never sent one. The start
+ * is the row's own as the statement finds it, not one read before the batch; one
+ * past every offset sent was moved there since, and fails the batch as a commit
+ * point does, never counted on a wrong day.
+ */
+function localDate(zone: string, now: Date, startsMs: readonly (number | null)[]): SQL {
+  const known = startsMs.flatMap((start) => start ?? [])
+  const first = Math.min(now.getTime(), ...known) - SAME_DAY_REACH_MS
+  const last =
+    Math.max(resolveGenerationWindow(now).to.getTime(), ...known) +
+    SAME_DAY_REACH_MS +
+    START_MARGIN_MS
+  const floor = now.getTime() - LONGEST_REACH_MS
+  const ceiling = now.getTime() + LONGEST_REACH_MS
+  const offsets = zoneOffsets(
+    resolveViewerTimeZone(zone),
+    Math.max(first, floor),
+    Math.min(last, ceiling),
+  )
+  const [begin, ...changes] = offsets.from.map((at) => new Date(at).toISOString())
+  const bounds = [
+    first < floor ? '-infinity' : begin,
+    ...changes,
+    last > ceiling ? 'infinity' : new Date(last).toISOString(),
+  ]
+  const offset = sql`coalesce((${`{${offsets.seconds.join()}}`}::int[])[width_bucket(${events.startAt}, ${`{${bounds.join()}}`}::timestamptz[])], 1 / (${events.startAt} is null)::int)`
+  return sql`(date '1970-01-01' + floor((extract(epoch from ${events.startAt}) + ${offset}) / ${DAY_SECONDS}::int)::int)`
 }
 
 /** The blocks the series has unshared, by weekday and time for each that has its own, else under `series`. */
@@ -100,7 +161,7 @@ function titlesBefore(before: SlotTimes): SQL {
  * whole save left them, so it needs no word of what the save did. It only ever
  * makes one stricter, and writes only one that is looser. A title is new to a
  * session that had another, and to a new row unless its time had that title and
- * a session of that time stood that day under it.
+ * a session of that time stood that day under it. Days are `localDate`'s.
  *
  * Neither is sent where no title can pass from one session to another.
  */
@@ -111,10 +172,11 @@ export function titleSharing({
   passes,
   zone,
   now,
+  startsMs,
   editedStart,
 }: TitledSave): TitleSharing {
   if (!passes) return { before: [], after: [] }
-  const dayOf = sql`(${events.startAt} at time zone ${zone})::date`
+  const dayOf = localDate(zone, now, [...startsMs, editedStart?.getTime() ?? null])
   const near = and(
     eq(events.seriesId, seriesId),
     eq(events.userId, userId),

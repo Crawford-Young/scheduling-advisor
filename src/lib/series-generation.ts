@@ -26,6 +26,8 @@ const MS_PER_WEEK: number =
 const LAST_ORDINAL = -1
 // Divisor that takes the midpoint of a span in a binary search.
 const BISECT = 2
+// How far apart `zoneOffsets` looks for a change: closer than two changes ever fall today.
+const OFFSET_PROBE_MS = MS_PER_WEEK
 
 // Sliding-window horizon: how far past `now` a generation sweep fans a series
 // out. Raising it closes Undo early for merges still open at that release: their
@@ -317,6 +319,31 @@ function offsetChangeInstant(timeZone: string, before: number, after: number): n
     else hi = mid
   }
   return hi
+}
+
+/** The offsets of a zone over a span of time: `seconds[i]` holds from `from[i]` (epoch ms) on. */
+export interface ZoneOffsets {
+  readonly from: readonly number[]
+  readonly seconds: readonly number[]
+}
+
+/** Every offset `timeZone` has from `start` until `end` (epoch ms), each with when it begins. */
+export function zoneOffsets(timeZone: string, start: number, end: number): ZoneOffsets {
+  const offsetAt = (at: number): number => zoneOffsetMs(timeZone, new Date(at)) / MS_PER_SECOND
+  const from = [start]
+  const seconds = [offsetAt(start)]
+  let at = start
+  while (at < end) {
+    const next = Math.min(at + OFFSET_PROBE_MS, end)
+    if (offsetAt(next) === seconds.at(-1)) {
+      at = next
+      continue
+    }
+    at = offsetChangeInstant(timeZone, at, next)
+    from.push(at)
+    seconds.push(offsetAt(at))
+  }
+  return { from, seconds }
 }
 
 // `found` is a real reading of the wall-clock `guess` (as UTC ms). Whether it

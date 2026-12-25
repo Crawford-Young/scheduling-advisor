@@ -65,7 +65,6 @@ import {
   SERIES_EDIT_FAILED,
 } from '@/lib/schemas/event-bulk'
 import { SERIES_MERGED } from '@/lib/refusals'
-import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import { SERIES_FIXED } from '@/server/core/series'
 import {
   FIXED_EVENT_ERROR,
@@ -468,8 +467,8 @@ describe('updateSeriesDayFor: refusals', () => {
     expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
       error: NOT_FOUND,
     })
-    // The read's own column asks after the series' sessions, its condition after the series.
-    expect(proxy.calls[1]!.params).toEqual([SERIES, USER, BASE_SLOT, SERIES, USER, 1])
+    // The read's own two columns ask after the series' sessions, its condition after the series.
+    expect(proxy.calls[1]!.params).toEqual([SERIES, USER, SERIES, USER, SERIES, USER, 1])
   })
 
   // cybond-specs#57: every change goes to the series it was merged into.

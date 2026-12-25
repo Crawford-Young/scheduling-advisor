@@ -130,7 +130,13 @@ import {
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
-import { holdsLeftTime, SAME_DAY_REACH_MS, titleSharing } from '@/server/core/title-sharing'
+import {
+  holdsLeftTime,
+  SAME_DAY_REACH_MS,
+  seriesSessions,
+  titleSharing,
+  type SeriesSessions,
+} from '@/server/core/title-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -144,10 +150,8 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
 export type SeriesRow = (typeof eventSeries)['$inferSelect']
-/** A series as an edit reads it, with whether a title may pass between its sessions (`holdsLeftTime`). */
-interface TimedSeries extends SeriesRow {
-  readonly leftTime: boolean
-}
+/** A series as an edit reads it, with what it needs of its sessions. */
+interface TimedSeries extends SeriesRow, SeriesSessions {}
 /** A series row before it is written: Postgres stamps the rest (#545). */
 type PlannedSeriesRow = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 type SeriesInsert = (typeof eventSeries)['$inferInsert']
@@ -2263,9 +2267,10 @@ async function editRule(
       userId,
       seriesId,
       before: current,
-      passes: severalTimes || current.leftTime,
+      passes: severalTimes || holdsLeftTime(current, zone),
       zone,
       now,
+      startsMs: [current.lastStartMs, window.to.getTime()],
       editedStart: edited?.startAt,
     })
     const [[updated]] = await db.batch([
@@ -2480,9 +2485,10 @@ async function carryToOccurrences(
       userId,
       seriesId,
       before: read,
-      passes: renames && (read.slots.length > 0 || read.leftTime),
+      passes: renames && (read.slots.length > 0 || holdsLeftTime(read, change.zone)),
       zone: change.zone,
       now,
+      startsMs: [read.lastStartMs],
     })
     const [[updated]] = await db.batch([
       seriesWrite,
@@ -2517,7 +2523,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     parsed.data
 
   const [current] = await db
-    .select({ ...getTableColumns(eventSeries), leftTime: holdsLeftTime(id, userId) })
+    .select({ ...getTableColumns(eventSeries), ...seriesSessions(id, userId) })
     .from(eventSeries)
     .where(ownSeriesRow(id, userId))
     .limit(1)

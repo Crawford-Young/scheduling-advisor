@@ -8,6 +8,7 @@ import {
   resolveGenerationWindow,
   ruleEditWindow,
   wallClockToUtc,
+  zoneOffsets,
   zonedWallClock,
   type GenerationSeries,
   type GenerationWindow,
@@ -672,6 +673,66 @@ describe('generateSeriesSeeds — skipped local days (skipLocalDays, #518)', () 
   it('skips nothing with no skipped day', () => {
     const series = makeSeries({ freq: 'daily', startMinutes: 600 })
     expect(generateSeriesSeeds({ series, window, skipLocalDays: new Set() })).toHaveLength(4)
+  })
+})
+
+describe('zoneOffsets', () => {
+  const HOUR = 3600
+  /** The offsets of `zone` in 2027, each as "from: hours". */
+  function year(zone: string): string[] {
+    const { from, seconds } = zoneOffsets(zone, Date.UTC(2027, 0, 1), Date.UTC(2028, 0, 1))
+    expect(seconds).toHaveLength(from.length)
+    return from.map((at, i) => `${new Date(at).toISOString()}: ${seconds[i]! / HOUR}`)
+  }
+
+  it.each([
+    [
+      NY,
+      [
+        '2027-01-01T00:00:00.000Z: -5',
+        '2027-03-14T07:00:00.000Z: -4',
+        '2027-11-07T06:00:00.000Z: -5',
+      ],
+    ],
+    [
+      'Pacific/Auckland',
+      [
+        '2027-01-01T00:00:00.000Z: 13',
+        '2027-04-03T14:00:00.000Z: 12',
+        '2027-09-25T14:00:00.000Z: 13',
+      ],
+    ],
+    [
+      LORD_HOWE,
+      [
+        '2027-01-01T00:00:00.000Z: 11',
+        '2027-04-03T15:00:00.000Z: 10.5',
+        '2027-10-02T15:30:00.000Z: 11',
+      ],
+    ],
+    ['Asia/Kathmandu', ['2027-01-01T00:00:00.000Z: 5.75']],
+    ['-0500', ['2027-01-01T00:00:00.000Z: -5']],
+    ['UTC', ['2027-01-01T00:00:00.000Z: 0']],
+  ])('gives each offset of %s with when it begins', (zone, expected) => {
+    expect(year(zone)).toEqual(expected)
+  })
+
+  it('gives the one offset of a span without a change', () => {
+    const at = Date.UTC(2027, 6, 1)
+    expect(zoneOffsets(NY, at, at)).toEqual({ from: [at], seconds: [-4 * HOUR] })
+  })
+
+  it('finds two changes ten days apart', () => {
+    const first = Date.UTC(2027, 4, 5, 3)
+    const second = Date.UTC(2027, 4, 15, 3)
+    const offsetAt = (t: number): number => (t >= first && t < second ? 0 : 1) * MS_PER_HOUR
+    withSyntheticZone('Test/Ten_Day_Winter', offsetAt, () => {
+      expect(year('Test/Ten_Day_Winter')).toEqual([
+        '2027-01-01T00:00:00.000Z: 1',
+        '2027-05-05T03:00:00.000Z: 0',
+        '2027-05-15T03:00:00.000Z: 1',
+      ])
+    })
   })
 })
 

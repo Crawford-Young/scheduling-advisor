@@ -403,7 +403,9 @@ describe('a rule change and the sessions it replaces', () => {
       const respond = answers(stricter(4))
       // The series is read holding a session of a time beside its base one.
       proxy.respond = (call) =>
-        call.sql.startsWith(FIRST_READ) ? [[...seriesAnswer()[0]!, true]] : respond(call)
+        call.sql.startsWith(FIRST_READ)
+          ? [[...seriesAnswer()[0]!, MORNING.getTime(), [[MORNING.getTime(), 4]]]]
+          : respond(call)
       pairs({ byStart: new Map([[1, session({ slot: 4 })]]) })
       expect(await insertedLevels()).toEqual(['friends'])
 
