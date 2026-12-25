@@ -14,7 +14,7 @@ const getTokenBalanceMock = vi.fn()
 const getActiveSignupDealMock = vi.fn()
 const getDayReflectionMock = vi.fn()
 const getDayNoteMock = vi.fn()
-const getViewerTimeZoneMock = vi.fn()
+const getKnownViewerTimeZoneMock = vi.fn()
 const getMyTemplatesMock = vi.fn()
 const getMyGearNamesMock = vi.fn()
 const saveEventAsTemplateMock = vi.hoisted(() => vi.fn())
@@ -99,7 +99,7 @@ vi.mock('@/server/queries/day-ratings', () => ({
 }))
 
 vi.mock('@/server/viewer-zone', () => ({
-  getViewerTimeZone: () => getViewerTimeZoneMock(),
+  getKnownViewerTimeZone: () => getKnownViewerTimeZoneMock(),
 }))
 
 vi.mock('@/server/queries/event-templates', () => ({
@@ -161,6 +161,7 @@ interface MockClientEvent {
   readonly tracked?: boolean
   readonly remindMinutesBefore?: number | null
   readonly seriesId?: string | null
+  readonly seriesSlot?: number
   readonly imported?: boolean
   readonly importLinked?: boolean
   readonly colorHex?: string | null
@@ -179,9 +180,11 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     myTemplates,
     saveEventAsTemplate,
     calendarConnected,
+    asleepRows,
     ...rest
   }: {
     calendarConnected?: boolean
+    asleepRows?: unknown
     view?: string
     date?: string
     shareDetailsByDefault?: boolean
@@ -196,6 +199,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     <div
       data-testid="calendar-client"
       data-calendar-connected={String(calendarConnected)}
+      data-asleep-rows={JSON.stringify(asleepRows)}
       data-my-templates={JSON.stringify(myTemplates?.map((t) => t.name) ?? null)}
       data-my-template-rows={JSON.stringify(myTemplates)}
       data-save-is-the-action={String(saveEventAsTemplate === saveEventAsTemplateMock)}
@@ -214,6 +218,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-evt0-tracked={String(events[0]?.tracked ?? '')}
       data-evt0-remind={String(events[0]?.remindMinutesBefore ?? '')}
       data-evt0-series-id={String(events[0]?.seriesId)}
+      data-evt0-series-slot={String(events[0]?.seriesSlot)}
       data-imported={JSON.stringify(events.map((e) => [e.id, e.imported]))}
       data-import-linked={JSON.stringify(events.map((e) => [e.id, e.importLinked]))}
       data-color-hexes={JSON.stringify(
@@ -267,7 +272,7 @@ describe('CalendarPage', () => {
     getActiveSignupDealMock.mockReset().mockResolvedValue(null)
     getDayReflectionMock.mockReset().mockResolvedValue(null)
     getDayNoteMock.mockReset().mockResolvedValue(null)
-    getViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
+    getKnownViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
     getMyTemplatesMock.mockReset().mockResolvedValue([])
     getMyGearNamesMock.mockReset().mockResolvedValue([])
     afterMock.mockReset()
@@ -438,6 +443,36 @@ describe('CalendarPage', () => {
         ['ovr-kept', false],
         ['occ-open', true],
       ])
+    })
+
+    // #819: the skeleton holds a place for the rows the grid opens with.
+    it('works out the asleep rows in the zone, hours, view and date of this request', async () => {
+      getCalendarPrefsMock.mockResolvedValue({
+        workingHoursStart: 540,
+        workingHoursEnd: 1020,
+        dayOverrides: null,
+      })
+      getUserEventsMock.mockResolvedValue([
+        // 08:00–08:30 in New York on 7 March 2028: before the 09:00 wake.
+        upcoming({
+          startAt: new Date('2028-03-07T13:00:00.000Z'),
+          endAt: new Date('2028-03-07T13:30:00.000Z'),
+        }),
+      ])
+      const searchParams = Promise.resolve({ view: 'day', date: '2028-03-07' })
+      render(await CalendarPage({ searchParams }))
+      const row = { before: true, after: false }
+      expect(JSON.parse(screen.getByTestId('calendar-client').dataset.asleepRows!)).toEqual({
+        phone: row,
+        desktop: row,
+      })
+    })
+
+    it('names no asleep rows before the browser has told the server its zone', async () => {
+      getKnownViewerTimeZoneMock.mockResolvedValue(null)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      // Rows worked out in UTC would be another zone's, a resize of their own.
+      expect(screen.getByTestId('calendar-client').dataset.asleepRows).toBeUndefined()
     })
 
     it('reads the links at the instant it judges each event by', async () => {
@@ -680,11 +715,13 @@ describe('CalendarPage', () => {
   })
 
   it.each([
-    ['connected', true],
-    ['not_connected', false],
+    ['connected', true, 0],
+    ['not_connected', false, 0],
+    // Connected still, so no "Connect" is offered: the notice asks for the reconnect.
+    ['reconnect_needed', true, 1],
   ] as const)(
     'tells the calendar whether Google is connected (%s)',
-    async (status, calendarConnected) => {
+    async (status, calendarConnected, notices) => {
       getCalendarConnectionMock.mockResolvedValueOnce(status)
       const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(getCalendarConnectionMock).toHaveBeenCalledExactlyOnceWith('user-1')
@@ -692,6 +729,9 @@ describe('CalendarPage', () => {
         'data-calendar-connected',
         String(calendarConnected),
       )
+      expect(
+        screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
+      ).toHaveLength(notices)
     },
   )
 
@@ -743,8 +783,8 @@ describe('CalendarPage', () => {
 
   // cybond-specs#46: the popover and the edit dialog say how a series repeats.
   // Only the words, the link, whether some weekday has its own title or time,
-  // the series' zone and its rule days reach the client, from the session
-  // user's own series.
+  // the series' zone, its times of each day and what it shares (its blocks by
+  // id, no text) reach the client, from the session user's own series.
   it("gives the calendar each of the session user's series in words, with its link", async () => {
     getSeriesForUserMock.mockResolvedValue([
       {
@@ -757,7 +797,13 @@ describe('CalendarPage', () => {
         nthWeekday: null,
         month: null,
         timeZone: 'Europe/Berlin',
+        startMinutes: 540,
         dayVariants: [{ weekday: 1, title: 'Long walk' }],
+        slots: [{ slot: 2, startMinutes: 1080, durationMin: 30, weekdays: [3] }],
+        visibility: 'friends',
+        locationVisible: true,
+        descriptionVisible: false,
+        details: [{ id: 'n1', kind: 'note', text: 'Bring water', shared: true }],
       },
       {
         id: 'series-10',
@@ -768,27 +814,74 @@ describe('CalendarPage', () => {
         nthOrdinal: null,
         nthWeekday: null,
         month: null,
+        startMinutes: 540,
         dayVariants: [],
+        slots: [],
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [],
       },
     ])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(getSeriesForUserMock).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(JSON.parse(getByTestId('calendar-client').dataset.seriesInfo!)).toEqual({
       'series-9': {
-        pattern: 'Mon, Wed, Fri: 1 variant',
+        pattern: 'Mon, Wed, Fri at 9:00 AM, 6:00 PM (Wed): 1 variant',
         href: '/events?edit=series-9',
         hasVariants: true,
         timeZone: 'Europe/Berlin',
-        ruleDays: [1, 3, 5],
+        times: [
+          { weekday: 1, slot: 0, startMinutes: 540 },
+          { weekday: 3, slot: 0, startMinutes: 540 },
+          { weekday: 3, slot: 2, startMinutes: 1080 },
+          { weekday: 5, slot: 0, startMinutes: 540 },
+        ],
+        sharing: {
+          visibility: 'friends',
+          locationVisible: true,
+          descriptionVisible: false,
+          details: [{ id: 'n1', shared: true }],
+        },
       },
       'series-10': {
         pattern: 'Monthly on the 3rd',
         href: '/events?edit=series-10',
         hasVariants: false,
         timeZone: 'UTC',
-        ruleDays: [],
+        times: [],
+        sharing: {
+          visibility: 'private',
+          locationVisible: false,
+          descriptionVisible: false,
+          details: [],
+        },
       },
     })
+  })
+
+  it("names a series' times of the day on the person's own clock", async () => {
+    getCalendarPrefsMock.mockResolvedValueOnce({ use24h: true })
+    getSeriesForUserMock.mockResolvedValue([
+      {
+        id: 'series-9',
+        freq: 'daily',
+        weekdays: null,
+        startMinutes: 540,
+        dayVariants: [],
+        slots: [{ slot: 1, startMinutes: 1080, durationMin: 30 }],
+      },
+    ])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(JSON.parse(getByTestId('calendar-client').dataset.seriesInfo!)).toMatchObject({
+      'series-9': { pattern: 'Every day at 9:00, 18:00' },
+    })
+  })
+
+  it('threads each event’s slot, the time of its series it stands for', async () => {
+    getUserEventsMock.mockResolvedValueOnce([makeEvent({ seriesId: 'series-9', seriesSlot: 2 })])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-evt0-series-slot', '2')
   })
 
   it('reads no series for the first run', async () => {
@@ -919,7 +1012,7 @@ describe('CalendarPage', () => {
         getPendingFirstRunMock,
         getUserEventsMock,
         getDayReflectionMock,
-        getViewerTimeZoneMock,
+        getKnownViewerTimeZoneMock,
         getMyTemplatesMock,
         getDayNoteMock,
       ]) {
@@ -962,6 +1055,7 @@ describe('CalendarPage', () => {
       })
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(promptProps()).toEqual({
+        userId: 'user-1',
         timeZone: 'America/New_York',
         events: [
           { start: '2026-12-07T14:00:00.000Z', end: '2026-12-07T15:00:00.000Z' },
@@ -984,7 +1078,7 @@ describe('CalendarPage', () => {
 
     it('hands the day read the session user and the one zone lookup, so it repeats neither', async () => {
       await CalendarPage({ searchParams: Promise.resolve({}) })
-      expect(getViewerTimeZoneMock).toHaveBeenCalledTimes(1)
+      expect(getKnownViewerTimeZoneMock).toHaveBeenCalledTimes(1)
       expect(getDayReflectionMock).toHaveBeenCalledWith({
         userId: 'user-1',
         timeZone: 'America/New_York',
@@ -1153,6 +1247,19 @@ describe('CalendarPage', () => {
       expect(getUserEventsMock).not.toHaveBeenCalled()
       expect(safeGenerateEventsMock).not.toHaveBeenCalled()
       expect(getCalendarConnectionMock).toHaveBeenCalledWith('user-1')
+    })
+
+    it.each([
+      ['reconnect_needed', 1],
+      ['connected', 0],
+      ['not_connected', 0],
+    ] as const)('asks for a reconnect only when Google needs one (%s)', async (status, notices) => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      getCalendarConnectionMock.mockResolvedValueOnce(status)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(
+        screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
+      ).toHaveLength(notices)
     })
 
     it('passes the default hours and settings when there is no prefs row', async () => {

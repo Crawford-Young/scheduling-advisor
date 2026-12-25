@@ -32,7 +32,9 @@ interface AdUnitProps {
  * AdSense reports a verdict the slot is invisible but keeps its box: AdSense
  * sizes it (and drops in a blank iframe) about two seconds before it says
  * filled or unfilled, and it still needs the slot's width to size the unit
- * (#152).
+ * (#152). The iframe sets itself visible and paints its page white, so the slot
+ * is also fully transparent, which nothing inside it can undo. It takes no taps
+ * until then either, and neither does anything inside it.
  */
 export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
   const insRef = React.useRef<HTMLModElement>(null)
@@ -58,7 +60,7 @@ export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
       />
       <ins
         ref={insRef}
-        className="adsbygoogle mx-auto block max-w-5xl not-data-[ad-status=filled]:invisible data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
+        className="adsbygoogle mx-auto block max-w-5xl not-data-[ad-status=filled]:pointer-events-none not-data-[ad-status=filled]:invisible not-data-[ad-status=filled]:opacity-0 not-data-[ad-status=filled]:**:pointer-events-none! data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
         data-ad-client={ADSENSE_CLIENT}
         data-ad-slot={slot}
         data-ad-format="auto"

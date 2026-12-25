@@ -11,6 +11,7 @@ import {
   errorName,
   redactLoggedValue,
   serializeLoggedError,
+  type LoggedError,
 } from './log-error'
 
 // A failed query must never put a bound value (a day note, a token, an email)
@@ -498,4 +499,27 @@ describe('errorName', () => {
       expect(errorName(thrown)).toBe('unknown')
     },
   )
+})
+
+describe('an email address in a message', () => {
+  const named = (message: string): LoggedError =>
+    serializeLoggedError(new Error(message)) as LoggedError
+
+  it('is masked in the message and the stack, and the frames stay', () => {
+    const logged = named("Invalid email address: a.person+x@example.co.uk ('b@example.com')")
+    expect(logged.message).toBe("Invalid email address: [email] ('[email]')")
+    expect(logged.stack).toMatch(/^Error: Invalid email address: \[email\] /)
+    expect(logged.stack).toContain('\n    at ')
+    expect(JSON.stringify(logged)).not.toContain('example.co')
+  })
+
+  it('drops the stack when the message cannot be cut out of it', () => {
+    const error = new Error('Changed: a@example.com')
+    error.stack = 'Error: No such person: a@example.com\n    at somewhere'
+    expect(serializeLoggedError(error)).toEqual({ name: 'Error', message: 'Changed: [email]' })
+  })
+
+  it('a package version is no address', () => {
+    expect(named('stripe@22 failed').message).toBe('stripe@22 failed')
+  })
 })

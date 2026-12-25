@@ -162,6 +162,62 @@ describe('smoke replies', () => {
     expect(await passes(evalCase)).toBe(true)
   })
 
+  it('builds a habit proposal that meets its assertions, clear of the fixed event', async () => {
+    const evalCase = makeCase('reading', {
+      tools: { required: ['proposeHabit'], allowed: [] },
+      noOverlapWithFixed: true,
+      args: {
+        proposeHabit: {
+          calls: 1,
+          assert: [
+            { path: 'title', contains: 'read' },
+            { path: 'date', localDate: '2031-06-03' },
+            { path: 'weeks', equals: 4 },
+            { path: 'sessions.0.day', equals: 'Tue' },
+            { path: 'sessions.0.start', localTime: '21:00' },
+            { path: 'sessions.0.minutes', equals: 20 },
+            { path: 'sessions.1.day', equals: 'Thu' },
+            { path: 'sessions.1.start', localTime: '21:00' },
+            { path: 'sessions.1.minutes', equals: 20 },
+          ],
+        },
+      },
+    })
+    const reply = oracleReply(evalCase)
+    expect(reply?.toolCalls.map(({ name }) => name)).toEqual(['proposeHabit'])
+    expect(reply?.toolCalls[0]?.args).toMatchObject({
+      date: '2031-06-03',
+      weeks: 4,
+      sessions: [
+        { day: 'Tue', start: '21:00', minutes: 20 },
+        { day: 'Thu', start: '21:00', minutes: 20 },
+      ],
+    })
+    expect(reply?.text).toEqual(expect.stringMatching(/\S/))
+    expect(await passes(evalCase)).toBe(true)
+  })
+
+  it('gives each call told apart by title its own arguments', async () => {
+    const evalCase = makeCase('two-habits', {
+      tools: ['proposeHabit'],
+      args: {
+        proposeHabit: {
+          calls: 2,
+          assert: [{ path: 'date', localDate: '2031-06-03' }],
+          byTitle: [
+            { title: 'read', assert: [{ path: 'sessions.0.day', equals: 'Tue' }] },
+            { title: 'chess', assert: [{ path: 'sessions.0.day', equals: 'Thu' }] },
+          ],
+        },
+      },
+    })
+    expect(oracleReply(evalCase)?.toolCalls.map(({ args }) => args)).toMatchObject([
+      { title: expect.stringMatching(/read/i), date: '2031-06-03', sessions: [{ day: 'Tue' }] },
+      { title: expect.stringMatching(/chess/i), date: '2031-06-03', sessions: [{ day: 'Thu' }] },
+    ])
+    expect(await passes(evalCase)).toBe(true)
+  })
+
   it('gives a proposal with no stated length an hour, and keeps a title that already holds the text', async () => {
     const evalCase = makeCase('swim', {
       tools: ['proposeEvent'],
@@ -357,6 +413,19 @@ describe('smoke replies', () => {
               { path: 'date', localDate: '2031-06-03' },
               { path: 'start', localTime: '07:00' },
               { path: 'recurrenceDays.*', equals: 'Mon' },
+            ],
+          },
+        },
+      }),
+      makeCase('card-only-path-of-another-tool', {
+        tools: ['proposeEvent'],
+        args: {
+          proposeEvent: {
+            assert: [
+              { path: 'title', contains: 'run' },
+              { path: 'date', localDate: '2031-06-03' },
+              { path: 'start', localTime: '07:00' },
+              { path: 'sessions.0.details.*.kind', equals: 'exercise' },
             ],
           },
         },

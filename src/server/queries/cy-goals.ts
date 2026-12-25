@@ -2,7 +2,13 @@ import { STATUS_LABEL, buildGoalView, inputUnitOf, type GoalView } from '@/lib/g
 import type { EntryUnit } from '@/lib/schemas/goals'
 import { formatMeasureValue, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 import type { ProposalMeasure } from '@/lib/chat/measure-proposal'
-import { getGoals, getMeasureList, type OwnerMeasure } from '@/server/queries/goals'
+import {
+  getEntriesLoggedSince,
+  getGoals,
+  getMeasureList,
+  getUnitPrefs,
+  type OwnerMeasure,
+} from '@/server/queries/goals'
 
 // Cy's one read of goal data (cybond-specs#39 slice 4). A plain module, never
 // a server-action file and never client-reachable. It takes no user id: `getGoals`
@@ -119,4 +125,29 @@ export async function getCyMeasure(measureId: string): Promise<ProposalMeasure |
   const own = (await getMeasureList()).find((measure) => measure.id === measureId)
   if (own === undefined) return null
   return { id: own.id, name: own.name, dimension: own.dimension, freeUnit: own.freeUnit }
+}
+
+/** An entry logged since a Retry's question (`src/server/chat-retry-guard.ts`). */
+export interface CyLoggedEntry {
+  readonly measureId: string
+  readonly measureName: string
+  /** In the measure's canonical unit. */
+  readonly value: number
+  readonly localDate: string
+  /** The value in the caller's own units, as Cy reads it. */
+  readonly amount: string
+}
+
+/** The caller's entries logged at `since` or later. The units are read only when there is one. */
+export async function getCyEntriesSince(since: Date): Promise<readonly CyLoggedEntry[]> {
+  const entries = await getEntriesLoggedSince(since)
+  if (entries.length === 0) return []
+  const prefs = await getUnitPrefs()
+  return entries.map(({ measureId, measureName, dimension, freeUnit, value, localDate }) => ({
+    measureId,
+    measureName,
+    value,
+    localDate,
+    amount: formatMeasureValue(dimension, value, prefs, freeUnit),
+  }))
 }

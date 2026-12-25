@@ -98,7 +98,8 @@ export function TemplateList({
   const attempt = React.useRef(0)
   const rootRef = React.useRef<HTMLDivElement>(null)
   // Focus to land once the list has re-rendered: a template id's Rename button, or the empty
-  // line. Every change that sets it also changes state, so the effect after that render runs it.
+  // panel's wrapper. Every change that sets it also changes state, so the effect after that
+  // render runs it.
   const focusTarget = React.useRef<string | null>(null)
 
   React.useEffect(() => {
@@ -192,7 +193,7 @@ export function TemplateList({
           <div data-focus-key={EMPTY_KEY} tabIndex={-1} className="outline-none">
             <EmptyPanel
               icon={LayoutTemplate}
-              title="No templates yet"
+              title="No templates yet."
               description="Choose New template or Browse templates, or Save as template on an event."
               className="py-6"
             />
@@ -274,12 +275,12 @@ function TemplateRow({
           className={cn(eventColorVariants({ color }), 'size-3 shrink-0 rounded-full p-0')}
         />
       }
-      label={<span className="break-words">{template.name}</span>}
+      label={<span className="wrap-anywhere">{template.name}</span>}
       description={
         <>
-          {`${template.title} · ${length} · ${colorName(color)}`}
+          <span className="wrap-anywhere">{`${template.title} · ${length} · ${colorName(color)}`}</span>
           {missing.length > 0 && (
-            <span className="text-foreground block break-words">{needsMarker(missing)}</span>
+            <span className="text-foreground block wrap-anywhere">{needsMarker(missing)}</span>
           )}
         </>
       }
@@ -318,7 +319,7 @@ function TemplateRow({
             </AlertDialogTrigger>
             <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
               <AlertDialogHeader>
-                <AlertDialogTitle>{`Delete "${template.name}"?`}</AlertDialogTitle>
+                <AlertDialogTitle className="wrap-anywhere">{`Delete "${template.name}"?`}</AlertDialogTitle>
                 <AlertDialogDescription>
                   Events made from it stay as they are.
                 </AlertDialogDescription>

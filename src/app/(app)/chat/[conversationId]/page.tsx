@@ -12,7 +12,9 @@ import { isReplyPending } from '@/lib/chat/reply-pending'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { buildReflectionPrompt } from '@/lib/day-check-in'
+import { FreshChat } from '@/components/chat/fresh-chat'
 import { FullPageChatLayout } from '@/components/chat/full-page-chat-layout'
+import ChatConversationLoading from '../loading'
 import React from 'react'
 
 /**
@@ -80,34 +82,36 @@ export default async function ChatPage({
   ])
   // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
   // layout shows Cy still replying and re-reads the page until the reply lands.
-  const replyPending = isReplyPending(
-    newestTurn,
-    inFlightConversation === conversationId,
-    new Date(),
-  )
+  const replyPending = isReplyPending(newestTurn, inFlightConversation === conversationId)
   const { seed } = await searchParams
   const prefill = await dayPrefill(seed, conversation.type, initialMessages.length)
 
   return (
     // Keyed by the conversation, so a switch remounts the layout and none of
-    // its state (the reply it awaits, the title, the model) carries over.
-    <FullPageChatLayout
+    // its state (the reply it awaits, the title, the model) carries over. The id
+    // is new on every render here, so the browser can tell a kept payload.
+    <FreshChat
       key={conversation.id}
-      conversation={{
-        id: conversation.id,
-        type: conversation.type,
-        model: conversation.model,
-        title: conversation.title,
-        createdAt: conversation.createdAt,
-        updatedAt: conversation.updatedAt,
-        lastMessagePreview: '',
-      }}
-      initialMessages={initialMessages}
-      tokenBalance={tokenBalance}
-      signupDeal={signupDeal}
-      prefill={prefill}
-      replyPending={replyPending}
-      conversations={listed}
-    />
+      payloadId={crypto.randomUUID()}
+      skeleton={<ChatConversationLoading />}
+    >
+      <FullPageChatLayout
+        conversation={{
+          id: conversation.id,
+          type: conversation.type,
+          model: conversation.model,
+          title: conversation.title,
+          createdAt: conversation.createdAt,
+          updatedAt: conversation.updatedAt,
+          lastMessagePreview: '',
+        }}
+        initialMessages={initialMessages}
+        tokenBalance={tokenBalance}
+        signupDeal={signupDeal}
+        prefill={prefill}
+        replyPending={replyPending}
+        conversations={listed}
+      />
+    </FreshChat>
   )
 }

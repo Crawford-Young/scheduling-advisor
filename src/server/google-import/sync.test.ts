@@ -15,6 +15,8 @@ interface Call {
 
 /** Where a batch begins in the recorded calls. */
 const BATCH = vi.hoisted(() => '-- batch')
+/** What every batch begins with. */
+const PERSON_LOCK = 'select "id" from "users" where "users"."id" = $1 for no key update'
 
 const proxy = vi.hoisted(() => ({
   calls: [] as Call[],
@@ -145,10 +147,13 @@ function callsMatching(pattern: RegExp): Call[] {
   return proxy.calls.filter((call) => pattern.test(call.sql))
 }
 
-/** The calls from the batch mark on. */
+/** The batch's calls after its first, the person's lock. */
 function batchCalls(): Call[] {
   const start = proxy.calls.findIndex((call) => call.sql === BATCH)
-  return start === -1 ? [] : proxy.calls.slice(start + 1)
+  if (start === -1) return []
+  const [lock, ...rest] = proxy.calls.slice(start + 1)
+  expect(lock).toEqual({ sql: PERSON_LOCK, params: [USER] })
+  return rest
 }
 
 /** The claimed row: token, first sync, zone, colour, last sync, in the claim's RETURNING order. */
@@ -201,6 +206,7 @@ function seriesColumns(overrides: Record<string, unknown> = {}): unknown[] {
     freq: 'daily',
     startMinutes: 540,
     durationMin: 30,
+    slots: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,
@@ -501,7 +507,7 @@ describe('the lease', () => {
     expect(logged()).not.toContain(CAL)
   })
 
-  it('opens the batch with the lease guard: a lost lease divides by zero and nothing applies', async () => {
+  it('guards every write of the batch with the lease: a lost lease divides by zero and nothing applies', async () => {
     play({
       fail: {
         on: GUARD,
@@ -549,7 +555,7 @@ describe('the lease', () => {
     expect(guard!.params).toEqual(
       expect.arrayContaining([NEW_TOKEN, USER, CAL, LEASE.toISOString(), true]),
     )
-    // The guard's error stopped the batch: its first statement was the last sent in it.
+    // The guard's error stopped the batch: nothing after it was sent.
     expect(
       batchCalls().filter((call) => !/^update "google_import_calendars"/.test(call.sql)),
     ).toEqual([guard])
@@ -1062,6 +1068,7 @@ describe('the first sync’s title-and-start match', () => {
           null,
           'America/New_York',
           null,
+          '[]',
         ],
       ],
     })
@@ -1071,12 +1078,20 @@ describe('the first sync’s title-and-start match', () => {
     const [match] = callsMatching(SERIES_MATCH_READ)
     expect(shape(match!.sql)).toBe(
       'select "id", "title", "starts_at", "freq", "weekdays", "day_of_month", "nth_ordinal",' +
-        ' "nth_weekday", "month", "time_zone", "until" from "event_series" where ("event_series"."user_id" = ?' +
-        ' and "event_series"."starts_at" in (?)' +
+        ' "nth_weekday", "month", "time_zone", "until", "slots" from "event_series" where ("event_series"."user_id" = ?' +
+        ' and ("event_series"."starts_at" in (?) or ("event_series"."slots" <> ?' +
+        ' and "event_series"."starts_at" between ? and ?))' +
         ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "event_series"."user_id" and "google_event_links"."series_id" = "event_series"."id")))',
     )
     // Only the master the mapper repeats is a candidate, not the fallback one.
-    expect(match!.params).toEqual([USER, '2026-01-06T14:00:00.000Z'])
+    // A series with extra times may have started up to a week before one of them.
+    expect(match!.params).toEqual([
+      USER,
+      '2026-01-06T14:00:00.000Z',
+      '[]',
+      '2025-12-29T14:00:00.000Z',
+      '2026-01-07T14:00:00.000Z',
+    ])
     // No second series and nothing generated: the link is suppressed with no target.
     expect(callsMatching(/^insert into "event_series"/)).toEqual([])
     expect(planSeriesGeneration).not.toHaveBeenCalled()
@@ -1085,6 +1100,38 @@ describe('the first sync’s title-and-start match', () => {
     )
     expect(linkInsert!.params).toEqual(expect.arrayContaining(['gym', 'suppressed', 'match']))
     expect(JSON.stringify(proxy.calls)).not.toContain(MINE)
+  })
+
+  // cybond-specs#58: the master repeats one of the person's series' extra times.
+  it('suppresses a master that is an extra time of the person’s series', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DAILY_MASTER]))
+    play({
+      claimed: FIRST_RUN,
+      seriesMatches: [
+        [
+          MINE,
+          'Training',
+          '2026-01-06 12:00:00+00',
+          'daily',
+          null,
+          null,
+          null,
+          null,
+          null,
+          'America/New_York',
+          null,
+          '[{"slot":1,"startMinutes":540,"durationMin":30,"title":"Gym"}]',
+        ],
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(/^insert into "event_series"/)).toEqual([])
+    const linkInsert = batchCalls().find((call) =>
+      call.sql.startsWith('insert into "google_event_links"'),
+    )
+    expect(linkInsert!.params).toEqual(expect.arrayContaining(['gym', 'suppressed', 'match']))
   })
 
   it('imports the series when the person’s series has another rule', async () => {
@@ -1104,6 +1151,7 @@ describe('the first sync’s title-and-start match', () => {
           null,
           'America/New_York',
           null,
+          '[]',
         ],
       ],
     })
@@ -1177,9 +1225,10 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const [occurrences] = callsMatching(OCCURRENCE_READ)
-    // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771).
+    // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771); and each
+    // row's own sharing, the floor of the row a rebuild writes on its day.
     expect(shape(occurrences!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "series_slot", "visibility", "location_visible", "description_visible", "details" from "events" /,
     )
     expect(shape(occurrences!.sql)).toMatch(
       /where \("events"\."user_id" = \? and "events"\."series_id" in \(\?\) and "events"\."start_at" >= \?\)$/,
@@ -1473,7 +1522,7 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
     )
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toEqual({
@@ -1749,11 +1798,15 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
         [OTHER, 'gone', null, UID],
       ],
       keptRows: [
-        [ENDED_SERIES, null, '2026-01-08 14:00:00+00'],
+        [ENDED_SERIES, null, '2026-01-08 14:00:00+00', true],
         // Checked in, so the end made it a one-off: its check-in still names the series.
-        [null, ENDED_SERIES, '2026-01-12 14:00:00+00'],
+        [null, ENDED_SERIES, '2026-01-12 14:00:00+00', false],
         // Checked in under it, but in another series now: that series' row.
-        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00'],
+        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00', true],
+        // All-day, fixed: two hold their spans, the one not fixed only its instant.
+        [ENDED_SERIES, null, '2026-01-20 05:00:00+00', true, '2026-01-22 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-25 05:00:00+00', true, '2026-01-26 04:59:00+00', true],
+        [ENDED_SERIES, null, '2026-01-27 05:00:00+00', false, '2026-01-28 04:59:00+00', true],
       ],
       keptOverrides: [
         [UID, OTHER, 'gym', '2026-01-09 14:00:00+00'],
@@ -1780,13 +1833,15 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
     const [rows] = callsMatching(KEPT_ROW_READ)
     // Any status, upcoming: in the series still, or a one-off its check-in ties to it.
     expect(shape(rows!.sql)).toBe(
-      'select "events"."series_id", "check_ins"."series_id", "events"."start_at" from "events"' +
+      'select "events"."series_id", "check_ins"."series_id", "events"."start_at", "events"."fixed", "events"."end_at", "events"."all_day" from "events"' +
         ' left join "check_ins" on ("check_ins"."event_id" = "events"."id"' +
         ' and "check_ins"."user_id" = "events"."user_id")' +
-        ' where ("events"."user_id" = ? and "events"."start_at" > ?' +
+        ' where ("events"."user_id" = ?' +
+        ' and ("events"."start_at" > ? or ("events"."all_day" = ? and "events"."end_at" > ?))' +
         ' and ("events"."series_id" in (?) or "check_ins"."series_id" in (?)))',
     )
-    expect(rows!.params).toEqual([USER, NOW.toISOString(), ENDED_SERIES, ENDED_SERIES])
+    const now = NOW.toISOString()
+    expect(rows!.params).toEqual([USER, now, true, now, ENDED_SERIES, ENDED_SERIES])
     const [overrides] = callsMatching(KEPT_OVERRIDE_READ)
     // Owning as `readCopies` reads it: unreleased, of any owning state.
     expect(shape(overrides!.sql)).toBe(
@@ -1805,8 +1860,28 @@ describe('#735 a released series’ kept rows hold their slots in the new one', 
           new Set([
             at('2026-01-08T14:00:00Z'),
             at('2026-01-12T14:00:00Z'),
+            at('2026-01-20T05:00:00Z'),
+            at('2026-01-25T05:00:00Z'),
+            at('2026-01-27T05:00:00Z'),
             at('2026-01-09T14:00:00Z'),
           ]),
+        ],
+      ]),
+    )
+    // Only a fixed one holds more: its whole day or, all-day, its span (#898).
+    expect(planned().releasedFixed).toEqual(new Map([[UID, new Set([at('2026-01-08T14:00:00Z')])]]))
+    const span = (startAt: string, endAt: string) => ({
+      startAt: new Date(startAt),
+      endAt: new Date(endAt),
+    })
+    expect(planned().releasedSpans).toEqual(
+      new Map([
+        [
+          UID,
+          [
+            span('2026-01-20T05:00:00Z', '2026-01-22T04:59:00Z'),
+            span('2026-01-25T05:00:00Z', '2026-01-26T04:59:00Z'),
+          ],
         ],
       ]),
     )
@@ -3168,7 +3243,7 @@ describe('the batch', () => {
     ' and "event_series"."nth_weekday" is null and "event_series"."month" is null' +
     ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?' +
     ' and "event_series"."time_zone" is null and "event_series"."until" is null' +
-    ' and "event_series"."day_variants" = ?))'
+    ' and "event_series"."day_variants" = ? and "event_series"."slots" = ?))'
   /** The batch's last statement: each updated series still standing was written by it (#401 m5). */
   const SERIES_HELD =
     'select ln(("event_series".xmin = pg_current_xact_id()::xid)::int) from "event_series"' +
@@ -3254,6 +3329,42 @@ describe('the batch', () => {
     expect(callsMatching(/^update "events" set "series_id" = /)).toEqual([])
   })
 
+  it('a rebuild’s clear spares the row whose reminder may have gone out, and rewrites it', async () => {
+    const REMINDED = '33333333-3333-4333-8333-333333333333'
+    const START = '2026-01-06T10:00:00.000Z'
+    const base = everyWrite()
+    const planned = {
+      ...base.eventInserts[0]!,
+      seriesId: SERIES,
+      startAt: new Date(NOW.getTime() + 5 * 60_000),
+      remindMinutesBefore: 10,
+    }
+    const single = { ...base.eventInserts[0]!, startAt: new Date(START) }
+    vi.mocked(planSync).mockReturnValueOnce({ ...base, eventInserts: [planned, single] })
+    const answer = proxy.respond
+    proxy.respond = (call) =>
+      call.sql.includes('order by "events"."reminder_sent_at"')
+        ? [[REMINDED, SERIES, planned.startAt.toISOString(), 10, 0]]
+        : answer(call)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const [clear, rewrite] = batchCalls().slice(3, 5)
+    expect(shape(clear!.sql)).toMatch(
+      /^delete from "events" .* and "events"\."id" not in \(\?\)\)$/,
+    )
+    expect(clear!.params).toContain(REMINDED)
+    expect(shape(rewrite!.sql)).toMatch(/^update "events" set .* where \("events"\."id" = \? and /)
+    expect(shape(rewrite!.sql)).toContain(
+      '"reminder_sent_at" = case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end',
+    )
+    expect(rewrite!.params).toContain(REMINDED)
+    const inserts = callsMatching(/^insert into "events"/)
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]!.params).toContain(START)
+    expect(inserts[0]!.params).not.toContain(planned.startAt.toISOString())
+  })
+
   it('sends no series removal when the run neither ends nor rebuilds one', async () => {
     vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesClears: [], seriesEnds: [] })
 
@@ -3290,7 +3401,17 @@ describe('the batch', () => {
     // A series update writes only over the rule as the run read it, and never a
     // fixed series (#401 m5): an edit since the read keeps its rule.
     expect(statements[2]).toMatch(new RegExp(` ${escape(SERIES_AS_READ)}$`))
-    expect(batchCalls()[2]!.params).toEqual(['Gym 2', SERIES, USER, false, 'daily', 540, 30, '[]'])
+    expect(batchCalls()[2]!.params).toEqual([
+      'Gym 2',
+      SERIES,
+      USER,
+      false,
+      'daily',
+      540,
+      30,
+      '[]',
+      '[]',
+    ])
     // Last, the commit point: a series the update missed rolls the batch back.
     expect(statements[12]).toBe(SERIES_HELD)
     expect(batchCalls()[12]!.params).toEqual([USER, SERIES])
@@ -3464,14 +3585,14 @@ describe('the batch', () => {
     const statements = batchCalls().map((call) => shape(call.sql))
     // After the event delete and the detach of the links of rows it spared (#399),
     // and after the event inserts, before the upsert that may hand the row to another id.
-    expect(statements[9]).toBe(
+    expect(statements[10]).toBe(
       'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
         ' and "google_event_links"."google_event_id" in (?)' +
         ' and "google_event_links"."kind" in (?, ?)' +
         ' and "google_event_links"."state" = ?)',
     )
-    expect(batchCalls()[9]!.params).toEqual([
+    expect(batchCalls()[10]!.params).toEqual([
       USER,
       CAL,
       'weekend_20261103T140000Z',
@@ -3479,7 +3600,7 @@ describe('the batch', () => {
       'override',
       'active',
     ])
-    expect(statements[10]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('retags the deleted rows’ instance links after the drops, before the upsert (#765)', async () => {
@@ -3492,10 +3613,10 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const statements = batchCalls().map((call) => shape(call.sql))
-    expect(statements[9]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[10]).toMatch(/^delete from "google_event_links"/)
     // Only this calendar's target-less instance links the person's delete left:
     // a link Google's delete released follows Google, and an active one is the upsert's.
-    expect(statements[10]).toBe(
+    expect(statements[11]).toBe(
       'update "google_event_links" set "kind" = ?, "state" = ?, "suppression" = ?, "updated_at" = ?' +
         ' where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
@@ -3505,7 +3626,7 @@ describe('the batch', () => {
         ' and "google_event_links"."event_id" is null' +
         ' and "google_event_links"."released_at" is null)',
     )
-    expect(batchCalls()[10]!.params).toEqual([
+    expect(batchCalls()[11]!.params).toEqual([
       'override',
       'suppressed',
       'deleted',
@@ -3517,7 +3638,7 @@ describe('the batch', () => {
       'suppressed',
       'detached',
     ])
-    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[12]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('moves adopted rows into their series after the series, before the link writes (#756)', async () => {
@@ -3541,22 +3662,22 @@ describe('the batch', () => {
     // The series rows exist first (the foreign key), the event inserts have run, and the
     // dropped links go after: the adopted row is still linked while it moves.
     expect(statements[1]).toMatch(/^insert into "event_series"/)
-    expect(statements[8]).toMatch(/^insert into "events"/)
+    expect(statements[9]).toMatch(/^insert into "events"/)
     const adopt =
       'update "events" set "series_id" = ? where ("events"."user_id" = ?' +
       ' and "events"."id" in (?, ?) and "events"."series_id" is null' +
       ' and "events"."id" in (select "event_id" from "google_event_links"' +
       ' where ("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)))'
-    expect(statements[9]).toBe(adopt)
-    expect(batchCalls()[9]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
-    expect(statements[10]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
-    expect(batchCalls()[10]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
+    expect(statements[10]).toBe(adopt)
+    expect(batchCalls()[10]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
+    expect(statements[11]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
+    expect(batchCalls()[11]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
     // The row's own stamp stays: adopting it is not an edit of it.
-    expect(statements[9]).not.toContain('updated_at')
-    expect(statements[11]).toMatch(/^delete from "google_event_links"/)
-    expect(statements[12]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[10]).not.toContain('updated_at')
+    expect(statements[12]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[13]).toMatch(/^insert into "google_event_links"/)
     // An adoption's update is the series' text: its link stays as the plan wrote it (#419).
-    expect(statements[13]).toMatch(/^update "events" set .*"updated_at" = \?/)
+    expect(statements[14]).toMatch(/^update "events" set .*"updated_at" = \?/)
     expect(callsMatching(/^update "google_event_links" set "state" = .* not exists /)).toEqual([])
   })
 
@@ -3654,7 +3775,7 @@ describe('the batch', () => {
     ' where (("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)' +
     ' and "google_event_links"."google_event_id" in '
 
-  it('detaches, right after the delete, an active link still naming a row the delete spared (#399)', async () => {
+  it('detaches, after the delete and its checks, an active link still naming a row the delete spared (#399)', async () => {
     const plan = everyWrite()
     const [dentist] = plan.links
     vi.mocked(planSync).mockReturnValueOnce({
@@ -3675,12 +3796,12 @@ describe('the batch', () => {
     // SET NULL), so only a spared row's link (fixed, completed, started, checked in
     // or edited mid-run) still names it, and stays detached, owning it, unreleased:
     // the upsert below leaves a link no longer active alone.
-    expect(statements[deleted + 1]).toBe(
+    expect(statements[deleted + 2]).toBe(
       DETACH_SPARED +
         '(?, ?) and "google_event_links"."state" = ?' +
         ' and "google_event_links"."event_id" in (?))',
     )
-    expect(batchCalls()[deleted + 1]!.params).toEqual([
+    expect(batchCalls()[deleted + 2]!.params).toEqual([
       'detached',
       NOW.toISOString(),
       USER,
@@ -3690,7 +3811,7 @@ describe('the batch', () => {
       'active',
       EVENT,
     ])
-    expect(statements[deleted + 2]).toMatch(/^insert into "events"/)
+    expect(statements[deleted + 3]).toMatch(/^insert into "events"/)
   })
 
   it.each<[string, (plan: SyncPlan) => Partial<SyncPlan>]>([
@@ -3880,7 +4001,36 @@ describe('the batch', () => {
     expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
   })
 
-  // #407 round 4: the lease guard, the batch's first statement, passed, so the
+  it('checks for a dropped RDATE’s spared row right after the delete, before its link is detached (cybond-specs#1116)', async () => {
+    const plan = everyWrite()
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      linkDeletes: ['weekend_20261103T140000Z'],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const deleted = statements.findIndex((sql) =>
+      sql.startsWith('delete from "events" where ("events"."user_id" = ? and "events"."id" in'),
+    )
+    // Before the spared rows' links are detached, or it would never see one. Only
+    // an RDATE's own link: a dropped instance or exception keeps its spared row.
+    expect(statements[deleted + 1]).toBe(
+      SPARED_RETARGET.replace(/\)$/, ' and "google_event_links"."etag" = ?)'),
+    )
+    expect(batchCalls()[deleted + 1]!.params).toEqual([
+      USER,
+      CAL,
+      'weekend_20261103T140000Z',
+      'active',
+      EVENT,
+      'rdate',
+    ])
+    expect(statements[deleted + 2]).toMatch(/^update "google_event_links" set "state" = \?/)
+  })
+
+  // #407 round 4: the lease guard, in front of every write, passed, so the
   // batch ran within the lease; only that guard's division by zero can be read as
   // LeaseExpired. A spared row's own SQLSTATE always ends as a lost lease.
   it('never records LeaseExpired for a kind change’s spared row, even once its lease has run out', async () => {
@@ -3910,6 +4060,7 @@ describe('the batch', () => {
 
   it.each<[string, (plan: SyncPlan) => Partial<SyncPlan>]>([
     ['the plan deletes no row', (plan) => ({ eventDeletes: [], links: retargeted(plan) })],
+    ['no row goes with a dropped link', () => ({ eventDeletes: [], linkDeletes: ['weekend_1'] })],
     ['the active link names the deleted row', () => ({})],
     [
       'the link is written target-less',
@@ -3963,11 +4114,12 @@ describe('the batch', () => {
 
     const [update] = callsMatching(/^update "event_series"/)
     expect(shape(update!.sql)).toContain(
-      ' and "event_series"."until" = ? and "event_series"."day_variants" = ?))',
+      ' and "event_series"."until" = ? and "event_series"."day_variants" = ? and "event_series"."slots" = ?))',
     )
-    expect(update!.params.slice(-2)).toEqual([
+    expect(update!.params.slice(-3)).toEqual([
       MARK.toISOString(),
       JSON.stringify([{ weekday: 1, startMinutes: 600 }]),
+      '[]',
     ])
   })
 
@@ -4115,12 +4267,12 @@ describe('#377 a deselected calendar’s link moves here', () => {
     // and user_id, and both stamps come back (#901).
     const [targets] = callsMatching(DONOR_TARGET_READ)
     expect(shape(targets!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at", case when \(.*"etag" in \(\?, \?\)\) then "events"\."title" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."description" end, case when \(.*"etag" in \(\?, \?\)\) then "events"\."location" end from /,
     )
     expect(shape(targets!.sql)).toContain(
       'where ("google_event_links"."user_id" = ? and "google_event_links"."id" in (?))',
     )
-    expect(targets!.params).toEqual([USER, DONOR])
+    expect(targets!.params.slice(-2)).toEqual([USER, DONOR])
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.donors).toEqual([
       expect.objectContaining({ id: DONOR, calendarId: FROM, googleEventId: 'dentist-a' }),
@@ -4312,9 +4464,10 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(occurrences).toHaveLength(1)
     expect(occurrences[0]!.params).toEqual(expect.arrayContaining([USER, SERIES]))
     expect(occurrences[0]!.params).not.toContain('pending')
-    // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813).
+    // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813),
+    // and their sharing, so a rebuild of the moved series loosens none.
     expect(shape(occurrences[0]!.sql)).toMatch(
-      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\), "series_slot", "visibility", "location_visible", "description_visible", "details" from "events" /,
     )
     expect(callsMatching(DONOR_TARGET_READ)).toEqual([])
     expect(vi.mocked(planSync).mock.calls[0]![0].series.get(SERIES)).toMatchObject({ id: SERIES })

@@ -1,8 +1,10 @@
-import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
+import { test, expect } from '../support/test'
 import { ALL_DAY_TEMPLATE_DURATION_MINUTES } from '@/lib/event-templates'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { axeViolations } from '../support/axe'
+import { backGuardGone } from '../support/back-guard'
 import {
   createSession,
   deleteSession,
@@ -54,7 +56,7 @@ const UNSAVED_TITLE = 'Not saved yet'
 const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
 const ALL_DAY_TEMPLATE_NAME = 'Leg day, all day'
-const EMPTY_TITLE = 'No templates yet'
+const EMPTY_TITLE = 'No templates yet.'
 const EMPTY_HINT = 'Choose New template or Browse templates, or Save as template on an event.'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 // The template the Templates page test makes, then edits.
@@ -355,6 +357,7 @@ test.describe('at 1280px', () => {
 
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await backGuardGone(page)
     await expect.poll(async () => (await eventsWithDetailsOf(me())).length).toBe(2)
     const made = (await eventsWithDetailsOf(me())).find((event) => event.id !== sourceId)
     if (made === undefined) throw new Error('The new event was not stored')
@@ -458,6 +461,7 @@ test.describe('at 1280px', () => {
     await expect(dialog.getByRole('textbox', { name: 'Note 1 text' })).toHaveValue(NOTE_TEXT)
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await backGuardGone(page)
     await expect.poll(async () => (await eventsWithDetailsOf(me())).length).toBe(2)
     const made = (await eventsWithDetailsOf(me())).find((event) => event.id !== sourceId)
     if (made === undefined) throw new Error('The new event was not stored')
@@ -827,6 +831,8 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
       await page.keyboard.press('Escape')
       await expect(form).toBeHidden()
       await expect(add).toBeFocused()
+      // The form's own history entries go a moment after it (src/lib/back-guard.ts).
+      await backGuardGone(page)
 
       await page.reload()
       await settle(page)
@@ -840,6 +846,8 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
       await use()
       await form.getByRole('button', { name: 'Cancel' }).click()
       await expect(add).toBeFocused()
+      // The form's own history entries go a moment after it (src/lib/back-guard.ts).
+      await backGuardGone(page)
       await page.goBack()
       await expect(page).toHaveURL('/templates/browse')
       await page.goForward()

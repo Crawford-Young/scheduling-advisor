@@ -143,12 +143,29 @@ const argAssertionSchema = z.union([
 
 export type ArgAssertion = z.infer<typeof argAssertionSchema>
 
-const toolArgsSchema = z.strictObject({
-  /** The exact number of calls of this tool in the turn. */
-  calls: z.number().int().positive().optional(),
-  /** Assertions every call of this tool must pass; a turn with no such call asserts nothing. */
-  assert: z.array(argAssertionSchema).default([]),
-})
+/** Fewer calls than this have nothing to be told apart from: `assert` covers them. */
+const MIN_TITLED_CALLS = 2
+
+const toolArgsSchema = z
+  .strictObject({
+    /** The exact number of calls of this tool in the turn. */
+    calls: z.number().int().positive().optional(),
+    /** Assertions every call of this tool must pass; a turn with no such call asserts nothing. */
+    assert: z.array(argAssertionSchema).default([]),
+    /**
+     * For a turn with several calls: one entry per call. `title` is text that only
+     * that call's title contains (case-insensitive), `assert` what that call must pass.
+     */
+    byTitle: z
+      .array(
+        z.strictObject({ title: z.string().min(1), assert: z.array(argAssertionSchema).min(1) }),
+      )
+      .min(MIN_TITLED_CALLS)
+      .optional(),
+  })
+  .refine(({ calls, byTitle }) => byTitle === undefined || byTitle.length === calls, {
+    message: 'byTitle needs one entry per call: calls must equal its length',
+  })
 
 const expectSchema = z.strictObject({
   /**
@@ -219,8 +236,8 @@ export const evalCaseSchema = z
       }
     }
     const eventIds = new Set(events.map((event) => event.id))
-    for (const { assert } of Object.values(evalCase.expect.args)) {
-      for (const assertion of assert) {
+    for (const { assert, byTitle = [] } of Object.values(evalCase.expect.args)) {
+      for (const assertion of [...assert, ...byTitle.flatMap((entry) => entry.assert)]) {
         if ('eventId' in assertion && !eventIds.has(assertion.eventId)) {
           ctx.addIssue({
             code: 'custom',

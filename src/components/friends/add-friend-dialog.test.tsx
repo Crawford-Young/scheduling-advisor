@@ -148,7 +148,7 @@ describe('AddFriendDialog', () => {
 
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Something went wrong. Try again.')
-    expect(alert).toHaveClass('text-destructive-text')
+    expect(alert).toHaveClass('text-destructive-text', 'max-w-28', 'text-right')
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getAllByRole('button', { name: 'Add' })).toHaveLength(2)
   })
@@ -172,6 +172,7 @@ describe('AddFriendDialog', () => {
     renderDialog()
     await typeQuery('zz')
     expect(screen.getByText('No people found.')).toBeInTheDocument()
+    expect(screen.getByText('No people found.').previousElementSibling?.tagName).toBe('svg')
   })
 
   it('discards a stale response that resolves after a newer query', async () => {

@@ -41,11 +41,22 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
     id,
     value,
     onChange,
+    ...aria
   }: {
     readonly id: string
     readonly value: string
     readonly onChange: (v: string) => void
-  }) => <input id={id} value={value} onChange={(e) => onChange(e.target.value)} />,
+    readonly 'aria-invalid'?: boolean
+    readonly 'aria-describedby'?: string
+  }) => (
+    <input
+      id={id}
+      value={value}
+      aria-invalid={aria['aria-invalid']}
+      aria-describedby={aria['aria-describedby']}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  ),
 }))
 
 const PROPS: FirstRunProps = {
@@ -70,6 +81,13 @@ function renderFirstRun(props: Partial<FirstRunProps> = {}) {
   const user = userEvent.setup()
   const utils = render(<FirstRun {...PROPS} {...props} />)
   return { user, ...utils }
+}
+
+/** From step 1 to step 3, changing nothing. Step 1's Next is disabled while it saves, so wait it out. */
+async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  await screen.findByRole('heading', { level: 2, name: 'Your day' })
+  await user.click(screen.getByRole('button', { name: 'Next' }))
 }
 
 beforeEach(() => {
@@ -279,8 +297,7 @@ describe('FirstRun skip and finish', () => {
 
   it('Skip on step 3 finishes the first run', async () => {
     const { user } = renderFirstRun()
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     await user.click(screen.getByRole('button', { name: 'Skip' }))
     await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
@@ -289,8 +306,7 @@ describe('FirstRun skip and finish', () => {
 
   it('Connect on step 3 finishes without a refresh, leaving the page to the redirect', async () => {
     const { user } = renderFirstRun()
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await user.click(await screen.findByRole('button', { name: /Connect Google Calendar/ }))
     await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
     expect(refreshMock).not.toHaveBeenCalled()
@@ -298,8 +314,7 @@ describe('FirstRun skip and finish', () => {
 
   it('offers Ask Cy on step 3 only to a user with tokens', async () => {
     const { user } = renderFirstRun({ hasTokens: true })
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     expect(screen.getByRole('button', { name: /Ask Cy to plan my week/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Add your first event/ })).not.toBeInTheDocument()
@@ -307,16 +322,14 @@ describe('FirstRun skip and finish', () => {
 
   it('shows the active signup deal on step 3', async () => {
     const { user } = renderFirstRun({ signupDeal: { label: 'Launch week', tokens: 50 } })
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     expect(screen.getByText('Launch week: 50 free tokens for new accounts')).toBeInTheDocument()
   })
 
   it('offers adding a first event on step 3 instead when the user has no tokens', async () => {
     const { user } = renderFirstRun()
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     expect(screen.getByRole('button', { name: /Add your first event/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Ask Cy/ })).not.toBeInTheDocument()
@@ -387,6 +400,23 @@ describe('FirstRun in a tab from an older build', () => {
   })
 })
 
+describe('FirstRun after a reload with the event editor open (#799)', () => {
+  it("steps off the history entries the editor's Back held", () => {
+    vi.useFakeTimers()
+    const go = vi.spyOn(window.history, 'go').mockImplementation(() => {})
+    window.history.replaceState({ backGuard: 2 }, '')
+    try {
+      renderFirstRun()
+      vi.runOnlyPendingTimers()
+      expect(go).toHaveBeenCalledExactlyOnceWith(-2)
+    } finally {
+      window.history.replaceState(null, '')
+      go.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('FirstRun accessibility', () => {
   it('has no axe violations on step 1', async () => {
     const { container } = renderFirstRun()
@@ -398,5 +428,125 @@ describe('FirstRun accessibility', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('FirstRun step card and field errors', () => {
+  const NAME_REQUIRED = 'Enter your name.'
+  const USERNAME_TAKEN = "That username isn't available. Try another."
+  const ORDER = 'Pick a wind-down time after your wake-up time.'
+
+  function expectCard(inside: HTMLElement): void {
+    const card = inside.closest('.bg-card.border-border.rounded-xl.border')
+    expect(card).not.toBeNull()
+    expect(card).toHaveClass('p-4', 'sm:p-6')
+  }
+
+  function expectUnmarked(...fields: readonly HTMLElement[]): void {
+    for (const field of fields) expect(field).not.toHaveAttribute('aria-invalid', 'true')
+  }
+
+  async function toStep2(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+  }
+
+  // In dark mode the library's muted fill is the card's own colour, so the circle would vanish.
+  it('raises the initial off the card behind it', () => {
+    renderFirstRun()
+    expect(screen.getByText('M')).toHaveClass('bg-surface-raised')
+    expect(screen.getByText('M')).not.toHaveClass('bg-muted')
+  })
+
+  it('puts each step’s content in a card', async () => {
+    const { user } = renderFirstRun()
+    expectCard(screen.getByLabelText('Username'))
+    await toStep2(user)
+    expectCard(screen.getByLabelText("I'm usually up"))
+  })
+
+  it('makes the step 3 Skip a ghost button', async () => {
+    const { user } = renderFirstRun()
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    const skip = screen.getByRole('button', { name: 'Skip' })
+    expect(skip).toHaveClass('hover:bg-accent')
+    expect(skip.className).not.toMatch(/(^| )bg-primary( |$)/)
+  })
+
+  it('ties an empty name to its field, until the next submit', async () => {
+    const { user } = renderFirstRun()
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(name).toHaveAccessibleDescription(NAME_REQUIRED)
+    expectUnmarked(screen.getByLabelText('Username'))
+
+    await user.type(name, 'Maya')
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expectUnmarked(screen.getByLabelText('Name'), screen.getByLabelText('Username'))
+  })
+
+  it.each([
+    ['Too many requests', 'Too many attempts — wait a moment and try again.'],
+    ['Unauthorized', 'Could not save username — try again.'],
+  ])('marks no field when the username save returns %s', async (error, message) => {
+    setUsernameMock.mockResolvedValue({ error })
+    const { user } = renderFirstRun()
+    const username = screen.getByLabelText('Username')
+    await user.type(username, 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(username).not.toHaveAttribute('aria-invalid')
+    expect(username).not.toHaveAccessibleDescription(new RegExp(message))
+  })
+
+  it('ties a username error to its field, keeping the help text', async () => {
+    setUsernameMock.mockResolvedValueOnce({ error: 'Username unavailable' })
+    const { user } = renderFirstRun()
+    const username = screen.getByLabelText('Username')
+    await user.type(username, 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(USERNAME_TAKEN)
+
+    expect(username).toHaveAttribute('aria-invalid', 'true')
+    expect(username).toHaveAccessibleDescription(/Your profile link is/)
+    expect(username).toHaveAccessibleDescription(new RegExp(USERNAME_TAKEN))
+    expectUnmarked(screen.getByLabelText('Name'))
+  })
+
+  it('ties the hours-order error to both times', async () => {
+    const { user } = renderFirstRun({ wakeMinutes: 1380, sleepMinutes: 420 })
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+
+    for (const label of ["I'm usually up", 'I wind down']) {
+      const field = screen.getByLabelText(label)
+      expect(field).toHaveAttribute('aria-invalid', 'true')
+      expect(field).toHaveAccessibleDescription(ORDER)
+    }
+    expect(await axe(document.body)).toHaveNoViolations()
+  })
+
+  it('marks no field when saving the hours fails', async () => {
+    setCalendarWindowMock.mockResolvedValueOnce({ error: 'nope' })
+    const { user } = renderFirstRun()
+    await toStep2(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save your hours. Try again.')
+    expectUnmarked(screen.getByLabelText("I'm usually up"), screen.getByLabelText('I wind down'))
+  })
+
+  it('marks no field when finishing fails', async () => {
+    completeFirstRunMock.mockResolvedValueOnce({ error: 'nope' })
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Skip setup' }))
+    await screen.findByText("Couldn't finish setup. Try again.")
+    expectUnmarked(screen.getByLabelText('Username'), screen.getByLabelText('Name'))
   })
 })

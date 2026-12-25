@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { logMeasureEntry } from '@/server/actions/measures'
@@ -75,6 +76,8 @@ export function MeasureProposalCard({
     append?.({ role: 'user', content: confirmedLine(measureCardSummary(proposal, true)) })
   }
 
+  const confirm = useTrackedSave(handleConfirm)
+
   function handleCancel(): void {
     setState('pending')
     setReason('')
@@ -82,7 +85,11 @@ export function MeasureProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: denyLine(measureCardSummary(proposal, false), reason) })
+    append?.({
+      role: 'user',
+      content: denyLine(measureCardSummary(proposal, false), reason),
+      reason,
+    })
   }
 
   const summary = `Log ${amount} for ${measureName}`
@@ -99,12 +106,12 @@ export function MeasureProposalCard({
           </div>
 
           {showActions ? (
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-3">
               <Button
                 variant="ghost"
                 size="icon"
                 aria-label={`Confirm: ${summary}`}
-                onClick={handleConfirm}
+                onClick={confirm}
                 disabled={submitting}
                 className={CONFIRM_BUTTON_CLASS}
               >
@@ -134,7 +141,7 @@ export function MeasureProposalCard({
               variant="outline"
               size="sm"
               aria-label="Retry"
-              onClick={handleConfirm}
+              onClick={confirm}
               disabled={submitting}
               className="shrink-0"
             >
@@ -144,7 +151,7 @@ export function MeasureProposalCard({
         </div>
 
         {state === 'error' && (
-          <p role="alert" className="text-destructive-text mt-2 text-xs">
+          <p role="alert" className="text-destructive-text mt-2 text-sm">
             {error}
           </p>
         )}

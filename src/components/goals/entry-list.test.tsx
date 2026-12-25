@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,6 +76,12 @@ describe('EntryList', () => {
     expect(items[0]).toHaveTextContent('6.21 mi')
     expect(items[0]).toHaveTextContent('Hills')
     expect(screen.queryByText(/Showing the newest/)).not.toBeInTheDocument()
+  })
+
+  it('sets the amount and date in the mono face, not the note', () => {
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    expect(screen.getByText('6.21 mi').closest('p')).toHaveClass('font-mono')
+    expect(screen.getByText('Hills').closest('.font-mono')).toBeNull()
   })
 
   it('says how many it shows when the log is longer', () => {
@@ -297,4 +303,13 @@ describe('EntryList', () => {
       expect(await axe(await screen.findByRole('dialog'))).toHaveNoViolations()
     },
   )
+})
+
+describe('EntryList icon tooltips', () => {
+  it.each(['Edit', 'Delete'])('says "%s" on keyboard focus', (verb) => {
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const button = screen.getByRole('button', { name: `${verb} 6.21 mi on Feb 16, 2027` })
+    act(() => button.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe(verb)
+  })
 })

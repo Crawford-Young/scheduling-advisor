@@ -154,6 +154,36 @@ describe('movedSeriesSlot', () => {
       expect(movedSeriesSlot(unmoved, off)).toEqual(off)
     })
 
+    // Google's slot is the series' own time: another time a day has variants of
+    // its own, which say nothing about it (cybond-specs#58).
+    it('leaves a slot of a series never moved where it is when only another time has a start of its own', () => {
+      const other = {
+        ...moved(NEW_YORK, HOUR_MIN + HOUR_MIN / 2, 0),
+        dayVariants: [{ weekday: 0, slot: 1, startMinutes: 18 * HOUR_MIN }],
+      }
+      // The second 01:30 of the night the clocks go back.
+      const second = new Date('2027-11-07T06:30:00Z')
+      expect(movedSeriesSlot(other, second)).toEqual(second)
+    })
+
+    it("finds an occurrence at the series' start, never at another time's own start that weekday", () => {
+      const wednesday = new Date('2027-01-06T06:00:00Z')
+      const at = (slot?: number) => ({
+        ...moved('UTC', 7 * HOUR_MIN, 0),
+        dayVariants: [
+          { weekday: 3, startMinutes: 18 * HOUR_MIN, ...(slot === undefined ? {} : { slot }) },
+        ],
+      })
+      expect(seriesOccurrenceStarts(at(1), wednesday)).toEqual([
+        wednesday,
+        new Date('2027-01-06T07:00:00Z'),
+      ])
+      expect(seriesOccurrenceStarts(at(), wednesday)).toEqual([
+        wednesday,
+        new Date('2027-01-06T18:00:00Z'),
+      ])
+    })
+
     it('reads the weekday the moved slot lands on when the move crosses midnight', () => {
       // Google's Tue 23:00 moved +2h is Wed 01:00 in the Cybond rule; Wednesday's variant is 09:00.
       const crossing = { ...moved('UTC', HOUR_MIN, 2 * HOUR_MIN), dayVariants: wednesdayAt9 }

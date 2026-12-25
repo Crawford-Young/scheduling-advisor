@@ -9,22 +9,38 @@ import { getSeriesEvents } from '@/server/queries/series-events'
 import { getGoalLabelsBySeries } from '@/server/queries/goals'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { importedTargets } from '@/server/google-import/links'
+import { getMyTemplates } from '@/server/queries/event-templates'
+import { getMyGearNames } from '@/server/queries/gear'
 import { getUndoableMerges } from '@/server/queries/series-merges'
+import { logger } from '@/lib/logger'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
 import { NewSeriesButton } from '@/components/habits/new-series-button'
 import { EventsToolbar } from '@/components/events/events-toolbar'
+import { EventTemplatesProvider } from '@/components/events/event-templates-context'
 import { EventsList } from '@/components/events/events-list'
 import { MergeSeriesButton } from '@/components/events/merge-series'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
 import { SeriesEventsPanel } from '@/components/events/series-events-panel'
 import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
+import { menuTemplates } from '@/lib/event-templates'
 import { hasActiveFilters, parseEventsView, type EventsSearchParams } from '@/lib/events-view'
 
 const editParamSchema = z.uuid()
+
+/** The names of the session user's gear. A failed read marks no template. */
+async function ownGearNames(): Promise<string[]> {
+  try {
+    return await getMyGearNames()
+  } catch (error) {
+    logger.error({ error }, 'events gear read failed')
+    return []
+  }
+}
 
 interface EventsPageProps {
   readonly searchParams: Promise<EventsSearchParams>
@@ -60,14 +76,18 @@ export default async function EventsPage({
   // one boolean from them.
   // ?open=<seriesId> (cybond-specs#57): that series' own events, read only
   // when it is one of the user's (null otherwise, so nothing opens).
-  const [prefs, data, editSeries, goalLabels, imported, seriesEvents] = await Promise.all([
-    getCalendarPrefs(),
-    getEventTable(view, now, timeZone),
-    parsedEdit.success ? getSeriesByIdForUser(userId, parsedEdit.data) : Promise.resolve(null),
-    getGoalLabelsBySeries(),
-    importedTargets(userId, now),
-    view.open === null ? Promise.resolve(null) : getSeriesEvents(view.open, now),
-  ])
+  const [prefs, data, editSeries, goalLabels, imported, seriesEvents, myTemplates] =
+    await Promise.all([
+      getCalendarPrefs(),
+      getEventTable(view, now, timeZone),
+      parsedEdit.success ? getSeriesByIdForUser(userId, parsedEdit.data) : Promise.resolve(null),
+      getGoalLabelsBySeries(),
+      importedTargets(userId, now),
+      view.open === null ? Promise.resolve(null) : getSeriesEvents(view.open, now),
+      // A one-off's editor offers them, as the calendar's does (#799), each
+      // with only the gear it is missing.
+      getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
+    ])
   const listed = [data.recurring, data.upcoming, data.past].flatMap((group) =>
     group.entries.flatMap((entry) => (entry.kind === 'series' ? [entry.series] : [])),
   )
@@ -98,29 +118,34 @@ export default async function EventsPage({
               />
             </div>
             {(total > 0 || hasActiveFilters(view)) && <EventsToolbar view={view} />}
-            <EventsList
-              groups={toEventGroups(data, now, goalLabels, imported, undoableMerges)}
-              view={view}
-              use24h={use24h}
-              shareDetailsByDefault={shareDetailsByDefault}
-              timeZone={timeZone}
-              openSeries={
-                seriesEvents === null
-                  ? undefined
-                  : {
-                      seriesId: seriesEvents.seriesId,
-                      panel: (
-                        <SeriesEventsPanel
-                          data={seriesEvents}
-                          view={view}
-                          use24h={use24h}
-                          timeZone={timeZone}
-                          now={now}
-                        />
-                      ),
-                    }
-              }
-            />
+            <EventTemplatesProvider
+              myTemplates={myTemplates}
+              saveEventAsTemplate={saveEventAsTemplate}
+            >
+              <EventsList
+                groups={toEventGroups(data, now, goalLabels, imported, undoableMerges)}
+                view={view}
+                use24h={use24h}
+                shareDetailsByDefault={shareDetailsByDefault}
+                timeZone={timeZone}
+                openSeries={
+                  seriesEvents === null
+                    ? undefined
+                    : {
+                        seriesId: seriesEvents.seriesId,
+                        panel: (
+                          <SeriesEventsPanel
+                            data={seriesEvents}
+                            view={view}
+                            use24h={use24h}
+                            timeZone={timeZone}
+                            now={now}
+                          />
+                        ),
+                      }
+                }
+              />
+            </EventTemplatesProvider>
           </section>
         </StaggerReveal>
       </ViewTransition>

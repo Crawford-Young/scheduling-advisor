@@ -4,6 +4,7 @@ import * as React from 'react'
 import type { DroppedTarget } from '@/lib/goals/compose'
 import { GOAL_TEMPLATES, type HabitSuggestion } from '@/lib/goals/templates'
 import type { TemplateKey } from '@/lib/schemas/goals'
+import { cn } from '@/lib/utils'
 import { Button, Checkbox, Label } from '@/lib/ui'
 
 // The goal builder's template parts (cybond-specs#39 slice 3): the "Start
@@ -21,6 +22,12 @@ interface TemplatePickerProps {
   readonly onBlank: () => void
 }
 
+// Tinted, so the form's submit button keeps the only solid fill.
+// The outline variant's solid hover would make an unpicked pill look picked.
+const PILL_CLASS = 'hover:bg-surface-raised hover:text-foreground'
+const PICKED_CLASS =
+  'bg-accent-subtle text-accent-text border-accent-text hover:bg-accent-subtle hover:text-accent-text'
+
 /** Templates as toggle buttons: any number combine; "Start blank" clears the form. */
 export function TemplatePicker({
   selected,
@@ -37,7 +44,8 @@ export function TemplatePicker({
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
-          variant={selected.length === 0 ? 'default' : 'outline'}
+          variant="outline"
+          className={cn(PILL_CLASS, selected.length === 0 && PICKED_CLASS)}
           aria-pressed={selected.length === 0}
           onClick={onBlank}
         >
@@ -49,7 +57,8 @@ export function TemplatePicker({
             <Button
               key={template.key}
               type="button"
-              variant={picked ? 'default' : 'outline'}
+              variant="outline"
+              className={cn(PILL_CLASS, picked && PICKED_CLASS)}
               aria-pressed={picked}
               disabled={!picked && isFull(template.key)}
               onClick={() => onToggle(template.key)}

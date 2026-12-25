@@ -137,3 +137,21 @@ describe('GoalActions', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 })
+
+describe('GoalActions: one long unbroken word', () => {
+  const word = 'w'.repeat(80)
+
+  it.each([
+    [false, 'Archive', `Archive “${word}”?`],
+    [true, 'Restore', `Restore “${word}”?`],
+    [false, 'Delete', `Delete “${word}”?`],
+  ])(
+    'breaks it anywhere in the dialog title (archived %s, %s)',
+    async (archived, trigger, name) => {
+      const user = userEvent.setup()
+      render(<GoalActions goalId={GOAL_ID} title={word} archived={archived} />)
+      await user.click(screen.getByRole('button', { name: trigger }))
+      expect(await screen.findByRole('heading', { name })).toHaveClass('wrap-anywhere')
+    },
+  )
+})

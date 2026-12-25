@@ -1,7 +1,14 @@
-import { render } from '@testing-library/react'
+import { render, act, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { eventColorVariants } from '@/lib/ui'
-import { ColorDot } from './event-row-parts'
+import {
+  ColorDot,
+  OneOffActions,
+  SeriesActions,
+  SeriesPatternLine,
+  type OneOffEntry,
+  type SeriesEntry,
+} from './event-row-parts'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
@@ -25,8 +32,8 @@ function dotOf(color: string | null): HTMLElement {
 describe('ColorDot', () => {
   it('paints a library colour that is not a CSS colour through the chip classes', () => {
     const dot = dotOf('amber')
-    expect(fillOf('amber')).toBe('bg-amber-700')
-    expect(dot).toHaveClass('bg-amber-700')
+    expect(fillOf('amber')).toBe('bg-event-amber')
+    expect(dot).toHaveClass('bg-event-amber')
     expect(dot.style.backgroundColor).toBe('')
   })
 
@@ -41,5 +48,57 @@ describe('ColorDot', () => {
     const dot = dotOf('amber')
     expect(dot).toHaveAttribute('aria-hidden', 'true')
     expect(dot).toHaveClass('size-3', 'shrink-0', 'rounded-full')
+  })
+})
+
+const ENTRY_BASE = {
+  openEdit: vi.fn(),
+  openDelete: vi.fn(),
+  dialogs: null,
+  isPending: false,
+  tracked: true,
+  toggleTracked: vi.fn(),
+}
+const SERIES_ENTRY: SeriesEntry = { ...ENTRY_BASE, pattern: 'Every weekday', timing: '9:00 AM' }
+const ONE_OFF_ENTRY: OneOffEntry = {
+  ...ENTRY_BASE,
+  when: 'No time set',
+  isCompleted: false,
+  completeLabel: 'Mark complete',
+  handleComplete: vi.fn(),
+}
+
+function expectTooltip(name: string, text: string): void {
+  const button = screen.getByRole('button', { name })
+  act(() => button.focus())
+  expect(screen.getByRole('tooltip').textContent).toBe(text)
+  act(() => button.blur())
+}
+
+describe('row action tooltips', () => {
+  it('shortens the series actions to Edit and Delete', () => {
+    render(<SeriesActions title="Run" entry={SERIES_ENTRY} />)
+    expectTooltip('Edit series: Run', 'Edit')
+    expectTooltip('Delete series: Run', 'Delete')
+  })
+
+  it('shortens the one-off actions to their verbs', () => {
+    render(<OneOffActions title="Dentist" entry={ONE_OFF_ENTRY} />)
+    expectTooltip('Mark complete: Dentist', 'Mark complete')
+    expectTooltip('Edit event: Dentist', 'Edit')
+    expectTooltip('Delete event: Dentist', 'Delete')
+  })
+})
+
+describe('SeriesPatternLine', () => {
+  it('shows a focus ring on its pattern button', () => {
+    render(<SeriesPatternLine title="Run" entry={SERIES_ENTRY} />)
+    const button = screen.getByRole('button', { name: 'Every weekday: Run' })
+    expect(button).toHaveClass(
+      'focus-visible:ring-ring',
+      'focus-visible:ring-2',
+      'focus-visible:outline-none',
+    )
+    expect(button.className).toMatch(/(^| )rounded/)
   })
 })

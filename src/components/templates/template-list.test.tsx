@@ -94,7 +94,7 @@ afterEach(() => {
 describe('TemplateList', () => {
   it('says how to make one when there are no templates', () => {
     renderList([])
-    expect(within(list()).getByText('No templates yet')).toBeInTheDocument()
+    expect(within(list()).getByText('No templates yet.')).toBeInTheDocument()
     expect(
       within(list()).getByText(
         'Choose New template or Browse templates, or Save as template on an event.',
@@ -111,7 +111,7 @@ describe('TemplateList', () => {
     expect(items[0]).toHaveTextContent('Legs · 1 h 30 min')
     expect(items[1]).toHaveTextContent('Reading')
     expect(items[1]).toHaveTextContent('Read · 30 min')
-    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+    expect(within(list()).queryByText(/No templates yet\./)).toBeNull()
   })
 
   it.each([
@@ -162,11 +162,11 @@ describe('TemplateList', () => {
     const items = within(list()).getAllByRole('listitem')
     const swatch = (i: number): Element => items[i]!.querySelector('[data-template-swatch]')!
     expect(swatch(0)).toHaveAttribute('aria-hidden', 'true')
-    expect(swatch(0)).toHaveClass('bg-blue-600')
+    expect(swatch(0)).toHaveClass('bg-event-blue')
     expect(items[0]).toHaveTextContent('Legs · 1 h 30 min · Blue')
-    expect(swatch(1)).toHaveClass('bg-emerald-700')
+    expect(swatch(1)).toHaveClass('bg-event-default')
     expect(items[1]).toHaveTextContent('Read · 30 min · Default')
-    expect(swatch(2)).toHaveClass('bg-emerald-700')
+    expect(swatch(2)).toHaveClass('bg-event-default')
     expect(items[2]).toHaveTextContent('· Default')
   })
 
@@ -397,7 +397,7 @@ describe('TemplateList', () => {
     )
 
     await waitFor(() =>
-      expect(screen.getByText('No templates yet').closest('[data-focus-key]')).toHaveFocus(),
+      expect(screen.getByText('No templates yet.').closest('[data-focus-key]')).toHaveFocus(),
     )
   })
 
@@ -483,7 +483,7 @@ describe('TemplateList', () => {
     await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
 
     await waitFor(() => expect(within(list()).getAllByRole('listitem')).toHaveLength(1))
-    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+    expect(within(list()).queryByText(/No templates yet\./)).toBeNull()
   })
 
   it('Edit opens the dialog filled in, updates that template on save and shows it', async () => {
@@ -574,5 +574,14 @@ describe('TemplateList', () => {
     renderList()
     await user.click(screen.getByRole('button', { name: 'New template' }))
     expect(await axe(formDialog())).toHaveNoViolations()
+  })
+})
+
+describe('TemplateList: one long unbroken word', () => {
+  it('may break the name and the line under it anywhere', () => {
+    const word = 'w'.repeat(80)
+    renderList([{ ...TEMPLATES[0]!, name: word, title: word }])
+    expect(screen.getByText(word)).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(new RegExp(`^${word} · `))).toHaveClass('wrap-anywhere')
   })
 })

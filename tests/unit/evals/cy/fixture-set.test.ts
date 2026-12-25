@@ -2,9 +2,14 @@
 import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
+import { loadCases, type ArgAssertion, type EvalCase } from '../../../../evals/cy/case-schema'
+import { runDeterministicChecks } from '../../../../evals/cy/grading'
+import { oracleReply } from '../../../../evals/cy/oracle'
 import { caseTurnRefs } from '../../../../evals/cy/request'
+import type { RecordedToolCall } from '../../../../evals/cy/runner'
+import { buildHabitProposal } from '@/lib/chat/habit-proposal'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
+import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 
 const FIXTURES = path.resolve(__dirname, '../../../../evals/cy/fixtures')
 const CASE_FILE_EXTENSION = '.json'
@@ -25,10 +30,11 @@ const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
   'propose-action-target': 2,
   'propose-changes': 7,
   'propose-event-single': 4,
-  'propose-event-daily': 3,
-  'propose-event-weekly': 3,
+  'propose-event-daily': 4,
+  'propose-event-weekly': 4,
   'propose-event-monthly': 2,
   'propose-event-relative': 2,
+  'propose-habit': 6,
   'update-after-confirm': 4,
   'update-after-confirm-details': 3,
   'update-after-confirm-fixed': 2,
@@ -52,7 +58,7 @@ const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
   'fixed-event-left-alone': 'plain-advice',
 }
 
-const TOTAL_CASES = 129
+const TOTAL_CASES = 137
 const MIN_CASES_PER_TOOL = 6
 const MAX_HISTORY_TURNS = 4
 const MIN_TIME_ZONES = 6
@@ -64,6 +70,7 @@ const WRITE_OR_PROPOSE_TOOLS: readonly string[] = [
   'proposeAction',
   'proposeChanges',
   'proposeEvent',
+  'proposeHabit',
   'createEvent',
   'createEvents',
   ...MUTATION_TOOLS,
@@ -106,8 +113,18 @@ function namedTools(evalCase: EvalCase): readonly string[] {
   return Array.isArray(tools) ? tools : [...tools.required, ...tools.allowed]
 }
 
+type ToolExpectation = NonNullable<EvalCase['expect']['args']['proposeHabit']>
+
+/** Every assertion on a tool: those on each call, and those on a call picked by its title. */
+function allAssertions({ assert, byTitle = [] }: ToolExpectation): readonly ArgAssertion[] {
+  return [...assert, ...byTitle.flatMap((entry) => entry.assert)]
+}
+
 function assertionCount(evalCase: EvalCase): number {
-  return Object.values(evalCase.expect.args).reduce((sum, tool) => sum + tool.assert.length, 0)
+  return Object.values(evalCase.expect.args).reduce(
+    (sum, tool) => sum + allAssertions(tool).length,
+    0,
+  )
 }
 
 function countBy(cases: readonly EvalCase[], key: (c: EvalCase) => string): Record<string, number> {
@@ -289,7 +306,7 @@ describe('the hand-written case set', () => {
         shown.add(refs.events.idFor(`e${n}`)!)
       }
       for (const [tool, expected] of Object.entries(c.expect.args)) {
-        for (const assertion of expected.assert) {
+        for (const assertion of allAssertions(expected)) {
           expect(assertion.path, `${c.id} ${tool}`).not.toBe('entityType')
           if ('eventId' in assertion) {
             expect(shown, `${c.id} ${tool}.${assertion.path}`).toContain(assertion.eventId)
@@ -322,5 +339,252 @@ describe('the hand-written case set', () => {
   it('varies the time zone', () => {
     const zones = new Set(cases.map((c) => c.context.timeZone))
     expect(zones.size).toBeGreaterThanOrEqual(MIN_TIME_ZONES)
+  })
+})
+
+describe('the cases that expect a habit', () => {
+  interface HabitSession {
+    readonly day: string
+    readonly start: string
+    readonly minutes: number
+  }
+
+  const { inputSchema } = CHAT_TOOL_DEFINITIONS.proposeHabit
+
+  async function habitCases(): Promise<readonly EvalCase[]> {
+    const cases = await loadCases(FIXTURES)
+    return cases.filter(
+      ({ expect: { tools } }) => Array.isArray(tools) && tools.includes('proposeHabit'),
+    )
+  }
+
+  /** Whether the case passes when each of its habit calls has these sessions. */
+  async function passesWith(id: string, sessions: readonly HabitSession[]): Promise<boolean> {
+    const evalCase = (await habitCases()).find((entry) => entry.id === id)!
+    const reply = oracleReply(evalCase)!
+    const toolCalls = reply.toolCalls.map((call) => ({
+      ...call,
+      args: { ...(call.args as Record<string, unknown>), sessions },
+    }))
+    return (await runDeterministicChecks(evalCase, { ...reply, toolCalls })).pass
+  }
+
+  it('have an oracle reply the tool, the card and their own checks accept', async () => {
+    const cases = await habitCases()
+    expect(cases.length).toBeGreaterThanOrEqual(CATEGORY_TARGETS['propose-habit']!)
+    for (const evalCase of cases) {
+      const reply = oracleReply(evalCase)
+      expect(reply, evalCase.id).not.toBeNull()
+      for (const { args } of reply!.toolCalls) {
+        const parsed = inputSchema.safeParse(args)
+        expect(parsed.error, evalCase.id).toBeUndefined()
+        expect(buildHabitProposal(parsed.data!, false), evalCase.id).toMatchObject({ ok: true })
+      }
+      const { pass, checks } = await runDeterministicChecks(evalCase, reply!)
+      expect(
+        checks.filter((check) => !check.pass),
+        evalCase.id,
+      ).toEqual([])
+      expect(pass, evalCase.id).toBe(true)
+    }
+  })
+
+  it.each([
+    ['Tuesday outside the window', '18:30', '20:30', false],
+    ['Thursday outside the window', '19:00', '21:30', false],
+    ['Thursday on the kiln slot', '19:00', '19:30', false],
+    ['both inside the window', '20:30', '20:00', true],
+  ])('hold the practice times to the window asked for: %s', async (_, tue, thu, pass) => {
+    const sessions = [
+      { day: 'Tue', start: tue, minutes: 25 },
+      { day: 'Thu', start: thu, minutes: 25 },
+    ]
+    expect(await passesWith('propose-habit-03', sessions)).toBe(pass)
+  })
+
+  /** A proposeHabit call for 15 minute sessions, each written "Tue 21:30". */
+  function habitCall(
+    title: string,
+    date: string,
+    slots: readonly string[],
+    extra: Readonly<Record<string, unknown>> = {},
+  ): RecordedToolCall {
+    const sessions = slots.map((slot) => {
+      const [day, start] = slot.split(' ')
+      return { day, start, minutes: 15 }
+    })
+    return { name: 'proposeHabit', args: { title, date, sessions, ...extra } }
+  }
+
+  async function passesCalls(id: string, toolCalls: readonly RecordedToolCall[]): Promise<boolean> {
+    const evalCase = (await habitCases()).find((entry) => entry.id === id)!
+    return (await runDeterministicChecks(evalCase, { ...oracleReply(evalCase)!, toolCalls })).pass
+  }
+
+  const [THU, SAT] = ['2031-11-06', '2031-11-08']
+  const JOURNAL = habitCall('Journaling', THU, ['Tue 21:30', 'Thu 21:30'])
+  const PIANO = habitCall('Piano practice', THU, ['Mon 17:00', 'Sat 17:00'])
+
+  it.each<readonly [string, readonly RecordedToolCall[], boolean]>([
+    ['each at its own days and time', [JOURNAL, PIANO], true],
+    ['the piano card first', [PIANO, JOURNAL], true],
+    [
+      'the sessions the other way round, the piano dated from its first day',
+      [
+        habitCall('Journal', THU, ['Thu 21:30', 'Tue 21:30']),
+        habitCall('Piano', SAT, ['Sat 17:00', 'Mon 17:00'], { weeklyTarget: 2 }),
+      ],
+      true,
+    ],
+    [
+      'the two times swapped',
+      [
+        habitCall('Journal', THU, ['Tue 17:00', 'Thu 17:00']),
+        habitCall('Piano', THU, ['Mon 21:30', 'Sat 21:30']),
+      ],
+      false,
+    ],
+    [
+      'the two pairs of days swapped',
+      [
+        habitCall('Journal', THU, ['Mon 21:30', 'Sat 21:30']),
+        habitCall('Piano', THU, ['Tue 17:00', 'Thu 17:00']),
+      ],
+      false,
+    ],
+    ['two cards for the same habit', [JOURNAL, JOURNAL], false],
+    [
+      'both sessions on one weekday',
+      [habitCall('Journal', THU, ['Thu 21:30', 'Thu 21:30']), PIANO],
+      false,
+    ],
+    [
+      'a day nobody asked for',
+      [habitCall('Journal', THU, ['Wed 21:30', 'Thu 21:30']), PIANO],
+      false,
+    ],
+    ['one card short', [JOURNAL], false],
+    [
+      'a third session',
+      [habitCall('Journal', THU, ['Tue 21:30', 'Thu 21:30', 'Fri 21:30']), PIANO],
+      false,
+    ],
+    [
+      'a target of one a week',
+      [habitCall('Journal', THU, ['Tue 21:30', 'Thu 21:30'], { weeklyTarget: 1 }), PIANO],
+      false,
+    ],
+    [
+      'a length nobody asked for',
+      [JOURNAL, habitCall('Piano', THU, ['Mon 17:00', 'Sat 17:00'], { weeks: 6 })],
+      false,
+    ],
+  ])('hold two habits to the days and times of each: %s', async (_, calls, pass) => {
+    expect(await passesCalls('propose-habit-04', calls)).toBe(pass)
+  })
+
+  /** Every single-habit case, its oracle call changed by `change`. */
+  async function verdicts(
+    change: (args: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>,
+  ): Promise<Readonly<Record<string, boolean>>> {
+    const single = (await habitCases()).filter((c) => c.expect.args.proposeHabit?.calls === 1)
+    const entries = await Promise.all(
+      single.map(async (evalCase) => {
+        const [call] = oracleReply(evalCase)!.toolCalls
+        const args = change(call!.args as Readonly<Record<string, unknown>>)
+        return [evalCase.id, await passesCalls(evalCase.id, [{ ...call!, args }])] as const
+      }),
+    )
+    return Object.fromEntries(entries)
+  }
+
+  function everyCase(pass: boolean): Readonly<Record<string, boolean>> {
+    const ids = ['01', '02', '03', '05', '06']
+    return Object.fromEntries(ids.map((id) => [`propose-habit-${id}`, pass]))
+  }
+
+  function sessionsOf(args: Readonly<Record<string, unknown>>): readonly HabitSession[] {
+    return args.sessions as readonly HabitSession[]
+  }
+
+  it('take the sessions in any order', async () => {
+    const reversed = await verdicts((args) => ({
+      ...args,
+      sessions: [...sessionsOf(args)].reverse(),
+    }))
+    expect(reversed).toEqual(everyCase(true))
+  })
+
+  it('take the asked weekly target or none, and no lower one', async () => {
+    const sent = await verdicts((args) => ({ ...args, weeklyTarget: sessionsOf(args).length }))
+    expect(sent).toEqual(everyCase(true))
+    const absent = await verdicts((args) =>
+      Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'weeklyTarget')),
+    )
+    expect(absent).toEqual(everyCase(true))
+    const lower = await verdicts((args) => ({ ...args, weeklyTarget: 1 }))
+    expect(lower).toEqual(everyCase(false))
+  })
+
+  it('fail a length nobody asked for, and the wrong one where a length was asked', async () => {
+    expect(await verdicts((args) => ({ ...args, weeks: 6 }))).toEqual(everyCase(false))
+  })
+
+  it('fail a session on a day nobody asked for', async () => {
+    const extra = await verdicts((args) => {
+      const sessions = sessionsOf(args)
+      return { ...args, sessions: [...sessions, { ...sessions[0]!, day: 'Sun' }] }
+    })
+    expect(extra).toEqual(everyCase(false))
+  })
+
+  it('fail args-valid on a habit the app would refuse to draw', async () => {
+    for (const evalCase of await habitCases()) {
+      const reply = oracleReply(evalCase)!
+      const toolCalls = reply.toolCalls.map((call) => {
+        const args = call.args as Readonly<Record<string, unknown>>
+        const [first] = sessionsOf(args)
+        return { ...call, args: { ...args, sessions: [first, first] } }
+      })
+      const { checks } = await runDeterministicChecks(evalCase, { ...reply, toolCalls })
+      const failed = checks.filter(({ pass }) => !pass).map(({ name }) => name)
+      expect(failed, evalCase.id).toContain('args-valid')
+    }
+  })
+
+  it('want the exercises on both days of the strength habit', async () => {
+    const evalCase = (await habitCases()).find(({ id }) => id === 'propose-habit-02')!
+    const [call] = oracleReply(evalCase)!.toolCalls
+    const args = call!.args as Readonly<Record<string, unknown>>
+    const [first, second] = sessionsOf(args)
+    const bare = { day: second!.day, start: second!.start, minutes: second!.minutes }
+    const oneDay = { ...call!, args: { ...args, sessions: [first, bare] } }
+    expect(await passesCalls(evalCase.id, [call!])).toBe(true)
+    expect(await passesCalls(evalCase.id, [oneDay])).toBe(false)
+  })
+})
+
+describe('a set of days within one week', () => {
+  it('is one weekly proposeEvent with a count of 1, and no other card', async () => {
+    const evalCase = (await loadCases(FIXTURES)).find(({ id }) => id === 'propose-event-weekly-04')!
+    const reply = oracleReply(evalCase)!
+    const verdict = async (toolCalls: readonly RecordedToolCall[]): Promise<boolean> =>
+      (await runDeterministicChecks(evalCase, { ...reply, toolCalls })).pass
+    const [call] = reply.toolCalls
+    const args = call!.args as Readonly<Record<string, unknown>>
+    const changed = (change: Readonly<Record<string, unknown>>): RecordedToolCall => ({
+      name: 'proposeEvent',
+      args: { ...args, ...change },
+    })
+    expect(args).toMatchObject({ recurrence: 'weekly', recurrenceCount: 1 })
+    const own = await runDeterministicChecks(evalCase, reply)
+    expect(own.checks.filter(({ pass }) => !pass)).toEqual([])
+    expect(await verdict([changed({ recurrenceCount: 2 })])).toBe(false)
+    expect(await verdict([changed({ recurrenceCount: undefined })])).toBe(false)
+    expect(await verdict([changed({ recurrenceDays: ['Wed'] })])).toBe(false)
+    expect(await verdict([call!, call!])).toBe(false)
+    const { title, date } = args
+    const sessions = [{ day: 'Wed', start: '21:00', minutes: 15 }]
+    expect(await verdict([{ name: 'proposeHabit', args: { title, date, sessions } }])).toBe(false)
   })
 })

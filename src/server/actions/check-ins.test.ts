@@ -17,6 +17,9 @@ const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
 
+/** One transaction on neon-http: every statement's rows, in order. */
+const mockBatch = vi.hoisted(() => vi.fn(async (queries: unknown[]) => Promise.all(queries)))
+
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn() },
@@ -28,8 +31,23 @@ vi.mock('@/server/check-in-entry-days', () => ({
   readCheckInTimes: vi.fn(),
   restampCheckInEntries: vi.fn(),
 }))
+// Their SQL is pinned in src/server/check-in-writes.test.ts: here each stands for itself.
+vi.mock('@/server/check-in-writes', () => ({
+  lockSeriesOfEvents: (userId: string, eventIds: readonly string[]) => ({
+    op: 'lockSeriesOfEvents',
+    userId,
+    eventIds,
+  }),
+  currentSeriesId: (userId: string, eventId: string) => ({
+    op: 'currentSeriesId',
+    userId,
+    eventId,
+  }),
+}))
+// Its own tests: check-ins.progression.test.ts.
+vi.mock('@/server/session-progression', () => ({ progressUpcomingSessions: vi.fn() }))
 vi.mock('@/db', () => ({
-  db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
+  db: { select: mockSelect, insert: mockInsert, update: mockUpdate, batch: mockBatch },
 }))
 vi.mock('@/db/schema', () => ({
   events: {
@@ -50,6 +68,7 @@ vi.mock('@/db/schema', () => ({
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  sql: { raw: vi.fn((text: string) => ({ op: 'raw', text })) },
 }))
 
 import { auth } from '@/auth'
@@ -552,7 +571,7 @@ describe('saveCheckIn — a stored plan with a bad diagram', () => {
 })
 
 describe('saveCheckIn — the write', () => {
-  it('upserts one row per event, copying the series and start time, keeping createdAt', async () => {
+  it('upserts one row per event, copying the series it is in then and its start time, keeping createdAt', async () => {
     const result = await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
 
     expect(result).toEqual({ data: { savedAt: NOW.toISOString() } })
@@ -560,7 +579,8 @@ describe('saveCheckIn — the write', () => {
     expect(mockValues).toHaveBeenCalledWith({
       userId: USER_ID,
       eventId: EVENT_ID,
-      seriesId: SERIES_ID,
+      // The event's own series as the insert finds it, never the id read before.
+      seriesId: { op: 'currentSeriesId', userId: USER_ID, eventId: EVENT_ID },
       // One route: the route taken is that route.
       routeId: 'main',
       occurredAt: START_AT,
@@ -571,7 +591,7 @@ describe('saveCheckIn — the write', () => {
     const conflict = mockOnConflict.mock.calls[0]![0] as Record<string, unknown>
     expect(conflict.target).toBe(checkIns.eventId)
     expect(conflict.set).toEqual({
-      seriesId: SERIES_ID,
+      seriesId: { op: 'raw', text: 'excluded.series_id' },
       routeId: 'main',
       occurredAt: START_AT,
       results: DONE_RESULTS,
@@ -580,6 +600,19 @@ describe('saveCheckIn — the write', () => {
     expect(conflict.set).not.toHaveProperty('createdAt')
     // An existing row is only ever overwritten by its owner.
     expect(conflict.setWhere).toEqual({ op: 'eq', col: checkIns.userId, val: USER_ID })
+  })
+
+  it("sends one batch: the lock on the event's series, then the check-in", async () => {
+    const written = Promise.resolve([{ id: 'ci-1' }])
+    mockReturning.mockReturnValueOnce(written)
+
+    await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    const [lock, insert, ...rest] = mockBatch.mock.calls[0]![0]
+    expect(lock).toEqual({ op: 'lockSeriesOfEvents', userId: USER_ID, eventIds: [EVENT_ID] })
+    expect(insert).toBe(written)
+    expect(rest).toEqual([])
   })
 
   it('stores the chosen route of a two-route plan, and a one-off with no series', async () => {
@@ -592,7 +625,11 @@ describe('saveCheckIn — the write', () => {
       results: [{ itemId: 'rdl', status: 'done', actual: { kind: 'intervals', rounds: 3 } }],
     })
     expect(mockValues).toHaveBeenCalledWith(
-      expect.objectContaining({ routeId: 'wt', seriesId: null }),
+      expect.objectContaining({
+        routeId: 'wt',
+        // Null for a one-off: src/server/check-in-writes.ts.
+        seriesId: { op: 'currentSeriesId', userId: USER_ID, eventId: EVENT_ID },
+      }),
     )
   })
 

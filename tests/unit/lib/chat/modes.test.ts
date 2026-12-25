@@ -18,6 +18,8 @@ vi.mock('@/lib/chat/context-builder', () => ({
 // build CHAT_TOOL_NAMES/buildChatTools; mock those out so this unit test stays
 // isolated from the real module graph.
 vi.mock('@/db', () => ({ db: { select: vi.fn() } }))
+// The Retry guard is tools-retry.test.ts's concern; its reads need the whole schema.
+vi.mock('@/server/chat-retry-guard', () => ({}))
 vi.mock('@/db/schema', () => ({ events: {} }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn(),
@@ -59,6 +61,7 @@ describe('mode registry (habits model)', () => {
     )
     expect([...m.toolNames].sort()).toEqual([...expectedTools].sort())
     expect(m.toolNames).toContain('proposeEvent')
+    expect(m.toolNames).toContain('proposeHabit')
     expect(m.toolNames).toContain('getGoals')
     expect(m.toolNames).toContain('getTemplates')
     expect(m.toolNames).toContain('proposeMeasureEntry')

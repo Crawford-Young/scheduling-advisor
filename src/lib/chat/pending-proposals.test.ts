@@ -3,6 +3,7 @@ import {
   writePendingProposals,
   readPendingProposals,
   clearPendingProposals,
+  type CarriedHabit,
 } from './pending-proposals'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 
@@ -51,6 +52,17 @@ const templatedProposal: EventProposal = {
   templateName: 'Leg day',
 }
 
+const HABIT: CarriedHabit = {
+  toolCallId: 'call-h',
+  seriesId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+  proposal: {
+    title: 'Evening reading',
+    date: '2026-01-05',
+    weeklyTarget: 1,
+    sessions: [{ day: 'Mon', date: '2026-01-05', start: '21:00', end: '21:20', minutes: 20 }],
+  },
+}
+
 describe('pending-proposals', () => {
   beforeEach(() => {
     window.sessionStorage.clear()
@@ -69,6 +81,12 @@ describe('pending-proposals', () => {
     it('preserves the template blocks, colour and name', () => {
       writePendingProposals(CONVERSATION_A, [templatedProposal])
       expect(readPendingProposals(CONVERSATION_A)).toEqual([templatedProposal])
+    })
+
+    it('preserves the mark of a reply that was still coming', () => {
+      const marked = [{ ...singleProposal, unfinished: true }, recurringProposal]
+      writePendingProposals(CONVERSATION_A, marked)
+      expect(readPendingProposals(CONVERSATION_A)).toEqual(marked)
     })
 
     it('serializes under the conversation-scoped storage key', () => {
@@ -136,4 +154,42 @@ describe('pending-proposals', () => {
       expect(readPendingProposals(CONVERSATION_B)).toEqual([])
     })
   })
+})
+
+describe('a habit card', () => {
+  beforeEach(() => window.sessionStorage.clear())
+
+  it('crosses beside an event with its series id, its plan of each day and its marks', () => {
+    const [session] = HABIT.proposal.sessions
+    const details = [{ id: 'block-1', kind: 'note' as const, text: 'Bring tea', shared: false }]
+    const habit: CarriedHabit = {
+      ...HABIT,
+      proposal: { ...HABIT.proposal, sessions: [{ ...session!, details }] },
+      unfinished: true,
+      questionId: 'asked',
+    }
+    const event = { ...singleProposal, createId: '7f0f0f0e-1111-4222-8333-444455556666' }
+    writePendingProposals(CONVERSATION_A, [event, habit])
+    expect(readPendingProposals(CONVERSATION_A)).toEqual([event, habit])
+  })
+
+  it.each([
+    ['a proposal that is not one', { ...HABIT, proposal: { title: 'x' } }],
+    ['a series id that is no uuid', { ...HABIT, seriesId: 'mine' }],
+    ['an event id that is no uuid', { ...singleProposal, createId: 'mine' }],
+  ])('reads %s as nothing', (_, stored) => {
+    window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([stored]))
+    expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+  })
+})
+
+// Site data blocked in the browser: even reading the property throws.
+it('carries nothing, and never throws, when session storage is blocked', () => {
+  vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+    throw new DOMException('blocked', 'SecurityError')
+  })
+  expect(() => writePendingProposals(CONVERSATION_A, [singleProposal])).not.toThrow()
+  expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+  expect(() => clearPendingProposals(CONVERSATION_A)).not.toThrow()
+  vi.restoreAllMocks()
 })

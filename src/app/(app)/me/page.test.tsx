@@ -1,6 +1,8 @@
+import { act } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { KEPT_CHAT_PREFIXES } from '@/lib/chat/kept-chat'
 import {
   DEVICE_ENDPOINT,
   installPushBrowser,
@@ -231,12 +233,11 @@ describe('MePage', () => {
     expect(screen.getByRole('link', { name: 'Choose a username' })).toBeInTheDocument()
   })
 
-  it('seeds "What friends see" from the calendar prefs, with the friend counts', async () => {
+  it('seeds "What friends see" from the calendar prefs', async () => {
     await renderMe()
     const section = screen.getByRole('region', { name: 'What friends see' })
     expect(within(section).getByTestId('friends-see-controls')).toHaveTextContent('friends|true')
-    expect(within(section).getByRole('link', { name: /Friends/ })).toHaveTextContent('3')
-    expect(within(section).getByRole('link', { name: /Requests/ })).toHaveTextContent('1')
+    expect(within(section).queryAllByRole('link', { name: /^(Friends|Requests)/ })).toHaveLength(0)
   })
 
   it('falls back to private and hidden details when there is no prefs row', async () => {
@@ -282,6 +283,14 @@ describe('MePage', () => {
     expect(signOut.className.split(/\s+/)).toContain('min-h-12')
   })
 
+  it("clears this tab's kept chat data on Sign out", async () => {
+    const keptKey = `${KEPT_CHAT_PREFIXES[0]}conv-1`
+    sessionStorage.setItem(keptKey, '[]')
+    await renderMe()
+    await act(async () => screen.getByRole('button', { name: 'Sign out' }).click())
+    expect(sessionStorage.getItem(keptKey)).toBeNull()
+  })
+
   it('takes this device off push when Sign out is pressed', async () => {
     installPushBrowser()
     unsubscribeFromPush.mockResolvedValue({ data: { success: true } })
@@ -296,6 +305,20 @@ describe('MePage', () => {
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-enter', 'reveal-enter')
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-default', 'none')
     expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
+  })
+
+  it('joins the profile and its friend counts in one card', async () => {
+    await renderMe()
+    const heading = screen.getAllByRole('heading', { level: 2 })[0]!
+    const card = heading.closest<HTMLElement>('.bg-card.border-border.rounded-xl.border')
+    expect(card).not.toBeNull()
+    expect(card).toHaveClass('p-4', 'sm:p-6')
+    const friends = within(card!).getByRole('link', { name: 'Friends 3' })
+    expect(within(card!).getByRole('link', { name: 'Requests 1' })).toBeInTheDocument()
+    const preview = within(card!).getByRole('link', { name: 'Preview as a friend sees it' })
+    expect(preview.compareDocumentPosition(friends)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    // The other sections stay flat.
+    expect(screen.getByRole('region', { name: 'What friends see' }).closest('.bg-card')).toBeNull()
   })
 
   it('passes axe', async () => {

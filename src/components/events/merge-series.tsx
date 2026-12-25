@@ -3,11 +3,23 @@
 // or more series, previews the merged week (its name, each day, the upcoming
 // events that move and how many of them are fixed, or why the merge is
 // refused), then merges with an Undo in its toast. A merged series keeps an
-// "Undo merge" button on its row while its merge can still be undone.
+// "Undo merge" button on its row while its merge can still be undone; that one
+// asks first, as it can come long after the merge. Focus never falls to the
+// page as the list refreshes: it goes back to "Merge series", or to the merged
+// row's "Undo merge" when "Merge series" is gone.
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Merge } from 'lucide-react'
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
   Button,
   Checkbox,
   Dialog,
@@ -21,11 +33,13 @@ import {
   toast,
 } from '@/lib/ui'
 import { NOTICED, noticeElse } from '@/lib/action-error-notice'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { MAX_MERGE_SOURCES, MIN_MERGE_SOURCES } from '@/lib/series-merge'
+import { MAX_MERGE_SOURCES, MIN_MERGE_SOURCES, type MergedSharing } from '@/lib/series-merge'
 import { weekdayName } from '@/lib/series-pattern-words'
+import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
 
@@ -45,6 +59,10 @@ const PREVIEW_FAILED = 'Could not preview this merge.'
 const MERGE_FAILED = 'Could not merge these series.'
 const UNDO_FAILED = 'Could not undo the merge.'
 const TARGET_CLASS = 'min-h-11'
+/** Marks "Merge series", for a row's Undo merge to hand focus to. */
+const MERGE_SERIES_ATTRIBUTE = 'data-merge-series'
+/** Marks a row's Undo merge with its merge, for "Merge series" to hand focus to. */
+const UNDO_MERGE_ATTRIBUTE = 'data-undo-merge'
 
 function movingLine(moving: number): string {
   if (moving === 0) return 'No upcoming events move.'
@@ -60,16 +78,34 @@ function fixedLine(fixed: number): string {
     : `${fixed} fixed events move with them. Merging confirms their move.`
 }
 
+function sharingLine(sharing: MergedSharing): string {
+  const label = VISIBILITY_OPTIONS.find((option) => option.value === sharing.visibility)!.label
+  const shown = (visible: boolean): string => (visible ? 'shown' : 'hidden')
+  // Busy and private show a friend no place or description at all.
+  const details =
+    sharing.visibility === 'public' || sharing.visibility === 'friends'
+      ? ` (place ${shown(sharing.locationVisible)}, description ${shown(sharing.descriptionVisible)})`
+      : ''
+  const why = sharing.mixed ? 'the strictest of the series merged' : 'as in each series'
+  return `Sharing: ${label}${details}, ${why}.`
+}
+
+/** Whether nothing on the page has focus, as when the focused control left it. */
+function focusFell(): boolean {
+  return document.activeElement === null || document.activeElement === document.body
+}
+
 interface UndoMerge {
   readonly pending: boolean
-  readonly undo: (mergeId: string) => void
+  /** Undoes `mergeId`, calling `onUndone` once it is undone. */
+  readonly undo: (mergeId: string, onUndone?: () => void) => void
 }
 
 /** Undoes a merge from its toast or its row, then refreshes the list. */
 function useUndoMerge(): UndoMerge {
   const router = useRouter()
   const [pending, startTransition] = React.useTransition()
-  const undo = (mergeId: string): void => {
+  const undo = (mergeId: string, onUndone?: () => void): void => {
     startTransition(async () => {
       const result = await undoSeriesMerge({ mergeId }).catch(noticeElse(null))
       if (result === NOTICED) return
@@ -78,6 +114,7 @@ function useUndoMerge(): UndoMerge {
         return
       }
       toast.success('Merge undone')
+      onUndone?.()
       router.refresh()
     })
   }
@@ -88,22 +125,72 @@ export interface UndoMergeButtonProps {
   readonly mergeId: string
   /** The merged series' title, naming the button apart from other rows'. */
   readonly title: string
+  /** Whether the merged series uses gear: only then does gear show under it. */
+  readonly usesGear: boolean
 }
 
-/** A merged series' "Undo merge", on its row while the merge can still be undone. */
-export function UndoMergeButton({ mergeId, title }: UndoMergeButtonProps): React.JSX.Element {
+/**
+ * A merged series' "Undo merge", on its row while the merge can still be
+ * undone. It asks first: sessions the merge moved go back with their changes,
+ * and the merged series' own upcoming ones are made again, losing theirs. Gear
+ * filed under the merged series shows under Other once the undo deletes it.
+ */
+export function UndoMergeButton({
+  mergeId,
+  title,
+  usesGear,
+}: UndoMergeButtonProps): React.JSX.Element {
   const { pending, undo } = useUndoMerge()
+  const undone = React.useRef(false)
+
+  // Undone, the row leaves the list with this button: focus goes to Merge series.
+  React.useEffect(() => {
+    const undoneNow = undone
+    return () => {
+      if (!undoneNow.current || !focusFell()) return
+      document.querySelector<HTMLElement>(`[${MERGE_SERIES_ATTRIBUTE}]`)?.focus()
+    }
+  }, [])
+
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      className={TARGET_CLASS}
-      aria-label={`Undo merge, ${title}`}
-      disabled={pending}
-      onClick={() => undo(mergeId)}
-    >
-      Undo merge
-    </Button>
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          className={TARGET_CLASS}
+          aria-label={`Undo merge, ${title}`}
+          disabled={pending}
+          {...{ [UNDO_MERGE_ATTRIBUTE]: mergeId }}
+        >
+          Undo merge
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{`Undo merge of “${title}”?`}</AlertDialogTitle>
+          <AlertDialogDescription>
+            The series you merged come back. Sessions moved in the merge go back to their own
+            series, changes included. Upcoming sessions the merged series made are made again, so
+            changes to those are lost.
+            {usesGear && ' Gear you added to it moves to Other.'}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel className={TARGET_CLASS}>Keep merged</AlertDialogCancel>
+          <AlertDialogAction
+            className={TARGET_CLASS}
+            onClick={() =>
+              undo(mergeId, () => {
+                undone.current = true
+              })
+            }
+          >
+            Undo merge
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 
@@ -166,7 +253,7 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         </p>
         <ul aria-labelledby={weekId} className="space-y-1">
           {preview.days.map((day) => (
-            <li key={day.weekday}>
+            <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
               {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
             </li>
           ))}
@@ -176,7 +263,13 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         <p>{movingLine(preview.moving)}</p>
         <p>{fixedLine(preview.fixedMoving)}</p>
         <p>Past events and check-ins stay where they are and count toward the merged series.</p>
-        <p>{`Colour, place, sharing and reminder come from “${preview.baseTitle}”.`}</p>
+        <p>{`Colour, place and reminder come from “${preview.baseTitle}”.`}</p>
+        <p>
+          Tracking, fixed and gear are each on for the whole merged series if any of these series
+          has it. If any has a weekly target, the targets add up, and a series without one adds its
+          number of days. Events already planned keep their own tracking and fixed settings.
+        </p>
+        <p>{sharingLine(preview.sharing)}</p>
       </div>
       {preview.refusals.length > 0 && (
         <div role="alert" className="text-destructive-text space-y-1">
@@ -309,24 +402,57 @@ export function MergeSeriesButton({
   const router = useRouter()
   const [open, setOpen] = React.useState(false)
   const { undo } = useUndoMerge()
+  const buttonRef = React.useRef<HTMLButtonElement>(null)
+  // Where focus goes once the refreshed list arrives, if it fell to the page.
+  const focusNext = React.useRef<(() => HTMLElement | null) | null>(null)
+
+  React.useEffect(() => {
+    const target = focusNext.current
+    focusNext.current = null
+    if (target !== null && focusFell()) target()?.focus()
+  }, [series])
+
   if (series.length < MIN_MERGE_SOURCES) return null
 
   const onMerged = (title: string, mergeId: string): void => {
     setOpen(false)
+    focusNext.current = () =>
+      buttonRef.current ??
+      document.querySelector<HTMLElement>(`[${UNDO_MERGE_ATTRIBUTE}="${mergeId}"]`)
     toast.success(`Merged into “${title}”`, {
-      action: { label: 'Undo', onClick: () => undo(mergeId) },
+      action: {
+        label: 'Undo',
+        onClick: () =>
+          undo(mergeId, () => {
+            focusNext.current = () => buttonRef.current
+            if (focusFell()) buttonRef.current?.focus()
+          }),
+      },
     })
     router.refresh()
   }
 
+  // Opened from code, not a Trigger: Radix would hand focus to the page.
+  const onCloseAutoFocus = (event: Event): void => {
+    if (buttonRef.current === null) return
+    event.preventDefault()
+    buttonRef.current.focus()
+  }
+
   return (
     <>
-      <Button variant="outline" className={TARGET_CLASS} onClick={() => setOpen(true)}>
+      <Button
+        ref={buttonRef}
+        variant="outline"
+        className={TARGET_CLASS}
+        onClick={() => setOpen(true)}
+        {...{ [MERGE_SERIES_ATTRIBUTE]: '' }}
+      >
         <Merge className="size-4" aria-hidden />
         Merge series
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" onCloseAutoFocus={onCloseAutoFocus}>
           {open && (
             <MergeFlow
               series={series}

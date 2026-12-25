@@ -12,6 +12,7 @@ import { migrate } from 'drizzle-orm/neon-http/migrator'
 import {
   MIGRATIONS_SCHEMA,
   MIGRATIONS_TABLE,
+  ROWS_TO_ENCRYPT_SQL,
   cleanErrorText,
   errorCause,
   errorSummary,
@@ -23,6 +24,7 @@ import {
   parseJournal,
   partialApplyRange,
   pendingMigrations,
+  rowsToEncryptLine,
   summaryMarkdown,
   unrecordedMigrations,
   validateAppliedRows,
@@ -47,6 +49,16 @@ async function readApplied(sql) {
       `SELECT hash, created_at FROM "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}" ORDER BY id`,
     ),
   )
+}
+
+/** The count, or null: it is advice, so a database it cannot be read from never fails a dry run. */
+async function readRowsToEncrypt(sql) {
+  try {
+    const [{ count }] = await sql.query(ROWS_TO_ENCRYPT_SQL)
+    return Number.isInteger(count) ? count : null
+  } catch {
+    return null
+  }
 }
 
 function printList(label, items) {
@@ -159,7 +171,9 @@ async function main() {
     return 1
   }
   if (!apply) {
-    writeSummary(summaryMarkdown(report))
+    const rowsToEncrypt = await readRowsToEncrypt(sql)
+    console.log(rowsToEncryptLine(rowsToEncrypt))
+    writeSummary(summaryMarkdown({ ...report, rowsToEncrypt }))
     console.log('Dry run: nothing applied. Re-run with apply to run the pending migrations.')
     return 0
   }

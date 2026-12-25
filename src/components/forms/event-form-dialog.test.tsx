@@ -8,7 +8,6 @@ import { EventFormDialog, TIME_GAP_ERROR } from './event-form-dialog'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 import { editTimeFields, toRepeatOnCreateInputs, toSeriesSubmitInput } from './event-form-submit'
-import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
 // does not implement; stub them so the Repeat select can be driven in tests.
@@ -492,10 +491,12 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         const user = await typeHours('02', '03', ONE_OFF, onSubmit)
         const error = screen.getByText(GAP_ERROR)
         expect(error).toHaveClass('text-destructive-text')
-        expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
-          'aria-describedby',
-          expect.stringContaining(error.id),
-        )
+        // Either time can be the one that doesn't exist, so both fields are marked.
+        for (const name of ['Start time hour', 'End time hour']) {
+          const field = screen.getByRole('spinbutton', { name })
+          expect(field).toHaveAttribute('aria-invalid', 'true')
+          expect(field).toHaveAttribute('aria-describedby', expect.stringContaining(error.id))
+        }
         const save = screen.getByRole('button', { name: /save/i })
         expect(save).toBeDisabled()
         expect(save).toHaveAccessibleDescription('Fix the time to save.')
@@ -691,10 +692,12 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         await user.click(screen.getByRole('button', { name: 'Sunday' }))
         const error = screen.getByText(SUNDAY_GAP_ERROR)
         expect(error).toHaveClass('text-destructive-text')
-        expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
-          'aria-describedby',
-          expect.stringContaining(error.id),
-        )
+        // Either time can be the one that doesn't exist, so both fields are marked.
+        for (const name of ['Start time hour', 'End time hour']) {
+          const field = screen.getByRole('spinbutton', { name })
+          expect(field).toHaveAttribute('aria-invalid', 'true')
+          expect(field).toHaveAttribute('aria-describedby', expect.stringContaining(error.id))
+        }
         const save = screen.getByRole('button', { name: /save/i })
         expect(save).toBeDisabled()
         expect(save).toHaveAccessibleDescription('Fix the time or the days to save.')
@@ -2036,23 +2039,32 @@ describe('labels + validation feedback', () => {
     expect(screen.queryByRole('group', { name: 'Color swatches' })).toBeNull()
   })
 
-  it('ties the time-order error to the end time it explains', () => {
+  it('ties the time-order error to the end time it explains, and not to the start', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+        {...makeProps({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) },
+        })}
       />,
     )
     for (const part of ['hour', 'minute']) {
       const field = screen.getByRole('spinbutton', { name: `End time ${part}` })
       expect(field).toHaveAttribute('aria-invalid', 'true')
       expect(field).toHaveAccessibleDescription("End time can't be the same as the start time.")
+      const start = screen.getByRole('spinbutton', { name: `Start time ${part}` })
+      expect(start).not.toHaveAttribute('aria-invalid')
+      expect(start).not.toHaveAttribute('aria-describedby')
     }
   })
 
   it('has no axe violations with the time-order error showing', async () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+        {...makeProps({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) },
+        })}
       />,
     )
     // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
@@ -2076,7 +2088,10 @@ describe('labels + validation feedback', () => {
   it('flags an end time equal to the start time and disables Save with the reason', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+        {...makeProps({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) },
+        })}
       />,
     )
     // The destructive TEXT tone: the base tone measures 3.7:1 on the dark dialog.
@@ -2091,7 +2106,10 @@ describe('labels + validation feedback', () => {
   it('keeps the time error right under the time fields it explains', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+        {...makeProps({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) },
+        })}
       />,
     )
     const error = screen.getByText("End time can't be the same as the start time.")
@@ -2103,7 +2121,10 @@ describe('labels + validation feedback', () => {
   it('stacks Save over Cancel with a gap on phones, the reason beside them from sm up', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+        {...makeProps({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) },
+        })}
       />,
     )
     const save = screen.getByRole('button', { name: /save/i })
@@ -2116,9 +2137,9 @@ describe('labels + validation feedback', () => {
     expect(row).toHaveClass('gap-3', 'sm:flex-row', 'sm:items-center')
   })
 
-  it('keeps the 16px phone gutter around the dialog', () => {
+  it('fills a phone and is a panel at the right edge from sm up (#799)', () => {
     render(<EventFormDialog {...makeProps()} />)
-    expect(screen.getByRole('dialog')).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
+    expect(screen.getByRole('dialog')).toHaveClass('right-0', 'h-dvh', 'w-full', 'sm:max-w-lg')
   })
 
   it('spaces fields 16px apart and keeps the Fixed and All day switches one tight set', () => {
@@ -2134,7 +2155,10 @@ describe('labels + validation feedback', () => {
   it('treats an end time equal to the start time as invalid', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+        {...makeProps({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) },
+        })}
       />,
     )
     expect(screen.getByText("End time can't be the same as the start time.")).toBeInTheDocument()
@@ -2145,7 +2169,10 @@ describe('labels + validation feedback', () => {
     const user = userEvent.setup()
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+        {...makeProps({
+          mode: 'create',
+          initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) },
+        })}
       />,
     )
     await user.click(screen.getByRole('switch', { name: 'All day' }))
@@ -2526,6 +2553,13 @@ describe('fixed switch', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: /save/i }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     return onSubmit.mock.calls[0]![0] as EventFormValues
+  }
+
+  /** Moves the end of a `START_AT`-`END_AT` row (2 to 3 PM) onto its start. */
+  async function typeEndAsStart(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    const hour = screen.getByRole('spinbutton', { name: 'End time hour' })
+    await user.clear(hour)
+    await user.type(hour, '2{Enter}')
   }
 
   it('renders an off "Fixed (can\'t be moved)" switch in create mode', () => {
@@ -3153,13 +3187,14 @@ describe('fixed switch', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
-  it('still blocks Save on the time order for a non-fixed row switched to Fixed', async () => {
+  it('still blocks Save on the time order for a non-fixed row retimed, then switched to Fixed', async () => {
     const user = userEvent.setup()
     render(
       <EventFormDialog
-        {...editProps({ initialValues: { title: 'Shift', startAt: START_AT, endAt: START_AT } })}
+        {...editProps({ initialValues: { title: 'Shift', startAt: START_AT, endAt: END_AT } })}
       />,
     )
+    await typeEndAsStart(user)
     await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
     const saveButton = screen.getByRole('button', { name: /save/i })
     expect(saveButton).toBeDisabled()
@@ -3194,13 +3229,14 @@ describe('fixed switch', () => {
       )
     }
 
-    it('shows an end equal to the start for a non-fixed row switched to Fixed', async () => {
+    it('shows an end equal to the start for a non-fixed row retimed, then switched to Fixed', async () => {
       const user = userEvent.setup()
       render(
         <EventFormDialog
-          {...editProps({ initialValues: { title: 'Shift', startAt: START_AT, endAt: START_AT } })}
+          {...editProps({ initialValues: { title: 'Shift', startAt: START_AT, endAt: END_AT } })}
         />,
       )
+      await typeEndAsStart(user)
       await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
       expectDescribedBy(screen.getByText(ORDER_ERROR))
     })

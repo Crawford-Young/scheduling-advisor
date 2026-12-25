@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1228,5 +1228,14 @@ describe('MyGear', () => {
       expect(screen.getByRole('alert')).toBeInTheDocument()
       expect(await axe(document.body)).toHaveNoViolations()
     })
+  })
+})
+
+describe('MyGear remove tooltip', () => {
+  it('says "Remove" on keyboard focus', () => {
+    render(<MyGear gear={gear({ workout: [BENCH] })} />)
+    const button = screen.getByRole('button', { name: 'Remove Bench' })
+    act(() => button.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe('Remove')
   })
 })

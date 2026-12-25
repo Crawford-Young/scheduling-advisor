@@ -64,6 +64,17 @@ function offendingLines(pattern: RegExp, allowed: readonly string[] = []): strin
     )
 }
 
+/** A Tailwind colour map as `name` or `name.shade` keys. */
+function flatColours(colors: unknown, prefix = ''): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(colors as Record<string, unknown>).flatMap(([key, value]) =>
+      typeof value === 'string'
+        ? [[`${prefix}${key}`, value]]
+        : Object.entries(flatColours(value, `${prefix}${key}.`)),
+    ),
+  )
+}
+
 describe('design tokens', () => {
   it.each([
     ['text-green-500', true],
@@ -173,12 +184,16 @@ describe('design tokens', () => {
     },
   )
 
-  // The library's charts cycle bg-chart-1 to bg-chart-6, and Tailwind generates
-  // a class only for a colour this config names.
-  it('names every chart colour of the library preset', () => {
-    const chart = (colors: unknown): unknown => (colors as Record<string, unknown>).chart
-    const preset = chart(cyUIPreset.theme?.extend?.colors)
-    expect(preset).toBeDefined()
-    expect(chart(tailwindConfig.theme?.extend?.colors)).toEqual(preset)
+  // Tailwind generates a class only for a colour this config names, so a colour
+  // of the library preset that is missing here leaves its components (dialog
+  // backdrop, switch thumb, event chips, charts) without that CSS. Flattened to
+  // `event.blue` keys, so a failure lists exactly the colours at fault. The
+  // app's own extra colours (rating) are held by rating-tokens.test.ts.
+  it('names every colour of the library preset, with the same value', () => {
+    const preset = flatColours(cyUIPreset.theme?.extend?.colors)
+    const app = flatColours(tailwindConfig.theme?.extend?.colors)
+    const names = Object.keys(preset)
+    expect(names.length).toBeGreaterThan(0)
+    expect(Object.fromEntries(names.map((name) => [name, app[name]]))).toEqual(preset)
   })
 })

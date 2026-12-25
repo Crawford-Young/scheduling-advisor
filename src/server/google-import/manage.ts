@@ -36,6 +36,8 @@ import {
 } from '@/lib/google-import'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { notLinked } from '@/server/google-import/skip-slots'
+import { deselectAll, detachAll } from '@/server/google-import/stop'
+import { lockPerson } from '@/server/person-lock'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   listGoogleCalendars,
@@ -64,23 +66,6 @@ const PRIMARY_ALIAS = 'primary'
 function userLinks(userId: string, calendarId?: string): SQL {
   const own = eq(googleEventLinks.userId, userId)
   return calendarId === undefined ? own : and(own, eq(googleEventLinks.calendarId, calendarId))!
-}
-
-/**
- * The statements a disconnect (every calendar) and a deselect (one) share: detach
- * the active links and let a reselect expand fallback masters afresh.
- */
-function detachAll(userId: string, now: Date, calendarId?: string): BatchItem<'pg'>[] {
-  return [
-    db
-      .update(googleEventLinks)
-      .set({ state: 'detached', updatedAt: now })
-      .where(and(userLinks(userId, calendarId), eq(googleEventLinks.state, 'active'))),
-    db
-      .update(googleEventLinks)
-      .set({ expandedThrough: null, updatedAt: now })
-      .where(and(userLinks(userId, calendarId), eq(googleEventLinks.kind, 'fallback'))),
-  ]
 }
 
 function isAccessRole(value: unknown): value is GoogleCalendarAccessRole {
@@ -193,6 +178,7 @@ export async function setImportCalendarSelected(
   )
   if (selected) {
     await db.batch([
+      lockPerson(userId),
       db
         .update(googleImportCalendars)
         .set({ selected: true, updatedAt: now })
@@ -219,12 +205,13 @@ export async function setImportCalendarSelected(
     return
   }
   await db.batch([
+    lockPerson(userId),
     db
       .update(googleImportCalendars)
       .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
       .where(own),
     releaseLinks(userId, calendarId, now),
-    ...detachAll(userId, now, calendarId),
+    ...detachAll(userId, now, { calendarId }),
   ])
 }
 
@@ -516,12 +503,13 @@ export async function disconnectImport(
   mode: ImportDisconnectMode,
   now: Date,
 ): Promise<void> {
-  const deselect = db
-    .update(googleImportCalendars)
-    .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
-    .where(eq(googleImportCalendars.userId, userId))
   const removal = mode === 'remove' ? removeRows(userId, now) : []
-  await db.batch([deselect, ...removal, ...detachAll(userId, now)])
+  await db.batch([
+    lockPerson(userId),
+    deselectAll(userId, now),
+    ...removal,
+    ...detachAll(userId, now),
+  ])
 }
 
 /**
@@ -539,6 +527,7 @@ export async function disconnectImport(
 export async function restoreImport(userId: string, calendarId: string, now: Date): Promise<void> {
   const own = and(userLinks(userId), eq(googleEventLinks.calendarId, calendarId))
   await db.batch([
+    lockPerson(userId),
     db
       .delete(googleEventLinks)
       .where(

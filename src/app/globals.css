@@ -6,6 +6,11 @@
 /* Import component library design tokens (CSS variables for colors, radius, etc.) */
 @import '@crawfordyoung/ui/styles.css';
 
+/* The library names a generic mono stack; layout.tsx loads Geist Mono. */
+@theme inline {
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
 /* Route + reveal view transitions — motion.md §3/§5. Library styles.css sets
    the 600ms hero default for the splash morph; routes override to base. */
 @supports (view-transition-name: none) {
@@ -205,6 +210,24 @@ html:has([data-intro-splash]) [class*='vt-cy-'],
   }
 }
 
+/* A form sheet (`FormSheet`) has its Save in the corner toasts use, and stays open when
+   a save is refused: they rise over its footer, which stacks up to two note lines and
+   its two buttons below `sm`. */
+:root {
+  --form-sheet-footer: 11.5rem;
+}
+body:has([data-form-sheet]) [data-sonner-toaster][data-y-position='bottom'][data-x-position] {
+  bottom: calc(var(--form-sheet-footer) + env(safe-area-inset-bottom));
+}
+@media (width >= 40rem) {
+  :root {
+    --form-sheet-footer: 5.5rem;
+  }
+  body:has([data-form-sheet]) [data-sonner-toaster][data-y-position='bottom'][data-x-position] {
+    bottom: max(var(--form-sheet-footer), calc(var(--reminder-dock-top, 0px) + 0.5rem));
+  }
+}
+
 /* In-page anchor navs (Settings section tabs) scroll AppShell's <main>, not the
    document — the shell root is fixed to the viewport with overflow hidden.
    <main> is rendered by the library and takes no className from the app, so the
@@ -378,4 +401,32 @@ html[data-intro='pending'] [data-intro-cover] {
 [data-picked-row][data-picked-column='5'] [role='row'] > [role='gridcell']:nth-child(6),
 [data-picked-row][data-picked-column='6'] [role='row'] > [role='gridcell']:nth-child(7) {
   box-shadow: var(--picked-day-ring, none);
+}
+
+/* Touch targets (24px): the library's switch and small colour swatch are 20px
+   tall. A centred ::after takes the taps without changing their boxes, and a
+   switch's own label ("All day", 14px) pads itself and gives the space back. */
+@layer base {
+  button[role='switch'],
+  button[aria-label^='Color: '] {
+    position: relative;
+  }
+
+  button[role='switch']::after,
+  button[aria-label^='Color: ']::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 100%;
+    min-width: 24px;
+    min-height: 24px;
+    transform: translate(-50%, -50%);
+  }
+
+  [role='switch'] + label {
+    padding-block: 5px;
+    margin-block: -5px;
+  }
 }

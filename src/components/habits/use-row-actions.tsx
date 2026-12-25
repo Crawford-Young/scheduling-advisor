@@ -19,25 +19,42 @@ import {
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
+import { byDayAndSlot } from '@/components/forms/per-day-fields'
+import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
+import { changedDetails, changedSharing, sharedChanges, sharingSeed } from '@/lib/changed-sharing'
 import { sameDetails } from '@/lib/detail-blocks-draft'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { OCCURRENCES_UPDATE_ERROR, SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import type { SeriesFreq } from '@/lib/schemas/series'
+import { SERIES_SLOT_CLASH_ERROR, type SeriesFreq, type UpdateSeries } from '@/lib/schemas/series'
+import {
+  SERIES_CHANGED,
+  SERIES_SLOTS_IMPORTED,
+  SERIES_TIMES_CHANGED,
+  isFixedSessionInTheWay,
+} from '@/lib/refusals'
+import { variantAt } from '@/lib/series-slots'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
-import type { DayVariant } from '@/lib/schemas/series-variants'
+import {
+  BASE_SLOT,
+  type DayVariant,
+  type SentDayVariant,
+  type SeriesSlot,
+} from '@/lib/schemas/series-variants'
 import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
+import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
+import { editedPlansOf } from '@/lib/edited-plans'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 
 const DELETE_EVENT_TITLE = 'Delete this event?'
@@ -82,25 +99,6 @@ function ConfirmDeleteDialog({
   )
 }
 
-interface SharingFields {
-  readonly locationVisible?: boolean
-  readonly descriptionVisible?: boolean
-}
-
-/**
- * The location/description Shared flags of a submit, present only when the
- * dialog emitted them (it always does) — so a save never clears them by
- * omission (cybond-specs#8).
- */
-function sharingFields(values: EventFormValues): SharingFields {
-  return {
-    ...(values.locationVisible !== undefined ? { locationVisible: values.locationVisible } : {}),
-    ...(values.descriptionVisible !== undefined
-      ? { descriptionVisible: values.descriptionVisible }
-      : {}),
-  }
-}
-
 interface TitleField {
   readonly title?: string
 }
@@ -112,6 +110,41 @@ interface TitleField {
  */
 function changedTitle(title: string, shown: string): TitleField {
   return title === shown ? {} : { title }
+}
+
+/** The description, location and color a series dialog is seeded with when it opens. */
+interface SeriesText {
+  readonly description: string | null
+  readonly location: string | null
+  readonly color: string | null
+}
+
+/**
+ * As the dialog hands an untouched one back: trimmed, with an empty text and
+ * the default color as null. A stored "Home " would otherwise count as changed.
+ */
+function seriesText({ description, location, color }: SeriesActionsRow): SeriesText {
+  return {
+    description: description?.trim() || null,
+    location: location?.trim() || null,
+    color: color === 'default' ? null : color,
+  }
+}
+
+/**
+ * The description, location and color of a series save, each present only when
+ * the person changed it from the one the dialog showed, so one saved elsewhere
+ * since the dialog opened stands. A cleared one is sent as null.
+ */
+function changedText(values: EventFormValues, shown: SeriesText): Partial<SeriesText> {
+  const description = values.description ?? null
+  const location = values.location ?? null
+  const color = values.color ?? null
+  return {
+    ...(description === shown.description ? {} : { description }),
+    ...(location === shown.location ? {} : { location }),
+    ...(color === shown.color ? {} : { color }),
+  }
 }
 
 const TITLE_TOO_LONG = `A title can be up to ${MAX_TITLE_LENGTH} characters`
@@ -174,34 +207,76 @@ function changedSeriesFlags(
 /** The fields a weekday's variant may hold besides its weekday and details. */
 const VARIANT_VALUE_KEYS = ['title', 'description', 'startMinutes', 'durationMin'] as const
 
-/** Whether two weekdays' variants (either absent) hold the same fields, key order ignored. */
-function sameVariant(a: DayVariant | undefined, b: DayVariant | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b
-  if (!VARIANT_VALUE_KEYS.every((key) => a[key] === b[key])) return false
-  if (a.details === undefined || b.details === undefined) return a.details === b.details
+/** Whether two variants hold the same details, or both have none of their own. */
+function sameOwnDetails(a: DayVariant | undefined, b: DayVariant): boolean {
+  if (a?.details === undefined || b.details === undefined) return a?.details === b.details
   return sameDetails(a.details, b.details)
+}
+
+/** Whether two variants hold the same fields, key order ignored; an absent one holds none. */
+function sameVariant(a: DayVariant | undefined, b: DayVariant): boolean {
+  if (a === undefined) return false
+  return VARIANT_VALUE_KEYS.every((key) => a[key] === b[key]) && sameOwnDetails(a, b)
+}
+
+/** The variant of `variant`'s weekday and time of the day in `list`, if any. */
+function sameDayTime(
+  list: readonly DayVariant[],
+  { weekday, slot }: Pick<DayVariant, 'weekday' | 'slot'>,
+): DayVariant | undefined {
+  return variantAt(list, weekday, slot ?? BASE_SLOT)
+}
+
+/** The weekday's fields without its details, which stay as stored. */
+function keepingDetails(variant: DayVariant): SentDayVariant {
+  const sent: SentDayVariant = { ...variant, keepDetails: true }
+  delete sent.details
+  return sent
 }
 
 /**
  * The Per day weekdays a series save changed (#932), compared with the list
  * the dialog opened with, in weekday order: each changed or added weekday's
- * variant whole, and a weekday cleared in the dialog as the bare weekday.
+ * variant whole, and a weekday cleared in the dialog as the bare weekday, with
+ * its slot when it is for an extra time of the day (cybond-specs#58).
+ * Details the person left alone are not sent, only that they stay
+ * (`keepDetails`): a check-in may have moved the plan in them since.
  * updateSeries merges them over the variants as stored, so another weekday's
  * variant written since the dialog opened (an "Every <Weekday>" edit) stands.
  */
 function changedDayVariants(
   edited: readonly DayVariant[],
   seeded: readonly DayVariant[],
-): DayVariant[] {
-  const on = (variants: readonly DayVariant[], weekday: number): DayVariant | undefined =>
-    variants.find((variant) => variant.weekday === weekday)
-  const weekdays = new Set([...seeded, ...edited].map((variant) => variant.weekday))
-  return [...weekdays]
-    .sort((a, b) => a - b)
-    .flatMap((weekday) => {
-      const after = on(edited, weekday)
-      return sameVariant(on(seeded, weekday), after) ? [] : [after ?? { weekday }]
-    })
+): SentDayVariant[] {
+  const changed = edited.flatMap((after) => {
+    const before = sameDayTime(seeded, after)
+    if (sameVariant(before, after)) return []
+    return [sameOwnDetails(before, after) ? keepingDetails(after) : after]
+  })
+  const cleared = seeded
+    .filter((variant) => sameDayTime(edited, variant) === undefined)
+    .map(({ weekday, slot }) => ({ weekday, ...(slot === undefined ? {} : { slot }) }))
+  return [...changed, ...cleared].sort(byDayAndSlot)
+}
+
+/**
+ * The blocks whose Shared "Per day" changed on each weekday, and time of it, it
+ * sends with a list of its own; no key without one. One that opened with no own
+ * list had the series' blocks.
+ */
+function variantsSharedChanged(
+  sent: readonly DayVariant[],
+  seeded: readonly DayVariant[],
+  seriesDetails: readonly DetailBlock[],
+): Pick<UpdateSeries, 'dayVariantsSharedChanged'> {
+  const changed = sent.flatMap((variant) => {
+    const { weekday, slot, details } = variant
+    if (details === undefined) return []
+    const opened = sameDayTime(seeded, variant)?.details ?? seriesDetails
+    const ids = sharedChanges(details, opened)
+    return [{ weekday, ...(slot === undefined ? {} : { slot }), ids }]
+  })
+  return changed.length > 0 ? { dayVariantsSharedChanged: changed } : {}
 }
 
 interface ReminderField {
@@ -252,6 +327,8 @@ export interface EventActionsRow {
 
 export interface UseEventActionsArgs {
   readonly event: EventActionsRow
+  /** Tracked as the row shows it now; the edit dialog offers Remind me to a tracked event. */
+  readonly tracked: boolean
   /** Display event times as 24-hour in the event dialog. */
   readonly use24h?: boolean
   /** Account default for the Shared flag of blocks added in the edit dialog. */
@@ -276,6 +353,7 @@ export interface UseEventActionsResult {
  */
 export function useEventActions({
   event,
+  tracked,
   use24h,
   shareDetailsByDefault,
 }: UseEventActionsArgs): UseEventActionsResult {
@@ -285,10 +363,17 @@ export function useEventActions({
   // `fixed` only when the person changed it, so a stale `fixed: false` never
   // lifts updateEvent's fixed guard on an event fixed since then (#943).
   const [seededFixed, setSeededFixed] = useState(event.fixed)
+  // The level and the two Shared switches the same way: a save sends only the
+  // ones the person changed, so sharing saved elsewhere since then stands.
+  const [seededSharing, setSeededSharing] = useState(() => sharingSeed(event))
+  // The detail blocks the same way: the dialog compares its list with this one,
+  // so a list left alone is not sent over one saved elsewhere since.
+  const [seededDetails, setSeededDetails] = useState(event.details)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
   const returnFocus = useReturnFocus()
+  const { myTemplates, saveEventAsTemplate } = useEventTemplates()
 
   const isComplete = event.status === 'completed'
   const completeLabel = isComplete ? 'Mark pending' : 'Mark complete'
@@ -319,10 +404,9 @@ export function useEventActions({
           allDay: event.allDay,
         }),
         color: values.color ?? null,
-        visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
-        ...sharingFields(values),
+        ...changedSharing(values, seededSharing),
         // Turning Fixed off and moving the event saves both in this ONE call,
         // which is what lets updateEvent's fixed guard accept the time change.
         // A Fixed left as seeded is not sent, so a lock set elsewhere stands.
@@ -330,7 +414,7 @@ export function useEventActions({
           ? { fixed: values.fixed }
           : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
-        ...(values.details !== undefined ? { details: values.details } : {}),
+        ...changedDetails(values.details, seededDetails),
         ...reminderField(values),
       }).catch(noticeOrThrow)
       if (result === NOTICED) return
@@ -383,11 +467,18 @@ export function useEventActions({
           open
           mode="edit"
           onOpenChange={setEditOpen}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
           shareDetailsByDefault={shareDetailsByDefault}
+          myTemplates={myTemplates}
+          onSaveAsTemplate={
+            saveEventAsTemplate === undefined
+              ? undefined
+              : (name) => saveEventAsTemplate({ eventId: event.id, name })
+          }
           imported={importNoteApplies(event.imported, event.startAt)}
           initialValues={{
             title: event.title,
@@ -395,13 +486,12 @@ export function useEventActions({
             endAt: event.endAt ?? undefined,
             allDay: event.allDay,
             color: event.color ?? undefined,
-            visibility: event.visibility,
+            ...seededSharing,
             location: event.location ?? undefined,
             description: event.description ?? undefined,
-            locationVisible: event.locationVisible,
-            descriptionVisible: event.descriptionVisible,
             fixed: seededFixed,
-            details: event.details,
+            details: seededDetails,
+            tracked,
             remindMinutesBefore: event.remindMinutesBefore,
           }}
         />
@@ -424,7 +514,10 @@ export function useEventActions({
     completeLabel,
     handleComplete,
     openEdit: () => {
+      returnFocus.remember()
       setSeededFixed(event.fixed)
+      setSeededSharing(sharingSeed(event))
+      setSeededDetails(event.details)
       setEditOpen(true)
     },
     openDelete,
@@ -498,6 +591,8 @@ export interface SeriesActionsRow {
   readonly usesGear: boolean
   /** Per-weekday title, start and length (cybond-specs#46): the dialog's "Per day". */
   readonly dayVariants: readonly DayVariant[]
+  /** The extra times a day beside its own (cybond-specs#58): the dialog's "Times a day". */
+  readonly slots: readonly SeriesSlot[]
 }
 
 export interface UseSeriesActionsArgs {
@@ -699,10 +794,30 @@ function ConfirmDeleteSeriesDialog({
   )
 }
 
+/** Whether the server refused two times of a series that start together. */
+function refusedSlotClash(error: unknown): boolean {
+  const fieldErrors = (error as { readonly fieldErrors?: { readonly slots?: unknown } } | null)
+    ?.fieldErrors
+  return Array.isArray(fieldErrors?.slots) && fieldErrors.slots.includes(SERIES_SLOT_CLASH_ERROR)
+}
+
+/** Whether the server refused a save because the series changed since the dialog opened. */
+function refusedAsChanged(error: unknown): error is string {
+  return error === SERIES_TIMES_CHANGED || error === SERIES_CHANGED
+}
+
 /** The toast for a refused series save. */
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
   if (error === SERIES_FIXED) return SERIES_FIXED
+  // Extra times (cybond-specs#58): a series from Google, or two that start together.
+  if (error === SERIES_SLOTS_IMPORTED) return SERIES_SLOTS_IMPORTED
+  // A Fixed session keeps a time another session would go without.
+  if (isFixedSessionInTheWay(error)) return error
+  if (refusedAsChanged(error)) return error
+  if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
+  // Nothing was written, and saving again is the fix.
+  if (error === OCCURRENCES_UPDATE_ERROR) return OCCURRENCES_UPDATE_ERROR
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
 
@@ -727,16 +842,28 @@ export function useSeriesActions({
   // Fixed and tracking as seeded, taken with the seed: a save sends only the
   // ones the person changed, never a value from before a switch elsewhere (#933).
   const [seededFlags, setSeededFlags] = useState(() => seriesFlags(series))
+  // The level and the two Shared switches as seeded, taken with the seed: a save
+  // sends only the ones the person changed, so sharing saved elsewhere stands.
+  const [seededSharing, setSeededSharing] = useState(() => sharingSeed(series))
+  // The detail blocks the same way: the dialog compares its list with this one,
+  // so a list left alone is not sent over one saved elsewhere since.
+  const [seededDetails, setSeededDetails] = useState(series.details)
   // "Per day" as seeded, taken with the seed: a save sends only the weekdays
   // the person changed, never another weekday's variant from before (#932).
   const [seededVariants, setSeededVariants] = useState(() => series.dayVariants)
+  // The extra times as seeded: an edit of them is sent as one list, with this one
+  // beside it, so a list changed elsewhere since is never overwritten (cybond-specs#58).
+  const [seededSlots, setSeededSlots] = useState(() => series.slots)
   // The weekly target as the dialog showed it when it opened (#944).
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
   // The title as the dialog showed it: a save sends it only when it changed (#423).
   const [seededTitle, setSeededTitle] = useState(() => series.title)
+  // The description, location and color the same way.
+  const [seededText, setSeededText] = useState(() => seriesText(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
+  const editedPlans = useEditedPlansConfirm(use24h)
   // Asked each time either dialog opens; zero until the answer lands (#285).
   const keptFixedCount = useKeptFixedCount(
     series.id,
@@ -814,28 +941,56 @@ export function useSeriesActions({
     const dayVariants =
       values.dayVariants === undefined ? [] : changedDayVariants(values.dayVariants, seededVariants)
 
+    editedPlans.remember()
+    saveSeries({
+      id: series.id,
+      ...changedTitle(values.title, seededTitle),
+      ...changedText(values, seededText),
+      ...rule,
+      ...changedSharing(values, seededSharing),
+      // Present only when the dialog's list changed; absent leaves it stored.
+      ...changedDetails(values.details, seededDetails),
+      ...changedSeriesFlags(values, seededFlags, seededTarget),
+      ...reminderField(values),
+      // Present only when the switch changed: a switch-only save touches no occurrence.
+      ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
+      // The weekdays "Per day" changed alone: absent keeps the stored list.
+      ...(dayVariants.length > 0 ? { dayVariants } : {}),
+      ...(values.slots !== undefined ? { slots: values.slots, expectedSlots: seededSlots } : {}),
+      ...variantsSharedChanged(dayVariants, seededVariants, seededDetails),
+    })
+  }
+
+  // A save that would remove sessions with an edited plan writes nothing and
+  // names them (#1152): the dialog stays open behind the question, and a yes
+  // sends the same save with their ids.
+  function saveSeries(
+    input: Readonly<Record<string, unknown>>,
+    replaceEditedPlans?: readonly string[],
+  ): void {
     startTransition(async () => {
-      const result = await updateSeries({
-        id: series.id,
-        ...changedTitle(values.title, seededTitle),
-        description: values.description ?? null,
-        location: values.location ?? null,
-        color: values.color ?? null,
-        visibility: values.visibility,
-        ...rule,
-        ...sharingFields(values),
-        // Present only when the dialog's list changed; absent leaves it stored.
-        ...(values.details !== undefined ? { details: values.details } : {}),
-        ...changedSeriesFlags(values, seededFlags, seededTarget),
-        ...reminderField(values),
-        // Present only when the switch changed: a switch-only save touches no occurrence.
-        ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
-        // The weekdays "Per day" changed alone: absent keeps the stored list.
-        ...(dayVariants.length > 0 ? { dayVariants } : {}),
-      }).catch(noticeOrThrow)
+      const sent = replaceEditedPlans ? { ...input, replaceEditedPlans } : input
+      const result = await updateSeries(sent).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
+        const sessions = editedPlansOf(result)
+        if (sessions !== null) {
+          void editedPlans.confirm(sessions).then((ok) => {
+            if (ok)
+              saveSeries(
+                input,
+                sessions.map(({ id }) => id),
+              )
+          })
+          return
+        }
         toast.error(seriesSaveRefusal(result.error))
+        // The dialog's seeds are from before the change, so a second save would
+        // write over it: close, and load the latest row for the reopen.
+        if (refusedAsChanged(result.error)) {
+          setEditOpen(false)
+          router.refresh()
+        }
         return
       }
       setEditOpen(false)
@@ -865,6 +1020,7 @@ export function useSeriesActions({
           open
           mode="edit"
           onOpenChange={setEditOpen}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
@@ -878,19 +1034,19 @@ export function useSeriesActions({
             title: seededTitle,
             ...seed,
             allDay: false,
-            color: series.color ?? undefined,
-            visibility: series.visibility,
-            location: series.location ?? undefined,
-            description: series.description ?? undefined,
-            locationVisible: series.locationVisible,
-            descriptionVisible: series.descriptionVisible,
-            details: series.details,
+            color: seededText.color ?? undefined,
+            ...seededSharing,
+            location: seededText.location ?? undefined,
+            description: seededText.description ?? undefined,
+            details: seededDetails,
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
             dayVariants: seededVariants,
+            slots: seededSlots,
           }}
         />
       )}
+      {editedPlans.dialog}
       <ConfirmDeleteSeriesDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
@@ -906,11 +1062,16 @@ export function useSeriesActions({
   return {
     isPending,
     openEdit: () => {
+      returnFocus.remember()
       setSeed(buildSeriesSeed(series))
       setSeededFlags(seriesFlags(series))
+      setSeededSharing(sharingSeed(series))
+      setSeededDetails(series.details)
       setSeededVariants(series.dayVariants)
+      setSeededSlots(series.slots)
       setSeededTarget(shownWeeklyTarget(series))
       setSeededTitle(series.title)
+      setSeededText(seriesText(series))
       setEditOpen(true)
     },
     openDelete: () => {

@@ -1,10 +1,13 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getEventsForDay } from '@/server/actions/day-events'
+import { getEventsForDay, getEventsForWeek } from '@/server/actions/day-events'
 import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
-import { useDayEvents } from './use-day-events'
+import { useDayEvents, useWeekEvents } from './use-day-events'
 
-vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
+vi.mock('@/server/actions/day-events', () => ({
+  getEventsForDay: vi.fn(),
+  getEventsForWeek: vi.fn(),
+}))
 const getEventsForDayMock = vi.mocked(getEventsForDay)
 const noticeSignedOut = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
 vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut }))
@@ -104,5 +107,21 @@ describe('useDayEvents', () => {
     unmount()
     rejectFetch(new Error('late'))
     await Promise.resolve()
+  })
+})
+
+describe('useWeekEvents', () => {
+  it('looks up seven local days from the given one, once, and never the day read', async () => {
+    getEventsForDayMock.mockReset()
+    vi.mocked(getEventsForWeek).mockReset().mockResolvedValue([event])
+    const { result, rerender } = renderHook(() => useWeekEvents('2026-06-02'))
+    expect(result.current).toEqual({ status: 'loading' })
+    await waitFor(() => expect(result.current).toEqual({ status: 'ready', events: [event] }))
+    rerender()
+    expect(getEventsForWeek).toHaveBeenCalledExactlyOnceWith({
+      dayStart: new Date(2026, 5, 2).toISOString(),
+      dayEnd: new Date(2026, 5, 9).toISOString(),
+    })
+    expect(getEventsForDayMock).not.toHaveBeenCalled()
   })
 })

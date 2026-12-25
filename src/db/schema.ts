@@ -19,6 +19,7 @@ import {
   foreignKey,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
+import { CONNECTION_PROVIDERS, CONNECTION_STATUSES } from '@/lib/connections'
 import { MAX_TEMPLATE_NAME_LENGTH, MAX_TEMPLATE_TITLE_LENGTH } from '@/lib/event-templates'
 import { MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import {
@@ -115,16 +116,22 @@ export const verificationTokens = pgTable(
 
 // ── App tables ─────────────────────────────────────────────────────────────────
 
-export const pushSubscriptions = pgTable('push_subscriptions', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  endpoint: text('endpoint').notNull().unique(),
-  p256dh: text('p256dh').notNull(),
-  auth: text('auth').notNull(),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-})
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  // Serves the reads of one person's devices, and the user_id FK's ON DELETE
+  // CASCADE. Migration 0064.
+  (t) => [index('push_subscriptions_user_id_idx').on(t.userId)],
+)
 
 export const calendarPrefs = pgTable('calendar_prefs', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -221,8 +228,10 @@ export const tokenLedger = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    // A plain text column: 'promotion' (cybond-specs#21) needed no SQL change.
-    type: text('type', { enum: ['monthly_grant', 'purchase', 'usage', 'promotion'] }).notNull(),
+    // A plain text column: a new value needs no SQL change.
+    type: text('type', {
+      enum: ['monthly_grant', 'purchase', 'usage', 'promotion', 'refund'],
+    }).notNull(),
     amount: integer('amount').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
@@ -440,12 +449,19 @@ export const events = pgTable(
   // not yet ended, where (user_id, start_at) walked every past row (#657).
   // Migration 0059. The weekly target holds the write schema's range or NULL;
   // added NOT VALID by migration 0062 (#208), like the series' own.
+  // (start_at) over the timed events with a lead is for the push reminder
+  // sender, which looks for due events across every user. `status` and
+  // `reminder_sent_at` stay out of its predicate: a change to a column named
+  // there is never a HOT update, so it writes to other indexes. Migration 0064.
   (t) => [
     check('events_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('events_user_start_idx').on(t.userId, t.startAt),
     index('events_user_series_start_idx').on(t.userId, t.seriesId, t.startAt),
     index('events_series_id_idx').on(t.seriesId),
     index('events_user_end_idx').on(t.userId, t.endAt),
+    index('events_push_due_idx')
+      .on(t.startAt)
+      .where(sql`not ${t.allDay} and ${t.remindMinutesBefore} is not null`),
   ],
 )
 
@@ -733,11 +749,24 @@ export const goalSeriesLinks = pgTable(
 // `event_series.updated_at` it records, kept for diagnosis only: the sweep
 // stamps the target, so undo compares the target's own fields, never this.
 
+/** One event a merge moved, its sharing before, and its naive stamp as Postgres writes it in JSON. */
+export interface MovedEventSharing {
+  readonly eventId: string
+  readonly visibility: (typeof events)['$inferSelect']['visibility']
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  readonly updatedAt: string
+}
+
 /** One merged source as it stood before the merge, instants as ISO strings. */
 export interface SeriesMergeSource {
   readonly seriesId: string
   readonly untilBefore: string | null
   readonly updatedAtBefore: string
+  /** Its moved events' sharing. Absent on a merge made before it was kept: Undo then leaves sharing alone. */
+  readonly sharingBefore?: readonly MovedEventSharing[]
+  /** Sharing was set through the merged series since, so Undo keeps it on this source. */
+  readonly sharingSet?: true
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const
@@ -859,6 +888,50 @@ export const eventTemplates = pgTable(
     ),
     check('event_templates_duration_positive', sql`${t.durationMinutes} > 0`),
     check('event_templates_needs_array', sql`jsonb_typeof(${t.needs}) = 'array'`),
+  ],
+)
+
+// ── Connections (cybond-specs#63) ─────────────────────────────────────────────
+
+const CONNECTION_PROVIDER_LITERALS = sql.raw(CONNECTION_PROVIDERS.map((p) => `'${p}'`).join(','))
+const CONNECTION_STATUS_LITERALS = sql.raw(CONNECTION_STATUSES.map((s) => `'${s}'`).join(','))
+
+// A person's outside calendar account, apart from how they sign in: one per
+// provider. Both tokens are AES-256-GCM ciphertext (`src/lib/token-crypto.ts`),
+// which the CHECK holds. An `active` row has a refresh token; a
+// `reconnect_needed` one has no tokens and stays so the person is told. Read and
+// written only through `src/server/connections/store.ts`. Disconnect deletes it.
+export const connections = pgTable(
+  'connections',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider', { enum: CONNECTION_PROVIDERS }).notNull(),
+    // The provider's stable id for the account, never its email.
+    providerAccountId: text('provider_account_id').notNull(),
+    accessToken: text('access_token'),
+    refreshToken: text('refresh_token'),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }),
+    // Space separated, as the provider granted them.
+    scopes: text('scopes').notNull(),
+    status: text('status', { enum: CONNECTION_STATUSES }).notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('connections_user_provider_unq').on(t.userId, t.provider),
+    check('connections_provider_valid', sql`${t.provider} IN (${CONNECTION_PROVIDER_LITERALS})`),
+    check('connections_status_valid', sql`${t.status} IN (${CONNECTION_STATUS_LITERALS})`),
+    check(
+      'connections_tokens_encrypted',
+      sql`${t.accessToken} LIKE 'v1:%' AND ${t.refreshToken} LIKE 'v1:%'`,
+    ),
+    check(
+      'connections_status_matches_tokens',
+      sql`(${t.status} = 'active') = (${t.refreshToken} IS NOT NULL) AND (${t.status} = 'active' OR ${t.accessToken} IS NULL)`,
+    ),
   ],
 )
 

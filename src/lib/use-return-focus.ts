@@ -7,8 +7,9 @@ export interface ReturnFocus {
   /** Pass as the dialog content's `onCloseAutoFocus`. */
   readonly onCloseAutoFocus: (event: Event) => void
   /**
-   * For a dialog whose content takes no `onCloseAutoFocus` (the library's
-   * `FormDialog`): call once it has closed and left the page.
+   * For an opener that has to hand focus back itself (the calendar, whose
+   * questions can also end without a dialog): call once the dialog has closed
+   * and left the page.
    */
   readonly restore: () => void
 }

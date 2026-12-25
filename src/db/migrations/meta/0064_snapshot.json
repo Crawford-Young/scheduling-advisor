@@ -1,5 +1,5 @@
 {
-  "id": "f051507d-ccce-43a6-b3bb-8c553aa9ca93",
+  "id": "806422b8-b946-4957-bde9-17e29574525f",
   "prevId": "5d249f61-0c8c-4946-808a-0b54916ef9e3",
   "version": "7",
   "dialect": "postgresql",
@@ -890,13 +890,6 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
-        "needs": {
-          "name": "needs",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -955,10 +948,6 @@
         "event_templates_duration_positive": {
           "name": "event_templates_duration_positive",
           "value": "\"event_templates\".\"duration_minutes\" > 0"
-        },
-        "event_templates_needs_array": {
-          "name": "event_templates_needs_array",
-          "value": "jsonb_typeof(\"event_templates\".\"needs\") = 'array'"
         }
       },
       "isRLSEnabled": false
@@ -1199,6 +1188,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "events_push_due_idx": {
+          "name": "events_push_due_idx",
+          "columns": [
+            {
+              "expression": "start_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "not \"events\".\"all_day\" and \"events\".\"remind_minutes_before\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -3519,7 +3524,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "push_subscriptions_user_id_idx": {
+          "name": "push_subscriptions_user_id_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "push_subscriptions_user_id_users_id_fk": {
           "name": "push_subscriptions_user_id_users_id_fk",

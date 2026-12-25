@@ -8,6 +8,7 @@ import {
   resolveGenerationWindow,
   ruleEditWindow,
   wallClockToUtc,
+  zoneOffsets,
   zonedWallClock,
   type GenerationSeries,
   type GenerationWindow,
@@ -57,6 +58,7 @@ function makeSeries(overrides: Partial<GenerationSeries> = {}): GenerationSeries
     timeZone: null,
     until: null,
     generatedThrough: null,
+    slots: [],
     dayVariants: [],
     ...overrides,
   }
@@ -136,6 +138,7 @@ describe('generateSeriesSeeds — seed shape', () => {
     }
     expect(generateSeriesSeeds({ series, window })).toEqual([
       {
+        seriesSlot: 0,
         title: 'Morning Run',
         description: 'Easy 5k',
         location: 'Riverside Park',
@@ -670,6 +673,66 @@ describe('generateSeriesSeeds — skipped local days (skipLocalDays, #518)', () 
   it('skips nothing with no skipped day', () => {
     const series = makeSeries({ freq: 'daily', startMinutes: 600 })
     expect(generateSeriesSeeds({ series, window, skipLocalDays: new Set() })).toHaveLength(4)
+  })
+})
+
+describe('zoneOffsets', () => {
+  const HOUR = 3600
+  /** The offsets of `zone` in 2027, each as "from: hours". */
+  function year(zone: string): string[] {
+    const { from, seconds } = zoneOffsets(zone, Date.UTC(2027, 0, 1), Date.UTC(2028, 0, 1))
+    expect(seconds).toHaveLength(from.length)
+    return from.map((at, i) => `${new Date(at).toISOString()}: ${seconds[i]! / HOUR}`)
+  }
+
+  it.each([
+    [
+      NY,
+      [
+        '2027-01-01T00:00:00.000Z: -5',
+        '2027-03-14T07:00:00.000Z: -4',
+        '2027-11-07T06:00:00.000Z: -5',
+      ],
+    ],
+    [
+      'Pacific/Auckland',
+      [
+        '2027-01-01T00:00:00.000Z: 13',
+        '2027-04-03T14:00:00.000Z: 12',
+        '2027-09-25T14:00:00.000Z: 13',
+      ],
+    ],
+    [
+      LORD_HOWE,
+      [
+        '2027-01-01T00:00:00.000Z: 11',
+        '2027-04-03T15:00:00.000Z: 10.5',
+        '2027-10-02T15:30:00.000Z: 11',
+      ],
+    ],
+    ['Asia/Kathmandu', ['2027-01-01T00:00:00.000Z: 5.75']],
+    ['-0500', ['2027-01-01T00:00:00.000Z: -5']],
+    ['UTC', ['2027-01-01T00:00:00.000Z: 0']],
+  ])('gives each offset of %s with when it begins', (zone, expected) => {
+    expect(year(zone)).toEqual(expected)
+  })
+
+  it('gives the one offset of a span without a change', () => {
+    const at = Date.UTC(2027, 6, 1)
+    expect(zoneOffsets(NY, at, at)).toEqual({ from: [at], seconds: [-4 * HOUR] })
+  })
+
+  it('finds two changes ten days apart', () => {
+    const first = Date.UTC(2027, 4, 5, 3)
+    const second = Date.UTC(2027, 4, 15, 3)
+    const offsetAt = (t: number): number => (t >= first && t < second ? 0 : 1) * MS_PER_HOUR
+    withSyntheticZone('Test/Ten_Day_Winter', offsetAt, () => {
+      expect(year('Test/Ten_Day_Winter')).toEqual([
+        '2027-01-01T00:00:00.000Z: 1',
+        '2027-05-05T03:00:00.000Z: 0',
+        '2027-05-15T03:00:00.000Z: 1',
+      ])
+    })
   })
 })
 
@@ -1693,5 +1756,136 @@ describe('generateSeriesSeeds — day variants', () => {
       [iso('2026-11-01T05:30:00Z'), iso('2026-11-01T07:00:00Z')],
       [iso('2026-11-02T15:00:00Z'), iso('2026-11-02T16:00:00Z')],
     ])
+  })
+})
+
+// cybond-specs#58: one seed per slot on each matching day, each carrying the
+// number of its slot.
+describe('generateSeriesSeeds: several times a day', () => {
+  // Monday 2026-01-05 to the end of Wednesday 2026-01-07.
+  const window: GenerationWindow = {
+    from: new Date('2026-01-05T00:00:00.000Z'),
+    to: new Date('2026-01-08T00:00:00.000Z'),
+  }
+  const evening = { slot: 2, startMinutes: 1080, durationMin: 30, title: 'Evening gym' }
+  const day = 5
+  const at = (d: number, time: string): string => `2026-01-0${d}T${time}:00.000Z`
+  const brief = (series: GenerationSeries, args = {}): (readonly [string, number])[] =>
+    generateSeriesSeeds({ series, window, ...args }).map((seed) => [
+      seed.startAt.toISOString(),
+      seed.seriesSlot,
+    ])
+
+  it('stamps slot 0 on the series own time', () => {
+    expect(brief(makeSeries())).toEqual([
+      [at(5, '10:00'), 0],
+      [at(6, '10:00'), 0],
+      [at(7, '10:00'), 0],
+    ])
+  })
+
+  it('makes every slot of a day in time order, with its own length and title', () => {
+    const slots = [evening, { slot: 1, startMinutes: 420, durationMin: 20 }]
+    const seeds = generateSeriesSeeds({ series: makeSeries({ slots }), window }).slice(0, 3)
+    expect(
+      seeds.map((seed) => [seed.title, seed.startAt.toISOString(), seed.endAt.toISOString()]),
+    ).toEqual([
+      ['Gym', at(day, '07:00'), at(day, '07:20')],
+      ['Gym', at(day, '10:00'), at(day, '11:00')],
+      ['Evening gym', at(day, '18:00'), at(day, '18:30')],
+    ])
+    expect(seeds.map((seed) => seed.seriesSlot)).toEqual([1, 0, 2])
+  })
+
+  it('makes a slot only on its own weekdays, read through the variant of that slot', () => {
+    const series = makeSeries({
+      slots: [{ ...evening, weekdays: [2] }],
+      dayVariants: [
+        { weekday: 2, title: 'Short', durationMin: 15 },
+        { weekday: 2, slot: 2, startMinutes: 1200, description: 'Late', details: [] },
+      ],
+    })
+    const seeds = generateSeriesSeeds({ series, window })
+    expect(
+      seeds.map((s) => [s.title, s.description, s.startAt.toISOString(), s.endAt.toISOString()]),
+    ).toEqual([
+      ['Gym', null, at(5, '10:00'), at(5, '11:00')],
+      ['Short', null, at(6, '10:00'), at(6, '10:15')],
+      ['Evening gym', 'Late', at(6, '20:00'), at(6, '20:30')],
+      ['Gym', null, at(7, '10:00'), at(7, '11:00')],
+    ])
+  })
+
+  it('lets a kept occurrence hold only its own slot of the day', () => {
+    const series = makeSeries({ slots: [evening] })
+    const kept = (slot: number | null, time: string): object => ({
+      keptSlotStarts: [{ startAt: new Date(at(5, time)), slot }],
+    })
+    // Moved to 14:00 and fixed there: the morning is held, the evening is not.
+    expect(brief(series, kept(0, '14:00')).slice(0, 2)).toEqual([
+      [at(5, '18:00'), 2],
+      [at(6, '10:00'), 0],
+    ])
+    expect(brief(series, kept(2, '14:00')).slice(0, 2)).toEqual([
+      [at(5, '10:00'), 0],
+      [at(6, '10:00'), 0],
+    ])
+    // From a slot that was removed: it holds none of today's.
+    expect(brief(series, kept(1, '14:00')).slice(0, 2)).toEqual([
+      [at(5, '10:00'), 0],
+      [at(5, '18:00'), 2],
+    ])
+  })
+
+  it('reads a kept occurrence of a merged series as the nearest slot of its day', () => {
+    const series = makeSeries({ slots: [evening] })
+    const kept = (time: string): object => ({
+      keptSlotStarts: [{ startAt: new Date(at(5, time)), slot: null }],
+    })
+    expect(brief(series, kept('17:00'))[0]).toEqual([at(5, '10:00'), 0])
+    expect(brief(series, kept('11:00'))[0]).toEqual([at(5, '18:00'), 2])
+    // With one slot a day it holds the day, wherever it stands.
+    expect(brief(makeSeries(), kept('23:00'))[0]).toEqual([at(6, '10:00'), 0])
+  })
+
+  it.each([
+    { name: 'every day', rule: {} },
+    {
+      name: 'a weekday at a time of its own',
+      rule: { dayVariants: [{ weekday: 2, startMinutes: 1200 }] },
+    },
+    { name: 'no zone', rule: { timeZone: null } },
+  ])('one time a day, $name: a kept occurrence of any hour holds its whole day', ({ rule }) => {
+    const series = makeSeries(rule)
+    for (const time of ['00:00', '09:59', '14:00', '23:59']) {
+      const startAt = new Date(at(6, time))
+      const wholeDay = brief(series, { keptStartAts: [startAt] })
+      expect(wholeDay).toHaveLength(2)
+      expect(brief(series, { keptSlotStarts: [{ startAt, slot: 0 }] })).toEqual(wholeDay)
+      expect(brief(series, { keptSlotStarts: [{ startAt, slot: null }] })).toEqual(wholeDay)
+    }
+  })
+
+  it('makes one slot alone, on one weekday or on all, when the edit names it', () => {
+    const series = makeSeries({ slots: [evening] })
+    expect(brief(series, { onlySlots: [2] })).toEqual([
+      [at(5, '18:00'), 2],
+      [at(6, '18:00'), 2],
+      [at(7, '18:00'), 2],
+    ])
+    expect(brief(series, { onlyWeekday: 2, onlySlots: [0] })).toEqual([[at(6, '10:00'), 0]])
+  })
+
+  it('makes one occurrence where a spring-forward gap puts two slots on one instant', () => {
+    const series = makeSeries({
+      timeZone: NY,
+      startMinutes: 120,
+      slots: [{ slot: 1, startMinutes: 150, durationMin: 30 }],
+    })
+    const gap: GenerationWindow = {
+      from: new Date('2026-03-08T05:00:00.000Z'),
+      to: new Date('2026-03-09T04:00:00.000Z'),
+    }
+    expect(generateSeriesSeeds({ series, window: gap }).map((seed) => seed.seriesSlot)).toEqual([0])
   })
 })

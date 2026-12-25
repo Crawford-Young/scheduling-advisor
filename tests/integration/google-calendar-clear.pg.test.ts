@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Clearing a Google calendar connection on a real Postgres (#193,
-// docs/agents/auth-and-google.md): a revoked grant (`invalid_grant`) or
-// undecryptable stored tokens clear the row, but only while it still holds the
-// refresh token the request read. A reconnect that lands between that read and
-// the clear's UPDATE (`justBefore`) must keep its fresh tokens. Only Google is
-// mocked; the read, the clear and its WHERE all run against Postgres.
+// A Google calendar grant that stops working, on a real Postgres (#193,
+// cybond-specs#63, docs/agents/auth-and-google.md): a revoked grant
+// (`invalid_grant`) or undecryptable stored tokens turn the connection into
+// `reconnect_needed`, but only while it still holds the refresh token the
+// request read. A reconnect that lands between that read and the UPDATE
+// (`justBefore`) must keep its fresh tokens. Only Google is mocked; the read,
+// the write and its WHERE all run against Postgres.
 
 vi.mock('server-only', () => ({}))
 const google = vi.hoisted(() => ({ insert: vi.fn() }))
@@ -22,10 +23,11 @@ vi.mock('googleapis', () => {
 })
 
 import { createCipheriv } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { accounts, users } from '@/db/schema'
-import { encryptToken } from '@/lib/token-crypto'
+import { connections, users } from '@/db/schema'
+import { decryptToken, encryptToken } from '@/lib/token-crypto'
+import { saveConnection } from '@/server/connections/store'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 import { googleCalendarService } from '@/server/services/impl/google-calendar'
 import { resetDatabase } from '../e2e/support/database'
@@ -34,10 +36,9 @@ import { justBefore, restoreFetch } from './support/race'
 const OWNER = '93000000-0000-4000-8000-000000000193'
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const CONNECTED_SCOPE = `openid email profile ${OWNED}`
-const IDENTITY_SCOPE = 'openid email profile'
-const STALE_EXPIRY = 1_700_000_000
-const FRESH_EXPIRY = 1_900_000_000
-const CLEAR_UPDATE = 'update "accounts"'
+const STALE_EXPIRY = new Date('2023-11-14T22:13:20Z')
+const FRESH_EXPIRY = new Date('2030-03-17T17:46:40Z')
+const MARK_UPDATE = 'update "connections"'
 const GCM_IV_BYTES = 12
 const OTHER_KEY = Buffer.alloc(32, 9)
 const INPUT = {
@@ -55,49 +56,67 @@ function encryptUnderOtherKey(plain: string): string {
   return `v1:${iv.toString('base64')}:${tag}:${data.toString('base64')}`
 }
 
-interface StoredTokens {
-  readonly access_token: string | null
-  readonly refresh_token: string | null
-}
-
-const ownerGoogle = and(eq(accounts.userId, OWNER), eq(accounts.provider, 'google'))
-
-async function storeTokens(tokens: StoredTokens, scope: string, expiresAt: number) {
+async function storeStale(accessToken: string, refreshToken: string): Promise<void> {
+  const stale = { accessToken, refreshToken, expiresAt: STALE_EXPIRY, status: 'active' as const }
   await db
-    .update(accounts)
-    .set({ ...tokens, scope, expires_at: expiresAt })
-    .where(ownerGoogle)
+    .insert(connections)
+    .values({
+      userId: OWNER,
+      provider: 'google',
+      providerAccountId: 'google-193',
+      scopes: CONNECTED_SCOPE,
+      ...stale,
+    })
+    .onConflictDoUpdate({ target: [connections.userId, connections.provider], set: stale })
 }
 
 async function readRow() {
-  const [row] = await db
-    .select({
-      access_token: accounts.access_token,
-      refresh_token: accounts.refresh_token,
-      expires_at: accounts.expires_at,
-      scope: accounts.scope,
-    })
-    .from(accounts)
-    .where(ownerGoogle)
-  return row!
+  const rows = await db.select().from(connections).where(eq(connections.userId, OWNER))
+  expect(rows).toHaveLength(1)
+  const { accessToken, refreshToken, expiresAt, scopes, status } = rows[0]!
+  return {
+    accessToken: accessToken && decryptToken(accessToken),
+    refreshToken: refreshToken && decryptToken(refreshToken),
+    expiresAt,
+    scopes,
+    status,
+  }
 }
 
-/** The connect flow's rewrite (`prompt=consent`): both tokens fresh, calendar scope back. */
-const fresh: StoredTokens = {
-  access_token: encryptToken('fresh-access'),
-  refresh_token: encryptToken('fresh-refresh'),
+const reconnect = () =>
+  saveConnection({
+    userId: OWNER,
+    provider: 'google',
+    providerAccountId: 'google-193',
+    accessToken: 'fresh-access',
+    refreshToken: 'fresh-refresh',
+    expiresAt: FRESH_EXPIRY,
+    scopes: CONNECTED_SCOPE,
+  })
+const RECONNECTED = {
+  accessToken: 'fresh-access',
+  refreshToken: 'fresh-refresh',
+  expiresAt: FRESH_EXPIRY,
+  scopes: CONNECTED_SCOPE,
+  status: 'active',
 }
-const reconnect = () => storeTokens(fresh, CONNECTED_SCOPE, FRESH_EXPIRY)
+const RECONNECT_NEEDED = {
+  accessToken: null,
+  refreshToken: null,
+  expiresAt: null,
+  scopes: CONNECTED_SCOPE,
+  status: 'reconnect_needed',
+}
+
+async function expectNotConnected(): Promise<void> {
+  await expect(googleCalendarService.createEvent(OWNER, INPUT)).rejects.toBeInstanceOf(
+    CalendarNotConnectedError,
+  )
+}
 
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values({ id: OWNER, email: 'pg-google-clear@example.test' })
-  await db.insert(accounts).values({
-    userId: OWNER,
-    type: 'oidc',
-    provider: 'google',
-    providerAccountId: 'google-193',
-  })
 })
 
 beforeEach(() => {
@@ -108,90 +127,40 @@ afterEach(() => {
   restoreFetch()
 })
 
-describe('clearing on a revoked grant (invalid_grant)', () => {
+describe('a revoked grant (invalid_grant)', () => {
   beforeEach(async () => {
-    await storeTokens(
-      { access_token: encryptToken('stale-access'), refresh_token: encryptToken('stale-refresh') },
-      CONNECTED_SCOPE,
-      STALE_EXPIRY,
-    )
+    await storeStale(encryptToken('stale-access'), encryptToken('stale-refresh'))
     google.insert.mockRejectedValue({ response: { data: { error: 'invalid_grant' } } })
   })
 
-  it('clears the tokens and the calendar scope when nothing changed the row', async () => {
-    await expect(googleCalendarService.createEvent(OWNER, INPUT)).rejects.toBeInstanceOf(
-      CalendarNotConnectedError,
-    )
-    expect(await readRow()).toEqual({
-      access_token: null,
-      refresh_token: null,
-      expires_at: null,
-      scope: IDENTITY_SCOPE,
-    })
+  it('drops the tokens and asks for a reconnect when nothing changed the row', async () => {
+    await expectNotConnected()
+    expect(await readRow()).toEqual(RECONNECT_NEEDED)
   })
 
-  it('leaves a reconnect that lands just before the clear untouched', async () => {
-    const ran = justBefore(CLEAR_UPDATE, reconnect)
-    await expect(googleCalendarService.createEvent(OWNER, INPUT)).rejects.toBeInstanceOf(
-      CalendarNotConnectedError,
-    )
+  it('leaves a reconnect that lands just before the write untouched', async () => {
+    const ran = justBefore(MARK_UPDATE, reconnect)
+    await expectNotConnected()
     expect(ran()).toBe(true)
-    expect(await readRow()).toEqual({ ...fresh, expires_at: FRESH_EXPIRY, scope: CONNECTED_SCOPE })
+    expect(await readRow()).toEqual(RECONNECTED)
   })
 })
 
-describe('clearing undecryptable tokens (a rotated TOKEN_ENC_KEY)', () => {
-  it.each([
-    [
-      'refresh token',
-      { access_token: encryptToken('stale-access'), refresh_token: encryptUnderOtherKey('rt') },
-    ],
-    [
-      'access token, with no refresh token',
-      { access_token: encryptUnderOtherKey('at'), refresh_token: null },
-    ],
-  ])(
-    'leaves a reconnect over an undecryptable %s untouched',
-    async (_case, stale: StoredTokens) => {
-      await storeTokens(stale, CONNECTED_SCOPE, STALE_EXPIRY)
-      const ran = justBefore(CLEAR_UPDATE, reconnect)
-      await expect(googleCalendarService.createEvent(OWNER, INPUT)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      expect(ran()).toBe(true)
-      expect(google.insert).not.toHaveBeenCalled()
-      expect(await readRow()).toEqual({
-        ...fresh,
-        expires_at: FRESH_EXPIRY,
-        scope: CONNECTED_SCOPE,
-      })
-    },
-  )
+describe('tokens that cannot be read (a rotated TOKEN_ENC_KEY)', () => {
+  const readStored = () => db.select().from(connections).where(eq(connections.userId, OWNER))
 
-  it.each([
-    [
-      'refresh token',
-      { access_token: encryptToken('stale-access'), refresh_token: encryptUnderOtherKey('rt') },
-    ],
-    // The `is null` compare: a row with no refresh token must still clear.
-    [
-      'access token, with no refresh token',
-      { access_token: encryptUnderOtherKey('at'), refresh_token: null },
-    ],
-  ])(
-    'clears an undecryptable %s when nothing changed the row',
-    async (_case, stale: StoredTokens) => {
-      await storeTokens(stale, CONNECTED_SCOPE, STALE_EXPIRY)
-      await expect(googleCalendarService.createEvent(OWNER, INPUT)).rejects.toBeInstanceOf(
-        CalendarNotConnectedError,
-      )
-      expect(google.insert).not.toHaveBeenCalled()
-      expect(await readRow()).toEqual({
-        access_token: null,
-        refresh_token: null,
-        expires_at: null,
-        scope: IDENTITY_SCOPE,
-      })
-    },
-  )
+  it('asks for a reconnect over the refresh token, and leaves the row as it was', async () => {
+    await storeStale(encryptToken('stale-access'), encryptUnderOtherKey('rt'))
+    const before = await readStored()
+    await expectNotConnected()
+    expect(google.insert).not.toHaveBeenCalled()
+    expect(await readStored()).toEqual(before)
+  })
+
+  it('goes on without the access token, which the refresh token replaces', async () => {
+    await storeStale(encryptUnderOtherKey('at'), encryptToken('stale-refresh'))
+    google.insert.mockResolvedValue({ data: { id: 'g1' } })
+    await googleCalendarService.createEvent(OWNER, INPUT)
+    expect(google.insert).toHaveBeenCalledOnce()
+  })
 })

@@ -52,6 +52,13 @@ export function isHttpsUrl(value: string): boolean {
 
 const blockIdSchema = boundedText(MAX_BLOCK_ID_LENGTH)
 
+/**
+ * The ids of the blocks whose Shared the person changed in the form that sends
+ * the list: the server keeps the stored flag of every other one
+ * (`keepStoredShared`). Never stored.
+ */
+export const sharedChangedSchema = z.array(blockIdSchema).max(MAX_DETAIL_BLOCKS)
+
 // Per-detail visibility (cybond-specs#8): whether a viewer who sees the event
 // in full also sees this block. A block stored before the flag existed has no
 // key and reads as not shared, so no stored list is invalidated.
@@ -98,6 +105,9 @@ const exerciseBlockSchema = z.strictObject({
   kind: z.literal('exercise'),
   plan: sessionPlanSchema,
   shared: sharedSchema,
+  // Set by the server alone: this session's plan was saved on it, apart from its
+  // series. Who sets and clears it: docs/agents/series-and-habits.md.
+  ownPlan: z.literal(true).optional(),
 })
 
 export const detailBlockSchema = z.discriminatedUnion('kind', [
@@ -194,6 +204,16 @@ export function parseStoredDetails(value: unknown, source: 'event' | 'series'): 
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The Shared of each block in a stored `details` value, also in one `parseStoredDetails` cannot read. */
+export function storedBlockShares(value: unknown): Pick<DetailBlock, 'id' | 'shared'>[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((block: unknown) =>
+    isRecord(block) && typeof block.id === 'string'
+      ? [{ id: block.id, shared: block.shared === true }]
+      : [],
+  )
 }
 
 /**

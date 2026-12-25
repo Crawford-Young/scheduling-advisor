@@ -44,7 +44,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { SERIES_PARTLY_DELETED, SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
 import { deleteEventFor } from '@/server/core/events'
 import { checkedActor, type McpActor } from '@/server/mcp/actor'
@@ -125,10 +125,10 @@ function readsOfAFreeSeries({ sql }: Call): unknown[][] | undefined {
     return [[false, 'weekly', [2], null, null, null, null, []]]
   }
   if (sql.startsWith('select "series_id", "start_at"')) {
-    return [[SERIES, '2027-01-05 10:00:00+00', '2027-01-05 11:00:00+00', false, false]]
+    return [[SERIES, '2027-01-05 10:00:00+00', '2027-01-05 11:00:00+00', false, false, 0]]
   }
   if (sql.startsWith('select "freq"')) {
-    return [['weekly', [2], null, null, null, null, 600, 60, 'UTC', null, []]]
+    return [['weekly', [2], null, null, null, null, 600, 60, 'UTC', null, [], []]]
   }
   return undefined
 }
@@ -159,10 +159,10 @@ function checkInReads(
   return ({ sql }: Call): unknown[][] => {
     if (
       sql.startsWith(
-        'select "id", "series_id", "start_at", "end_at", "fixed", "tracked", "status" from "events"',
+        'select "id", "start_at", "end_at", "fixed", "tracked", "status" from "events"',
       )
     ) {
-      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt, fixed, tracked, 'completed']]
+      return [[FIXED_OCCURRENCE, startAt, endAt, fixed, tracked, 'completed']]
     }
     if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[ttlDays]]
     if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
@@ -226,6 +226,10 @@ describe('a check-in on a fixed occurrence does not switch the fixed rule off', 
 })
 
 describe('each series write carries the rule itself (a row fixed after the read)', () => {
+  /** An edit's commit point answers a row: the series still stands, as read. */
+  const COMMIT_POINT = 'select 1 / ('
+  const STANDS = [[1]]
+
   /** Nothing was fixed when the tool looked, and every write statement then touches no row. */
   function fixedAfterTheRead(call: Call): unknown[][] {
     const read = readsOfAFreeSeries(call)
@@ -233,6 +237,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     // The series row is still there (its lock takes it) and was not merged
     // away, so a delete that removed nothing was refused.
     if (call.sql.startsWith('select "merged_into_id" from "event_series"')) return [[null]]
+    if (call.sql.startsWith(COMMIT_POINT)) return STANDS
     return call.sql.startsWith('select "id" from "event_series"') ? [[SERIES]] : []
   }
 
@@ -269,7 +274,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     ' and "event_series"."nth_weekday" is null and "event_series"."month" is null',
     ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?',
     ' and "event_series"."time_zone" = ? and "event_series"."until" is null',
-    ' and "event_series"."day_variants" = ?)',
+    ' and "event_series"."day_variants" = ? and "event_series"."slots" = ?)',
   ].join('')
   /** The series write as MCP sends it: unfixed, no fixed occurrence, the rule as read. */
   const GUARDED_SERIES_WRITE = `update "event_series" set "title" = ?, "updated_at" = ${SERIES_STAMP_SQL} where ((("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) and ${RULE_AS_READ}) returning "id"`
@@ -280,6 +285,10 @@ describe('each series write carries the rule itself (a row fixed after the read)
    * the read makes that comparison unknown, which counts as changed (#921).
    */
   const GUARDED_COMMIT_POINT = `select 1 / (coalesce("event_series".xmin = pg_current_xact_id()::xid or ${RULE_AS_READ}, false))::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
+
+  /** The sharing of a session that took a new title (docs/agents/series-and-habits.md), and the time of the write. */
+  const TITLES_TIGHTENED =
+    /^update "events" set "visibility" = (?:(?!"(?:title|start_at|end_at|fixed|status)" = ).)*, "updated_at" = \? from \(select /
 
   it('edit: both UPDATEs refuse when any occurrence or the series row is fixed', async () => {
     proxy.respond = fixedAfterTheRead
@@ -295,14 +304,27 @@ describe('each series write carries the rule itself (a row fixed after the read)
     expect(statements('update')).toEqual([
       GUARDED_SERIES_WRITE,
       `update "events" set "title" = ?, "updated_at" = ? where (${EDIT_TARGETS} and "events"."fixed" = ? and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
+      // Only makes a session stricter whose title or day this batch changed: with
+      // both refused, none. It writes no title and no time.
+      expect.stringMatching(TITLES_TIGHTENED),
     ])
   })
 
-  it('edit: the series row’s UPDATE carries the rule, and a refusal there is said', async () => {
+  /** One of `rows` written by this transaction. */
+  const written = (rows: string): string =>
+    `exists (select "id" from "events" where (${rows} and "events".xmin = pg_current_xact_id()::xid))`
+  /** The series row and a target written with no row fixed, or no row at all: else 1 / 0. */
+  const ANSWERED_ALIKE = `select 1 / (case when "event_series".xmin = pg_current_xact_id()::xid then ${written(EDIT_TARGETS)} and ${NO_FIXED_OCCURRENCE_IN_EDIT} else not ${written('"events"."user_id" = ?')} end)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
+
+  it('edit: a row unfixed between the two UPDATEs fails the batch, and nothing is written', async () => {
     proxy.respond = (call) => {
       const read = readsOfAFreeSeries(call)
       if (read !== undefined) return read
       // The series row's condition refused; a statement later the occurrences' wrote.
+      if (call.sql.startsWith('select 1 / (case when')) {
+        throw Object.assign(new Error('division by zero'), { code: '22012' })
+      }
+      if (call.sql.startsWith(COMMIT_POINT)) return STANDS
       return call.sql.startsWith('update "events"') ? [[NAMED]] : []
     }
 
@@ -312,9 +334,9 @@ describe('each series write carries the rule itself (a row fixed after the read)
       title: 'Renamed',
     })
 
-    expect(answer).toEqual({ outcome: 'error', message: SERIES_UPDATE_ERROR })
+    expect(answer).toEqual({ outcome: 'error', message: WRITE_FAILED })
     expect(statements('update "event_series"')).toEqual([GUARDED_SERIES_WRITE])
-    expect(statements('select 1')).toEqual([GUARDED_COMMIT_POINT])
+    expect(statements('select 1')).toEqual([GUARDED_COMMIT_POINT, ANSWERED_ALIKE])
   })
 })
 
@@ -566,10 +588,10 @@ describe('a didnt from a grant without cybond.write does not replace a saved did
   /** A pending event that ended yesterday, with the saved whole-event answer the read finds. */
   function pendingEvent(saved: unknown[] | null) {
     return ({ sql }: Call): unknown[][] => {
-      if (sql.startsWith('select "id", "series_id", "start_at", "end_at", "fixed", "tracked"')) {
+      if (sql.startsWith('select "id", "start_at", "end_at", "fixed", "tracked"')) {
         const start = fromNow(-MS_PER_DAY)
         const end = fromNow(-MS_PER_DAY + MS_PER_HOUR)
-        return [[PENDING_EVENT, null, start, end, false, false, 'pending']]
+        return [[PENDING_EVENT, start, end, false, false, 'pending']]
       }
       if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[null]]
       if (sql.startsWith('select "results" from "check_ins"'))
@@ -640,10 +662,10 @@ describe('a check-in from a grant without cybond.write does not change a goal’
   /** A pending event that ended yesterday; `written` is what the status UPDATE answers. */
   function doneEvent(written: boolean, named: boolean) {
     return ({ sql }: Call): unknown[][] => {
-      if (sql.startsWith('select "id", "series_id", "start_at", "end_at", "fixed", "tracked"')) {
+      if (sql.startsWith('select "id", "start_at", "end_at", "fixed", "tracked"')) {
         const start = fromNow(-MS_PER_DAY)
         const end = fromNow(-MS_PER_DAY + MS_PER_HOUR)
-        return [[DONE_EVENT, null, start, end, false, false, 'pending']]
+        return [[DONE_EVENT, start, end, false, false, 'pending']]
       }
       if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[null]]
       if (sql.startsWith('select "done_event_id" from "goals"')) return named ? [[DONE_EVENT]] : []

@@ -16,6 +16,7 @@ import {
   parseJournal,
   partialApplyRange,
   pendingMigrations,
+  rowsToEncryptLine,
   summaryMarkdown,
   unrecordedMigrations,
   validateAppliedRows,
@@ -534,6 +535,15 @@ describe('summaryMarkdown', () => {
     expect(md).toContain('Pending (2):')
     expect(md).toContain('- `0001_second`\n- `0002_third`')
     expect(md).not.toContain('Applied now')
+  })
+
+  it.each([
+    [0, 'Rows for scripts/encrypt-account-tokens.mjs to update: 0'],
+    [null, 'Rows for scripts/encrypt-account-tokens.mjs to update: unknown'],
+  ])('reports the rows still to encrypt when it was asked for them: %s', (count, line) => {
+    expect(rowsToEncryptLine(count)).toBe(line)
+    expect(summaryMarkdown({ ...base, apply: false, rowsToEncrypt: count })).toContain(line)
+    expect(summaryMarkdown({ ...base, apply: false })).not.toContain('to update')
   })
 
   it('says so when nothing is pending', () => {

@@ -3,14 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/env', () => ({ env: { NEXT_PUBLIC_APP_URL: 'https://app.example.test' } }))
 
-import { newConnectTicket } from './connect-cookie'
+import { newConnectTicket } from '@/server/connections/connect-cookie'
 import { connectRefusalOf, connectUrl, exchangeCode, refreshTokens } from './oauth'
 
 const NOW = new Date('2027-03-01T12:00:00.000Z')
 const NOW_SECONDS = NOW.getTime() / 1000
 const TID = '11111111-2222-4333-8444-555555555555'
 const credentials = { clientId: 'client', clientSecret: 'client-secret' }
-const ticket = newConnectTicket('user-1', NOW_SECONDS)
+const ticket = newConnectTicket({
+  userId: 'user-1',
+  returnTo: '/settings',
+  nowSeconds: NOW_SECONDS,
+})
 const exchange = { credentials, code: 'the-code', ticket, now: NOW }
 const refresh = { credentials, refreshToken: 'old-refresh', now: NOW }
 const fetchMock = vi.fn<typeof fetch>()

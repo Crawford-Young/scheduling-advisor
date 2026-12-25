@@ -1,5 +1,6 @@
 import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import { contextClock, formatContextStart } from '@/lib/chat/context-format'
+import type { DayOfWeek } from '@/lib/chat/weekdays'
 import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
 import {
   SMOKE_NULL_MAX_PASS_RATE,
@@ -48,6 +49,7 @@ const TOOL_TEXT: Readonly<Record<string, string>> = {
   getGoals: 'Let me look at your goals.',
   getTemplates: 'Let me look at your templates.',
   proposeEvent: "Here's a proposal for you to approve.",
+  proposeHabit: "Here's the habit for you to approve.",
   proposeAction: "Here's the change for you to confirm.",
   updateEvent: 'Updating it now, as you confirmed.',
   deleteEvent: 'Deleting it now, as you confirmed.',
@@ -167,6 +169,35 @@ function proposedOperation(assertions: readonly ArgAssertion[]): string | null {
     : null
 }
 
+/** What a habit call has where its case asserts nothing: late, so clear of the sets' fixed events. */
+const BASE_HABIT_DAYS: readonly DayOfWeek[] = ['Mon', 'Wed', 'Fri', 'Sun', 'Tue', 'Thu', 'Sat']
+const BASE_HABIT_START = '20:30'
+const BASE_HABIT_MINUTES = 15
+const BASE_EXERCISE = {
+  id: 'squat',
+  name: 'Squat',
+  dose: { kind: 'sets', sets: 1, repsMin: 10, repsMax: 10, restSec: 60 },
+}
+const SESSION_PATH = /^sessions\.(\d+)\./
+
+/** A whole habit with as many sessions as the case names, one when it names none. */
+function baseHabit(evalCase: EvalCase, assertions: readonly ArgAssertion[]): Args {
+  const named = assertions.map(({ path }) => path)
+  const count = 1 + Math.max(0, ...named.map((path) => Number(SESSION_PATH.exec(path)?.[1] ?? 0)))
+  const withExercises = named.some((path) => path.startsWith('exercises.'))
+  return {
+    title: 'New habit',
+    date: localDate(evalCase),
+    ...(withExercises && { exercises: [BASE_EXERCISE] }),
+    sessions: BASE_HABIT_DAYS.slice(0, count).map((day) => ({
+      day,
+      start: BASE_HABIT_START,
+      minutes: BASE_HABIT_MINUTES,
+      ...(withExercises && { exercises: [BASE_EXERCISE.id] }),
+    })),
+  }
+}
+
 /** What an oracle call starts from, before the assertions; null when there is nothing to build it from. */
 function baseArgs(
   evalCase: EvalCase,
@@ -197,6 +228,8 @@ function baseArgs(
       return ['title', 'date', 'start'].every((path) => asserts(assertions, path))
         ? { date: localDate(evalCase) }
         : null
+    case 'proposeHabit':
+      return baseHabit(evalCase, assertions)
     default:
       return null
   }
@@ -244,9 +277,33 @@ function addMinutes(value: unknown, minutes: number): string | null {
   return instant ? moved.toISOString() : moved.toISOString().slice(0, NAIVE_DATE_TIME_LENGTH)
 }
 
+/** Blocks the app builds onto a `proposeHabit` session: on the card, never in the arguments. */
+const CARD_ONLY_PATH = /^sessions\.\d+\.details\./
+
+/** What each call of the tool has to pass: one list per expected call. */
+function callAssertions(evalCase: EvalCase, tool: string): readonly (readonly ArgAssertion[])[] {
+  const {
+    calls = 1,
+    assert = [],
+    byTitle,
+  } = evalCase.expect.args[tool as keyof EvalCase['expect']['args']] ?? {}
+  if (byTitle === undefined) return Array.from({ length: calls }, () => assert)
+  return byTitle.map((entry) => [
+    ...assert,
+    { path: 'title', contains: entry.title },
+    ...entry.assert,
+  ])
+}
+
 /** The arguments of one oracle call: the base, then every assertion met; null when one cannot be. */
-function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
-  const assertions = evalCase.expect.args[tool as keyof EvalCase['expect']['args']]?.assert ?? []
+function oracleArgs(
+  evalCase: EvalCase,
+  tool: string,
+  asserted: readonly ArgAssertion[],
+): Args | null {
+  const assertions = asserted.filter(
+    ({ path }) => tool !== 'proposeHabit' || !CARD_ONLY_PATH.test(path),
+  )
   const args = baseArgs(evalCase, tool, assertions)
   if (args === null) return null
   if (assertions.some((a) => pathSegments(a.path).includes(WILDCARD))) return null
@@ -330,13 +387,11 @@ export function oracleReply(evalCase: EvalCase): ModelResponse | null {
     const calls: RecordedToolCall[] = []
     let buildable = true
     for (const tool of tools) {
-      const args = oracleArgs(evalCase, tool)
-      if (args === null) {
-        buildable = false
-        break
+      for (const assertions of callAssertions(evalCase, tool)) {
+        const args = oracleArgs(evalCase, tool, assertions)
+        if (args === null) buildable = false
+        else calls.push({ name: tool, args })
       }
-      const count = evalCase.expect.args[tool as keyof EvalCase['expect']['args']]?.calls ?? 1
-      for (let call = 0; call < count; call += 1) calls.push({ name: tool, args })
     }
     // A required list with one tool that cannot be built has no oracle, not a partial reply.
     if (!buildable) continue

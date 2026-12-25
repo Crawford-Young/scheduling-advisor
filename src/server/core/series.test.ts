@@ -21,10 +21,15 @@ const SERIES_ROW_LOCK = vi.hoisted(() => [{ id: 'locked-series' }])
 const mockSelectFor = vi.hoisted(() => vi.fn())
 /** The rows a select awaited without `limit` answers (a rule edit's upcoming rows, cybond-specs#46). */
 const mockSelectRows = vi.hoisted(() => vi.fn())
+/** The rows a rule edit's sharing check locks in their order, as the subquery it reads them from. */
+const mockSelectOrderBy = vi.hoisted(() =>
+  vi.fn(() => ({ for: () => ({ as: () => ({ changed: 'changed', arrived: 'arrived' }) }) })),
+)
 /** A select's WHERE: limited, locked, or awaited as it stands. */
 const selectWhereResult = vi.hoisted(() => () => ({
   limit: mockSelectLimit,
   for: mockSelectFor,
+  orderBy: mockSelectOrderBy,
   then: (resolve: (rows: unknown) => unknown) => resolve(mockSelectRows()),
 }))
 const mockSelectWhere = vi.hoisted(() => vi.fn())
@@ -48,6 +53,15 @@ const mockPlanSeriesGeneration = vi.hoisted(() => vi.fn())
 // db.batch sends its statements as one transaction; here each one simply settles.
 const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(queries)))
 
+// Edited plans are read and carried in real Postgres
+// (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
+// Answers a refusal when a test sets one, else passes the planned rows through.
+const editedPlans = vi.hoisted(() => ({ refusal: null as object | null }))
+vi.mock('@/server/core/edited-plans', () => ({
+  reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
+  carryEditedPlans: async ({ planned }: { planned: unknown }) =>
+    editedPlans.refusal === null ? { rows: planned, held: [] } : { refusal: editedPlans.refusal },
+}))
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
@@ -64,6 +78,8 @@ const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
 const LINKED = vi.hoisted(() => ({ op: 'linked' }))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
+  importedFixedRows: vi.fn(async () => []),
+  importedAllDaySpans: vi.fn(async () => new Map()),
   linkedStartsAfter: mockLinkedStartsAfter,
   notLinked: () => NOT_LINKED,
   linked: () => LINKED,
@@ -94,11 +110,13 @@ vi.mock('@/db', () => ({
   },
 }))
 
+vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
     userId: 'events.userId',
     seriesId: 'events.seriesId',
+    seriesSlot: 'events.seriesSlot',
     status: 'events.status',
     startAt: 'events.startAt',
     endAt: 'events.endAt',
@@ -123,23 +141,61 @@ vi.mock('@/db/schema', () => ({
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
     mergedIntoId: 'eventSeries.mergedIntoId',
+    title: 'eventSeries.title',
+    description: 'eventSeries.description',
+    location: 'eventSeries.location',
+    color: 'eventSeries.color',
+    visibility: 'eventSeries.visibility',
+    locationVisible: 'eventSeries.locationVisible',
+    descriptionVisible: 'eventSeries.descriptionVisible',
+    tracked: 'eventSeries.tracked',
+    weeklyTarget: 'eventSeries.weeklyTarget',
+    remindMinutesBefore: 'eventSeries.remindMinutesBefore',
+    details: 'eventSeries.details',
+    slots: 'eventSeries.slots',
   },
 }))
 
+vi.mock('@/server/core/series-merge-sharing', () => ({
+  sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+}))
+
+// Its own tests and the SQL suites hold what the two statements say. Here, where
+// a save sends them, each stands for itself in the batch.
+const TITLES_STOOD = vi.hoisted(() => ({ op: 'titlesStood' }))
+const TITLES_TIGHTENED = vi.hoisted(() => ({ op: 'titlesTightened' }))
+const mockTitleSharing = vi.hoisted(() =>
+  vi.fn(() => ({ before: [TITLES_STOOD], after: [TITLES_TIGHTENED] })),
+)
+vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/core/title-sharing')>()),
+  titleSharing: mockTitleSharing,
+}))
+
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: vi.fn((table: object) => table),
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
+  inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
+  max: vi.fn((col: unknown) => ({ op: 'max', col })),
   count: vi.fn(() => ({ op: 'count' })),
-  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
-    op: 'sql',
-    text: strings.join('?'),
-    values,
-  })),
+  // `as` names a column of a subquery; hidden, so a fragment compares by its text and values.
+  sql: Object.assign(
+    vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const fragment = { op: 'sql', text: strings.join('?'), values }
+      return Object.defineProperty(fragment, 'as', { value: () => fragment })
+    }),
+    { raw: (text: string) => ({ op: 'raw', text }) },
+  ),
 }))
 
 import { and, or } from 'drizzle-orm'
@@ -147,7 +203,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { SERIES_MERGED } from '@/lib/refusals'
+import { SERIES_CHANGED, SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { localDayKeys } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
@@ -162,6 +218,7 @@ import {
   rebuildSeriesWeekday,
   updateSeriesFor,
 } from '@/server/core/series'
+import { resolveSharingFor } from '@/server/sharing-defaults'
 
 const USER_B = 'user-b'
 const SERIES_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -228,6 +285,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     description: null,
     location: null,
     dayVariants: [],
+    slots: [],
     color: null,
     visibility: 'private',
     locationVisible: false,
@@ -248,6 +306,16 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     mergedIntoId: null,
     ...overrides,
   }
+}
+
+const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
+/** The title and description of `seriesRow()`, as read: a save's fills rest on them (#898). */
+const TEXT_AS_READ = {
+  op: 'and',
+  args: [
+    { op: 'eq', col: 'eventSeries.title', val: WEEKLY.title },
+    isNull('eventSeries.description'),
+  ],
 }
 
 beforeEach(() => {
@@ -389,6 +457,27 @@ describe('createDaySeriesFor', () => {
       generatedThrough: until,
       startsAt: new Date('2026-01-05T14:00:00.000Z'),
     })
+  })
+
+  it('resolves the sharing it is given and plans the row and its events with it', async () => {
+    vi.mocked(resolveSharingFor).mockImplementationOnce(async (_userId, input) => ({
+      visibility: input.visibility ?? 'private',
+      locationVisible: input.locationVisible ?? false,
+      descriptionVisible: input.descriptionVisible ?? false,
+    }))
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    const sharing = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+
+    await createDaySeriesFor(USER_B, { ...DAY_SERIES, ...sharing })
+
+    expect(resolveSharingFor).toHaveBeenLastCalledWith(USER_B, expect.objectContaining(sharing))
+    expect(insertedSeries()).toMatchObject(sharing)
+    // The events are generated from this row.
+    expect(mockPlanSeriesGeneration).toHaveBeenLastCalledWith(
+      expect.objectContaining(sharing),
+      expect.any(Date),
+      expect.anything(),
+    )
   })
 })
 
@@ -710,10 +799,10 @@ describe('updateSeriesFor', () => {
 
     expect(result).toEqual({ data: updated })
     expect(mockSelectWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
-    // The title fills rows, so the write also holds the rule as read (#922).
+    // The title fills rows, so the write also holds the rule and text as read (#922, #898).
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, {
       op: 'and',
-      args: [SERIES_OWNED_BY_B, expect.objectContaining({ op: 'and' })],
+      args: [SERIES_OWNED_BY_B, expect.objectContaining({ op: 'and' }), TEXT_AS_READ],
     })
     expect(mockAuth).not.toHaveBeenCalled()
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
@@ -803,6 +892,18 @@ describe('updateSeriesFor', () => {
     )
   })
 
+  it('answers the refusal for edited plans and writes nothing (#1152)', async () => {
+    const refusal = { error: 'Would lose plans', editedPlans: [] }
+    editedPlans.refusal = refusal
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+    editedPlans.refusal = null
+
+    expect(result).toEqual(refusal)
+    expect(mockBatch).not.toHaveBeenCalled()
+  })
+
   it('writes the rule, the DELETE and the rebuilt rows in ONE batch, with the plan’s mark (#295)', async () => {
     const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
     mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
@@ -818,9 +919,9 @@ describe('updateSeriesFor', () => {
     )
     expect(mockInsertValues).toHaveBeenCalledWith(rows)
     // The plan's reads come first; then one batch: series row, its commit
-    // point (#851), DELETE, INSERT.
+    // point (#851), the check of the sharing read, DELETE, INSERT.
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
     const order = [
       mockPlanSeriesGeneration,
       mockUpdateReturning,
@@ -837,9 +938,9 @@ describe('updateSeriesFor', () => {
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
-    // Every rule column as read, a NULL one by `is null`; never the sweep's
+    // Every rule column as read, a NULL one by `is null`, then every column the
+    // rebuilt rows are stamped with (#898); never the sweep's
     // `generatedThrough` or `updatedAt` (#446).
-    const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, {
       op: 'and',
       args: [
@@ -858,6 +959,29 @@ describe('updateSeriesFor', () => {
             isNull('eventSeries.timeZone'),
             { op: 'eq', col: 'eventSeries.until', val: new Date('2026-06-01') },
             { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+            { op: 'eq', col: 'eventSeries.slots', val: [] },
+          ],
+        },
+        {
+          op: 'and',
+          args: [
+            TEXT_AS_READ,
+            isNull('eventSeries.location'),
+            isNull('eventSeries.color'),
+            { op: 'eq', col: 'eventSeries.tracked', val: false },
+            isNull('eventSeries.weeklyTarget'),
+            { op: 'eq', col: 'eventSeries.fixed', val: false },
+            isNull('eventSeries.remindMinutesBefore'),
+          ],
+        },
+        // The planned rows take the sharing read with it.
+        {
+          op: 'and',
+          args: [
+            { op: 'eq', col: 'eventSeries.visibility', val: 'private' },
+            { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+            { op: 'eq', col: 'eventSeries.descriptionVisible', val: false },
+            { op: 'eq', col: 'eventSeries.details', val: [] },
           ],
         },
       ],
@@ -877,7 +1001,7 @@ describe('updateSeriesFor', () => {
     })
   })
 
-  it('answers a rule changed since the read as the retry error, logged as such (#851)', async () => {
+  it('answers a rule changed since the read as a changed series, logged as such (#851)', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockBatch.mockRejectedValueOnce(
       new DrizzleQueryError(
@@ -889,7 +1013,7 @@ describe('updateSeriesFor', () => {
 
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
-    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
       'Series rule edit failed',
@@ -968,7 +1092,7 @@ describe('updateSeriesFor', () => {
       ['a fill-only edit', { tracked: true }],
       ['a weekly target edit', { weeklyTarget: 3 }],
       ['a rule edit', { startMinutes: 600 }],
-    ])('still saves %s and keeps the stored title', async (_label, patch) => {
+    ])('still saves %s and leaves the stored title alone', async (_label, patch) => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ title: legacyTitle })])
       const updated = seriesRow({ title: legacyTitle, ...patch })
       mockUpdateReturning.mockResolvedValueOnce([updated])
@@ -976,7 +1100,10 @@ describe('updateSeriesFor', () => {
       const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...patch })
 
       expect(result).toEqual({ data: updated })
-      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: legacyTitle }))
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining(patch))
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.anything() }),
+      )
     })
 
     it('still refuses a sent title past the cap', async () => {
@@ -1014,12 +1141,15 @@ describe('updateSeriesFor', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('refuses a raw offset sent as the new zone', async () => {
-    // Refused by the input parse, before the stored row is read.
-    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: '-0500' })
+  it('keeps the stored zone when one is sent, and rebuilds nothing for it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-    expect(result).toHaveProperty('error')
-    expect(mockUpdate).not.toHaveBeenCalled()
+    const sent = { id: SERIES_ID, title: 'Swim', timeZone: 'Asia/Tokyo' }
+    expect(await updateSeriesFor(USER_B, sent)).toHaveProperty('data')
+
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('timeZone')
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
   // #934: a monthly series stays monthly while its mode switches, so `freq` is
@@ -1114,7 +1244,7 @@ describe('updateSeriesFor', () => {
 // stored yet; generation reads them first (the follow-up), so a create plans a
 // row with none and an edit never writes them.
 describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)', () => {
-  /** The `extract(dow …) = w` condition a weekday-scoped rebuild adds, in the series' zone. */
+  /** The `extract(dow …) = w` condition, in the series' zone. */
   function onWeekday(zone: string, weekday: number): unknown {
     return {
       op: 'sql',
@@ -1124,13 +1254,22 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
   }
   /** A stored mark: a weekday-scoped rebuild stops there. */
   const STORED = new Date('2026-02-01T00:00:00.000Z')
-  /** The `extract(dow …) <> w` condition that leaves a weekday out, in the series' zone (#888). */
-  function offWeekday(zone: string, weekday: number): unknown {
+  /** The edited time's rows (cybond-specs#58): slot 0 on a series with one a day. */
+  const OF_BASE_SLOT = { op: 'inArray', col: 'events.seriesSlot', val: [0] }
+  /** What a weekday-scoped rebuild adds to its DELETE: the edited times of that weekday. */
+  function scopedTo(zone: string, weekday: number): unknown {
+    return { op: 'and', args: [onWeekday(zone, weekday), OF_BASE_SLOT] }
+  }
+  /** What a weekday's fill adds: one time of that weekday. */
+  function atBaseSlot(zone: string, weekday: number): unknown {
     return {
-      op: 'sql',
-      text: expect.stringMatching(/extract\(dow from.*<>/),
-      values: ['events.startAt', zone, weekday],
+      op: 'and',
+      args: [onWeekday(zone, weekday), { op: 'eq', col: 'events.seriesSlot', val: 0 }],
     }
+  }
+  /** The condition that leaves one time of a weekday out, in the series' zone (#888). */
+  function offWeekday(zone: string, weekday: number): unknown {
+    return { op: 'not', condition: atBaseSlot(zone, weekday) }
   }
 
   it('a create plans and stores the variants it validates, with no merge target', async () => {
@@ -1230,6 +1369,29 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the stored details of a weekday sent with keepDetails, never the key itself', async () => {
+    const details = [{ id: 'n1', kind: 'note', text: 'Chalk', shared: false }]
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs', details }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [
+        { weekday: 1, title: 'Hills', details: [], keepDetails: true },
+        { weekday: 3, title: 'Arms', keepDetails: true },
+      ],
+    })
+
+    expect(result).toHaveProperty('data')
+    const set = mockUpdateSet.mock.calls[0]![0] as { readonly dayVariants: unknown }
+    expect(set.dayVariants).toStrictEqual([
+      { weekday: 1, title: 'Hills', details },
+      { weekday: 3, title: 'Arms' },
+    ])
+  })
+
   it('one weekday’s new time rebuilds that weekday alone, in the series’ zone', async () => {
     const mark = new Date('2026-02-01T00:00:00.000Z')
     mockSelectLimit.mockResolvedValueOnce([
@@ -1248,7 +1410,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         NOT_FIXED_ITSELF,
         NOT_LINKED,
         NO_CHECK_IN,
-        onWeekday('Europe/Berlin', 1),
+        scopedTo('Europe/Berlin', 1),
       ],
     })
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
@@ -1316,7 +1478,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       expect.objectContaining({ generatedThrough: PLANNED_MARK }),
     )
     expect(mockDeleteWhere).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.arrayContaining([onWeekday('UTC', 5)]) }),
+      expect.objectContaining({ args: expect.arrayContaining([scopedTo('UTC', 5)]) }),
     )
   })
 
@@ -1426,8 +1588,13 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         NOT_LINKED,
         NO_CHECK_IN,
         {
-          op: 'or',
-          args: [onWeekday('UTC', 1), { op: 'gt', col: 'events.startAt', val: until }],
+          op: 'and',
+          args: [
+            {
+              op: 'or',
+              args: [scopedTo('UTC', 1), { op: 'gt', col: 'events.startAt', val: until }],
+            },
+          ],
         },
       ],
     })
@@ -1451,11 +1618,27 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     })
 
     expect(mockDeleteWhere).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.arrayContaining([onWeekday('America/Chicago', 1)]) }),
+      expect.objectContaining({ args: expect.arrayContaining([scopedTo('America/Chicago', 1)]) }),
     )
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('America/Chicago', 1)],
+      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('America/Chicago', 1)],
+    })
+  })
+
+  it('a variant’s title fills the weekday in the series’ own zone, whatever zone is sent', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/Chicago' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [{ weekday: 1, title: 'Arms' }],
+      ...{ timeZone: 'Asia/Tokyo' },
+    })
+
+    expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('America/Chicago', 1)],
     })
   })
 
@@ -1473,6 +1656,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
     const result = await rebuildSeriesWeekday(USER_B, current, {
       weekday: 1,
+      slot: 0,
       dayVariants,
       fill: { title: 'Legs' },
     })
@@ -1481,7 +1665,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Legs', updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 1)],
+      args: [FUTURE_PENDING_OF_B, atBaseSlot('UTC', 1)],
     })
   })
 
@@ -1518,6 +1702,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       startAt: new Date(startAt),
       endAt: endAt === null ? null : new Date(endAt),
       allDay,
+      seriesSlot: 0,
     })
     /** Rows where the stored rule puts them, read in Berlin (UTC+1, UTC+2 from 29 March). */
     const ON_PATTERN = [
@@ -1555,10 +1740,14 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, EDIT)
 
       expect(result).toHaveProperty('data')
-      // The rows the DELETE would remove, on every weekday: kept rows are never read.
+      // The rows the DELETE would remove, on every weekday: kept rows are never read,
+      // nor rows of a time of the day the edit leaves alone (cybond-specs#58).
       expect(mockSelectWhere).toHaveBeenCalledWith({
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
+        args: [
+          { op: 'and', args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN] },
+          OF_BASE_SLOT,
+        ],
       })
       expect(mockDeleteWhere).toHaveBeenCalledWith({
         op: 'and',
@@ -1567,7 +1756,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
           NOT_FIXED_ITSELF,
           NOT_LINKED,
           NO_CHECK_IN,
-          onWeekday('Europe/Berlin', 1),
+          scopedTo('Europe/Berlin', 1),
         ],
       })
       expect(planned().options).toHaveProperty('onlyWeekday', 1)
@@ -1581,27 +1770,31 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       )
     })
 
-    it('a stored mark past the window plans the whole window', async () => {
+    it('a stored mark past the window is planned through, and stays', async () => {
+      const mark = new Date('2027-01-01T00:00:00.000Z')
       mockSelectLimit.mockReset().mockResolvedValueOnce([
         seriesRow({
           timeZone: 'Europe/Berlin',
           dayVariants: STORED_VARIANTS,
-          generatedThrough: new Date('2027-01-01T00:00:00.000Z'),
+          generatedThrough: mark,
         }),
       ])
+      // The generator's mark is its window's end.
+      const windowEnd = new Date(mark.getTime() + 1)
+      mockPlanSeriesGeneration.mockResolvedValueOnce({ rows: [], generatedThrough: windowEnd })
 
       await updateSeriesFor(USER_B, EDIT)
 
-      expect(planned().window).toEqual(FULL_WINDOW)
+      expect(planned().window).toEqual({ from: NOW, to: windowEnd })
       expect(mockUpdateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ generatedThrough: PLANNED_MARK }),
+        expect.objectContaining({ generatedThrough: mark }),
       )
     })
 
     it.each([
       ['an all-day row', SLOT('2026-01-12T08:00:00.000Z', '2026-01-12T08:30:00.000Z', true)],
       ['a row with no end', SLOT('2026-01-12T08:00:00.000Z', null)],
-      ['a row with no start', { startAt: null, endAt: null, allDay: false }],
+      ['a row with no start', { startAt: null, endAt: null, allDay: false, seriesSlot: 0 }],
       [
         'a row moved to a day the rule skips',
         SLOT('2026-01-13T08:00:00.000Z', '2026-01-13T08:30:00.000Z'),
@@ -1632,7 +1825,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: NOW })
         expect(mockUpdateWhere).toHaveBeenLastCalledWith({
           op: 'and',
-          args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
+          args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('Europe/Berlin', 1)],
         })
       },
     )
@@ -1652,6 +1845,17 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       return mockBatch.mock.calls[0]![0] as unknown[]
     }
 
+    /**
+     * The batch holds `writes` occurrence writes, of which one at least gives a
+     * title, between the two statements that go with a new title.
+     */
+    function expectRetitled(writes: number): void {
+      const sent = batched()
+      expect(sent).toHaveLength(writes + 4)
+      expect(sent[2]).toBe(TITLES_STOOD)
+      expect(sent.at(-1)).toBe(TITLES_TIGHTENED)
+    }
+
     it('a title-only variant edit: the series row, then that weekday’s upcoming rows, one batch', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'Europe/Berlin' })])
       mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
@@ -1660,7 +1864,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants })
 
       expect(result).toHaveProperty('data')
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining({ dayVariants }))
       expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
@@ -1670,7 +1874,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('Europe/Berlin', 1)],
       })
       expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
       expect(mockDelete).not.toHaveBeenCalled()
@@ -1694,7 +1898,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 3)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 3)],
       })
     })
 
@@ -1727,10 +1931,10 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         ],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 1)],
       })
       expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
         title: 'Arms',
@@ -1738,7 +1942,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 5)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 5)],
       })
     })
 
@@ -1753,7 +1957,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }],
       })
 
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Legs',
         description: 'Squats',
@@ -1761,7 +1965,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('Europe/Berlin', 1)],
       })
     })
 
@@ -1780,14 +1984,14 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 1 }],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Training',
         updatedAt: expect.any(Date),
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 1)],
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
         op: 'and',
@@ -1821,7 +2025,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training' })
 
       expect(result).toHaveProperty('data')
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(
         1,
@@ -1863,7 +2067,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
       await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training', description: 'Warm up' })
 
-      expect(batched()).toHaveLength(3)
+      expectRetitled(1)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Training',
         description: 'Warm up',
@@ -1884,7 +2088,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
       await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training', description: 'Warm up' })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
         title: 'Training',
         updatedAt: expect.any(Date),
@@ -1913,7 +2117,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 5, title: 'Long' }],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenCalledWith({ title: 'Long', updatedAt: expect.any(Date) })
       expect(mockUpdateSet).toHaveBeenCalledWith({ title: 'Training', updatedAt: expect.any(Date) })
       expect(mockUpdateWhere).toHaveBeenCalledWith({
@@ -1984,7 +2188,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         dayVariants: [{ weekday: 1, title: 'Legs' }],
       })
 
-      expect(batched()).toHaveLength(4)
+      expectRetitled(2)
       expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
       expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
         title: 'Legs',
@@ -2011,7 +2215,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       // A checked-in row the DELETE kept keeps its title too (#903).
       expect(mockUpdateWhere).toHaveBeenLastCalledWith({
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 3)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('UTC', 3)],
       })
     })
 
@@ -2162,6 +2366,15 @@ describe('updateSeriesFor: the "Uses gear" switch (#758)', () => {
     expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('usesGear')
   })
 
+  it('leaves usesGear out of the write when it is already as sent (#898)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ usesGear: true, title: 'Lift' })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Lift', usesGear: true })
+
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('usesGear')
+  })
+
   it('carries usesGear in the series write of a rule change too', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, usesGear: true })])
@@ -2202,7 +2415,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     await ruleEdit()
 
     expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
-    expect(mockImportedSkipSlots).toHaveBeenCalledWith(USER_B)
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith(USER_B, expect.any(Promise))
     expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toEqual({
       skipFixedDays: true,
       skipStartedDay: true,
@@ -2212,28 +2425,19 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     })
   })
 
-  it('keys the skipped slots by their day in the zone they stand in, not the edited one (#518)', async () => {
-    // 03:00 UTC on Mar 4 is 22:00 on Mar 3 in New York, and 12:00 on Mar 4 in Tokyo.
+  it('plans the rebuild, and keys the skipped slots by their day, in the series’ own zone (#518)', async () => {
+    // 03:00 UTC on Mar 4 is 22:00 on Mar 3 in New York.
     const slots = new Set([Date.parse('2026-03-04T03:00:00.000Z')])
     mockImportedSkipSlots.mockResolvedValueOnce(new Map([[SERIES_ID, slots]]))
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
-    const options = mockPlanSeriesGeneration.mock.calls[0]![3]
+    const [series, , , options] = mockPlanSeriesGeneration.mock.calls[0]!
+    expect(series).toMatchObject({ timeZone: 'America/New_York' })
     expect(options.skipLocalDays).toEqual(localDayKeys('America/New_York', slots))
-    expect(options.skipLocalDays).not.toEqual(localDayKeys('Asia/Tokyo', slots))
-  })
-
-  it('plans the rebuild in the edited zone (#518)', async () => {
-    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
-
-    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
-
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ timeZone: 'Asia/Tokyo' }))
-    expect(mockPlanSeriesGeneration.mock.calls[0]![0]).toMatchObject({ timeZone: 'Asia/Tokyo' })
+    expect(options.skipLocalDays).not.toEqual(localDayKeys('UTC', slots))
   })
 
   it('plans with the instants of the linked events its DELETE keeps, read for this user and series', async () => {
@@ -2383,7 +2587,7 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
     await unfixingRuleEdit()
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
     const order = [
       mockDeleteWhere.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[1]!,
@@ -2491,8 +2695,8 @@ describe('updateSeriesFor: an earlier end detaches the checked-in rows past it (
     await endEarlier({}, { remindMinutesBefore: 10 })
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    // Series row, commit point, DELETE, the detach, the lead time's carry, INSERT.
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
+    // Series row, commit point, sharing check, DELETE, the detach, the lead time's carry, INSERT.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(7)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       seriesId: null,
       updatedAt: expect.any(Date),
@@ -2634,7 +2838,7 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
     await reminderRuleEdit(null, 10)
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
     const order = [
       mockDeleteWhere.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[1]!,
@@ -2705,7 +2909,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
 
     expect(result).toEqual({ data: seriesRow({ tracked: true }) })
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
@@ -2736,7 +2940,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true, tracked: true })
 
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, FUTURE_PENDING_OF_B)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(3, { tracked: true, updatedAt: expect.any(Date) })
@@ -2766,7 +2970,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
     })
 
     expect(result).toHaveProperty('data')
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))
@@ -2808,7 +3012,7 @@ describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
 
     expect(result).toEqual({ data: seriesRow({ fixed: true }) })
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
@@ -2828,7 +3032,7 @@ describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
     const result = await fixedSave()
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    // The batch's own two statements only: no third, reverting UPDATE.
+    // The batch's own two UPDATEs only: no third, reverting one.
     expect(mockUpdateSet).toHaveBeenCalledTimes(2)
     expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
@@ -2877,9 +3081,9 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     'timeZone',
     'until',
     'dayVariants',
+    'slots',
   ]
-  const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
-  /** The series row's write while it holds `seriesRow()`'s rule, as read (#851). */
+  /** The series row's write while it holds `seriesRow()`'s rule and text, as read (#851, #898). */
   const GUARDED_BY_RULE_AS_READ = {
     op: 'and',
     args: [
@@ -2898,6 +3102,24 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
           isNull('eventSeries.timeZone'),
           isNull('eventSeries.until'),
           { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+          { op: 'eq', col: 'eventSeries.slots', val: [] },
+        ],
+      },
+      TEXT_AS_READ,
+    ],
+  }
+  /** The same, for a write of the variants: the sharing as read too. */
+  const GUARDED_BY_SHARING_AS_READ = {
+    op: 'and',
+    args: [
+      ...GUARDED_BY_RULE_AS_READ.args,
+      {
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'eventSeries.visibility', val: 'private' },
+          { op: 'eq', col: 'eventSeries.locationVisible', val: false },
+          { op: 'eq', col: 'eventSeries.descriptionVisible', val: false },
+          { op: 'eq', col: 'eventSeries.details', val: [] },
         ],
       },
     ],
@@ -2931,11 +3153,29 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(mockSelect).toHaveBeenCalledTimes(1)
   })
 
+  // #898: a column written back from the read would undo an edit made since.
+  it.each([
+    ['plain', { color: '#2563eb' }, { title: WEEKLY.title, description: null, details: [] }],
+    ['carrying', { fixed: true }, { color: null, visibility: 'private', weeklyTarget: null }],
+    ['rule', { startMinutes: 600 }, { title: WEEKLY.title, tracked: false, fixed: false }],
+  ])('a %s save writes the fields it changes, none of those sent as read', async (...saved) => {
+    const [, change, asRead] = saved
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, ...change, ...asRead })
+
+    const written = Object.keys(mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>)
+    const own = written.filter((column) => !RULE_COLUMNS.includes(column))
+    const stamps = 'startMinutes' in change ? ['generatedThrough'] : Object.keys(change)
+    expect(own).toEqual([...stamps, 'updatedAt'])
+  })
+
   it.each([
     ['fixed', { fixed: true }],
     ['reminder', { remindMinutesBefore: 30 }],
     ['tracked', { tracked: true }],
-  ])('a %s save carries with no rule column and no commit point', async (_save, change) => {
+  ])('a %s save carries with no rule column, behind the commit point', async (_save, change) => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
 
@@ -2944,8 +3184,9 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow(change) })
     expect(ruleColumnsWritten()).toEqual([])
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, STANDING_OF_B)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
-    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockSelect).toHaveBeenLastCalledWith(HELD)
+    expect(mockSelect).toHaveBeenCalledTimes(2)
   })
 
   it('a variant change is written only while the series holds the rule it read, its commit point next', async () => {
@@ -2958,7 +3199,7 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow() })
     expect(ruleColumnsWritten()).toEqual(['dayVariants'])
     expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining({ dayVariants }))
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_RULE_AS_READ)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_SHARING_AS_READ)
     const [sent] = mockBatch.mock.calls[0]!
     expect(sent).toHaveLength(2)
     expect(sent[1]).toBe(mockSelectWhere.mock.results[1]!.value)
@@ -2976,15 +3217,18 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
     expect(result).toEqual({ data: seriesRow({ title: 'Renamed' }) })
     expect(ruleColumnsWritten()).toEqual([])
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, GUARDED_BY_RULE_AS_READ)
-    // The series row, its commit point, then the base fill (#888).
+    // The series row, its commit point, then the base fill (#888) between the
+    // two statements that go with a new title.
     const [sent] = mockBatch.mock.calls[0]!
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(5)
+    expect(sent[2]).toBe(TITLES_STOOD)
+    expect(sent[4]).toBe(TITLES_TIGHTENED)
     expect(sent[1]).toBe(mockSelectWhere.mock.results[1]!.value)
     expect(mockSelect).toHaveBeenNthCalledWith(2, HELD)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
   })
 
-  it('answers a rule changed since the read as the retry error, logged as such', async () => {
+  it('answers a rule changed since the read as a changed series, logged as such', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockBatch.mockRejectedValueOnce(
       new DrizzleQueryError(
@@ -2996,12 +3240,65 @@ describe('updateSeriesFor: a save that changes no rule never writes back the rul
 
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Renamed' })
 
-    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(result).toEqual({ error: SERIES_CHANGED })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
       'Series occurrences update failed',
     )
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesFor: sharing changes reach the series’ sessions', () => {
+  const SHARED = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [{ id: 'n1', kind: 'note', text: 'Bring a towel', shared: true }],
+  }
+
+  it.each([
+    ['a stricter level', { visibility: 'busy' }],
+    ['the location switched off', { locationVisible: false }],
+    ['the description switched off', { descriptionVisible: false }],
+    ['a block switched off', { details: [{ ...SHARED.details[0]!, shared: false }] }],
+  ])(
+    '%s alone goes in ONE batch with the series row, which is written first',
+    async (_, change) => {
+      const updated = seriesRow({ ...SHARED, ...change })
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+      expect(mockUpdate).toHaveBeenCalledWith(events)
+    },
+  )
+
+  it('a stricter level saved with a new time is written to the sessions in the rebuild’s batch', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow(SHARED)])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ ...SHARED, startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, visibility: 'busy' })
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenCalledWith(events)
+  })
+
+  it('a save that only shares more writes the series row, then its upcoming sessions once', async () => {
+    const change = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+    expect(result).toEqual({ data: seriesRow(change) })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockUpdate.mock.calls).toEqual([[eventSeries], [events]])
   })
 })
 

@@ -69,7 +69,10 @@ describe('RatingChoice', () => {
     expect(chosen.className).toContain('data-[state=on]:text-rating-4-foreground')
     expect(chosen.className).not.toContain('data-[state=on]:bg-accent')
     // tailwind-merge must drop the library's base pair, not keep both.
-    expect(chosen.className).not.toContain('data-[state=on]:text-accent-foreground')
+    expect(chosen.className).not.toContain('data-[state=on]:text-accent-text')
+    // The library's accent border would ring the rating's own colour.
+    expect(chosen.className).toContain('data-[state=on]:border-input')
+    expect(chosen.className).not.toContain('data-[state=on]:border-accent')
   })
 
   it('reports a tap as the rating number', () => {
