@@ -56,15 +56,11 @@ const AMOUNT_CLASS: Readonly<Record<number, string>> = {
   1: 'text-success-text',
 }
 
-// Dense data rows (design system: rows h-12, cells px-3); the library's
-// default is p-4.
-const ROW = 'h-12'
 // Offers: hairline-separated 48px+ rows on phones; from lg a 3-up grid of
 // bordered cards (repeated comparable objects), one button each.
 const OFFER_LIST_CLASS = 'divide-border divide-y lg:grid lg:grid-cols-3 lg:gap-4 lg:divide-y-0'
 const OFFER_CLASS =
   'flex min-h-12 items-center justify-between gap-3 py-2 lg:flex-col lg:items-stretch lg:rounded-xl lg:border lg:bg-card lg:p-4'
-const CELL = 'px-3 py-0'
 
 interface TokensPageProps {
   readonly searchParams: Promise<{ success?: string; canceled?: string }>
@@ -201,25 +197,23 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="px-3">Type</TableHead>
-                        <TableHead className="px-3 text-right">Amount</TableHead>
-                        <TableHead className="px-3 text-right">Date</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead className="text-right">Amount</TableHead>
+                        <TableHead className="text-right">Date</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {ledger.map((entry) => (
-                        <TableRow key={entry.id} className={ROW}>
-                          <TableCell className={CELL}>{LEDGER_TYPE_LABELS[entry.type]}</TableCell>
+                        <TableRow key={entry.id}>
+                          <TableCell>{LEDGER_TYPE_LABELS[entry.type]}</TableCell>
                           <TableCell
-                            className={`${CELL} text-right font-mono tabular-nums ${
+                            className={`text-right font-mono tabular-nums ${
                               AMOUNT_CLASS[Math.sign(entry.amount)]
                             }`}
                           >
                             {entry.amount > 0 ? `+${entry.amount}` : entry.amount}
                           </TableCell>
-                          <TableCell
-                            className={`${CELL} text-muted-foreground text-right font-mono whitespace-nowrap tabular-nums`}
-                          >
+                          <TableCell className="text-muted-foreground text-right font-mono whitespace-nowrap tabular-nums">
                             {new Date(entry.createdAt).toLocaleDateString(undefined, {
                               month: 'short',
                               day: 'numeric',

@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 // The side padding keeps the fields and the X out of a landscape phone's notch.
 const PANEL_CLASS =
   'h-dvh w-full max-w-none gap-0 p-0 pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] sm:max-w-lg sm:pl-0'
-// The library's X is a bare 16px icon: here it gets a 44px target, level with the title.
+// The library draws its X in a 24px box: here the box is 44px, level with the title.
 const CLOSE_TARGET_CLASS =
   '[&>button]:right-[calc(0.5rem+env(safe-area-inset-right))] [&>button]:top-2 [&>button]:flex [&>button]:size-11 [&>button]:items-center [&>button]:justify-center'
 

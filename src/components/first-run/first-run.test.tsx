@@ -83,6 +83,13 @@ function renderFirstRun(props: Partial<FirstRunProps> = {}) {
   return { user, ...utils }
 }
 
+/** From step 1 to step 3, changing nothing. Step 1's Next is disabled while it saves, so wait it out. */
+async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  await screen.findByRole('heading', { level: 2, name: 'Your day' })
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   setUsernameMock.mockResolvedValue({ data: { username: 'maya' } })
@@ -290,8 +297,7 @@ describe('FirstRun skip and finish', () => {
 
   it('Skip on step 3 finishes the first run', async () => {
     const { user } = renderFirstRun()
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     await user.click(screen.getByRole('button', { name: 'Skip' }))
     await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
@@ -300,8 +306,7 @@ describe('FirstRun skip and finish', () => {
 
   it('Connect on step 3 finishes without a refresh, leaving the page to the redirect', async () => {
     const { user } = renderFirstRun()
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await user.click(await screen.findByRole('button', { name: /Connect Google Calendar/ }))
     await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
     expect(refreshMock).not.toHaveBeenCalled()
@@ -309,8 +314,7 @@ describe('FirstRun skip and finish', () => {
 
   it('offers Ask Cy on step 3 only to a user with tokens', async () => {
     const { user } = renderFirstRun({ hasTokens: true })
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     expect(screen.getByRole('button', { name: /Ask Cy to plan my week/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Add your first event/ })).not.toBeInTheDocument()
@@ -318,16 +322,14 @@ describe('FirstRun skip and finish', () => {
 
   it('shows the active signup deal on step 3', async () => {
     const { user } = renderFirstRun({ signupDeal: { label: 'Launch week', tokens: 50 } })
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     expect(screen.getByText('Launch week: 50 free tokens for new accounts')).toBeInTheDocument()
   })
 
   it('offers adding a first event on step 3 instead when the user has no tokens', async () => {
     const { user } = renderFirstRun()
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await toStep3(user)
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     expect(screen.getByRole('button', { name: /Add your first event/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Ask Cy/ })).not.toBeInTheDocument()

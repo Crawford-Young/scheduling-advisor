@@ -174,6 +174,20 @@ describe('ClientWeekCalendar', () => {
     expect(withoutRow).not.toContain('data-testid="week-calendar-skeleton-all-day"')
   })
 
+  // The library makes an all-day chip 44 px tall on touch only when it opens.
+  it.each([
+    { name: 'taller on touch when its events open', onEventClick: vi.fn(), tall: true },
+    { name: 'the same on touch when they do not', onEventClick: undefined, tall: false },
+  ])("gives the all-day row the library's own height, $name", ({ onEventClick, tall }) => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(
+      <ClientWeekCalendar events={[{ ...EVENT, allDay: true }]} onEventClick={onEventClick} />,
+    )
+    const row = holder.querySelector('[data-testid="week-calendar-skeleton-all-day"]')
+    expect(row).toHaveClass('h-[24px]')
+    expect(row?.classList.contains('[@media(pointer:coarse)]:h-[51px]')).toBe(tall)
+  })
+
   // The library adds a row over and under the grid when the shown days hold
   // events outside the awake hours (#819).
   it('reserves the asleep rows only at the widths that will draw them', () => {
