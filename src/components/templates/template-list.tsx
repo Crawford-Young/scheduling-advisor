@@ -91,6 +91,7 @@ export function TemplateList({
   deleteTemplate,
 }: TemplateListProps): React.JSX.Element {
   const [list, setList] = React.useState(templates)
+  const [read, setRead] = React.useState(templates)
   const [editingId, setEditingId] = React.useState<string | null>(null)
   const [dialog, setDialog] = React.useState<DialogState>({ open: false, template: null, key: 0 })
   const [status, setStatus] = React.useState('')
@@ -101,6 +102,17 @@ export function TemplateList({
   // panel's wrapper. Every change that sets it also changes state, so the effect after that
   // render runs it.
   const focusTarget = React.useRef<string | null>(null)
+
+  // A newer read of the page lists what was saved elsewhere (a copy from Browse templates that
+  // landed after this page opened). Only additions are taken: this list already shows its own
+  // changes, which a read begun earlier may not have.
+  if (read !== templates) {
+    setRead(templates)
+    setList((current) => [
+      ...current,
+      ...templates.filter(({ id }) => ![...read, ...current].some((known) => known.id === id)),
+    ])
+  }
 
   React.useEffect(() => {
     if (focusTarget.current === null) return
@@ -149,7 +161,8 @@ export function TemplateList({
    */
   function saved(template: EventTemplate, session: number): void {
     if (dialog.template === null) {
-      setList((current) => [...current, template])
+      // The page's own read may have listed it already.
+      setList((current) => [...current.filter((t) => t.id !== template.id), template])
       setStatus(`Created ${template.name}`)
     } else {
       setList((current) => current.map((t) => (t.id === template.id ? template : t)))
