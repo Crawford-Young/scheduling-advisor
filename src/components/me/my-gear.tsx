@@ -416,7 +416,9 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
         <h2 id={HEADING_ID} className="text-foreground text-base font-semibold">
           My gear
         </h2>
-        <p className={HELP_CLASS}>Private. Friends never see this.</p>
+        <p className={HELP_CLASS}>
+          Private. Friends never see this. Cy can use it to help you plan.
+        </p>
         {items.length === 0 && <p className={HELP_CLASS}>Add the equipment you have.</p>}
         {gear.sections.length === 0 && (
           <p className={HELP_CLASS}>

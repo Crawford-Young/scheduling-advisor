@@ -11,6 +11,7 @@ import {
 } from './use-row-actions'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
+import { EDITED_PLANS_ERROR } from '@/lib/edited-plans'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import {
   SERIES_CHANGED,
@@ -2139,6 +2140,22 @@ describe('useSeriesActions', () => {
     // Closed: its seeds are old, so a second save would write over the change.
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
     expect(refreshMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends the extra times again when the person agrees to lose an edited plan', async () => {
+    updateSeriesMock.mockResolvedValueOnce({
+      error: EDITED_PLANS_ERROR,
+      editedPlans: [{ id: 'evt-9', title: 'Core', date: '2026-01-06' }],
+    })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
+    await user.click(await screen.findByRole('button', { name: 'Save anyway' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+    const [first, second] = updateSeriesMock.mock.calls.map(([input]) => input)
+    expect(first).toMatchObject({ slots: EDITED_SLOTS, expectedSlots: STORED_SLOTS })
+    expect(second).toEqual({ ...first, replaceEditedPlans: ['evt-9'] })
   })
 
   it('leaves the extra times out of a save that does not report them', async () => {

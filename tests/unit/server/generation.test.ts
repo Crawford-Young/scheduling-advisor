@@ -791,6 +791,38 @@ describe('planSeriesGeneration', () => {
     expect(startsOf(plan.rows)).toContain('2026-01-12T10:00:00.000Z')
   })
 
+  // Two sessions of one time on one day: one was moved there by hand.
+  it.each([
+    ['the moved one read first', ['moved', 'standing', 'beside']],
+    ['the moved one read last', ['beside', 'standing', 'moved']],
+  ])('gives the time to the session standing where the series makes it, %s', async (_, order) => {
+    const session = (id: string, start: string) => ({
+      id,
+      seriesId: 'series-1',
+      seriesSlot: 0,
+      startAt: new Date(start),
+      endAt: new Date(new Date(start).getTime() + 30 * 60_000),
+      allDay: false,
+      fixed: false,
+    })
+    const rows: Record<string, ReturnType<typeof session>> = {
+      moved: session('moved', '2026-01-12T11:00:00.000Z'),
+      beside: session('beside', '2026-01-12T11:00:00.000Z'),
+      standing: session('standing', '2026-01-12T10:00:00.000Z'),
+    }
+    mockSelectWhere.mockResolvedValueOnce(order.map((id) => rows[id]))
+    const stored = makeSeriesRow()
+
+    const plan = await planSeriesGeneration({ ...stored, startMinutes: 12 * 60 }, now, undefined, {
+      replacing: { after: now, keepFixed: true, stored },
+    })
+
+    // No session is at the new time.
+    const at = new Date('2026-01-12T12:00:00.000Z').getTime()
+    expect(plan.pairing!.byStart.get(at)?.id).toBe('standing')
+    expect(plan.pairing!.unpaired.map(({ id }) => id)).toEqual(['beside', 'moved'])
+  })
+
   // #771: the rebuild's DELETE keeps every row a check-in names, so the read
   // here sees which ones and reads them as staying.
   it('reads whether each row carries a check-in', async () => {

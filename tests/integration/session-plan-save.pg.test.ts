@@ -57,6 +57,12 @@ function exercise(stored: unknown): Record<string, unknown> {
   return { id: 'block-x', kind: 'exercise', plan: stored, shared: true }
 }
 
+/** The block as a save that changes a session's plan leaves it: the plan its own. */
+const ownExercise = (stored: unknown): Record<string, unknown> => ({
+  ...exercise(stored),
+  ownPlan: true,
+})
+
 /** A stored row of the owner's holding `details` exactly, readable or not. */
 async function seed(details: unknown, fixed = false): Promise<string> {
   const [row] = await db
@@ -203,7 +209,7 @@ describe('saveSessionPlanFor on Postgres', () => {
 
     expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
     const first = await read(id)
-    expect(first?.details).toEqual([exercise(marked('Lunge'))])
+    expect(first?.details).toEqual([ownExercise(marked('Lunge'))])
     // The answer was lost, so the page still holds the plan as it was, unmarked.
     expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
     expect(await read(id)).toEqual(first)
@@ -215,7 +221,7 @@ describe('saveSessionPlanFor on Postgres', () => {
 
     expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
     const first = await read(id)
-    expect(first?.details).toEqual([NOTE, exercise(marked('Lunge'))])
+    expect(first?.details).toEqual([NOTE, ownExercise(marked('Lunge'))])
     expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
     expect(await read(id)).toEqual(first)
   })
@@ -225,7 +231,7 @@ describe('saveSessionPlanFor on Postgres', () => {
     await setDetails(id, [exercise(marked('Squat'))])
 
     expect(await save(id, plan(), plan('Lunge'))).toEqual(SAVED)
-    expect(await detailsOf(id)).toEqual([exercise(marked('Lunge'))])
+    expect(await detailsOf(id)).toEqual([ownExercise(marked('Lunge'))])
   })
 
   it('does not touch another user’s event', async () => {

@@ -31,6 +31,7 @@ import {
   localDayStart,
   nearestSlot,
   nextGeneratedThrough,
+  onStoredSlot,
   resolveGenerationWindow,
   skippedDays,
   type GenerationWindow,
@@ -156,6 +157,11 @@ export interface GenerationOptions {
     readonly keptStartAtMs?: ReadonlySet<number>
     /** The row the caller moves itself: it is paired with no time. */
     readonly movedId?: string
+    /**
+     * The series before the edit. Of two sessions of one time on one day, the one
+     * standing where it makes them has the time, and one moved there by hand not.
+     */
+    readonly stored?: PlannedSeries
   }
   /**
    * An imported series' slots Google does not hold (cybond-specs#44): its
@@ -249,7 +255,20 @@ export async function planSeriesGeneration(
     )
   const started =
     options.skipStartedDay === true ? await readStartedRows(series, window) : undefined
-  return planFromRows(series, window, options, existingRows, started)
+  const stored = options.replacing?.stored
+  const rows = stored === undefined ? existingRows : standingFirst(stored, existingRows)
+  return planFromRows(series, window, options, rows, started)
+}
+
+/** `rows`, those standing on their stored time first, then by start: a read has no order. */
+function standingFirst(stored: PlannedSeries, rows: readonly WindowRow[]): readonly WindowRow[] {
+  const inOrder = [...rows].sort(
+    (a, b) => Number(a.startAt) - Number(b.startAt) || String(a.id).localeCompare(String(b.id)),
+  )
+  const stands = new Set(
+    inOrder.filter((row) => row.seriesId === stored.id && onStoredSlot(stored, row)),
+  )
+  return [...stands, ...inOrder.filter((row) => !stands.has(row))]
 }
 
 /**

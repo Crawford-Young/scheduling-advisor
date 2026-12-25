@@ -1,7 +1,9 @@
 // The `edited` mark on a plan item: a person set it by hand, so progression
-// leaves it alone (src/server/session-progression-plan.ts). Only the server's
-// writes set or drop it; a mark a caller sends counts for nothing. Pure and
-// client-safe. Who marks and who drops: docs/agents/series-and-habits.md.
+// leaves it alone (src/server/session-progression-plan.ts). And `ownPlan` on an
+// exercise block: the session's plan was saved on it, apart from its series
+// (src/server/core/edited-plans.ts). Only the server's writes set or drop
+// either; one a caller sends counts for nothing. Pure and client-safe. Who marks
+// and who drops: docs/agents/series-and-habits.md.
 import { findExerciseBlock, MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
 
@@ -74,9 +76,28 @@ export function findItem(
   return routes?.find(({ id }) => id === routeId)?.items.find(({ id }) => id === itemId)
 }
 
-/** The list with no item marked: for whatever no person set by hand. */
+/**
+ * The list with its exercise block saying `ownPlan`, or not saying it. A list
+ * that saying it would take over the size cap goes as it was, without.
+ */
+export function withOwnPlanFlag(
+  details: readonly DetailBlock[],
+  ownPlan: true | undefined,
+): DetailBlock[] {
+  const list = details.map((block) => {
+    if (block.kind !== 'exercise') return block
+    const bare = { ...block }
+    delete bare.ownPlan
+    return ownPlan ? { ...bare, ownPlan } : bare
+  })
+  return ownPlan && JSON.stringify(list).length > MAX_DETAILS_CHARS
+    ? withOwnPlanFlag(list, undefined)
+    : list
+}
+
+/** The list with no item marked and no plan its own: for whatever no person set by hand. */
 export function dropMarks(details: readonly DetailBlock[]): DetailBlock[] {
-  return mapItems(details, withoutMark)
+  return withOwnPlanFlag(mapItems(details, withoutMark), undefined)
 }
 
 /**
@@ -85,7 +106,7 @@ export function dropMarks(details: readonly DetailBlock[]): DetailBlock[] {
  * started from, when the stored one has moved since: what differs from it is their
  * change too, even where the stored item already says the same. A list the marks
  * would take over the size cap goes without them: past it the whole list reads
- * back empty.
+ * back empty. `ownPlan` stays as `stored` holds it.
  */
 export function markEdited(
   sent: readonly DetailBlock[],
@@ -103,5 +124,6 @@ export function markEdited(
       differsFrom(findItem(from, routeId, item.id), item)
     return isMarked ? { ...bare, edited: true } : bare
   })
-  return JSON.stringify(marked).length > MAX_DETAILS_CHARS ? dropMarks(sent) : marked
+  const fits = JSON.stringify(marked).length <= MAX_DETAILS_CHARS
+  return withOwnPlanFlag(fits ? marked : dropMarks(sent), findExerciseBlock(stored)?.ownPlan)
 }

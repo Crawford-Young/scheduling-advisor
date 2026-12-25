@@ -23,6 +23,8 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
 import {
+  missingGear,
+  needsMarker,
   templateNameSchema,
   type EventTemplate,
   type SaveTemplateResult,
@@ -55,6 +57,8 @@ type DeleteResult = Deleted | TemplateFailure
 interface TemplateListProps {
   /** The session user's own templates (`getMyTemplates`), oldest first. */
   readonly templates: readonly EventTemplate[]
+  /** Names of the gear the person lists; empty when they list none or it could not be read. */
+  readonly ownedGear: readonly string[]
   readonly createTemplate: (input: TemplateFields) => Promise<SaveTemplateResult>
   readonly updateTemplate: (
     input: TemplateFields & { readonly id: string },
@@ -80,6 +84,7 @@ interface DialogState {
 
 export function TemplateList({
   templates,
+  ownedGear,
   createTemplate,
   updateTemplate,
   renameTemplate,
@@ -206,6 +211,7 @@ export function TemplateList({
                 ) : (
                   <TemplateRow
                     template={template}
+                    missing={missingGear(template.needs, ownedGear)}
                     onEdit={() => openDialog(template)}
                     onRename={() => {
                       startAction()
@@ -232,6 +238,7 @@ export function TemplateList({
         template={dialog.template}
         onSave={saveFields}
         onSaved={(template) => saved(template, dialog.key)}
+        ownedGear={ownedGear}
       />
     </div>
   )
@@ -243,6 +250,8 @@ function colorName(color: CalendarEventColor): string {
 
 interface TemplateRowProps {
   readonly template: EventTemplate
+  /** Gear it needs that the person doesn't list. */
+  readonly missing: readonly string[]
   readonly onEdit: () => void
   readonly onRename: () => void
   readonly onDelete: () => void
@@ -250,6 +259,7 @@ interface TemplateRowProps {
 
 function TemplateRow({
   template,
+  missing,
   onEdit,
   onRename,
   onDelete,
@@ -268,7 +278,12 @@ function TemplateRow({
       }
       label={<span className="wrap-anywhere">{template.name}</span>}
       description={
-        <span className="wrap-anywhere">{`${template.title} · ${length} · ${colorName(color)}`}</span>
+        <>
+          <span className="wrap-anywhere">{`${template.title} · ${length} · ${colorName(color)}`}</span>
+          {missing.length > 0 && (
+            <span className="text-foreground block wrap-anywhere">{needsMarker(missing)}</span>
+          )}
+        </>
       }
       stackTrailing
       trailing={

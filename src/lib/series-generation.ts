@@ -8,7 +8,13 @@
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SeriesSlot } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { daySlots, variantAt, type DaySlot, type SlotTimes } from '@/lib/series-slots'
+import {
+  daySlots,
+  variantAt,
+  type DaySlot,
+  type SlotRule,
+  type SlotTimes,
+} from '@/lib/series-slots'
 
 const DAYS_PER_WEEK = 7
 const HOURS_PER_DAY = 24
@@ -228,6 +234,38 @@ export function ruleEditWindow(
   if (series.startsAt === null) return resolveGenerationWindow(now)
   const firstDay = localDayStart(series.timeZone, series.startsAt)
   return resolveGenerationWindow(new Date(Math.max(now.getTime(), firstDay.getTime())))
+}
+
+/** When a stored row stands. */
+export interface StoredSlot {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+  readonly seriesSlot: number
+}
+
+/**
+ * Whether `row` stands where the rule generates it (cybond-specs#46): a timed
+ * row on one of the rule's days, at the time its own slot has that weekday (its
+ * variant's start and length, else the slot's), resolved as generation resolves it
+ * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
+ */
+export function onStoredSlot(
+  series: SlotRule & { readonly timeZone: string | null },
+  row: StoredSlot,
+): boolean {
+  if (row.startAt === null || row.endAt === null || row.allDay) return false
+  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const day = zonedWallClock(zone, row.startAt)
+  const weekday = localWeekday(day.year, day.month, day.day)
+  if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
+  const slot = daySlots(series, weekday).find((entry) => entry.slot === row.seriesSlot)
+  if (slot === undefined) return false
+  const hour = Math.floor(slot.startMinutes / MINUTES_PER_HOUR)
+  const minute = slot.startMinutes % MINUTES_PER_HOUR
+  const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
+  const end = slotEnd(zone, day, hour, minute, slot.durationMin, start)
+  return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
 }
 
 /** Midnight of `instant`'s local calendar day in `timeZone` (UTC when null). */

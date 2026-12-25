@@ -16,6 +16,7 @@ import {
   gearSuggestionsForTitle,
   normaliseGearName,
   removeGearSchema,
+  unmetNeeds,
 } from './gear'
 
 const ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
@@ -242,5 +243,29 @@ describe('suggestions', () => {
     expect(gearSuggestionsForTitle('Workout plan')).toEqual([])
     expect(gearSuggestionsForTitle('Work out')).toEqual([])
     expect(gearSuggestionsForTitle('')).toEqual([])
+  })
+})
+
+describe('unmetNeeds', () => {
+  it('is empty when nothing is needed', () => {
+    expect(unmetNeeds(undefined, [])).toEqual([])
+    expect(unmetNeeds([], ['treadmill'])).toEqual([])
+  })
+
+  it('lists what the gear keys do not cover, matched by the gear key', () => {
+    expect(unmetNeeds(['treadmill', 'bike'], ['bike'])).toEqual(['treadmill'])
+    expect(unmetNeeds(['treadmill'], [])).toEqual(['treadmill'])
+    expect(unmetNeeds(['Treadmill'], [gearKey('TREADMILL')])).toEqual([])
+  })
+
+  it('matches a cleaned apostrophe or accented name against its stored key', () => {
+    for (const typed of ['Runner’s belt', 'Ve\u0301lo']) {
+      const stored = normaliseGearName(typed)!
+      expect(unmetNeeds([stored.name], [stored.nameKey])).toEqual([])
+    }
+  })
+
+  it('matches a whole name only', () => {
+    expect(unmetNeeds(['treadmill'], ['treadmill mat'])).toEqual(['treadmill'])
   })
 })

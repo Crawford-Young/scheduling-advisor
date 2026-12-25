@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { replaceEditedPlansSchema } from '@/lib/edited-plans'
 import {
   detailVisibilityShape,
   duplicateSourceShape,
@@ -303,6 +304,7 @@ export const updateSeriesSchema = seriesBaseShape
       )
       .max(MAX_DAY_VARIANTS)
       .optional(),
+    replaceEditedPlans: replaceEditedPlansSchema,
   })
   .refine(({ slots, expectedSlots }) => slots === undefined || expectedSlots !== undefined, {
     message: 'Slots need the list they were edited from',

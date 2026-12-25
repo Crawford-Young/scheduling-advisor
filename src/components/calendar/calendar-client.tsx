@@ -36,6 +36,8 @@ import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calen
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
+import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
+import { editedPlansOf } from '@/lib/edited-plans'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -85,7 +87,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
-import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import { clockTime } from '@/lib/time-of-day'
@@ -317,7 +319,7 @@ interface CalendarClientProps {
    */
   readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
-  readonly myTemplates?: readonly EventTemplate[]
+  readonly myTemplates?: readonly MenuTemplate[]
   /**
    * The `saveEventAsTemplate` server action, handed down by the page (never
    * imported here). Bound to the edited event's id; omitted, the edit dialog
@@ -542,6 +544,7 @@ export function CalendarClient({
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
   const seriesScope = useSeriesScope()
+  const editedPlans = useEditedPlansConfirm()
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
@@ -717,24 +720,36 @@ export function CalendarClient({
 
   // "Every <Weekday>" (cybond-specs#46): the edited occurrence and its series'
   // upcoming ones on that weekday in ONE updateSeriesDay call, which also
-  // writes the weekday's own title or time. Ends in refreshAndResync() too.
+  // writes the weekday's own title or time. Ends in refreshAndResync() too. One
+  // that would remove sessions with an edited plan writes nothing and names
+  // them (#1152): a yes sends it again with their ids, a no opens the form it
+  // came from over what was typed.
   function saveSeriesDay(
     input: Readonly<Record<string, unknown>>,
     failure: string,
     keepDraft?: () => void,
+    replaceEditedPlans?: readonly string[],
   ): void {
     persist(
-      () => updateSeriesDay(input),
+      () => updateSeriesDay(replaceEditedPlans ? { ...input, replaceEditedPlans } : input),
       (result) => {
-        if ('error' in result) {
-          const { error } = result
+        if (!('error' in result)) return
+        const { error } = result
+        const sessions = editedPlansOf(result)
+        if (sessions === null) {
           toast.error(
             isFixedSessionInTheWay(error) ||
               (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
               ? error
               : failure,
           )
+          return
         }
+        void editedPlans.confirm(sessions).then((ok) => {
+          const ids = sessions.map(({ id }) => id)
+          if (ok) saveSeriesDay(input, failure, keepDraft, ids)
+          else keepDraft?.()
+        })
       },
       keepDraft,
     )
@@ -812,6 +827,8 @@ export function CalendarClient({
       details: persisted.details ?? [],
     }
     const loosens = loosensSharing(sharing, seriesEdit.fields)
+    // The question a refused save may ask hands focus back here.
+    editedPlans.remember()
     void seriesScope
       .ask({ title: target.title, action: 'edit', weekday, loosens })
       .then((scope) => {
@@ -975,6 +992,8 @@ export function CalendarClient({
     const weekday = scopeWeekday(persisted, (zone) =>
       dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
     )
+    // The question a refused save may ask hands focus back here.
+    editedPlans.remember()
     void seriesScope.ask({ title: persisted.title, action: 'move', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one') saveMoves()
@@ -1510,6 +1529,7 @@ export function CalendarClient({
 
       {fixed.dialog}
       {seriesScope.dialog}
+      {editedPlans.dialog}
     </>
   )
 }

@@ -74,6 +74,28 @@ describe('PrivacyPage', () => {
     expect(cookies.textContent).toMatch(/not a tracking cookie/i)
   })
 
+  it('says Cy can be sent the gear the person lists', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent).toMatch(
+      /If you list gear on your profile page, Cy can look up that list, with the activity titles it sits under, when it helps answer you, and it is then sent to Anthropic too\./,
+    )
+  })
+
+  it('says Cy can be sent the templates the person saved, with the gear they name', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent).toContain(
+      "If you save event templates, Cy can also look them up when it helps answer you: each one's name, title, length, short lines about its details and the gear it needs, which are then sent to Anthropic too.",
+    )
+  })
+
+  it('says in the Google section that an imported activity can be named in the gear list', () => {
+    render(<PrivacyPage />)
+    const google = screen.getByRole('heading', { name: 'Google user data' }).closest('section')
+    expect(google?.textContent).toMatch(
+      /If you mark an activity imported from Google "Uses gear", its title can be sent to Anthropic with your gear list\./,
+    )
+  })
+
   it('covers GDPR, CCPA, and data deletion', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('heading', { name: /your rights \(GDPR\)/i })).toBeInTheDocument()
@@ -142,6 +164,18 @@ describe('PrivacyPage', () => {
     expect(accessed).toMatch(/two more permissions, both read-only/i)
     expect(accessed).toMatch(/view events on all your calendars/i)
     expect(accessed).toMatch(/see the list of Google calendars you're subscribed to/i)
+  })
+
+  it('says what connecting shares about the Google account, and that only its ID is kept', () => {
+    render(<PrivacyPage />)
+    const accessed = bullet('Data accessed.')
+    expect(accessed).toMatch(
+      /Connecting also shares which Google account you chose: Google sends its name, email address, and profile image along with the permission/,
+    )
+    expect(accessed).toMatch(
+      /Of those details, connecting keeps only that account's ID, to know which account your calendar comes from/,
+    )
+    expect(accessed).toMatch(/It can be a different account from the one you sign in with/)
   })
 
   it('says which calendars are read and which event fields are copied', () => {
@@ -374,9 +408,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 24, 2026', () => {
+  it('is effective December 25, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 24, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 25, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.

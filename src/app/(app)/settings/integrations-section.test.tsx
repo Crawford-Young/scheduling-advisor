@@ -100,14 +100,14 @@ describe('IntegrationsSection', () => {
     expect(mockToastError).not.toHaveBeenCalled()
   })
 
-  it('not_connected: shows status + Connect button, fires connect action with /settings', async () => {
+  it('not_connected: shows status + Connect button, fires connect action back to its own section', async () => {
     render(<IntegrationsSection {...PROPS} status="not_connected" />)
     expect(
       screen.getByText('Not connected. Cy uses your Google Calendar to add events you accept.'),
     ).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/availability/i)
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
-    expect(mockConnect).toHaveBeenCalledWith('/settings')
+    expect(mockConnect).toHaveBeenCalledWith('/settings#integrations')
   })
 
   it('connected: shows status + Disconnect button, fires disconnect then refresh', async () => {
@@ -283,7 +283,7 @@ describe('IntegrationsSection', () => {
       expect(reconnect).toHaveTextContent('Reconnect')
       expect(disconnect).toHaveTextContent('Disconnect')
       await userEvent.click(reconnect!)
-      expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings')
+      expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings#integrations')
       await userEvent.click(disconnect!)
       await waitFor(() => expect(mockDisconnect).toHaveBeenCalledExactlyOnceWith())
     })
@@ -341,7 +341,7 @@ describe('IntegrationsSection', () => {
       mockConnect.mockResolvedValue(undefined)
       renderSelectedWithoutConnection()
       await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
-      expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings')
+      expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings#integrations')
     })
 
     it('stops the import with the chosen answer, then refreshes', async () => {

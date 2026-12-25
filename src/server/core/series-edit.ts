@@ -1430,6 +1430,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   const parsed = updateSeriesDaySchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   const { eventId, title, description, startAt, endAt, wallClockSlot, allowFixed } = parsed.data
+  const { replaceEditedPlans } = parsed.data
 
   const [edited] = await db
     .select({
@@ -1517,6 +1518,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       dayVariants,
       fill,
       edited: { id: eventId, startAt: start, endAt: end },
+      replaceEditedPlans,
     })
     if ('error' in rebuilt) return rebuilt
   } else {

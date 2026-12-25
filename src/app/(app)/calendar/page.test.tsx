@@ -16,6 +16,7 @@ const getDayReflectionMock = vi.fn()
 const getDayNoteMock = vi.fn()
 const getKnownViewerTimeZoneMock = vi.fn()
 const getMyTemplatesMock = vi.fn()
+const getMyGearNamesMock = vi.fn()
 const saveEventAsTemplateMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
@@ -104,6 +105,8 @@ vi.mock('@/server/viewer-zone', () => ({
 vi.mock('@/server/queries/event-templates', () => ({
   getMyTemplates: () => getMyTemplatesMock(),
 }))
+
+vi.mock('@/server/queries/gear', () => ({ getMyGearNames: () => getMyGearNamesMock() }))
 
 vi.mock('@/server/actions/event-templates', () => ({
   saveEventAsTemplate: saveEventAsTemplateMock,
@@ -196,6 +199,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-calendar-connected={String(calendarConnected)}
       data-asleep-rows={JSON.stringify(asleepRows)}
       data-my-templates={JSON.stringify(myTemplates?.map((t) => t.name) ?? null)}
+      data-my-template-rows={JSON.stringify(myTemplates)}
       data-save-is-the-action={String(saveEventAsTemplate === saveEventAsTemplateMock)}
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
       data-detail-views={JSON.stringify(detailViews ?? null)}
@@ -267,6 +271,7 @@ describe('CalendarPage', () => {
     getDayNoteMock.mockReset().mockResolvedValue(null)
     getKnownViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
     getMyTemplatesMock.mockReset().mockResolvedValue([])
+    getMyGearNamesMock.mockReset().mockResolvedValue([])
     afterMock.mockReset()
     syncIfStaleMock.mockReset()
     importedTargetsMock.mockReset().mockResolvedValue({
@@ -548,10 +553,50 @@ describe('CalendarPage', () => {
   // cybond-specs#31: My templates reach both calendar dialogs, and Save as
   // template is the server action itself, handed down as a prop.
   it("passes the owner's templates and the save action to the calendar", async () => {
-    getMyTemplatesMock.mockResolvedValue([{ id: 't1', name: 'Leg day' }])
+    getMyTemplatesMock.mockResolvedValue([{ id: 't1', name: 'Leg day', needs: [] }])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(getByTestId('calendar-client')).toHaveAttribute('data-my-templates', '["Leg day"]')
     expect(getByTestId('calendar-client')).toHaveAttribute('data-save-is-the-action', 'true')
+  })
+
+  describe('gear on My templates', () => {
+    const NEEDY = { id: 't1', name: 'Leg day', needs: ['Bench', 'Desk'] }
+
+    async function rows(): Promise<unknown> {
+      const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      return JSON.parse(getByTestId('calendar-client').getAttribute('data-my-template-rows')!)
+    }
+
+    it('hands down only what is missing, never the gear list or what is owned', async () => {
+      getMyTemplatesMock.mockResolvedValue([NEEDY, { id: 't2', name: 'Read', needs: [] }])
+      getMyGearNamesMock.mockResolvedValue(['Desk', 'Kettle'])
+      expect(await rows()).toEqual([
+        { id: 't1', name: 'Leg day', missingGear: ['Bench'] },
+        { id: 't2', name: 'Read' },
+      ])
+      expect(document.body.innerHTML).not.toContain('Kettle')
+      const read = getMyGearNamesMock.mock.invocationCallOrder[0]!
+      expect(read).toBeLessThan(afterMock.mock.invocationCallOrder[0]!)
+    })
+
+    it('marks nothing while the gear list is empty', async () => {
+      getMyTemplatesMock.mockResolvedValue([NEEDY])
+      expect(await rows()).toEqual([{ id: 't1', name: 'Leg day' }])
+    })
+
+    it('reads no gear when no template needs any', async () => {
+      getMyTemplatesMock.mockResolvedValue([{ id: 't2', name: 'Read', needs: [] }])
+      await rows()
+      expect(getMyGearNamesMock).not.toHaveBeenCalled()
+    })
+
+    it('keeps the templates, unmarked, when the gear read fails', async () => {
+      const error = new Error('down')
+      getMyTemplatesMock.mockResolvedValue([NEEDY])
+      getMyGearNamesMock.mockRejectedValue(error)
+      expect(await rows()).toEqual([{ id: 't1', name: 'Leg day' }])
+      expect(logger.error).toHaveBeenCalledWith({ error }, 'calendar gear read failed')
+    })
   })
 
   it('reads no templates for the first run (slice 1 offers them in the calendar only)', async () => {

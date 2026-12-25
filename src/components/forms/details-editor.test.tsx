@@ -8,7 +8,7 @@ import {
   MAX_DETAIL_BLOCKS,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
-import type { EventTemplate } from '@/lib/event-templates'
+import type { MenuTemplate } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 
 // Radix menus rely on pointer-capture + scrollIntoView DOM APIs happy-dom lacks.
@@ -385,7 +385,7 @@ describe('DetailsEditor — error', () => {
 })
 
 describe('DetailsEditor — My templates', () => {
-  const MINE: EventTemplate = {
+  const MINE: MenuTemplate = {
     id: 'tpl-1',
     name: 'Leg day',
     title: 'Gym',
@@ -399,9 +399,11 @@ describe('DetailsEditor — My templates', () => {
     onChange = vi.fn(),
     onApplyTemplate = vi.fn(),
     initial = [],
+    template = MINE,
   }: {
     readonly onChange?: (blocks: DetailBlock[]) => void
-    readonly onApplyTemplate?: (template: EventTemplate) => void
+    readonly onApplyTemplate?: (template: MenuTemplate) => void
+    readonly template?: MenuTemplate
     readonly initial?: readonly DetailBlock[]
   }): React.JSX.Element {
     const [blocks, setBlocks] = React.useState<readonly DetailBlock[]>(initial)
@@ -409,7 +411,7 @@ describe('DetailsEditor — My templates', () => {
       <DetailsEditor
         blocks={blocks}
         error={null}
-        myTemplates={[MINE]}
+        myTemplates={[template]}
         onApplyTemplate={onApplyTemplate}
         onChange={(next) => {
           setBlocks(next)
@@ -432,9 +434,23 @@ describe('DetailsEditor — My templates', () => {
       'Errand',
     ])
     const mine = screen.getByRole('group', { name: 'My templates' })
-    expect(within(mine).getByRole('menuitem', { name: 'Leg day' })).toBeInTheDocument()
+    const item = within(mine).getByRole('menuitem', { name: 'Leg day' })
+    // Its name can break anywhere, as a marked one's can.
+    expect(within(item).getByText('Leg day')).toHaveClass('break-words')
     const builtIn = screen.getByRole('group', { name: 'Built-in' })
     expect(within(builtIn).getAllByRole('menuitem')).toHaveLength(4)
+  })
+
+  it('says what gear one is missing, and still lets it be picked', async () => {
+    const onApplyTemplate = vi.fn()
+    const needy = { ...MINE, missingGear: ['Bench', 'Yoga mat'] }
+    const user = userEvent.setup()
+    render(<MineHarness template={needy} onApplyTemplate={onApplyTemplate} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    const item = await screen.findByRole('menuitem', { name: 'Leg day Needs: Bench, Yoga mat' })
+    expect(within(item).getByText('Needs: Bench, Yoga mat')).toBeInTheDocument()
+    await user.click(item)
+    expect(onApplyTemplate).toHaveBeenCalledWith(needy)
   })
 
   it('picking one appends its blocks with fresh ids and hands the template up', async () => {

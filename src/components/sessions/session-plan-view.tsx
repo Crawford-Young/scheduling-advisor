@@ -86,8 +86,6 @@ interface SessionPlanViewProps {
   /** ISO instant, or null for an unscheduled event. */
   readonly startAt: string | null
   readonly plan: SessionPlan | null
-  /** A later change to its series' time, days, length or end date can replace this session. */
-  readonly replacedBySeriesEdit?: boolean
   /** The session's saved check-in, or null before the first one. */
   readonly checkIn: SavedCheckIn | null
   /** False when the event has no start time: a check-in needs one, so no form is shown. */
@@ -256,7 +254,6 @@ export function SessionPlanView({
   title,
   startAt,
   plan,
-  replacedBySeriesEdit = false,
   checkIn,
   canCheckIn,
   durationMin,
@@ -523,7 +520,6 @@ export function SessionPlanView({
           eventId={eventId}
           base={editing.base}
           route={editing.route}
-          replacedBySeriesEdit={replacedBySeriesEdit}
           onSaved={(saved) => handlePlanSaved(editing.route, saved)}
           onCancel={() => closeEditor(route === null ? writeButtonRef : editButtonRef)}
         >

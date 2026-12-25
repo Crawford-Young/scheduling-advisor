@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { freshTemplateBlocks, type EventTemplate } from '@/lib/event-templates'
+import { freshTemplateBlocks, templateNeeds, type EventTemplate } from '@/lib/event-templates'
+import { cleanPersonText, MAX_GEAR_NAME_CHARACTERS } from '@/lib/chat/person-text'
 import type { DraftDetailBlock } from '@/lib/detail-templates'
 import { summarizeDetailBlock, summarizeDetailBlocks } from '@/lib/chat/detail-summary'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -26,6 +27,8 @@ export interface CyTemplate {
   readonly durationMinutes: number
   /** One line per block: "checklist: Warm-up (2 items)". */
   readonly details: readonly string[]
+  /** Gear it needs, by clean name. Left out when it needs none. */
+  readonly needs?: readonly string[]
 }
 
 /** One of the caller's own templates, ready to ride a proposal card. */
@@ -44,13 +47,25 @@ function blockLine(block: DetailBlock): string {
   return `${block.kind}: ${summarizeDetailBlock(block)}`
 }
 
+/**
+ * What a template needs, checked again and then written as the gear list Cy
+ * reads writes it, so the same item matches. Two that then read the same are
+ * one, and one that reads as nothing is dropped.
+ */
+function readableNeeds(stored: EventTemplate['needs']): readonly string[] {
+  const names = templateNeeds(stored).map((name) => cleanPersonText(name, MAX_GEAR_NAME_CHARACTERS))
+  return [...new Set(names)].filter((name) => name !== '')
+}
+
 function toCyTemplate(template: EventTemplate): CyTemplate {
+  const needs = readableNeeds(template.needs)
   return {
     id: template.id,
     name: template.name,
     title: template.title,
     durationMinutes: template.durationMinutes,
     details: summarizeDetailBlocks(template.details, MAX_BLOCK_LINES, blockLine),
+    ...(needs.length > 0 && { needs }),
   }
 }
 

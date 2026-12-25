@@ -45,17 +45,20 @@ vi.mock('@/server/chat-event-writes', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 
 import { getMode } from '@/lib/chat/modes'
+import { toolNamesFor } from '@/lib/chat/modes/advisor-core'
 import { buildContextBlock } from '@/lib/chat/context-builder'
 import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { CHAT_TOOL_NAMES } from '@/lib/chat/tools'
 
 describe('mode registry (habits model)', () => {
-  it('advisor: sonnet, all tools except the direct event-create pair, persisted, a 30-row history window, maxSteps 5', () => {
+  it('advisor: sonnet, all tools except the direct event-create pair and getGear (offered per person), persisted, a 30-row history window, maxSteps 5', () => {
     const m = getMode('advisor')
     expect((m.model as { modelId: string }).modelId).toBe('claude-sonnet-5-6')
     // Advisor drops createEvent/createEvents — calendar events go through
     // proposeEvent for user approval (the card creates them).
-    const expectedTools = CHAT_TOOL_NAMES.filter((t) => t !== 'createEvent' && t !== 'createEvents')
+    const expectedTools = CHAT_TOOL_NAMES.filter(
+      (t) => t !== 'createEvent' && t !== 'createEvents' && t !== 'getGear',
+    )
     expect([...m.toolNames].sort()).toEqual([...expectedTools].sort())
     expect(m.toolNames).toContain('proposeEvent')
     expect(m.toolNames).toContain('proposeHabit')
@@ -69,6 +72,12 @@ describe('mode registry (habits model)', () => {
       historyWindow: { rows: 30, block: 15 },
       maxSteps: 5,
     })
+  })
+
+  it('adds getGear, last, only for a person with gear', () => {
+    const { toolNames } = getMode('advisor')
+    expect(toolNamesFor(toolNames, null)).toBe(toolNames)
+    expect(toolNamesFor(toolNames, '"Leg day": "Mat"')).toEqual([...toolNames, 'getGear'])
   })
 
   it('every mode system prompt is stable (no dates) and mentions only allowlisted tools (explicit "never <tool>" call-outs of a disallowed tool are exempt)', () => {
