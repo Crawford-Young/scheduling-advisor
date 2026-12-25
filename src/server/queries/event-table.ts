@@ -4,9 +4,11 @@ import { events, eventSeries } from '@/db/schema'
 import { and, eq, ilike, inArray, isNotNull, isNull, not, sql, type SQL } from 'drizzle-orm'
 import { unionAll } from 'drizzle-orm/pg-core'
 import { EVENTS_GROUP_LIMIT, type EventsView, type TrackingFilter } from '@/lib/events-view'
+import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
 import { outerSeriesFamily, seriesFamilyOf, seriesRoot } from '@/server/queries/series-family'
+import { zoneClock } from '@/server/zone-clock'
 
 /** A series (habit or repeating event) with its next occurrence, if any is ahead. */
 export interface SeriesTableEntry {
@@ -50,7 +52,7 @@ export interface EventTableData {
   readonly past: EventGroup
   /** Per-week completions of every series shown, for this week's fit and the streak. */
   readonly weekCounts: readonly SeriesWeekCount[]
-  /** The zone `weekCounts` are keyed in: the viewer's, or UTC when Postgres refuses it. */
+  /** The zone `weekCounts` are keyed in: the viewer's, or UTC when nobody knows it. */
   readonly weekZone: string
 }
 
@@ -58,11 +60,6 @@ const LIKE_SPECIAL = /[\\%_]/g
 // Postgres's default LIKE escape character.
 const LIKE_ESCAPE = '\\'
 const COMPLETED: EventRowDb['status'] = 'completed'
-const FALLBACK_ZONE = 'UTC'
-// SQLSTATE invalid_parameter_value, which Postgres raises for a zone it does
-// not know, together with its words for that case (the code alone is broader).
-const INVALID_PARAMETER_VALUE = '22023'
-const UNKNOWN_ZONE_MESSAGE = /time zone .* not recognized/
 const WEEK_KEY_FORMAT = 'YYYY-MM-DD'
 
 /** `%q%` with the user's own `%`, `_` and `\` matched literally. */
@@ -87,57 +84,41 @@ function emptyData(weekZone: string): EventTableData {
   }
 }
 
-interface DriverError {
-  readonly code?: unknown
-  readonly message?: unknown
-}
-
-/** Whether a failed query is Postgres refusing a zone: drizzle wraps the driver's error as `cause`. */
-function isUnknownZone(error: unknown): boolean {
-  const { code, message }: DriverError = Object(Object(error).cause)
-  return code === INVALID_PARAMETER_VALUE && UNKNOWN_ZONE_MESSAGE.test(String(message))
-}
-
 /**
  * Completed sessions per series and week, the week named by its Sunday in
- * `timeZone`, all of them and those done while tracked. The zone is the viewer's `tz` cookie: Intl accepted it, but
- * Postgres keeps its own zone list, so a zone it refuses retries in UTC
- * (`weekZone` says which) rather than failing the page; any other failure is
- * thrown. Grouped by position:
- * the zone param repeated in GROUP BY would be a different expression.
+ * `timeZone`, all of them and those done while tracked. The zone is the
+ * viewer's `tz` cookie, read as UTC when nobody knows it (`weekZone` says which
+ * zone was used); Postgres is sent its offsets, never its name (`zoneClock`).
+ * Grouped by position: the clock repeated in GROUP BY would be a different
+ * expression.
  */
 async function readWeekCounts(
   userId: string,
   seriesIds: readonly string[],
   timeZone: string,
+  now: Date,
 ): Promise<Pick<EventTableData, 'weekCounts' | 'weekZone'>> {
-  if (seriesIds.length === 0) return { weekCounts: [], weekZone: timeZone }
-  const countIn = (zone: string): Promise<SeriesWeekCount[]> => {
-    const local = sql`(${events.startAt} at time zone ${zone})`
-    return db
-      .select({
-        seriesId: sql<string>`${seriesRoot(sql`${events.seriesId}`, userId)}`,
-        week: sql<string>`to_char(${local}::date - extract(dow from ${local})::int, ${WEEK_KEY_FORMAT})`,
-        count: sql<number>`count(*)`.mapWith(Number),
-        trackedCount: sql<number>`count(*) filter (where ${events.tracked})`.mapWith(Number),
-      })
-      .from(events)
-      .where(
-        and(
-          eq(events.userId, userId),
-          sql`${events.seriesId} in ${seriesFamilyOf(seriesIds, userId)}`,
-          eq(events.status, COMPLETED),
-          isNotNull(events.startAt),
-        ),
-      )
-      .groupBy(sql`1, 2`)
-  }
-  try {
-    return { weekCounts: await countIn(timeZone), weekZone: timeZone }
-  } catch (error) {
-    if (timeZone === FALLBACK_ZONE || !isUnknownZone(error)) throw error
-    return { weekCounts: await countIn(FALLBACK_ZONE), weekZone: FALLBACK_ZONE }
-  }
+  const weekZone = resolveViewerTimeZone(timeZone)
+  if (seriesIds.length === 0) return { weekCounts: [], weekZone }
+  const local = zoneClock(weekZone, now)(events.startAt)
+  const weekCounts = await db
+    .select({
+      seriesId: sql<string>`${seriesRoot(sql`${events.seriesId}`, userId)}`,
+      week: sql<string>`to_char(${local}::date - extract(dow from ${local})::int, ${WEEK_KEY_FORMAT})`,
+      count: sql<number>`count(*)`.mapWith(Number),
+      trackedCount: sql<number>`count(*) filter (where ${events.tracked})`.mapWith(Number),
+    })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        sql`${events.seriesId} in ${seriesFamilyOf(seriesIds, userId)}`,
+        eq(events.status, COMPLETED),
+        isNotNull(events.startAt),
+      ),
+    )
+    .groupBy(sql`1, 2`)
+  return { weekCounts, weekZone }
 }
 
 /**
@@ -318,7 +299,7 @@ export async function getEventTable(
           .select()
           .from(events)
           .where(and(eq(events.userId, userId), inArray(events.id, pastEventIds))),
-    readWeekCounts(userId, shownSeriesIds, timeZone),
+    readWeekCounts(userId, shownSeriesIds, timeZone, now),
   ])
 
   const seriesById = new Map(pastSeriesRows.map((row) => [row.id, row]))

@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The edits of a series with several times a day (cybond-specs#58), as the SQL
@@ -42,11 +44,17 @@ import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { planSeriesGeneration } from '@/server/generation'
 import { isImportedSeries } from '@/server/google-import/links'
+import { zoneClock } from '@/server/zone-clock'
 
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const EVENT = '22222222-2222-4222-8222-aaaaaaaaaaaa'
 const NOW = new Date('2026-01-05T08:00:00.000Z')
+/** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
+const ON_CLOCK =
+  '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
+const clockParams = (zone: string): unknown[] =>
+  new PgDialect().sqlToQuery(zoneClock(zone, NOW)(sql``)).params
 const STAMP = '2026-01-01 00:00:00+00'
 const MONDAY = 1
 const WEDNESDAY = 3
@@ -491,14 +499,16 @@ describe('"All in series" on a series with several times a day', () => {
 
     expect(result).toEqual({ data: { count: 1 } })
     const [fill] = sent('update "events"')
-    const own = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    const own = `extract(dow from ${ON_CLOCK}) = ?`
     expect(fill!.sql).toContain(
       [
         `"title" = CASE WHEN (${own} and "events"."series_slot" = ?) THEN "events"."title"`,
         'WHEN "events"."series_slot" = ? THEN "events"."title" ELSE ? END',
       ].join(' '),
     )
-    expect(fill!.params).toEqual(expect.arrayContaining(['UTC', MONDAY, 0, evening.slot]))
+    expect(fill!.params).toEqual(
+      expect.arrayContaining([...clockParams('UTC'), MONDAY, 0, evening.slot]),
+    )
   })
   it('drops the own title of the edited time, and of each day that has the same one', async () => {
     const legs = { weekday: MONDAY, title: 'Legs' }
@@ -529,7 +539,7 @@ describe('"All in series" on a series with several times a day', () => {
     await updateSeriesOccurrencesFor(USER, { eventId: EVENT, fields: { title: 'Mobility' } })
 
     // Only the series' own time on a Wednesday keeps "Legs", not every Wednesday row.
-    const own = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+    const own = `extract(dow from ${ON_CLOCK}) = ?`
     expect(sent('update "events"')[0]!.sql).toContain(
       `"title" = CASE WHEN (${own} and "events"."series_slot" = ?) THEN "events"."title" ELSE ? END`,
     )

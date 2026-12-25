@@ -219,6 +219,7 @@ import {
   updateSeriesFor,
 } from '@/server/core/series'
 import { resolveSharingFor } from '@/server/sharing-defaults'
+import { zoneClock } from '@/server/zone-clock'
 
 const USER_B = 'user-b'
 const SERIES_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -1249,7 +1250,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     return {
       op: 'sql',
       text: expect.stringContaining('extract(dow from'),
-      values: ['events.startAt', zone, weekday],
+      values: [zoneClock(zone, new Date())('events.startAt' as never), weekday],
     }
   }
   /** A stored mark: a weekday-scoped rebuild stops there. */

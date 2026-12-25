@@ -64,6 +64,7 @@ import {
   sourceSharingKept,
 } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
+import { zoneClock, type ZoneClock } from '@/server/zone-clock'
 
 // Merging series (cybond-specs#57, slice 2, docs/agents/series-and-habits.md):
 // the preview, the merge and its Undo. A PLAIN module, never 'use server' and
@@ -320,9 +321,9 @@ async function numberedPlan(
   return planSeriesMerge(sources, title, nextSlotNumber([row?.highest ?? BASE_SLOT]))
 }
 
-/** An event's weekday on the wall clock of `zone`, in SQL. */
-function weekdayIn(zone: string): SQL {
-  return sql`extract(dow from (${events.startAt} at time zone ${zone}))::int`
+/** An event's weekday on `clock`, in SQL. */
+function weekdayIn(clock: ZoneClock): SQL {
+  return sql`extract(dow from ${clock(events.startAt)})::int`
 }
 
 /**
@@ -330,12 +331,12 @@ function weekdayIn(zone: string): SQL {
  * the number its source's time has there, unless on that weekday it is the
  * merged series' own.
  */
-function movedSlot(slots: readonly MergedSlot[], zone: string): SQL {
+function movedSlot(slots: readonly MergedSlot[], clock: ZoneClock): SQL {
   const cases = slots.map(({ sourceId, ownSlot, slot, baseDays }) => {
     const here = and(
       eq(events.seriesId, sourceId),
       eq(events.seriesSlot, ownSlot),
-      ...baseDays.map((weekday) => sql`${weekdayIn(zone)} <> ${weekday}`),
+      ...baseDays.map((weekday) => sql`${weekdayIn(clock)} <> ${weekday}`),
     )
     return sql`when ${here} then ${bound(slot, events.seriesSlot)}`
   })
@@ -513,7 +514,9 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       mergeId,
       {
         seriesId: targetId,
-        ...(slots.length > 0 && { seriesSlot: movedSlot(slots, zoneOf(sources[0]!)) }),
+        ...(slots.length > 0 && {
+          seriesSlot: movedSlot(slots, zoneClock(zoneOf(sources[0]!), now)),
+        }),
       },
       sharing,
     ),

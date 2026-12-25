@@ -58,7 +58,8 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { getTableColumns } from 'drizzle-orm'
+import { getTableColumns, sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { revalidatePath } from 'next/cache'
 import { eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -80,11 +81,17 @@ import {
 } from '@/server/core/series-edit'
 import { resolveGenerationWindow } from '@/lib/series-generation'
 import { planSeriesGeneration } from '@/server/generation'
+import { zoneClock } from '@/server/zone-clock'
 
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const EVENT = '22222222-2222-4222-8222-bbbbbbbbbbbb'
 const NOW = new Date('2026-01-05T09:30:00.000Z')
+/** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
+const ON_CLOCK =
+  '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
+const clockParams = (zone: string): unknown[] =>
+  new PgDialect().sqlToQuery(zoneClock(zone, NOW)(sql``)).params
 const STAMP = '2026-01-01 00:00:00+00'
 const ZONE = 'Europe/Berlin'
 const MONDAY = 1
@@ -110,7 +117,7 @@ const RULE_AS_READ = [
 const RULE_AS_READ_PARAMS = ['weekly', '[1,3]', 540, 30, ZONE, '[]', '[]']
 /** The batch's commit point (#851): fails it when another transaction wrote the series row. */
 const RULE_WRITE_HELD = `select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ${OWN_SERIES_ROW}`
-const ON_WEEKDAY = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+const ON_WEEKDAY = `extract(dow from ${ON_CLOCK}) = ?`
 /** The rows of the edited time of that weekday (cybond-specs#58). */
 const IN_SLOTS = '"events"."series_slot" in (?)'
 const ON_WEEKDAY_SLOTS = `(${ON_WEEKDAY} and ${IN_SLOTS})`
@@ -120,7 +127,16 @@ const DAY_TARGETS = [
   '("events"."user_id" = ? and "events"."series_id" = ? and ("events"."id" = ?',
   ` or ("events"."status" = ? and "events"."start_at" > ? and ${AT_WEEKDAY_SLOT})))`,
 ].join('')
-const DAY_TARGET_PARAMS = [USER, SERIES, EVENT, 'pending', NOW.toISOString(), ZONE, MONDAY, 0]
+const DAY_TARGET_PARAMS = [
+  USER,
+  SERIES,
+  EVENT,
+  'pending',
+  NOW.toISOString(),
+  ...clockParams(ZONE),
+  MONDAY,
+  0,
+]
 
 /** A start the save gives a session, while that is on the local day it was read on. */
 const START_ON_ITS_DAY = [
@@ -381,7 +397,11 @@ describe('updateSeriesDayFor: a fill-only change', () => {
     const result = await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
 
     expect(result).toEqual({ data: { weekday: MONDAY } })
-    expect(writes()[1]!.params.slice(-3)).toEqual(['America/Los_Angeles', MONDAY, 0])
+    expect(writes()[1]!.params.slice(-4)).toEqual([
+      ...clockParams('America/Los_Angeles'),
+      MONDAY,
+      0,
+    ])
   })
 
   it('a series with no zone is read in UTC', async () => {
@@ -389,7 +409,7 @@ describe('updateSeriesDayFor: a fill-only change', () => {
 
     await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
 
-    expect(writes()[1]!.params.slice(-3)).toEqual(['UTC', MONDAY, 0])
+    expect(writes()[1]!.params.slice(-4)).toEqual([...clockParams('UTC'), MONDAY, 0])
   })
 
   it('a daily series takes a variant for any weekday', async () => {
@@ -559,7 +579,7 @@ describe('updateSeriesDayFor: a time change', () => {
     )
     const deleted = writes().find((call) => call.sql.startsWith('delete'))!
     expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY_SLOTS}`)
-    expect(deleted.params.slice(-4)).toEqual([ZONE, MONDAY, 0, EVENT])
+    expect(deleted.params.slice(-5)).toEqual([...clockParams(ZONE), MONDAY, 0, EVENT])
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
@@ -623,7 +643,7 @@ describe('updateSeriesDayFor: a time change', () => {
       USER,
       'pending',
       NOW.toISOString(),
-      ZONE,
+      ...clockParams(ZONE),
       MONDAY,
       0,
     ])
@@ -775,7 +795,7 @@ describe('updateSeriesDayFor: a time change', () => {
 
       const deleted = writes().find((call) => call.sql.startsWith('delete'))!
       expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY_SLOTS} and "events"."id" <> ?)`)
-      expect(deleted.params.slice(-4)).toEqual([ZONE, MONDAY, 0, EVENT])
+      expect(deleted.params.slice(-5)).toEqual([...clockParams(ZONE), MONDAY, 0, EVENT])
       // Kept rows (fixed on their own, linked, checked in) are never read: they
       // keep their time, so where they stand never forces the whole rebuild.
       const removable = shape(deleted.sql)

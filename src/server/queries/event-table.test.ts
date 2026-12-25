@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getTableColumns } from 'drizzle-orm'
-import type { PgTable } from 'drizzle-orm/pg-core'
+import { getTableColumns, sql as sqlTag } from 'drizzle-orm'
+import { PgDialect, type PgTable } from 'drizzle-orm/pg-core'
 import { events, eventSeries } from '@/db/schema'
 import { DEFAULT_EVENTS_VIEW, EVENTS_GROUP_LIMIT, type EventsView } from '@/lib/events-view'
+import { zoneClock } from '@/server/zone-clock'
 
 // The query runs through a real drizzle query builder over the pg-proxy
 // driver, so these tests read the SQL and the bound params that would reach
@@ -37,6 +38,10 @@ const USER_ID = 'user-1'
 const NOW = new Date('2026-01-07T12:00:00.000Z')
 const NEXT = new Date('2026-01-08T09:00:00.000Z')
 const ZONE = 'America/New_York'
+/** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
+const ON_CLOCK = String.raw`\(\("events"\."start_at" at time zone 'UTC'\) \+ \(\$\d+::int\[\]\)\[width_bucket\("events"\."start_at", \$\d+::timestamptz\[\]\)\] \* interval '1 second'\)`
+const clockParams = (zone: string): unknown[] =>
+  new PgDialect().sqlToQuery(zoneClock(zone, NOW)(sqlTag``)).params
 // A series and every series merged into it, at any depth, within the user
 // (cybond-specs#57): the occurrence subqueries read them all.
 const FAMILY = String.raw`\(with recursive "family"\("id"\) as \(select "event_series"."id" union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = \$\d+\) select "family"."id" from "family"\)`
@@ -104,20 +109,13 @@ interface FakeData {
   readonly pastEvents?: readonly Record<string, unknown>[]
   /** `[seriesId, week, count, trackedCount]` rows of the week-count query. */
   readonly weeks?: readonly (readonly [string, string, number, number])[]
-  /** The zones the week-count query refuses, as Postgres does an unknown one. */
-  readonly badZones?: readonly string[]
-  /** Any other failure of the week-count query, whatever the zone. */
+  /** A failure of the week-count query. */
   readonly weekFailure?: Error
 }
 
 /** A driver error as the Neon driver raises it: a message and a SQLSTATE `code`. */
 function dbError(message: string, code: string): Error {
   return Object.assign(new Error(message), { code })
-}
-
-// Postgres's own words for a zone it does not know (SQLSTATE 22023).
-function unknownZone(zone: string): Error {
-  return dbError(`time zone "${zone}" not recognized`, '22023')
 }
 
 function serve(data: FakeData): void {
@@ -140,8 +138,6 @@ function serve(data: FakeData): void {
     }
     if (sql.includes('to_char(')) {
       if (data.weekFailure) throw data.weekFailure
-      const bad = params.find((param) => (data.badZones ?? []).includes(String(param)))
-      if (bad !== undefined) throw unknownZone(String(bad))
       return (data.weeks ?? []).map(([id, week, count, tracked]) => [
         id,
         week,
@@ -470,7 +466,9 @@ describe('getEventTable', () => {
 
     const weeks = callWith('to_char(')
     expect(weeks.sql).toMatch(
-      /to_char\(\("events"."start_at" at time zone \$\d+\)::date - extract\(dow from \("events"."start_at" at time zone \$\d+\)\)::int, \$\d+\)/,
+      new RegExp(
+        String.raw`to_char\(${ON_CLOCK}::date - extract\(dow from ${ON_CLOCK}\)::int, \$\d+\)`,
+      ),
     )
     // The shown series and every series merged into them, each counted as the one shown.
     expect(weeks.sql).toMatch(
@@ -483,11 +481,12 @@ describe('getEventTable', () => {
     expect(weeks.sql).toMatch(/"events"."start_at" is not null/)
     // Only a session done while tracked counts toward the streak; the week's fit takes them all.
     expect(weeks.sql).toMatch(/count\(\*\), count\(\*\) filter \(where "tracked"\)/)
-    // Positional: the zone param repeated in GROUP BY would not match the select's.
+    // Positional: the clock's params repeated in GROUP BY would not match the select's.
     expect(weeks.sql).toMatch(/group by 1, 2$/)
     expect(weeks.params).toEqual(
-      expect.arrayContaining([ZONE, 's1', 's2', 'completed', 'YYYY-MM-DD']),
+      expect.arrayContaining([...clockParams(ZONE), 's1', 's2', 'completed', 'YYYY-MM-DD']),
     )
+    expect(weeks.params).not.toContain(ZONE)
     expect(result.weekCounts).toEqual([
       { seriesId: 's1', week: '2026-01-04', count: 2, trackedCount: 1 },
       { seriesId: 's2', week: '2025-12-28', count: 1, trackedCount: 0 },
@@ -508,12 +507,11 @@ describe('getEventTable', () => {
     expect(proxy.calls.some((c) => c.sql.includes('to_char('))).toBe(false)
   })
 
-  it('a zone Postgres refuses falls back to UTC weeks, never a failed page', async () => {
+  it('a zone nobody knows is read as UTC, in one query that names no zone', async () => {
     serve({
       counts: { recurring: 1 },
       recurring: [[seriesRow('s1', 'Run'), NEXT]],
       weeks: [['s1', '2026-01-04', 1, 1]],
-      badZones: ['Mars/Olympus'],
     })
     const { getEventTable } = await import('./event-table')
 
@@ -523,24 +521,13 @@ describe('getEventTable', () => {
     expect(result.weekCounts).toEqual([
       { seriesId: 's1', week: '2026-01-04', count: 1, trackedCount: 1 },
     ])
-    expect(callWith('to_char(').params).toContain('Mars/Olympus')
-    expect(proxy.calls.filter((c) => c.sql.includes('to_char('))[1]!.params).toContain('UTC')
+    const sent = proxy.calls.filter((c) => c.sql.includes('to_char('))
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.params).toEqual(expect.arrayContaining(clockParams('UTC')))
+    expect(sent[0]!.params).not.toContain('Mars/Olympus')
   })
 
-  it('a week-count failure in UTC itself is not swallowed', async () => {
-    serve({
-      counts: { recurring: 1 },
-      recurring: [[seriesRow('s1', 'Run'), NEXT]],
-      badZones: ['UTC'],
-    })
-    const { getEventTable } = await import('./event-table')
-
-    await expect(getEventTable(view(), NOW, 'UTC')).rejects.toThrow(
-      /Failed query: select \(with recursive "up".*\), to_char/,
-    )
-  })
-
-  it('any other week-count failure is not retried in UTC, but thrown', async () => {
+  it('a week-count failure is thrown, never retried', async () => {
     serve({
       counts: { recurring: 1 },
       recurring: [[seriesRow('s1', 'Run'), NEXT]],
@@ -554,7 +541,7 @@ describe('getEventTable', () => {
     expect(proxy.calls.filter((c) => c.sql.includes('to_char('))).toHaveLength(1)
   })
 
-  it('another invalid-parameter failure is not taken for an unknown zone', async () => {
+  it('an invalid-parameter failure is thrown too', async () => {
     serve({
       counts: { recurring: 1 },
       recurring: [[seriesRow('s1', 'Run'), NEXT]],
