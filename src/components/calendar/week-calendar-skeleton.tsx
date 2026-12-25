@@ -8,8 +8,8 @@ import { cn } from '@/lib/utils'
 // @crawfordyoung/ui's dist), mirrored so the skeleton takes the calendar's
 // own height: nav bar 45 px, day header 49 px, all-day row 24 px with at most
 // one all-day chip per day (each extra chip on a day adds 17 px), 56 px rows. On
-// a touch screen a chip is 44 px tall, so that all-day row is 51 px and each
-// extra chip adds 46 px.
+// a touch screen a chip that opens its event (`onEventClick`) is 44 px tall, so
+// that all-day row is 51 px and each extra chip adds 46 px.
 const LIBRARY_HOUR_HEIGHT_PX = 56
 const LIBRARY_HOUR_COUNT = 14
 const HOURS_PER_DAY = 24
@@ -17,7 +17,13 @@ const DAYS_PER_WEEK = 7
 
 /** The props that decide the skeleton's shape. */
 type SkeletonShapeProp =
-  'events' | 'hourCount' | 'hourHeight' | 'sleepEnabled' | 'dayWindows' | 'className'
+  | 'events'
+  | 'hourCount'
+  | 'hourHeight'
+  | 'sleepEnabled'
+  | 'dayWindows'
+  | 'onEventClick'
+  | 'className'
 
 export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {
   /** No library nav row: the app's own header (`CalendarNavigator`) drives the range. */
@@ -105,7 +111,10 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
       {hasAllDay && (
         <div
           data-testid="week-calendar-skeleton-all-day"
-          className="h-[24px] shrink-0 border-b px-2 py-1 [@media(pointer:coarse)]:h-[51px]"
+          className={cn(
+            'h-[24px] shrink-0 border-b px-2 py-1',
+            props.onEventClick && '[@media(pointer:coarse)]:h-[51px]',
+          )}
         >
           <Skeleton className="h-full w-full" />
         </div>
