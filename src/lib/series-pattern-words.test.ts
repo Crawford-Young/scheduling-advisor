@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildSeriesLinks,
   describeSeriesPattern,
+  formatSeriesDayLine,
   ruleDaysOf,
   seriesHref,
   variantsOnRuleDays,
@@ -421,5 +422,14 @@ describe('describeSeriesPattern: several times a day', () => {
   it('writes the calendar’s links in the viewer’s clock', () => {
     const links = buildSeriesLinks([{ ...twice, ...CLOSED, id: 's' }], { use24h: false })
     expect(links['s']!.pattern).toBe('Mon, Wed at 9:00 AM, 12:00 PM, 6:00 PM (Mon)')
+  })
+})
+
+describe('formatSeriesDayLine', () => {
+  const day = { weekday: TUE, title: 'Drills', startMinutes: 450, durationMin: 45 }
+
+  it('names the day, its title, its time and its length, on either clock', () => {
+    expect(formatSeriesDayLine(day, false)).toBe('Tuesday: Drills, 7:30 AM · 45m')
+    expect(formatSeriesDayLine(day, true)).toBe('Tuesday: Drills, 7:30 · 45m')
   })
 })

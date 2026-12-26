@@ -7,6 +7,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { Button } from '@/lib/ui'
 import { DAY_DID_LABEL, DAY_DIDNT_LABEL, type DayAnswer } from '@/lib/day-check-in'
+import { SeriesDays } from '@/components/events/series-days'
 import {
   SERIES_EVENTS_MAX,
   SERIES_EVENTS_STEP,
@@ -177,7 +178,7 @@ function DirectionList({
   )
 }
 
-/** The open series' upcoming and past events, or a line saying it has none. */
+/** The open series' days, then its upcoming and past events or a line saying it has none. */
 export function SeriesEventsPanel({
   data,
   view,
@@ -185,22 +186,25 @@ export function SeriesEventsPanel({
 }: SeriesEventsPanelProps): React.JSX.Element | null {
   const { open } = view
   if (open === null) return null
-  if (data.upcoming.count + data.past.count === 0) {
-    return <p className={META_CLASS}>No events in this series yet.</p>
-  }
+  const empty = data.upcoming.count + data.past.count === 0
   return (
     <div className="space-y-3">
-      {(['upcoming', 'past'] as const).map((direction) => (
-        <DirectionList
-          key={direction}
-          direction={direction}
-          found={data[direction]}
-          open={open}
-          seriesTitle={data.title}
-          view={view}
-          {...display}
-        />
-      ))}
+      <SeriesDays days={data.days} use24h={display.use24h} />
+      {empty ? (
+        <p className={META_CLASS}>No events in this series yet.</p>
+      ) : (
+        (['upcoming', 'past'] as const).map((direction) => (
+          <DirectionList
+            key={direction}
+            direction={direction}
+            found={data[direction]}
+            open={open}
+            seriesTitle={data.title}
+            view={view}
+            {...display}
+          />
+        ))
+      )}
     </div>
   )
 }

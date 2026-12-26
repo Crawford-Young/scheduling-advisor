@@ -6,6 +6,7 @@ import { reportMessage } from '@/lib/report-error'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { storedCheckInAnswer, type DayAnswer } from '@/lib/day-check-in'
 import { SERIES_EVENTS_FIRST, SERIES_EVENTS_MAX, type SeriesOpen } from '@/lib/events-view'
+import { distinctDays, type WeekdaySlot } from '@/lib/series-slots'
 import { seriesFamilyOf, stillUpcoming } from '@/server/queries/series-family'
 
 // Plain module, not `'use server'`: called from the Events page only, never
@@ -33,6 +34,8 @@ export interface SeriesEventsData {
   readonly seriesId: string
   /** The series' own title: an event still carrying it needs no title of its own on the page. */
   readonly title: string
+  /** Each weekday's times, when one says more than the series' title and times (`distinctDays`). */
+  readonly days: readonly WeekdaySlot[]
   /** Not over yet (or with no time), soonest first, those with no time last. */
   readonly upcoming: SeriesEventsDirection
   /** Over by now, latest start first. */
@@ -82,7 +85,16 @@ export async function getSeriesEvents(
 
   const [owned, counts, upcomingRows, pastRows] = await Promise.all([
     db
-      .select({ id: eventSeries.id, title: eventSeries.title })
+      .select({
+        id: eventSeries.id,
+        title: eventSeries.title,
+        freq: eventSeries.freq,
+        weekdays: eventSeries.weekdays,
+        startMinutes: eventSeries.startMinutes,
+        durationMin: eventSeries.durationMin,
+        slots: eventSeries.slots,
+        dayVariants: eventSeries.dayVariants,
+      })
       .from(eventSeries)
       .where(and(eq(eventSeries.userId, userId), eq(eventSeries.id, open.seriesId)))
       .limit(1),
@@ -143,6 +155,7 @@ export async function getSeriesEvents(
   return {
     seriesId: open.seriesId,
     title: series.title,
+    days: distinctDays(series),
     upcoming: { events: upcomingRows.map(toItem), count: count?.upcoming ?? 0 },
     past: { events: pastRows.map(toItem), count: count?.past ?? 0 },
   }

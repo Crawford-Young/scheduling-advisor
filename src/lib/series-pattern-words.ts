@@ -7,7 +7,7 @@
 // them itself. Titles are typed text and never go in the words. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
-import { formatTimeOfDay, slotDaysSuffix } from '@/lib/pattern-label'
+import { formatSeriesTiming, formatTimeOfDay, slotDaysSuffix } from '@/lib/pattern-label'
 import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 import { ruleWeekdays, slotRunsOn, variantAt } from '@/lib/series-slots'
@@ -139,6 +139,23 @@ export interface SeriesPatternLink {
 /** A Sunday-first weekday (0-6, as `Date#getDay()` gives it) in full: "Monday". */
 export function weekdayName(day: number): string {
   return DAY_NAMES[day]!
+}
+
+/** One time of one weekday, as the merge preview and an open series list it. */
+export interface SeriesDayLine {
+  readonly weekday: number
+  readonly title: string
+  readonly startMinutes: number
+  readonly durationMin: number
+}
+
+/** "Tuesday: Drills, 7:30 AM · 45m", its time on the series' own clock. */
+export function formatSeriesDayLine(
+  { weekday, title, startMinutes, durationMin }: SeriesDayLine,
+  use24h: boolean,
+): string {
+  const timing = formatSeriesTiming({ startMinutes, durationMin, until: null }, use24h)
+  return `${weekdayName(weekday)}: ${title}, ${timing}`
 }
 
 /** "1st", "2nd", "3rd", "11th", "22nd". */
