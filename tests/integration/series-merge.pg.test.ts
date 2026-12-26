@@ -218,6 +218,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
             title: 'Gym - push',
             startMinutes: START_HOUR * MINUTES_PER_HOUR,
             durationMin: DURATION_MIN,
+            description: null,
           },
           {
             weekday: TUESDAY,
@@ -226,6 +227,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
             title: 'Gym - pull',
             startMinutes: LATER_HOUR * MINUTES_PER_HOUR,
             durationMin: DURATION_MIN,
+            description: null,
           },
           {
             weekday: WEDNESDAY,
@@ -234,6 +236,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
             title: 'Gym - push',
             startMinutes: START_HOUR * MINUTES_PER_HOUR,
             durationMin: DURATION_MIN,
+            description: null,
           },
         ],
         moving: pushRows.length + pullRows.length,

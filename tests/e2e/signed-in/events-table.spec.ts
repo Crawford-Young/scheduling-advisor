@@ -68,6 +68,8 @@ const PHONE = { width: 375, height: PHONE_HEIGHT } as const
 // Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
 const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
+// A phone width, short enough that the merge picks scroll inside the dialog.
+const SHORT_PHONE = { width: 390, height: 400 } as const
 const TABLET = { width: 834, height: 1112 } as const
 const SMALL_LAPTOP = { width: 1024, height: 768 } as const
 const MIN_TITLE_PX = 120
@@ -967,6 +969,28 @@ async function mergeSwims(page: Page): Promise<void> {
   await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
   await expect(dialog).toBeHidden()
 }
+
+test('opens the merge preview at its top after the picks were scrolled, on a phone', async ({
+  page,
+  eventsUser,
+}) => {
+  await seedMergePair(eventsUser.id)
+  await page.setViewportSize(SHORT_PHONE)
+  await openEvents(page)
+  const dialog = await openMerge(page)
+  for (const title of [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills]) {
+    await dialog.getByRole('checkbox', { name: title }).check()
+  }
+  const scrolled = await dialog.evaluate((node) => {
+    node.scrollTop = node.scrollHeight
+    return node.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+
+  await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
+  await expect(dialog.getByRole('list', { name: 'The merged week' })).toBeAttached()
+  await expect(dialog.getByRole('heading', { name: 'Merge series' })).toBeInViewport({ ratio: 1 })
+})
 
 test('merges two series after a preview, rolls their past up, and undoes from the row', async ({
   page,

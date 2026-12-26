@@ -16,6 +16,8 @@ import {
   type MergeMarkRow,
   type MergeSourceRow,
 } from './series-merge'
+import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import { variantAt } from '@/lib/series-slots'
 
 // Merging series (cybond-specs#57, slice 2): the pure plan. Every title and id
 // here is invented.
@@ -238,6 +240,7 @@ describe('planSeriesMerge', () => {
         title: 'Gym - push',
         startMinutes: 7 * 60,
         durationMin: 45,
+        description: null,
       },
       {
         weekday: WEDNESDAY,
@@ -246,8 +249,43 @@ describe('planSeriesMerge', () => {
         title: 'Gym - pull',
         startMinutes: 18 * 60,
         durationMin: 45,
+        description: null,
       },
     ])
+  })
+
+  // The preview shows these: each must be what the merged series gives that day.
+  it('gives each day the description the merged series keeps on it', () => {
+    const early = source({
+      weekdays: [MONDAY, FRIDAY],
+      description: 'Bench',
+      dayVariants: [{ weekday: FRIDAY, description: null }],
+    })
+    const late = source({
+      id: PULL,
+      title: 'Gym - pull',
+      weekdays: [WEDNESDAY, MONDAY],
+      startMinutes: 18 * 60,
+      description: 'Rows',
+      dayVariants: [{ weekday: WEDNESDAY, description: 'Deadlifts' }],
+    })
+
+    const { target, days } = planSeriesMerge([late, early], 'Gym')
+
+    expect(days.map((day) => [day.weekday, day.sourceId, day.description])).toEqual([
+      [MONDAY, PUSH, 'Bench'],
+      [MONDAY, PULL, 'Rows'],
+      [WEDNESDAY, PULL, 'Deadlifts'],
+      [FRIDAY, PUSH, null],
+    ])
+    for (const day of days) {
+      // Only Monday is shared, so only the later series' Monday is an extra time.
+      const extra = day.weekday === MONDAY && day.sourceId === PULL
+      const slot = extra ? target.slots[0]!.slot : BASE_SLOT
+      const variant = variantAt(target.dayVariants, day.weekday, slot)
+      const kept = variant?.description !== undefined ? variant.description : target.description
+      expect(day.description).toBe(kept)
+    }
   })
 
   it('carries a source’s own day variants onto its days, and leaves out what matches', () => {
