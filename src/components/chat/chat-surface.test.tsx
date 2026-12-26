@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { closeCard, openCards } from '@/lib/chat/open-cards'
+import { forgetOpenCards } from '@/lib/chat/open-cards'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { APICallError, type UIMessage } from 'ai'
@@ -236,11 +236,7 @@ function renderSurface(
   )
 }
 
-afterEach(() => {
-  for (const id of ['conv-1', 'conv-2', 'conv-new']) {
-    openCards(id).forEach(({ toolCallId }) => closeCard(id, toolCallId))
-  }
-})
+afterEach(forgetOpenCards)
 
 describe('ChatSurface', () => {
   beforeEach(() => {

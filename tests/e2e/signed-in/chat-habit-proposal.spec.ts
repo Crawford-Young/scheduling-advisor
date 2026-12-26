@@ -351,7 +351,7 @@ test.describe('Cy proposes a habit', () => {
     expect(await eventsOfUser(owner.id)).toHaveLength(6)
   })
 
-  test('a carried card left undecided is there on the next visit, and gone once decided', async ({
+  test('a carried card left undecided is there on the next visit, and gone on a reload once decided', async ({
     page,
     owner,
   }) => {

@@ -599,6 +599,7 @@ export function ChatMessagesPanel({
                       toolCallId={p.toolCallId}
                       seriesId={p.seriesId}
                       proposal={p.proposal}
+                      outcome={p.outcome}
                       append={append}
                       onHabitProposed={onHabitProposed}
                       onEventResolved={onEventResolved}
@@ -616,6 +617,7 @@ export function ChatMessagesPanel({
                     <ProposeEventResult
                       toolCallId={p.toolCallId}
                       createId={p.createId}
+                      outcome={p.outcome}
                       result={{
                         title: p.title,
                         date: p.date,

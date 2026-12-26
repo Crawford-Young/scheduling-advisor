@@ -21,6 +21,7 @@ import {
 } from '@/components/chat/proposal-series'
 import { eventCardSummary } from '@/lib/chat/card-signal'
 import { skippedProposalTime } from '@/lib/chat/proposal-date'
+import type { CardOutcome } from '@/lib/chat/pending-proposals'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence and append types from the card.
@@ -167,6 +168,7 @@ export interface EventProposalCardProps {
   readonly color?: string | null
   /** The template the proposal was built from, shown as a plain text line. */
   readonly templateName?: string
+  readonly outcome?: CardOutcome
   /**
    * `created` is the new calendar row for a one-off proposal. A recurring confirm
    * passes nothing: createSeries returns a SERIES id, never an event row.
@@ -202,6 +204,7 @@ export function EventProposalCard({
   details,
   color,
   templateName,
+  outcome,
   onConfirmed,
   onDenied,
   append,
@@ -311,6 +314,7 @@ export function EventProposalCard({
       checkingText={CHECKING_DAY_TEXT}
       overlapWarning={fixedWarning(fixedOverlaps)}
       failureText="Couldn't create the event. Try again."
+      outcome={outcome}
       refusal={skippedTimeRefusal}
       write={write}
       onConfirmed={handleConfirmed}

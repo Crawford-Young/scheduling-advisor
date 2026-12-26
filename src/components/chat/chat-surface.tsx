@@ -13,7 +13,12 @@ import {
   CONVERSATION_DELETED_EVENT,
   type ConversationDeletedDetail,
 } from '@/lib/chat/conversation-deleted'
-import type { CarriedProposal, PendingCheckIn, PendingHabit } from '@/lib/chat/pending-proposals'
+import type {
+  CardOutcome,
+  CarriedProposal,
+  PendingCheckIn,
+  PendingHabit,
+} from '@/lib/chat/pending-proposals'
 import type { WalkOfChat } from '@/lib/chat/session-walk'
 import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
 import { isHiddenSignal } from '@/lib/chat/card-signal'
@@ -41,7 +46,7 @@ import {
 } from '@/lib/chat/open-saves'
 import {
   closeCard,
-  decideCheckIn,
+  decideCard,
   keepOpenCard,
   openCards,
   settleOpenCards,
@@ -658,7 +663,15 @@ export function ChatSurface({
   React.useEffect(() => {
     if (!inFlight && !unanswered) marksStandRef.current = false
   }, [inFlight, unanswered])
-  // The conversation's open cards that no message here holds (`open-cards.ts`):
+  // A decided card handed over to a /chat that loaded as a new page reports
+  // nothing as it is drawn, so it is kept here for the next visit.
+  React.useEffect(() => {
+    if (conversationId === null) return
+    carriedProposals
+      ?.filter(({ outcome }) => outcome !== undefined)
+      .forEach((card) => keepOpenCard(conversationId, card))
+  }, [conversationId, carriedProposals])
+  // The conversation's cards that no message here holds (`open-cards.ts`):
   // drawn before the chat was last left. They are read once its saves have
   // answered, as one being saved must not be confirmed again, and shown once
   // their reply is known to have answered.
@@ -715,21 +728,17 @@ export function ChatSurface({
     },
     [onHabitProposed, openCard],
   )
-  // A decided check-in card stays with the chat; the host has no part in it.
-  const decideCheckInCard = React.useCallback(
-    (toolCallId: string, outcome: 'confirmed' | 'denied'): void => {
-      openEventsRef.current.delete(toolCallId)
-      decideCheckIn(conversationIdRef.current!, toolCallId, outcome)
-    },
-    [],
-  )
+  // A decided card stays with the chat, as Saved, Added or Declined.
+  const keepDecision = React.useCallback((toolCallId: string, outcome: CardOutcome): void => {
+    openEventsRef.current.delete(toolCallId)
+    decideCard(conversationIdRef.current!, toolCallId, outcome)
+  }, [])
   const resolveEvent = React.useCallback<NonNullable<ChatSurfaceProps['onEventResolved']>>(
     (toolCallId, outcome, created) => {
-      openEventsRef.current.delete(toolCallId)
-      closeCard(conversationIdRef.current!, toolCallId)
+      keepDecision(toolCallId, outcome)
       onEventResolved?.(toolCallId, outcome, created)
     },
-    [onEventResolved],
+    [keepDecision, onEventResolved],
   )
   const dropUnfinishedCards = React.useCallback((): void => {
     if (!marksStandRef.current) return
@@ -1020,7 +1029,7 @@ export function ChatSurface({
         onItemConfirmed={onItemConfirmed}
         onHabitProposed={proposeHabit}
         onCheckInProposed={openCard}
-        onCheckInDecided={decideCheckInCard}
+        onCheckInDecided={keepDecision}
         onEventProposed={proposeEvent}
         onEventResolved={resolveEvent}
         carriedProposals={shownCarried.length > 0 ? shownCarried : undefined}

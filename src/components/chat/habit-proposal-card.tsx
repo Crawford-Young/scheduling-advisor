@@ -19,6 +19,7 @@ import { habitCardSummary } from '@/lib/chat/card-signal'
 import { localDayRange } from '@/lib/chat/day-range'
 import { summarizeDetailBlock } from '@/lib/chat/detail-summary'
 import type { HabitProposal, HabitProposalSession } from '@/lib/chat/habit-proposal'
+import type { CardOutcome } from '@/lib/chat/pending-proposals'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek } from '@/lib/chat/weekdays'
 import { findExerciseBlock, type DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -171,6 +172,7 @@ export interface HabitProposalCardProps {
   readonly proposal: HabitProposal
   /** The id its series is made under: the same on Retry and on the card carried to /chat. */
   readonly seriesId: string
+  readonly outcome?: CardOutcome
   readonly onConfirmed: () => void
   readonly onDenied: () => void
   readonly append?: (message: ChatAppendMessage) => void
@@ -180,6 +182,7 @@ export interface HabitProposalCardProps {
 export function HabitProposalCard({
   proposal,
   seriesId,
+  outcome,
   onConfirmed,
   onDenied,
   append,
@@ -211,6 +214,7 @@ export function HabitProposalCard({
       checkingText={CHECKING_WEEK_TEXT}
       overlapWarning={weekWarning(sessions, lookup)}
       failureText="Couldn't create the habit. Try again."
+      outcome={outcome}
       write={() => createSeries(habitSeriesInput(proposal, seriesId))}
       onConfirmed={onConfirmed}
       onDenied={onDenied}

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetOpenCards } from '@/lib/chat/open-cards'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
@@ -217,6 +218,76 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+async function decide({ output }: Card, answer: 'confirmed' | 'denied'): Promise<void> {
+  if (answer === 'confirmed') return press(`Confirm: ${output.title}`)
+  await press(`Deny: ${output.title}`)
+  fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]!)
+  await settle()
+}
+
+const BADGES = { confirmed: 'Added', denied: 'Declined' } as const
+
+/** The card is on screen once, as it was answered, with nothing left to press. */
+function expectDecided(card: Card, answer: 'confirmed' | 'denied'): void {
+  expect(screen.getAllByText(BADGES[answer])).toHaveLength(1)
+  expect(openCount(card)).toBe(0)
+  expect(screen.queryByRole('button', { name: `Deny: ${card.output.title}` })).toBeNull()
+}
+
+describe.each(
+  CARDS.flatMap((card) => (['confirmed', 'denied'] as const).map((a) => ({ ...card, a }))),
+)('a $kind card that was $a', (card) => {
+  const { a: answer } = card
+
+  it('is still so as the popup is left and opened again', async () => {
+    const view = await answeredInPopup(card)
+    await decide(card, answer)
+    view.unmount()
+    const again = render(<App />)
+    await openPopup(again)
+    expectDecided(card, answer)
+    expect(await axe(screen.getByTestId('chat-scroll'))).toHaveNoViolations()
+  })
+
+  it('is still so on /chat, after Expand and after each return', async () => {
+    const view = await answeredInPopup(card)
+    await decide(card, answer)
+    await expand(view)
+    expectDecided(card, answer)
+    await visit(view, '/dashboard')
+    await visit(view, '/chat/conv-1')
+    expectDecided(card, answer)
+    const calls = card.create.mock.calls.length
+    expect(calls).toBe(answer === 'confirmed' ? 1 : 0)
+  })
+
+  it('decided on /chat, is still so there and in the popup', async () => {
+    const view = await answeredInPopup(card)
+    await expand(view)
+    await decide(card, answer)
+    await visit(view, '/dashboard')
+    await visit(view, '/chat/conv-1')
+    expectDecided(card, answer)
+    await openPopup(view)
+    expectDecided(card, answer)
+  })
+
+  it('handed over to a /chat that loads as a new page, stays on a later return', async () => {
+    const view = await answeredInPopup(card)
+    await decide(card, answer)
+    await press('Expand to full chat')
+    view.unmount()
+    // A new page starts without this tab's memory: only the hand-off is left.
+    forgetOpenCards()
+    const loaded = render(<App />)
+    await settle()
+    expectDecided(card, answer)
+    await visit(loaded, '/dashboard')
+    await visit(loaded, '/chat/conv-1')
+    expectDecided(card, answer)
+  })
+})
+
 describe.each(CARDS)('an undecided $kind card', (card) => {
   const { title } = card.output
 
@@ -232,12 +303,7 @@ describe.each(CARDS)('an undecided $kind card', (card) => {
       await visit(view, '/chat/conv-1')
       expect(openCount(card)).toBe(1)
 
-      if (answer === 'confirmed') await press(`Confirm: ${title}`)
-      else {
-        await press(`Deny: ${title}`)
-        fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]!)
-        await settle()
-      }
+      await decide(card, answer)
       await visit(view, '/dashboard')
       await visit(view, '/chat/conv-1')
       expect(openCount(card)).toBe(0)

@@ -26,7 +26,7 @@ import {
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import { CHECK_IN_PROPOSAL_TOOL_NAME, parseCheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
-import type { PendingCheckIn, PendingHabit } from '@/lib/chat/pending-proposals'
+import type { CardOutcome, PendingCheckIn, PendingHabit } from '@/lib/chat/pending-proposals'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { useActionCardBatch } from '@/components/chat/action-card-batch'
 import { makeProposedAction } from '@/components/chat/proposed-action'
@@ -193,6 +193,8 @@ interface ProposeEventResultProps {
   readonly toolCallId: string
   /** Set for a card carried from an earlier surface: the id its first Confirm was sent under. */
   readonly createId?: string
+  /** Set on a card decided before its chat was left and opened again. */
+  readonly outcome?: CardOutcome
   readonly result: {
     readonly title: string
     readonly date: string
@@ -234,6 +236,7 @@ export function ProposeEventResult({
   toolCallId,
   result,
   createId: carriedId,
+  outcome,
   append,
   onEventProposed,
   onEventResolved,
@@ -253,9 +256,13 @@ export function ProposeEventResult({
     templateName,
   } = result
   const [createId] = React.useState(() => carriedId ?? crypto.randomUUID())
-  const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>('ghost')
+  const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>(
+    outcome === undefined ? 'ghost' : outcome === 'confirmed' ? 'confirmed' : 'removed',
+  )
   const { range: dayRange, lookup: dayLookup } = useDayEvents(date)
   React.useEffect(() => {
+    // A decided card is no proposal: no ghost, nothing to resolve.
+    if (outcome !== undefined) return
     onEventProposed?.({
       toolCallId,
       title,
@@ -288,6 +295,7 @@ export function ProposeEventResult({
       details={details}
       color={color}
       templateName={templateName}
+      outcome={outcome}
       append={append}
       dayRange={dayRange}
       dayLookup={dayLookup}
@@ -303,7 +311,12 @@ export function ProposeEventResult({
         inlineDayPreview && dayLookup.status === 'ready' ? (
           <DayProposalPreview
             range={dayRange}
-            events={dayLookup.events}
+            // A day read after the save holds the event made under this id: drawn once.
+            events={
+              previewState === 'confirmed'
+                ? dayLookup.events.filter(({ id }) => id !== createId)
+                : dayLookup.events
+            }
             proposal={{ title, start, end }}
             state={previewState}
             recurrence={recurrence}
@@ -319,6 +332,7 @@ interface ProposeHabitResultProps {
   readonly proposal: HabitProposal
   /** Set on a card carried from the popup; a new card makes its own. */
   readonly seriesId?: string
+  readonly outcome?: CardOutcome
   readonly append?: (message: ChatAppendMessage) => void
   readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
@@ -329,13 +343,14 @@ export function ProposeHabitResult({
   toolCallId,
   proposal,
   seriesId: carriedId,
+  outcome,
   append,
   onHabitProposed,
   onEventResolved,
 }: ProposeHabitResultProps): React.JSX.Element {
   const [seriesId] = React.useState(() => carriedId ?? crypto.randomUUID())
   React.useEffect(() => {
-    onHabitProposed?.({ toolCallId, seriesId, proposal })
+    if (outcome === undefined) onHabitProposed?.({ toolCallId, seriesId, proposal })
     // Fire once on mount, like the event proposal above; deps intentionally omitted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -343,6 +358,7 @@ export function ProposeHabitResult({
     <HabitProposalCard
       proposal={proposal}
       seriesId={seriesId}
+      outcome={outcome}
       append={append}
       onConfirmed={() => onEventResolved?.(toolCallId, 'confirmed')}
       onDenied={() => onEventResolved?.(toolCallId, 'denied')}
