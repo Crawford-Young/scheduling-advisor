@@ -7,6 +7,7 @@ import { getSessionForEvent } from '@/server/queries/sessions'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCheckInForEvent } from '@/server/queries/check-ins'
 import { SessionBreadcrumb } from '@/components/sessions/session-breadcrumb'
+import { MoveSessionLink } from '@/components/sessions/move-session-link'
 import { SessionWhen } from '@/components/sessions/session-when'
 import { SessionPlanView } from '@/components/sessions/session-plan-view'
 import { FixedMark } from '@/components/common/fixed-mark'
@@ -45,6 +46,10 @@ export default async function SessionPage({
 
   const startAt = view.startAt?.toISOString() ?? null
   const endAt = view.endAt?.toISOString() ?? null
+  // Not where the calendar would refuse or could not show it: a fixed event is
+  // changed on purpose only, and the grid draws no event without both times. A
+  // checked-in session has happened.
+  const canMove = !view.fixed && checkIn === null && endAt !== null
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -54,12 +59,17 @@ export default async function SessionPage({
         <div className="mx-auto w-full max-w-2xl space-y-6 lg:max-w-5xl">
           <SessionBreadcrumb startAt={startAt} title={view.title} />
           <div className="space-y-2">
-            <SessionWhen
-              startAt={startAt}
-              endAt={endAt}
-              allDay={view.allDay}
-              use24h={prefs?.use24h ?? false}
-            />
+            <div className="flex flex-wrap items-center gap-x-3 empty:hidden">
+              <SessionWhen
+                startAt={startAt}
+                endAt={endAt}
+                allDay={view.allDay}
+                use24h={prefs?.use24h ?? false}
+              />
+              {canMove && startAt !== null && (
+                <MoveSessionLink eventId={view.id} startAt={startAt} />
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <h1 className="min-w-0 text-2xl font-semibold tracking-tight break-words">
                 {view.title}
