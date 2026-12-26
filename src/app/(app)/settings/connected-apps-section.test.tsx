@@ -81,7 +81,7 @@ describe('ConnectedAppsSection', () => {
     mockRevoke.mockResolvedValue({ ok: true })
   })
 
-  it('holds Disconnect disabled in the server HTML, where a press would be lost', () => {
+  it('marks Disconnect unavailable in the server HTML, where a press would be lost', () => {
     const served = document.createElement('div')
     served.innerHTML = renderToString(
       <ConnectedAppsSection connections={[CLAUDE]} timeZone={ZONE} use24h={false} />,

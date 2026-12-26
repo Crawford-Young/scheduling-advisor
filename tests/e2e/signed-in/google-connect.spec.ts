@@ -115,9 +115,7 @@ test('connects a calendar of another Google account, and disconnecting keeps the
   await openSettings(page)
 })
 
-test('a press on Connect before the page is running waits for it, then connects', async ({
-  page,
-}) => {
+test('Connect is unavailable until the page is running, then connects', async ({ page }) => {
   test.setTimeout(TEST_TIMEOUT_MS)
   let release = (): void => {}
   const held = new Promise<void>((done) => (release = done))

@@ -480,6 +480,16 @@ describe('IntegrationsSection before the page is running', () => {
     }
   })
 
+  it.each([
+    ['Connect', { status: 'not_connected' }],
+    ['Reconnect', { status: 'reconnect_needed' }],
+    ['Reconnect', { status: 'not_connected', importWithoutConnection: true }],
+  ] as const)('makes %s look unavailable too, and no other button', (name, props) => {
+    const buttons = served(<IntegrationsSection {...PROPS} {...props} />)
+
+    expect(buttons.filter((each) => each.disabled).map(nameOf)).toEqual([name])
+  })
+
   it.each(['not_connected', 'connected', 'reconnect_needed'] as const)(
     'releases them once running (%s)',
     (status) => {
@@ -487,6 +497,7 @@ describe('IntegrationsSection before the page is running', () => {
 
       for (const button of screen.getAllByRole('button')) {
         expect(button).not.toHaveAttribute('aria-disabled')
+        expect(button).toBeEnabled()
       }
     },
   )

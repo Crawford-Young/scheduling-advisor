@@ -46,6 +46,29 @@ describe('HeldButton', () => {
     act(() => root.unmount())
   })
 
+  it('looks unavailable too when asked, until the page starts running', async () => {
+    const button = <HeldButton dimmed>Go</HeldButton>
+    const container = served(button)
+    const before = container.querySelector('button')!
+    expect(before).toBeDisabled()
+
+    const root = await act(async () => hydrateRoot(container, button))
+
+    expect(container.querySelector('button')).toBe(before)
+    expect(before).toBeEnabled()
+    act(() => root.unmount())
+  })
+
+  it('keeps the caller’s disabled on a dimmed button once running', () => {
+    render(
+      <HeldButton dimmed disabled>
+        Busy
+      </HeldButton>,
+    )
+
+    expect(screen.getByRole('button', { name: 'Busy' })).toBeDisabled()
+  })
+
   it('takes presses once running', async () => {
     const onClick = vi.fn()
     render(<HeldButton onClick={onClick}>Go</HeldButton>)

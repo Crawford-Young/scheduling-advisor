@@ -178,7 +178,6 @@ interface DisconnectButtonProps {
 
 function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Element {
   const router = useRouter()
-  // The server's button has no handler yet, so a press on it would be lost.
   const [isPending, startTransition] = useTransition()
   // Generic on purpose: an action's own error text never reaches the page.
   const failure = `Could not disconnect ${connection.clientName}. Try again.`

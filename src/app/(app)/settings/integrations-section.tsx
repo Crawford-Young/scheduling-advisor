@@ -155,7 +155,7 @@ export function IntegrationsSection({
               )
             ) : selectedWithoutConnection || reconnectNeeded ? (
               <div className="flex flex-wrap justify-end gap-2">
-                <HeldButton onClick={handleConnect} disabled={isPending}>
+                <HeldButton dimmed onClick={handleConnect} disabled={isPending}>
                   Reconnect
                 </HeldButton>
                 {selectedWithoutConnection ? (
@@ -175,7 +175,7 @@ export function IntegrationsSection({
                 )}
               </div>
             ) : (
-              <HeldButton onClick={handleConnect} disabled={isPending}>
+              <HeldButton dimmed onClick={handleConnect} disabled={isPending}>
                 Connect
               </HeldButton>
             )
