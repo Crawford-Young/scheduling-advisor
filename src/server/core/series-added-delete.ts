@@ -15,7 +15,7 @@ import { seriesFamilyOf } from '@/server/queries/series-family'
 // module, never 'use server': every function takes the caller's `userId`, an
 // id already derived from a verified identity, and every statement binds it.
 
-/** What "Delete them too" takes of the added events: upcoming, pending, not fixed, no check-in. */
+/** What "Delete the added events too" takes of the added events: upcoming, pending, not fixed, no check-in. */
 function deletable(now: Date): SQL {
   return and(
     eq(events.status, 'pending'),

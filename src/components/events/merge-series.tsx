@@ -89,7 +89,7 @@ function sharingLine(sharing: MergedSharing): string {
       ? ` (place ${shown(sharing.locationVisible)}, description ${shown(sharing.descriptionVisible)})`
       : ''
   const why = sharing.mixed ? 'the strictest of the series merged' : 'as in each series'
-  return `Sharing: ${label}${details}, ${why}.`
+  return `Sharing of upcoming sessions: ${label}${details}, ${why}.`
 }
 
 interface UndoMerge {
@@ -173,7 +173,7 @@ export function UndoMergeButton({
             {usesGear && ' Gear you added to it moves to Other.'}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter className="max-sm:gap-2">
           <AlertDialogCancel className={TARGET_CLASS}>Keep merged</AlertDialogCancel>
           <AlertDialogAction
             className={TARGET_CLASS}
@@ -381,7 +381,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
           {error}
         </p>
       )}
-      <DialogFooter>
+      <DialogFooter className="max-sm:gap-2">
         {preview === null ? (
           <>
             <Button variant="outline" className={TARGET_CLASS} onClick={onDone}>

@@ -48,7 +48,7 @@ beforeEach(() => {
 })
 
 describe('addedAtDelete', () => {
-  it('counts them, and names the ones "Delete them too" keeps', async () => {
+  it('counts them, and names the ones "Delete the added events too" keeps', async () => {
     proxy.respond = () => [
       ['Checked in', LATER, 'pending', false, true],
       ['Done', LATER, 'completed', false, false],

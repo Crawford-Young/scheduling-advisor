@@ -120,8 +120,10 @@ describe('deleting a series with events added to it', () => {
     const choice = await within(dialog).findByRole('radiogroup', {
       name: 'You added 2 events to this series.',
     })
-    expect(within(choice).getByRole('radio', { name: 'Keep them' })).toBeChecked()
-    expect(within(choice).getByRole('radio', { name: 'Delete them too' })).not.toBeChecked()
+    expect(within(choice).getByRole('radio', { name: 'Keep the added events' })).toBeChecked()
+    expect(
+      within(choice).getByRole('radio', { name: 'Delete the added events too' }),
+    ).not.toBeChecked()
     expect(dialog).toHaveAccessibleDescription(/You added 2 events to this series\./)
     expect(within(dialog).queryByText(/either way/)).toBeNull()
     await user.click(within(dialog).getByRole('button', { name: 'Delete its future events' }))
@@ -137,15 +139,19 @@ describe('deleting a series with events added to it', () => {
     render(<Harness />)
     let dialog = await openDelete(user)
 
-    await user.click(await within(dialog).findByRole('radio', { name: 'Delete them too' }))
+    await user.click(
+      await within(dialog).findByRole('radio', { name: 'Delete the added events too' }),
+    )
     expect(within(dialog).getByText(/“Race day” stays either way\./)).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     dialog = await openDelete(user)
-    expect(await within(dialog).findByRole('radio', { name: 'Keep them' })).toBeChecked()
+    expect(
+      await within(dialog).findByRole('radio', { name: 'Keep the added events' }),
+    ).toBeChecked()
 
-    await user.click(within(dialog).getByRole('radio', { name: 'Delete them too' }))
-    await user.click(within(dialog).getByRole('radio', { name: 'Keep them' }))
-    await user.click(within(dialog).getByRole('radio', { name: 'Delete them too' }))
+    await user.click(within(dialog).getByRole('radio', { name: 'Delete the added events too' }))
+    await user.click(within(dialog).getByRole('radio', { name: 'Keep the added events' }))
+    await user.click(within(dialog).getByRole('radio', { name: 'Delete the added events too' }))
     await user.click(within(dialog).getByRole('button', { name: 'Keep its events' }))
     expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({
       id: SERIES_ID,
@@ -160,8 +166,10 @@ describe('deleting a series with events added to it', () => {
     render(<Harness />)
     const dialog = await openDelete(user)
 
-    expect(await within(dialog).findByRole('radio', { name: 'Keep it' })).toBeChecked()
-    expect(within(dialog).getByRole('radio', { name: 'Delete it too' })).toBeInTheDocument()
+    expect(await within(dialog).findByRole('radio', { name: 'Keep the added event' })).toBeChecked()
+    expect(
+      within(dialog).getByRole('radio', { name: 'Delete the added event too' }),
+    ).toBeInTheDocument()
   })
 
   it.each([
@@ -212,7 +220,7 @@ describe('deleting a series with events added to it', () => {
     const user = userEvent.setup()
     render(<Harness />)
     const dialog = await openDelete(user)
-    await within(dialog).findByRole('radio', { name: 'Keep them' })
+    await within(dialog).findByRole('radio', { name: 'Keep the added events' })
     for (const theme of ['dark', 'light']) {
       document.documentElement.className = theme
       expect(await axe(dialog)).toHaveNoViolations()
