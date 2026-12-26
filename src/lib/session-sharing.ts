@@ -477,6 +477,8 @@ export interface LoosenChoicesArgs {
   readonly rows: readonly LoosenedRow[]
   /** The series' own sharing. */
   readonly seriesLevel: SharingLevel
+  /** How far the series has rows; its sessions after this are still to come. */
+  readonly filledThrough: Date | null
   readonly now: Date
 }
 
@@ -499,21 +501,35 @@ interface AddedChoice {
 /**
  * Takes the opened parts off every choice that holds an opened row. What the
  * choice still asks of its other sessions stays: on the choice while its own
- * original session has an upcoming row, else as a choice of its own on each
- * upcoming row it held.
+ * original session is upcoming, else as a choice of its own on each upcoming
+ * session it held. A session is upcoming with a row, or past the filled part.
  */
 export function loosenChoices({
   rule,
   choices,
   rows,
   seriesLevel,
+  filledThrough,
   now,
 }: LoosenChoicesArgs): ChoiceChanges {
   const mapped = mapChoices(rule, choices, rows)
   const added = new Map<string, AddedChoice>()
   const loosened = choices.map((choice): SessionSharingChoice => {
     const sessions = mapped.get(choice.id)!
-    const held = rows.flatMap((row) => {
+    const toCome = sessions
+      .filter(
+        ({ startAt }) =>
+          filledThrough !== null &&
+          startAt > filledThrough &&
+          !rows.some((row) => isAt(row.originalStartAt, startAt)),
+      )
+      .map(({ startAt, seriesSlot }): LoosenedRow => ({
+        startAt,
+        originalStartAt: startAt,
+        seriesSlot,
+        onRule: true,
+      }))
+    const held = [...rows, ...toCome].flatMap((row) => {
       const session = sessionAt(sessions, row.originalStartAt)
       if (session === undefined || (row.opens === undefined && row.startAt <= now)) return []
       return [{ row, session, asks: openParts(choice, row.opens ?? {}) }]

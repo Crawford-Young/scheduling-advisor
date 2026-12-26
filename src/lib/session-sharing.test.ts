@@ -744,9 +744,21 @@ describe('loosenChoices', () => {
     series: SharingRule,
     choices: readonly SessionSharingChoice[],
     rows: readonly LoosenedRow[],
-    rest: { readonly now?: Date; readonly seriesLevel?: SharingLevel } = {},
+    rest: {
+      readonly now?: Date
+      readonly seriesLevel?: SharingLevel
+      readonly filledThrough?: Date | null
+    } = {},
   ) {
-    return loosenChoices({ rule: series, choices, rows, seriesLevel: OPEN, now: NOW, ...rest })
+    return loosenChoices({
+      rule: series,
+      choices,
+      rows,
+      seriesLevel: OPEN,
+      filledThrough: null,
+      now: NOW,
+      ...rest,
+    })
   }
 
   /** The record a session of its own gets, its entry at `base`. */
@@ -759,6 +771,21 @@ describe('loosenChoices', () => {
 
   it('deletes the choice of an opened session with no part left', () => {
     expect(loosen(weekly([TU]), [choice()], [row(on(19), PUBLIC), row(on(26))])).toEqual({
+      ...NONE,
+      deletes: ['c1'],
+    })
+  })
+
+  it('keeps the choice on a session past the filled part, which has no row yet', () => {
+    const opened = [row(on(13), PUBLIC)]
+
+    expect(loosen(weekly([WE]), [choice()], opened, { filledThrough: on(18) })).toEqual({
+      ...NONE,
+      inserts: [own(on(20), OPEN)],
+      deletes: ['c1'],
+    })
+    // Before that mark, a session with no row was deleted.
+    expect(loosen(weekly([WE]), [choice()], opened, { filledThrough: on(20) })).toEqual({
       ...NONE,
       deletes: ['c1'],
     })
