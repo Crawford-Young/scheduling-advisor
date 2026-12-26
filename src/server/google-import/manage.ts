@@ -34,15 +34,20 @@ import {
   type ImportCalendarView,
   type ImportDisconnectMode,
 } from '@/lib/google-import'
+import { providerOf, type CalendarProvider } from '@/lib/calendar-provider'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { readerFor } from '@/server/google-import/reader'
 import { notLinked } from '@/server/google-import/skip-slots'
-import { deselectAll, detachAll } from '@/server/google-import/stop'
+import {
+  deselectAll,
+  detachAll,
+  userCalendars,
+  userLinks,
+  type LinkScope,
+} from '@/server/google-import/stop'
 import { lockPerson } from '@/server/person-lock'
 import { SERIES_STAMP } from '@/server/series-stamp'
-import {
-  listGoogleCalendars,
-  type GoogleCalendarListEntry,
-} from '@/server/services/impl/google-calendar-read'
+import type { GoogleCalendarListEntry } from '@/server/services/impl/google-calendar-read'
 
 /** The link states that still hold their target: the ones "remove" may follow. */
 const HELD_STATES = ['active', 'detached'] as const
@@ -63,11 +68,6 @@ const UNTITLED_CALENDAR = 'Untitled calendar'
 const PRESELECT_ROLES: readonly GoogleCalendarAccessRole[] = ['owner', 'writer']
 const PRIMARY_ALIAS = 'primary'
 
-function userLinks(userId: string, calendarId?: string): SQL {
-  const own = eq(googleEventLinks.userId, userId)
-  return calendarId === undefined ? own : and(own, eq(googleEventLinks.calendarId, calendarId))!
-}
-
 function isAccessRole(value: unknown): value is GoogleCalendarAccessRole {
   return (GOOGLE_CALENDAR_ACCESS_ROLES as readonly unknown[]).includes(value)
 }
@@ -80,13 +80,18 @@ export interface RefreshedCalendars {
   readonly newlySelected: readonly string[]
 }
 
-/** One listed calendar as a state row, or null when it cannot be stored. */
-function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRow | null {
+/** One of `provider`'s listed calendars as a state row, or null when it cannot be stored. */
+function calendarRow(
+  userId: string,
+  provider: CalendarProvider,
+  entry: GoogleCalendarListEntry,
+): CalendarRow | null {
   const calendarId = entry.id
   if (!calendarId || calendarId === PRIMARY_ALIAS || calendarId.length > MAX_CALENDAR_ID_LENGTH) {
     return null
   }
-  if (!isAccessRole(entry.accessRole)) return null
+  // The stored id alone says whose a calendar is, so one that reads as another provider's never is.
+  if (providerOf(calendarId) !== provider || !isAccessRole(entry.accessRole)) return null
   const isPrimary = entry.primary === true
   return {
     userId,
@@ -102,10 +107,10 @@ function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRo
 }
 
 /**
- * Refreshes `userId`'s calendar list from Google (`calendarList`) into the state
+ * Refreshes `userId`'s calendar list from `provider` (Google's `calendarList`) into the state
  * rows: a new calendar is added unselected, except an owned or writable primary
  * (the default is primary only); a known one gets its name, zone, role,
- * primary flag and colour updated and keeps the person's choice. A calendar Google no
+ * primary flag and colour updated and keeps the person's choice. A calendar it no
  * longer lists keeps its row (its links and kept rows with it). Returns how
  * many calendars were stored and the ones this refresh inserted pre-selected,
  * whose first sync the caller starts at once.
@@ -113,11 +118,12 @@ function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRo
 export async function refreshImportCalendars(
   userId: string,
   now: Date,
+  provider: CalendarProvider = 'google',
 ): Promise<RefreshedCalendars> {
-  const listed = await listGoogleCalendars(userId)
+  const listed = await readerFor(userId, provider).listCalendars()
   const rows = new Map<string, CalendarRow>()
   for (const entry of listed) {
-    const row = calendarRow(userId, entry)
+    const row = calendarRow(userId, provider, entry)
     if (row && !rows.has(row.calendarId)) rows.set(row.calendarId, row)
   }
   if (rows.size === 0) return { calendars: 0, newlySelected: [] }
@@ -189,7 +195,7 @@ export async function setImportCalendarSelected(
         .set({ releasedAt: null })
         .where(
           and(
-            userLinks(userId, calendarId),
+            userLinks(userId, { calendarId }),
             eq(googleEventLinks.state, 'detached'),
             eq(googleEventLinks.etag, DESELECTED_ETAG),
             isNotNull(googleEventLinks.releasedAt),
@@ -233,7 +239,7 @@ function releaseLinks(userId: string, calendarId: string, now: Date): BatchItem<
     .set({ state: 'detached', etag: DESELECTED_ETAG, releasedAt: now })
     .where(
       and(
-        userLinks(userId, calendarId),
+        userLinks(userId, { calendarId }),
         or(
           eq(googleEventLinks.state, 'active'),
           // A reselect left it detached, unreleased and unmoved: it owns again, so a
@@ -254,8 +260,11 @@ function releaseLinks(userId: string, calendarId: string, now: Date): BatchItem<
     )
 }
 
-/** `userId`'s calendars for the Settings picker, primary first. No token or lease leaves here. */
-export async function listImportCalendars(userId: string): Promise<ImportCalendarView[]> {
+/** `userId`'s calendars at `provider` for the Settings picker, primary first. No token or lease leaves here. */
+export async function listImportCalendars(
+  userId: string,
+  provider: CalendarProvider = 'google',
+): Promise<ImportCalendarView[]> {
   return db
     .select({
       calendarId: googleImportCalendars.calendarId,
@@ -268,7 +277,7 @@ export async function listImportCalendars(userId: string): Promise<ImportCalenda
       lastSummary: googleImportCalendars.lastSummary,
     })
     .from(googleImportCalendars)
-    .where(eq(googleImportCalendars.userId, userId))
+    .where(userCalendars(userId, provider))
     .orderBy(
       desc(googleImportCalendars.isPrimary),
       asc(googleImportCalendars.summary),
@@ -277,29 +286,32 @@ export async function listImportCalendars(userId: string): Promise<ImportCalenda
 }
 
 /**
- * Whether one of `userId`'s calendars is still selected. Read while Google is
+ * Whether one of `userId`'s calendars at `provider` is still selected. Read while it is
  * not connected (#407): a disconnect whose import step failed (it clears the
- * tokens first), or a grant Google revoked, leaves calendars selected, and
+ * tokens first), or a grant it revoked, leaves calendars selected, and
  * Settings then offers to reconnect or to stop the import. One bounded
  * owner-scoped read, no row out.
  */
-export async function hasSelectedImportCalendars(userId: string): Promise<boolean> {
+export async function hasSelectedImportCalendars(
+  userId: string,
+  provider: CalendarProvider = 'google',
+): Promise<boolean> {
   const rows = await db
     .select({ one: sql`1` })
     .from(googleImportCalendars)
-    .where(and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)))
+    .where(and(userCalendars(userId, provider), eq(googleImportCalendars.selected, true)))
     .limit(1)
   return rows.length > 0
 }
 
 /** The held `series` links' series: the series "remove" ends. */
-function heldSeriesIds(userId: string) {
+function heldSeriesIds(userId: string, scope: LinkScope) {
   return db
     .select({ id: googleEventLinks.seriesId })
     .from(googleEventLinks)
     .where(
       and(
-        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
+        and(userLinks(userId, scope), inArray(googleEventLinks.state, HELD_STATES)),
         eq(googleEventLinks.kind, 'series'),
       ),
     )
@@ -327,8 +339,8 @@ function notInFixedSeries(): SQL {
  * own event, or an occurrence of its series), never a fixed series' row, and
  * never a row a check-in names (#876, `detachCheckedIn` below).
  */
-function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
-  const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
+function deleteRemovableRows(userId: string, now: Date, scope: LinkScope): BatchItem<'pg'> {
+  const heldLinks = and(userLinks(userId, scope), inArray(googleEventLinks.state, HELD_STATES))
   return db
     .delete(events)
     .where(
@@ -342,7 +354,7 @@ function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
             events.id,
             db.select({ id: googleEventLinks.eventId }).from(googleEventLinks).where(heldLinks),
           ),
-          inArray(events.seriesId, heldSeriesIds(userId)),
+          inArray(events.seriesId, heldSeriesIds(userId, scope)),
         ),
         notInFixedSeries(),
         noCheckIn(),
@@ -359,7 +371,7 @@ function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
  * imports the series afresh beside the kept row. A linked one keeps its link,
  * detached, as a fixed row does, and a reselect leaves it alone.
  */
-function detachCheckedIn(userId: string, now: Date): BatchItem<'pg'> {
+function detachCheckedIn(userId: string, now: Date, scope: LinkScope): BatchItem<'pg'> {
   return db
     .update(events)
     .set({ seriesId: null, updatedAt: now })
@@ -369,7 +381,7 @@ function detachCheckedIn(userId: string, now: Date): BatchItem<'pg'> {
         eq(events.status, 'pending'),
         eq(events.fixed, false),
         gt(events.startAt, now),
-        inArray(events.seriesId, heldSeriesIds(userId)),
+        inArray(events.seriesId, heldSeriesIds(userId, scope)),
         notInFixedSeries(),
         hasCheckIn(),
         notLinked(),
@@ -388,7 +400,7 @@ function detachCheckedIn(userId: string, now: Date): BatchItem<'pg'> {
  * would put a second row beside it. A kept override is linked, and its slot
  * stays skipped through its detached link. Suppressed links are never touched.
  */
-function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
+function freeMasters(userId: string, now: Date, scope: LinkScope): BatchItem<'pg'> {
   const keptLink = alias(googleEventLinks, 'kept_link')
   const endedHere = db
     .select({ id: eventSeries.id })
@@ -424,7 +436,7 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
     .delete(googleEventLinks)
     .where(
       and(
-        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
+        and(userLinks(userId, scope), inArray(googleEventLinks.state, HELD_STATES)),
         or(
           eq(googleEventLinks.kind, 'fallback'),
           and(
@@ -447,8 +459,8 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
  * `freeMasters` reads which series still hold a row. The masters are freed
  * last, once their series are ended and their rows deleted.
  */
-function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
-  const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
+function removeRows(userId: string, now: Date, scope: LinkScope): BatchItem<'pg'>[] {
+  const heldLinks = and(userLinks(userId, scope), inArray(googleEventLinks.state, HELD_STATES))
   return [
     db
       .update(googleEventLinks)
@@ -461,8 +473,8 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
           isNull(googleEventLinks.seriesId),
         ),
       ),
-    deleteRemovableRows(userId, now),
-    detachCheckedIn(userId, now),
+    deleteRemovableRows(userId, now, scope),
+    detachCheckedIn(userId, now, scope),
     db
       .delete(googleEventLinks)
       .where(
@@ -481,15 +493,16 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
           eq(eventSeries.userId, userId),
           eq(eventSeries.fixed, false),
           or(isNull(eventSeries.until), gt(eventSeries.until, now)),
-          inArray(eventSeries.id, heldSeriesIds(userId)),
+          inArray(eventSeries.id, heldSeriesIds(userId, scope)),
         ),
       ),
-    freeMasters(userId, now),
+    freeMasters(userId, now, scope),
   ]
 }
 
 /**
- * Stops `userId`'s import on disconnect. Both answers deselect every calendar
+ * Stops `userId`'s import from `provider` on disconnect; another provider's
+ * calendars, links and rows are left alone. Both answers deselect every calendar
  * and free its lease (an in-flight sync's guard then rolls its batch back, even
  * after a reconnect and a re-select), clear its sync token,
  * detach the active links and reset each fallback master's `expanded_through`.
@@ -502,13 +515,14 @@ export async function disconnectImport(
   userId: string,
   mode: ImportDisconnectMode,
   now: Date,
+  provider: CalendarProvider = 'google',
 ): Promise<void> {
-  const removal = mode === 'remove' ? removeRows(userId, now) : []
+  const removal = mode === 'remove' ? removeRows(userId, now, { provider }) : []
   await db.batch([
     lockPerson(userId),
-    deselectAll(userId, now),
+    deselectAll(userId, now, provider),
     ...removal,
-    ...detachAll(userId, now),
+    ...detachAll(userId, now, { provider }),
   ])
 }
 
@@ -525,7 +539,7 @@ export async function disconnectImport(
  * Restore's.
  */
 export async function restoreImport(userId: string, calendarId: string, now: Date): Promise<void> {
-  const own = and(userLinks(userId), eq(googleEventLinks.calendarId, calendarId))
+  const own = userLinks(userId, { calendarId })
   await db.batch([
     lockPerson(userId),
     db

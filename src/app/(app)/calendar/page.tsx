@@ -6,6 +6,7 @@ import { getUserEvents } from '@/server/queries/events'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getPendingFirstRun } from '@/server/queries/first-run'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
+import { getOutlookConnection } from '@/server/queries/outlook-connection'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
@@ -19,7 +20,7 @@ import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { importedColors, importedTargets } from '@/server/google-import/links'
 import { getKeepPrivateOffers } from '@/server/queries/keep-private'
-import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
+import { importMark, importedEventColor } from '@/lib/google-import'
 import { ReconnectNotice } from '@/components/calendar/reconnect-notice'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
@@ -130,16 +131,18 @@ export default async function CalendarPage({
   const prefs = await getCalendarPrefs()
   const firstRun = await getPendingFirstRun()
   if (firstRun !== null) {
-    const [connection, balance, signupDeal] = await Promise.all([
+    const [connection, outlook, balance, signupDeal] = await Promise.all([
       getCalendarConnection(userId),
+      getOutlookConnection(userId),
       getTokenBalance(userId),
       getActiveSignupDeal(),
     ])
     return (
       <ViewTransition enter="reveal-enter" default="none">
-        {connection === 'reconnect_needed' && (
+        {(connection === 'reconnect_needed' || outlook === 'reconnect_needed') && (
           <div className="mx-auto w-full max-w-md">
-            <ReconnectNotice />
+            {connection === 'reconnect_needed' && <ReconnectNotice provider="google" />}
+            {outlook === 'reconnect_needed' && <ReconnectNotice provider="outlook" />}
           </div>
         )}
         <FirstRun
@@ -196,17 +199,27 @@ export default async function CalendarPage({
   const now = new Date()
   const knownTimeZone = await getKnownViewerTimeZone()
   const timeZone = knownTimeZone ?? FALLBACK_TIME_ZONE
-  const [dbEvents, promptDay, myTemplates, imported, colors, series, connection, keepOffers] =
-    await Promise.all([
-      getUserEvents(),
-      readPromptDay({ userId, timeZone }),
-      getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
-      importedTargets(userId, now),
-      importedColors(userId),
-      getSeriesForUser(userId),
-      getCalendarConnection(userId),
-      getKeepPrivateOffers(userId),
-    ])
+  const [
+    dbEvents,
+    promptDay,
+    myTemplates,
+    imported,
+    colors,
+    series,
+    connection,
+    outlook,
+    keepOffers,
+  ] = await Promise.all([
+    getUserEvents(),
+    readPromptDay({ userId, timeZone }),
+    getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
+    importedTargets(userId, now),
+    importedColors(userId),
+    getSeriesForUser(userId),
+    getCalendarConnection(userId),
+    getOutlookConnection(userId),
+    getKeepPrivateOffers(userId),
+  ])
   const seriesInfo = buildSeriesLinks(
     series.map((s) => ({ ...s, details: parseStoredDetails(s.details, 'series') })),
     { use24h: prefs?.use24h ?? false },
@@ -261,8 +274,8 @@ export default async function CalendarPage({
       // A plain integer column, zod-validated at write time to one of the offered
       // lead times; the dialog contract narrows it to that union.
       remindMinutesBefore: e.remindMinutesBefore as RemindMinutesBefore | null,
-      // A Google change would rewrite it while it is not fixed (#444).
-      imported: eventFollowsGoogle(e, imported, now),
+      // A change in its calendar would rewrite it while it is not fixed (#444).
+      ...importMark(e, imported, now),
       // Written through its own link, not by a series rebuild: the dialog's
       // one-off note, not the occurrence one.
       importLinked: imported.eventIds.has(e.id),
@@ -299,7 +312,8 @@ export default async function CalendarPage({
             note={promptDay.note}
           />
         )}
-        {connection === 'reconnect_needed' && <ReconnectNotice />}
+        {connection === 'reconnect_needed' && <ReconnectNotice provider="google" />}
+        {outlook === 'reconnect_needed' && <ReconnectNotice provider="outlook" />}
         <CalendarClient
           view={view}
           date={date}

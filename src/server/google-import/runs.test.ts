@@ -22,10 +22,12 @@ const proxy = vi.hoisted(() => ({
 const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn(), calendarListOnce: vi.fn() }))
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
 const redis = vi.hoisted(() => ({ noteReminderActivity: vi.fn() }))
+const outlook = vi.hoisted(() => ({ credentials: vi.fn() }))
 const collapse = vi.hoisted(() => ({ collapseDuplicates: vi.fn() }))
 
 vi.mock('@/lib/logger', () => ({ logger }))
 vi.mock('@/lib/redis', () => redis)
+vi.mock('@/server/outlook/config', () => ({ outlookCredentials: outlook.credentials }))
 vi.mock('@/server/google-import/sync', () => engine)
 vi.mock('@/server/google-import/collapse', () => collapse)
 vi.mock('@/db', async () => {
@@ -125,6 +127,7 @@ function clockOf(...instants: Date[]): () => Date {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  outlook.credentials.mockReturnValue({ clientId: 'client', clientSecret: 'secret' })
   engine.calendarListOnce.mockImplementation(() => vi.fn())
   proxy.calls.length = 0
   proxy.rows = []
@@ -396,6 +399,27 @@ describe('syncPickedCalendars', () => {
       deferred: 0,
     })
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+})
+
+// Outlook calendars picked while it was on stay picked while it is off, and
+// would only fail (cybond-specs#62).
+describe('while Outlook is off', () => {
+  const GOOGLE_ONLY =
+    'where ("google_import_calendars"."user_id" = $1 and "google_import_calendars"."selected" = $2 and "google_import_calendars"."calendar_id" not like $3)'
+
+  beforeEach(() => outlook.credentials.mockReturnValue(null))
+
+  it("a round reads none of the person's Outlook calendars", async () => {
+    await syncUserCalendars(USER, SETTINGS, clockOf())
+    expect(proxy.calls[0]!.sql).toContain(GOOGLE_ONLY)
+    expect(proxy.calls[0]!.params).toEqual([USER, true, 'outlook:%', MAX_SYNC_NOW_CALENDARS])
+  })
+
+  it('and neither does the staleness read', async () => {
+    await syncIfStale(USER, MCP, clockOf(T1))
+    expect(proxy.calls[0]!.sql).toContain(GOOGLE_ONLY)
+    expect(proxy.calls[0]!.params).toEqual([USER, true, 'outlook:%'])
   })
 })
 

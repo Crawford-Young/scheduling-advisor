@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { CalendarProvider } from '@/lib/calendar-provider'
 import {
   MAX_SERIES_SLOTS,
   dayVariantsSchema,
@@ -91,7 +92,7 @@ describe('suggestedMergeName', () => {
 })
 
 describe('mergeRefusals', () => {
-  const none = new Set<string>()
+  const none = new Map<string, CalendarProvider>()
 
   it('has none for weekly series on their own days', () => {
     expect(mergeRefusals([push, pull], { now: NOW, googleLinked: none })).toEqual([])
@@ -138,8 +139,15 @@ describe('mergeRefusals', () => {
   })
 
   it('refuses a series that comes from Google Calendar', () => {
-    expect(mergeRefusals([push, pull], { now: NOW, googleLinked: new Set([PULL]) })).toEqual([
-      '“Gym - pull” comes from Google Calendar.',
+    expect(
+      mergeRefusals([push, pull], { now: NOW, googleLinked: new Map([[PULL, 'google' as const]]) }),
+    ).toEqual(['“Gym - pull” comes from Google Calendar.'])
+  })
+
+  it('names Outlook for a series that comes from there', () => {
+    const googleLinked = new Map([[PULL, 'outlook' as const]])
+    expect(mergeRefusals([push, pull], { now: NOW, googleLinked })).toEqual([
+      '“Gym - pull” comes from Outlook Calendar.',
     ])
   })
 

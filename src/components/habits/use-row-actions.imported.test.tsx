@@ -32,13 +32,16 @@ vi.mock('@/server/actions/series', () => ({
 vi.mock('@/components/forms/event-form-dialog', () => ({
   EventFormDialog: ({
     imported,
+    importedFrom,
     initialValues,
   }: {
     imported?: boolean
+    importedFrom?: string
     initialValues?: { fixed?: boolean }
   }) => (
     <div role="dialog" aria-label="event-form">
       <span data-testid="evt-imported">{String(imported)}</span>
+      <span data-testid="evt-from">{String(importedFrom)}</span>
       <span data-testid="evt-fixed">{String(initialValues?.fixed)}</span>
     </div>
   ),
@@ -88,6 +91,13 @@ describe('useEventActions: the edit form learns the row is imported (issue #444)
     render(<EventHarness event={eventActionsRow({ imported: true })} />)
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
     expect(screen.getByTestId('evt-imported')).toHaveTextContent('true')
+  })
+
+  it('passes whose calendar the row came from', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={eventActionsRow({ imported: true, importedFrom: 'outlook' })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-from')).toHaveTextContent('outlook')
   })
 
   // #453: the page stayed open while the event started.

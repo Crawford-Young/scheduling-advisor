@@ -32,6 +32,7 @@ import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import {
   ConnectionStoreError,
+  deleteOutlookConnection,
   dropGoogleGrants,
   forgetGoogleConnection,
   getConnection,
@@ -39,9 +40,11 @@ import {
   isGoogleCalendarInUse,
   markGoogleAccountEnded,
   markReconnectNeeded,
+  markRefreshRefused,
   readGoogleGrants,
   saveAccessToken,
   saveConnection,
+  saveRotatedTokens,
   takeSignInCalendar,
 } from './store'
 
@@ -368,6 +371,55 @@ describe('writes after a read', () => {
     expect(change.expires_at).toBe(seconds)
     expect(guard()).toEqual(SIGN_IN_GUARD)
   })
+
+  /** A connection whose refresh token is good once, as it was read. */
+  const rotating = { ...read, updatedAt: new Date('2027-01-04T12:00:00.123Z') }
+
+  // The time stays, for `saveRotatedTokens`: it says which grant was dropped.
+  it('markRefreshRefused drops the tokens, under the same guard, and leaves the time', async () => {
+    await markRefreshRefused(rotating)
+    expect(db.update).toHaveBeenCalledExactlyOnceWith(connections)
+    expect(set).toHaveBeenCalledWith({
+      accessToken: null,
+      refreshToken: null,
+      expiresAt: null,
+      status: 'reconnect_needed',
+    })
+    expect(guard()).toEqual(CONNECTION_GUARD)
+  })
+
+  it.each([
+    [true, [{ id: 'connection-1' }]],
+    [false, []],
+  ])('saveRotatedTokens encrypts both, for the grant it read, and says %s', async (saved, rows) => {
+    where.mockReturnValue({ returning: () => Promise.resolve(rows) })
+    const expiresAt = new Date('2027-01-04T13:00:00Z')
+    const tokens = { accessToken: 'new access', refreshToken: 'new refresh', expiresAt }
+    expect(await saveRotatedTokens(rotating, tokens)).toBe(saved)
+    const change = set.mock.lastCall![0] as Record<'accessToken' | 'refreshToken', string>
+    expect(decryptToken(change.accessToken)).toBe('new access')
+    expect(decryptToken(change.refreshToken)).toBe('new refresh')
+    expect(change).toMatchObject({ expiresAt, status: 'active', updatedAt: expect.any(Date) })
+    expect(guard()).toEqual([
+      'connection-1',
+      fingerprint('as-read'),
+      // Or the row its refusal left.
+      'connection-1',
+      'reconnect_needed',
+      '2027-01-04T12:00:00.123Z',
+    ])
+  })
+})
+
+describe('deleteOutlookConnection', () => {
+  it('deletes that person’s Outlook connection and touches no sign-in', async () => {
+    await deleteOutlookConnection('user-1')
+    expect(db.delete).toHaveBeenCalledExactlyOnceWith(connections)
+    expect(dialect.sqlToQuery(where.mock.lastCall![0] as SQL).params).toEqual(['user-1', 'outlook'])
+    // The person's lock comes first, as in every batch over these rows.
+    expect(db.batch.mock.lastCall![0][0]).toBe('lock user-1')
+    expect(db.update).not.toHaveBeenCalled()
+  })
 })
 
 describe('takeSignInCalendar', () => {
@@ -405,7 +457,7 @@ describe('takeSignInCalendar', () => {
       'strip google-2',
     ])
     // The calendars picked so far came from the one in use before.
-    expect(stop.deselectAll).toHaveBeenCalledWith('user-1', expect.any(Date), undefined)
+    expect(stop.deselectAll).toHaveBeenCalledWith('user-1', expect.any(Date), 'google', undefined)
     expect(set.mock.calls).toEqual([[updates], [{ scope: 'openid email profile' }]])
     expect(dialect.sqlToQuery(where.mock.lastCall![0] as SQL).params).toEqual([
       'user-1',
@@ -440,9 +492,14 @@ describe('takeSignInCalendar', () => {
     )
     // The import stops only where the dropped connection was another account's,
     // whatever other sign-ins still have the calendar's scopes.
-    const when = stop.deselectAll.mock.lastCall![2] as SQL
+    const when = stop.deselectAll.mock.lastCall![3] as SQL
     expect(dialect.sqlToQuery(when).sql).toContain('select another')
-    expect(stop.detachAll).toHaveBeenCalledWith('user-1', expect.any(Date), { when })
+    expect(stop.detachAll).toHaveBeenCalledWith(
+      'user-1',
+      expect.any(Date),
+      { provider: 'google' },
+      when,
+    )
   })
 })
 

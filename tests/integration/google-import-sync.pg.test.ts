@@ -56,7 +56,7 @@ import { collapseDuplicates } from '@/server/google-import/collapse'
 import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
 import { logger } from '@/lib/logger'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
-import { deleteEventFor } from '@/server/core/events'
+import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { sendReminders } from '@/server/cron/send-reminders'
@@ -5385,5 +5385,77 @@ describe('#1116: an RDATE a rule at the same start replaces keeps its session', 
 
     expect(await startsOn('2027-01-08')).toEqual([moved.toISOString()])
     expect(await linkOf(FRIDAY_ID)).toMatchObject({ state: 'active', eventId: link.eventId })
+  })
+})
+
+describe('an occurrence past the generated part, deleted and put back in Google', () => {
+  const WEEK_MS = 7 * 24 * HOUR_MS
+  const MASTER = 'far0001'
+  const FAR = new Date('2027-03-22T11:00:00Z')
+  const FAR_ID = `${MASTER}_20270322T110000Z`
+  const NEW_YORK = 'America/New_York'
+  const zoned = (dateTime: string) => ({ dateTime, timeZone: NEW_YORK })
+  const WEEKLY_MASTER = {
+    id: MASTER,
+    iCalUID: `${MASTER}@google.com`,
+    etag: '"m1"',
+    status: 'confirmed',
+    summary: 'Far',
+    recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'],
+    start: zoned('2027-01-11T07:00:00-05:00'),
+    end: zoned('2027-01-11T08:00:00-05:00'),
+  } as GoogleEvent
+  const exception = (etag: string, fields: Partial<GoogleEvent>): GoogleEvent => ({
+    id: FAR_ID,
+    etag,
+    recurringEventId: MASTER,
+    originalStartTime: zoned('2027-03-22T07:00:00-04:00'),
+    ...fields,
+  })
+  const DELETED = exception('"x1"', { status: 'cancelled' })
+  const RESTORED = exception('"x2"', {
+    status: 'confirmed',
+    summary: 'Far',
+    start: zoned('2027-03-22T07:00:00-04:00'),
+    end: zoned('2027-03-22T08:00:00-04:00'),
+  })
+  const later = (weeks: number): Date => new Date(NOW.getTime() + weeks * WEEK_MS)
+  const at = async <T>(weeks: number, act: () => Promise<T>): Promise<T> => {
+    vi.useFakeTimers({ toFake: ['Date'], now: later(weeks) })
+    return act().finally(() => vi.useRealTimers())
+  }
+
+  const THREE_HOURS_MS = 3 * HOUR_MS
+  const startAt = new Date(FAR.getTime() + THREE_HOURS_MS).toISOString()
+  const endAt = new Date(FAR.getTime() + THREE_HOURS_MS + HOUR_MS).toISOString()
+
+  type Act = (id: string) => Promise<object>
+  it.each<[string, Act, Date | null]>([
+    ['left alone', async () => ({}), FAR],
+    ['deleted', (id) => deleteEventFor(OWNER, { id }), null],
+    ['moved', (id) => updateEventFor(OWNER, { id, startAt, endAt }), new Date(startAt)],
+  ])('is filled by the listed instance at once, then %s', async (_name, act, stands) => {
+    const run = (items: GoogleEvent[], weeks: number) => {
+      read.listGoogleEvents.mockResolvedValueOnce(listed(items, TOKEN_1))
+      return at(weeks, () => syncGoogleCalendar(OWNER, CAL, later(weeks)))
+    }
+    await run([WEEKLY_MASTER, DELETED], 0)
+    expect(await linkOf(FAR_ID)).toMatchObject({ kind: 'cancelled', eventId: null, etag: '"x1"' })
+    await run([], 0)
+    expect(await linkOf(FAR_ID)).toMatchObject({ kind: 'cancelled', eventId: null, etag: '"x1"' })
+    await run([RESTORED], 0)
+    const link = (await linkOf(FAR_ID))!
+    expect(link).toMatchObject({ kind: 'override', state: 'active' })
+    expect((await eventById(link.eventId))!.startAt).toEqual(FAR)
+
+    expect(await at(0, () => act(link.eventId!))).not.toHaveProperty('error')
+    for (const weeks of [4, 8]) {
+      await at(weeks, () => generateEvents(OWNER))
+      await run([], weeks)
+    }
+    const day = (await eventsOf()).filter(
+      (row) => row.startAt!.toISOString().slice(0, 10) === '2027-03-22',
+    )
+    expect(day.map((row) => row.startAt)).toEqual(stands ? [stands] : [])
   })
 })

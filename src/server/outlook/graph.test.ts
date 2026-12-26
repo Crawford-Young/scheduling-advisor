@@ -5,6 +5,7 @@ vi.mock('@/env', () => ({ env: { NEXT_PUBLIC_APP_URL: 'https://app.example.test'
 
 import { MAX_LIST_PAGES } from '@/server/services/impl/google-calendar-read'
 import {
+  confirmOutlookEvents,
   getOutlookEvent,
   listOutlookCalendars,
   listOutlookEvents,
@@ -432,5 +433,78 @@ describe('listOutlookInstances', () => {
       reason: 'ErrorItemNotFound',
       httpStatus: 404,
     })
+  })
+})
+
+describe('confirmOutlookEvents: what a list left out', () => {
+  const held = (...ids: string[]) => ids.map((id) => ({ id, etag: 'W/"1"' }))
+  const confirm = (items = held('one=')) =>
+    confirmOutlookEvents(TOKEN, { calendarId: CAL, now: NOW, held: items })
+  /** Each item answered by its id; a series' own changes answered as none. */
+  const answering = (answers: Record<string, Reply>): void => {
+    reply = (call) =>
+      batchOf(call, (url) =>
+        url.includes('$expand')
+          ? UNCHANGED
+          : answers[decodeURIComponent(/events\/([^?]+)\?/.exec(url)![1]!)]!,
+      )
+  }
+  const ENDED = {
+    ...ONE_OFF,
+    start: { dateTime: '2027-01-11T09:00:00.0000000', timeZone: 'UTC' },
+    end: { dateTime: '2027-01-11T10:00:00.0000000', timeZone: 'UTC' },
+  }
+
+  it('answers one that is gone as cancelled, and one still there as it is now', async () => {
+    answering({
+      'gone=': { status: 404, body: { error: { code: 'ErrorItemNotFound' } } },
+      'one=': { body: ONE_OFF },
+      'series=': { body: MASTER },
+    })
+    const items = await confirm(held('gone=', 'one=', 'series='))
+    expect(items).toHaveLength(3)
+    expect(items).toEqual(
+      expect.arrayContaining([
+        { id: 'gone=', status: 'cancelled' },
+        expect.objectContaining({ id: 'one=', status: 'confirmed', summary: 'Planning' }),
+        expect.objectContaining({ id: 'series=', recurrence: ['RRULE:FREQ=DAILY;INTERVAL=1'] }),
+      ]),
+    )
+  })
+
+  it('leaves out one that only aged out of the window', async () => {
+    answering({ 'one=': { body: ENDED } })
+    await expect(confirm()).resolves.toEqual([])
+  })
+
+  it('answers one moved to end before the window as cancelled', async () => {
+    answering({ 'one=': { body: { ...ENDED, '@odata.etag': 'W/"2"' } } })
+    await expect(confirm()).resolves.toEqual([{ id: 'one=', etag: 'W/"2"', status: 'cancelled' }])
+  })
+
+  it('leaves out one that is now part of a series, or that Graph refuses to answer for', async () => {
+    answering({
+      'one=': { body: { ...occurrenceOn('2027-03-12'), id: 'one=', '@odata.etag': 'W/"2"' } },
+      'odd=': { status: 400, body: { error: { code: 'ErrorInvalidRequest' } } },
+    })
+    await expect(confirm(held('one=', 'odd='))).resolves.toEqual([])
+  })
+
+  it.each([401, 403, 429, 503])('fails the run on a %i, so nothing is written', async (status) => {
+    answering({
+      'gone=': { status: 404, body: {} },
+      'one=': { status, body: { error: { code: 'Refused' } } },
+    })
+    await expect(confirm(held('gone=', 'one='))).rejects.toMatchObject({
+      stage: 'graph',
+      httpStatus: status,
+    })
+  })
+
+  it('asks twenty at a time', async () => {
+    const ids = Array.from({ length: 21 }, (_, index) => `gone${index}`)
+    reply = (call) => batchOf(call, () => ({ status: 404, body: {} }))
+    await expect(confirm(held(...ids))).resolves.toHaveLength(21)
+    expect(calls).toHaveLength(2)
   })
 })

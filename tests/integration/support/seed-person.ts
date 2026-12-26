@@ -41,9 +41,11 @@ import {
   users,
   verificationTokens,
 } from '@/db/schema'
+import { storedCalendarId } from '@/lib/calendar-provider'
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { encryptToken } from '@/lib/token-crypto'
+import { OUTLOOK_SCOPES } from '@/server/outlook/config'
 
 const DAY = '2026-12-01'
 const TARGET_DAY = '2027-12-01'
@@ -100,13 +102,22 @@ async function seedAccount(person: PersonSeed): Promise<void> {
     access_token: `access-${person.id}`,
   })
   // Another Google account than the one they sign in with.
-  await db.insert(connections).values({
-    userId: person.id,
-    provider: 'google',
-    providerAccountId: `calendar-${person.id}`,
-    refreshToken: encryptToken(`calendar-refresh-${person.id}`),
-    scopes: CALENDAR_CONNECT_SCOPE,
-  })
+  await db.insert(connections).values([
+    {
+      userId: person.id,
+      provider: 'google',
+      providerAccountId: `calendar-${person.id}`,
+      refreshToken: encryptToken(`calendar-refresh-${person.id}`),
+      scopes: CALENDAR_CONNECT_SCOPE,
+    },
+    {
+      userId: person.id,
+      provider: 'outlook',
+      providerAccountId: `outlook-${person.id}`,
+      refreshToken: encryptToken(`outlook-refresh-${person.id}`),
+      scopes: OUTLOOK_SCOPES.join(' '),
+    },
+  ])
   await db
     .insert(sessions)
     .values({ sessionToken: `session-${person.id}`, userId: person.id, expires: LATER })
@@ -252,12 +263,11 @@ async function seedGoals(userId: string, { seriesId, eventId }: CalendarRows): P
   await db.insert(goalSeriesLinks).values({ goalId, userId, seriesId, promptMeasureId: measureId })
 }
 
-async function seedImport(userId: string, email: string): Promise<void> {
-  const calendarId = email.toLowerCase()
+async function seedImport(userId: string, calendarId: string, uid: string): Promise<void> {
   await db.insert(googleImportCalendars).values({
     userId,
     calendarId,
-    summary: email,
+    summary: calendarId,
     accessRole: 'owner',
     isPrimary: true,
     selected: true,
@@ -269,11 +279,11 @@ async function seedImport(userId: string, email: string): Promise<void> {
   await db.insert(googleEventLinks).values({
     userId,
     calendarId,
-    googleEventId: `google-event-${userId}`,
+    googleEventId: `event-${uid}`,
     kind: 'event',
     eventId,
     etag: 'etag',
-    icalUid: `uid-${userId}`,
+    icalUid: uid,
   })
 }
 
@@ -329,7 +339,9 @@ export async function seedPerson(person: PersonSeed, shared: SharedRows): Promis
   await seedAccount(person)
   await seedChatAndCredits(person.id, shared.promotionId)
   await seedGoals(person.id, await seedCalendar(person.id))
-  await seedImport(person.id, person.email)
+  await seedImport(person.id, person.email.toLowerCase(), `uid-${person.id}`)
+  const outlookId = storedCalendarId('outlook', `calendar-${person.id}`)
+  await seedImport(person.id, outlookId, `outlook-uid-${person.id}`)
   await seedConnection(person.id, shared.clientId)
 }
 

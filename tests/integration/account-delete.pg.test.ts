@@ -30,6 +30,7 @@ import {
   connections,
   conversations,
   events,
+  googleImportCalendars,
   messages,
   oauthTokens,
   tokenLedger,
@@ -39,6 +40,7 @@ import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { decryptToken } from '@/lib/token-crypto'
 import { deleteAccount } from '@/server/account-delete/delete-account'
 import { deleteAccountRows } from '@/server/account-delete/rows'
+import { calendarOf } from '@/server/google-import/provider-sql'
 import { resetDatabase } from '../e2e/support/database'
 import { FakeStripe } from '../mocks/fake-stripe'
 import { recordSql, restoreFetch } from './support/race'
@@ -220,6 +222,37 @@ describe('deleting an account', () => {
     })
     expect(endStoredGrant).not.toHaveBeenCalled()
     expect(await readDatabase()).toEqual(before)
+  })
+
+  it('takes an Outlook connection along, and leaves it when the deletion fails', async () => {
+    await seedPerson(leaving, shared)
+    subscribe(leaving)
+    const outlook = (): Promise<number> =>
+      db.$count(
+        connections,
+        and(eq(connections.userId, leaving.id), eq(connections.provider, 'outlook')),
+      )
+    const calendars = (): Promise<number> =>
+      db.$count(
+        googleImportCalendars,
+        and(
+          eq(googleImportCalendars.userId, leaving.id),
+          calendarOf('outlook', googleImportCalendars.calendarId),
+        ),
+      )
+    fake.before = () => {
+      throw new Error('socket hang up')
+    }
+    await deleteAccount(leaving.id, leaving.username!)
+    expect([await outlook(), await calendars()]).toEqual([1, 1])
+    fake.before = () => undefined
+    await expect(deleteAccount(leaving.id, leaving.username!)).resolves.toEqual({
+      status: 'deleted',
+    })
+    expect([await outlook(), await calendars()]).toEqual([0, 0])
+    // Google is asked about its own grants only.
+    const asked = endStoredGrant.mock.calls.map(([, grant]) => grant.providerAccountId as string)
+    expect(asked).not.toContain(`outlook-${leaving.id}`)
   })
 
   it.each([

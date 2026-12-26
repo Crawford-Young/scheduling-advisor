@@ -331,6 +331,73 @@ async function readStartedRows(
   return { dayStart, rows }
 }
 
+/** The series with its stored detail lists parsed, as generation stamps them. */
+function withParsedDetails(series: PlannedSeries) {
+  // The stored list is parsed once per series, not per seed: an invalid or
+  // pre-migration value stamps [] and is reported once.
+  // Each variant's own list the same way, once per variant (cybond-specs#46);
+  // a variant without one takes the series' list.
+  // No mark goes along: a new session is nobody's own edit yet.
+  const details = dropMarks(parseStoredDetails(series.details, 'series'))
+  const dayVariants = series.dayVariants.map((variant) =>
+    variant.details === undefined
+      ? variant
+      : { ...variant, details: dropMarks(parseStoredDetails(variant.details, 'series')) },
+  )
+  return { ...series, details, dayVariants }
+}
+
+/** A seed as the row to insert. */
+function seedRow(
+  series: PlannedSeries,
+  seed: ReturnType<typeof generateSeriesSeeds>[number],
+): GenerationPlan['rows'][number] {
+  return {
+    userId: series.userId,
+    seriesId: series.id,
+    seriesSlot: seed.seriesSlot,
+    title: seed.title,
+    description: seed.description,
+    location: seed.location,
+    color: seed.color,
+    visibility: seed.visibility,
+    locationVisible: seed.locationVisible,
+    descriptionVisible: seed.descriptionVisible,
+    tracked: seed.tracked,
+    weeklyTarget: seed.weeklyTarget,
+    fixed: seed.fixed,
+    remindMinutesBefore: seed.remindMinutesBefore,
+    details: seed.details,
+    startAt: seed.startAt,
+    endAt: seed.endAt,
+    status: 'pending' as const,
+  }
+}
+
+/**
+ * The row the series' rule gives at the first of `starts` it has an occurrence
+ * at, or none: what the import puts back in the place of a moved or deleted
+ * occurrence undone at the provider (cybond-specs#62). Only the series' own
+ * time, the one the provider knows (cybond-specs#58). It reads nothing, and
+ * looks past the series' mark, which stays where it is: the caller knows the
+ * place is free and already generated.
+ */
+export function occurrenceAt(
+  series: PlannedSeries,
+  starts: readonly Date[],
+): GenerationPlan['rows'] {
+  const parsed = { ...withParsedDetails(series), generatedThrough: null }
+  for (const from of starts) {
+    const [seed] = generateSeriesSeeds({
+      series: parsed,
+      window: { from, to: new Date(from.getTime() + 1) },
+      onlySlots: [BASE_SLOT],
+    })
+    if (seed) return [seedRow(series, seed)]
+  }
+  return []
+}
+
 /**
  * One series' plan from its rows already read: `existingRows`, its rows in
  * the window, and `started`, its rows from before the window when the caller
@@ -453,17 +520,7 @@ function planFromRows(
     }
   }
 
-  // The stored list is parsed once per series, not per seed: an invalid or
-  // pre-migration value stamps [] and is reported once.
-  // Each variant's own list the same way, once per variant (cybond-specs#46);
-  // a variant without one takes the series' list.
-  // No mark goes along: a new session is nobody's own edit yet.
-  const details = dropMarks(parseStoredDetails(series.details, 'series'))
-  const dayVariants = series.dayVariants.map((variant) =>
-    variant.details === undefined
-      ? variant
-      : { ...variant, details: dropMarks(parseStoredDetails(variant.details, 'series')) },
-  )
+  const parsed = withParsedDetails(series)
   // One that stays at a start planned here is paired with it, whatever its time.
   const inScopeStarts = new Set(sessions.map(({ startAtMs }) => startAtMs))
   const staying: StoredSession[] = []
@@ -483,7 +540,7 @@ function planFromRows(
     onlySlots = options.onlySlots,
   ) =>
     generateSeriesSeeds({
-      series: { ...series, details, dayVariants, generatedThrough },
+      series: { ...parsed, generatedThrough },
       window: within,
       existingStartAtMs,
       keptStartAts,
@@ -530,26 +587,7 @@ function planFromRows(
     ),
   )
 
-  const unheld = seeds.map((seed): EventInsert => ({
-    userId: series.userId,
-    seriesId: series.id,
-    seriesSlot: seed.seriesSlot,
-    title: seed.title,
-    description: seed.description,
-    location: seed.location,
-    color: seed.color,
-    visibility: seed.visibility,
-    locationVisible: seed.locationVisible,
-    descriptionVisible: seed.descriptionVisible,
-    tracked: seed.tracked,
-    weeklyTarget: seed.weeklyTarget,
-    fixed: seed.fixed,
-    remindMinutesBefore: seed.remindMinutesBefore,
-    details: seed.details,
-    startAt: seed.startAt,
-    endAt: seed.endAt,
-    status: 'pending' as const,
-  }))
+  const unheld = seeds.map((seed) => seedRow(series, seed))
   const held = applyChoices({
     rule: series,
     choices: options.sharingChoices === 'afterwards' ? [] : options.sharingChoices,

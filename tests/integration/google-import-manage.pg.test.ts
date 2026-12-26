@@ -15,6 +15,11 @@ const engine = vi.hoisted(() => ({
 vi.mock('@/server/google-import/sync', () => engine)
 const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+const outlook = vi.hoisted(() => ({ credentials: vi.fn() }))
+vi.mock('@/server/outlook/config', async (original) => ({
+  ...(await original<object>()),
+  outlookCredentials: outlook.credentials,
+}))
 
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
@@ -34,7 +39,12 @@ import {
   restoreImport,
   setImportCalendarSelected,
 } from '@/server/google-import/manage'
-import { SYNC_DEADLINE_MARGIN_MS, syncIfStale } from '@/server/google-import/runs'
+import {
+  MAX_SYNC_NOW_CALENDARS,
+  SYNC_DEADLINE_MARGIN_MS,
+  syncIfStale,
+  syncUserCalendars,
+} from '@/server/google-import/runs'
 import { DESELECTED_ETAG, type SyncLifetime } from '@/lib/google-import'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -250,6 +260,55 @@ describe('disconnectImport', () => {
     }
     expect(await seriesUntil(ids.series)).toBeNull()
   })
+
+  it.each(['keep', 'remove'] as const)(
+    '%s: one provider’s disconnect leaves the other’s calendars, links and rows alone (cybond-specs#62)',
+    async (mode) => {
+      const OUTLOOK = 'outlook:AAMkAGI2'
+      await db.insert(googleImportCalendars).values({
+        userId: OWNER,
+        calendarId: OUTLOOK,
+        summary: 'Calendar',
+        accessRole: 'owner',
+        isPrimary: true,
+        selected: true,
+      })
+      const google = await seedImport()
+      const [meeting, series] = [await newEvent(), await newSeries()]
+      const occurrence = await newEvent({ seriesId: series, startAt: LATER })
+      await db
+        .insert(googleEventLinks)
+        .values([
+          link({ googleEventId: 'meeting', kind: 'event', eventId: meeting }, OUTLOOK),
+          link({ googleEventId: 'standup', kind: 'series', seriesId: series }, OUTLOOK),
+          link({ googleEventId: 'odd', kind: 'fallback', expandedThrough: EXPANDED }, OUTLOOK),
+        ])
+      expect(await hasSelectedImportCalendars(OWNER, 'outlook')).toBe(true)
+      expect((await listImportCalendars(OWNER, 'outlook')).map((c) => c.calendarId)).toEqual([
+        OUTLOOK,
+      ])
+
+      await disconnectImport(OWNER, mode, NOW, 'google')
+
+      expect(await hasSelectedImportCalendars(OWNER)).toBe(false)
+      expect(await calendarRow(OUTLOOK)).toMatchObject({ selected: true })
+      expect(await linkOf('meeting', OUTLOOK)).toMatchObject({ state: 'active' })
+      expect(await linkOf('standup', OUTLOOK)).toMatchObject({ state: 'active' })
+      expect(await linkOf('odd', OUTLOOK)).toMatchObject({ expandedThrough: EXPANDED })
+      expect(await seriesUntil(series)).toBeNull()
+      expect(await eventExists(google.upcoming)).toBe(mode === 'keep')
+      const keptGoogle = await linkOf('fixed')
+
+      await disconnectImport(OWNER, mode, NOW, 'outlook')
+
+      expect(await calendarRow(OUTLOOK)).toMatchObject({ selected: false })
+      expect(await eventExists(meeting)).toBe(mode === 'keep')
+      expect(await eventExists(google.fixed)).toBe(true)
+      expect(await linkOf('fixed')).toEqual(keptGoogle)
+      expect(await eventExists(occurrence)).toBe(mode === 'keep')
+      expect((await seriesUntil(series)) !== null).toBe(mode === 'remove')
+    },
+  )
 
   it('remove: deletes only what the sync could, and its links; fixed, past, completed stay', async () => {
     const ids = await seedImport()
@@ -559,6 +618,58 @@ describe('syncIfStale', () => {
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
     expect(await syncIfStale(OWNER, mcpRead(started))).toMatchObject({ kind: 'ran', deferred: 0 })
     expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[1])).toEqual([WORK, CAL])
+  })
+})
+
+describe('Outlook calendars in a round (cybond-specs#62)', () => {
+  const LIFETIME: SyncLifetime = { startedMs: NOW.getTime(), maxDurationS: 60 }
+  const OUTLOOK_IDS = Array.from({ length: MAX_SYNC_NOW_CALENDARS }, (_, n) => `outlook:${n}`)
+  const synced = (): unknown[] => engine.syncGoogleCalendar.mock.calls.map((call) => call[1])
+
+  /** As many as a round takes, all ahead of the two Google calendars, which have run. */
+  beforeEach(async () => {
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    await db
+      .update(googleImportCalendars)
+      .set({ lastSyncedAt: new Date(NOW.getTime() - 2 * HOUR_MS) })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    await db.insert(googleImportCalendars).values(
+      [OWNER, IDLE].flatMap((userId) =>
+        OUTLOOK_IDS.map((calendarId) => ({
+          userId,
+          calendarId,
+          summary: 'Calendar',
+          accessRole: 'owner' as const,
+          selected: true,
+        })),
+      ),
+    )
+  })
+
+  it('take no place, and are not tried, while Outlook is off', async () => {
+    outlook.credentials.mockReturnValue(null)
+    await syncUserCalendars(OWNER, LIFETIME, () => NOW)
+    expect(synced()).toEqual([CAL, WORK])
+    engine.syncGoogleCalendar.mockClear()
+    expect(await syncIfStale(OWNER, LIFETIME, () => NOW)).toMatchObject({ kind: 'ran' })
+    expect(synced()).toEqual([CAL, WORK])
+  })
+
+  it('say nothing of how fresh the others are while Outlook is off', async () => {
+    outlook.credentials.mockReturnValue(null)
+    await db
+      .update(googleImportCalendars)
+      .set({ lastErrorAt: NOW, syncLockedUntil: new Date(Date.now() + HOUR_MS) })
+      .where(eq(googleImportCalendars.calendarId, OUTLOOK_IDS[0]!))
+    expect(await syncIfStale(OWNER, LIFETIME, () => NOW)).toMatchObject({ kind: 'ran' })
+    expect(await syncIfStale(IDLE, LIFETIME, () => NOW)).toEqual({ kind: 'none-selected' })
+    expect(synced()).toEqual([CAL, WORK])
+  })
+
+  it('share the round while it is on', async () => {
+    outlook.credentials.mockReturnValue({ clientId: 'client', clientSecret: 'secret' })
+    await syncUserCalendars(OWNER, LIFETIME, () => NOW)
+    expect(synced().sort()).toEqual([...OUTLOOK_IDS].sort())
   })
 })
 

@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { integrationRow } from '../support/integrations'
 import { settle } from '../support/settle'
 
 // Settings at phone width (company-ops#31 layout track): flat sections of
@@ -34,6 +35,10 @@ const EPSILON_PX = 1
 // Delete account joined last, measured in CI 2026-12-24 at 375x812: 2.86 screens, for its
 // heading and one row with a description line and a 44px button. Headroom of about 4%.
 const MAX_SCREENS = 2.97
+// Outlook Calendar joined Integrations only where Outlook is on, as it is against the fake
+// Microsoft (cybond-specs#62), measured 2026-12-25 at 375x812: 3.02 screens (2.91 without it),
+// for one row with a description line and a button. Headroom of about 2%.
+const MAX_SCREENS_WITH_OUTLOOK = 3.08
 
 test.use({ viewport: PHONE_VIEWPORT })
 
@@ -64,13 +69,24 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
 })
 
-test('the pristine page fits in about a screen and a half, with no save bar', async ({ page }) => {
+/** How many screens the page takes. */
+function screens(page: Page): Promise<number> {
+  return page.locator('main').evaluate((main) => main.scrollHeight / main.clientHeight)
+}
+
+test('the pristine page fits its bound, with and without the Outlook row, with no save bar', async ({
+  page,
+}) => {
   await expect(saveBar(page)).toHaveCount(0)
   // Polled: the sections' reveal starts translated, which adds scrollable
   // overflow until it settles.
-  await expect
-    .poll(() => page.locator('main').evaluate((main) => main.scrollHeight / main.clientHeight))
-    .toBeLessThanOrEqual(MAX_SCREENS)
+  const outlook = integrationRow(page.locator('#integrations'), 'Outlook Calendar')
+  await expect(outlook).toHaveCount(1)
+  await expect.poll(() => screens(page)).toBeLessThanOrEqual(MAX_SCREENS_WITH_OUTLOOK)
+  // Off, as shipped, the page has no such row, so it must fit the tighter bound
+  // without it.
+  await outlook.evaluate((row) => row.remove())
+  await expect.poll(() => screens(page)).toBeLessThanOrEqual(MAX_SCREENS)
 })
 
 test('Add a day, Clear and Clear all are at least 44px touch targets both ways', async ({

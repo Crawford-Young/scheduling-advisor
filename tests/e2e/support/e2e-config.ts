@@ -30,6 +30,7 @@ export const SIGNED_IN_SKIP_REASON =
 const DEFAULT_NEON_SHIM_PORT = 4600
 const DEFAULT_FAKE_UPSTASH_PORT = 4601
 const DEFAULT_FAKE_GOOGLE_PORT = 4602
+const DEFAULT_FAKE_MICROSOFT_PORT = 4605
 const DEFAULT_FAKE_STRIPE_PORT = 4603
 const DEFAULT_FAKE_PUSH_PORT = 4604
 
@@ -46,6 +47,17 @@ export const FAKE_GOOGLE_PORT = Number(process.env.E2E_FAKE_GOOGLE_PORT ?? DEFAU
  * the app takes.
  */
 export const FAKE_GOOGLE_API_ROOT = `http://127.0.0.1:${FAKE_GOOGLE_PORT}/`
+
+export const FAKE_MICROSOFT_PORT = Number(
+  process.env.E2E_FAKE_MICROSOFT_PORT ?? DEFAULT_FAKE_MICROSOFT_PORT,
+)
+
+/**
+ * The fake Microsoft (support/fake-microsoft.mjs) as the app's
+ * `E2E_MICROSOFT_API_ROOT`, the same shape as Google's. Setting it is what
+ * turns Outlook on in the signed-in dev server.
+ */
+export const FAKE_MICROSOFT_API_ROOT = `http://127.0.0.1:${FAKE_MICROSOFT_PORT}/`
 
 export const FAKE_STRIPE_PORT = Number(process.env.E2E_FAKE_STRIPE_PORT ?? DEFAULT_FAKE_STRIPE_PORT)
 

@@ -5,12 +5,14 @@ import {
   NO_CYBOND_EVENT,
   canImportCalendar,
   eventFollowsGoogle,
+  importMark,
   importNoteApplies,
   googleCalendarColor,
   hasCybondEventRow,
   hasImportChanges,
   importedEventColor,
   importSummaryText,
+  seriesImportMark,
   isCybondInserted,
   nextStoredSummary,
   selectImportCalendarSchema,
@@ -222,6 +224,7 @@ describe('eventFollowsGoogle', () => {
     keptEventIds: new Set(['ovr-kept']),
     seriesIds: new Set(['ser-open', 'ser-fixed']),
     unfixedSeriesIds: new Set(['ser-open']),
+    outlookIds: new Set(),
   }
 
   function event(over: Partial<Parameters<typeof eventFollowsGoogle>[0]> = {}) {
@@ -376,6 +379,46 @@ describe('importNoteApplies', () => {
     expect(importNoteApplies(false, START)).toBe(false)
     expect(importNoteApplies(true, null)).toBe(false)
     expect(importNoteApplies(undefined, START)).toBe(false)
+  })
+})
+
+describe('importMark and seriesImportMark (cybond-specs#62)', () => {
+  const NOW = new Date('2027-01-05T12:00:00.000Z')
+  const TARGETS: ImportedTargets = {
+    eventIds: new Set(['evt-google', 'evt-outlook']),
+    keptEventIds: new Set(['ovr-kept']),
+    seriesIds: new Set(['ser-google', 'ser-outlook']),
+    unfixedSeriesIds: new Set(['ser-google', 'ser-outlook']),
+    outlookIds: new Set(['evt-outlook', 'ser-outlook', 'ovr-kept']),
+  }
+
+  function mark(id: string, seriesId: string | null = null): unknown {
+    const startAt = new Date('2027-01-06T12:00:00.000Z')
+    return importMark({ id, seriesId, status: 'pending', startAt }, TARGETS, NOW)
+  }
+
+  it('names Outlook on an event it writes, through its own link or its series', () => {
+    expect(mark('evt-outlook')).toEqual({ imported: true, importedFrom: 'outlook' })
+    expect(mark('occ-1', 'ser-outlook')).toEqual({ imported: true, importedFrom: 'outlook' })
+  })
+
+  it('sends nothing but the boolean for a Google event', () => {
+    expect(mark('evt-google')).toStrictEqual({ imported: true })
+    expect(mark('occ-2', 'ser-google')).toStrictEqual({ imported: true })
+  })
+
+  it('names no calendar on an event no sync writes any more', () => {
+    expect(mark('ovr-kept', 'ser-outlook')).toStrictEqual({ imported: false })
+    expect(mark('evt-own')).toStrictEqual({ imported: false })
+  })
+
+  it('marks a series the same way', () => {
+    expect(seriesImportMark('ser-outlook', TARGETS)).toEqual({
+      imported: true,
+      importedFrom: 'outlook',
+    })
+    expect(seriesImportMark('ser-google', TARGETS)).toStrictEqual({ imported: true })
+    expect(seriesImportMark('ser-own', TARGETS)).toStrictEqual({ imported: false })
   })
 })
 

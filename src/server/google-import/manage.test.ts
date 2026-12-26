@@ -35,6 +35,8 @@ vi.mock('@/db', async () => {
 
 const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+vi.mock('@/server/outlook/access', () => ({ outlookAccess: vi.fn() }))
+vi.mock('@/server/outlook/reader', () => ({ outlookReader: vi.fn() }))
 
 import { DESELECTED_ETAG } from '@/lib/google-import'
 import {
@@ -65,6 +67,9 @@ beforeEach(() => {
   proxy.rows.length = 0
 })
 
+/** What tells Google's calendars from another provider's (cybond-specs#62). */
+const OUTLOOKS = 'outlook:%'
+
 describe('disconnectImport', () => {
   it('keep: deselects every calendar, clears its token and lease, detaches, resets fallback expansion', async () => {
     await disconnectImport(USER, 'keep', NOW)
@@ -72,17 +77,17 @@ describe('disconnectImport', () => {
     expect(rest).toEqual([])
     // Freeing the lease makes an in-flight run end as lost-lease (review m1).
     expect(deselect!.sql).toMatch(
-      /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "sync_locked_until" = \$3, "updated_at" = \$4 where "google_import_calendars"\."user_id" = \$5$/,
+      /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "sync_locked_until" = \$3, "updated_at" = \$4 where \("google_import_calendars"\."user_id" = \$5 and "google_import_calendars"\."calendar_id" not like \$6\)$/,
     )
-    expect(deselect!.params).toEqual([false, null, null, NOW.toISOString(), USER])
+    expect(deselect!.params).toEqual([false, null, null, NOW.toISOString(), USER, OUTLOOKS])
     expect(detach!.sql).toMatch(
-      /^update "google_event_links" set "state" = \$1, "updated_at" = \$2 where \("google_event_links"\."user_id" = \$3 and "google_event_links"\."state" = \$4\)$/,
+      /^update "google_event_links" set "state" = \$1, "updated_at" = \$2 where \(\("google_event_links"\."user_id" = \$3 and "google_event_links"\."calendar_id" not like \$4\) and "google_event_links"\."state" = \$5\)$/,
     )
-    expect(detach!.params).toEqual(['detached', NOW.toISOString(), USER, 'active'])
+    expect(detach!.params).toEqual(['detached', NOW.toISOString(), USER, OUTLOOKS, 'active'])
     expect(reset!.sql).toMatch(
-      /^update "google_event_links" set "expanded_through" = \$1, "updated_at" = \$2 where \("google_event_links"\."user_id" = \$3 and "google_event_links"\."kind" = \$4\)$/,
+      /^update "google_event_links" set "expanded_through" = \$1, "updated_at" = \$2 where \(\("google_event_links"\."user_id" = \$3 and "google_event_links"\."calendar_id" not like \$4\) and "google_event_links"\."kind" = \$5\)$/,
     )
-    expect(reset!.params).toEqual([null, NOW.toISOString(), USER, 'fallback'])
+    expect(reset!.params).toEqual([null, NOW.toISOString(), USER, OUTLOOKS, 'fallback'])
     // A "keep" disconnect releases nothing (#377 PR3): only a deselect stamps the sentinel.
     for (const call of proxy.calls) {
       expect(call.sql).not.toContain('released_at')
@@ -108,7 +113,7 @@ describe('disconnectImport', () => {
     expect(deselect!.sql).toContain('update "google_import_calendars" set "selected"')
     // A link already without a target is the person's own delete: it stays a suppression.
     expect(suppress!.sql).toMatch(
-      /^update "google_event_links" set "state" = \$1, "suppression" = \$2, "updated_at" = \$3 where \(\("google_event_links"\."user_id" = \$4 and "google_event_links"\."state" in \(\$5, \$6\)\) and "google_event_links"\."kind" <> \$7 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)$/,
+      /^update "google_event_links" set "state" = \$1, "suppression" = \$2, "updated_at" = \$3 where \(\(\("google_event_links"\."user_id" = \$4 and "google_event_links"\."calendar_id" not like \$5\) and "google_event_links"\."state" in \(\$6, \$7\)\) and "google_event_links"\."kind" <> \$8 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)$/,
     )
     // Marked the person's delete, so a later Restore brings it back (#406).
     expect(suppress!.params).toEqual([
@@ -116,6 +121,7 @@ describe('disconnectImport', () => {
       'deleted',
       NOW.toISOString(),
       USER,
+      OUTLOOKS,
       'active',
       'detached',
       'fallback',
@@ -126,7 +132,7 @@ describe('disconnectImport', () => {
     expect(deleteRows!.sql).toContain('"events"."fixed" = $3')
     expect(deleteRows!.sql).toContain('"events"."start_at" > $4')
     expect(deleteRows!.sql).toContain(
-      '"events"."id" in (select "event_id" from "google_event_links" where ("google_event_links"."user_id" = $5 and "google_event_links"."state" in ($6, $7))',
+      '"events"."id" in (select "event_id" from "google_event_links" where (("google_event_links"."user_id" = $5 and "google_event_links"."calendar_id" not like $6) and "google_event_links"."state" in ($7, $8))',
     )
     expect(deleteRows!.sql).toContain(
       '"events"."series_id" in (select "series_id" from "google_event_links"',
@@ -142,7 +148,7 @@ describe('disconnectImport', () => {
     // Such a row, a plain occurrence of a series "remove" ends, leaves that series
     // instead: the owner's, upcoming, pending, unfixed, named by no link.
     expect(detachCheckedIn!.sql).toMatch(
-      /^update "events" set "series_id" = \$1, "updated_at" = \$2 where \("events"\."user_id" = \$3 and "events"\."status" = \$4 and "events"\."fixed" = \$5 and "events"\."start_at" > \$6 and "events"\."series_id" in \(select "series_id" from "google_event_links" where \(\("google_event_links"\."user_id" = \$7 and "google_event_links"\."state" in \(\$8, \$9\)\) and "google_event_links"\."kind" = \$10\)\)/,
+      /^update "events" set "series_id" = \$1, "updated_at" = \$2 where \("events"\."user_id" = \$3 and "events"\."status" = \$4 and "events"\."fixed" = \$5 and "events"\."start_at" > \$6 and "events"\."series_id" in \(select "series_id" from "google_event_links" where \(\(\("google_event_links"\."user_id" = \$7 and "google_event_links"\."calendar_id" not like \$8\) and "google_event_links"\."state" in \(\$9, \$10\)\) and "google_event_links"\."kind" = \$11\)\)/,
     )
     expect(detachCheckedIn!.sql).toContain(
       'exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")',
@@ -153,7 +159,7 @@ describe('disconnectImport', () => {
     expect(detachCheckedIn!.sql).toContain(
       'not exists (select "id" from "event_series" where ("event_series"."id" = "events"."series_id" and "event_series"."user_id" = "events"."user_id" and "event_series"."fixed" = ',
     )
-    expect(detachCheckedIn!.params.slice(0, 10)).toEqual([
+    expect(detachCheckedIn!.params.slice(0, 11)).toEqual([
       null,
       NOW.toISOString(),
       USER,
@@ -161,16 +167,18 @@ describe('disconnectImport', () => {
       false,
       NOW.toISOString(),
       USER,
+      OUTLOOKS,
       'active',
       'detached',
       'series',
     ])
     // The links whose rows that delete just cleared: none had lost its target before.
     expect(deleteLinks!.sql).toMatch(
-      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."state" in \(\$2, \$3\)\) and "google_event_links"\."kind" in \(\$4, \$5, \$6\) and "google_event_links"\."event_id" is null\)$/,
+      /^delete from "google_event_links" where \(\(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" not like \$2\) and "google_event_links"\."state" in \(\$3, \$4\)\) and "google_event_links"\."kind" in \(\$5, \$6, \$7\) and "google_event_links"\."event_id" is null\)$/,
     )
     expect(deleteLinks!.params).toEqual([
       USER,
+      OUTLOOKS,
       'active',
       'detached',
       'event',
@@ -192,13 +200,14 @@ describe('disconnectImport', () => {
     // an upcoming row of that series is kept with no link of its own (a new
     // series would generate a second row beside it). Suppressions stay.
     expect(freeMasters!.sql).toMatch(
-      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."state" in \(\$2, \$3\)\) and \("google_event_links"\."kind" = \$4 or \("google_event_links"\."kind" in \(\$5, \$6\) and "google_event_links"\."series_id" in \(select "id" from "event_series" where /,
+      /^delete from "google_event_links" where \(\(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" not like \$2\) and "google_event_links"\."state" in \(\$3, \$4\)\) and \("google_event_links"\."kind" = \$5 or \("google_event_links"\."kind" in \(\$6, \$7\) and "google_event_links"\."series_id" in \(select "id" from "event_series" where /,
     )
     expect(freeMasters!.sql).toContain(
-      '("event_series"."user_id" = $7 and "event_series"."fixed" = $8 and "event_series"."until" = $9 and not exists (select "id" from "events" where ("events"."user_id" = "event_series"."user_id" and "events"."series_id" = "event_series"."id" and "events"."start_at" >= $10 and not exists (select "id" from "google_event_links" "kept_link" where ("kept_link"."user_id" = "events"."user_id" and "kept_link"."event_id" = "events"."id")))))',
+      '("event_series"."user_id" = $8 and "event_series"."fixed" = $9 and "event_series"."until" = $10 and not exists (select "id" from "events" where ("events"."user_id" = "event_series"."user_id" and "events"."series_id" = "event_series"."id" and "events"."start_at" >= $11 and not exists (select "id" from "google_event_links" "kept_link" where ("kept_link"."user_id" = "events"."user_id" and "kept_link"."event_id" = "events"."id")))))',
     )
     expect(freeMasters!.params).toEqual([
       USER,
+      OUTLOOKS,
       'active',
       'detached',
       'fallback',
@@ -210,9 +219,33 @@ describe('disconnectImport', () => {
       NOW.toISOString(),
     ])
     expect(detach!.sql).toContain('update "google_event_links" set "state" = $1')
-    expect(detach!.params).toEqual(['detached', NOW.toISOString(), USER, 'active'])
+    expect(detach!.params).toEqual(['detached', NOW.toISOString(), USER, OUTLOOKS, 'active'])
     expect(reset!.sql).toContain('set "expanded_through" = $1')
   })
+
+  it.each(['keep', 'remove'] as const)(
+    '%s: touches only the calendars and links of the provider disconnected',
+    async (mode) => {
+      const LINKS = /from "google_event_links" where|update "google_event_links"/
+      for (const [provider, scope, other] of [
+        ['google', 'not like', 'like'],
+        ['outlook', 'like', 'not like'],
+      ] as const) {
+        proxy.calls.length = 0
+        await disconnectImport(USER, mode, NOW, provider)
+        for (const { sql, params } of batchStatements()) {
+          expect(sql).toContain(`"calendar_id" ${scope} $`)
+          expect(sql).not.toContain(`"calendar_id" ${other} $`)
+          expect(params).toContain(OUTLOOKS)
+          // Every read of a link by its owner alone is a read of one provider's.
+          const owned = sql.match(/"google_event_links"\."user_id" = \$\d+/g) ?? []
+          const scoped = sql.match(/"google_event_links"\."calendar_id" (not )?like \$\d+/g) ?? []
+          expect(scoped).toHaveLength(owned.length)
+          if (LINKS.test(sql)) expect(owned.length).toBeGreaterThan(0)
+        }
+      }
+    },
+  )
 })
 
 describe('restoreImport', () => {
@@ -262,6 +295,13 @@ describe('restoreImport', () => {
 })
 
 describe('refreshImportCalendars', () => {
+  it('never stores a calendar whose id reads as another provider’s (cybond-specs#62)', async () => {
+    read.listGoogleCalendars.mockResolvedValueOnce([{ id: 'outlook:x', accessRole: 'owner' }])
+
+    expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 0, newlySelected: [] })
+    expect(proxy.calls).toEqual([])
+  })
+
   it('upserts every listed calendar, pre-selecting the primary only, never changing a choice', async () => {
     read.listGoogleCalendars.mockResolvedValueOnce([
       { id: CAL, summary: 'Me', primary: true, accessRole: 'owner', timeZone: 'Europe/Paris' },
@@ -452,9 +492,9 @@ describe('listImportCalendars', () => {
     expect(await listImportCalendars(USER)).toEqual([])
     const [list] = proxy.calls
     expect(list!.sql).toMatch(
-      /from "google_import_calendars" where "google_import_calendars"\."user_id" = \$1 order by "google_import_calendars"\."is_primary" desc/,
+      /from "google_import_calendars" where \("google_import_calendars"\."user_id" = \$1 and "google_import_calendars"\."calendar_id" not like \$2\) order by "google_import_calendars"\."is_primary" desc/,
     )
-    expect(list!.params).toEqual([USER])
+    expect(list!.params).toEqual([USER, OUTLOOKS])
     expect(list!.sql).not.toContain('sync_token')
   })
 })
@@ -468,10 +508,11 @@ describe('hasSelectedImportCalendars', () => {
     expect(await hasSelectedImportCalendars(USER)).toBe(true)
     const [read] = proxy.calls
     expect(read!.sql).toBe(
-      'select 1 from "google_import_calendars" where ("google_import_calendars"."user_id" = $1' +
-        ' and "google_import_calendars"."selected" = $2) limit $3',
+      'select 1 from "google_import_calendars" where (("google_import_calendars"."user_id" = $1' +
+        ' and "google_import_calendars"."calendar_id" not like $2)' +
+        ' and "google_import_calendars"."selected" = $3) limit $4',
     )
-    expect(read!.params).toEqual([USER, true, 1])
+    expect(read!.params).toEqual([USER, OUTLOOKS, true, 1])
   })
 
   it('answers false when none is', async () => {

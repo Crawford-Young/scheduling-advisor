@@ -22,6 +22,7 @@ import {
   toTimeSlot,
   type CalendarEventColor,
 } from '@/lib/ui'
+import { PROVIDER_NAMES, type CalendarProvider } from '@/lib/calendar-provider'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import { sessionsPerWeek } from '@/lib/weekly-target'
@@ -280,11 +281,13 @@ export interface EventFormDialogProps {
    */
   readonly keptFixedCount?: number
   /**
-   * An edit only (#444): the row came from Google Calendar and a change to it
+   * An edit only (#444): the row came from another calendar and a change to it
    * there would rewrite it. While Fixed is off the form says so under the Fixed
-   * switch; Google leaves a fixed row alone, so the note follows the switch.
+   * switch; the sync leaves a fixed row alone, so the note follows the switch.
    */
   readonly imported?: boolean
+  /** Whose calendar an `imported` row came from: the note names it. */
+  readonly importedFrom?: CalendarProvider
   /**
    * An edit only: the event is a moved session still at the import's default
    * level with none chosen for it, so Visibility gets "Keep private" beside it.
@@ -482,15 +485,14 @@ function parseRemindValue(value: string): RemindMinutesBefore | null {
 // ─── Fixed: the seeded time ─────────────────────────────────────────────────
 
 const FIXED_HINT = 'Turn off Fixed to change the time'
-/** What Google's next change to an imported row replaces (the sync's own field list). */
-const GOOGLE_IMPORT_NOTE =
-  'Imported from Google Calendar. A change to it there replaces the title, time, location and description here.'
+/** What the next change in its own calendar replaces on an imported row (the sync's own field list). */
+const IMPORT_NOTE = 'A change to it there replaces the title, time, location and description here.'
 /** An imported series: the sync also rewrites its repeat rule, end date and time zone. */
-const GOOGLE_IMPORT_SERIES_NOTE =
-  'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
-/** An imported occurrence: a change to its series regenerates it, dropping the edits Google does not hold. */
-const GOOGLE_IMPORT_OCCURRENCE_NOTE =
-  'Imported from Google Calendar. A change to its series there regenerates this event, so edits made to it here can be lost.'
+const IMPORT_SERIES_NOTE =
+  'A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
+/** An imported occurrence: a change to its series regenerates it, dropping the edits its calendar does not hold. */
+const IMPORT_OCCURRENCE_NOTE =
+  'A change to its series there regenerates this event, so edits made to it here can be lost.'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
 // Owner ruling: a series' Fixed change also reaches its upcoming events.
 const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
@@ -800,6 +802,7 @@ export function EventFormDialog({
   shareDetailsByDefault = false,
   keptFixedCount = 0,
   imported = false,
+  importedFrom = 'google',
   offerKeepPrivate = false,
   seriesOccurrence = false,
   importLinked = false,
@@ -1036,11 +1039,12 @@ export function EventFormDialog({
   // Google rewrites an imported row only while it is not fixed (#444).
   const isImportedEdit = isEdit && imported
   const importNoteShown = isImportedEdit && !fixed
-  const importNote = isSeriesEdit
-    ? GOOGLE_IMPORT_SERIES_NOTE
+  const importEffect = isSeriesEdit
+    ? IMPORT_SERIES_NOTE
     : seriesOccurrence && !importLinked
-      ? GOOGLE_IMPORT_OCCURRENCE_NOTE
-      : GOOGLE_IMPORT_NOTE
+      ? IMPORT_OCCURRENCE_NOTE
+      : IMPORT_NOTE
+  const importNote = `Imported from ${PROVIDER_NAMES[importedFrom]} Calendar. ${importEffect}`
   const fixedSwitchDescribedBy =
     [
       fixed ? fixedHintId : null,

@@ -53,12 +53,56 @@ export type GoogleConnectRefusal = keyof typeof CONNECT_NOTICES
 const GRANT_LEFT_NOTICE =
   "Google may still list Cybond for the account you chose. If that account isn't the one connected here, you can remove it in that Google Account's third-party access."
 
+/** The same for Outlook. `admin-approval`: their organization must allow the app first. */
+const OUTLOOK_NOTICES = {
+  cancelled: 'You cancelled at Microsoft, so nothing changed.',
+  'admin-approval':
+    'Your organization has to approve Cybond first, so nothing changed. Ask the person who manages your Microsoft account.',
+  'no-access':
+    'Cybond needs permission to read your calendars, so nothing changed. Connect again and accept what Microsoft asks.',
+  'other-account':
+    'That is a different Microsoft account from the one you connected. To change accounts, disconnect Outlook Calendar first.',
+  expired:
+    'That Microsoft connection request is no longer valid, so nothing changed. If you still need to, try again.',
+  failed: 'Could not connect Outlook Calendar. Try again.',
+} as const
+export type OutlookConnectRefusal = keyof typeof OUTLOOK_NOTICES
+
+/** Tells an Outlook refusal from a Google one in the one query parameter. */
+const OUTLOOK_VALUE_PREFIX = 'outlook-'
+
+/** The `?connect=` value of an Outlook refusal. */
+export function outlookConnectValue(reason: OutlookConnectRefusal): string {
+  return `${OUTLOOK_VALUE_PREFIX}${reason}`
+}
+
+const GOOGLE_VALUES: ReadonlyMap<string, string> = new Map(Object.entries(CONNECT_NOTICES))
+const OUTLOOK_VALUES: ReadonlyMap<string, string> = new Map(
+  Object.entries(OUTLOOK_NOTICES).map(([reason, words]) => [
+    `${OUTLOOK_VALUE_PREFIX}${reason}`,
+    words,
+  ]),
+)
+
 /** A query parameter as Next hands it over. */
 type Param = string | readonly string[] | undefined
 
-/** The words for a `?connect=` value and the `?left=` next to it, or null for a reason not on the list. */
-export function connectNotice(reason: Param, left?: Param): string | null {
-  if (typeof reason !== 'string' || !Object.hasOwn(CONNECT_NOTICES, reason)) return null
-  const notice = CONNECT_NOTICES[reason as GoogleConnectRefusal]
+export interface ConnectNoticeOptions {
+  readonly outlookOffered: boolean
+}
+
+/**
+ * The words for a `?connect=` value and the `?left=` next to it, or null for a
+ * reason not on the list. Anyone can write such a link, so while Outlook is not
+ * offered its values are not on the list either. `left` speaks of Google alone.
+ */
+export function connectNotice(
+  reason: Param,
+  left: Param,
+  { outlookOffered }: ConnectNoticeOptions,
+): string | null {
+  if (typeof reason !== 'string') return null
+  const notice = GOOGLE_VALUES.get(reason)
+  if (notice === undefined) return (outlookOffered && OUTLOOK_VALUES.get(reason)) || null
   return left === GRANT_LEFT ? `${notice} ${GRANT_LEFT_NOTICE}` : notice
 }

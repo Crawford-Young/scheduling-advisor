@@ -53,6 +53,8 @@ export interface Connection {
   readonly expiresAt: Date | null
   readonly scopes: string
   readonly status: ConnectionStatus
+  /** Missing while the grant is still in `accounts`. */
+  readonly updatedAt?: Date
 }
 
 /** A failed query, by its SQLSTATE alone: the driver's own error quotes the values it sent. */
@@ -242,10 +244,9 @@ export async function saveConnection({
             .where(and(isGoogleSignIn(userId, grant.providerAccountId), stored)),
         ]
       : []
-  const pickedElsewhere =
-    replaces || (provider === GOOGLE && connected === null && signIn === undefined)
+  const pickedElsewhere = replaces || (connected === null && signIn === undefined)
   const stopImport = pickedElsewhere
-    ? [deselectAll(userId, now, stored), ...detachAll(userId, now, { when: stored })]
+    ? [deselectAll(userId, now, provider, stored), ...detachAll(userId, now, { provider }, stored)]
     : []
   const [, saved] = await run(db.batch([lockPerson(userId), save, ...clearSignIn, ...stopImport]))
   return saved.length > 0
@@ -313,6 +314,66 @@ export async function saveAccessToken(
   )
 }
 
+/** What a request read of a connection whose refresh token is good once. */
+export interface RotatingRead extends ReadConnection {
+  readonly id: string
+  /** Every grant stored sets a new one, so it also names the grant that was read. */
+  readonly updatedAt: Date
+}
+
+/**
+ * `markReconnectNeeded` for a provider whose refresh token is good once. A refusal
+ * may only mean that another run spent the token, so the row keeps its `updatedAt`:
+ * by it, `saveRotatedTokens` knows the grant that run is about to replace.
+ */
+export async function markRefreshRefused(read: RotatingRead): Promise<void> {
+  await run(db.update(connections).set(NO_GRANT).where(connectionStillHolds(read.id, read)))
+}
+
+/**
+ * Whether the row is the one `markRefreshRefused` left of the grant that was read.
+ * A disconnect deletes the row, and a reconnect sets a new `updatedAt`, so neither
+ * passes. The column holds microseconds and a `Date` milliseconds.
+ */
+const refusedSince = ({ id, updatedAt }: RotatingRead) =>
+  and(
+    eq(connections.id, id),
+    eq(connections.status, 'reconnect_needed'),
+    sql`date_trunc('milliseconds', ${connections.updatedAt}) = ${updatedAt.toISOString()}::timestamptz`,
+  )
+
+export interface RotatedTokens {
+  readonly accessToken: string
+  readonly refreshToken: string
+  readonly expiresAt: Date | null
+}
+
+/**
+ * `saveAccessToken` for a provider whose refresh token is good once: stores both
+ * new tokens over the grant they came from, also when another run's refusal has
+ * dropped it meanwhile. False when the person has disconnected or connected again,
+ * or another run has saved its tokens, so the caller reads the row again.
+ */
+export async function saveRotatedTokens(
+  read: RotatingRead,
+  { accessToken, refreshToken, expiresAt }: RotatedTokens,
+): Promise<boolean> {
+  const saved = await run(
+    db
+      .update(connections)
+      .set({
+        accessToken: encryptToken(accessToken),
+        refreshToken: encryptToken(refreshToken),
+        expiresAt,
+        status: 'active',
+        updatedAt: new Date(),
+      })
+      .where(or(connectionStillHolds(read.id, read), refusedSince(read)))
+      .returning({ id: connections.id }),
+  )
+  return saved.length > 0
+}
+
 /**
  * Stores what a sign-in that was given the calendar brought (`updates`), and makes it
  * the person's one Google calendar: an earlier connection goes, and their other Google
@@ -344,8 +405,8 @@ export async function takeSignInCalendar(
   // The import stops before the connection goes: `another` looks at it.
   const first = [
     lockPerson(userId),
-    deselectAll(userId, now, when),
-    ...detachAll(userId, now, { when }),
+    deselectAll(userId, now, GOOGLE, when),
+    ...detachAll(userId, now, { provider: GOOGLE }, when),
   ] as const
   const results = await run(
     db.batch([
@@ -585,6 +646,13 @@ export async function isGoogleCalendarInUse(providerAccountId: string): Promise<
       .limit(1),
   )
   return connected.length > 0
+}
+
+/** Forgets `userId`'s Outlook calendar. Microsoft has no call that ends one app's grant. */
+export async function deleteOutlookConnection(userId: string): Promise<void> {
+  await run(
+    db.batch([lockPerson(userId), db.delete(connections).where(ownedBy(userId, 'outlook'))]),
+  )
 }
 
 /**

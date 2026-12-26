@@ -238,7 +238,7 @@ function movable(userId: string, sourceIds: readonly string[], now: Date): SQL {
 
 /**
  * Why the sources cannot merge, read with what refuses a merge: each
- * source's Google Calendar links.
+ * source's import links.
  */
 async function refusalsOf(
   userId: string,

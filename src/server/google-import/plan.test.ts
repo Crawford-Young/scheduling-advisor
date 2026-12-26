@@ -7,7 +7,12 @@ import type { eventSeries } from '@/db/schema'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { SharingLevel } from '@/lib/session-sharing'
 import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
-import { generateSeriesSeeds, localDayKeys, ruleEditWindow } from '@/lib/series-generation'
+import {
+  HORIZON_WEEKS,
+  generateSeriesSeeds,
+  localDayKeys,
+  ruleEditWindow,
+} from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import type { ReadSharingChoice } from '@/server/sharing-choice-rows'
@@ -26,6 +31,8 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  revivedLinks,
+  absentLinks,
   seriesMatchKey,
   seriesTimes,
   stricterVisibility,
@@ -36,6 +43,7 @@ import {
   type DonorLink,
   type FetchedExpansion,
   type LinkRow,
+  type LinkWrite,
   type SeriesSharing,
   type SyncPlan,
   type SyncState,
@@ -6780,6 +6788,930 @@ describe('listedWhole (#756)', () => {
   })
 })
 
+describe('planSync: a provider read in full on every run (cybond-specs#62)', () => {
+  const FULL = { firstSync: false, fullList: true, fullReads: { revived: new Set<string>() } }
+  const WEEKLY = {
+    id: 'weekly',
+    etag: '"m1"',
+    status: 'confirmed',
+    summary: 'Gym',
+    start: { dateTime: '2026-11-02T07:00:00-05:00', timeZone: TZ },
+    end: { dateTime: '2026-11-02T08:00:00-05:00', timeZone: TZ },
+    recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR'],
+  } as GoogleEvent
+  /** `WEEKLY` on another day of the week, from a first start on it. */
+  const onDay = (byDay: string, first: string): GoogleEvent => ({
+    ...WEEKLY,
+    start: { dateTime: `${first}T07:00:00-05:00`, timeZone: TZ },
+    end: { dateTime: `${first}T08:00:00-05:00`, timeZone: TZ },
+    recurrence: [`RRULE:FREQ=WEEKLY;BYDAY=${byDay}`],
+  })
+  /** A rule Cybond cannot repeat, so the series imports as its instances. */
+  const ODD = {
+    ...WEEKLY,
+    id: 'odd',
+    recurrence: ['RRULE:FREQ=WEEKLY;INTERVAL=3;BYDAY=MO'],
+  } as GoogleEvent
+  /** Friday 8 January 2027, 07:00 in New York: a slot of the series after `NOW`. */
+  const SLOT = new Date('2027-01-08T12:00:00Z')
+  const MOVED = new Date('2027-01-09T15:00:00Z')
+  const AFTER_MOVED = new Date('2027-01-09T16:00:00Z')
+  const THROUGH = new Date('2027-03-01T00:00:00Z')
+  /** Before the window (6 December 2026), on a slot of the series. */
+  const OLD_SLOT = new Date('2026-12-02T12:00:00Z')
+  const master = (fields: Partial<LinkRow> = {}): LinkRow =>
+    link('weekly', { kind: 'series', seriesId: 's1', etag: '"m1"', ...fields })
+  const child = (kind: 'override' | 'cancelled', fields: Partial<LinkRow> = {}): LinkRow =>
+    link('weekly_x', {
+      kind,
+      recurringEventId: 'weekly',
+      originalStartAt: SLOT,
+      ...(kind === 'override' ? { eventId: 'e1' } : { seriesId: 's1' }),
+      ...fields,
+    })
+  const linksOf = (...rows: LinkRow[]): Map<string, LinkRow> =>
+    map(rows.map((row): [string, LinkRow] => [row.googleEventId, row]))
+  const movedRow = (fields: Partial<TargetEvent> = {}): TargetEvent =>
+    event('e1', { seriesId: 's1', startAt: MOVED, endAt: AFTER_MOVED, ...fields })
+  const run = (
+    links: LinkRow[],
+    rows: TargetEvent[] = [],
+    overrides: Partial<SyncState> = {},
+    series: Partial<SeriesRow> = {},
+  ): ReturnType<typeof planSync> =>
+    planSync(
+      state({
+        ...FULL,
+        items: [WEEKLY],
+        links: linksOf(...links),
+        events: map(rows.map((row): [string, TargetEvent] => [row.id, row])),
+        series: map([['s1', seriesRow('s1', { generatedThrough: THROUGH, ...series })]]),
+        ...overrides,
+      }),
+    )
+
+  it('retires nothing its list leaves out, as the list may have missed it', () => {
+    const plan = run([link('gone', { eventId: 'e9' })], [event('e9')], { items: [] })
+    expect(plan.links).toEqual([])
+    expect(plan.eventDeletes).toEqual([])
+  })
+
+  it('retires an item the caller found gone and lists as cancelled', () => {
+    const plan = run([link('gone', { eventId: 'e9' })], [event('e9')], {
+      items: [{ id: 'gone', status: 'cancelled' } as GoogleEvent],
+    })
+    expect(plan.eventDeletes).toEqual(['e9'])
+    expect(linkOf(plan, 'gone')).toMatchObject({ state: 'suppressed', releasedAt: NOW })
+  })
+
+  it('leaves an unlisted exception alone for a provider that sends its changes', () => {
+    const plan = run([master(), child('override')], [movedRow()], { fullReads: undefined })
+    expect(plan.eventDeletes).toEqual([])
+    expect(plan.linkDrops).toEqual([])
+    expect(plan.refills).toEqual([])
+  })
+
+  it('puts an occurrence back in its place once its move is undone', () => {
+    const plan = run([master(), child('override')], [movedRow()])
+    expect(plan.eventDeletes).toEqual(['e1'])
+    expect(plan.linkDrops).toEqual(['weekly_x'])
+    expect(plan.links).toEqual([])
+    expect(plan.seriesClears).toEqual([])
+    expect(plan.refills).toHaveLength(1)
+    expect(plan.refills[0]!.series.id).toBe('s1')
+    expect(plan.refills[0]!.starts).toEqual([SLOT])
+  })
+
+  describe('the sharing of an occurrence put back (cybond-specs#62)', () => {
+    const FAR = new Date(SLOT.getTime() + 7 * 86_400_000)
+    const SHARED = {
+      visibility: 'busy',
+      locationVisible: true,
+      descriptionVisible: false,
+      details: [
+        { id: 'a', shared: true },
+        { id: 'b', shared: false },
+      ],
+    } as const
+    const FLOOR = {
+      visibility: 'busy',
+      locationVisible: true,
+      descriptionVisible: false,
+      sharedBlockIds: new Set(['a']),
+    }
+    const HIDDEN = {
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      sharedBlockIds: new Set(),
+    }
+    const read = (...rows: TargetEvent[]): Partial<SyncState> => ({
+      occurrences: map(rows.map((row): [string, TargetEvent] => [row.id, row])),
+    })
+
+    it('is held to that of the row it replaces', () => {
+      const plan = run([master(), child('override')], [movedRow()], read(movedRow(SHARED)))
+      expect(plan.refills[0]!.floor).toEqual(FLOOR)
+    })
+
+    it('is private when that row was not read, or without its sharing', () => {
+      for (const occurrences of [read(), read(movedRow())]) {
+        const plan = run([master(), child('override')], [movedRow()], occurrences)
+        expect(plan.refills[0]!.floor).toEqual(HIDDEN)
+      }
+    })
+
+    it.each(['"cancelled"', 'held'])('is private for a deleted occurrence (%s)', (etag) => {
+      const plan = run([master(), child('cancelled', { etag })])
+      expect(plan.refills[0]!.floor).toEqual(HIDDEN)
+    })
+
+    it('holds the row a rebuild writes there, and no other', () => {
+      const plan = run(
+        [master({ etag: '"m0"' }), child('override')],
+        [movedRow()],
+        read(movedRow(SHARED)),
+      )
+      expect(plan.generations[0]!.freedFloors).toEqual(new Map([[SLOT.getTime(), FLOOR]]))
+      expect(plan.generations[0]!.floors).toEqual(new Map())
+      const open = {
+        userId: 'u1',
+        title: 'Gym',
+        type: 'work',
+        visibility: 'public',
+      } as const
+      const rows = [SLOT, FAR].map((startAt) => ({ ...open, startAt, seriesId: 's1' }))
+      const out = withGenerations(plan, new Map([['s1', { rows, generatedThrough: FAR }]]))
+      expect(out.eventInserts.map(({ visibility }) => visibility)).toEqual(['busy', 'public'])
+    })
+
+    it('is that of both rows two exceptions of one occurrence left', () => {
+      const other = child('override', { googleEventId: 'weekly_y', eventId: 'e2' })
+      const second = { ...SHARED, visibility: 'public', locationVisible: false } as const
+      const rows = [movedRow(), movedRow({ id: 'e2' })]
+      const occurrences = read(movedRow(SHARED), movedRow({ ...second, id: 'e2' }))
+      const both = { ...FLOOR, locationVisible: false }
+      const kept = run([master(), child('override'), other], rows, occurrences)
+      expect(kept.refills).toMatchObject([{ starts: [SLOT], floor: both }])
+      const rebuilt = run([master({ etag: '"m0"' }), child('override'), other], rows, occurrences)
+      expect(rebuilt.generations[0]!.freedFloors).toEqual(new Map([[SLOT.getTime(), both]]))
+    })
+
+    it.each([
+      ['the deleted one first', ['weekly_x', 'weekly_y']],
+      ['the moved one first', ['weekly_y', 'weekly_x']],
+    ])('is private where a deleted one held it beside a moved one, %s', (_name, order) => {
+      const links = [child('override'), child('cancelled', { googleEventId: 'weekly_y' })]
+      const sorted = order.map((id) => links.find((one) => one.googleEventId === id)!)
+      const plan = run([master(), ...sorted], [movedRow()], read(movedRow(SHARED)))
+      expect(plan.refills).toMatchObject([
+        { starts: [SLOT], floor: { ...HIDDEN, sharedBlockIds: new Set() } },
+      ])
+    })
+
+    it('is private where a rebuild frees a deleted occurrence', () => {
+      const plan = run([master({ etag: '"m0"' }), child('cancelled')])
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.generations[0]!.freedFloors).toEqual(new Map([[SLOT.getTime(), HIDDEN]]))
+    })
+
+    // An exception and its deletion have one id, that of the occurrence.
+    describe('of a moved one that is deleted now', () => {
+      const deleted = {
+        id: 'weekly_x',
+        etag: '"cancelled"',
+        status: 'cancelled',
+        recurringEventId: 'weekly',
+        originalStartTime: { dateTime: SLOT.toISOString() },
+      } as GoogleEvent
+      const items = [WEEKLY, deleted]
+
+      it('is private once a later run finds it restored', () => {
+        const plan = run([master(), child('override')], [movedRow()], { items })
+        expect(plan.eventDeletes).toEqual(['e1'])
+        expect(plan.linkDrops).toEqual([])
+        expect(plan.refills).toEqual([])
+        const written = linkOf(plan, 'weekly_x')!
+        expect(written).toMatchObject({ kind: 'cancelled', state: 'active', eventId: null })
+        const stored = child('cancelled', written)
+        expect(run([master(), stored], [], { items }).links).toEqual([])
+        const back = run([master(), stored])
+        expect(back.linkDrops).toEqual(['weekly_x'])
+        expect(back.refills).toMatchObject([{ starts: [SLOT], floor: { visibility: 'private' } }])
+      })
+
+      it('is its deletion’s to hold where its series’ time changes in the same run', () => {
+        const at = new Date(SLOT.getTime() + 3 * 3_600_000)
+        const later = {
+          ...WEEKLY,
+          start: { dateTime: '2026-11-02T10:00:00-05:00', timeZone: TZ },
+          end: { dateTime: '2026-11-02T11:00:00-05:00', timeZone: TZ },
+        } as GoogleEvent
+        const id = 'weekly_later'
+        const moved = { ...deleted, id, originalStartTime: { dateTime: at.toISOString() } }
+        const plan = run([master({ etag: '"m0"' }), child('override')], [movedRow()], {
+          items: [later, moved],
+        })
+        expect(plan.linkDrops).toEqual(['weekly_x'])
+        expect(linkOf(plan, id)).toMatchObject({ kind: 'cancelled', originalStartAt: at })
+      })
+    })
+
+    it('sets no floor for a rebuild that frees another series’ slot', () => {
+      const other = child('override', { recurringEventId: 'other' })
+      const plan = run(
+        [
+          master({ etag: '"m0"' }),
+          link('other', { ...master(), googleEventId: 'other', seriesId: 's2' }),
+          other,
+        ],
+        [movedRow()],
+        { ...read(movedRow(SHARED)), items: [WEEKLY, { ...WEEKLY, id: 'other' }] },
+      )
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.generations[0]!.freedFloors).toBeUndefined()
+    })
+  })
+
+  it('puts an occurrence back once only its text was undone, its row on its own slot', () => {
+    const plan = run([master(), child('override')], [movedRow({ startAt: SLOT })])
+    expect(plan.eventDeletes).toEqual(['e1'])
+    expect(plan.refills).toHaveLength(1)
+  })
+
+  it('puts a deleted occurrence back once it is restored', () => {
+    const plan = run([master(), child('cancelled')])
+    expect(plan.linkDrops).toEqual(['weekly_x'])
+    expect(plan.refills).toHaveLength(1)
+  })
+
+  it('keeps an exception the list still holds', () => {
+    const item = { id: 'weekly_x', etag: '"old"', recurringEventId: 'weekly' } as GoogleEvent
+    const plan = run([master(), child('override')], [movedRow()], { items: [WEEKLY, item] })
+    expect(plan.linkDrops).toEqual([])
+    expect(plan.eventDeletes).toEqual([])
+  })
+
+  it.each([
+    ['completed', { status: 'completed' }],
+    ['fixed', { fixed: true }],
+    ['checked in', { checkedIn: true }],
+    ['begun', { startAt: new Date('2027-01-05T11:30:00Z') }],
+  ] as const)('keeps a %s row, which stands for its occurrence', (_name, fields) => {
+    const plan = run([master(), child('override')], [movedRow(fields)])
+    expect(plan.eventDeletes).toEqual([])
+    expect(plan.linkDrops).toEqual([])
+    expect(plan.refills).toEqual([])
+    expect(linkOf(plan, 'weekly_x')).toMatchObject({ state: 'detached', eventId: 'e1' })
+  })
+
+  it('leaves an occurrence the person deleted deleted', () => {
+    const deleted = child('override', { eventId: null })
+    const suppressed = child('override', { eventId: null, state: 'suppressed' })
+    for (const stored of [deleted, suppressed]) {
+      const plan = run([master(), stored])
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.refills).toEqual([])
+    }
+  })
+
+  it('leaves the exceptions of a master the list missed', () => {
+    const plan = run([master(), child('override')], [movedRow()], { items: [] })
+    expect(plan.eventDeletes).toEqual([])
+    expect(plan.linkDrops).toEqual([])
+  })
+
+  it('leaves the exceptions of a master that is not live', () => {
+    for (const stored of [[], [master({ state: 'detached' })]]) {
+      const plan = run([...stored, child('override')], [movedRow()])
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.eventDeletes).toEqual([])
+    }
+  })
+
+  it('lets a rewritten series fill the freed slot itself', () => {
+    const plan = run([master({ etag: '"m0"' }), child('override')], [movedRow()])
+    expect(plan.linkDrops).toEqual(['weekly_x'])
+    expect(plan.refills).toEqual([])
+    expect(plan.generations).toHaveLength(1)
+    expect(plan.generations[0]!.skipStartAtMs.has(SLOT.getTime())).toBe(false)
+  })
+
+  it('leaves a fixed series whole when its master changed', () => {
+    const plan = run(
+      [master({ etag: '"m0"' }), child('override')],
+      [movedRow()],
+      {},
+      { fixed: true },
+    )
+    expect(linkOf(plan, 'weekly')).toMatchObject({ state: 'detached' })
+    expect(plan.eventDeletes).toEqual([])
+    expect(plan.linkDrops).toEqual([])
+  })
+
+  describe('an occurrence put back past the generated part (cybond-specs#62)', () => {
+    const WEEK_MS = 7 * 86_400_000
+    const FAR = new Date(SLOT.getTime() + (HORIZON_WEEKS + 1) * WEEK_MS)
+    /** A mark just before `SLOT`, which a rebuild would still reach. */
+    const LOW_MARK = { generatedThrough: new Date(SLOT.getTime() - 1) }
+    const changed = master({ etag: '"m0"' })
+    const far = (kind: 'override' | 'cancelled', fields: Partial<LinkRow> = {}): LinkRow =>
+      child(kind, { originalStartAt: FAR, ...fields })
+    /** The id a link has for the slot at `at`. */
+    const idAt = (at: Date): string => `weekly_${at.toISOString().replaceAll(/[-:]|\.\d{3}/g, '')}`
+    const HELD = {
+      kind: 'cancelled',
+      state: 'active',
+      eventId: null,
+      seriesId: 's1',
+      recurringEventId: 'weekly',
+      etag: 'held',
+    }
+
+    const held = (fields: Partial<LinkRow> = {}): LinkRow =>
+      child('cancelled', { etag: 'held', originalStartAt: FAR, ...fields })
+
+    it.each([
+      ['the mark is before it', FAR, {}],
+      ['nothing is generated yet', SLOT, { generatedThrough: null }],
+      ['the mark is just before it', SLOT, LOW_MARK],
+    ])('when %s, holds the slot of a deleted one, and writes that once', (...expected) => {
+      const [, originalStartAt, series] = expected
+      const deleted = run([master(), child('cancelled', { originalStartAt })], [], {}, series)
+      expect(deleted.links).toMatchObject([{ ...HELD, originalStartAt }])
+      const later = run([master(), held({ originalStartAt })], [], {}, series)
+      expect(later.links).toEqual([])
+      for (const plan of [deleted, later]) {
+        expect(plan.linkDrops).toEqual([])
+        expect(plan.refills).toEqual([])
+      }
+    })
+
+    it('removes a moved one’s row and holds its slot', () => {
+      const plan = run([master(), far('override')], [movedRow()])
+      expect(plan.eventDeletes).toEqual(['e1'])
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.refills).toEqual([])
+      expect(linkOf(plan, 'weekly_x')).toMatchObject({ ...HELD, originalStartAt: FAR })
+    })
+
+    it('fills the slot at the strictest once the series is generated that far', () => {
+      const plan = run([master(), held()], [], {}, { generatedThrough: FAR })
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.refills).toMatchObject([{ starts: [FAR], floor: { visibility: 'private' } }])
+    })
+
+    it.each([
+      ['held', held(), []],
+      ['moved', far('override'), [movedRow()]],
+    ] as const)('holds the slot of a %s one through a rebuild', (_name, stored, rows) => {
+      const plan = run([changed, stored], [...rows])
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.refills).toEqual([])
+      expect(linkOf(plan, 'weekly_x') ?? stored).toMatchObject({ ...HELD, originalStartAt: FAR })
+      expect(plan.generations[0]!.window.to.getTime()).toBeLessThanOrEqual(FAR.getTime())
+    })
+
+    it('holds a slot the mark covered once a rebuild ends before it', () => {
+      const plan = run([changed, held()], [], {}, { generatedThrough: FAR })
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.generations[0]!.window.to.getTime()).toBeLessThanOrEqual(FAR.getTime())
+    })
+
+    it('lets a rebuild that reaches the slot fill it, wherever the mark was', () => {
+      const plan = run([changed, held({ originalStartAt: SLOT })], [], {}, LOW_MARK)
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.generations[0]!.skipStartAtMs.has(SLOT.getTime())).toBe(false)
+    })
+
+    it('holds the time a changed rule has that day', () => {
+      const item = {
+        ...WEEKLY,
+        start: { dateTime: '2026-11-02T10:00:00-05:00', timeZone: TZ },
+        end: { dateTime: '2026-11-02T11:00:00-05:00', timeZone: TZ },
+      } as GoogleEvent
+      const plan = run([changed, held()], [], { items: [item] })
+      const at = new Date(FAR.getTime() + 3 * 3_600_000)
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(linkOf(plan, 'weekly_x')).toBeUndefined()
+      expect(linkOf(plan, idAt(at))).toMatchObject({ ...HELD, originalStartAt: at })
+    })
+
+    it('lets go of a slot past the end of its series once its time has passed', () => {
+      const ended = { until: new Date('2027-01-03T12:00:00Z') }
+      const passed = held({ originalStartAt: new Date('2027-01-05T11:00:00Z') })
+      const plan = run([master(), passed], [], {}, ended)
+      expect(plan).toMatchObject({ linkDrops: ['weekly_x'], links: [], refills: [] })
+    })
+
+    it('holds one slot where the rule moves two to one session', () => {
+      const later = new Date(FAR.getTime() + 86_400_000)
+      const both = [FAR, later].map((at) => held({ googleEventId: idAt(at), originalStartAt: at }))
+      const items = [onDay('FR', '2026-11-06')]
+      const plan = run([changed, ...both], [], { items }, { weekdays: [5, 6] })
+      expect(plan.linkDrops).toEqual([idAt(later)])
+      expect(linkOf(plan, idAt(FAR))).toMatchObject({ ...HELD, originalStartAt: FAR })
+      expect(plan.links).toHaveLength(2)
+    })
+
+    it('holds a slot past the end a changed rule has', () => {
+      const until = { ...WEEKLY, recurrence: [`${WEEKLY.recurrence![0]};UNTIL=20270104T120000Z`] }
+      const plan = run([changed, held({ originalStartAt: SLOT })], [], { items: [until] })
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.links.map((one) => one.googleEventId)).toEqual(['weekly'])
+      expect(plan.refills).toEqual([])
+      const deleted = run([changed, child('cancelled')], [], { items: [until] })
+      expect(deleted.linkDrops).toEqual([])
+      expect(linkOf(deleted, 'weekly_x')).toMatchObject({ ...HELD, originalStartAt: SLOT })
+      const ended = { until: new Date('2027-01-04T12:00:00Z') }
+      const next = run([master(), held({ originalStartAt: SLOT })], [], {}, ended)
+      expect(next).toMatchObject({ linkDrops: [], links: [], refills: [] })
+    })
+
+    it('goes to the nearest session once the rule leaves its day out', () => {
+      const item = onDay('TH', '2026-11-05')
+      const day = 86_400_000
+      const plan = run([changed, held({ originalStartAt: SLOT })], [], { items: [item] })
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect([...plan.generations[0]!.freedFloors!.keys()]).toEqual([SLOT.getTime() - day])
+      const past = run([changed, held()], [], { items: [item] })
+      const at = new Date(FAR.getTime() - day)
+      expect(past.linkDrops).toEqual(['weekly_x'])
+      expect(linkOf(past, idAt(at))).toMatchObject({ ...HELD, originalStartAt: at })
+    })
+
+    it('lets a rebuild that reaches the new time fill it, though the old one was past it', () => {
+      const slot = new Date('2027-03-03T12:00:00Z')
+      const item = {
+        ...WEEKLY,
+        start: { dateTime: '2026-11-02T23:30:00+09:00', timeZone: 'Asia/Tokyo' },
+        end: { dateTime: '2026-11-03T00:30:00+09:00', timeZone: 'Asia/Tokyo' },
+      } as GoogleEvent
+      const at = (now: string) =>
+        run([changed, held({ originalStartAt: slot })], [], { items: [item], now: new Date(now) })
+      // Wednesday 3 March in New York is that date in Tokyo: 14:30 UTC, not 12:00.
+      const reached = at('2027-01-06T15:00:00Z')
+      const filled = new Date('2027-03-03T14:30:00Z')
+      expect(reached.linkDrops).toEqual(['weekly_x'])
+      expect([...reached.generations[0]!.freedFloors!.keys()]).toEqual([filled.getTime()])
+      const past = at('2027-01-06T14:00:00Z')
+      expect(linkOf(past, idAt(filled))).toMatchObject({ ...HELD, originalStartAt: filled })
+    })
+
+    describe('a row a rebuild removes and writes none for', () => {
+      const HOUR_MS = 3_600_000
+      const laterThatDay = (): GoogleEvent =>
+        ({
+          ...WEEKLY,
+          start: { dateTime: '2026-11-02T10:00:00-05:00', timeZone: TZ },
+          end: { dateTime: '2026-11-02T11:00:00-05:00', timeZone: TZ },
+        }) as GoogleEvent
+      const AT = new Date(FAR.getTime() + 3 * HOUR_MS)
+      const SHARED = {
+        visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: true,
+        details: [{ id: 'a', kind: 'note', text: 'Shoes', shared: true }],
+      } satisfies Partial<SeriesRow>
+      const row = (fields: Partial<TargetEvent> = {}): TargetEvent =>
+        event('e2', { seriesId: 's1', startAt: FAR, endAt: AT, ...SHARED, ...fields })
+      const PRIVATE = { visibility: 'private' } as const
+      const written = (
+        rows: readonly TargetEvent[],
+        {
+          links = [],
+          sharing,
+          ...overrides
+        }: Partial<Omit<SyncState, 'links'>> & {
+          readonly links?: readonly LinkRow[]
+          readonly sharing?: SeriesSharing
+        } = {},
+      ): LinkWrite[] => {
+        const plan = run(
+          [changed, ...links],
+          [...rows],
+          {
+            items: [laterThatDay()],
+            fullReads: { revived: new Set(), since: NOW },
+            ...overrides,
+          },
+          SHARED,
+        )
+        const out = withGenerations(plan, new Map(), sharing && new Map([['s1', sharing]]))
+        return out.links.filter(({ googleEventId }) => googleEventId !== 'weekly')
+      }
+
+      it.each([
+        ['level', PRIVATE],
+        ['location', { locationVisible: false }],
+        ['description', { descriptionVisible: false }],
+        ['blocks', { details: [] }],
+      ] as const)('has its slot held where its %s showed less than its series', (_name, fields) => {
+        expect(written([row(fields)])).toMatchObject([
+          { ...HELD, googleEventId: idAt(AT), originalStartAt: AT },
+        ])
+      })
+
+      it('has one link where two rows have one place', () => {
+        const twin = { ...row(PRIVATE), id: 'e3', startAt: new Date(FAR.getTime() + HOUR_MS) }
+        expect(written([row(PRIVATE), twin])).toHaveLength(1)
+      })
+
+      it('is left to the sweep at its series’ sharing', () => {
+        expect(written([row()])).toEqual([])
+      })
+
+      it('is left to the sweep where a choice holds it as strictly, and held where none does', () => {
+        const choice = (visibility: 'friends' | 'private'): SeriesSharing => ({
+          choices: [
+            {
+              id: 'c1',
+              seriesId: 's1',
+              version: 1,
+              visibility,
+              locationHidden: true,
+              descriptionHidden: true,
+              hiddenBlockIds: ['a'],
+              originalStartAt: FAR,
+              timeZone: TZ,
+              seriesSlot: 0,
+              onRule: true,
+              heldDates: [],
+            } as unknown as SeriesSharing['choices'][number],
+          ],
+          rows: [],
+          chosen: new Set(['e2']),
+        })
+        expect(written([row(PRIVATE)], { sharing: choice('private') })).toEqual([])
+        expect(written([row(PRIVATE)], { sharing: choice('friends') })).toHaveLength(1)
+      })
+
+      it('needs no link where the row stays', () => {
+        expect(written([row({ ...PRIVATE, checkedIn: true })])).toEqual([])
+      })
+
+      it('needs none where the run lists or stores a child at its place', () => {
+        const child = {
+          id: 'weekly_other',
+          etag: '"c"',
+          status: 'cancelled',
+          recurringEventId: 'weekly',
+          originalStartTime: { dateTime: AT.toISOString() },
+        } as GoogleEvent
+        const listed = written([row(PRIVATE)], { items: [laterThatDay(), child] })
+        expect(listed.map(({ googleEventId }) => googleEventId)).toEqual(['weekly_other'])
+        const stored = link(idAt(AT), {
+          kind: 'cancelled',
+          recurringEventId: 'weekly',
+          seriesId: 's1',
+          originalStartAt: AT,
+          etag: 'held',
+        })
+        expect(written([row(PRIVATE)], { links: [stored] })).toEqual([])
+      })
+
+      it('has the time it stood at held where its series ends before it', () => {
+        const until = { ...WEEKLY, recurrence: [`${WEEKLY.recurrence![0]};UNTIL=20270104T120000Z`] }
+        expect(written([row(PRIVATE)], { items: [until] })).toMatchObject([
+          { ...HELD, originalStartAt: FAR },
+        ])
+      })
+    })
+
+    it('reads the day of a series stored with no zone in UTC', () => {
+      // 02:00 UTC on Friday 12 March, still Thursday in New York.
+      const slot = new Date('2027-03-12T02:00:00Z')
+      const stored = held({ originalStartAt: slot })
+      const plan = run([changed, stored], [], {}, { timeZone: null, startMinutes: 120 })
+      const at = new Date('2027-03-12T12:00:00Z')
+      expect(linkOf(plan, idAt(at))).toMatchObject({ ...HELD, originalStartAt: at })
+    })
+
+    it('leaves the new time that day to another exception listed for it', () => {
+      const at = new Date(FAR.getTime() + 3 * 3_600_000)
+      const item = {
+        ...WEEKLY,
+        start: { dateTime: '2026-11-02T10:00:00-05:00', timeZone: TZ },
+        end: { dateTime: '2026-11-02T11:00:00-05:00', timeZone: TZ },
+      } as GoogleEvent
+      const exception = {
+        id: 'weekly_y',
+        etag: '"y"',
+        status: 'confirmed',
+        recurringEventId: 'weekly',
+        originalStartTime: { dateTime: at.toISOString() },
+        start: { dateTime: MOVED.toISOString() },
+        end: { dateTime: AFTER_MOVED.toISOString() },
+      } as GoogleEvent
+      const plan = run([changed, held()], [], { items: [item, exception] })
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(linkOf(plan, 'weekly_y')).toMatchObject({ kind: 'override', etag: '"y"' })
+    })
+
+    it.each([
+      ['holds', LOW_MARK.generatedThrough, [], 0],
+      ['fills', THROUGH, ['weekly_x'], 1],
+    ])('%s the slot by the stored mark when its series moves in unchanged', (...expected) => {
+      const [, generatedThrough, drops, refills] = expected
+      const item = { ...WEEKLY, iCalUID: 'uid-weekly' } as GoogleEvent
+      const first = planSync(state({ items: [item] }))
+      const donors: DonorLink[] = [
+        {
+          ...master({ exdates: linkOf(first, 'weekly')!.exdates, icalUid: 'uid-weekly' }),
+          googleEventId: 'a-weekly',
+          state: 'detached',
+          etag: DESELECTED_ETAG,
+          id: 'l-weekly',
+          calendarId: 'a@example.com',
+          createdAt: NOW,
+        },
+      ]
+      const stored = { ...first.seriesInserts[0]!, id: 's1', generatedThrough }
+      const one = held({ originalStartAt: SLOT })
+      const plan = run([one], [], { items: [item], donors }, stored)
+      expect(plan.generations).toEqual([])
+      expect(plan.linkDrops).toEqual(drops)
+      expect(plan.refills).toHaveLength(refills)
+    })
+
+    it('holds nothing under a rule Cybond cannot repeat, whose instances are listed', () => {
+      const odd = { ...ODD, id: 'weekly' } as GoogleEvent
+      const plan = run([changed, held()], [], { items: [odd] })
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.refills).toEqual([])
+    })
+
+    it('applies the next exception listed there to the held link', () => {
+      const item = {
+        id: 'weekly_x',
+        etag: '"x2"',
+        status: 'confirmed',
+        recurringEventId: 'weekly',
+        originalStartTime: { dateTime: FAR.toISOString() },
+        start: { dateTime: MOVED.toISOString() },
+        end: { dateTime: AFTER_MOVED.toISOString() },
+      } as GoogleEvent
+      const plan = run([master(), held()], [], { items: [WEEKLY, item] })
+      expect(plan.eventInserts).toMatchObject([{ startAt: MOVED, visibility: 'private' }])
+      expect(linkOf(plan, 'weekly_x')).toMatchObject({ kind: 'override', etag: '"x2"' })
+    })
+
+    it.each([
+      ['past the generated part', far('cancelled')],
+      ['in it', child('cancelled')],
+    ])('leaves the slot to another exception listed for it, %s', (_name, stored) => {
+      const item = {
+        id: 'weekly_y',
+        etag: '"y"',
+        status: 'confirmed',
+        recurringEventId: 'weekly',
+        originalStartTime: { dateTime: stored.originalStartAt!.toISOString() },
+        start: { dateTime: MOVED.toISOString() },
+        end: { dateTime: AFTER_MOVED.toISOString() },
+      } as GoogleEvent
+      const plan = run([master(), stored], [], { items: [WEEKLY, item] })
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.refills).toEqual([])
+      expect(plan.eventInserts).toHaveLength(1)
+    })
+  })
+
+  it('fills no slot that has passed, or is taken', () => {
+    const past = child('cancelled', { originalStartAt: new Date('2027-01-04T12:00:00Z') })
+    const cases = [
+      run([master(), past]),
+      run([master(), child('cancelled')], [event('e2', { seriesId: 's1', startAt: SLOT })]),
+      run([master(), child('cancelled')], [], {
+        items: [
+          WEEKLY,
+          {
+            id: 'weekly_y',
+            etag: '"y"',
+            status: 'confirmed',
+            recurringEventId: 'weekly',
+            originalStartTime: { dateTime: '2027-01-11T12:00:00Z' },
+            start: { dateTime: SLOT.toISOString() },
+            end: { dateTime: MOVED.toISOString() },
+          } as GoogleEvent,
+        ],
+      }),
+    ]
+    for (const plan of cases) {
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.refills).toEqual([])
+    }
+  })
+
+  it('fills a slot whose row this run moves away', () => {
+    const other = child('override', {
+      googleEventId: 'weekly_y',
+      eventId: 'e2',
+      originalStartAt: new Date('2027-01-11T12:00:00Z'),
+    })
+    const item = {
+      id: 'weekly_y',
+      etag: '"y"',
+      status: 'confirmed',
+      recurringEventId: 'weekly',
+      originalStartTime: { dateTime: '2027-01-11T12:00:00Z' },
+      start: { dateTime: MOVED.toISOString() },
+      end: { dateTime: AFTER_MOVED.toISOString() },
+    } as GoogleEvent
+    const onSlot = event('e2', { seriesId: 's1', startAt: SLOT })
+    const plan = run([master(), child('cancelled'), other], [onSlot], { items: [WEEKLY, item] })
+    expect(plan.refills).toHaveLength(1)
+  })
+
+  describe('an exception from before the window', () => {
+    it('drops its stale row and fills nothing', () => {
+      const plan = run([master(), child('override', { originalStartAt: OLD_SLOT })], [movedRow()])
+      expect(plan.eventDeletes).toEqual(['e1'])
+      expect(plan.linkDrops).toEqual(['weekly_x'])
+      expect(plan.refills).toEqual([])
+    })
+
+    it.each([
+      ['edited here', movedRow({ editedSinceSync: true })],
+      ['before the window too', movedRow({ startAt: OLD_SLOT, endAt: OLD_SLOT })],
+      ['with no end', movedRow({ endAt: null })],
+    ])('leaves a row %s', (_name, row) => {
+      const plan = run([master(), child('override', { originalStartAt: OLD_SLOT })], [row])
+      expect(plan.eventDeletes).toEqual([])
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.links).toEqual([])
+    })
+
+    it('leaves a deleted one', () => {
+      const plan = run([master(), child('cancelled', { originalStartAt: OLD_SLOT })])
+      expect(plan.linkDrops).toEqual([])
+    })
+  })
+
+  describe('a series Cybond cannot repeat', () => {
+    const FROM = new Date('2026-12-06T12:00:00Z')
+    const HORIZON = new Date('2027-03-02T12:00:00Z')
+    const fallback = link('odd', { kind: 'fallback', etag: '"m1"', expandedThrough: HORIZON })
+    const instance = (at: Date, etag: string): GoogleEvent =>
+      ({
+        id: 'odd_x',
+        etag,
+        status: 'confirmed',
+        summary: 'Gym',
+        recurringEventId: 'odd',
+        originalStartTime: { dateTime: SLOT.toISOString() },
+        start: { dateTime: at.toISOString() },
+        end: { dateTime: new Date(at.getTime() + 3_600_000).toISOString() },
+      }) as GoogleEvent
+    const expand = (stored: LinkRow[], instances: GoogleEvent[], rows: TargetEvent[] = []) =>
+      run([fallback, ...stored], rows, {
+        items: [ODD],
+        expansions: [{ masterId: 'odd', from: FROM, through: HORIZON, full: true, instances }],
+      })
+
+    it('is read again in full on every run, its master unchanged', () => {
+      const links = linksOf(fallback)
+      expect(fallbackExpansions([ODD], links, TZ, NOW, true)).toEqual([])
+      expect(fallbackExpansions([ODD], links, TZ, NOW, true, true)).toMatchObject([
+        { masterId: 'odd', full: true },
+      ])
+    })
+
+    it('stays unread once its link is no longer live', () => {
+      const links = linksOf({ ...fallback, state: 'detached' })
+      expect(fallbackExpansions([ODD], links, TZ, NOW, true, true)).toEqual([])
+    })
+
+    it('moves a moved occurrence back on its own row', () => {
+      const stored = child('override', { googleEventId: 'odd_x', recurringEventId: 'odd' })
+      const plan = expand([stored], [instance(SLOT, '"i2"')], [movedRow({ seriesId: null })])
+      expect(plan.eventDeletes).toEqual([])
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.eventUpdates).toMatchObject([{ id: 'e1', fields: { startAt: SLOT } }])
+    })
+
+    it.each(['instance', 'override'] as const)('drops an %s its instances lack', (kind) => {
+      const stored = child('override', { googleEventId: 'odd_x', recurringEventId: 'odd', kind })
+      const plan = expand([stored], [], [movedRow({ seriesId: null })])
+      expect(plan.eventDeletes).toEqual(['e1'])
+      expect(linkOf(plan, 'odd_x')).toMatchObject({ state: 'suppressed', releasedAt: NOW })
+    })
+
+    it('imports a restored occurrence again', () => {
+      const cancelled = child('cancelled', { googleEventId: 'odd_x', recurringEventId: 'odd' })
+      const released = child('override', {
+        googleEventId: 'odd_x',
+        recurringEventId: 'odd',
+        kind: 'instance',
+        eventId: null,
+        state: 'suppressed',
+        releasedAt: NOW,
+      })
+      for (const stored of [cancelled, released]) {
+        const plan = expand([stored], [instance(SLOT, '"i2"')])
+        expect(plan.linkDrops).toEqual(['odd_x'])
+        expect(plan.eventInserts).toMatchObject([{ startAt: SLOT }])
+        expect(linkOf(plan, 'odd_x')).toMatchObject({ kind: 'instance', state: 'active' })
+      }
+    })
+
+    it('leaves an occurrence the person deleted deleted', () => {
+      const stored = child('override', {
+        googleEventId: 'odd_x',
+        recurringEventId: 'odd',
+        kind: 'instance',
+        eventId: null,
+        state: 'suppressed',
+      })
+      const plan = expand([stored], [instance(SLOT, '"i2"')])
+      expect(plan.linkDrops).toEqual([])
+      expect(plan.eventInserts).toEqual([])
+    })
+  })
+
+  describe('absentLinks', () => {
+    const FUTURE = new Date('2027-01-20T12:00:00Z')
+    const PAST = new Date('2026-11-01T12:00:00Z')
+    const absent = (
+      links: LinkRow[],
+      rows: TargetEvent[] = [],
+      items: GoogleEvent[] = [],
+      series: Partial<SeriesRow> = {},
+    ): string[] =>
+      absentLinks(
+        items,
+        {
+          links: linksOf(...links),
+          events: map(rows.map((row): [string, TargetEvent] => [row.id, row])),
+          series: map([['s1', seriesRow('s1', series)]]),
+        },
+        NOW,
+      ).map(({ googleEventId }) => googleEventId)
+
+    it('names a one-off and a series the list left out', () => {
+      const links = [link('one', { eventId: 'e1' }), master()]
+      expect(absent(links, [event('e1', { startAt: FUTURE })])).toEqual(['one', 'weekly'])
+    })
+
+    it('leaves out what the list holds, and children, which go with their master', () => {
+      const links = [link('one', { eventId: 'e1' }), master(), child('cancelled')]
+      const items = [WEEKLY, { id: 'one', status: 'cancelled' } as GoogleEvent]
+      expect(absent(links, [event('e1', { startAt: FUTURE })], items)).toEqual([])
+    })
+
+    it('leaves out what is over before the window, or no longer followed', () => {
+      const rows = [event('e1', { startAt: PAST }), event('e2', { startAt: FUTURE })]
+      const links = [
+        link('old', { eventId: 'e1' }),
+        link('kept', { eventId: 'e2', state: 'detached' }),
+        master(),
+      ]
+      expect(absent(links, rows, [], { until: PAST })).toEqual([])
+    })
+
+    it('asks about a row the person edited: the answer, unlike an absence, is proof', () => {
+      const row = event('e1', { startAt: FUTURE, editedSinceSync: true })
+      expect(absent([link('one', { eventId: 'e1' })], [row])).toEqual(['one'])
+    })
+  })
+
+  describe('revivedLinks', () => {
+    const released = { state: 'suppressed', eventId: null, releasedAt: NOW } as const
+    const ended = master({ state: 'detached', releasedAt: NOW })
+
+    it('names a released link whose item is listed again', () => {
+      const links = linksOf(link('weekly', released))
+      expect(revivedLinks([WEEKLY], links)).toEqual(new Set(['weekly']))
+    })
+
+    it('names a series’ released children with it, and leaves the kept ones', () => {
+      const links = linksOf(
+        ended,
+        child('override', released),
+        child('override', { googleEventId: 'kept', state: 'detached' }),
+        child('override', { googleEventId: 'deleted', eventId: null, state: 'suppressed' }),
+      )
+      expect(revivedLinks([WEEKLY], links)).toEqual(new Set(['weekly', 'weekly_x']))
+    })
+
+    it.each([
+      ['listed as cancelled', { ...WEEKLY, status: 'cancelled' } as GoogleEvent, ended],
+      ['still live', WEEKLY, master({ releasedAt: NOW })],
+      ['the person deleted', WEEKLY, link('weekly', { state: 'suppressed' })],
+      ['a deselect released', WEEKLY, { ...ended, etag: DESELECTED_ETAG }],
+      ['of another item', WEEKLY, { ...ended, googleEventId: 'other' }],
+    ])('leaves a link %s', (_name, item, stored) => {
+      expect(revivedLinks([item], linksOf(stored))).toEqual(new Set())
+    })
+
+    it('are dropped by the plan, their items imported as new', () => {
+      const plan = run([], [], { fullReads: { revived: new Set(['weekly']) } })
+      expect(plan.linkDrops).toEqual(['weekly'])
+      expect(plan.seriesInserts).toHaveLength(1)
+      expect(linkOf(plan, 'weekly')).toMatchObject({ kind: 'series', state: 'active' })
+    })
+  })
+})
+
 describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', () => {
   const OPEN: SharingLevel = {
     visibility: 'public',
@@ -6874,6 +7806,7 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     const out = run(plan, starts, {
       choices: [choice()],
       rows: [counted('held', MONDAY, OPEN, ['c1']), counted('open', WEDNESDAY, OPEN)],
+      chosen: new Set(['held']),
     })
 
     expect(levels(out)).toEqual(['private', 'public', 'public'])
@@ -6899,6 +7832,7 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
         choice({ id: 'c2', version: '8' }),
       ],
       rows: [counted('held', MONDAY, OPEN, ['c1']), counted('open', WEDNESDAY, OPEN)],
+      chosen: new Set(['held']),
     })
 
     expect(levels(out)).toEqual(['private', 'private', 'private'])
@@ -6927,6 +7861,7 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     const out = run(planned(), [MONDAY, WEDNESDAY], {
       choices: [choice({ originalStartAt: new Date(MONDAY), locationHidden: true })],
       rows: [],
+      chosen: new Set(),
     })
 
     expect(out.eventInserts.map((row) => [row.visibility, row.locationVisible])).toEqual([
@@ -6943,6 +7878,7 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     const out = run(plan, [MONDAY, NEXT_WEDNESDAY], {
       choices: [choice()],
       rows: [counted('open', WEDNESDAY, OPEN)],
+      chosen: new Set(),
     })
 
     expect(levels(out)).toEqual(['private', 'private'])
@@ -6978,6 +7914,7 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
         counted('held', '2027-01-12T02:00:00Z', OPEN, ['c1']),
         counted('open', WEDNESDAY, OPEN),
       ],
+      chosen: new Set(['held']),
     })
 
     expect(levels(out)).toEqual(['private', 'private'])
@@ -6994,5 +7931,86 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     expect(out).toEqual(withGenerations(plan, results))
     expect(out.settledChoices).toEqual([])
     expect(out.summary).toEqual(plan.summary)
+  })
+
+  describe('where every choice made in the series is stored', () => {
+    const SUNDAY = '2027-01-10T12:00:00.000Z'
+    const FRIDAY = '2027-01-15T12:00:00.000Z'
+    const whole = (
+      since: Date,
+      rows: readonly [string, TargetEvent][],
+      byDay = 'MO,WE,FR',
+      first = '2027-01-04',
+    ): SyncPlan =>
+      planSync(
+        state({
+          firstSync: false,
+          fullList: true,
+          fullReads: { revived: new Set(), since },
+          items: [
+            {
+              ...GYM,
+              etag: '"new"',
+              start: { dateTime: `${first}T07:00:00-05:00`, timeZone: 'America/New_York' },
+              end: { dateTime: `${first}T08:00:00-05:00`, timeZone: 'America/New_York' },
+              recurrence: [`RRULE:FREQ=WEEKLY;BYDAY=${byDay}`],
+            },
+          ],
+          links: map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+          series: map([['s1', { ...seriesRow('s1'), createdAt: NOW }]]),
+          events: new Map(rows),
+        }),
+      )
+    const hidden = stored('held', MONDAY, PRIVATE)
+    const open = stored('open', WEDNESDAY, OPEN)
+
+    it('counts a row no choice holds for its own session alone', () => {
+      const out = run(whole(NOW, [hidden, open]), [MONDAY, WEDNESDAY, NEXT_WEDNESDAY])
+      expect(levels(out)).toEqual(['private', 'public', 'public'])
+    })
+
+    it('counts it for the nearest one when its own is gone', () => {
+      const out = run(whole(NOW, [hidden, open], 'SU,WE,FR', '2027-01-03'), [
+        WEDNESDAY,
+        SUNDAY,
+        FRIDAY,
+        NEXT_WEDNESDAY,
+      ])
+      expect(levels(out)).toEqual(['public', 'private', 'public', 'public'])
+    })
+
+    it('counts the strictest of those whose nearest is the same', () => {
+      const busy = stored('busy', '2027-01-08T12:00:00.000Z', { ...OPEN, visibility: 'busy' })
+      for (const rows of [
+        [hidden, busy],
+        [busy, hidden],
+      ]) {
+        const out = run(whole(NOW, [...rows, open], 'SU,WE', '2027-01-03'), [
+          SUNDAY,
+          WEDNESDAY,
+          NEXT_WEDNESDAY,
+        ])
+        expect(levels(out)).toEqual(['private', 'public', 'public'])
+      }
+    })
+
+    it('counts it for none when the new rule makes no session', () => {
+      expect(run(whole(NOW, [hidden, open]), []).eventInserts).toEqual([])
+    })
+
+    it('still counts one a choice holds for a day no row stood on', () => {
+      const out = run(whole(NOW, [hidden, open]), [MONDAY, WEDNESDAY, NEXT_WEDNESDAY], {
+        choices: [choice({ originalStartAt: new Date(MONDAY) })],
+        rows: [counted('held', MONDAY, PRIVATE), counted('open', WEDNESDAY, OPEN)],
+        chosen: new Set(['held']),
+      })
+      expect(levels(out)).toEqual(['private', 'public', 'private'])
+    })
+
+    it('counts every row for them in a series older than its calendar', () => {
+      const later = new Date(NOW.getTime() + 1)
+      const out = run(whole(later, [hidden, open]), [MONDAY, WEDNESDAY, NEXT_WEDNESDAY])
+      expect(levels(out)).toEqual(['private', 'public', 'private'])
+    })
   })
 })

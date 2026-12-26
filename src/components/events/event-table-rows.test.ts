@@ -12,6 +12,7 @@ const NO_IMPORT: ImportedTargets = {
   keptEventIds: new Set(),
   seriesIds: new Set(),
   unfixedSeriesIds: new Set(),
+  outlookIds: new Set(),
 }
 
 function tableData(patch: Partial<EventTableData> = {}): EventTableData {
@@ -53,7 +54,7 @@ describe('toSeriesActionsRow', () => {
         details: [{ kind: 'note', id: 'n1', text: 'Warm up', shared: false }],
         remindMinutesBefore: 10,
       }),
-      NO_IMPORT.seriesIds,
+      NO_IMPORT,
     )
     expect(row).toMatchObject({
       id: 'ser-1',
@@ -71,30 +72,28 @@ describe('toSeriesActionsRow', () => {
 
   // #758: the edit dialog seeds its "Uses gear" switch from the owner's own series row.
   it('carries the series Uses gear mark', () => {
-    expect(toSeriesActionsRow(seriesRowDb({ usesGear: true }), NO_IMPORT.seriesIds).usesGear).toBe(
-      true,
-    )
-    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT.seriesIds).usesGear).toBe(false)
+    expect(toSeriesActionsRow(seriesRowDb({ usesGear: true }), NO_IMPORT).usesGear).toBe(true)
+    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT).usesGear).toBe(false)
   })
 
   // cybond-specs#46: the edit dialog's "Per day" section is seeded from the stored list.
   it("carries the series' per-day fields", () => {
     const dayVariants = [{ weekday: 1, title: 'Legs', startMinutes: 420 }]
-    expect(
-      toSeriesActionsRow(seriesRowDb({ dayVariants }), NO_IMPORT.seriesIds).dayVariants,
-    ).toEqual(dayVariants)
-    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT.seriesIds).dayVariants).toEqual([])
+    expect(toSeriesActionsRow(seriesRowDb({ dayVariants }), NO_IMPORT).dayVariants).toEqual(
+      dayVariants,
+    )
+    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT).dayVariants).toEqual([])
   })
 
   // cybond-specs#58: the edit dialog's extra times are seeded from the stored list.
   it("carries the series' extra times a day", () => {
     const slots = [{ slot: 1, startMinutes: 1080, durationMin: 45 }]
-    expect(toSeriesActionsRow(seriesRowDb({ slots }), NO_IMPORT.seriesIds).slots).toEqual(slots)
-    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT.seriesIds).slots).toEqual([])
+    expect(toSeriesActionsRow(seriesRowDb({ slots }), NO_IMPORT).slots).toEqual(slots)
+    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT).slots).toEqual([])
   })
 
   it('keeps a series with no end date open-ended', () => {
-    expect(toSeriesActionsRow(seriesRowDb({ until: null }), NO_IMPORT.seriesIds).until).toBeNull()
+    expect(toSeriesActionsRow(seriesRowDb({ until: null }), NO_IMPORT).until).toBeNull()
   })
 })
 
@@ -286,6 +285,7 @@ describe('the imported flag', () => {
     keptEventIds: new Set(),
     seriesIds: new Set(['ser-g', 'ser-g-fixed']),
     unfixedSeriesIds: new Set(['ser-g']),
+    outlookIds: new Set(),
   }
 
   function eventRow(event: Parameters<typeof eventRowDb>[0]): unknown {
@@ -339,10 +339,20 @@ describe('the imported flag', () => {
   })
 
   it('marks the ?edit= deep link’s series from the same set', () => {
-    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-g' }), IMPORTED.seriesIds).imported).toBe(true)
-    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-own' }), IMPORTED.seriesIds).imported).toBe(
-      false,
-    )
+    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-g' }), IMPORTED).imported).toBe(true)
+    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-own' }), IMPORTED).imported).toBe(false)
+  })
+
+  it('names Outlook on a row that came from there', () => {
+    const fromOutlook = { ...IMPORTED, outlookIds: new Set(['evt-g', 'ser-g']) }
+    const event = eventRowDb({ id: 'evt-g' })
+    expect(pastRows([{ kind: 'event', event }], fromOutlook)[0]).toMatchObject({
+      event: { imported: true, importedFrom: 'outlook' },
+    })
+    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-g' }), fromOutlook)).toMatchObject({
+      imported: true,
+      importedFrom: 'outlook',
+    })
   })
 
   it('carries no id of the import across: the row holds the boolean only', () => {

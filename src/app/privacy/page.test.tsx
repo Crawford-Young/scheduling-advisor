@@ -1,8 +1,15 @@
 import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import PrivacyPage, { metadata } from './page'
+
+const outlook = vi.hoisted(() => ({ on: false }))
+vi.mock('@/server/outlook/config', () => ({
+  get OUTLOOK_CONNECT() {
+    return outlook.on
+  },
+}))
 
 /** The "Google user data" section of the rendered page. */
 function googleSection(): HTMLElement {
@@ -455,6 +462,35 @@ describe('PrivacyPage', () => {
 
   it('passes axe accessibility check', async () => {
     const { container } = render(<PrivacyPage />)
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('PrivacyPage and Outlook', () => {
+  afterEach(() => {
+    outlook.on = false
+  })
+
+  it('names neither Outlook nor Microsoft while Outlook is not offered', () => {
+    const { container } = render(<PrivacyPage />)
+    expect(container.textContent).not.toMatch(/outlook|microsoft/i)
+  })
+
+  it('discloses what is read, kept and deleted once it is offered', async () => {
+    outlook.on = true
+    const { container } = render(<PrivacyPage />)
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    expect(headings[headings.indexOf('Google user data') + 1]).toBe('Microsoft user data')
+    const text = screen.getByRole('heading', { name: 'Microsoft user data' }).parentElement!
+      .textContent!
+    expect(text).toMatch(/cannot create, change, or delete anything in Outlook/)
+    expect(text).toMatch(/does not ask Microsoft for an event's guests, organizer/)
+    expect(text).toMatch(/does not store that account's email address/)
+    expect(text).toMatch(/not sold, not used for advertising/)
+    expect(text).toMatch(/Disconnecting from the app's settings deletes them immediately/)
+    const deletion = screen.getByRole('heading', { name: 'Data deletion' }).parentElement!
+    expect(deletion).toHaveTextContent('the Google and Microsoft tokens held')
+    expect(deletion).toHaveTextContent('disconnect Google or Outlook Calendar at any time')
     expect(await axe(container)).toHaveNoViolations()
   })
 })

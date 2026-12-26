@@ -12,11 +12,13 @@ vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendarImport: mockConnectImport,
 }))
 const mockRefreshList = vi.hoisted(() => vi.fn())
+const mockRefreshOutlook = vi.hoisted(() => vi.fn())
 const mockSelect = vi.hoisted(() => vi.fn())
 const mockSyncNow = vi.hoisted(() => vi.fn())
 const mockRestore = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/google-import', () => ({
   refreshGoogleImportCalendars: mockRefreshList,
+  refreshOutlookImportCalendars: mockRefreshOutlook,
   setGoogleImportCalendarSelected: mockSelect,
   syncGoogleImportNow: mockSyncNow,
   restoreGoogleImport: mockRestore,
@@ -458,6 +460,50 @@ describe('GoogleImportSection', () => {
       const list = screen.getByRole('list', { name: 'Google calendars' })
       expect(within(list).getAllByRole('listitem')).toHaveLength(ROWS.length)
       expect(within(list).queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument()
+    })
+  })
+
+  // cybond-specs#62: the same section, in Outlook's words.
+  describe('for Outlook', () => {
+    const OUTLOOK = { ...TEAM, calendarId: 'outlook:team' }
+
+    function renderOutlook(calendars: readonly ImportCalendarView[]): void {
+      render(
+        <GoogleImportSection
+          provider="outlook"
+          importAllowed
+          calendars={calendars}
+          timeZone="UTC"
+          use24h={false}
+        />,
+      )
+    }
+
+    it('names Outlook throughout, anchored at #outlook-import', () => {
+      renderOutlook([OUTLOOK])
+      const section = screen.getByRole('region', { name: 'Import from Outlook Calendar' })
+      expect(section).toHaveAttribute('id', 'outlook-import')
+      expect(screen.getByRole('list', { name: 'Outlook calendars' })).toBeInTheDocument()
+      expect(section).toHaveTextContent('follow their changes in Outlook.')
+      expect(section).not.toHaveTextContent(/google/i)
+    })
+
+    it('loads the list of Outlook calendars, not of Google’s', async () => {
+      mockRefreshOutlook.mockResolvedValue({ data: { calendars: 2 } })
+      renderOutlook([])
+      expect(screen.getByText(/your Outlook calendars to pick/)).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Load calendars' }))
+      await waitFor(() => expect(statusLine()).toHaveTextContent('Found 2 calendars.'))
+      expect(mockRefreshOutlook).toHaveBeenCalledExactlyOnceWith()
+      expect(mockRefreshList).not.toHaveBeenCalled()
+    })
+
+    it('has no axe violations in dark and light themes', async () => {
+      renderOutlook([OUTLOOK])
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body)).toHaveNoViolations()
+      }
     })
   })
 

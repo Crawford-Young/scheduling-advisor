@@ -24,6 +24,7 @@ import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
+import type { CalendarProvider } from '@/lib/calendar-provider'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { changedDetails, changedSharing, sharedChanges, sharingSeed } from '@/lib/changed-sharing'
 import { sameDetails } from '@/lib/detail-blocks-draft'
@@ -320,9 +321,11 @@ export interface EventActionsRow {
   readonly remindMinutesBefore: RemindMinutesBefore | null
   /**
    * A Google change would rewrite this row while it is not fixed (#444); the
-   * edit dialog then says so. The only fact of the import the client gets.
+   * edit dialog then says so.
    */
   readonly imported: boolean
+  /** Whose calendar an `imported` row came from; absent reads as Google. */
+  readonly importedFrom?: CalendarProvider
 }
 
 export interface UseEventActionsArgs {
@@ -480,6 +483,7 @@ export function useEventActions({
               : (name) => saveEventAsTemplate({ eventId: event.id, name })
           }
           imported={importNoteApplies(event.imported, event.startAt)}
+          importedFrom={event.importedFrom}
           initialValues={{
             title: event.title,
             startAt: event.startAt ?? undefined,
@@ -587,6 +591,8 @@ export interface SeriesActionsRow {
   readonly remindMinutesBefore: RemindMinutesBefore | null
   /** An imported series (#444): a Google change rewrites it while it is not fixed. */
   readonly imported: boolean
+  /** Whose calendar an `imported` row came from; absent reads as Google. */
+  readonly importedFrom?: CalendarProvider
   /** "Uses gear" (#758): the series gets its own section in My gear on /me. */
   readonly usesGear: boolean
   /** Per-weekday title, start and length (cybond-specs#46): the dialog's "Per day". */
@@ -1029,6 +1035,7 @@ export function useSeriesActions({
           shareDetailsByDefault={shareDetailsByDefault}
           keptFixedCount={keptFixedCount}
           imported={series.imported}
+          importedFrom={series.importedFrom}
           initialValues={{
             ...seededFlags,
             title: seededTitle,

@@ -45,6 +45,9 @@ const NOW = new Date('2027-01-05T12:00:00.000Z')
 const FOLLOWED =
   '("google_event_links"."state" = $1 and ("google_event_links"."recurring_event_id" is null or "master_links"."id" is not null))'
 
+/** Whether the link's calendar is an Outlook one, as drizzle writes it. */
+const FROM_OUTLOOK = '"google_event_links"."calendar_id" like $2'
+
 /** The text between `select` and `from`: every column the statement returns. */
 function selected(sql: string): string {
   return sql.slice(0, sql.indexOf(' from '))
@@ -126,14 +129,17 @@ describe('importedTargets', () => {
     )
   })
 
-  it('returns the person’s own ids, one boolean and a series’ fixed: no link column', async () => {
+  it('returns the person’s own ids, two booleans and a series’ fixed: no link column', async () => {
     await importedTargets(USER, NOW)
     const columns = selected(proxy.calls[0]!.sql)
     expect(columns).toBe(
-      `select "events"."id", ${FOLLOWED}, "event_series"."id", "event_series"."fixed"`,
+      `select "events"."id", ${FOLLOWED}, "event_series"."id", "event_series"."fixed", ${FROM_OUTLOOK}`,
     )
-    expect(proxy.calls[0]!.params[0]).toBe('active')
-    expect(columns).not.toMatch(/google_event_id|calendar_id|etag|exdates/)
+    expect(proxy.calls[0]!.params.slice(0, 2)).toEqual(['active', 'outlook:%'])
+    // The calendar id is only compared: whose calendar it is leaves, never the id.
+    expect(columns.replace(FROM_OUTLOOK, '')).not.toMatch(
+      /google_event_id|calendar_id|etag|exdates/,
+    )
   })
 
   it('folds the rows into the followed events, the kept ones, the imported series and the unfixed ones', async () => {
@@ -152,6 +158,18 @@ describe('importedTargets', () => {
     expect(targets.unfixedSeriesIds).toEqual(new Set([SERIES]))
   })
 
+  it('names the rows an Outlook calendar’s link points at, and no Google one', async () => {
+    proxy.rows = [
+      [EVENT, true, null, null, false],
+      [OVERRIDE, true, null, null, true],
+      [KEPT_OVERRIDE, false, null, null, true],
+      [null, true, SERIES, false, true],
+      [null, true, FIXED_SERIES, true, false],
+    ]
+    const targets = await importedTargets(USER, NOW)
+    expect(targets.outlookIds).toEqual(new Set([OVERRIDE, KEPT_OVERRIDE, SERIES]))
+  })
+
   it('answers empty sets for a person with no import', async () => {
     const targets = await importedTargets(USER, NOW)
     expect(targets).toEqual({
@@ -159,6 +177,7 @@ describe('importedTargets', () => {
       keptEventIds: new Set(),
       seriesIds: new Set(),
       unfixedSeriesIds: new Set(),
+      outlookIds: new Set(),
     })
   })
 })
@@ -290,7 +309,7 @@ describe('importedRowIds', () => {
 
 describe('googleLinkedSeries (cybond-specs#57, merge)', () => {
   it('reads nothing for no series', async () => {
-    expect(await googleLinkedSeries(USER, [])).toEqual(new Set())
+    expect(await googleLinkedSeries(USER, [])).toEqual(new Map())
     expect(proxy.calls).toHaveLength(0)
   })
 
@@ -298,25 +317,44 @@ describe('googleLinkedSeries (cybond-specs#57, merge)', () => {
     await googleLinkedSeries(USER, [SERIES, FIXED_SERIES])
     expect(proxy.calls).toHaveLength(1)
     const { sql, params } = proxy.calls[0]!
-    expect(selected(sql)).toBe('select "google_event_links"."series_id", "events"."series_id"')
+    expect(selected(sql)).toBe(
+      'select "google_event_links"."series_id", "events"."series_id", "google_event_links"."calendar_id" like $1',
+    )
     expect(sql).toContain('"google_event_links"."user_id" = $')
     expect(sql).toContain('"events"."id" = "google_event_links"."event_id"')
     expect(sql).toContain('"events"."user_id" = "google_event_links"."user_id"')
     expect(sql).toContain('"google_event_links"."series_id" in (')
     expect(sql).toContain('"events"."series_id" in (')
     expect(sql).not.toContain('"state"')
-    expect(params).toEqual([USER, SERIES, FIXED_SERIES, SERIES, FIXED_SERIES])
+    expect(params).toEqual(['outlook:%', USER, SERIES, FIXED_SERIES, SERIES, FIXED_SERIES])
   })
 
-  it('answers the asked series a link names, and no other', async () => {
+  it('answers the asked series a link names with its provider, and no other', async () => {
     proxy.rows = [
-      [SERIES, null],
-      [null, FIXED_SERIES],
-      [EVENT, null],
+      [SERIES, null, false],
+      [null, FIXED_SERIES, true],
+      [EVENT, null, false],
     ]
     expect(await googleLinkedSeries(USER, [SERIES, FIXED_SERIES])).toEqual(
-      new Set([SERIES, FIXED_SERIES]),
+      new Map([
+        [SERIES, 'google'],
+        [FIXED_SERIES, 'outlook'],
+      ]),
     )
+  })
+
+  it.each([
+    ['Google links the series', false],
+    ['Outlook links the series', true],
+  ])('answers Google when %s and the other an event of it', async (_case, seriesFromOutlook) => {
+    const rows = [
+      [SERIES, null, seriesFromOutlook],
+      [null, SERIES, !seriesFromOutlook],
+    ]
+    proxy.rows = rows
+    expect(await googleLinkedSeries(USER, [SERIES])).toEqual(new Map([[SERIES, 'google']]))
+    proxy.rows = rows.toReversed()
+    expect(await googleLinkedSeries(USER, [SERIES])).toEqual(new Map([[SERIES, 'google']]))
   })
 })
 

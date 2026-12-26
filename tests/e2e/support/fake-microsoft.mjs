@@ -6,6 +6,7 @@
 // docs/agents/outlook-import.md lists what is still unconfirmed. Answers only
 // what the import calls:
 //   GET  /common/oauth2/v2.0/authorize           agrees at once: back to redirect_uri
+//                                                (two cookies change who, or refuse)
 //   POST /common/oauth2/v2.0/token               code (PKCE checked) and refresh
 //   GET  /v1.0/me/calendars                      three calendars, over two pages
 //   GET  /v1.0/me/calendars/:id/events           by type, by end or by iCalUId
@@ -24,6 +25,20 @@ export const FAKE_MICROSOFT_ACCOUNT = {
   tid: '11111111-2222-4333-8444-555555555555',
   sub: 'e2e-outlook-subject',
   email: 'e2e-outlook@example.test',
+}
+/** The account the browser is signed in to at Microsoft: the ID token's `sub`. */
+export const FAKE_MICROSOFT_ACCOUNT_COOKIE = 'fake-microsoft-account'
+/** Makes the consent page send the person back without a code: a key of REFUSALS. */
+export const FAKE_MICROSOFT_REFUSAL_COOKIE = 'fake-microsoft-refusal'
+const REFUSALS = {
+  cancelled: {
+    error: 'access_denied',
+    error_description: 'AADSTS65004: User declined to consent to access the app.',
+  },
+  'admin-approval': {
+    error: 'access_denied',
+    error_description: 'AADSTS90094: An administrator needs to approve this app.',
+  },
 }
 export const FAKE_OUTLOOK_PRIMARY = { id: 'AAMkPrimary=', name: 'Calendar', hexColor: '#0078d4' }
 export const FAKE_OUTLOOK_TEAM = { id: 'AAMkTeam=', name: 'Team', hexColor: '' }
@@ -69,6 +84,7 @@ function event(fields, start) {
     changeKey: fields.id,
     isAllDay: false,
     isCancelled: false,
+    sensitivity: 'normal',
     bodyPreview: '',
     location: { displayName: '' },
     originalStart: null,
@@ -209,6 +225,9 @@ async function bodyOf(req) {
   return Buffer.concat(chunks).toString()
 }
 
+const cookieOf = (req, name) =>
+  new RegExp(`(?:^|; )${name}=([^;]+)`).exec(req.headers.cookie ?? '')?.[1]
+
 const segment = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
 /** A fake Microsoft with its own codes and tokens, not yet listening. */
@@ -217,25 +236,31 @@ export function createFakeMicrosoft() {
   const refreshTokens = new Set()
   const accessTokens = new Set()
 
-  function authorize(params) {
+  function authorize(req, params) {
     const code = randomUUID()
     const [redirectUri, state] = [params.get('redirect_uri'), params.get('state')]
+    const back = new URL(redirectUri)
+    const refusal = REFUSALS[cookieOf(req, FAKE_MICROSOFT_REFUSAL_COOKIE)]
+    if (refusal) {
+      back.search = new URLSearchParams({ ...refusal, state }).toString()
+      return back.href
+    }
     codes.set(code, {
       redirectUri,
       challenge: params.get('code_challenge'),
       nonce: params.get('nonce'),
       scope: params.get('scope'),
+      sub: cookieOf(req, FAKE_MICROSOFT_ACCOUNT_COOKIE) ?? FAKE_MICROSOFT_ACCOUNT.sub,
     })
-    const back = new URL(redirectUri)
     back.search = new URLSearchParams({ code, state }).toString()
     return back.href
   }
 
-  function issue(scope, nonce) {
+  function issue({ scope, nonce, sub }) {
     const [access, refresh] = [`access-${randomUUID()}`, `refresh-${randomUUID()}`]
     accessTokens.add(access)
     refreshTokens.add(refresh)
-    const { tid, sub, email } = FAKE_MICROSOFT_ACCOUNT
+    const { tid, email } = FAKE_MICROSOFT_ACCOUNT
     const claims = {
       aud: FAKE_MICROSOFT_CLIENT.id,
       iss: `https://login.microsoftonline.com/${tid}/v2.0`,
@@ -269,7 +294,7 @@ export function createFakeMicrosoft() {
     if (form.get('grant_type') === 'refresh_token') {
       // Each refresh token is good once, so an app that keeps the old one is caught.
       return refreshTokens.delete(form.get('refresh_token'))
-        ? issue(form.get('scope'), null)
+        ? issue({ scope: form.get('scope') })
         : refused('invalid_grant')
     }
     const held = codes.get(form.get('code'))
@@ -278,7 +303,7 @@ export function createFakeMicrosoft() {
       .update(form.get('code_verifier') ?? '')
       .digest('base64url')
     return held && held.challenge === challenge && held.redirectUri === form.get('redirect_uri')
-      ? issue(held.scope, held.nonce)
+      ? issue(held)
       : refused('invalid_grant')
   }
 
@@ -302,7 +327,7 @@ export function createFakeMicrosoft() {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const body = await bodyOf(req)
     if (req.method === 'GET' && url.pathname === '/common/oauth2/v2.0/authorize') {
-      res.writeHead(302, { location: authorize(url.searchParams) })
+      res.writeHead(302, { location: authorize(req, url.searchParams) })
       return res.end()
     }
     let answer = graphError(404, 'UnknownPath')

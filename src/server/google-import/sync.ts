@@ -37,23 +37,23 @@ import {
   nextStoredSummary,
   type GoogleImportSummary,
 } from '@/lib/google-import'
+import { providerOf, type CalendarProvider } from '@/lib/calendar-provider'
 import { unwrapQueryError } from '@/lib/db-errors'
-import {
-  HTTP_FORBIDDEN,
-  HTTP_TOO_MANY_REQUESTS,
-  HTTP_UNAUTHORIZED,
-  googleErrorFields,
-} from '@/lib/google-error'
+import { HTTP_FORBIDDEN, HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED } from '@/lib/google-error'
 import { MAPPER_VERSION, mapGoogleRecurrence } from '@/lib/google-rrule'
+import { importErrorFields } from '@/lib/import-error'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import type { KeptSpan } from '@/lib/series-generation'
+import { applyChoices, mapChoices } from '@/lib/session-sharing'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
-import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
+import { occurrenceAt, planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import {
+  absentLinks,
   eventFields,
   fallbackExpansions,
   generationOptions,
+  holdsListed,
   instantOf,
   listedWhole,
   matchKey,
@@ -62,6 +62,7 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  revivedLinks,
   FIRST_TIME_WALK_MS,
   seriesMatchKey,
   RDATE_ETAG,
@@ -70,6 +71,7 @@ import {
   uidKeyOf,
   withDonors,
   withGenerations,
+  withinFloor,
   type Adoption,
   type DonorLink,
   type FetchedExpansion,
@@ -81,6 +83,7 @@ import {
 } from '@/server/google-import/plan'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
+import { readerFor, type CalendarEvents, type CalendarReader } from '@/server/google-import/reader'
 import { allDaySpan, startsOrLastsPast } from '@/server/google-import/released-starts'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { lockPerson } from '@/server/person-lock'
@@ -93,15 +96,9 @@ import {
   storedSessionsOf,
   storeReadDates,
 } from '@/server/sharing-choice-rows'
-import {
-  getGoogleEvent,
-  listGoogleCalendars,
-  listGoogleEvents,
-  listGoogleEventsByUid,
-  listGoogleInstances,
-  type GoogleCalendarListEntry,
-  type GoogleEvent,
-  type GoogleEventsList,
+import type {
+  GoogleCalendarListEntry,
+  GoogleEvent,
 } from '@/server/services/impl/google-calendar-read'
 
 /**
@@ -197,6 +194,14 @@ export type SyncOutcome =
 /** A stage name for `last_error`: where the run stopped, never what it read. */
 type Stage = 'list' | 'resync' | 'read' | 'expand' | 'plan' | 'generate' | 'write'
 
+/** Outlook listed nothing for a calendar whose imported events still stand. */
+class EmptyListError extends Error {
+  override readonly name = 'EmptyList'
+}
+
+/** What an empty list records; the next run that finds the same believes it (cybond-specs#62). */
+const EMPTY_LIST_ERROR = 'list:EmptyList'
+
 /** The run failed at `stage`; `cause` is never logged or stored, only its class name. */
 class StageError extends Error {
   constructor(
@@ -259,18 +264,25 @@ function ownLinks(userId: string, calendarId: string): SQL {
   return and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.calendarId, calendarId))!
 }
 
-/** One person's calendarList, read for the colour backfill (#674). */
-export type CalendarListReader = () => Promise<readonly GoogleCalendarListEntry[]>
+/** One person's calendar list at a provider (Google's by default), read for the colour backfill (#674). */
+export type CalendarListReader = (
+  provider?: CalendarProvider,
+) => Promise<readonly GoogleCalendarListEntry[]>
 
 /**
- * A reader of `userId`'s calendarList that reads it at most once (#681 m2): a
- * round of syncs shares one, so its uncoloured calendars cost one read between
- * them, and a round whose calendars all have their colour reads none. A failed
- * read is shared too; the next round reads again.
+ * A reader of `userId`'s calendar lists that reads each provider's at most once
+ * (#681 m2): a round of syncs shares one, so its uncoloured calendars cost one
+ * read between them, and a round whose calendars all have their colour reads
+ * none. A failed read is shared by that provider's calendars alone; the next
+ * round reads again.
  */
 export function calendarListOnce(userId: string): CalendarListReader {
-  let listed: Promise<readonly GoogleCalendarListEntry[]> | undefined
-  return () => (listed ??= listGoogleCalendars(userId))
+  const listed = new Map<CalendarProvider, Promise<readonly GoogleCalendarListEntry[]>>()
+  return (provider = 'google') => {
+    const reading = listed.get(provider) ?? readerFor(userId, provider).listCalendars()
+    listed.set(provider, reading)
+    return reading
+  }
 }
 
 /**
@@ -286,11 +298,11 @@ async function backfillColor(
   readCalendarList: CalendarListReader,
 ): Promise<string | null> {
   try {
-    const listed = await readCalendarList()
+    const listed = await readCalendarList(providerOf(calendarId))
     return googleCalendarColor(listed.find((entry) => entry.id === calendarId)?.backgroundColor)
   } catch (err) {
     logger.warn(
-      { userId, errorName: failureName(err), ...googleErrorFields(err) },
+      { userId, errorName: failureName(err), ...importErrorFields(err) },
       'Google calendar colour backfill failed',
     )
     return null
@@ -303,24 +315,61 @@ async function backfillColor(
  * so this can never loop. `fullList`: the items are the whole calendar, not changes.
  */
 async function listChanges(
-  userId: string,
+  reader: CalendarReader,
   calendarId: string,
   syncToken: string | null,
   now: Date,
 ): Promise<{
   readonly items: readonly GoogleEvent[]
-  readonly nextSyncToken: string
+  readonly nextSyncToken: string | null
   readonly fullList: boolean
 }> {
-  const first = await at('list', () => listGoogleEvents(userId, { calendarId, syncToken, now }))
+  const first = await at('list', () => reader.listEvents({ calendarId, syncToken, now }))
   if (first.kind === 'events') {
     return { items: first.events, nextSyncToken: first.nextSyncToken, fullList: syncToken === null }
   }
   // A full list is never `syncTokenExpired`: the read client rethrows its 410.
   const full = (await at('resync', () =>
-    listGoogleEvents(userId, { calendarId, syncToken: null, now }),
-  )) as GoogleEventsList
+    reader.listEvents({ calendarId, syncToken: null, now }),
+  )) as CalendarEvents
   return { items: full.events, nextSyncToken: full.nextSyncToken, fullList: true }
+}
+
+/** The items a full-read provider's list left out, as it answers for each now; else none. */
+async function confirmAbsent(
+  reader: CalendarReader,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+  state: Pick<SyncState, 'links' | 'events' | 'series'>,
+  now: Date,
+): Promise<readonly GoogleEvent[]> {
+  if (!reader.confirmAbsent) return []
+  const held = absentLinks(items, state, now).map(({ googleEventId, etag }) => ({
+    id: googleEventId,
+    etag,
+  }))
+  if (held.length === 0) return []
+  return at('list', () => reader.confirmAbsent!({ calendarId, now, held }))
+}
+
+/** The stored state without the links in `ids`. */
+function withoutLinks<T extends Pick<SyncState, 'links'>>(state: T, ids: ReadonlySet<string>): T {
+  return { ...state, links: new Map([...state.links].filter(([id]) => !ids.has(id))) }
+}
+
+/**
+ * The occurrences the plan puts back in their place, each from its series'
+ * rule, never looser than the row it replaces and held to the `sharing` chosen
+ * for it.
+ */
+function refillRows(
+  plan: SyncPlan,
+  sharing: ReadonlyMap<string, SeriesSharing>,
+): GenerationPlan['rows'] {
+  return plan.refills.flatMap(({ series, starts, floor }) => {
+    const rows = occurrenceAt(series, starts).map((row) => withinFloor(row, floor))
+    return applyChoices({ rule: series, choices: sharing.get(series.id)?.choices ?? [], rows }).rows
+  })
 }
 
 /**
@@ -839,7 +888,7 @@ function withAdopted(
  * the page answered (5xx).
  */
 function lookupFailure(err: unknown): 'fail' | 'skip' | 'outage' {
-  const { httpStatus } = googleErrorFields(err)
+  const { httpStatus } = importErrorFields(err)
   if (
     httpStatus === undefined ||
     httpStatus < HTTP_CLIENT_ERROR ||
@@ -901,7 +950,7 @@ async function lookUp<T>(read: () => Promise<T>): Promise<Lookup<T>> {
  * Nothing of a uid or id is logged.
  */
 async function lookUpAdoptable(
-  userId: string,
+  reader: CalendarReader,
   calendarId: string,
   adoptable: Pick<Adoptable, 'uids' | 'ids'>,
 ): Promise<AdoptedLookups> {
@@ -921,15 +970,13 @@ async function lookUpAdoptable(
   }
   const uids = [...adoptable.uids]
   for (const eventId of adoptable.ids) {
-    const item = answer(await lookUp(() => getGoogleEvent(userId, { calendarId, eventId })))
+    const item = answer(await lookUp(() => reader.getEvent({ calendarId, eventId })))
     if (!item || item.status === 'cancelled') continue
     if (!item.iCalUID) items.push(item)
     else if (!uids.includes(item.iCalUID)) uids.push(item.iCalUID)
   }
   for (const iCalUID of uids) {
-    const meeting = answer(
-      await lookUp(() => listGoogleEventsByUid(userId, { calendarId, iCalUID })),
-    )
+    const meeting = answer(await lookUp(() => reader.listEventsByUid({ calendarId, iCalUID })))
     if (meeting === undefined) continue
     items.push(...meeting)
     found.push(iCalUID)
@@ -1342,6 +1389,7 @@ async function readState(userId: string, calendarId: string, now: Date) {
       ...occurrences.map((row) => [row.id, row as TargetEvent] as const),
       ...linked.map((row) => [row.id, row] as const),
     ]),
+    occurrences: new Map(occurrences.map((row) => [row.id, row as TargetEvent])),
     series: new Map(seriesRows.map((row) => [row.series.id, row.series])),
   }
 }
@@ -1362,8 +1410,8 @@ async function generate(plan: SyncPlan, now: Date): Promise<Map<string, Generati
 }
 
 /**
- * The sharing chosen for sessions of the series the plan rebuilds
- * (cybond-specs#64), by series: one read for them all, and one of their rows'
+ * The sharing chosen for sessions of the series the plan rebuilds or puts an
+ * occurrence back in (cybond-specs#64), by series: one read for them all, and one of their rows'
  * levels only when a series has a choice.
  */
 async function readSharing(
@@ -1372,19 +1420,34 @@ async function readSharing(
   stored: SyncState['series'],
   now: Date,
 ): Promise<ReadonlyMap<string, SeriesSharing>> {
-  const rebuilt = plan.generations.flatMap(({ rebuild, series }) => (rebuild ? [series] : []))
-  const choicesRead = await sharingChoicesOf(userId, rebuilt, now)
+  const refilled = new Map(plan.refills.map(({ series }) => [series.id, series]))
+  const reached = [
+    ...plan.generations.flatMap(({ rebuild, series }) => (rebuild ? [series] : [])),
+    ...refilled.values(),
+  ]
+  const choicesRead = await sharingChoicesOf(userId, reached, now)
   const rowsRead = await storedSessionsOf(
     userId,
-    rebuilt.filter(({ id }) => choicesRead.has(id)),
+    reached.filter(({ id }) => choicesRead.has(id)),
     now,
   )
   return new Map(
-    [...choicesRead].map(([id, choices]) => [
-      id,
-      // Non-null: a rebuild is always of a stored series.
-      { choices, rows: countedSessions(stored.get(id)!, choices, rowsRead.get(id) ?? []) },
-    ]),
+    [...choicesRead].map(([id, choices]) => {
+      // Non-null: both are always of a stored series.
+      const series = stored.get(id)!
+      const read = rowsRead.get(id) ?? []
+      const held = [...mapChoices(series, choices, read).values()].flat()
+      const places = new Set(held.map(({ startAt }) => startAt.getTime()))
+      const chosen = read.filter(({ originalStartAt }) => places.has(originalStartAt.getTime()))
+      return [
+        id,
+        {
+          choices,
+          rows: countedSessions(series, choices, read),
+          chosen: new Set(chosen.map(({ eventId }) => eventId)),
+        },
+      ]
+    }),
   )
 }
 
@@ -1459,7 +1522,7 @@ function batchOf(
   calendarId: string,
   lease: Date,
   now: Date,
-  nextSyncToken: string,
+  nextSyncToken: string | null,
   plan: SyncPlan,
   backgroundColor: string | null,
   /** The summary this run claimed: a run with no changes leaves its counts stored (#413). */
@@ -1707,6 +1770,7 @@ function batchOf(
             : [],
         ),
         ...plan.linkDeletes,
+        ...plan.linkDrops,
       ]),
     ]
     for (const ids of chunks(releasing)) {
@@ -1785,6 +1849,31 @@ function batchOf(
             inArray(googleEventLinks.googleEventId, ids),
             inArray(googleEventLinks.kind, ['instance', 'override']),
             eq(googleEventLinks.state, 'active'),
+          ),
+        ),
+    )
+  }
+  // The links a full read frees (cybond-specs#62), still as the plan read them: an
+  // exception no longer one, or a link the provider's own delete released.
+  for (const ids of chunks(plan.linkDrops)) {
+    writes.push(
+      db
+        .delete(googleEventLinks)
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.googleEventId, ids),
+            or(
+              and(
+                eq(googleEventLinks.state, 'active'),
+                inArray(googleEventLinks.kind, ['override', 'cancelled']),
+              ),
+              and(
+                ne(googleEventLinks.state, 'active'),
+                isNotNull(googleEventLinks.releasedAt),
+                ne(googleEventLinks.etag, DESELECTED_ETAG),
+              ),
+            ),
           ),
         ),
     )
@@ -2034,11 +2123,16 @@ async function run(
     readonly adoptCursorReleasedAt: Date | null
     readonly adoptCursorLinkId: string | null
     readonly lastSummary: GoogleImportSummary | null
+    /** What the run before this one failed with, or null when it did not. */
+    readonly lastError: string | null
+    /** When the calendar was added. */
+    readonly createdAt: Date
   },
   readCalendarList: CalendarListReader,
   leaseMs: number,
 ): Promise<GoogleImportSummary> {
   const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
+  const reader = readerFor(userId, providerOf(calendarId))
   const backgroundColor =
     claimed.backgroundColor === null
       ? await backfillColor(userId, calendarId, readCalendarList)
@@ -2046,12 +2140,12 @@ async function run(
   const firstSync = claimed.firstSyncedAt === null
   // Read before the list: whether this run must list in full to backfill
   // iCalUIDs (#377) turns on the stored links (`needsUidBackfill` says why it is bounded).
-  const stored = await at('read', () => readState(userId, calendarId, now))
+  const before = await at('read', () => readState(userId, calendarId, now))
   const uidBackfilled = claimed.lastSummary?.uidBackfilled
-  const uidBackfill = claimed.syncToken !== null && needsUidBackfill(stored, now, uidBackfilled)
+  const uidBackfill = claimed.syncToken !== null && needsUidBackfill(before, now, uidBackfilled)
   // A raised mapper (#756) lists in full once, so a fallback master it now repeats
   // is remapped and its rows adopted; its etag is unchanged, so no delta brings it.
-  const remap = claimed.syncToken !== null && needsRemap(stored, claimed.lastSummary?.mapperVersion)
+  const remap = claimed.syncToken !== null && needsRemap(before, claimed.lastSummary?.mapperVersion)
   // Adoption (#377): a copy this calendar skipped while another calendar owned
   // its meeting is never in its delta again, so each meeting released past its
   // cursor is looked up by iCalUID (by Google id when it has none, #740). Its
@@ -2072,7 +2166,7 @@ async function run(
         )
   const adoptionList = page !== null && page.uids.length + page.ids.length >= MAX_ADOPTIONS_PER_RUN
   const keepToken = uidBackfill || remap || adoptionList
-  const delta = await listChanges(userId, calendarId, keepToken ? null : claimed.syncToken, now)
+  const delta = await listChanges(reader, calendarId, keepToken ? null : claimed.syncToken, now)
   // A delta listing a fallback master that now maps (#756), its own or one it
   // takes from a deselected calendar (#377 move), with a row to adopt is listed
   // again in full, keeping its token as the remap's list does: only a full list
@@ -2080,17 +2174,40 @@ async function run(
   const adoptionRelist =
     !delta.fullList &&
     (await at('read', () =>
-      needsRelist(userId, calendarId, delta.items, stored.links, timeZone, now),
+      needsRelist(userId, calendarId, delta.items, before.links, timeZone, now),
     ))
-  const listedChanges = adoptionRelist ? await listChanges(userId, calendarId, null, now) : delta
+  const listedChanges = adoptionRelist ? await listChanges(reader, calendarId, null, now) : delta
   const { nextSyncToken, fullList } = listedChanges
+  // A broken read can answer as an empty calendar, and would take every imported
+  // event away: the first such list fails the run, and only one right after it
+  // that is empty too is believed. Any other outcome in between starts over.
+  // Outlook only: Google's empty list is believed at once, as it always was.
+  if (
+    providerOf(calendarId) === 'outlook' &&
+    fullList &&
+    listedChanges.items.length === 0 &&
+    claimed.lastError !== EMPTY_LIST_ERROR &&
+    holdsListed(before, now)
+  ) {
+    throw new StageError('list', new EmptyListError())
+  }
+  // Such a provider's list proves only what it holds: what it left out is asked
+  // about by id, and a released link whose item is back starts over as a new one.
+  const confirmed = await confirmAbsent(reader, calendarId, listedChanges.items, before, now)
+  const changes =
+    confirmed.length > 0 ? [...listedChanges.items, ...confirmed] : listedChanges.items
+  const fullReads = reader.confirmAbsent && {
+    revived: revivedLinks(changes, before.links),
+    since: claimed.createdAt,
+  }
+  const stored = fullReads ? withoutLinks(before, fullReads.revived) : before
   // A full list holds every copy already, so it looks nothing up, and raises the
   // cursor past every settled release (`fullListCursor`); a delta passes its page's.
   // (A page that reached the cap listed in full.)
   const adoptable: Adoptable =
     page === null || fullList ? { uids: [], ids: [], cursor: null } : page
-  const lookedUp = await at('list', () => lookUpAdoptable(userId, calendarId, adoptable))
-  const listedItems = withAdopted(listedChanges.items, lookedUp.items)
+  const lookedUp = await at('list', () => lookUpAdoptable(reader, calendarId, adoptable))
+  const listedItems = withAdopted(changes, lookedUp.items)
   // Each meeting Google answered for is listed whole: an unlisted child of it is
   // no exception. A skipped lookup listed nothing, so it proves nothing (#744).
   const wholeUids = new Set(lookedUp.found)
@@ -2142,8 +2259,9 @@ async function run(
   })
   const expansions: FetchedExpansion[] = await at('expand', async () => {
     const out: FetchedExpansion[] = []
-    for (const expansion of fallbackExpansions(items, state.links, timeZone, now, fullList)) {
-      const instances = await listGoogleInstances(userId, {
+    const due = fallbackExpansions(items, state.links, timeZone, now, fullList, fullReads !== null)
+    for (const expansion of due) {
+      const instances = await reader.listInstances({
         calendarId,
         eventId: expansion.masterId,
         timeMin: expansion.from,
@@ -2170,6 +2288,7 @@ async function run(
       ...state,
       matches,
       expansions,
+      ...(fullReads && { fullReads }),
       newId: randomUUID,
     }),
   )
@@ -2177,7 +2296,9 @@ async function run(
   // After the series rows: a save that stores a choice stamps its series, so the
   // batch takes nothing planned from a choice read before it.
   const sharing = await at('read', () => readSharing(userId, planned, state.series, now))
-  const merged = await at('plan', async () => withGenerations(planned, generated, sharing))
+  const merged = await at('plan', async () =>
+    withGenerations(planned, generated, sharing, refillRows(planned, sharing)),
+  )
   const { kept, inserts } = await at('read', () =>
     splitReminded(userId, merged, now, lease, leaseMs),
   )
@@ -2226,7 +2347,8 @@ async function run(
       adoptLookupsSkipped: lookedUp.skipped,
       adoptionList,
       adoptionRelist,
-      adopted: listedItems.length - listedChanges.items.length,
+      adopted: listedItems.length - changes.length,
+      confirmed: confirmed.length,
       copies: listedItems.length - items.length,
       expansions: expansions.length,
       fallbackReasons: plan.fallbackReasons,
@@ -2291,6 +2413,8 @@ export async function syncGoogleCalendar(
       adoptCursorReleasedAt: googleImportCalendars.adoptCursorReleasedAt,
       adoptCursorLinkId: googleImportCalendars.adoptCursorLinkId,
       lastSummary: googleImportCalendars.lastSummary,
+      lastError: googleImportCalendars.lastError,
+      createdAt: googleImportCalendars.createdAt,
     })
   if (!claimed) {
     logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')
@@ -2336,7 +2460,7 @@ export async function syncGoogleCalendar(
     const name = failureName(original)
     const error = `${stage}:${name}`.slice(0, MAX_IMPORT_ERROR_LENGTH)
     logger.error(
-      { userId, stage, errorName: name, ...googleErrorFields(original) },
+      { userId, stage, errorName: name, ...importErrorFields(original) },
       'Google calendar sync failed',
     )
     // The failure is the outcome: a failed write of its record only logs (#401 m9).

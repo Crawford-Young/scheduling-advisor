@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Every batch that writes one person's Google rows (sign-ins, connection, import
-// calendars and links) takes its turn (src/server/person-lock.ts), the deletion
-// of the account included. Only the Google read client is mocked. The pairs of
+// Every batch that writes one person's calendar rows (sign-ins, connections, import
+// calendars and links, Google's or Outlook's) takes its turn
+// (src/server/person-lock.ts), the deletion of the account included. Only the Google read client is mocked. The pairs of
 // connection writes are in connections.pg.test.ts.
 
 vi.mock('server-only', () => ({}))
@@ -26,12 +26,14 @@ import {
   googleImportCalendars,
   users,
 } from '@/db/schema'
+import { storedCalendarId } from '@/lib/calendar-provider'
 import { syncGoogleAccount } from '@/lib/google-account-sync'
 import { DESELECTED_ETAG } from '@/lib/google-import'
 import { encryptToken } from '@/lib/token-crypto'
 import { deleteAccountRows } from '@/server/account-delete/rows'
 import { authAdapter } from '@/server/auth-adapter'
 import {
+  deleteOutlookConnection,
   dropGoogleGrants,
   forgetGoogleConnection,
   saveConnection,
@@ -52,6 +54,7 @@ const CONNECTED_SCOPE = `${IDENTITY_SCOPE} https://www.googleapis.com/auth/calen
 const NOW = new Date('2027-01-05T12:00:00Z')
 const SELECTED = 'selected@example.test'
 const DESELECTED = 'deselected@example.test'
+const OUTLOOK = storedCalendarId('outlook', 'calendar')
 const DEADLOCK = '40P01'
 const ROUNDS = 40
 const MOST_EVENTS = 40
@@ -59,17 +62,21 @@ const DELETION_SHARE = 0.4
 
 const TABLES = { accounts, connections, events, googleEventLinks, googleImportCalendars }
 
-/** A selected and a deselected calendar, `count` imported events in each, and a fallback master. */
+/**
+ * A selected and a deselected Google calendar, and a selected Outlook one, with
+ * `count` imported events in each, and a fallback master.
+ */
 async function seedImport(count = 1): Promise<void> {
   const calendar = { userId: OWNER, summary: 'Calendar', accessRole: 'owner' } as const
   await db.insert(googleImportCalendars).values([
     { ...calendar, calendarId: SELECTED, selected: true },
     { ...calendar, calendarId: DESELECTED },
+    { ...calendar, calendarId: OUTLOOK, selected: true },
   ])
   const rows = await db
     .insert(events)
     .values(
-      Array.from({ length: 2 * count }, () => ({
+      Array.from({ length: 3 * count }, () => ({
         userId: OWNER,
         title: 'Imported',
         startAt: new Date('2030-01-01T10:00:00Z'),
@@ -84,8 +91,8 @@ async function seedImport(count = 1): Promise<void> {
       googleEventId: `event-${n}`,
       kind: 'event' as const,
       eventId: id,
-      ...(n < count
-        ? { calendarId: SELECTED, etag: 'x' }
+      ...(n < count || n >= 2 * count
+        ? { calendarId: n < count ? SELECTED : OUTLOOK, etag: 'x' }
         : {
             calendarId: DESELECTED,
             etag: DESELECTED_ETAG,
@@ -130,6 +137,17 @@ const connects = () =>
     scopes: CONNECTED_SCOPE,
   })
 
+const connectsOutlook = () =>
+  saveConnection({
+    userId: OWNER,
+    provider: 'outlook',
+    providerAccountId: 'outlook-a',
+    accessToken: 'access',
+    refreshToken: 'refresh',
+    expiresAt: null,
+    scopes: 'https://graph.microsoft.com/Calendars.Read',
+  })
+
 const linksSignIn = async () =>
   authAdapter.linkAccount!({
     userId: OWNER,
@@ -142,6 +160,8 @@ const linksSignIn = async () =>
 const syncs = () => syncGoogleCalendar(OWNER, SELECTED, NOW)
 const keeps = () => disconnectImport(OWNER, 'keep', NOW)
 const removes = () => disconnectImport(OWNER, 'remove', NOW)
+const keepsOutlook = () => disconnectImport(OWNER, 'keep', NOW, 'outlook')
+const removesOutlook = () => disconnectImport(OWNER, 'remove', NOW, 'outlook')
 const restores = () => restoreImport(OWNER, SELECTED, NOW)
 const selects = () => setImportCalendarSelected(OWNER, DESELECTED, true, NOW)
 const deselects = () => setImportCalendarSelected(OWNER, SELECTED, false, NOW)
@@ -193,6 +213,8 @@ describe('an import write and the deletion of the account', () => {
   it.each([
     ['a disconnect that keeps the rows', { request: CALENDARS }, keeps],
     ['a disconnect that removes the rows', { request: CALENDARS }, removes],
+    ['an Outlook disconnect that keeps the rows', { request: CALENDARS }, keepsOutlook],
+    ['an Outlook disconnect that removes the rows', { request: CALENDARS }, removesOutlook],
     ['a deselect', { request: CALENDARS }, deselects],
     ['a select', { request: CALENDARS }, selects],
     ['a restore', RESTORE, restores],
@@ -268,8 +290,12 @@ describe('every write at once', () => {
         linksSignIn as () => Promise<unknown>,
         () => dropGoogleGrants(OWNER),
         () => forgetGoogleConnection(OWNER),
+        connectsOutlook,
+        () => deleteOutlookConnection(OWNER),
         keeps,
         removes,
+        keepsOutlook,
+        removesOutlook,
         restores,
         selects,
         deselects,

@@ -37,10 +37,12 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import {
   refreshGoogleImportCalendars,
+  refreshOutlookImportCalendars,
   restoreGoogleImport,
   setGoogleImportCalendarSelected,
   syncGoogleImportNow,
 } from '@/server/actions/google-import'
+import { OutlookError } from '@/lib/outlook-error'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 
 const CAL = 'person@example.com'
@@ -235,10 +237,54 @@ describe('restoreGoogleImport', () => {
   })
 })
 
+describe('refreshOutlookImportCalendars', () => {
+  it("refreshes the session user's Outlook calendars and syncs the newly selected one", async () => {
+    manage.refreshImportCalendars.mockResolvedValueOnce({ calendars: 2, newlySelected: ['o:1'] })
+    expect(await refreshOutlookImportCalendars()).toEqual({ data: { calendars: 2 } })
+    expect(manage.refreshImportCalendars).toHaveBeenCalledExactlyOnceWith(
+      'u1',
+      expect.any(Date),
+      'outlook',
+    )
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+    expect(afterTasks).toHaveLength(1)
+  })
+
+  it('refuses a signed-out caller and one over the rate limit', async () => {
+    mockAuth.mockResolvedValueOnce(null)
+    expect(await refreshOutlookImportCalendars()).toMatchObject({ code: 'unauthorized' })
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await refreshOutlookImportCalendars()).toMatchObject({ code: 'rate_limited' })
+    expect(manage.refreshImportCalendars).not.toHaveBeenCalled()
+  })
+
+  it('asks for the connection when there is none, or while Outlook is off', async () => {
+    manage.refreshImportCalendars.mockRejectedValueOnce(new CalendarNotConnectedError())
+    expect(await refreshOutlookImportCalendars()).toEqual({
+      error: 'Connect Outlook Calendar first',
+      code: 'not_connected',
+    })
+  })
+
+  it('answers failed when Microsoft refuses, logging the status alone', async () => {
+    manage.refreshImportCalendars.mockRejectedValueOnce(
+      new OutlookError('graph', 'ServiceNotAvailable', 503),
+    )
+    expect(await refreshOutlookImportCalendars()).toEqual({
+      error: 'Could not load your calendars, try again',
+      code: 'failed',
+    })
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ userId: 'u1', errorName: 'OutlookError', httpStatus: 503 }),
+      'Outlook import calendar refresh failed',
+    )
+  })
+})
+
 describe('refreshGoogleImportCalendars', () => {
   it("refreshes the session user's calendar list and says how many Google listed", async () => {
     expect(await refreshGoogleImportCalendars()).toEqual({ data: { calendars: 3 } })
-    expect(manage.refreshImportCalendars).toHaveBeenCalledWith('u1', expect.any(Date))
+    expect(manage.refreshImportCalendars).toHaveBeenCalledWith('u1', expect.any(Date), 'google')
     expect(mockLimit).toHaveBeenCalledWith('u1')
     expect(revalidatePath).toHaveBeenCalledWith('/settings')
     // Nothing newly selected: no sync is scheduled.

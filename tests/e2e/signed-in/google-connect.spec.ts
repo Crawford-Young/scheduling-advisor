@@ -24,6 +24,7 @@ import {
   FAKE_GOOGLE_REFUSED_TOKEN,
   FAKE_GOOGLE_REVOKED_TOKEN,
 } from '../support/fake-google.mjs'
+import { integrationRow } from '../support/integrations'
 import { test as base, expect } from '../support/test'
 
 // cybond-specs#63: a Google Calendar connection apart from the sign-in, against
@@ -68,6 +69,7 @@ const LEFT_AT_GOOGLE =
 const NO_ACCESS = /^Cybond no longer has access to Google Calendar\./
 
 const integrations = (page: Page): Locator => page.getByRole('region', { name: 'Integrations' })
+const google = (page: Page): Locator => integrationRow(integrations(page), 'Google Calendar')
 
 async function openSettings(page: Page): Promise<void> {
   await page.goto('/settings#integrations')
@@ -90,8 +92,8 @@ test('connects a calendar of another Google account, and disconnecting keeps the
   const calendarAccount = `calendar-${userId}`
   await signInToGoogleAs(page, calendarAccount)
   await openSettings(page)
-  await integrations(page).getByRole('button', { name: 'Connect', exact: true }).click()
-  await expect(integrations(page).getByText(/^Connected\./)).toBeVisible({
+  await google(page).getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(google(page).getByText(/^Connected\./)).toBeVisible({
     timeout: SETTLE_TIMEOUT_MS,
   })
   expect(new URL(page.url()).pathname).toBe('/settings')
@@ -106,8 +108,8 @@ test('connects a calendar of another Google account, and disconnecting keeps the
   await page.goto('/settings?connect=other-account#integrations')
   await expect(integrations(page).getByRole('alert')).toBeVisible()
   await page.waitForLoadState('networkidle')
-  await integrations(page).getByRole('button', { name: 'Disconnect' }).click()
-  await expect(integrations(page).getByText(/^Not connected\./)).toBeVisible({
+  await google(page).getByRole('button', { name: 'Disconnect' }).click()
+  await expect(google(page).getByText(/^Not connected\./)).toBeVisible({
     timeout: SETTLE_TIMEOUT_MS,
   })
   await expect(integrations(page).getByRole('alert')).toHaveCount(0)
@@ -137,12 +139,12 @@ test.describe('a calendar whose access was taken away', () => {
         timeout: SETTLE_TIMEOUT_MS,
       })
       await page.getByText(NO_ACCESS).getByRole('link', { name: 'Settings' }).click()
-      await expect(integrations(page).getByText(NO_ACCESS)).toBeVisible()
+      await expect(google(page).getByText(NO_ACCESS)).toBeVisible()
       await page.waitForLoadState('networkidle')
 
       // An account they do not sign in with is refused: the one it was connected to holds the place.
       await signInToGoogleAs(page, `other-${userId}`)
-      await integrations(page).getByRole('button', { name: 'Reconnect' }).click()
+      await google(page).getByRole('button', { name: 'Reconnect' }).click()
       await expect(integrations(page).getByRole('alert')).toHaveText(
         /^Your calendar connection to another Google account needs reconnecting\./,
         { timeout: SETTLE_TIMEOUT_MS },
@@ -153,8 +155,8 @@ test.describe('a calendar whose access was taken away', () => {
 
       await page.waitForLoadState('networkidle')
       await signInToGoogleAs(page, googleAccountOf(userId))
-      await integrations(page).getByRole('button', { name: 'Reconnect' }).click()
-      await expect(integrations(page).getByText(/^Connected\./)).toBeVisible({
+      await google(page).getByRole('button', { name: 'Reconnect' }).click()
+      await expect(google(page).getByText(/^Connected\./)).toBeVisible({
         timeout: SETTLE_TIMEOUT_MS,
       })
       await expect(integrations(page).getByRole('alert')).toHaveCount(0)
@@ -177,7 +179,7 @@ test('of two connects open in two tabs, the newest is the one that connects', as
   const newer = await context.newPage()
   for (const tab of [page, newer]) {
     await openSettings(tab)
-    await integrations(tab).getByRole('button', { name: 'Connect', exact: true }).click()
+    await google(tab).getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(tab.getByRole('link', { name: 'Allow' })).toBeVisible({
       timeout: SETTLE_TIMEOUT_MS,
     })
@@ -207,19 +209,19 @@ test.describe('a disconnect that Google does not confirm', () => {
       test.setTimeout(TEST_TIMEOUT_MS)
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
       await openSettings(page)
-      await expect(integrations(page).getByText(/^Connected\./)).toBeVisible()
-      await integrations(page).getByRole('button', { name: 'Disconnect' }).click()
+      await expect(google(page).getByText(/^Connected\./)).toBeVisible()
+      await google(page).getByRole('button', { name: 'Disconnect' }).click()
       await expect(integrations(page).getByText(LEFT_AT_GOOGLE)).toBeVisible({
         timeout: SETTLE_TIMEOUT_MS,
       })
-      await expect(integrations(page).getByText(/^Not connected\./)).toBeVisible()
+      await expect(google(page).getByText(/^Not connected\./)).toBeVisible()
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })
       expect(await signInHoldsCalendar(userId)).toBe(false)
 
       await openSettings(page)
-      await expect(integrations(page).getByText(/^Not connected\./)).toBeVisible()
+      await expect(google(page).getByText(/^Not connected\./)).toBeVisible()
     })
   }
 })

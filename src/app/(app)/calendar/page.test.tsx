@@ -10,6 +10,7 @@ const getCalendarPrefsMock = vi.fn()
 const getSeriesForUserMock = vi.fn()
 const getPendingFirstRunMock = vi.fn()
 const getCalendarConnectionMock = vi.fn()
+const getOutlookConnectionMock = vi.fn()
 const getTokenBalanceMock = vi.fn()
 const getActiveSignupDealMock = vi.fn()
 const getDayReflectionMock = vi.fn()
@@ -80,6 +81,10 @@ vi.mock('@/server/queries/first-run', () => ({
 
 vi.mock('@/server/queries/google-calendar-connection', () => ({
   getCalendarConnection: (...args: unknown[]) => getCalendarConnectionMock(...args),
+}))
+
+vi.mock('@/server/queries/outlook-connection', () => ({
+  getOutlookConnection: (...args: unknown[]) => getOutlookConnectionMock(...args),
 }))
 
 vi.mock('@/server/queries/tokens', () => ({
@@ -272,6 +277,7 @@ describe('CalendarPage', () => {
     getSeriesForUserMock.mockReset().mockResolvedValue([])
     getPendingFirstRunMock.mockReset().mockResolvedValue(null)
     getCalendarConnectionMock.mockReset().mockResolvedValue('not_connected')
+    getOutlookConnectionMock.mockReset().mockResolvedValue(null)
     getTokenBalanceMock.mockReset().mockResolvedValue(0)
     getActiveSignupDealMock.mockReset().mockResolvedValue(null)
     getDayReflectionMock.mockReset().mockResolvedValue(null)
@@ -286,6 +292,7 @@ describe('CalendarPage', () => {
       keptEventIds: new Set(),
       seriesIds: new Set(),
       unfixedSeriesIds: new Set(),
+      outlookIds: new Set(),
     })
     importedColorsMock.mockReset().mockResolvedValue({ events: new Map(), series: new Map() })
     keepPrivateOffersMock.mockReset().mockResolvedValue(new Set())
@@ -403,6 +410,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(),
         seriesIds: new Set(['ser-open', 'ser-fixed']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([
         upcoming({ id: 'evt-linked' }),
@@ -426,12 +434,33 @@ describe('CalendarPage', () => {
       ])
     })
 
+    it('names Outlook on an imported event from there, and no calendar on the others', async () => {
+      importedTargetsMock.mockResolvedValue({
+        eventIds: new Set(['evt-google', 'evt-outlook']),
+        keptEventIds: new Set(),
+        seriesIds: new Set(),
+        unfixedSeriesIds: new Set(),
+        outlookIds: new Set(['evt-outlook']),
+      })
+      getUserEventsMock.mockResolvedValue([
+        upcoming({ id: 'evt-google' }),
+        upcoming({ id: 'evt-outlook' }),
+        upcoming({ id: 'evt-own' }),
+      ])
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      const sent = JSON.parse(
+        screen.getByTestId('calendar-client').dataset.eventsJson!,
+      ) as readonly Record<string, unknown>[]
+      expect(sent.map((event) => event.importedFrom)).toEqual([undefined, 'outlook', undefined])
+    })
+
     it('marks an event with its own active link, apart from one that follows its series', async () => {
       importedTargetsMock.mockResolvedValue({
         eventIds: new Set(['ovr-linked']),
         keptEventIds: new Set(),
         seriesIds: new Set(['ser-open']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([
         upcoming({ id: 'ovr-linked', seriesId: 'ser-open' }),
@@ -457,6 +486,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(['ovr-kept']),
         seriesIds: new Set(['ser-open']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([
         upcoming({ id: 'ovr-kept', seriesId: 'ser-open' }),
@@ -520,6 +550,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(),
         seriesIds: new Set(),
         unfixedSeriesIds: new Set(),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([upcoming({ id: 'evt-linked', fixed: true })])
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
@@ -534,6 +565,7 @@ describe('CalendarPage', () => {
         keptEventIds: new Set(),
         seriesIds: new Set(['ser-open']),
         unfixedSeriesIds: new Set(['ser-open']),
+        outlookIds: new Set(),
       })
       getUserEventsMock.mockResolvedValue([upcoming({ id: 'evt-linked' })])
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
@@ -757,6 +789,27 @@ describe('CalendarPage', () => {
       expect(
         screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
       ).toHaveLength(notices)
+    },
+  )
+
+  it.each([
+    ['reconnect_needed', 1],
+    ['connected', 0],
+    [null, 0],
+  ] as const)(
+    'asks for an Outlook reconnect only when it is needed, apart from Google (%s)',
+    async (status, notices) => {
+      getOutlookConnectionMock.mockResolvedValueOnce(status)
+      const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(getOutlookConnectionMock).toHaveBeenCalledExactlyOnceWith('user-1')
+      expect(
+        screen.queryAllByText(/^Cybond no longer has access to Outlook Calendar\./),
+      ).toHaveLength(notices)
+      expect(
+        screen.queryByText(/^Cybond no longer has access to Google Calendar\./),
+      ).not.toBeInTheDocument()
+      // Cy adds events to Google only, so Outlook never counts as connected here.
+      expect(getByTestId('calendar-client')).toHaveAttribute('data-calendar-connected', 'false')
     },
   )
 
@@ -1286,6 +1339,25 @@ describe('CalendarPage', () => {
         screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
       ).toHaveLength(notices)
     })
+
+    it.each([
+      ['connected', 0],
+      ['reconnect_needed', 1],
+    ] as const)(
+      'asks for an Outlook reconnect beside Google’s own notice (Google %s)',
+      async (google, googleNotices) => {
+        getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+        getCalendarConnectionMock.mockResolvedValueOnce(google)
+        getOutlookConnectionMock.mockResolvedValueOnce('reconnect_needed')
+        render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+        expect(
+          screen.getAllByText(/^Cybond no longer has access to Outlook Calendar\./),
+        ).toHaveLength(1)
+        expect(
+          screen.queryAllByText(/^Cybond no longer has access to Google Calendar\./),
+        ).toHaveLength(googleNotices)
+      },
+    )
 
     it('passes the default hours and settings when there is no prefs row', async () => {
       getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)

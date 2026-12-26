@@ -75,6 +75,7 @@ vi.mock('@/server/sharing-choice-rows', () => choiceRows)
 
 import {
   generateEvents,
+  occurrenceAt,
   planSeriesGeneration as planGeneration,
   type GenerationOptions,
   type GenerationPlan,
@@ -1415,6 +1416,46 @@ describe('planSeriesGeneration — day variants', () => {
     const plan = await planSeriesGeneration(series, now, week, { onlyWeekday: 2 })
 
     expect(plan.rows.map((row) => row.startAt!.toISOString())).toEqual(['2026-01-06T10:00:00.000Z'])
+  })
+})
+
+describe('occurrenceAt (cybond-specs#62)', () => {
+  const MONDAY_AT_TEN = new Date('2026-01-12T10:00:00.000Z')
+  const TUESDAY_AT_TEN = new Date('2026-01-13T10:00:00.000Z')
+
+  it('gives the rule’s row at a start, though the series’ mark is past it', () => {
+    const series = makeSeriesRow({ generatedThrough: new Date('2026-06-01T00:00:00.000Z') })
+    const rows = occurrenceAt(series, [MONDAY_AT_TEN])
+    expect(rows).toEqual([
+      expect.objectContaining({
+        userId: 'user-123',
+        seriesId: 'series-1',
+        title: 'Gym',
+        startAt: MONDAY_AT_TEN,
+        endAt: new Date('2026-01-12T11:00:00.000Z'),
+        status: 'pending',
+      }),
+    ])
+  })
+
+  it('takes the first start the rule has an occurrence at', () => {
+    const next = new Date('2026-01-19T10:00:00.000Z')
+    const rows = occurrenceAt(makeSeriesRow(), [TUESDAY_AT_TEN, MONDAY_AT_TEN, next])
+    expect(rows.map((row) => row.startAt)).toEqual([MONDAY_AT_TEN])
+  })
+
+  it('gives the series’ own time alone, never an extra one the person added', () => {
+    const series = makeSeriesRow({ slots: [{ slot: 1, startMinutes: 1080, durationMin: 30 }] })
+    const extra = new Date('2026-01-12T18:00:00.000Z')
+    expect(occurrenceAt(series, [extra])).toEqual([])
+    expect(occurrenceAt(series, [MONDAY_AT_TEN])).toEqual([
+      expect.objectContaining({ startAt: MONDAY_AT_TEN, seriesSlot: 0 }),
+    ])
+  })
+
+  it('gives none where the rule has none', () => {
+    expect(occurrenceAt(makeSeriesRow(), [TUESDAY_AT_TEN])).toEqual([])
+    expect(occurrenceAt(makeSeriesRow(), [])).toEqual([])
   })
 })
 

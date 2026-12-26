@@ -18,6 +18,7 @@ import {
 import {
   MAPPER_VERSION,
   mapGoogleRecurrence,
+  providerSlotOn,
   type GoogleEventDateTime,
   type MappedGoogleSeries,
   type RruleUnsupportedReason,
@@ -25,7 +26,13 @@ import {
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { applyChoices, levelOf, sameLevel, type SharingLevel } from '@/lib/session-sharing'
+import {
+  applyChoices,
+  levelOf,
+  mapChoices,
+  sameLevel,
+  type SharingLevel,
+} from '@/lib/session-sharing'
 import {
   DEFAULT_TIME_ZONE,
   HORIZON_WEEKS,
@@ -43,6 +50,7 @@ import {
   type KeptSpan,
 } from '@/lib/series-generation'
 import { ruleWeekdays } from '@/lib/series-slots'
+import { isStricter } from '@/lib/sharing-strictness'
 import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -94,6 +102,12 @@ export const UNTITLED = '(No title)'
  * exception of that instance never matches it and is always applied.
  */
 export const RDATE_ETAG = 'rdate'
+/**
+ * The etag of a link that goes on holding the slot of an occurrence put back at
+ * the provider until its series is generated that far (cybond-specs#62): no
+ * item has it, so the next exception of that occurrence is always applied.
+ */
+const HELD_ETAG = 'held'
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 
 /** A stored `google_event_links` row, as the sync reads it. */
@@ -201,6 +215,14 @@ export interface SharingFloor {
   readonly sharedBlockIds: ReadonlySet<string>
 }
 
+/** The floor of a removed row whose own sharing is not known: nothing of it may show. */
+const HIDDEN_FLOOR: SharingFloor = {
+  visibility: 'private',
+  locationVisible: false,
+  descriptionVisible: false,
+  sharedBlockIds: new Set(),
+}
+
 /** An upcoming row a rebuild's floors are made of, and the day and time each holds it under. */
 export interface FloorRow {
   readonly eventId: string
@@ -209,16 +231,38 @@ export interface FloorRow {
   readonly storedKey: string
   /** Its key in `newZoneFloors`. */
   readonly newZoneKey: string
+  /**
+   * Where its session stands under the new rule (epoch ms, `placesUnder`), in a
+   * series whose every sharing choice is stored (`fullReads`): one that no
+   * choice holds counts there alone (`heldRows`).
+   */
+  readonly places?: readonly number[]
+  /**
+   * Set where the rebuild removes the row and writes none in its place, which is
+   * past what it generates or gone from the rule. The link goes on holding the
+   * slot until a later run fills it (`HELD_ETAG`), and is written only where the
+   * sweep would show more than the row did (`heldLinks`).
+   */
+  readonly late?: LateRow
+}
+
+/** A removed row's place under the new rule, its old start when that has none, and the link for it. */
+interface LateRow {
+  readonly at: Date
+  readonly link: LinkWrite
 }
 
 /**
- * The sharing chosen for sessions of a series this run rebuilds
- * (cybond-specs#64), and its stored rows at what each counts as without a
- * choice made for the session beside it. Read by sync.ts after the plan.
+ * The sharing chosen for sessions of a series this run rebuilds or puts an
+ * occurrence back in (cybond-specs#64), and its stored rows at what each counts
+ * as without a choice made for the session beside it. Read by sync.ts after the
+ * plan.
  */
 export interface SeriesSharing {
   readonly choices: readonly ReadSharingChoice[]
   readonly rows: readonly CountedSession<StoredSessionRow>[]
+  /** The rows a choice holds, by event id. */
+  readonly chosen: ReadonlySet<string>
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -281,11 +325,24 @@ export interface SyncState {
   readonly events: ReadonlyMap<string, TargetEvent>
   /** The series linked masters point at, by id. */
   readonly series: ReadonlyMap<string, SeriesRow>
+  /**
+   * The linked series' occurrences by id, a linked one too, with the sharing
+   * its `events` entry lacks: the floor of a row put back in its place (`Refill`).
+   */
+  readonly occurrences?: ReadonlyMap<string, TargetEvent>
   /** Unlinked Cybond events by `matchKey` (first sync only): one-offs' and fallback instances'. */
   readonly matches: ReadonlyMap<string, string>
   /** Unlinked Cybond series by `seriesMatchKey` (first sync only, #415). */
   readonly seriesMatches?: ReadonlyMap<string, string>
   readonly expansions: readonly FetchedExpansion[]
+  /**
+   * Set for a provider with no list of changes, read in full on every run
+   * (cybond-specs#62). `revived` holds the links the caller has already taken
+   * out of `links` (`revivedLinks`); the plan drops them. `since` is when its
+   * calendar was added: every sharing choice made in a series created from then
+   * on is stored (cybond-specs#64).
+   */
+  readonly fullReads?: { readonly revived: ReadonlySet<string>; readonly since?: Date }
   readonly newId: () => string
 }
 
@@ -387,7 +444,9 @@ export interface SeriesGeneration {
   readonly storedTimeZone?: string | null
   /** `floors`, keyed by each row's day in the series' NEW zone (`series.timeZone`). */
   readonly newZoneFloors?: ReadonlyMap<string, SharingFloor>
-  /** The rows both are made of, one by one, for a series with a sharing choice. */
+  /** By start (epoch ms), the floor of each occurrence put back in an undone exception's place. */
+  readonly freedFloors?: ReadonlyMap<number, SharingFloor>
+  /** The rows both are made of, one by one. */
   readonly floorRows?: readonly FloorRow[]
   /**
    * The NEW-zone days (`skipLocalDays`) of the all-day ones of the upcoming
@@ -418,6 +477,19 @@ export interface SeriesGeneration {
 export interface Adoption {
   readonly eventId: string
   readonly seriesId: string
+}
+
+/**
+ * An occurrence the provider put back in its place (`undoneChildren`): sync.ts
+ * inserts the one the stored series generates at the first of `starts` it
+ * generates at. The series is not rebuilt, so its other rows stay as they are,
+ * and none is past the part already generated.
+ */
+export interface Refill {
+  readonly series: PlannedSeries
+  readonly starts: readonly Date[]
+  /** The sharing of the row it replaces, the strictest when that is not known. */
+  readonly floor: SharingFloor
 }
 
 /** A row this run rewrites from Google. */
@@ -458,6 +530,15 @@ export interface SyncPlan {
    * Google exception under another id takes over (its row moves to that id).
    */
   readonly linkDeletes: string[]
+  /**
+   * Google ids of the stored links a full read frees (cybond-specs#62), deleted
+   * before the batch writes `links`: a released one whose item is back
+   * (`revivedLinks`), and a live `override` or `cancelled` one undone
+   * (`undoneChildren`). Always empty for a provider that sends its changes.
+   */
+  readonly linkDrops: string[]
+  /** The occurrences put back in their place, which sync.ts generates and inserts. */
+  readonly refills: Refill[]
   /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
   readonly uidFills: UidFill[]
   /** Rows of a fallback master's instances that join the series it now maps to (#756). */
@@ -698,8 +779,18 @@ function stricterFloor(a: SharingFloor, b: SharingFloor): SharingFloor {
   }
 }
 
+/** Whether `floor` shows less than `level` does. */
+function isUnder(floor: SharingFloor, level: SharingLevel): boolean {
+  return (
+    isStricter(floor.visibility, level.visibility) ||
+    (level.locationVisible && !floor.locationVisible) ||
+    (level.descriptionVisible && !floor.descriptionVisible) ||
+    level.sharedBlockIds.some((id) => !floor.sharedBlockIds.has(id))
+  )
+}
+
 /** A generated row, shown no more than `floor` allows. */
-function withinFloor(row: EventInsert, floor: SharingFloor): EventInsert {
+export function withinFloor(row: EventInsert, floor: SharingFloor): EventInsert {
   return {
     ...row,
     visibility: stricterVisibility(row.visibility ?? 'private', floor.visibility),
@@ -749,22 +840,30 @@ function repeatsOnDayOf(series: PlannedSeries, at: number, slot: number): boolea
  * the strictest floor of the rebuild, kept rows' and every time's included, so
  * a moved rule never loses a level the person set by hand.
  *
+ * An occurrence put back in the place of an exception undone at the provider is
+ * held to that one's own floor first (`freedFloors`), which no other row takes.
+ *
  * With a sharing choice (`sharing`, cybond-specs#64) that strictest floor
  * counts each row as it would be without a choice made for the session beside
  * it (`countedFloors`); a day's own floor still counts it as it stands. The
  * choices are applied last (`heldToChoices`).
+ *
+ * Where every choice is stored, a row that none holds has the level an import
+ * gave it. It counts for its own session (`FloorRow.places`), never for others.
  */
 function heldRows(
   generation: SeriesGeneration | undefined,
-  rows: EventInsert[],
+  generated: EventInsert[],
   sharing: SeriesSharing | undefined,
 ): HeldRows {
-  if (generation?.storedTimeZone === undefined) return { rows, settled: [], nearby: 0 }
-  const { storedTimeZone, series } = generation
-  const floors: DayFloors = {
-    stored: generation.floors!,
-    newZone: generation.newZoneFloors!,
+  if (generation?.storedTimeZone === undefined) {
+    return { rows: generated, settled: [], nearby: 0 }
   }
+  const { storedTimeZone, series, freedFloors } = generation
+  const rows = generated.map((row) => {
+    const floor = freedFloors?.get(row.startAt!.getTime())
+    return floor ? withinFloor(row, floor) : row
+  })
   // Non-null: a planned row always has its start and its slot.
   const storedKey = (row: EventInsert): string =>
     dayTimeKey(dayOf(storedTimeZone, row.startAt!.getTime()), row.seriesSlot!)
@@ -778,25 +877,46 @@ function heldRows(
       .reduce<EventInsert | null>((a, b) => (a && distance(a) <= distance(b) ? a : b), null)
     if (nearest) heldBack.add(nearest)
   }
-  const counted = sharing ? countedFloors(generation.floorRows!, sharing) : floors
-  const strictest =
-    counted.stored.size > 0 ? [...counted.stored.values()].reduce(stricterFloor) : null
-  const floored = rows.flatMap((row): FlooredRow[] => {
-    if (heldBack.has(row)) return []
-    const keys = {
+  const standing = rows
+    .filter((row) => !heldBack.has(row))
+    .map((row) => ({
+      row,
       storedKey: storedKey(row),
       newZoneKey: dayTimeKey(dayOf(series.timeZone, row.startAt!.getTime()), row.seriesSlot!),
+    }))
+  const isAlone = ({ eventId, places }: FloorRow): boolean =>
+    places !== undefined && !sharing?.chosen.has(eventId)
+  const aloneRows = generation.floorRows!.filter(isAlone)
+  const aloneDays = countedFloors(aloneRows)
+  const alone = new Map<number, SharingFloor>()
+  for (const { places, floor } of aloneRows) {
+    for (const place of places!) {
+      const prior = alone.get(place)
+      alone.set(place, prior ? stricterFloor(prior, floor) : floor)
     }
-    if (strictest === null) return [{ ...keys, row, unchosen: row }]
+  }
+  const spread = generation.floorRows!.filter((row) => !isAlone(row))
+  const floors: DayFloors =
+    aloneRows.length > 0
+      ? countedFloors(spread)
+      : { stored: generation.floors!, newZone: generation.newZoneFloors! }
+  const counted = sharing ? countedFloors(spread, sharing) : floors
+  const strictest =
+    counted.stored.size > 0 ? [...counted.stored.values()].reduce(stricterFloor) : null
+  const floored = standing.map((one): FlooredRow => {
     const under = ({ stored, newZone }: DayFloors): EventInsert => {
-      const own = stored.get(keys.storedKey)
-      const moved = newZone.get(keys.newZoneKey)
-      return withinFloor(
-        row,
-        own && moved ? stricterFloor(own, moved) : (own ?? moved ?? strictest),
+      const held = [stored.get(one.storedKey), newZone.get(one.newZoneKey)].filter(
+        (floor) => floor !== undefined,
       )
+      const stood =
+        held.length > 0 ||
+        aloneDays.stored.has(one.storedKey) ||
+        aloneDays.newZone.has(one.newZoneKey)
+      const rest = !stood && strictest ? [strictest] : held
+      const own = alone.get(one.row.startAt!.getTime())
+      return (own ? [...rest, own] : rest).reduce(withinFloor, one.row)
     }
-    return [{ ...keys, row: under(floors), unchosen: under(counted) }]
+    return { ...one, row: under(floors), unchosen: under(counted) }
   })
   return sharing
     ? heldToChoices(series, floored, generation.floorRows!, sharing)
@@ -831,8 +951,8 @@ function holdFloor(floors: Map<string, SharingFloor>, key: string, floor: Sharin
 }
 
 /** The floors with each row at what it counts as; one read no more counts as it stood. */
-function countedFloors(floorRows: readonly FloorRow[], { rows }: SeriesSharing): DayFloors {
-  const levels = new Map(rows.map(({ eventId, level }) => [eventId, level]))
+function countedFloors(floorRows: readonly FloorRow[], sharing?: SeriesSharing): DayFloors {
+  const levels = new Map(sharing?.rows.map(({ eventId, level }) => [eventId, level]))
   const stored = new Map<string, SharingFloor>()
   const newZone = new Map<string, SharingFloor>()
   for (const { eventId, floor, storedKey, newZoneKey } of floorRows) {
@@ -907,13 +1027,37 @@ function heldToChoices(
 }
 
 /**
+ * The links that hold the place of a removed row the sweep would write looser:
+ * at its series' own sharing under the choices for that session, which it reads
+ * itself. One for each id, as two rows can have one place under the new rule.
+ */
+function heldLinks(
+  { series, floorRows = [] }: SeriesGeneration,
+  sharing: ReadonlyMap<string, SeriesSharing>,
+): LinkWrite[] {
+  const choices = sharing.get(series.id)?.choices ?? []
+  const { visibility, locationVisible, descriptionVisible, details } = series
+  const parts = { visibility, locationVisible, descriptionVisible, details }
+  const links = new Map<string, LinkWrite>()
+  for (const { floor, late } of floorRows) {
+    if (!late) continue
+    const rows = [{ ...parts, startAt: late.at }]
+    const [swept] = applyChoices({ rule: series, choices, rows }).rows
+    if (isUnder(floor, levelOf(swept!))) links.set(late.link.googleEventId, late.link)
+  }
+  return [...links.values()]
+}
+
+/**
  * The plan with each series' generated rows appended, held to the `sharing`
  * chosen for its sessions, and its mark stored.
+ * The rows of its `refills` come as they are: their series keep their marks.
  */
 export function withGenerations(
   plan: SyncPlan,
   results: ReadonlyMap<string, GenerationPlan>,
   sharing: ReadonlyMap<string, SeriesSharing> = new Map(),
+  refilled: readonly EventInsert[] = [],
 ): SyncPlan {
   const mark = (id: string): { generatedThrough?: Date } => {
     const result = results.get(id)
@@ -929,12 +1073,13 @@ export function withGenerations(
   const heldNearby = held.reduce((total, { nearby }) => total + nearby, 0)
   return {
     ...plan,
+    links: [...plan.links, ...plan.generations.flatMap((one) => heldLinks(one, sharing))],
     seriesInserts: plan.seriesInserts.map((row): PlannedSeries => ({ ...row, ...mark(row.id) })),
     seriesUpdates: plan.seriesUpdates.map((u): SyncPlan['seriesUpdates'][number] => ({
       ...u,
       fields: { ...u.fields, ...mark(u.id) },
     })),
-    eventInserts: [...plan.eventInserts, ...held.flatMap(({ rows }) => rows)],
+    eventInserts: [...plan.eventInserts, ...held.flatMap(({ rows }) => rows), ...refilled],
     settledChoices: held.flatMap(({ settled }) => settled),
     summary: { ...plan.summary, ...(heldNearby > 0 && { heldNearby }) },
   }
@@ -1153,6 +1298,118 @@ function isLive(link: LinkRow): boolean {
   )
 }
 
+/** A link the provider's own delete freed, not a deselect's donor (`DESELECTED_ETAG`). */
+function isReleased(link: LinkRow): boolean {
+  return link.state !== 'active' && !!link.releasedAt && link.etag !== DESELECTED_ETAG
+}
+
+/**
+ * The released links whose item a full read lists again (cybond-specs#62): it
+ * came back (an event moved to the past and back, an ended series extended),
+ * and a link no longer active is never written, so each is dropped and its item
+ * imported as new. A master brings its released children's links with it. A
+ * link the person's own delete suppressed is not released, and stays.
+ */
+export function revivedLinks(
+  items: readonly GoogleEvent[],
+  links: ReadonlyMap<string, LinkRow>,
+): Set<string> {
+  const revived = new Set<string>()
+  for (const item of normalise(items)) {
+    const link = links.get(item.id)
+    if (item.status !== 'cancelled' && link && isReleased(link)) revived.add(item.id)
+  }
+  for (const link of links.values()) {
+    if (link.recurringEventId !== null && revived.has(link.recurringEventId) && isReleased(link))
+      revived.add(link.googleEventId)
+  }
+  return revived
+}
+
+interface UndoneChild {
+  readonly link: LinkRow
+  /** Its master's stored link. */
+  readonly master: LinkRow
+  readonly restored: boolean
+}
+
+/** A slot an undone exception freed, and the floor of the row put back there. */
+interface FreedSlot {
+  readonly link: LinkRow
+  readonly floor: SharingFloor
+}
+
+/**
+ * Where the occurrence that stands at `originalStartAt` in `stored` stands once
+ * a run has changed its series to `next`: at its own instant, else on its own
+ * date, else at the nearest session beside it. Read as a sharing choice for it
+ * is (`mapChoices`), but of the sessions beside its date only one is its own.
+ */
+function placesUnder(
+  stored: PlannedSeries,
+  next: PlannedSeries,
+  originalStartAt: Date,
+  seriesSlot = BASE_SLOT,
+): readonly Date[] {
+  const place = {
+    id: stored.id,
+    visibility: null,
+    locationHidden: false,
+    descriptionHidden: false,
+    hiddenBlockIds: [],
+    originalStartAt,
+    timeZone: stored.timeZone ?? DEFAULT_TIME_ZONE,
+    seriesSlot,
+    onRule: false,
+    heldDates: [],
+  }
+  const startsOf = (onRule: boolean): Date[] =>
+    mapChoices(next, [{ ...place, onRule }])
+      .get(place.id)!
+      .map(({ startAt }) => startAt)
+  const own = startsOf(false)
+  if (own.length > 0) return own
+  const apart = (at: Date): number => Math.abs(at.getTime() - originalStartAt.getTime())
+  return startsOf(true)
+    .sort((a, b) => apart(a) - apart(b))
+    .slice(0, 1)
+}
+
+/**
+ * The exceptions a full read no longer lists under a master it does list
+ * (cybond-specs#62): the provider sends no cancellation for one, so an
+ * occurrence put back in its place, or a deleted one restored, just stops being
+ * listed. `restored` tells whether the occurrence is back at its slot. The list
+ * leaves out an exception that was and is before its window, so one from before
+ * it says something only by a row standing inside it, which the person has not
+ * edited: the move was undone or the occurrence deleted, and the row is stale
+ * either way. A day's margin covers an all-day date read in two zones.
+ */
+function undoneChildren(items: readonly Item[], state: SyncState): UndoneChild[] {
+  const listed = new Set(items.map((item) => item.id))
+  const masters = new Map(
+    items
+      .filter((item) => item.status !== 'cancelled' && isMaster(item))
+      .map((item) => [item.id, item]),
+  )
+  const edge = expansionWindow(state.now).from.getTime() + MS_PER_DAY
+  return [...state.links.values()].flatMap((link): UndoneChild[] => {
+    if (link.kind !== 'override' && link.kind !== 'cancelled') return []
+    if (!isLive(link) || listed.has(link.googleEventId)) return []
+    const item = masters.get(link.recurringEventId!)
+    const master = state.links.get(link.recurringEventId!)
+    if (!item || !master || !isLive(master)) return []
+    // A fallback master's expansion lists the occurrence and moves its row back.
+    if (master.kind === 'fallback' && link.kind === 'override') return []
+    // A changed master detaches from a fixed series, which stays whole.
+    if (master.etag !== item.etag && state.series.get(master.seriesId!)?.fixed) return []
+    if (link.originalStartAt!.getTime() >= edge) return [{ link, master, restored: true }]
+    const row = link.eventId === null ? undefined : state.events.get(link.eventId)
+    const stale = !row?.editedSinceSync && (row?.endAt?.getTime() ?? 0) >= edge
+    return stale ? [{ link, master, restored: false }] : []
+  })
+}
+
 /** An RDATE occurrence's link, which the import wrote itself (`RDATE_ETAG`). */
 function isRdateLink(link: LinkRow): boolean {
   return link.kind === 'override' && link.etag === RDATE_ETAG
@@ -1172,6 +1429,8 @@ function isKnownKind(kind: string): kind is GoogleLinkKind {
  * a new or changed master Cybond cannot repeat (the whole window), and an
  * unchanged one whose expansion falls behind the horizon (only the new days).
  * On a full list an unlisted master is not unchanged but gone, so it never slides.
+ * A provider read in full on every run (`fullReads`) lists every live master, and
+ * its etag need not change with one instance's: each is expanded whole, every run.
  */
 export function fallbackExpansions(
   items: readonly GoogleEvent[],
@@ -1179,6 +1438,7 @@ export function fallbackExpansions(
   timeZone: string,
   now: Date,
   fullList = false,
+  fullReads = false,
 ): FallbackExpansion[] {
   const { from, through } = expansionWindow(now)
   const out: FallbackExpansion[] = []
@@ -1188,7 +1448,7 @@ export function fallbackExpansions(
     listed.add(item.id)
     if (mapGoogleRecurrence(item, timeZone).kind !== 'unsupported') continue
     const link = links.get(item.id)
-    if (link && (!isLive(link) || link.etag === item.etag)) continue
+    if (link && (!isLive(link) || (link.etag === item.etag && !fullReads))) continue
     out.push({ masterId: item.id, from, through, full: true })
   }
   if (fullList) return out
@@ -1307,7 +1567,12 @@ type StoredState = Pick<SyncState, 'links' | 'events' | 'series'>
  * `instance` link at or after `from` (a fallback link stores no end, so its
  * instance links stand in for one). Children retire with their master.
  */
-function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean {
+function inListedWindow(
+  link: LinkRow,
+  state: StoredState,
+  from: Date,
+  countEdited = false,
+): boolean {
   const at = (date: Date | null | undefined): boolean =>
     date !== null && date !== undefined && date.getTime() >= from.getTime()
   switch (link.kind) {
@@ -1315,7 +1580,7 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
       // A row the person edited may have been moved away from Google's start,
       // which the link does not store, so its absence says nothing (#733).
       const target = state.events.get(link.eventId!)
-      return target?.editedSinceSync !== true && at(target?.startAt)
+      return (countEdited || target?.editedSinceSync !== true) && at(target?.startAt)
     }
     case 'series': {
       const series = state.series.get(link.seriesId!)
@@ -1329,6 +1594,26 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
     default:
       return false
   }
+}
+
+/**
+ * The live one-offs and masters a provider's full list leaves out though it
+ * should hold them (cybond-specs#62), for the caller to ask about by id: a list
+ * read while the calendar changes can miss an item, so its absence alone retires
+ * nothing. A row edited here is asked about too, as the answer, unlike an
+ * absence, does not depend on where the row stands.
+ */
+export function absentLinks(
+  items: readonly GoogleEvent[],
+  state: StoredState,
+  now: Date,
+): LinkRow[] {
+  const { from } = expansionWindow(now)
+  const listed = new Set(items.map((item) => item.id))
+  return [...state.links.values()].filter(
+    (link) =>
+      !listed.has(link.googleEventId) && isLive(link) && inListedWindow(link, state, from, true),
+  )
 }
 
 /**
@@ -1351,6 +1636,17 @@ export function needsUidBackfill(state: StoredState, now: Date, backfilled?: boo
   return [...state.links.values()].some(
     (link) => !link.icalUid && isLive(link) && inListedWindow(link, state, from),
   )
+}
+
+/**
+ * Whether an empty full list would take events the calendar still holds away
+ * from the person (cybond-specs#62): some live link is one the list would have
+ * held. A provider that answers a broken read with an empty list looks the
+ * same as an emptied calendar, so the run asks again before it believes it.
+ */
+export function holdsListed(state: StoredState, now: Date): boolean {
+  const { from } = expansionWindow(now)
+  return [...state.links.values()].some((link) => isLive(link) && inListedWindow(link, state, from))
 }
 
 /**
@@ -1524,7 +1820,8 @@ export function planSync(input: SyncState): SyncPlan {
     timeZone,
     listedWhole(input),
   )
-  const state: SyncState = { ...input, links: merge.links }
+  const links = new Map(merge.links)
+  const state: SyncState = { ...input, links }
   const items = normalise(state.items)
   const plan: SyncPlan = {
     seriesInserts: [],
@@ -1536,6 +1833,8 @@ export function planSync(input: SyncState): SyncPlan {
     eventUpdates: [],
     links: [],
     linkDeletes: [],
+    linkDrops: [...(input.fullReads?.revived ?? [])],
+    refills: [],
     uidFills: [],
     adoptions: [],
     instanceRetags: [],
@@ -2157,6 +2456,16 @@ export function planSync(input: SyncState): SyncPlan {
   /** The series this run rewrites from Google: `state.series` still holds their old rule. */
   const rewrittenSeries = new Set<string>()
 
+  /** Whether a changed master rewrites its series, a donor's only when its schedule changed (#909). */
+  const rewrites = (link: LinkRow, series: SeriesRow, item: Item, mapped: MappedGoogleSeries) =>
+    !merge.donated.has(link.googleEventId) ||
+    !importedAs(
+      series,
+      { ...seriesFields(item, mapped), ...googlePrivacy(item) },
+      link.exdates,
+      mapped.exdates.map((d) => d.toISOString()),
+    )
+
   /**
    * Rewrites a linked series from its master: clears its upcoming loose
    * occurrences, rebuilds it and takes Google's text, or detaches the link of
@@ -2175,8 +2484,7 @@ export function planSync(input: SyncState): SyncPlan {
     }
     const fields = { ...seriesFields(item, mapped), ...googlePrivacy(item) }
     const exdates = mapped.exdates.map((d) => d.toISOString())
-    const donated = merge.donated.has(link.googleEventId)
-    const rewritten = !donated || !importedAs(current, fields, link.exdates, exdates)
+    const rewritten = rewrites(link, current, item, mapped)
     if (rewritten) {
       rewrittenSeries.add(current.id)
       clearSeries(current.id)
@@ -2432,12 +2740,44 @@ export function planSync(input: SyncState): SyncPlan {
     }
   }
 
+  // Before the masters, so a series rewritten below fills the freed slots itself.
+  // A row that must stay (fixed, completed, checked in or begun) stands for its
+  // occurrence: its link is detached and goes on holding the slot.
+  const unfilled: FreedSlot[] = []
+  /**
+   * The level the exception's own row stood at, which its series' row must not
+   * loosen. An occurrence with no row, as a deleted one has none, comes back
+   * private: its link does not tell what level it had.
+   */
+  const removedFloor = (link: LinkRow): SharingFloor => {
+    const row = link.eventId === null ? undefined : state.occurrences?.get(link.eventId)
+    return (row && floorOf(row)) ?? HIDDEN_FLOOR
+  }
+  /** Whether a link has `id` once the freed slots are filled, one that goes on holding its slot too. */
+  const standsAfterFill = (id: string): boolean =>
+    written.has(id) ||
+    (!plan.linkDrops.includes(id) &&
+      (links.has(id) || unfilled.some(({ link }) => link.googleEventId === id)))
+  const undone = state.fullReads ? undoneChildren(items, state) : []
+  for (const { link, restored } of undone) {
+    if (!removeEvent(link.eventId)) {
+      write(linkWrite(link, { state: 'detached' }))
+      continue
+    }
+    links.delete(link.googleEventId)
+    if (restored) unfilled.push({ link, floor: removedFloor(link) })
+    else plan.linkDrops.push(link.googleEventId)
+  }
+
   // Masters first, so their children find the link this run writes.
   const masters = items.filter((i) => !i.recurringEventId)
   const children = items.filter((i) => i.recurringEventId)
   for (const item of masters) applyItem(item)
   for (const item of children) applyItem(item)
 
+  // A full read has no cancellation for an override kept since its master fell
+  // back, so its instances tell when one is gone, as they do an `instance` link's.
+  const expandedKinds: GoogleLinkKind[] = state.fullReads ? ['instance', 'override'] : ['instance']
   /**
    * Google's private flag on a master this run writes as an active series
    * (rebuilt, new, or a donor moved whole) reaches each row its override links
@@ -2487,7 +2827,10 @@ export function planSync(input: SyncState): SyncPlan {
     for (const instance of normalise(expansion.instances)) {
       seen.add(instance.id)
       if (written.has(instance.id)) continue
-      const link = state.links.get(instance.id)
+      const stored = state.links.get(instance.id)
+      const back = state.fullReads !== undefined && stored !== undefined && isReleased(stored)
+      if (back) plan.linkDrops.push(instance.id)
+      const link = back ? undefined : stored
       if (link && (!isLive(link) || link.etag === instance.etag)) continue
       applyInstance(
         instance,
@@ -2497,7 +2840,7 @@ export function planSync(input: SyncState): SyncPlan {
       )
     }
     if (!expansion.full) continue
-    retireChildren(expansion.masterId, ['instance'], true, (link) => {
+    retireChildren(expansion.masterId, expandedKinds, true, (link) => {
       const at = link.originalStartAt?.getTime() ?? Number.NaN
       return (
         seen.has(link.googleEventId) ||
@@ -2510,7 +2853,9 @@ export function planSync(input: SyncState): SyncPlan {
   // A full list (the first, or the one 410 resync) holds every live item in its
   // window: a live link missing from it was deleted on Google's side while the
   // token was expired, and retires exactly as a cancelled item does.
-  if (state.fullList) {
+  // Not for a provider read in full every run: its list can miss an item, so the
+  // caller asks for each missing one and lists a gone one as cancelled.
+  if (state.fullList && !state.fullReads) {
     const listed = new Set(items.map((item) => item.id))
     const { from } = expansionWindow(now)
     for (const link of state.links.values()) {
@@ -2582,17 +2927,43 @@ export function planSync(input: SyncState): SyncPlan {
     | 'floors'
     | 'storedTimeZone'
     | 'newZoneFloors'
+    | 'freedFloors'
     | 'floorRows'
     | 'newZoneKeptDays'
     | 'newZoneKeptSlots'
     | 'offRuleKept'
   > => {
     // A rebuild is always of a stored series (`updateSeries`); a null zone there is UTC.
-    const storedTimeZone = state.series.get(series.id)!.timeZone
+    const stored = state.series.get(series.id)!
+    const storedTimeZone = stored.timeZone
+    const since = state.fullReads?.since
+    const choicesStored = since !== undefined && stored.createdAt >= since
     const floors = new Map<string, SharingFloor>()
     const newZoneFloors = new Map<string, SharingFloor>()
     const floorRows: FloorRow[] = []
     const slotOf = (row: TargetEvent): number => row.seriesSlot ?? BASE_SLOT
+    const kept = clearKeptRows(series.id)
+    const rebuild = generations.find((one) => one.series.id === series.id)
+    /** Where the run removes `row` and writes none for it (`FloorRow.late`), and the link for that. */
+    const lateRowOf = (row: TargetEvent, place: Date | undefined): LateRow | undefined => {
+      if (kept.includes(row) || !isLate(series, rebuild, place)) return
+      // A rebuilt series always has its master's link, which this run wrote or read.
+      const master = [...written.values(), ...state.links.values()].find(
+        (link) => link.kind === 'series' && link.seriesId === series.id,
+      )!
+      const masterId = master.googleEventId
+      const slot = place ? providerSlotOn(series, place) : providerSlotOn(stored, row.startAt!)
+      if (listedSlots(masterId).has(slot.getTime())) return
+      const id = instanceIdOf(masterId, slot)
+      if (standsAfterFill(id)) return
+      const link = fresh(id, 'cancelled', HELD_ETAG, {
+        seriesId: series.id,
+        recurringEventId: masterId,
+        originalStartAt: slot,
+        icalUid: master.icalUid ?? null,
+      })
+      return { at: place ?? row.startAt!, link }
+    }
     for (const row of state.events.values()) {
       if (row.seriesId !== series.id || rowLinks.has(row.id) || row.startAt === null) continue
       const at = row.startAt.getTime()
@@ -2603,9 +2974,13 @@ export function planSync(input: SyncState): SyncPlan {
       const newZoneKey = dayTimeKey(dayOf(series.timeZone, at), slotOf(row))
       holdFloor(floors, storedKey, floor)
       holdFloor(newZoneFloors, newZoneKey, floor)
-      floorRows.push({ eventId: row.id, floor, storedKey, newZoneKey })
+      const places = choicesStored ? placesUnder(stored, series, row.startAt, slotOf(row)) : []
+      const own = choicesStored && {
+        places: places.map((one) => one.getTime()),
+        late: lateRowOf(row, places.at(-1)),
+      }
+      floorRows.push({ eventId: row.id, floor, storedKey, newZoneKey, ...own })
     }
-    const kept = clearKeptRows(series.id)
     const held = (row: TargetEvent): KeptSlotStart => ({
       startAt: row.startAt!,
       slot: slotOf(row),
@@ -2615,6 +2990,7 @@ export function planSync(input: SyncState): SyncPlan {
       floors,
       storedTimeZone,
       newZoneFloors,
+      freedFloors: freedFloors.get(series.id),
       floorRows,
       newZoneKeptDays: localDayKeys(series.timeZone, allDay),
       newZoneKeptSlots: kept.filter((row) => !row.allDay).map(held),
@@ -2623,6 +2999,92 @@ export function planSync(input: SyncState): SyncPlan {
         .map(held),
     }
   }
+
+  /** By rebuilt series, `freedFloors`. */
+  const freedFloors = new Map<string, Map<number, SharingFloor>>()
+  /**
+   * Puts back the occurrence of a slot an undone exception freed, in a series
+   * this run does not rebuild: upcoming, and with no row of the series on it.
+   */
+  const refill = (series: SeriesRow, starts: readonly Date[], floor: SharingFloor): void => {
+    if (starts.some((at) => at.getTime() <= now.getTime())) return
+    const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
+    const standing = [...state.events.values()]
+      .filter((row) => row.seriesId === series.id && !plan.eventDeletes.includes(row.id))
+      .map((row) => moved.get(row.id) ?? row.startAt)
+    const added = plan.eventInserts.filter((row) => row.seriesId === series.id)
+    const taken = new Set(
+      [...standing, ...added.map((row) => row.startAt)].map((at) => at?.getTime()),
+    )
+    if (starts.some((at) => taken.has(at.getTime()))) return
+    // Two links can have held one slot, as a retimed exception gets a new id.
+    const same = plan.refills.findIndex(
+      (one) => one.series.id === series.id && one.starts[0]!.getTime() === starts[0]!.getTime(),
+    )
+    const prior = same === -1 ? undefined : plan.refills.splice(same, 1)[0]!.floor
+    plan.refills.push({ series, starts, floor: prior ? stricterFloor(prior, floor) : floor })
+  }
+  /** Whether this run leaves the occurrence at `place` for the sweep, past what it generates. */
+  const isLate = (
+    series: PlannedSeries,
+    rebuild: Pick<SeriesGeneration, 'window'> | undefined,
+    place: Date | undefined,
+  ): boolean => {
+    // A generation stops short of its window's end, and none goes past the series'.
+    const generated = rebuild
+      ? rebuild.window.to.getTime() - 1
+      : (series.generatedThrough?.getTime() ?? 0)
+    const through = Math.min(generated, series.until?.getTime() ?? generated)
+    return !place || place.getTime() > through
+  }
+  /**
+   * Fills each freed slot once every item has been applied, on its series as
+   * this run leaves it: by the series' own rebuild, or as a refill. Past the
+   * part generated by then no row may stand, as the sweep that gets there would
+   * make a second one, and the sweep would fill that slot at the series' level.
+   * So the link goes on holding the slot, at the time the provider's rule has
+   * that day: the sweep passes it (skip-slots.ts), and a later run finds it
+   * undone again and fills it. So does the link of a slot with no session near it.
+   */
+  const fill = ({ link, floor }: FreedSlot): void => {
+    const slot = link.originalStartAt!
+    const masterId = link.recurringEventId!
+    const drop = (): void => void plan.linkDrops.push(link.googleEventId)
+    const master = current(masterId)
+    const stored = master?.kind === 'series' ? state.series.get(master.seriesId!) : undefined
+    if (!stored || master!.state !== 'active') return drop()
+    const rebuild = generations.find((one) => one.rebuild && one.series.id === stored.id)
+    const series = rebuild?.series ?? stored
+    const places = placesUnder(stored, series, seriesOccurrenceStarts(stored, slot).at(-1)!)
+    const place = places.at(-1)
+    const own = rebuild && place ? providerSlotOn(series, place) : slot
+    // Another exception this run lists there holds the slot.
+    if (listedSlots(masterId).has(own.getTime())) return drop()
+    const late = isLate(series, rebuild, place)
+    if (late && own.getTime() > now.getTime()) {
+      const isSame = own.getTime() === slot.getTime()
+      if (link.etag === HELD_ETAG && isSame) return
+      // A slot that moved with the rule takes the id its new time has, as a later
+      // exception of another occurrence can have the old one.
+      const googleEventId = isSame ? link.googleEventId : instanceIdOf(masterId, own)
+      if (googleEventId !== link.googleEventId) drop()
+      const held = { googleEventId, kind: 'cancelled', state: 'active', eventId: null } as const
+      write(linkWrite(link, { ...held, seriesId: stored.id, originalStartAt: own }, HELD_ETAG))
+      return
+    }
+    drop()
+    if (late) return
+    if (!rebuild) refill(stored, seriesOccurrenceStarts(stored, slot), floor)
+    else {
+      const floors = freedFloors.get(stored.id) ?? new Map<number, SharingFloor>()
+      for (const at of places) {
+        const prior = floors.get(at.getTime())
+        floors.set(at.getTime(), prior ? stricterFloor(prior, floor) : floor)
+      }
+      freedFloors.set(stored.id, floors)
+    }
+  }
+  for (const slot of unfilled) fill(slot)
 
   const kept = keptStarts()
   plan.links.push(...written.values())

@@ -14,9 +14,11 @@ import {
   type GoogleImportRefusal,
   type ImportCalendarView,
 } from '@/lib/google-import'
+import { PROVIDER_NAMES, type CalendarProvider } from '@/lib/calendar-provider'
 import { connectGoogleCalendarImport } from '@/server/actions/google-calendar'
 import {
   refreshGoogleImportCalendars,
+  refreshOutlookImportCalendars,
   restoreGoogleImport,
   setGoogleImportCalendarSelected,
   syncGoogleImportNow,
@@ -24,13 +26,24 @@ import {
 import { SettingsSection } from './settings-section'
 import { noticeActionError } from '@/lib/action-error-notice'
 
-// Settings → Import from Google Calendar (cybond-specs#44 slice 3b). Shown
-// only while Google Calendar is connected. Every control saves on its own,
+// Settings → Import from Google Calendar (cybond-specs#44 slice 3b), and the same
+// section for Outlook (cybond-specs#62). Each is shown only while its provider's
+// calendar is connected. Every control saves on its own,
 // outside the sticky Save, and refreshes the page after. The actions' own
 // `error` strings are fixed copy; a thrown failure reads as GENERIC_ERROR.
 
-const SECTION_ID = 'google-import'
-const RETURN_TO = `/settings#${SECTION_ID}`
+const SECTION_IDS: Readonly<Record<CalendarProvider, string>> = {
+  google: 'google-import',
+  outlook: 'outlook-import',
+}
+const REFRESH_ACTIONS: Readonly<
+  Record<CalendarProvider, () => ReturnType<typeof refreshGoogleImportCalendars>>
+> = {
+  google: refreshGoogleImportCalendars,
+  outlook: refreshOutlookImportCalendars,
+}
+/** Only Google asks for its import permission after the connection. */
+const RETURN_TO = `/settings#${SECTION_IDS.google}`
 const GENERIC_ERROR = 'Something went wrong. Try again.'
 const FREE_BUSY_NOTE = "Shows only free and busy times, so its events can't be imported."
 /** A calendar the person only reads (subscribed, holidays, someone else's): pickable, not advised. */
@@ -40,7 +53,8 @@ const FAILED_NOTE = 'The last sync failed. Try Sync now.'
 const TIMED_OUT_NOTE = 'The last sync ran out of time and saved nothing. Try Sync now.'
 
 interface GoogleImportSectionProps {
-  /** The Google grant holds both import read scopes. */
+  readonly provider?: CalendarProvider
+  /** The grant holds what the import reads with (Outlook's always does). */
   readonly importAllowed: boolean
   readonly calendars: readonly ImportCalendarView[]
   /** The viewer's IANA zone, for the last sync time. */
@@ -98,6 +112,7 @@ function calendarNote(calendar: ImportCalendarView, clock: Clock): string {
 }
 
 export function GoogleImportSection({
+  provider = 'google',
   importAllowed,
   calendars,
   timeZone,
@@ -107,6 +122,7 @@ export function GoogleImportSection({
   const [isPending, startTransition] = useTransition()
   const [message, setMessage] = useState('')
   const clock: Clock = { timeZone, use24h }
+  const name = PROVIDER_NAMES[provider]
 
   /**
    * Runs one action, shows what it says, and refreshes the page either way.
@@ -147,16 +163,16 @@ export function GoogleImportSection({
 
   function refreshList(): void {
     run(
-      refreshGoogleImportCalendars,
+      REFRESH_ACTIONS[provider],
       ({ calendars }) => `Found ${plural(calendars, 'calendar', 'calendars')}.`,
     )
   }
 
   return (
     <SettingsSection
-      id={SECTION_ID}
-      title="Import from Google Calendar"
-      description="Events from the calendars you pick appear in Cybond and follow their changes in Google."
+      id={SECTION_IDS[provider]}
+      title={`Import from ${name} Calendar`}
+      description={`Events from the calendars you pick appear in Cybond and follow their changes in ${name}.`}
     >
       {!importAllowed ? (
         <Row
@@ -171,7 +187,7 @@ export function GoogleImportSection({
       ) : calendars.length === 0 ? (
         <Row
           label="Your calendars"
-          description="Load the list of your Google calendars to pick what to import."
+          description={`Load the list of your ${name} calendars to pick what to import.`}
           trailing={
             <Button onClick={refreshList} disabled={isPending}>
               Load calendars
@@ -180,7 +196,7 @@ export function GoogleImportSection({
         />
       ) : (
         <>
-          <ul aria-label="Google calendars" className="divide-border divide-y">
+          <ul aria-label={`${name} calendars`} className="divide-border divide-y">
             {calendars.map((calendar) => (
               <CalendarRow
                 key={calendar.calendarId}

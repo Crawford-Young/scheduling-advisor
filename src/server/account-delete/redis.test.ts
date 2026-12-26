@@ -44,7 +44,11 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn() } }))
 
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
-import { googleDisconnectRatelimit, googleSyncNowRatelimit } from '@/lib/redis'
+import {
+  googleDisconnectRatelimit,
+  googleSyncNowRatelimit,
+  outlookDisconnectRatelimit,
+} from '@/lib/redis'
 import { limitAuthorize } from '@/server/oauth/authorize-seams'
 import { mcpReadLimit, mcpTokenLimit, mcpWriteLimit } from '@/server/oauth/limits'
 import { REDIS_CLEANUP_TIMEOUT_MS, clearAccountRedis } from './redis'
@@ -98,6 +102,7 @@ describe('clearing an account from Redis', () => {
         `ratelimit:promo-redeem promo-redeem:${USER}`,
         `ratelimit:google-sync-now ${USER}`,
         `ratelimit:google-disconnect ${USER}`,
+        `ratelimit:outlook-disconnect ${USER}`,
         `ratelimit:oauth-authorize oauth-az:u:${USER}`,
         `ratelimit:mcp-read mcp:u:${USER}`,
         `ratelimit:mcp-write mcp-w:u:${USER}`,
@@ -112,6 +117,7 @@ describe('clearing an account from Redis', () => {
       checkRateLimit(USER),
       checkRateLimit(USER, { limiter: googleSyncNowRatelimit }),
       checkRateLimit(USER, { limiter: googleDisconnectRatelimit }),
+      checkRateLimit(USER, { limiter: outlookDisconnectRatelimit }),
       limitAuthorize(USER),
       mcpReadLimit(USER),
       mcpWriteLimit(USER),
@@ -150,7 +156,7 @@ describe('clearing an account from Redis', () => {
     store.reset.mockRejectedValueOnce(upstashDown())
     store.eval.mockRejectedValueOnce(upstashDown())
     await expect(clearAccountRedis(USER, [])).resolves.toBeUndefined()
-    expect(store.reset).toHaveBeenCalledTimes(8)
+    expect(store.reset).toHaveBeenCalledTimes(9)
     expect(vi.mocked(logger.warn).mock.calls).toEqual([
       [
         {

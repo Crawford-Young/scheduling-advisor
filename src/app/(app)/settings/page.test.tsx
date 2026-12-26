@@ -48,6 +48,18 @@ vi.mock('@/server/queries/google-calendar-connection', () => ({
   getCalendarConnection: () => connectionMock(),
   hasGoogleImportScopes: (userId: string) => importScopesMock(userId),
 }))
+const outlookMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<string | null>>(async () => null),
+)
+vi.mock('@/server/queries/outlook-connection', () => ({
+  getOutlookConnection: (userId: string) => outlookMock(userId),
+}))
+const listOutlookMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
+)
+const hasSelectedOutlookMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<boolean>>(async () => false),
+)
 const listImportCalendarsMock = vi.hoisted(() =>
   vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
 )
@@ -55,11 +67,14 @@ const hasSelectedMock = vi.hoisted(() =>
   vi.fn<(userId: string) => Promise<boolean>>(async () => false),
 )
 vi.mock('@/server/google-import/manage', () => ({
-  listImportCalendars: (userId: string) => listImportCalendarsMock(userId),
-  hasSelectedImportCalendars: (userId: string) => hasSelectedMock(userId),
+  listImportCalendars: (userId: string, provider: string) =>
+    provider === 'outlook' ? listOutlookMock(userId) : listImportCalendarsMock(userId),
+  hasSelectedImportCalendars: (userId: string, provider: string) =>
+    provider === 'outlook' ? hasSelectedOutlookMock(userId) : hasSelectedMock(userId),
 }))
 vi.mock('@/server/actions/google-import', () => ({
   refreshGoogleImportCalendars: vi.fn(),
+  refreshOutlookImportCalendars: vi.fn(),
   setGoogleImportCalendarSelected: vi.fn(),
   syncGoogleImportNow: vi.fn(),
   restoreGoogleImport: vi.fn(),
@@ -75,6 +90,10 @@ vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendar: vi.fn(),
   connectGoogleCalendarImport: vi.fn(),
   disconnectGoogleCalendar: vi.fn(),
+}))
+vi.mock('@/server/actions/outlook-calendar', () => ({
+  connectOutlookCalendar: vi.fn(),
+  disconnectOutlookCalendar: vi.fn(),
 }))
 const listConnectionsMock = vi.hoisted(() =>
   vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
@@ -167,6 +186,75 @@ describe('SettingsPage', () => {
       expect(
         await screen.findByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
       ).toBeInTheDocument()
+    })
+  })
+
+  // cybond-specs#62: null while Outlook is not offered, and then named nowhere.
+  describe('Outlook Calendar', () => {
+    const WORK = {
+      calendarId: 'outlook:work',
+      summary: 'Work',
+      accessRole: 'owner',
+      isPrimary: true,
+      selected: true,
+      lastSyncedAt: null,
+      lastError: null,
+      lastSummary: null,
+    }
+    const IMPORT = { name: 'Import from Outlook Calendar' }
+
+    beforeEach(() => {
+      outlookMock.mockClear()
+      listOutlookMock.mockClear()
+      hasSelectedOutlookMock.mockClear()
+    })
+
+    it('is nowhere on the page, and nothing of it is read, while it is not offered', async () => {
+      await renderPage({}, { connect: 'outlook-cancelled' })
+      expect(outlookMock).toHaveBeenCalledExactlyOnceWith('user-1')
+      expect(document.body.textContent).not.toMatch(/outlook|microsoft/i)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(listOutlookMock).not.toHaveBeenCalled()
+      expect(hasSelectedOutlookMock).not.toHaveBeenCalled()
+    })
+
+    it('has a row but no picker until it is connected', async () => {
+      outlookMock.mockResolvedValueOnce('not_connected')
+      await renderPage()
+      expect(
+        screen.getByText(/^Not connected\. Import events from the Outlook/),
+      ).toBeInTheDocument()
+      expect(screen.queryByRole('region', IMPORT)).not.toBeInTheDocument()
+      expect(listOutlookMock).not.toHaveBeenCalled()
+      expect(hasSelectedOutlookMock).toHaveBeenCalledExactlyOnceWith('user-1')
+    })
+
+    it('offers to stop an import that outlived its connection', async () => {
+      outlookMock.mockResolvedValueOnce('not_connected')
+      hasSelectedOutlookMock.mockResolvedValueOnce(true)
+      await renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Stop the import' }))
+      expect(
+        await screen.findByRole('alertdialog', { name: 'Stop the Outlook Calendar import?' }),
+      ).toBeInTheDocument()
+    })
+
+    it('says why a connect to it did not work', async () => {
+      outlookMock.mockResolvedValueOnce('not_connected')
+      await renderPage({}, { connect: 'outlook-cancelled' })
+      expect(screen.getByRole('alert')).toHaveTextContent('You cancelled at Microsoft')
+    })
+
+    it("lists the session user's Outlook calendars, with no permission left to allow", async () => {
+      outlookMock.mockResolvedValueOnce('connected')
+      listOutlookMock.mockResolvedValueOnce([WORK])
+      await renderPage()
+      const section = screen.getByRole('region', IMPORT)
+      expect(within(section).getByRole('checkbox', { name: 'Work' })).toBeChecked()
+      expect(within(section).queryByRole('button', { name: 'Allow import' })).toBeNull()
+      expect(listOutlookMock).toHaveBeenCalledExactlyOnceWith('user-1')
+      // The body: axe given the whole document rewrites it, and this page would never unmount.
+      expect(await axe(document.body)).toHaveNoViolations()
     })
   })
 
@@ -395,6 +483,26 @@ describe('SettingsPage', () => {
       await renderPage()
       const text = (await openDeleteDialog()).textContent!
       expect(text.includes('Events in your Google Calendar stay there.')).toBe(says)
+    },
+  )
+
+  it.each([
+    ['connected', false, true],
+    ['reconnect_needed', true, true],
+    ['reconnect_needed', false, false],
+    ['not_connected', true, true],
+    ['not_connected', false, false],
+    // Not offered.
+    [null, false, false],
+  ])(
+    'says that Outlook events stay: %s, still importing %s -> %s',
+    async (status, stillImporting, says) => {
+      outlookMock.mockResolvedValueOnce(status)
+      if (stillImporting) hasSelectedOutlookMock.mockResolvedValueOnce(true)
+      await renderPage()
+      const text = (await openDeleteDialog()).textContent!
+      expect(text.includes('Events in your Outlook Calendar stay there.')).toBe(says)
+      expect(text).not.toContain('Google Calendar stay')
     },
   )
 

@@ -31,8 +31,14 @@ const read = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
-vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
+vi.mock('@/server/generation', () => ({ occurrenceAt: vi.fn(), planSeriesGeneration: vi.fn() }))
+vi.mock('@/server/google-import/reader', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/google-import/reader')>()
+  return { ...actual, readerFor: vi.fn(actual.readerFor) }
+})
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+vi.mock('@/server/outlook/access', () => ({ outlookAccess: vi.fn() }))
+vi.mock('@/server/outlook/reader', () => ({ outlookReader: vi.fn() }))
 vi.mock('@/server/sharing-choice-rows', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/server/sharing-choice-rows')>()
   return {
@@ -66,6 +72,7 @@ vi.mock('@/db', async () => {
 import { getTableColumns } from 'drizzle-orm'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { eventSeries } from '@/db/schema'
+import { storedCalendarId } from '@/lib/calendar-provider'
 import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
@@ -74,8 +81,10 @@ import {
 } from '@/lib/google-import'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { logger } from '@/lib/logger'
-import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
+import { occurrenceAt, planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
+import { readerFor } from '@/server/google-import/reader'
+import { outlookReader } from '@/server/outlook/reader'
 import {
   sharingChoicesOf,
   storedSessionsOf,
@@ -181,10 +190,16 @@ interface Claimed {
   readonly adoptCursorLinkId: string | null
   /** The stored last summary, as the driver answers jsonb; its `mapperVersion` (#756). */
   readonly lastSummary: GoogleImportSummary | null
+  /** What the run before failed with; null when it did not. */
+  readonly lastError?: string | null
+  /** When the calendar was added. */
+  readonly createdAt?: string
 }
 
 /** A colour a refresh already stored: no run reads calendarList for it. */
 const STORED_COLOR = '#4986e7'
+/** When a scenario's calendar was added, unless it says otherwise. */
+const ADDED_AT = '2026-01-01 00:00:00+00'
 const FIRST_RUN: Claimed = {
   syncToken: null,
   firstSyncedAt: null,
@@ -315,6 +330,8 @@ function play(scenario: Scenario): void {
               claimed.adoptCursorReleasedAt,
               claimed.adoptCursorLinkId,
               claimed.lastSummary,
+              claimed.lastError ?? null,
+              claimed.createdAt ?? ADDED_AT,
             ],
           ]
         : []
@@ -422,7 +439,7 @@ describe('the lease', () => {
         ' or "google_import_calendars"."sync_locked_until" < now()))' +
         ' returning "sync_locked_until", "sync_token", "first_synced_at", "time_zone",' +
         ' "background_color", "adopt_cursor_released_at", "adopt_cursor_link_id",' +
-        ' "last_summary"',
+        ' "last_summary", "last_error", "created_at"',
     ])
     expect(proxy.calls[0]!.params).toEqual([USER, CAL, true])
     expect(read.listGoogleEvents).not.toHaveBeenCalled()
@@ -991,6 +1008,96 @@ describe('the 410 resync', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(vi.mocked(planSync).mock.calls.map(([state]) => state.fullList)).toEqual([true, false])
+  })
+})
+
+describe('an empty full list from Outlook (cybond-specs#62)', () => {
+  const EMPTY = 'list:EmptyList'
+  const OUTLOOK_CAL = storedCalendarId('outlook', 'work')
+  const FULL: Claimed = { ...LATER_RUN, syncToken: null }
+  /** A linked one-off starting at `start`, as the link read and the target read answer it. */
+  const standing = (start: string): Pick<Scenario, 'links' | 'targets'> => ({
+    links: [
+      [
+        'dentist',
+        'event',
+        'active',
+        EVENT,
+        null,
+        null,
+        null,
+        '"d"',
+        [],
+        null,
+        'dentist@google.com',
+      ],
+    ],
+    targets: [[EVENT, null, start, start, false, 'pending', false, false, ...SYNCED]],
+  })
+  const UPCOMING = standing('2026-01-07 20:30:00+00')
+
+  beforeEach(() => {
+    vi.mocked(outlookReader).mockReturnValue({
+      listCalendars: async () => [],
+      listEvents: async () => ({ kind: 'events', events: [], nextSyncToken: null }),
+      listEventsByUid: async () => [],
+      getEvent: async () => null,
+      listInstances: async () => [],
+      confirmAbsent: async ({ held }) => held.map(({ id }) => ({ id, status: 'cancelled' })),
+    })
+  })
+  // clearAllMocks keeps an answer, so this one would reach the tests below.
+  afterEach(() => {
+    vi.mocked(outlookReader).mockReset()
+  })
+
+  it('is an error the first time while imported events stand, and writes nothing', async () => {
+    play({ claimed: FULL, ...UPCOMING })
+
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: EMPTY,
+    })
+    const [write] = callsMatching(/^update "google_import_calendars" set "last_error" = /)
+    expect(write!.params[0]).toBe(EMPTY)
+    expect(batchCalls()).toEqual([])
+  })
+
+  it('is believed when the run right after it finds the same', async () => {
+    play({ claimed: { ...FULL, lastError: EMPTY }, ...UPCOMING })
+
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { removed: 1 },
+    })
+  })
+
+  it('starts over after another failure in between', async () => {
+    play({ claimed: { ...FULL, lastError: 'list:GaxiosError' }, ...UPCOMING })
+
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: EMPTY,
+    })
+  })
+
+  it('is believed at once when no standing event would have been listed', async () => {
+    play({ claimed: FULL, ...standing('2025-11-01 20:30:00+00') })
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    play({ claimed: FULL })
+    expect(await syncGoogleCalendar(USER, OUTLOOK_CAL, NOW)).toMatchObject({ kind: 'synced' })
+  })
+
+  it('is believed at once from Google, as a full list or as one of changes', async () => {
+    play({ claimed: FULL, ...UPCOMING })
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { removed: 1 },
+    })
+
+    play(UPCOMING)
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
   })
 })
 
@@ -3306,6 +3413,8 @@ describe('the batch', () => {
         },
       ],
       linkDeletes: [],
+      linkDrops: [],
+      refills: [],
       uidFills: [{ googleEventId: 'gym', icalUid: 'gym@example.test' }],
       adoptions: [],
       instanceRetags: [],
@@ -4218,6 +4327,76 @@ describe('the batch', () => {
     expect(callsMatching(/"held_dates"/)).toEqual([])
   })
 
+  it.each([
+    ['one a choice holds counts for a new day', '2026-01-12T09:00:00.000Z', 'private'],
+    ['one no choice holds does not', '2026-01-19T09:00:00.000Z', 'public'],
+  ])('reads which stored sessions a choice holds: %s', async (_name, chosenAt, level) => {
+    const stood = new Date('2026-01-12T09:00:00.000Z')
+    const fresh = new Date('2026-02-02T09:00:00.000Z')
+    const choice: ReadSharingChoice = {
+      id: 'c1',
+      seriesId: SERIES,
+      version: '7',
+      originalStartAt: new Date(chosenAt),
+      timeZone: 'UTC',
+      seriesSlot: 0,
+      onRule: true,
+      visibility: 'private',
+      locationHidden: false,
+      descriptionHidden: false,
+      hiddenBlockIds: [],
+      heldDates: [],
+    }
+    const hidden = { visibility: 'private', locationVisible: false, descriptionVisible: false }
+    vi.mocked(sharingChoicesOf).mockResolvedValueOnce(new Map([[SERIES, [choice]]]))
+    vi.mocked(storedSessionsOf).mockResolvedValueOnce(
+      new Map([
+        [
+          SERIES,
+          [
+            {
+              eventId: EVENT,
+              originalStartAt: stood,
+              seriesSlot: 0,
+              level: { ...hidden, visibility: 'private' as const, sharedBlockIds: [] },
+            },
+          ],
+        ],
+      ]),
+    )
+    const plan = rebuilding()
+    const day = '2026-01-12'
+    const floorRow = {
+      eventId: EVENT,
+      floor: { ...hidden, visibility: 'private' as const, sharedBlockIds: new Set<string>() },
+      storedKey: day,
+      newZoneKey: day,
+      places: [stood.getTime()],
+    }
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      generations: [{ ...plan.generations[0]!, floorRows: [floorRow] }],
+    })
+    const row = {
+      userId: USER,
+      seriesId: SERIES,
+      seriesSlot: 0,
+      title: 'Fresh',
+      startAt: fresh,
+      endAt: fresh,
+      visibility: 'public' as const,
+      details: [],
+    }
+    vi.mocked(planSeriesGeneration).mockResolvedValueOnce({ rows: [row], generatedThrough: MARK })
+    play({ series: [seriesColumns({ startsAt: '2026-01-01 09:00:00+00', dayVariants: [] })] })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const inserts = batchCalls().filter((call) => call.sql.startsWith('insert into "events"'))
+    const written = inserts.find((call) => call.params.includes('Fresh'))!
+    expect(written.params).toContain(level)
+  })
+
   it('stores the dates a choice settled on in its own batch, before the commit point', async () => {
     const startAt = new Date('2026-01-12T09:00:00.000Z')
     const hidden: ReadSharingChoice = {
@@ -4676,5 +4855,254 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(logged()).toContain('"moved":1')
     expect(logged()).not.toContain('example.test')
     expect(logged()).not.toContain(CAL)
+  })
+})
+
+describe('a provider that lists in full on every run (cybond-specs#62)', () => {
+  const FULL: Claimed = { ...LATER_RUN, syncToken: null }
+  const RELEASED_AT = '2026-01-03 00:00:00+00'
+  const START = '2026-01-07 20:30:00+00'
+  const OTHER = oneOff(
+    'other',
+    { dateTime: '2026-01-08T20:30:00Z' },
+    { dateTime: '2026-01-08T21:30:00Z' },
+  )
+  const confirmAbsent = vi.fn()
+
+  /** The dentist's link, still followed or released by the provider's own delete. */
+  function dentistLink(releasedAt: string | null = null): unknown[] {
+    const held = releasedAt === null
+    return [
+      'dentist',
+      'event',
+      held ? 'active' : 'suppressed',
+      held ? EVENT : null,
+      null,
+      null,
+      null,
+      '"stored"',
+      [],
+      null,
+      'dentist@example.test',
+      releasedAt,
+    ]
+  }
+  const HELD: Pick<Scenario, 'claimed' | 'links' | 'targets'> = {
+    claimed: FULL,
+    links: [dentistLink()],
+    targets: [[EVENT, null, START, START, false, 'pending', false, false, ...SYNCED]],
+  }
+
+  function planned(): Parameters<typeof planSync>[0] {
+    return vi.mocked(planSync).mock.calls[0]![0]
+  }
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('@/server/google-import/reader')>(
+      '@/server/google-import/reader',
+    )
+    confirmAbsent.mockReset().mockResolvedValue([])
+    vi.mocked(readerFor).mockImplementation((userId, provider) => ({
+      ...actual.readerFor(userId, provider),
+      confirmAbsent,
+    }))
+    read.listGoogleEvents.mockResolvedValue(listed([OTHER]))
+  })
+
+  afterEach(() => {
+    // Back to the real reader (`vi.fn`'s own implementation).
+    vi.mocked(readerFor).mockReset()
+  })
+
+  it('asks about an item its list left out, and leaves alone one it has no answer for', async () => {
+    play(HELD)
+
+    const outcome = await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(confirmAbsent.mock.calls).toEqual([
+      [{ calendarId: CAL, now: NOW, held: [{ id: 'dentist', etag: '"stored"' }] }],
+    ])
+    expect(outcome).toMatchObject({ kind: 'synced', summary: { created: 1, removed: 0 } })
+    expect(planned().items.map((item) => item.id)).toEqual(['other'])
+    expect(planned().fullReads).toEqual({ revived: new Set(), since: new Date(ADDED_AT) })
+  })
+
+  it('retires the item the provider says is gone', async () => {
+    confirmAbsent.mockResolvedValue([{ id: 'dentist', status: 'cancelled' }])
+    play(HELD)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { created: 1, removed: 1 },
+    })
+    expect(logged()).toContain('"confirmed":1')
+  })
+
+  it('asks nothing when the list holds every live item', async () => {
+    read.listGoogleEvents.mockResolvedValue(listed([OTHER, DENTIST]))
+    play(HELD)
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(confirmAbsent).not.toHaveBeenCalled()
+  })
+
+  it('tells the plan when the calendar was added', async () => {
+    play({ ...HELD, claimed: { ...FULL, createdAt: '2026-01-02 00:00:00+00' } })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(planned().fullReads?.since).toEqual(new Date('2026-01-02T00:00:00.000Z'))
+  })
+
+  it('writes nothing when the provider cannot answer', async () => {
+    confirmAbsent.mockRejectedValue(failure('OutlookError'))
+    play(HELD)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'list:OutlookError',
+    })
+    expect(batchCalls()).toEqual([])
+  })
+
+  it('starts over with an item that is back after its delete, dropping the released link first', async () => {
+    read.listGoogleEvents.mockResolvedValue(listed([DENTIST]))
+    play({ claimed: FULL, links: [dentistLink(RELEASED_AT)] })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+      kind: 'synced',
+      summary: { created: 1 },
+    })
+
+    expect(planned().links.has('dentist')).toBe(false)
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const drop = statements.findIndex((sql) => sql.startsWith('delete from "google_event_links"'))
+    // Only a link still as the plan read it: an exception, or one the provider released.
+    expect(statements[drop]).toBe(
+      'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."calendar_id" = ?)' +
+        ' and "google_event_links"."google_event_id" in (?)' +
+        ' and (("google_event_links"."state" = ? and "google_event_links"."kind" in (?, ?))' +
+        ' or ("google_event_links"."state" <> ? and "google_event_links"."released_at" is not null' +
+        ' and "google_event_links"."etag" <> ?)))',
+    )
+    expect(batchCalls()[drop]!.params).toEqual([
+      USER,
+      CAL,
+      'dentist',
+      'active',
+      'override',
+      'cancelled',
+      'active',
+      DESELECTED_ETAG,
+    ])
+    const upsert = statements.findIndex((sql) => sql.startsWith('insert into "google_event_links"'))
+    expect(upsert).toBeGreaterThan(drop)
+  })
+
+  it('holds an occurrence put back with no row to replace to what is stored for its session', async () => {
+    const startAt = new Date('2026-01-08T14:00:00.000Z')
+    const series = {
+      id: SERIES,
+      title: 'Put back',
+      freq: 'weekly',
+      weekdays: [4],
+      startMinutes: 840,
+      durationMin: 30,
+      startsAt: new Date('2026-01-01T14:00:00.000Z'),
+      timeZone: 'UTC',
+      until: null,
+      dayVariants: [],
+      slots: [],
+    } as unknown as SyncPlan['refills'][number]['series']
+    const choice: ReadSharingChoice = {
+      id: 'c1',
+      seriesId: SERIES,
+      version: '7',
+      originalStartAt: startAt,
+      timeZone: 'UTC',
+      seriesSlot: 0,
+      onRule: true,
+      visibility: 'busy',
+      locationHidden: false,
+      descriptionHidden: false,
+      hiddenBlockIds: [],
+      heldDates: [],
+    }
+    vi.mocked(sharingChoicesOf).mockResolvedValueOnce(new Map([[SERIES, [choice]]]))
+    vi.mocked(occurrenceAt).mockReturnValueOnce([
+      {
+        userId: USER,
+        seriesId: SERIES,
+        title: 'Put back',
+        visibility: 'public',
+        startAt,
+        endAt: new Date('2026-01-08T14:30:00.000Z'),
+        details: [],
+      } as GenerationPlan['rows'][number],
+    ])
+    const floor = {
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: true,
+      sharedBlockIds: new Set<string>(),
+    } as const
+    const actual = await vi.importActual<typeof import('@/server/google-import/plan')>(
+      '@/server/google-import/plan',
+    )
+    vi.mocked(planSync).mockImplementationOnce((input) => ({
+      ...actual.planSync(input),
+      refills: [{ series, starts: [startAt], floor }],
+    }))
+    play({
+      claimed: FULL,
+      series: [seriesColumns({ startsAt: '2026-01-01 14:00:00+00', dayVariants: [] })],
+    })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const inserts = batchCalls().filter((call) => call.sql.startsWith('insert into "events"'))
+    const written = inserts.find((call) => call.params.includes('Put back'))!
+    expect(written.params).toContain('busy')
+    expect(written.params).not.toContain('public')
+  })
+
+  it.each([
+    ['at its series’ level when the row it replaces stood no lower', 'public'],
+    ['no looser than the row it replaces', 'busy'],
+  ] as const)('writes the occurrence an undone exception leaves free, %s', async (_name, level) => {
+    const floor = {
+      visibility: level,
+      locationVisible: false,
+      descriptionVisible: false,
+      sharedBlockIds: new Set<string>(),
+    }
+    const series = { id: SERIES } as SyncPlan['refills'][number]['series']
+    const starts = [new Date('2026-01-08T14:00:00.000Z')]
+    const row = {
+      userId: USER,
+      seriesId: SERIES,
+      title: 'Put back',
+      visibility: 'public',
+      startAt: starts[0]!,
+      endAt: new Date('2026-01-08T14:30:00.000Z'),
+    } as GenerationPlan['rows'][number]
+    vi.mocked(occurrenceAt).mockReturnValueOnce([row])
+    const actual = await vi.importActual<typeof import('@/server/google-import/plan')>(
+      '@/server/google-import/plan',
+    )
+    vi.mocked(planSync).mockImplementationOnce((input) => ({
+      ...actual.planSync(input),
+      refills: [{ series, starts, floor }],
+    }))
+    play({ claimed: FULL })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(vi.mocked(occurrenceAt).mock.calls).toEqual([[series, starts]])
+    const inserts = batchCalls().filter((call) => call.sql.startsWith('insert into "events"'))
+    const written = inserts.find((call) => call.params.includes('Put back'))!
+    expect(written.params).toContain(level)
   })
 })

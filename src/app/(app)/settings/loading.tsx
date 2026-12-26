@@ -4,7 +4,7 @@ import { Skeleton } from '@/lib/ui'
 // Mirrors the page: a title, then one flat group of 48px rows per section, in page
 // order: Profile, Calendar, Day overrides, My templates, Integrations, Connected apps,
 // Delete account.
-// (Import from Google Calendar joins only while connected, so it is left out.)
+// (A calendar's import joins only while it is connected, so both are left out.)
 const SECTION_ROWS = [7, 6, 1, 1, 3, 1, 1] as const
 
 export default function SettingsLoading(): React.JSX.Element {

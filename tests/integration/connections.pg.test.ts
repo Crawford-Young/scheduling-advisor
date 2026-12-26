@@ -25,6 +25,7 @@ import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import { deleteAccountRows } from '@/server/account-delete/rows'
 import {
   ConnectionStoreError,
+  deleteOutlookConnection,
   dropGoogleGrants,
   forgetGoogleConnection,
   getConnection,
@@ -32,11 +33,14 @@ import {
   isGoogleCalendarInUse,
   markGoogleAccountEnded,
   markReconnectNeeded,
+  markRefreshRefused,
   saveAccessToken,
   saveConnection,
+  saveRotatedTokens,
   type Connection,
   type NewConnection,
   type ReadConnection,
+  type RotatingRead,
 } from '@/server/connections/store'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { resetDatabase } from '../e2e/support/database'
@@ -630,6 +634,134 @@ describe('saveAccessToken', () => {
     await saveConnection(grant)
     await saveAccessToken(read, 'from the old grant', null)
     expect(decryptToken((await readConnections())[0]!.accessToken!)).toBe('access')
+  })
+})
+
+describe('a refresh token that is good once', () => {
+  const outlook = { ...grant, provider: 'outlook' } as const
+  const rotated = { accessToken: 'access 2', refreshToken: 'refresh 2', expiresAt: EXPIRY }
+
+  /** The grant as a run about to refresh it reads it. */
+  async function readOutlook(): Promise<RotatingRead> {
+    const connection = await getConnection(OWNER, 'outlook')
+    return { ...asRead(connection), id: connection!.id!, updatedAt: connection!.updatedAt! }
+  }
+
+  async function expectHeld(accessToken: string, refreshToken: string): Promise<void> {
+    const rows = await readConnections()
+    expect(rows).toMatchObject([{ status: 'active' }])
+    expect(decryptToken(rows[0]!.accessToken!)).toBe(accessToken)
+    expect(decryptToken(rows[0]!.refreshToken!)).toBe(refreshToken)
+  }
+
+  async function expectReconnect(): Promise<void> {
+    expect(await readConnections()).toMatchObject([
+      { status: 'reconnect_needed', accessToken: null, refreshToken: null, expiresAt: null },
+    ])
+  }
+
+  it('is replaced once: the grant it belonged to is then gone', async () => {
+    await saveConnection(outlook)
+    const read = await readOutlook()
+    expect(await saveRotatedTokens(read, rotated)).toBe(true)
+    expect(await saveRotatedTokens(read, { ...rotated, accessToken: 'late' })).toBe(false)
+    await expectHeld('access 2', 'refresh 2')
+  })
+
+  // Two runs refresh with the same token: one is answered, the other refused.
+  it('keeps the new tokens when the refusal is recorded after them', async () => {
+    await saveConnection(outlook)
+    const read = await readOutlook()
+    expect(await saveRotatedTokens(read, rotated)).toBe(true)
+    await markRefreshRefused(read)
+    await expectHeld('access 2', 'refresh 2')
+  })
+
+  it('keeps the new tokens when the refusal is recorded before them', async () => {
+    await saveConnection(outlook)
+    const read = await readOutlook()
+    await markRefreshRefused(read)
+    await expectReconnect()
+    expect(await saveRotatedTokens(read, rotated)).toBe(true)
+    await expectHeld('access 2', 'refresh 2')
+    // And a second refusal, of a third run.
+    await markRefreshRefused(read)
+    await expectHeld('access 2', 'refresh 2')
+  })
+
+  it('keeps the new tokens in either order after a rotation too', async () => {
+    await saveConnection(outlook)
+    await saveRotatedTokens(await readOutlook(), rotated)
+    const read = await readOutlook()
+    await markRefreshRefused(read)
+    expect(await saveRotatedTokens(read, { ...rotated, refreshToken: 'refresh 3' })).toBe(true)
+    await expectHeld('access 2', 'refresh 3')
+  })
+
+  it('asks for a reconnect, and keeps asking, when no run was answered', async () => {
+    await saveConnection(outlook)
+    const read = await readOutlook()
+    await markRefreshRefused(read)
+    await markRefreshRefused(read)
+    await expectReconnect()
+  })
+
+  describe('answered late, after the refusal was recorded', () => {
+    it('does not bring back a connection the person disconnected', async () => {
+      await saveConnection(outlook)
+      const read = await readOutlook()
+      await markRefreshRefused(read)
+      await deleteOutlookConnection(OWNER)
+      expect(await saveRotatedTokens(read, rotated)).toBe(false)
+      expect(await readConnections()).toEqual([])
+    })
+
+    it.each(['active', 'reconnect_needed'])(
+      'leaves another account connected since alone, while it is %s',
+      async (status) => {
+        await saveConnection(outlook)
+        const read = await readOutlook()
+        await markRefreshRefused(read)
+        await deleteOutlookConnection(OWNER)
+        await saveConnection({ ...outlook, providerAccountId: 'account-b' })
+        if (status === 'reconnect_needed') await markRefreshRefused(await readOutlook())
+        const before = await readConnections()
+        expect(before).toMatchObject([{ providerAccountId: 'account-b', status }])
+        expect(await saveRotatedTokens(read, rotated)).toBe(false)
+        expect(await readConnections()).toEqual(before)
+      },
+    )
+
+    it('leaves the tokens of a reconnect since alone', async () => {
+      await saveConnection(outlook)
+      const read = await readOutlook()
+      await markRefreshRefused(read)
+      await saveConnection({ ...outlook, accessToken: 'fresh', refreshToken: 'fresh refresh' })
+      expect(await saveRotatedTokens(read, rotated)).toBe(false)
+      await expectHeld('fresh', 'fresh refresh')
+    })
+
+    it('leaves a reconnect since alone once its own grant was refused', async () => {
+      await saveConnection(outlook)
+      const read = await readOutlook()
+      await markRefreshRefused(read)
+      await saveConnection({ ...outlook, refreshToken: 'fresh refresh' })
+      await markRefreshRefused(await readOutlook())
+      expect(await saveRotatedTokens(read, rotated)).toBe(false)
+      await expectReconnect()
+    })
+  })
+})
+
+describe('deleteOutlookConnection', () => {
+  it('forgets one person’s Outlook and leaves everything else', async () => {
+    await saveConnection(grant)
+    await saveConnection({ ...grant, provider: 'outlook' })
+    await saveConnection({ ...grant, provider: 'outlook', userId: OTHER })
+    await deleteOutlookConnection(OWNER)
+    expect(await getConnection(OWNER, 'outlook')).toBeNull()
+    expect(await getConnection(OWNER, 'google')).toMatchObject({ provider: 'google' })
+    expect(await getConnection(OTHER, 'outlook')).toMatchObject({ userId: OTHER })
   })
 })
 

@@ -11,6 +11,12 @@ vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendar: mockConnect,
   disconnectGoogleCalendar: mockDisconnect,
 }))
+const mockConnectOutlook = vi.hoisted(() => vi.fn())
+const mockDisconnectOutlook = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/outlook-calendar', () => ({
+  connectOutlookCalendar: mockConnectOutlook,
+  disconnectOutlookCalendar: mockDisconnectOutlook,
+}))
 const mockReplace = vi.hoisted(() => vi.fn())
 const mockRefresh = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/calendar-prefs', () => ({ setRemindersEnabled: vi.fn() }))
@@ -381,6 +387,145 @@ describe('IntegrationsSection', () => {
         ).toHaveNoViolations()
       }
       document.documentElement.className = ''
+    })
+  })
+
+  // cybond-specs#62: a second row in the same words, about importing only.
+  describe('Outlook Calendar', () => {
+    type Outlook = NonNullable<React.ComponentProps<typeof IntegrationsSection>['outlook']>
+    const section = (outlook: Outlook | null, notice: string | null = null) => (
+      <IntegrationsSection {...PROPS} status="not_connected" outlook={outlook} notice={notice} />
+    )
+
+    /** Outlook's whole row, its status line included. */
+    function row(): HTMLElement {
+      const label = screen.getByText('Outlook Calendar', { exact: true })
+      return label.closest('.min-h-12')!.parentElement as HTMLElement
+    }
+
+    function statusLine(): HTMLElement {
+      return within(row()).getByRole('status')
+    }
+
+    function button(name: string): HTMLElement {
+      return within(row()).getByRole('button', { name })
+    }
+
+    it('has no row while it is not offered', () => {
+      render(section(null))
+      expect(document.body.textContent).not.toMatch(/outlook/i)
+    })
+
+    it('comes right after Google Calendar in the list', () => {
+      render(section({ status: 'not_connected' }))
+      expect(row().parentElement).toHaveClass('divide-y')
+      expect(row().previousElementSibling).toHaveTextContent('Google Calendar')
+      expect(row().parentElement!.children[1]).toBe(row())
+    })
+
+    it.each<[string, Outlook, string]>([
+      ['not connected', { status: 'not_connected' }, 'Not connected. Import events'],
+      ['connected', { status: 'connected' }, 'changes nothing in Outlook.'],
+      ['stopped', { status: 'reconnect_needed' }, 'Reconnect it to import, or disconnect.'],
+      [
+        'stopped mid-import',
+        { status: 'reconnect_needed', importWithoutConnection: true },
+        'Reconnect it to keep importing, or disconnect.',
+      ],
+      [
+        'gone mid-import',
+        { status: 'not_connected', importWithoutConnection: true },
+        'is no longer connected. Reconnect to keep importing, or stop the import.',
+      ],
+    ])('says what it is for while %s, never that Cy adds to it', (_, outlook, words) => {
+      render(section(outlook))
+      expect(row()).toHaveTextContent(words)
+      expect(row()).not.toHaveTextContent(/Cy |Google/)
+    })
+
+    it('connects and comes back to the calendar picker', async () => {
+      mockConnectOutlook.mockResolvedValue(undefined)
+      render(section({ status: 'not_connected' }))
+      await userEvent.click(button('Connect'))
+      expect(mockConnectOutlook).toHaveBeenCalledExactlyOnceWith('/settings#outlook-import')
+      expect(mockConnect).not.toHaveBeenCalled()
+    })
+
+    it('says in its own name that connecting or disconnecting failed', async () => {
+      mockConnectOutlook.mockRejectedValue(new Error('Too many requests'))
+      mockDisconnectOutlook.mockRejectedValue(new Error('db down'))
+      render(section({ status: 'reconnect_needed' }))
+      await userEvent.click(button('Reconnect'))
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          'Could not connect Outlook Calendar. Try again.',
+        ),
+      )
+      await userEvent.click(button('Disconnect'))
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          'Could not disconnect Outlook Calendar. Try again.',
+        ),
+      )
+      expect(statusLine()).toBeEmptyDOMElement()
+    })
+
+    it('after a disconnect, says where to remove the access Microsoft still lists', async () => {
+      mockDisconnectOutlook.mockResolvedValue(undefined)
+      const { rerender, container } = render(section({ status: 'connected' }))
+      await userEvent.click(button('Disconnect'))
+      await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
+      expect(mockDisconnectOutlook).toHaveBeenCalledExactlyOnceWith()
+      expect(mockDisconnect).not.toHaveBeenCalled()
+      // Nothing until the page reads it as gone.
+      expect(statusLine()).toBeEmptyDOMElement()
+      rerender(section({ status: 'not_connected' }))
+      const status = statusLine()
+      expect(status).toHaveTextContent('Cybond no longer has access to Outlook.')
+      const links = within(status).getAllByRole('link')
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        'https://account.microsoft.com/privacy/app-access',
+        'https://myapps.microsoft.com',
+      ])
+      const { axe } = await import('jest-axe')
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('asks about imported events, about Outlook only, and passes the answer on', async () => {
+      mockDisconnectOutlook.mockResolvedValue(undefined)
+      render(section({ status: 'connected', hasImportedCalendars: true }))
+      await userEvent.click(button('Disconnect'))
+      const dialog = screen.getByRole('alertdialog', { name: 'Disconnect Outlook Calendar?' })
+      expect(within(dialog).getByText('Nothing more is imported from Outlook.')).toBeInTheDocument()
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'Remove upcoming ones' }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+      await waitFor(() =>
+        expect(mockDisconnectOutlook).toHaveBeenCalledExactlyOnceWith({ imported: 'remove' }),
+      )
+    })
+
+    it('puts its two buttons under the words on a phone, and Google’s row stays as it was', () => {
+      // The trailing slot takes the whole width there, so it wraps below the words.
+      const stacked = (name: string): boolean =>
+        screen
+          .getByText(name, { exact: true })
+          .closest('.min-h-12')!
+          .querySelector('.max-md\\:w-full') !== null
+      const { rerender } = render(section({ status: 'reconnect_needed' }))
+      expect(stacked('Outlook Calendar')).toBe(true)
+      rerender(section({ status: 'connected' }))
+      expect(stacked('Outlook Calendar')).toBe(false)
+      rerender(<IntegrationsSection {...PROPS} status="reconnect_needed" />)
+      expect(stacked('Google Calendar')).toBe(false)
+    })
+
+    it('leaves a refused connect’s address once disconnected', async () => {
+      mockDisconnectOutlook.mockResolvedValue(undefined)
+      render(section({ status: 'connected' }, 'It was not connected.'))
+      await userEvent.click(button('Disconnect'))
+      await waitFor(() =>
+        expect(mockReplace).toHaveBeenCalledWith('/settings#integrations', { scroll: false }),
+      )
     })
   })
 

@@ -90,6 +90,7 @@ describe('the fields asked for', () => {
         'originalStartTimeZone',
         'isAllDay',
         'isCancelled',
+        'sensitivity',
         'subject',
         'bodyPreview',
         'location',
@@ -124,6 +125,17 @@ describe('importedOneOff', () => {
       end: at('2027-03-03T00:00:00'),
     })
     expect(event).toMatchObject({ start: { date: '2027-03-01' }, end: { date: '2027-03-03' } })
+  })
+
+  it.each(['personal', 'private', 'confidential', 'something new'])(
+    'marks a %s event private',
+    (sensitivity) => {
+      expect(importedOneOff({ ...ONE_OFF, sensitivity }).visibility).toBe('private')
+    },
+  )
+
+  it.each(['normal', null, undefined])('gives no level for a sensitivity of %s', (sensitivity) => {
+    expect(importedOneOff({ ...ONE_OFF, sensitivity })).not.toHaveProperty('visibility')
   })
 
   it('reads a cancelled event, one without a place, and a missing etag', () => {
