@@ -125,6 +125,8 @@ import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { SERIES_EDIT_FAILED } from '@/server/core/series-edit'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
+import { zoneClock, zoneInstant } from '@/server/zone-clock'
+import type { Column, SQL } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
@@ -253,7 +255,7 @@ const TARGETS = {
 
 /** `column`'s own wall clock in `zone`. */
 function ownWall(column: unknown, zone: string): unknown {
-  return expect.objectContaining({ op: 'sql', values: [column, zone] })
+  return zoneClock(zone)(column as Column)
 }
 
 /**
@@ -264,7 +266,7 @@ function ownWall(column: unknown, zone: string): unknown {
  * day, where an end keeps the gap's end (#579, generation's `slotEnd`).
  */
 function resolvedAt(wall: unknown, zone: string, keepDay = true): unknown {
-  return expect.objectContaining({ op: 'sql', values: [wall, zone, keepDay] })
+  return zoneInstant(zone)(wall as SQL, keepDay)
 }
 
 /**

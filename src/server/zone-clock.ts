@@ -74,7 +74,8 @@ export type ZoneInstant = (wall: SQL, keepDay: boolean) => SQL
  * still on its own day.
  */
 export function zoneInstant(zone: string): ZoneInstant {
-  // The arrays are sent once, as columns of the innermost row.
+  // The arrays are sent once, as columns of the innermost row. Each subquery ends
+  // `OFFSET 0`: flattened, the planner copies the arrays into every use of them.
   const offs = sql`offs`
   const bnds = sql`bnds`
   const clock = (at: SQL): SQL => wallClockOf(at, offs, bnds)
@@ -101,7 +102,9 @@ export function zoneInstant(zone: string): ZoneInstant {
     FROM (
       SELECT ${wall} AS w, ${keepDay}::boolean AS keep_day,
         ${offsets}::int[] AS offs, ${bounds}::timestamptz[] AS bnds
+      OFFSET 0
     ) AS asked
+    OFFSET 0
   ) AS readings)`
   }
 }

@@ -263,3 +263,42 @@ describe('the statements of a move and of a resize', () => {
     expect(zones.filter((zone) => !/^'UTC'/i.test(zone))).toEqual([])
   })
 })
+
+/** Far above the plan of a move as written, far below one with its subqueries merged in. */
+const PLAN_LIMIT_CHARS = 2_000_000
+
+interface Sent {
+  readonly query: string
+  readonly params: readonly unknown[]
+}
+
+describe('the plan of a move', () => {
+  // Every use of a wall clock holds the zone's offsets. Were Postgres to merge
+  // the subqueries that read them into the statement, each nesting would copy
+  // them all again, until the server ran out of memory.
+  it('holds no copy of the zone’s offsets for each use of a value', async () => {
+    const seriesId = await daily(PLAIN)
+    await db
+      .update(eventSeries)
+      .set({ dayVariants: [{ weekday: 0, startMinutes: 9 * 60, durationMin: 45 }] })
+      .where(eq(eventSeries.id, seriesId))
+    let explain: (() => Promise<Response>) | undefined
+    const send = globalThis.fetch
+    globalThis.fetch = (input, init) => {
+      const body = JSON.parse(init!.body as string) as Sent & { queries?: Sent[] }
+      const update = (body.queries ?? [body]).find((sent) =>
+        sent.query.startsWith('update "events"'),
+      )
+      if (update) {
+        const query = `explain (verbose, costs off) ${update.query}`
+        explain ??= () => send(input, { ...init, body: JSON.stringify({ ...update, query }) })
+      }
+      return send(input, init)
+    }
+    expect(await editFirst(seriesId, PLAIN)).toHaveProperty('data')
+
+    const response = await explain!()
+    expect(response.ok).toBe(true)
+    expect((await response.text()).length).toBeLessThan(PLAN_LIMIT_CHARS)
+  })
+})
