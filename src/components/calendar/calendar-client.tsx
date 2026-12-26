@@ -814,15 +814,16 @@ export function CalendarClient({
   // that would remove sessions with an edited plan writes nothing and names
   // them (#1152): a yes sends it again with their ids, a no opens the form it
   // came from over what was typed. "Keep private" is recorded before the call
-  // that asks, so a no says it stands.
+  // that asks, so a no says it stands and reopens the form without the offer,
+  // and a second call (with ids) starts out kept.
   function saveSeriesDay(
     input: Readonly<Record<string, unknown>> & { readonly eventId: string },
     values: KeepChoice,
     failure: string,
-    keepDraft?: () => void,
+    keepDraft?: (recorded?: boolean) => void,
     replaceEditedPlans?: readonly string[],
   ): void {
-    let kept = false
+    let kept = replaceEditedPlans !== undefined && values.keepPrivate === true
     persist(
       () =>
         keptFirst(values, input.eventId, () => {
@@ -849,7 +850,7 @@ export function CalendarClient({
             return
           }
           if (kept) toast.error(KEPT_ONLY)
-          keepDraft?.()
+          keepDraft?.(kept)
         })
       },
       keepDraft,
@@ -895,7 +896,8 @@ export function CalendarClient({
     setEditTarget(null)
     const seed = editSeed
     const persisted = events.find((e) => e.id === target.id)
-    const keepDraft = (): void => {
+    // A level already `recorded` is offered no more: `false` says so to the dialog.
+    const keepDraft = (recorded?: boolean): void => {
       editSavedRef.current = false
       // The save's close already handed focus back to the opener and forgot it:
       // remember it again, so closing the kept draft returns there too.
@@ -904,7 +906,7 @@ export function CalendarClient({
       // changed is still a change on the next try.
       setEditSeed(seed)
       setEditStoredTime(openingTime(persisted))
-      setEditDraft(values)
+      setEditDraft(recorded ? { ...values, keepPrivate: false } : values)
       setEditOpenedUnsaved(true)
       setEditTarget(target)
     }
@@ -1619,7 +1621,7 @@ export function CalendarClient({
               : importNoteApplies(editedEvent.imported, editedEvent.start)
           }
           importLinked={editedEvent?.importLinked}
-          offerKeepPrivate={editedEvent?.offerKeepPrivate}
+          offerKeepPrivate={editDraft?.keepPrivate !== false && editedEvent?.offerKeepPrivate}
           seriesOccurrence={editedEvent?.seriesId != null}
           seriesLink={editedEvent === undefined ? undefined : seriesLinkByEvent.get(editedEvent.id)}
         />

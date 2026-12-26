@@ -5168,11 +5168,38 @@ describe('CalendarClient — Keep private', () => {
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(KEPT_ONLY))
   })
 
+  const EDITED = {
+    error: EDITED_PLANS_ERROR,
+    editedPlans: [{ id: 'evt-9', startAt: '2026-01-13T09:00:00.000Z', title: 'Long run' }],
+  }
+
+  it('writes nothing to the weekday when recording it is refused', async () => {
+    updateEventMock.mockResolvedValue({ error: 'nope' })
+    await everyTuesday()
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        'Could not save event — calendar restored',
+      ),
+    )
+    expect(updateSeriesDayMock).not.toHaveBeenCalled()
+  })
+
+  it('still says it was kept when recording again on "Save anyway" is refused', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED)
+    updateEventMock.mockResolvedValueOnce({ data: {} }).mockResolvedValueOnce({ error: 'nope' })
+    const user = await everyTuesday()
+
+    await screen.findByText('Edited plans would be lost')
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(KEPT_ONLY))
+    expect(updateEventMock).toHaveBeenCalledTimes(2)
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
+  })
+
   it('says it was kept when the edited-plans question is answered no', async () => {
-    updateSeriesDayMock.mockResolvedValueOnce({
-      error: EDITED_PLANS_ERROR,
-      editedPlans: [{ id: 'evt-9', startAt: '2026-01-13T09:00:00.000Z', title: 'Long run' }],
-    })
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED)
     const user = await everyTuesday()
 
     await screen.findByText('Edited plans would be lost')

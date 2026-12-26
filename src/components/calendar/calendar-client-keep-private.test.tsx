@@ -2,12 +2,13 @@ import * as React from 'react'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EDITED_PLANS_ERROR } from '@/lib/edited-plans'
 import { CalendarClient } from './calendar-client'
 
 // "Keep private" through the page's client and the real edit dialog: what was
 // chosen in the open dialog is what the save sends, whatever a refresh brings.
 
-const mocks = vi.hoisted(() => ({ updateEvent: vi.fn() }))
+const mocks = vi.hoisted(() => ({ updateEvent: vi.fn(), updateSeriesDay: vi.fn() }))
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -20,7 +21,10 @@ vi.mock('@/server/actions/events', () => ({
 }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
-vi.mock('@/server/actions/event-bulk', () => ({ moveEvents: vi.fn() }))
+vi.mock('@/server/actions/event-bulk', () => ({
+  moveEvents: vi.fn(),
+  updateSeriesDay: mocks.updateSeriesDay,
+}))
 vi.mock('@/components/calendar/selection-toolbar', () => ({ SelectionToolbar: () => null }))
 vi.mock('@/components/calendar/client-week-calendar', () => ({
   ClientWeekCalendar: ({
@@ -75,9 +79,13 @@ const MOVED: Events[number] = {
   offerKeepPrivate: true,
 }
 
-function calendar(events: Events): React.JSX.Element {
+function calendar(
+  events: Events,
+  seriesInfo?: React.ComponentProps<typeof CalendarClient>['seriesInfo'],
+): React.JSX.Element {
   return (
     <CalendarClient
+      seriesInfo={seriesInfo}
       date="2027-01-19"
       events={events}
       wakeHour={8}
@@ -90,6 +98,63 @@ function calendar(events: Events): React.JSX.Element {
 }
 
 describe('CalendarClient with the edit dialog: Keep private', () => {
+  it('keeps an unpressed offer when a refresh takes it from the row', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(calendar([MOVED]))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await screen.findByRole('button', { name: 'Keep private' })
+
+    rerender(calendar([{ ...MOVED, visibility: 'friends', offerKeepPrivate: false }]))
+
+    expect(screen.getByRole('button', { name: 'Keep private' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+  })
+
+  it('offers it no more on the form reopened after a no to edited plans', async () => {
+    mocks.updateSeriesDay.mockResolvedValue({
+      error: EDITED_PLANS_ERROR,
+      editedPlans: [{ id: 'evt-9', startAt: '2027-01-26T16:00:00.000Z', title: 'Swim' }],
+    })
+    // A Tuesday series with a time or title of its own per day, so "Every Tuesday" is offered.
+    const seriesInfo = {
+      'series-1': {
+        pattern: 'Tue, Thu: 1 variant',
+        href: '/events?edit=series-1',
+        hasVariants: true,
+        timeZone: 'UTC',
+        times: [{ weekday: 2, slot: 0, startMinutes: 960 }],
+        sharing: {
+          visibility: 'private' as const,
+          locationVisible: false,
+          descriptionVisible: false,
+          details: [],
+        },
+      },
+    }
+    const row = {
+      ...MOVED,
+      seriesId: 'series-1',
+      locationVisible: false,
+      descriptionVisible: false,
+    }
+    const user = userEvent.setup()
+    render(calendar([row], seriesInfo))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'Keep private' }))
+    await user.type(screen.getByRole('textbox', { name: /title/i }), ' long')
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await user.click(await screen.findByRole('button', { name: /^Every Tuesday/ }))
+    await screen.findByText('Edited plans would be lost')
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(await screen.findByRole('textbox', { name: /title/i })).toHaveValue('Swim long')
+    expect(screen.queryByRole('button', { name: 'Keep private' })).not.toBeInTheDocument()
+    expect(mocks.updateEvent).toHaveBeenCalledTimes(1)
+  })
+
   it.each<[string, Events[number]]>([
     ['at friends', { ...MOVED, visibility: 'friends', offerKeepPrivate: false }],
     ['with no offer', { ...MOVED, offerKeepPrivate: false }],

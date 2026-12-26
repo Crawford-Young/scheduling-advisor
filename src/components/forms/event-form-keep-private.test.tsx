@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 
@@ -63,6 +64,12 @@ describe('EventFormDialog: Keep private', () => {
 
     expect(control()).toHaveAttribute('aria-pressed', 'false')
     expect(control()).toHaveAttribute('type', 'button')
+  })
+
+  it('has a 44 px hit area', () => {
+    render(<EventFormDialog {...makeProps()} />)
+
+    expect(control()).toHaveClass(...HIT_AREA_44_CLASS.split(' '))
   })
 
   it.each([{ offerKeepPrivate: false }, { offerKeepPrivate: undefined }])(
