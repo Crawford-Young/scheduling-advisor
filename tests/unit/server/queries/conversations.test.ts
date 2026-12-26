@@ -81,6 +81,19 @@ describe('listConversations', () => {
     expect(Date.parse(String(params[1]))).toBeGreaterThanOrEqual(before)
   })
 
+  it('tells a walk-through from a day check-in', async () => {
+    mockConvLimit.mockResolvedValueOnce([
+      makeConv({ type: 'check_in', walkThrough: true }),
+      makeConv({ type: 'check_in', walkThrough: false }),
+    ])
+    // One read of the chats, then one preview read for each.
+    mockSelect.mockReturnValueOnce({ from: mockConvFrom } as never)
+    mockSelect.mockReturnValueOnce({ from: mockMsgFrom } as never)
+    mockSelect.mockReturnValueOnce({ from: mockMsgFrom } as never)
+    const result = await listConversations()
+    expect(result.map((row) => row.walkThrough)).toEqual([true, false])
+  })
+
   it('includes the model tier', async () => {
     mockConvLimit.mockResolvedValueOnce([makeConv({ model: 'opus' })])
     const result = await listConversations()

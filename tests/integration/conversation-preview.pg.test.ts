@@ -98,6 +98,9 @@ describe('listConversations preview on Postgres', () => {
     const listed = await listConversations()
     expect(listed.some((row) => row.id === unused)).toBe(false)
     expect(listed.find((row) => row.id === used)?.lastMessagePreview).toBe('')
+    // Told apart from every other chat, the day check-in included.
+    expect(listed.filter((row) => row.walkThrough).map((row) => row.id)).toEqual([used])
+    expect(listed.every((row) => typeof row.walkThrough === 'boolean')).toBe(true)
     const titles = await listConversationTitles(session.user.id)
     expect(titles.map((row) => row.id)).toContain(used)
     expect(titles.map((row) => row.id)).not.toContain(unused)
