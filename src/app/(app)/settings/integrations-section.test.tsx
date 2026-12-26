@@ -490,6 +490,13 @@ describe('IntegrationsSection before the page is running', () => {
     expect(buttons.filter((each) => each.disabled).map(nameOf)).toEqual([name])
   })
 
+  it('leaves a connected calendar looking as it will once running', () => {
+    const buttons = served(<IntegrationsSection {...PROPS} status="connected" />)
+
+    expect(buttons.map(nameOf)).toContain('Disconnect')
+    expect(buttons.filter((each) => each.disabled)).toEqual([])
+  })
+
   it.each(['not_connected', 'connected', 'reconnect_needed'] as const)(
     'releases them once running (%s)',
     (status) => {
