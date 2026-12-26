@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -311,5 +312,29 @@ describe('ProfileSection', () => {
   it('has no axe violations with a birth year and its Clear', async () => {
     const { container } = renderSection({ draft: { ...DRAFT, birthYear: '1990' } })
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('ProfileSection before the page is running', () => {
+  const filled = { ...DRAFT, birthYear: '1990' }
+
+  it('holds Clear birth year', () => {
+    const container = document.createElement('div')
+    container.innerHTML = renderToString(
+      <ProfileSection draft={filled} onChange={vi.fn()} savedUsername="cy" />,
+    )
+
+    expect(container.querySelector('button[aria-label="Clear birth year"]')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+  })
+
+  it('releases it once running', () => {
+    renderSection({ draft: filled })
+
+    expect(screen.getByRole('button', { name: 'Clear birth year' })).not.toHaveAttribute(
+      'aria-disabled',
+    )
   })
 })

@@ -1,7 +1,8 @@
 'use client'
 
 import * as React from 'react'
-import { AlertDialog, AlertDialogTrigger, Button } from '@/lib/ui'
+import { AlertDialog, AlertDialogTrigger } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
 import { DeleteAccountDialog, type DeleteAccountPerson } from './delete-account-dialog'
 import { SettingsSection } from './settings-section'
@@ -25,9 +26,9 @@ export function DeleteAccountSection(person: DeleteAccountPerson): React.JSX.Ele
             }}
           >
             <AlertDialogTrigger asChild>
-              <Button type="button" variant="destructive" className="min-h-11">
+              <HeldButton type="button" variant="destructive" className="min-h-11">
                 Delete account
-              </Button>
+              </HeldButton>
             </AlertDialogTrigger>
             <DeleteAccountDialog key={opening} {...person} onClose={() => setOpen(false)} />
           </AlertDialog>

@@ -81,19 +81,38 @@ describe('ConnectedAppsSection', () => {
     mockRevoke.mockResolvedValue({ ok: true })
   })
 
-  it('holds Disconnect disabled in the server HTML, where a press would be lost', () => {
+  it('marks Disconnect unavailable in the server HTML, where a press would be lost', () => {
     const served = document.createElement('div')
     served.innerHTML = renderToString(
       <ConnectedAppsSection connections={[CLAUDE]} timeZone={ZONE} use24h={false} />,
     )
 
-    expect(served.querySelector('button[aria-label="Disconnect Claude"]')).toBeDisabled()
+    const disconnect = served.querySelector('button[aria-label="Disconnect Claude"]')
+    expect(disconnect).toHaveAttribute('aria-disabled', 'true')
+    expect(disconnect).toBeDisabled()
   })
 
   it('enables Disconnect once the page is running', () => {
     renderSection([CLAUDE])
 
     expect(screen.getByRole('button', { name: 'Disconnect Claude' })).toBeEnabled()
+  })
+
+  it('holds the Recent activity toggle until the page is running', () => {
+    const connections = [CLAUDE]
+    const served = document.createElement('div')
+    served.innerHTML = renderToString(
+      <ConnectedAppsSection connections={connections} timeZone={ZONE} use24h={false} />,
+    )
+    const toggle = [...served.querySelectorAll('button')].find((button) =>
+      button.textContent?.startsWith('Recent activity'),
+    )
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+
+    renderSection(connections)
+    expect(screen.getByRole('button', { name: /^Recent activity/ })).not.toHaveAttribute(
+      'aria-disabled',
+    )
   })
 
   it('is a settings section other pages can link to', () => {

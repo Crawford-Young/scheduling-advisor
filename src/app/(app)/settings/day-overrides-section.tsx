@@ -1,7 +1,8 @@
 'use client'
 
 import * as React from 'react'
-import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/lib/ui'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
 import { TimeRangeInput } from '@/components/ui-shims/time-range-input'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
@@ -100,7 +101,7 @@ export function DayOverridesSection({
                           }
                           use24h={use24h}
                         />
-                        <Button
+                        <HeldButton
                           size="lg"
                           variant="ghost"
                           aria-label={`Clear ${name}`}
@@ -108,7 +109,7 @@ export function DayOverridesSection({
                           onClick={() => setDay(key, null)}
                         >
                           Clear
-                        </Button>
+                        </HeldButton>
                       </div>
                     }
                   />
@@ -143,7 +144,7 @@ export function DayOverridesSection({
         ) : null}
         {listed.length > 0 ? (
           <div className="flex justify-end py-2">
-            <Button
+            <HeldButton
               size="lg"
               variant="outline"
               aria-label="Clear all overrides"
@@ -151,7 +152,7 @@ export function DayOverridesSection({
               onClick={clearAll}
             >
               Clear all
-            </Button>
+            </HeldButton>
           </div>
         ) : null}
       </div>

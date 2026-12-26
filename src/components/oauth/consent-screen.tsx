@@ -4,7 +4,8 @@ import Link from 'next/link'
 import { useId, useState, useTransition } from 'react'
 
 import { NOTICED, noticeStaleBuild } from '@/lib/action-error-notice'
-import { Button, Checkbox, Label } from '@/lib/ui'
+import { Checkbox, Label } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import type { McpScope } from '@/server/mcp/actor'
 import { scopeCopyOf } from './scope-copy'
@@ -162,13 +163,19 @@ export function ConsentScreen({
       )}
 
       <div className="flex justify-end gap-3">
-        <Button type="button" variant="outline" disabled={busy} onClick={() => decide('deny')}>
+        <HeldButton
+          dimmed
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => decide('deny')}
+        >
           {planActive ? 'Deny' : 'Cancel'}
-        </Button>
+        </HeldButton>
         {planActive && (
-          <Button type="button" disabled={busy} onClick={() => decide('allow')}>
+          <HeldButton dimmed type="button" disabled={busy} onClick={() => decide('allow')}>
             Allow
-          </Button>
+          </HeldButton>
         )}
       </div>
     </section>

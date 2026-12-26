@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
@@ -271,5 +272,31 @@ describe('ConsentScreen accessibility', () => {
   it('has no axe violations with an inactive plan', async () => {
     const { container } = renderScreen({ planActive: false })
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('ConsentScreen before the page is running', () => {
+  it.each([
+    [true, ['Deny', 'Allow']],
+    [false, ['Cancel']],
+  ])('holds its buttons (plan active: %s)', (planActive, names) => {
+    const container = document.createElement('div')
+    container.innerHTML = renderToString(<ConsentScreen {...PROPS} planActive={planActive} />)
+    const buttons = [...container.querySelectorAll('button:not([role])')]
+
+    expect(buttons.map((button) => button.textContent)).toEqual(names)
+    for (const button of buttons) {
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).toBeDisabled()
+    }
+  })
+
+  it.each([true, false])('releases them once running (plan active: %s)', (planActive) => {
+    renderScreen({ planActive })
+
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).not.toHaveAttribute('aria-disabled')
+      expect(button).toBeEnabled()
+    }
   })
 })

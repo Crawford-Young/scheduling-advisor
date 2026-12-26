@@ -1,4 +1,5 @@
 import { render, screen, act, within } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1236,5 +1237,30 @@ describe('the time zone list', () => {
     expect(await screen.findByRole('listbox')).toHaveClass(
       'max-h-[var(--radix-select-content-available-height)]',
     )
+  })
+})
+
+describe('Day overrides before the page is running', () => {
+  const overrides = { initialDayOverrides: { '1': { wake: 480, sleep: 1320 } } }
+  const NAMES = ['Clear Monday', 'Clear all overrides']
+
+  it('holds Clear and Clear all', () => {
+    const container = document.createElement('div')
+    container.innerHTML = renderToString(<SettingsForm {...DEFAULTS} {...overrides} />)
+
+    for (const name of NAMES) {
+      expect(container.querySelector(`button[aria-label="${name}"]`)).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      )
+    }
+  })
+
+  it('releases them once running', () => {
+    renderForm(overrides)
+
+    for (const name of NAMES) {
+      expect(screen.getByRole('button', { name })).not.toHaveAttribute('aria-disabled')
+    }
   })
 })

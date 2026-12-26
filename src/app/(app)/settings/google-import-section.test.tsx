@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
@@ -473,6 +474,51 @@ describe('GoogleImportSection', () => {
         expect(await axe(document.body)).toHaveNoViolations()
       }
       unmount()
+    }
+  })
+})
+
+/** The buttons as the server sends them, before any script has run. */
+function served(element: React.JSX.Element): HTMLButtonElement[] {
+  const container = document.createElement('div')
+  container.innerHTML = renderToString(element)
+  return [...container.querySelectorAll('button')]
+}
+
+/** The name of a button: its label, else its words. */
+const nameOf = (button: HTMLElement): string =>
+  button.getAttribute('aria-label') ?? button.textContent ?? ''
+
+describe('GoogleImportSection before the page is running', () => {
+  it.each([
+    ['not yet allowed', ROWS, false, ['Allow import']],
+    ['without a list', [], true, ['Load calendars']],
+    [
+      'with calendars',
+      ROWS,
+      true,
+      ['Refresh list', 'Sync now', 'Restore removed events from Ada Lovelace'],
+    ],
+  ] as const)('holds its buttons when %s', (_state, calendars, allowed, names) => {
+    const buttons = served(
+      <GoogleImportSection importAllowed={allowed} calendars={calendars} {...CLOCK} />,
+    )
+
+    for (const name of names) {
+      const button = buttons.find((each) => nameOf(each) === name)
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+    }
+  })
+
+  it.each([
+    ['not yet allowed', ROWS, false],
+    ['without a list', [], true],
+    ['with calendars', ROWS, true],
+  ] as const)('releases them once running when %s', (_state, calendars, allowed) => {
+    renderSection(calendars, allowed)
+
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).not.toHaveAttribute('aria-disabled')
     }
   })
 })
