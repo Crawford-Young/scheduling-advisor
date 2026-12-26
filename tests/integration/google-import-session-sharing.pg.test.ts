@@ -41,6 +41,8 @@ import {
   onRule,
   OWNER,
   PARIS,
+  pick,
+  type Random,
   remove,
   restoreFetch,
   rowOn,
@@ -48,6 +50,7 @@ import {
   RULE,
   SA,
   saveSeries,
+  seeded,
   seriesRow,
   show,
   START,
@@ -563,20 +566,6 @@ const [FIRST_SEED, LAST_SEED] = (process.env.SHARING_SEEDS ?? '1-40').split('-')
 const SEEDS = Array.from({ length: LAST_SEED! - FIRST_SEED! + 1 }, (_, i) => FIRST_SEED! + i)
 const RANDOM_TIMEOUT_MS = 1_800_000
 const ZONES = [NEW_YORK, LOS_ANGELES, TOKYO, PARIS] as const
-
-type Random = () => number
-
-function seeded(seed: number): Random {
-  let state = Math.imul(seed, 2654435761) >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = Math.imul(state ^ (state >>> 15), 1 | state)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32
-  }
-}
-
-const pick = <T>(random: Random, from: readonly T[]): T => from[Math.floor(random() * from.length)]!
 
 function firstRule(random: Random): Rule {
   const rule = { ...RULE, zone: pick(random, ZONES), hour: pick(random, [0, 9, 14, 23]) }

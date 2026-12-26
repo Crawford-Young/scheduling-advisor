@@ -243,6 +243,15 @@ describe('saveSessionsFor', () => {
     expect(recorded()!.params).toContain(JSON.stringify({ [CHOICE]: VERSION }))
   })
 
+  it('keeps where its session last stood, at its own start in another zone too', async () => {
+    const last = { startAt: START, timeZone: 'Asia/Tokyo', base: null, moved: true }
+    stored({ choices: [choiceRow({ heldDates: [{ startAt: START }, last] })] })
+
+    await save({ locationVisible: false })
+
+    expect(kept()).toMatchObject([{ id: CHOICE, locationHidden: true, heldDates: [last] }])
+  })
+
   it('stores a choice anew over one it removes from the same place', async () => {
     stored({ choices: [choiceRow()] })
 
