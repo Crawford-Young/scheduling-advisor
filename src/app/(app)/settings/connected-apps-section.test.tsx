@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { renderToString } from 'react-dom/server'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import type { Connection } from '@/server/oauth/store'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -78,6 +79,21 @@ describe('ConnectedAppsSection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockRevoke.mockResolvedValue({ ok: true })
+  })
+
+  it('holds Disconnect disabled in the server HTML, where a press would be lost', () => {
+    const served = document.createElement('div')
+    served.innerHTML = renderToString(
+      <ConnectedAppsSection connections={[CLAUDE]} timeZone={ZONE} use24h={false} />,
+    )
+
+    expect(served.querySelector('button[aria-label="Disconnect Claude"]')).toBeDisabled()
+  })
+
+  it('enables Disconnect once the page is running', () => {
+    renderSection([CLAUDE])
+
+    expect(screen.getByRole('button', { name: 'Disconnect Claude' })).toBeEnabled()
   })
 
   it('is a settings section other pages can link to', () => {
