@@ -81,6 +81,15 @@ describe('PlanChangeCard', () => {
     expect(screen.getByText(ONLY_THIS_SESSION)).toBeInTheDocument()
   })
 
+  it('says a swap starts without cues or a weight, and only when there is a swap', () => {
+    const note = 'A swapped exercise starts without cues or a weight.'
+    const { unmount } = render(<PlanChangeCard proposal={PROPOSAL} />)
+    expect(screen.getByText(note)).toBeInTheDocument()
+    unmount()
+    render(<PlanChangeCard proposal={{ ...PROPOSAL, lines: PROPOSAL.lines.slice(1) }} />)
+    expect(screen.queryByText(note)).toBeNull()
+  })
+
   it('has no row for the order when it stays, and names the route when there is a choice', () => {
     const proposal = { ...PROPOSAL, order: undefined, routeName: 'Short version' }
     render(<PlanChangeCard proposal={proposal} />)

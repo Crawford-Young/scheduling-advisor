@@ -18,6 +18,7 @@ export interface PlanChangeCardProps extends WalkCardProps {
 
 const GENERIC_ERROR = "Couldn't save the change. Try again."
 const SCOPE_NOTE = 'This session only. Later sessions keep their plan.'
+const SWAP_NOTE = 'A swapped exercise starts without cues or a weight.'
 const DROPPED = 'Not in this session'
 
 const ACTION_LABELS: Readonly<Record<PlanChangeLine['action'], string>> = {
@@ -85,6 +86,9 @@ export function PlanChangeCard({ proposal, ...card }: PlanChangeCardProps): Reac
           />
         )}
       </ul>
+      {lines.some(({ action }) => action === 'swap') && (
+        <p className="text-muted-foreground mt-1 text-xs">{SWAP_NOTE}</p>
+      )}
       <p className="text-muted-foreground mt-1 text-xs">{SCOPE_NOTE}</p>
     </WalkProposalCard>
   )
