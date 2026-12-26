@@ -159,7 +159,7 @@ export interface ContextBlockParts {
  * imported event. Fixed text: it carries nothing of what was left out.
  */
 const IMPORTED_LEFT_OUT_LINE =
-  '  Some items imported from a connected calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
+  '  Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
 
 export function renderContextBlock(parts: ContextBlockParts): string {
   const leftOut = parts.importedLeftOut ? `\n${IMPORTED_LEFT_OUT_LINE}` : ''

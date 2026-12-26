@@ -415,7 +415,7 @@ describe('buildContextBlock (habits model)', () => {
 // goes with every message. Cy reads them through getWeekSchedule instead.
 describe('buildContextBlock and Google imports', () => {
   const NOTE =
-    'Some items imported from a connected calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
+    'Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
 
   beforeEach(() => {
     vi.clearAllMocks()
