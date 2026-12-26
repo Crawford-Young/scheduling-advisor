@@ -259,12 +259,29 @@ describe.each([
   })
 })
 
-// "All in series" text, on a series whose Mondays have their own.
+/** Days from today that hold one past session on each day of the week, whatever today is. */
+const A_PAST_WEEK = [-14, -13, -12, -11, -10, -9, -8]
+
+async function pastSessions(seriesId: string): Promise<void> {
+  const [row] = await sessionsOf(seriesId)
+  await db.insert(events).values(
+    A_PAST_WEEK.map((day) => ({
+      ...row!,
+      id: undefined,
+      startAt: at(day, START_HOUR),
+      endAt: at(day, START_HOUR + 1),
+    })),
+  )
+}
+
+// "All in series" text, on a series whose Mondays have their own. It reaches the
+// picked session and the upcoming ones; every other past one keeps what it had.
 describe('text for every session, in a zone Postgres may not know', () => {
   beforeEach(resetOwner)
 
-  it.each(ZONES)('leaves Mondays their own title, %s', async (zone) => {
+  it.each(['America/New_York', ...ZONES])('leaves Mondays their own title, %s', async (zone) => {
     const seriesId = await seedSeries()
+    await pastSessions(seriesId)
     expect(
       await updateSeriesFor(OWNER, { id: seriesId, dayVariants: [{ weekday: 1, title: 'Own' }] }),
     ).toHaveProperty('data')
@@ -272,14 +289,20 @@ describe('text for every session, in a zone Postgres may not know', () => {
     const isMonday = localMonday(zone)
     const rows = await sessionsOf(seriesId)
     const before = new Map(rows.map((row) => [row.id, row.title]))
-    const other = rows.find((row) => !isMonday(row.startAt!))!
+    const now = new Date()
+    const isUpcoming = (start: Date): boolean => start > now
+    // A past one, so the pick alone is why it is reached.
+    const picked = rows.find((row) => !isUpcoming(row.startAt!) && !isMonday(row.startAt!))!
+    expect(rows.some((row) => !isUpcoming(row.startAt!) && isMonday(row.startAt!))).toBe(true)
+    expect(rows.some((row) => isUpcoming(row.startAt!) && isMonday(row.startAt!))).toBe(true)
 
     expect(
-      await updateSeriesOccurrencesFor(OWNER, { eventId: other.id, fields: { title: 'New' } }),
+      await updateSeriesOccurrencesFor(OWNER, { eventId: picked.id, fields: { title: 'New' } }),
     ).toHaveProperty('data')
 
     for (const row of await sessionsOf(seriesId)) {
-      expect(row.title).toBe(isMonday(row.startAt!) ? before.get(row.id) : 'New')
+      const reached = row.id === picked.id || (isUpcoming(row.startAt!) && !isMonday(row.startAt!))
+      expect(row.title, row.startAt!.toISOString()).toBe(reached ? 'New' : before.get(row.id))
     }
   })
 })
