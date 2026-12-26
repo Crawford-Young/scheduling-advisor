@@ -101,4 +101,35 @@ describe('the session mode prompt', () => {
   ])('covers %s', (_name, words) => {
     expect(prompt).toContain(words)
   })
+
+  describe('when the plan does not fit the day', () => {
+    const section = (heading: string): string =>
+      prompt.split(`## ${heading}\n`)[1]?.split('\n## ')[0] ?? ''
+
+    it('offers one to three options, by name, and waits for a pick', () => {
+      const change = section('Changing the plan')
+      expect(change).toContain('sore')
+      expect(change).toContain('short of time')
+      expect(change).toContain('one to three options')
+      expect(change).toContain('another route, a swap, something easier')
+    })
+
+    it('puts the pick on the card, and a route already in the plan on none', () => {
+      const change = section('Changing the plan')
+      expect(change).toMatch(/route[^.]*needs no card/)
+    })
+
+    it('sends a move, a new time or a whole new session elsewhere', () => {
+      const elsewhere = section('Everything else')
+      expect(elsewhere).toContain('move the session, change its time or replace all of it')
+      expect(elsewhere).toContain('an ordinary chat with Cy')
+      expect(elsewhere).toContain('the session page')
+    })
+
+    it('never sends a change to this plan to the ordinary chat, which has no tool for it', () => {
+      const elsewhere = section('Everything else')
+      expect(elsewhere).toContain("An ordinary chat can't change the plan")
+      expect(prompt).not.toContain("You can't change the plan")
+    })
+  })
 })
