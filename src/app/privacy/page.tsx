@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 25, 2026'
+const EFFECTIVE_DATE = 'December 26, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -210,7 +210,8 @@ export default function PrivacyPage(): React.JSX.Element {
               or removed. And it keeps Google&apos;s identifier for each imported event, and also
               for events it did not import (matches, ones you deleted, and moved or cancelled
               dates), with Google&apos;s version tag and, for a repeating event, the dates Google
-              moved or skipped, so a later sync updates the copy instead of adding a second one.
+              moved or skipped and, for a session whose sharing you changed, the level you chose and
+              the date it was for, so a later sync updates the copy instead of adding a second one.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
