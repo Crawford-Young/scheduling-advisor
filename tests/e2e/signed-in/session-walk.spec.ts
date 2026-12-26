@@ -334,6 +334,7 @@ for (const theme of THEMES) {
       await page.goto(`/sessions/${walker.eventId}`)
       await expect(startButton(page)).toBeVisible({ timeout: FIRST_LOAD_TIMEOUT_MS })
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      await settle(page)
       const box = await startButton(page).boundingBox()
       expect(box?.height).toBeGreaterThanOrEqual(MIN_TARGET_PX)
       await expectSound(page, `1-session-${name}`)
@@ -358,8 +359,12 @@ for (const theme of THEMES) {
       await expectSound(page, `5-returned-${name}`)
 
       // A reload keeps the text only, which must not read as unsaved.
+      // Asked for inside the messages region: while the page streams in, the
+      // server's copy is in the document too, hidden, for a few milliseconds.
       await page.reload()
-      await expect(page.getByText(CHECKED_IN, { exact: true })).toBeVisible()
+      await expect(
+        page.getByRole('region', { name: 'Chat messages' }).getByText(CHECKED_IN, { exact: true }),
+      ).toBeVisible()
       await expect(page.getByText('Saved', { exact: true })).toHaveCount(0)
       await expect(sessionLink(page)).toHaveAttribute('href', `/sessions/${walker.eventId}`)
       await expectSound(page, `6-reloaded-${name}`)
