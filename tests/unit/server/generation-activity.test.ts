@@ -37,9 +37,9 @@ const DAILY = {
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
 }
 
-/** The sweep's two reads: the person's series, then those series' rows in the window. */
+/** The sweep's three reads: the person's series, then those series' rows in the window and sharing choices. */
 function sweepReads(series: readonly object[]): void {
-  m.rows.mockResolvedValueOnce(series).mockResolvedValueOnce([])
+  m.rows.mockResolvedValueOnce(series).mockResolvedValueOnce([]).mockResolvedValueOnce([])
 }
 
 beforeEach(() => {

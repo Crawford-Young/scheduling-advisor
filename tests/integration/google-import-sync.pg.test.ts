@@ -1516,7 +1516,7 @@ describe('#401 m5: a series sweep against a running sync', () => {
     expect((await eventSeriesById(version.id))!.generatedThrough).not.toEqual(STALE_THROUGH)
   })
 
-  it('a sweep that lands mid-run is undone by the sync’s batch', async () => {
+  it('a sweep that lands mid-run stands until the next run undoes it', async () => {
     await firstSync()
     const version = await gymVersion()
     read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
@@ -1528,6 +1528,9 @@ describe('#401 m5: a series sweep against a running sync', () => {
       })
     })
 
+    // The sweep stamps the series, and a rebuild rests on the series as read.
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({ kind: 'lost-lease' })
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
 
     expect(sweep()).toBe(true)

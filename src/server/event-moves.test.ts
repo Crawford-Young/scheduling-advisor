@@ -88,6 +88,15 @@ describe('moveEventRows', () => {
     )
   })
 
+  it('remembers where a session of a series began, once, when its start moves', async () => {
+    const { db, client } = recordingDb()
+    await moveEventRows(db, { userId: 'user-123', moves: [MOVE_A], now: NOW })
+    const [text] = client.mock.calls[0] as [string, unknown[]]
+    expect(text).toContain(
+      '"moved_from_at" = case when "events"."series_id" is not null and "events"."start_at" is distinct from "moves"."move_start" then coalesce("events"."moved_from_at", "events"."start_at") else "events"."moved_from_at" end',
+    )
+  })
+
   it('writes nothing unless every moved id is still the user’s and unfixed (#247)', async () => {
     const { db, client } = recordingDb()
     await moveEventRows(db, { userId: 'user-123', moves: [MOVE_A, MOVE_B], now: NOW })

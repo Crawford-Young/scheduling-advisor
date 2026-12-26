@@ -9,6 +9,7 @@ import type { PgColumn } from 'drizzle-orm/pg-core'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
 import { SERIES_STAMP } from '@/server/series-stamp'
+import { storeClaimedDates, type SettledDates } from '@/server/sharing-choice-rows'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
@@ -47,6 +48,8 @@ export interface SeriesVersion {
 export interface GuardedGeneration {
   readonly rows: readonly EventInsert[]
   readonly generatedThrough: Date
+  /** The dates its sharing choices hold from now on, for those that changed. */
+  readonly heldDates?: SettledDates
 }
 
 /** One series' write: the version the sweep read, and what it plans for it. */
@@ -113,7 +116,7 @@ function seedValues(writes: readonly GuardedWrite[], keys: readonly EventColumnK
 
 /** The columns every row of a statement sets: its first row's. */
 function rowKeys(writes: readonly GuardedWrite[]): EventColumnKey[] {
-  return Object.keys(writes[0]?.plan.rows[0] ?? {}) as EventColumnKey[]
+  return Object.keys(writes.flatMap(({ plan }) => plan.rows)[0] ?? {}) as EventColumnKey[]
 }
 
 /** Items in order, cut into runs that each bind at most the budget. */
@@ -206,33 +209,47 @@ function byId(a: GuardedWrite, b: GuardedWrite): number {
   return Number(a.series.id > b.series.id) - Number(a.series.id < b.series.id)
 }
 
-/**
- * Claims each series and inserts its occurrences in the same statement. A
- * claim that inserts stamps `updated_at` (#473); each seed carries its series'
- * id and is inserted only when that series was claimed. A data-modifying CTE
- * runs to completion whether or not the outer query reads it.
- */
-function insertStatement(writes: readonly GuardedWrite[]): SQL {
+/** The INSERT of every row of `writes` whose series was claimed, as a CTE. */
+function insertedRows(writes: readonly GuardedWrite[]): SQL {
   const columns = getTableColumns(events)
   const keys = rowKeys(writes)
+  if (keys.length === 0) return sql``
   const names = keys.map((key) => sql.identifier(columns[key].name))
-  return sql`
-    with claimed as (update ${eventSeries}
-      set ${sql.identifier(eventSeries.generatedThrough.name)} = claim.generated_through,
-        ${sql.identifier(eventSeries.updatedAt.name)} = ${SERIES_STAMP}
-      ${claimFrom(writes)}),
+  return sql`,
     inserted as (insert into ${events} (${sql.join(names, sql`, `)})
       select ${sql.join(
         names.map((name) => sql`seed.${name}`),
         sql`, `,
       )}
       from (values ${seedValues(writes, keys)}) as seed (claim_id, ${sql.join(names, sql`, `)})
-      where seed.claim_id in (select id from claimed))
+      where seed.claim_id in (select id from claimed))`
+}
+
+/** The UPDATE of the choices `writes` settled whose series was claimed, as a CTE. */
+function settledDates(writes: readonly GuardedWrite[]): SQL {
+  const settled = writes.flatMap(({ series, plan }) =>
+    [...(plan.heldDates ?? [])].map(([id, heldDates]) => ({ id, seriesId: series.id, heldDates })),
+  )
+  return settled.length === 0 ? sql`` : sql`, settled_dates as ${storeClaimedDates(settled)}`
+}
+
+/**
+ * Claims each series, and inserts its occurrences and stores its settled dates
+ * in the same statement. Such a claim stamps `updated_at` (#473); each seed
+ * carries its series' id and is inserted only when that series was claimed. A
+ * data-modifying CTE runs to completion whether or not the outer query reads it.
+ */
+function insertStatement(writes: readonly GuardedWrite[]): SQL {
+  return sql`
+    with claimed as (update ${eventSeries}
+      set ${sql.identifier(eventSeries.generatedThrough.name)} = claim.generated_through,
+        ${sql.identifier(eventSeries.updatedAt.name)} = ${SERIES_STAMP}
+      ${claimFrom(writes)})${insertedRows(writes)}${settledDates(writes)}
     select id from claimed`
 }
 
 /**
- * Nothing to insert: the claim moves the mark alone and leaves `updated_at`
+ * Nothing to insert or settle: the claim moves the mark alone and leaves `updated_at`
  * as it was (#529), since an unbounded series' mark moves on every sweep. Two
  * sweeps that read the same row still exclude each other: the second compares
  * the mark the first has moved.
@@ -258,7 +275,7 @@ function markOnlyStatement(writes: readonly GuardedWrite[]): SQL {
  * (the guard fails on its new `updated_at`), or it waits for this statement
  * and its DELETE then removes these rows with the rest of the old rule's.
  *
- * Every series with rows goes in one statement and every mark alone in one
+ * Every series with rows or settled dates goes in one statement and every mark alone in one
  * more (cybond-specs#53), cut only past the parameter budget, so the sweep's
  * statement count does not grow with its series. The series go in id order,
  * so two sweeps lock rows alike (not the import sync, which updates in its
@@ -272,8 +289,10 @@ export async function writeGuardedGenerations(
   writes: readonly GuardedWrite[],
 ): Promise<GuardedGenerationResult[]> {
   const ordered = [...writes].sort(byId)
-  const inserting = ordered.filter((write) => write.plan.rows.length > 0)
-  const markOnly = ordered.filter((write) => write.plan.rows.length === 0)
+  const inserts = ({ plan }: GuardedWrite): boolean =>
+    plan.rows.length > 0 || plan.heldDates !== undefined
+  const inserting = ordered.filter(inserts)
+  const markOnly = ordered.filter((write) => !inserts(write))
   const rowParams = SEED_CLAIM_PARAMS + rowKeys(inserting).length
 
   const claimed = new Set<string>()

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // The ownership/fixed read: select({ id, fixed }).from(events).where(...)
 const mockSelectWhere = vi.hoisted(() => vi.fn())
+const mockSaveSessions = vi.hoisted(() => vi.fn())
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 
@@ -41,6 +42,13 @@ vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// Runs the save it is given; what it records beside it is sharing-choices.test.ts's.
+vi.mock('@/server/core/sharing-choices', () => ({
+  saveSessionsFor: (userId: string, save: { set: unknown; where: unknown }) => {
+    mockSaveSessions(userId, save)
+    return mockUpdate('events').set(save.set).where(save.where).returning()
+  },
+}))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
 }))
@@ -278,6 +286,14 @@ describe('editEvents', () => {
     })
     expect(mockUpdateWhere).toHaveBeenCalledWith(guardedBy([A, B]))
     expect(mockUpdate).toHaveBeenCalledTimes(1)
+    // The person's patch is what it may record.
+    expect(mockSaveSessions).toHaveBeenCalledWith(
+      'user-123',
+      expect.objectContaining({
+        ids: [A, B],
+        sent: { color: null, visibility: 'friends', fixed: true },
+      }),
+    )
   })
 
   it('un-fixes stored-fixed rows only with allowFixed', async () => {

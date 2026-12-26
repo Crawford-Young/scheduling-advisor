@@ -33,6 +33,14 @@ const read = vi.hoisted(() => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+vi.mock('@/server/sharing-choice-rows', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/server/sharing-choice-rows')>()
+  return {
+    ...original,
+    sharingChoicesOf: vi.fn(original.sharingChoicesOf),
+    storedSessionsOf: vi.fn(original.storedSessionsOf),
+  }
+})
 vi.mock('@/server/google-import/plan', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/server/google-import/plan')>()
   return { ...actual, planSync: vi.fn(actual.planSync) }
@@ -68,6 +76,11 @@ import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { logger } from '@/lib/logger'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
+import {
+  sharingChoicesOf,
+  storedSessionsOf,
+  type ReadSharingChoice,
+} from '@/server/sharing-choice-rows'
 import {
   ADOPT_ROWS_PER_READ,
   ADOPT_SETTLE_MS,
@@ -3235,9 +3248,10 @@ describe('the batch', () => {
     play({ series: [seriesColumns({ dayVariants: [] })] })
   })
 
-  /** The rule as read, after the owner and `fixed = false`: the series UPDATE's WHERE (#401 m5). */
+  /** The version and the rule as read, after the owner and `fixed = false`: a rebuilt series' UPDATE's WHERE (#401 m5). */
   const SERIES_AS_READ =
     'where ("event_series"."id" = ? and "event_series"."user_id" = ? and "event_series"."fixed" = ?' +
+    ` and date_trunc('milliseconds', "event_series"."updated_at") = ?` +
     ' and ("event_series"."freq" = ? and "event_series"."weekdays" is null' +
     ' and "event_series"."day_of_month" is null and "event_series"."nth_ordinal" is null' +
     ' and "event_series"."nth_weekday" is null and "event_series"."month" is null' +
@@ -3406,6 +3420,7 @@ describe('the batch', () => {
       SERIES,
       USER,
       false,
+      new Date(STAMP).toISOString(),
       'daily',
       540,
       30,
@@ -4129,6 +4144,139 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(callsMatching(/^select ln\(\("event_series"\.xmin /)).toEqual([])
+  })
+
+  /** `everyWrite`, its series one the run rebuilds. */
+  function rebuilding(): SyncPlan {
+    const series = {
+      ...everyWrite().seriesInserts[0],
+      timeZone: 'UTC',
+      startsAt: new Date('2026-01-01T09:00:00.000Z'),
+      until: null,
+      dayVariants: [],
+      slots: [],
+    } as unknown as SyncPlan['generations'][number]['series']
+    return {
+      ...everyWrite(),
+      generations: [
+        {
+          series,
+          window: { from: NOW, to: MARK },
+          skipStartAtMs: new Set(),
+          keptStartAtMs: new Set(),
+          rebuild: true,
+          floors: new Map(),
+          storedTimeZone: 'UTC',
+          newZoneFloors: new Map(),
+          floorRows: [],
+          offRuleKept: [],
+        },
+      ],
+    }
+  }
+
+  it('compares a rebuilt series against the version read too, an ended one by its rule alone', async () => {
+    const version = ` and date_trunc('milliseconds', "event_series"."updated_at") = ?`
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+    play({ series: [seriesColumns()] })
+    await syncGoogleCalendar(USER, CAL, NOW)
+    const [rebuilt] = callsMatching(/^update "event_series"/)
+    expect(shape(rebuilt!.sql)).toContain(version)
+    expect(rebuilt!.params).toContain(new Date(STAMP).toISOString())
+
+    proxy.calls = []
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...everyWrite(),
+      seriesUpdates: [{ id: SERIES, fields: { until: NOW } }],
+      seriesClears: [],
+    })
+    await syncGoogleCalendar(USER, CAL, NOW)
+    const [ended] = callsMatching(/^update "event_series"/)
+    expect(shape(ended!.sql)).not.toContain('date_trunc')
+  })
+
+  it('reads the sharing choices once, of the series it rebuilds, and no stored row without one', async () => {
+    vi.mocked(sharingChoicesOf).mockClear()
+    vi.mocked(storedSessionsOf).mockClear()
+    vi.mocked(planSync).mockReturnValueOnce(rebuilding())
+    vi.mocked(planSeriesGeneration).mockResolvedValueOnce({ rows: [], generatedThrough: MARK })
+    play({ series: [seriesColumns()] })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    expect(sharingChoicesOf).toHaveBeenCalledOnce()
+    expect(callsMatching(/^select .*"held_dates".* from /)).toHaveLength(1)
+    expect(vi.mocked(storedSessionsOf).mock.calls[0]![1]).toEqual([])
+    expect(callsMatching(/^update .* set "held_dates" = /)).toEqual([])
+  })
+
+  it('reads no sharing choice when it rebuilds no series', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(/"held_dates"/)).toEqual([])
+  })
+
+  it('stores the dates a choice settled on in its own batch, before the commit point', async () => {
+    const startAt = new Date('2026-01-12T09:00:00.000Z')
+    const hidden: ReadSharingChoice = {
+      id: 'c1',
+      seriesId: SERIES,
+      version: '7',
+      originalStartAt: startAt,
+      timeZone: 'UTC',
+      seriesSlot: 0,
+      onRule: true,
+      visibility: 'private',
+      locationHidden: false,
+      descriptionHidden: false,
+      hiddenBlockIds: [],
+      heldDates: [{ startAt: startAt.toISOString(), timeZone: 'UTC', base: null }],
+    }
+    vi.mocked(sharingChoicesOf).mockResolvedValueOnce(new Map([[SERIES, [hidden]]]))
+    vi.mocked(planSync).mockReturnValueOnce(rebuilding())
+    const row = {
+      userId: USER,
+      seriesId: SERIES,
+      seriesSlot: 0,
+      title: 'Gym',
+      startAt,
+      endAt: startAt,
+      visibility: 'public' as const,
+      details: [],
+    }
+    vi.mocked(planSeriesGeneration).mockResolvedValueOnce({ rows: [row], generatedThrough: MARK })
+    play({ series: [seriesColumns({ startsAt: '2026-01-01 09:00:00+00', dayVariants: [] })] })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const stored = statements.findIndex((sql) => sql.includes(' set "held_dates" = '))
+    const commit = statements.findIndex((sql) => sql.startsWith('select ln(("event_series".xmin'))
+    expect(stored).toBeGreaterThan(-1)
+    expect(commit).toBeGreaterThan(stored)
+    expect(batchCalls()[stored]!.params).toContain(
+      JSON.stringify([
+        {
+          id: 'c1',
+          seriesId: SERIES,
+          version: '7',
+          heldDates: [
+            {
+              startAt: startAt.toISOString(),
+              timeZone: 'UTC',
+              base: {
+                visibility: 'public',
+                locationVisible: false,
+                descriptionVisible: false,
+                sharedBlockIds: [],
+              },
+            },
+          ],
+        },
+      ]),
+    )
   })
 
   // Every series the plan updates is one it read: an update with no read rule

@@ -32,7 +32,7 @@ vi.mock('@/db', async () => {
   const execute = async (query: Parameters<typeof db.execute>[0]): Promise<unknown> => ({
     rows: await db.execute(query),
   })
-  return { db: { execute } }
+  return { db: { execute, update: db.update.bind(db) } }
 })
 
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
@@ -361,6 +361,41 @@ describe('writeGuardedGenerations, many series at once (cybond-specs#53)', () =>
       (claims - 1) * CLAIM_PARAMS,
       CLAIM_PARAMS,
     ])
+  })
+})
+
+describe('writeGuardedGenerations, the dates a sharing choice settled (cybond-specs#64)', () => {
+  const CHOICE = '44444444-4444-4444-8444-dddddddddddd'
+  const DATES = [{ startAt: '2026-01-06T09:00:00.000Z', timeZone: 'UTC', base: null }]
+  const heldDates = new Map([[CHOICE, DATES]])
+  const SETTLED =
+    /, settled_dates as \(update "\w+" set "held_dates" = settled\."heldDates", "updated_at" = now\(\) from jsonb_to_recordset\(\$\d+::jsonb\) as settled\(.*\) where \("\w+"\."id" = settled\.id and "\w+"\."series_id" = settled\."seriesId" and settled\."seriesId" in \(select id from claimed\)\)\) select id from claimed$/
+
+  it('stores them in the statement that takes the series and inserts its rows', async () => {
+    proxy.respond = CLAIMED_ALL
+    const plan = { rows: ROWS, generatedThrough: NEXT_MARK, heldDates }
+
+    const [result] = await writeGuardedGenerations([{ series: VERSION, plan }])
+
+    expect(result).toMatchObject({ claimed: true, inserted: ROWS.length })
+    expect(proxy.calls).toHaveLength(1)
+    const { sql, params } = proxy.calls[0]!
+    expect(shape(sql)).toContain('inserted as (insert into "events"')
+    expect(sql.replace(/\s+/g, ' ').trim()).toMatch(SETTLED)
+    expect(params.at(-1)).toBe(JSON.stringify([{ id: CHOICE, seriesId: SERIES, heldDates: DATES }]))
+  })
+
+  it('with no row to insert, still takes the series and stamps it', async () => {
+    proxy.respond = CLAIMED_ALL
+    const plan = { rows: [], generatedThrough: NEXT_MARK, heldDates }
+
+    const [result] = await writeGuardedGenerations([{ series: VERSION, plan }])
+
+    expect(result).toMatchObject({ claimed: true, inserted: 0 })
+    const sql = proxy.calls[0]!.sql.replace(/\s+/g, ' ').trim()
+    expect(sql).toContain('"updated_at" = greatest(')
+    expect(sql).not.toContain('insert into')
+    expect(sql).toMatch(SETTLED)
   })
 })
 

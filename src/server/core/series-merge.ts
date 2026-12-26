@@ -382,7 +382,9 @@ async function catchUp(
 ): Promise<CatchUp> {
   const generatedThrough = mergeMark(sources, now)
   const reach = { from: now, to: new Date(generatedThrough.getTime() + INCLUSIVE_END_MS) }
-  const plans = await Promise.all(sources.map((row) => planSeriesGeneration(row, now, reach)))
+  const plans = await Promise.all(
+    sources.map((row) => planSeriesGeneration(row, now, reach, { sharingChoices: [] })),
+  )
   const rows: CatchUp['rows'] = []
   const records: MergeEventInsert[] = []
   plans.forEach((plan, index) => {
@@ -612,7 +614,7 @@ async function lateSessionsOf(
     restored.map((row) => {
       const mark = row.generatedThrough
       const from = mark !== null && mark > mergedAt ? mark : mergedAt
-      return planSeriesGeneration(row, now, { from, to })
+      return planSeriesGeneration(row, now, { from, to }, { sharingChoices: [] })
     }),
   )
   const slots = plans.flatMap((plan) => plan.rows as LateRow[])
