@@ -220,3 +220,20 @@ it('carries nothing, and never throws, when session storage is blocked', () => {
   expect(() => clearPendingProposals(CONVERSATION_A)).not.toThrow()
   vi.restoreAllMocks()
 })
+
+describe('a decided card', () => {
+  afterEach(() => clearPendingProposals(CONVERSATION_A))
+
+  it.each(['confirmed', 'denied'] as const)('keeps its %s outcome on an event', (outcome) => {
+    writePendingProposals(CONVERSATION_A, [{ ...singleProposal, outcome }])
+    expect(readPendingProposals(CONVERSATION_A)).toEqual([{ ...singleProposal, outcome }])
+  })
+
+  it('is refused whole with an outcome no press gives', () => {
+    window.sessionStorage.setItem(
+      STORAGE_KEY_A,
+      JSON.stringify([{ ...singleProposal, outcome: 'saved' }]),
+    )
+    expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+  })
+})

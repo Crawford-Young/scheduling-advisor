@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { CheckInProposal } from '@/lib/chat/check-in-proposal'
 import {
   closeCard,
-  decideCheckIn,
+  decideCard,
   forgetOpenCards,
   keepOpenCard,
   openCards,
@@ -54,7 +54,7 @@ describe('settleOpenCards', () => {
   })
 })
 
-describe('decideCheckIn', () => {
+describe('decideCard', () => {
   const checkIn: CheckInProposal = {
     eventId: '11111111-1111-4111-8111-111111111111',
     title: 'Strength',
@@ -70,13 +70,22 @@ describe('decideCheckIn', () => {
     keepOpenCard(CHAT, { toolCallId: 'walk', checkIn, questionId: 'asked', unfinished: true })
     keep(false)
     const other = openCards(CHAT)[1]
-    decideCheckIn(CHAT, 'walk', 'confirmed')
+    decideCard(CHAT, 'walk', 'confirmed')
     settleOpenCards(CHAT, [asked, line])
     expect(openCards(CHAT)).toEqual([
       { toolCallId: 'walk', checkIn, questionId: 'asked', unfinished: false, outcome: 'confirmed' },
       other,
     ])
     closeCard(CHAT, 'walk')
+  })
+
+  it('keeps a declined event card too, as an answered one', () => {
+    keep(true)
+    decideCard(CHAT, 'card', 'denied')
+    settleOpenCards(CHAT, [asked, line])
+    expect(openCards(CHAT)).toMatchObject([
+      { toolCallId: 'card', unfinished: false, outcome: 'denied' },
+    ])
   })
 })
 

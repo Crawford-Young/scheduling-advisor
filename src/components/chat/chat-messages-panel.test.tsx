@@ -1016,6 +1016,38 @@ describe('ChatMessagesPanel', () => {
       },
     ]
 
+    describe('where a decided one sits', () => {
+      const said = (id: string) => ({
+        id,
+        role: 'user' as const,
+        parts: [{ type: 'text' as const, text: `line ${id}` }],
+      })
+      const panel = (ids: readonly string[]) => (
+        <ChatMessagesPanel
+          messages={ids.map(said)}
+          {...noopFns}
+          carriedProposals={[{ ...carried[0]!, outcome: 'confirmed' as const }, carried[1]!]}
+        />
+      )
+      const order = (): string[] =>
+        screen.getByTestId('chat-scroll').textContent!.match(/line [a-z]|Dentist|Standup/g)!
+
+      it.each([
+        ['more are sent', ['a', 'b', 'c'], ['line a', 'line b', 'Dentist', 'line c']],
+        ['older rows come in', ['z', 'a', 'b', 'c'], ['line z', 'line a', 'line b', 'Dentist']],
+        ['the row before it goes', ['a', 'c'], ['line a', 'Dentist', 'line c']],
+        ['all it had followed goes', ['c'], ['Dentist', 'line c']],
+      ])('stays with the messages it was restored after as %s', (_, ids, expected) => {
+        const view = render(panel(['a', 'b']))
+        const card = screen.getByText('Dentist')
+        view.rerender(panel(ids))
+        expect(order().slice(0, expected.length)).toEqual(expected)
+        expect(order().at(-1)).toBe('Standup')
+        // Moved, never drawn anew.
+        expect(screen.getByText('Dentist')).toBe(card)
+      })
+    })
+
     it('renders one card per carried proposal, echoing title and recurrence', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} carriedProposals={carried} />)
       const cards = screen.getAllByTestId('carried-proposal')

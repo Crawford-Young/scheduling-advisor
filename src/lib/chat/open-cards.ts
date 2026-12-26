@@ -1,13 +1,12 @@
-// The event, habit and check-in cards nobody confirmed or declined yet, by
-// conversation. A decided check-in card stays, with its outcome. The stored
-// history is text-only, so a chat that is left and opened again draws them from
-// here, on the popup and on /chat alike. Only this tab's memory: a reload ends
-// it, and another tab has its own.
-import type { CarriedCheckIn, CarriedProposal } from '@/lib/chat/pending-proposals'
+// The event, habit and check-in cards of each conversation, open or decided. The
+// stored history is text-only, so a chat that is left and opened again draws them
+// from here, on the popup and on /chat alike. Only this tab's memory: a reload
+// ends it, and another tab has its own.
+import type { CardOutcome, CarriedProposal } from '@/lib/chat/pending-proposals'
 
 const cardsByConversation = new Map<string, readonly CarriedProposal[]>()
 
-/** The conversation's open cards, oldest first. */
+/** The conversation's cards, oldest first. */
 export function openCards(conversationId: string | null): readonly CarriedProposal[] {
   return (conversationId !== null && cardsByConversation.get(conversationId)) || []
 }
@@ -19,21 +18,14 @@ export function keepOpenCard(conversationId: string, card: CarriedProposal): voi
   cardsByConversation.set(conversationId, [...cards, card])
 }
 
-/** Forget a card: it was confirmed or declined, or its reply failed. */
+/** Forget a card: its reply failed. */
 export function closeCard(conversationId: string, toolCallId: string): void {
   const left = openCards(conversationId).filter((card) => card.toolCallId !== toolCallId)
   cardsByConversation.set(conversationId, left)
 }
 
-/**
- * Keep a check-in card as Saved or Declined (cybond-specs#5): it is where a
- * walk-through says so. It no longer hangs on its reply.
- */
-export function decideCheckIn(
-  conversationId: string,
-  toolCallId: string,
-  outcome: NonNullable<CarriedCheckIn['outcome']>,
-): void {
+/** Keep a card as confirmed or declined. It no longer hangs on its reply. */
+export function decideCard(conversationId: string, toolCallId: string, outcome: CardOutcome): void {
   const cards = openCards(conversationId).map((card) =>
     card.toolCallId === toolCallId ? { ...card, outcome, unfinished: false } : card,
   )

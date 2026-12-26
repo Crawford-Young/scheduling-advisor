@@ -41,22 +41,30 @@ const LOADING: DayLookup = { status: 'loading' }
  * day preview both read this one result. A settled result belongs to the range
  * it was fetched for, so a new date reads as loading until its own lookup lands.
  */
-export function useDayEvents(date: string): DayEvents {
+export function useDayEvents(date: string, enabled = true): DayEvents {
   const range = React.useMemo(() => localDayRange(date), [date])
-  return { range, lookup: useRangeLookup(range, getEventsForDay) }
+  return { range, lookup: useRangeLookup(range, getEventsForDay, enabled) }
 }
 
 /** The same lookup over the seven local days from `date` on: a habit's first week. */
-export function useWeekEvents(date: string): DayLookup {
+export function useWeekEvents(date: string, enabled = true): DayLookup {
   const range = React.useMemo(() => localWeekRange(date), [date])
-  return useRangeLookup(range, getEventsForWeek)
+  return useRangeLookup(range, getEventsForWeek, enabled)
 }
 
-/** One read per `range` object, so the caller memoises it. `read` is a server action. */
-function useRangeLookup(range: DayRange, read: typeof getEventsForDay): DayLookup {
+/**
+ * One read per `range` object, so the caller memoises it. `read` is a server
+ * action. Not enabled, nothing is read and the lookup stays loading.
+ */
+function useRangeLookup(
+  range: DayRange,
+  read: typeof getEventsForDay,
+  enabled: boolean,
+): DayLookup {
   const [settled, setSettled] = React.useState<Settled | null>(null)
 
   React.useEffect(() => {
+    if (!enabled) return
     let active = true
     read(range)
       .then((events) => {
@@ -69,7 +77,7 @@ function useRangeLookup(range: DayRange, read: typeof getEventsForDay): DayLooku
     return () => {
       active = false
     }
-  }, [range, read])
+  }, [range, read, enabled])
 
   return settled?.range === range ? settled.lookup : LOADING
 }

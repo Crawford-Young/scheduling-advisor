@@ -470,6 +470,150 @@ export function ChatMessagesPanel({
     }
   }
 
+  // A card restored as decided sits after the messages that were here with it,
+  // so what is sent later comes below it. Held by their ids: older rows can come
+  // in, and rows can go. One still open stays at the end, where it is answered.
+  const [restoredIds] = React.useState(() => new Set(messages.map((m) => m.id)))
+  const restoredAt = messages.findLastIndex((m) => restoredIds.has(m.id)) + 1
+  const carried = carriedProposals ?? []
+
+  const rows = messages.map((message, index) => {
+    if (isCutOffMessage(message)) {
+      // #894: a turn its deadline cut short, live or after a reload. Only
+      // the newest one, with nothing running and no error row, offers Retry.
+      const retryable = index === messages.length - 1 && !isLoading && !recovery
+      return (
+        <div key={message.id} className="flex justify-start gap-2">
+          <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+          <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+            <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
+            {retryable && (
+              <Button type="button" variant="ghost" size="sm" onClick={retryFromRow}>
+                {RETRY_LABEL}
+              </Button>
+            )}
+          </div>
+        </div>
+      )
+    }
+    const confirmed = confirmedRows(message)
+    if (confirmed !== undefined) {
+      return (
+        <div key={message.id} className="flex justify-start gap-2">
+          <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+          <div className="bg-surface-raised flex min-w-0 flex-col gap-1 rounded-lg px-3 py-2 break-words">
+            {confirmed.map((row, i) => (
+              <LiveNote key={i} text={row} />
+            ))}
+          </div>
+        </div>
+      )
+    }
+    const text = extractText(message.parts)
+    const appendFromReply = (line: ChatAppendMessage): void => append(line, message.id)
+    if (message.role === 'user' && isHiddenSignal(text)) return null
+    // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
+    const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
+    if (message.role !== 'user' && !text && !stoppedEarly && !message.parts.some(drawsSomething))
+      return null
+    return message.role === 'user' ? (
+      <div key={message.id} className="flex justify-end">
+        <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
+          <p className="text-accent-foreground text-sm whitespace-pre-wrap">
+            {userBubbleText(text)}
+          </p>
+        </div>
+      </div>
+    ) : (
+      <div key={message.id} className="flex justify-start gap-2">
+        <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+        <div className="max-w-[85%] min-w-0 space-y-2">
+          {text && (
+            <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
+              <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
+            </div>
+          )}
+          {stoppedEarly && (
+            <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
+          )}
+          {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
+          <ActionCardBatch append={appendFromReply} onItemConfirmed={onItemConfirmed}>
+            {message.parts.map((part) => {
+              const toolResult = toToolResultPart(part)
+              if (!toolResult) return null
+              return (
+                <ToolResultRenderer
+                  key={toolResult.toolCallId}
+                  toolInvocation={toolResult}
+                  append={appendFromReply}
+                  onScheduleUpdate={onScheduleUpdate}
+                  onItemConfirmed={onItemConfirmed}
+                  onHabitProposed={onHabitProposed}
+                  onCheckInProposed={onCheckInProposed}
+                  onCheckInDecided={onCheckInDecided}
+                  onEventProposed={onEventProposed}
+                  onEventResolved={onEventResolved}
+                  inlineDayPreview={inlineDayPreview}
+                />
+              )
+            })}
+          </ActionCardBatch>
+        </div>
+      </div>
+    )
+  })
+
+  const carriedRow = (p: CarriedProposal): React.JSX.Element => (
+    <div key={p.toolCallId} className="flex justify-start gap-2">
+      <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+      <div className="max-w-[85%] min-w-0">
+        {isHabitCard(p) ? (
+          <ProposeHabitResult
+            toolCallId={p.toolCallId}
+            seriesId={p.seriesId}
+            proposal={p.proposal}
+            outcome={p.outcome}
+            append={append}
+            onHabitProposed={onHabitProposed}
+            onEventResolved={onEventResolved}
+          />
+        ) : isCheckInCard(p) ? (
+          <ProposeCheckInResult
+            toolCallId={p.toolCallId}
+            proposal={p.checkIn}
+            outcome={p.outcome}
+            append={append}
+            onCheckInProposed={onCheckInProposed}
+            onCheckInDecided={onCheckInDecided}
+          />
+        ) : (
+          <ProposeEventResult
+            toolCallId={p.toolCallId}
+            createId={p.createId}
+            outcome={p.outcome}
+            result={{
+              title: p.title,
+              date: p.date,
+              start: p.start,
+              end: p.end,
+              description: p.description,
+              recurrence: p.recurrence,
+              recurrenceDays: p.recurrenceDays,
+              recurrenceCount: p.recurrenceCount,
+              details: p.details,
+              color: p.color,
+              templateName: p.templateName,
+            }}
+            append={append}
+            onEventProposed={onEventProposed}
+            onEventResolved={onEventResolved}
+            inlineDayPreview={inlineDayPreview}
+          />
+        )}
+      </div>
+    </div>
+  )
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="relative min-h-0 flex-1">
@@ -500,144 +644,13 @@ export function ChatMessagesPanel({
                 {startersShown && <StarterPrompts onPick={pickStarter} />}
               </div>
             )}
-            {messages.map((message, index) => {
-              if (isCutOffMessage(message)) {
-                // #894: a turn its deadline cut short, live or after a reload. Only
-                // the newest one, with nothing running and no error row, offers Retry.
-                const retryable = index === messages.length - 1 && !isLoading && !recovery
-                return (
-                  <div key={message.id} className="flex justify-start gap-2">
-                    <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                    <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-                      <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
-                      {retryable && (
-                        <Button type="button" variant="ghost" size="sm" onClick={retryFromRow}>
-                          {RETRY_LABEL}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                )
-              }
-              const confirmed = confirmedRows(message)
-              if (confirmed !== undefined) {
-                return (
-                  <div key={message.id} className="flex justify-start gap-2">
-                    <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                    <div className="bg-surface-raised flex min-w-0 flex-col gap-1 rounded-lg px-3 py-2 break-words">
-                      {confirmed.map((row, i) => (
-                        <LiveNote key={i} text={row} />
-                      ))}
-                    </div>
-                  </div>
-                )
-              }
-              const text = extractText(message.parts)
-              const appendFromReply = (line: ChatAppendMessage): void => append(line, message.id)
-              if (message.role === 'user' && isHiddenSignal(text)) return null
-              // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
-              const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
-              if (
-                message.role !== 'user' &&
-                !text &&
-                !stoppedEarly &&
-                !message.parts.some(drawsSomething)
-              )
-                return null
-              return message.role === 'user' ? (
-                <div key={message.id} className="flex justify-end">
-                  <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
-                    <p className="text-accent-foreground text-sm whitespace-pre-wrap">
-                      {userBubbleText(text)}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div key={message.id} className="flex justify-start gap-2">
-                  <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                  <div className="max-w-[85%] min-w-0 space-y-2">
-                    {text && (
-                      <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
-                        <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
-                      </div>
-                    )}
-                    {stoppedEarly && (
-                      <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
-                    )}
-                    {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
-                    <ActionCardBatch append={appendFromReply} onItemConfirmed={onItemConfirmed}>
-                      {message.parts.map((part) => {
-                        const toolResult = toToolResultPart(part)
-                        if (!toolResult) return null
-                        return (
-                          <ToolResultRenderer
-                            key={toolResult.toolCallId}
-                            toolInvocation={toolResult}
-                            append={appendFromReply}
-                            onScheduleUpdate={onScheduleUpdate}
-                            onItemConfirmed={onItemConfirmed}
-                            onHabitProposed={onHabitProposed}
-                            onCheckInProposed={onCheckInProposed}
-                            onCheckInDecided={onCheckInDecided}
-                            onEventProposed={onEventProposed}
-                            onEventResolved={onEventResolved}
-                            inlineDayPreview={inlineDayPreview}
-                          />
-                        )
-                      })}
-                    </ActionCardBatch>
-                  </div>
-                </div>
-              )
-            })}
-            {carriedProposals?.map((p) => (
-              <div key={p.toolCallId} className="flex justify-start gap-2">
-                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                <div className="max-w-[85%] min-w-0">
-                  {isHabitCard(p) ? (
-                    <ProposeHabitResult
-                      toolCallId={p.toolCallId}
-                      seriesId={p.seriesId}
-                      proposal={p.proposal}
-                      append={append}
-                      onHabitProposed={onHabitProposed}
-                      onEventResolved={onEventResolved}
-                    />
-                  ) : isCheckInCard(p) ? (
-                    <ProposeCheckInResult
-                      toolCallId={p.toolCallId}
-                      proposal={p.checkIn}
-                      outcome={p.outcome}
-                      append={append}
-                      onCheckInProposed={onCheckInProposed}
-                      onCheckInDecided={onCheckInDecided}
-                    />
-                  ) : (
-                    <ProposeEventResult
-                      toolCallId={p.toolCallId}
-                      createId={p.createId}
-                      result={{
-                        title: p.title,
-                        date: p.date,
-                        start: p.start,
-                        end: p.end,
-                        description: p.description,
-                        recurrence: p.recurrence,
-                        recurrenceDays: p.recurrenceDays,
-                        recurrenceCount: p.recurrenceCount,
-                        details: p.details,
-                        color: p.color,
-                        templateName: p.templateName,
-                      }}
-                      append={append}
-                      onEventProposed={onEventProposed}
-                      onEventResolved={onEventResolved}
-                      inlineDayPreview={inlineDayPreview}
-                    />
-                  )}
-                </div>
-              </div>
-            ))}
+            {/* One list, so a card that moves down the log is not drawn anew. */}
+            {[
+              ...rows.slice(0, restoredAt),
+              ...carried.filter((p) => p.outcome !== undefined).map(carriedRow),
+              ...rows.slice(restoredAt),
+              ...carried.filter((p) => p.outcome === undefined).map(carriedRow),
+            ]}
             {saysCheckedIn && (
               <div className="flex justify-start gap-2">
                 <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
