@@ -61,6 +61,9 @@ const WALK_ACTION = 'src/server/actions/session-walk.ts'
 const WALK_ACTION_PATH = 'src/server/actions/session-walk'
 const WALK_IMPORT = "import { saveCheckIn } from '@/server/actions/check-ins'"
 const CHECK_IN_CARD = 'src/components/chat/check-in-proposal-card.tsx'
+// "Walk me through it" opens the chat and saves nothing, so it takes one name.
+const WALK_START = 'src/components/sessions/walk-through-start.tsx'
+const WALK_START_IMPORT = "import { startSessionWalk } from '@/server/actions/session-walk'"
 
 /** Each file's one allowed goal import. */
 const ALLOWED_IMPORT: ReadonlyMap<string, string> = new Map([
@@ -8647,15 +8650,17 @@ describe('goals privacy', () => {
     const importers = sourceFiles('src').filter((file) =>
       importsPath(readFileSync(file, 'utf8'), WALK_ACTION_PATH, repoPath(file)),
     )
-    expect(importers.map(repoPath).toSorted()).toEqual([
-      CHECK_IN_CARD,
-      // Opens the chat (`startSessionWalk`) and saves nothing.
-      'src/components/sessions/walk-through-start.tsx',
-    ])
+    expect(importers.map(repoPath).toSorted()).toEqual([CHECK_IN_CARD, WALK_START])
     const named = sourceFiles('src')
       .filter((file) => readFileSync(file, 'utf8').includes('saveWalkCheckIn'))
       .map(repoPath)
     expect(named.toSorted()).toEqual([CHECK_IN_CARD, WALK_ACTION])
+    // A namespace import would reach the save without naming it.
+    const start = readFileSync(path.join(ROOT, WALK_START), 'utf8')
+    expect(start.split(WALK_START_IMPORT)).toHaveLength(2)
+    expect(importsPath(start.replace(WALK_START_IMPORT, ''), WALK_ACTION_PATH, WALK_START)).toBe(
+      false,
+    )
   })
 
   it("Cy's one goal read is a plain, session-bound module that takes no user id", () => {
