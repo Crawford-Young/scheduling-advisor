@@ -582,6 +582,7 @@ export function ChatMessagesPanel({
             toolCallId={p.toolCallId}
             proposal={p.checkIn}
             outcome={p.outcome}
+            checkedIn={saysCheckedIn && p.checkIn.eventId === walk.eventId}
             append={append}
             onCheckInProposed={onCheckInProposed}
             onCheckInDecided={onCheckInDecided}

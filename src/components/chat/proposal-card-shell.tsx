@@ -8,7 +8,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
-import { useTrackedSave } from '@/components/chat/card-saves'
+import { useCardSaveState, useTrackedSave } from '@/components/chat/card-saves'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
@@ -28,6 +28,9 @@ export interface ChatAppendMessage {
 }
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
+
+const SAVING_TEXT = 'Saving…'
+const INVALID_TEXT = "This can't be added as Cy wrote it, so trying again won't help. Ask Cy again."
 
 interface ProposalWritten<T> {
   readonly data: T
@@ -57,6 +60,8 @@ export interface ProposalCardShellProps<T> {
   readonly failureText: string
   /** Set on a card decided before its chat was left and opened again. */
   readonly outcome?: CardOutcome
+  /** Names the card, so one drawn again follows its save. */
+  readonly cardKey?: string
   /**
    * Read as Confirm is pressed: why this can never be added, in words, or null.
    * A refusal takes Confirm away and leaves Deny.
@@ -85,15 +90,23 @@ export function ProposalCardShell<T>({
   overlapWarning,
   failureText,
   outcome,
+  cardKey,
   refusal,
   write,
   onConfirmed,
   onDenied,
   append,
 }: ProposalCardShellProps<T>): React.JSX.Element {
-  const [state, setState] = React.useState<CardState>(outcome ?? 'pending')
+  const [choice, setState] = React.useState<CardState>(outcome ?? 'pending')
   const [reason, setReason] = React.useState('')
-  const [submitting, setSubmitting] = React.useState(false)
+  const { save, update: updateSave, elsewhere } = useCardSaveState(cardKey, { keepSaved: false })
+  const { saving: submitting = false, saved, failure } = save
+  const refusedForGood = failure?.refused !== undefined
+  // Drawn again, a card whose save failed is offered as before, its message under
+  // it; the Retry is for the drawing that pressed.
+  const failedHere = failure !== undefined && (refusedForGood || !elsewhere)
+  const state: CardState = saved ? 'confirmed' : failedHere ? 'error' : choice
+  const savingElsewhere = submitting && elsewhere
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
   const [refused, setRefused] = React.useState<string | null>(null)
   const cardRef = React.useRef<HTMLDivElement>(null)
@@ -116,7 +129,7 @@ export function ProposalCardShell<T>({
       return
     }
     oweFocus(confirmRef)
-    setSubmitting(true)
+    updateSave({ saving: true })
     let result: ProposalWriteResult<T>
     try {
       result = await write()
@@ -126,13 +139,17 @@ export function ProposalCardShell<T>({
       if (noticeActionError(error)) return
       result = { error: 'Request failed' }
     } finally {
-      setSubmitting(false)
+      updateSave({ saving: false })
     }
     if ('error' in result) {
-      setState('error')
+      // A map of field errors: the action will answer the same every time.
+      const invalid = typeof result.error === 'object' && result.error !== null
+      updateSave({
+        failure: invalid ? { text: INVALID_TEXT, refused: 'invalid' } : { text: failureText },
+      })
       return
     }
-    setState('confirmed')
+    updateSave({ saved: true, failure: undefined })
     append?.({ role: 'user', content: confirmedLine(summary) })
     onConfirmed(result.data)
   }
@@ -197,7 +214,11 @@ export function ProposalCardShell<T>({
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0 flex-1">{heading}</div>
 
-            {showActions ? (
+            {savingElsewhere ? (
+              <p role="status" className="text-muted-foreground shrink-0 text-sm">
+                {SAVING_TEXT}
+              </p>
+            ) : showActions ? (
               <div className="flex shrink-0 items-center gap-3">
                 {!checking && warning === null && refused === null && (
                   <Button
@@ -234,7 +255,7 @@ export function ProposalCardShell<T>({
                   {state === 'confirmed' ? 'Added' : 'Declined'}
                 </Badge>
               </div>
-            ) : (
+            ) : refusedForGood ? null : (
               <Button
                 variant="outline"
                 size="sm"
@@ -285,6 +306,12 @@ export function ProposalCardShell<T>({
             </p>
           )}
 
+          {failure !== undefined && !saved && !submitting && !failedHere && (
+            <p role="alert" className="text-destructive-text mt-2 text-sm">
+              {failure.text}
+            </p>
+          )}
+
           {state === 'error' && (
             <div
               ref={outcomeRef}
@@ -292,7 +319,7 @@ export function ProposalCardShell<T>({
               tabIndex={-1}
               className="text-destructive-text mt-2 text-sm outline-none"
             >
-              {failureText}
+              {failure?.text}
             </div>
           )}
 

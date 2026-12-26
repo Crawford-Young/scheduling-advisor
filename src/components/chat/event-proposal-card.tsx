@@ -315,6 +315,7 @@ export function EventProposalCard({
       overlapWarning={fixedWarning(fixedOverlaps)}
       failureText="Couldn't create the event. Try again."
       outcome={outcome}
+      cardKey={createId}
       refusal={skippedTimeRefusal}
       write={write}
       onConfirmed={handleConfirmed}

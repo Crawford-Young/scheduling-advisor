@@ -150,3 +150,9 @@ export function clearPendingProposals(conversationId: string): void {
     // Storage blocked: nothing was kept.
   }
 }
+
+/** What a card's save state is kept under: the id its create is made under, or its tool call. */
+export function cardSaveKey(card: CarriedProposal): string {
+  if (isHabitCard(card)) return card.seriesId
+  return isCheckInCard(card) ? card.toolCallId : (card.createId ?? card.toolCallId)
+}

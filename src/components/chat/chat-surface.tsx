@@ -21,6 +21,8 @@ import type {
 } from '@/lib/chat/pending-proposals'
 import type { WalkOfChat } from '@/lib/chat/session-walk'
 import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
+import { cardSaveState } from '@/lib/chat/card-saves-state'
+import { cardSaveKey } from '@/lib/chat/pending-proposals'
 import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { withConfirmedRecords, type ConfirmedRecord } from '@/lib/chat/confirmed-record'
@@ -674,9 +676,9 @@ export function ChatSurface({
     })
   }, [conversationId, carriedProposals])
   // The conversation's cards that no message here holds (`open-cards.ts`):
-  // drawn before the chat was last left. They are read once its saves have
-  // answered, as one being saved must not be confirmed again, and shown once
-  // their reply is known to have answered.
+  // drawn before the chat was last left. The one being saved is read at once; the
+  // others once its saves have answered. Each is shown once its reply is known to
+  // have answered.
   const [reopened, setReopened] = React.useState<readonly CarriedProposal[]>([])
   React.useEffect(() => {
     if (conversationId === null) return
@@ -686,9 +688,12 @@ export function ChatSurface({
         messages.map((m) => ({ id: m.id, role: isCutOffMessage(m) ? CUT_OFF_ROLE : m.role })),
       )
     }
-    if (savingCount > 0) return
+    // While a save is out only the card being saved is shown, as saving.
     const more = openCards(conversationId).filter(
-      (card) => !card.unfinished && !drawnRef.current.has(card.toolCallId),
+      (card) =>
+        !card.unfinished &&
+        !drawnRef.current.has(card.toolCallId) &&
+        (savingCount === 0 || cardSaveState(cardSaveKey(card))?.saving),
     )
     more.forEach(({ toolCallId }) => drawnRef.current.add(toolCallId))
     if (more.length > 0) setReopened((current) => [...current, ...more])

@@ -205,8 +205,9 @@ describe('A check-in card as its chat is left and opened again', () => {
     await endTurn()
     await press(CONFIRM)
     await leaveAndReturn(false)
-    // Not live again while its save is open: that could save twice.
-    expect(screen.queryByText(CARD)).toBeNull()
+    // Shown as saving, not live again: that could save twice.
+    expect(screen.getByText('Saving…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CONFIRM })).toBeNull()
     await act(async () => answer(SAVED))
     await settle()
     expect(screen.getAllByText(CARD)).toHaveLength(1)

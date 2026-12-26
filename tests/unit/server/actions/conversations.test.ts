@@ -129,8 +129,12 @@ describe('createConversation', () => {
 
 // ── openNewConversation ───────────────────────────────────────────────────────
 describe('openNewConversation ("New conversation" on Reflections)', () => {
+  const mockReopened = vi.fn()
+
   beforeEach(() => {
     vi.clearAllMocks()
+    mockReopened.mockResolvedValue([{ id: 'conv-empty' }])
+    mockUpdateWhere.mockReturnValue({ returning: mockReopened })
     mockSelectWhere.mockReturnValue({ orderBy: mockOrderBy })
     mockLimit.mockResolvedValue([])
     mockReturning.mockResolvedValue([{ id: 'conv-new' }])
@@ -140,6 +144,7 @@ describe('openNewConversation ("New conversation" on Reflections)', () => {
   // The chained shape is this suite's own; the suites below resolve `where` directly.
   afterEach(() => {
     mockSelectWhere.mockReset()
+    mockUpdateWhere.mockReset()
   })
 
   it('inserts a general conversation when the caller has no empty one', async () => {
@@ -192,8 +197,18 @@ describe('openNewConversation ("New conversation" on Reflections)', () => {
     await openNewConversation()
     const [target] = mockUpdateWhere.mock.calls[0] as unknown as [SQL]
     const { sql, params } = new PgDialect().sqlToQuery(target)
-    expect(sql).toBe('("conversations"."id" = $1 and "conversations"."user_id" = $2)')
+    expect(sql).toBe(
+      '("conversations"."id" = $1 and "conversations"."user_id" = $2' +
+        ' and not exists (select 1 from "messages"' +
+        ' where "messages"."conversation_id" = "conversations"."id"))',
+    )
     expect(params).toEqual(['conv-empty', 'user-1'])
+  })
+
+  it('opens a new chat when the empty one was used before it was reopened (#1167)', async () => {
+    mockLimit.mockResolvedValue([{ id: 'conv-empty' }])
+    mockReopened.mockResolvedValue([])
+    await expect(openNewConversation()).resolves.toEqual({ id: 'conv-new' })
   })
 
   // #266: a reused chat opens on the default tier, as a new row would, whatever
