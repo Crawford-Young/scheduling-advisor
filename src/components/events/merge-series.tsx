@@ -239,7 +239,7 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
   const nameId = React.useId()
   const weekId = React.useId()
   return (
-    <div className="space-y-4 text-sm">
+    <div className="space-y-4 text-sm wrap-anywhere">
       <div className="space-y-1">
         <Label htmlFor={nameId}>Name</Label>
         <Input
@@ -254,16 +254,20 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
           The merged week
         </p>
         <ul aria-labelledby={weekId} className="space-y-1">
-          {preview.days.map((day) => (
-            <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
-              {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
-              {day.description?.trim() && (
-                <p className="text-muted-foreground line-clamp-2 wrap-anywhere whitespace-pre-line">
-                  {day.description}
-                </p>
-              )}
-            </li>
-          ))}
+          {preview.days.map((day) => {
+            // Blank lines around the text would fill the two clamped ones.
+            const description = day.description?.trim()
+            return (
+              <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
+                {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
+                {description && (
+                  <p className="text-muted-foreground line-clamp-2 wrap-anywhere whitespace-pre-line">
+                    {description}
+                  </p>
+                )}
+              </li>
+            )
+          })}
         </ul>
       </div>
       <div className="space-y-1">
@@ -306,6 +310,13 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   const [pending, startTransition] = React.useTransition()
   const seriesIds = series.filter((row) => picked.has(row.id)).map((row) => row.id)
   const title = name.trim()
+  const headingRef = React.useRef<HTMLHeadingElement>(null)
+  const step = preview === null ? 'pick' : 'preview'
+
+  // Both steps share the dialog's scroll: each opens at its top.
+  React.useLayoutEffect(() => {
+    headingRef.current!.closest('[role="dialog"]')!.scrollTop = 0
+  }, [step])
 
   const onPick = (id: string, checked: boolean): void => {
     setPicked((prev) => {
@@ -351,7 +362,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Merge series</DialogTitle>
+        <DialogTitle ref={headingRef}>Merge series</DialogTitle>
         <DialogDescription>
           {preview === null
             ? 'Pick two or more series. Each one’s days become days of one series.'

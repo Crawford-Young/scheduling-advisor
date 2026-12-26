@@ -244,6 +244,31 @@ describe('MergeSeriesButton', () => {
     expect(second).toHaveTextContent('Wednesday: Gym pull, 7:30 AM · 45m')
   })
 
+  it('shows a description without the blank lines around it', async () => {
+    const [push, pull] = PREVIEW.days
+    vi.mocked(previewSeriesMerge).mockResolvedValue({
+      data: { ...PREVIEW, days: [{ ...push!, description: '\n\n\n  Warm up first\n' }, pull!] },
+    })
+    const user = renderButton()
+    await preview(user)
+    const [first] = within(screen.getByRole('list', { name: 'The merged week' })).getAllByRole(
+      'listitem',
+    )
+    expect(first!.querySelector('p')!.textContent).toBe('Warm up first')
+  })
+
+  it('opens each step at its top, however far the last one was scrolled', async () => {
+    const user = renderButton()
+    await pick(user, 'Gym push', 'Gym pull')
+    dialog().scrollTop = 200
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByRole('textbox', { name: 'Name' })
+    expect(dialog().scrollTop).toBe(0)
+    dialog().scrollTop = 150
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(dialog().scrollTop).toBe(0)
+  })
+
   it('keeps a long preview inside the screen: it scrolls, with the phone gutter', async () => {
     const user = renderButton()
     await preview(user)
