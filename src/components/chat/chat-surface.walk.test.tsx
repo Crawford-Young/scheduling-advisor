@@ -213,6 +213,20 @@ describe('A check-in card as its chat is left and opened again', () => {
     expect(screen.getByText('Saved')).toBeInTheDocument()
   })
 
+  it('is still there to decide after a save that failed', async () => {
+    saveMock.mockRejectedValueOnce(new Error('offline'))
+    render(surface())
+    await drawCard()
+    await endTurn()
+    await press(CONFIRM)
+    await leaveAndReturn(false)
+    expect(screen.getAllByText(CARD)).toHaveLength(1)
+    expect(screen.queryByText('Saved')).toBeNull()
+    await press(CONFIRM)
+    expect(saveMock).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Saved')).toBeInTheDocument()
+  })
+
   it('stays Saved when its own reply failed after the press', async () => {
     render(surface())
     await drawCard()

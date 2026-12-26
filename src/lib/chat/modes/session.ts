@@ -29,7 +29,8 @@ const SESSION_HISTORY_WINDOW: HistoryWindow = {
  * Rows alone don't bound a window this long: a few dozen of the longest messages
  * would outgrow the model and leave the chat stuck. Three of the longest
  * messages, or the longest walk at over 300 characters a row, fit in this, and
- * even at a token a character it is inside a 200,000-token context.
+ * even at a token a character, far denser than ordinary text, it is inside a
+ * 200,000-token context.
  */
 const HISTORY_LONGEST_MESSAGES = 3
 const SESSION_HISTORY_CHARS = HISTORY_LONGEST_MESSAGES * MAX_CHAT_MESSAGE_LENGTH

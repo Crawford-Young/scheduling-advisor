@@ -59,7 +59,7 @@ describe('the history a turn replays', () => {
     const paragraph = 300
     const longestWalkRows = 400
     expect(SESSION_MODE.historyChars).toBeGreaterThanOrEqual(longestWalkRows * paragraph)
-    // A token is at least a character: far inside what either model takes.
+    // Even at a token a character this is inside what either model takes.
     expect(SESSION_MODE.historyChars).toBeLessThanOrEqual(3 * MAX_CHAT_MESSAGE_LENGTH)
   })
 

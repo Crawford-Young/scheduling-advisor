@@ -136,9 +136,10 @@ describe('boundHistory', () => {
     expect(firsts).toEqual([0, 0, 4, 4, 8])
   })
 
-  it('goes row by row only when the last block alone is over the limit', () => {
+  it('goes row by row when no block cut would leave a whole block', () => {
     const history = [row(0, 10), row(1, 10), row(2, 90), row(3, 10), row(4, 10)]
-    expect(boundHistory(history, 100, 4)).toEqual(history.slice(4))
+    // The cut at 4 fits too, and would leave the newest message alone.
+    expect(boundHistory(history, 100, 4)).toEqual(history.slice(3))
     expect(boundHistory(history, 100, 10)).toEqual(history.slice(3))
   })
 

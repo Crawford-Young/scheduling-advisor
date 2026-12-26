@@ -36,8 +36,8 @@ export interface HistoryWindow {
  * A history held to `chars` characters of text (cybond-specs#5), for a window
  * so long that its rows alone don't bound it. The oldest rows go first, in
  * whole blocks of `block` rows, so the replayed prefix stays the same until the
- * limit is passed again; row by row only when the last block alone is over. The
- * newest user row and what follows it always stay. A stored row is a whole
+ * limit is passed again; row by row when no such cut would leave a whole block.
+ * The newest user row and what follows it always stay. A stored row is a whole
  * message and replays as text, so no cut can part a tool call from its result.
  */
 export function boundHistory(
@@ -53,7 +53,10 @@ export function boundHistory(
     0,
   )
   const cuts = Array.from({ length: newest + 1 }, (_, index) => index)
-  const cut = cuts.find((at) => at % block === 0 && fits(at)) ?? cuts.find(fits) ?? newest
+  const cut =
+    cuts.find((at) => at % block === 0 && rows.length - at >= block && fits(at)) ??
+    cuts.find(fits) ??
+    newest
   return rows.slice(cut)
 }
 
