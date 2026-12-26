@@ -2758,6 +2758,14 @@ export async function deleteEventOf(userId: string, eventId: string): Promise<vo
     .where(and(eq(schema.events.userId, userId), eq(schema.events.id, eventId)))
 }
 
+/** Gives one of `userId`'s events this plan as its only detail, as a hand edit elsewhere would. */
+export async function setPlanOf(userId: string, eventId: string, plan: SessionPlan): Promise<void> {
+  await db
+    .update(schema.events)
+    .set({ details: [{ id: 'plan', kind: 'exercise', plan, shared: false, ownPlan: true }] })
+    .where(and(eq(schema.events.userId, userId), eq(schema.events.id, eventId)))
+}
+
 /** Marks one of `userId`'s events fixed. */
 export async function fixEventOf(userId: string, eventId: string): Promise<void> {
   await db
