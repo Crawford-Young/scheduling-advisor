@@ -240,8 +240,12 @@ test.describe('Cy proposes a measure entry', () => {
       await askCy(page, owner, 'dark')
 
       await confirmButton(page).click()
-      await expect(page.getByText('Measure not found', { exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
+      await expect(
+        page.getByText("Measure not found. Trying again won't help. Ask Cy again.", {
+          exact: true,
+        }),
+      ).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
       await expect(page.getByText('Logged', { exact: true })).toHaveCount(0)
       expect(followUps).toEqual([])
       expect(await measureEntriesOf(owner.id)).toEqual([])
