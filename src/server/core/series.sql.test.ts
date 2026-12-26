@@ -731,15 +731,10 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
   const MERGED_ROWS =
     '("events"."series_id" in (with recursive "family"("id") as (select "r"."id" from "event_series" as "r" where "r"."user_id" = ? and "r"."id" in (?) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = ?) select "family"."id" from "family") and "events"."series_id" <> ?) and "events"."user_id" = ?'
   const MERGED_PARAMS = [USER, SERIES, USER, SERIES, USER]
-  // The upcoming pending events added to the series or its sources, only when this batch wrote it.
+  // The events added to the series or its sources, only when this batch wrote it.
   const ADDED_ROWS =
-    '((("events"."series_id" is null and "events"."user_id" = ? and "events"."id" in (select "a"."event_id" from "series_merge_events" as "a" join "series_merges" as "add" on "add"."id" = "a"."merge_id" where "add"."user_id" = ? and not "add"."target_created" and "add"."target_series_id" in (with recursive "family"("id") as (select "r"."id" from "event_series" as "r" where "r"."user_id" = ? and "r"."id" in (?) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = ?) select "family"."id" from "family"))) and "events"."status" = ? and "events"."start_at" > ?) and exists (select "id" from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ? and "event_series".xmin = pg_current_xact_id()::xid))) and "events"."user_id" = ?'
-  const ADDED_PARAMS = [
-    ...[USER, USER, USER, SERIES, USER],
-    'pending',
-    NOW.toISOString(),
-    ...[SERIES, USER, USER],
-  ]
+    '(("events"."series_id" is null and "events"."user_id" = ? and "events"."id" in (select "a"."event_id" from "series_merge_events" as "a" join "series_merges" as "add" on "add"."id" = "a"."merge_id" where "add"."user_id" = ? and not "add"."target_created" and "add"."target_series_id" in (with recursive "family"("id") as (select "r"."id" from "event_series" as "r" where "r"."user_id" = ? and "r"."id" in (?) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = ?) select "family"."id" from "family"))) and exists (select "id" from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ? and "event_series".xmin = pg_current_xact_id()::xid))) and "events"."user_id" = ?'
+  const ADDED_PARAMS = [...[USER, USER, USER, SERIES, USER], ...[SERIES, USER, USER]]
   const HAS_SHARED = '"events"."details" @> ?::jsonb'
   const UNSHARED_BLOCKS =
     '(select jsonb_agg(case when ?::jsonb @> jsonb_build_array(block -> \'id\') then block || \'{"shared": false}\'::jsonb else block end order by place) from jsonb_array_elements("events"."details") with ordinality as listed(block, place))'

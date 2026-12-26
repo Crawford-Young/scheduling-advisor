@@ -180,8 +180,8 @@ vi.mock('@/server/core/series-merge-sharing', () => ({
     userId,
     seriesId,
   })),
-  upcomingAdded: vi.fn((userId: string, seriesId: string) => ({
-    op: 'upcomingAdded',
+  addedToSeries: vi.fn((userId: string, seriesId: string) => ({
+    op: 'addedToSeries',
     userId,
     seriesId,
   })),

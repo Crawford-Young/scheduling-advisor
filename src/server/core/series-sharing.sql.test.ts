@@ -912,10 +912,10 @@ describe('"All in series" and what the other sessions keep', () => {
     expect(mergedWhere).toMatch(/^\(\("events"."series_id" in \(with recursive "family"/)
     expect(mergedWhere).toContain('"events"."series_id" <> ?) and "events"."user_id" = ? and (')
     expect(mergedWhere).not.toMatch(/start_at|status|extract/)
-    // And onto the upcoming pending events added to it, only when the batch wrote the series.
+    // And onto every event added to it, past ones included, only when the batch wrote the series.
     const addedWhere = onAdded.call.sql.split('"updated_at" = ? where ')[1]!
     expect(addedWhere).toMatch(/^\(+"events"."series_id" is null and "events"."user_id" = \?/)
-    expect(addedWhere).toContain('"events"."status" = ? and "events"."start_at" > ?')
+    expect(addedWhere).not.toMatch(/start_at|status|extract/)
     expect(addedWhere).toContain('xmin = pg_current_xact_id()::xid')
   })
 

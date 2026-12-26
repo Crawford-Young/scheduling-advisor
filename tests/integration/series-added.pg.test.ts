@@ -454,7 +454,7 @@ describe('making the series stricter', () => {
     endAt: new Date(Date.now() + days * DAY_MS + HOUR_MS),
   })
 
-  it('reaches its upcoming pending added events alone, in every part', async () => {
+  it('reaches every event added to it, past and completed ones too, in every part', async () => {
     const seriesId = await seedSeries('Run', MONDAY, OPEN)
     const upcoming = await seedEvent()
     const done = await seedEvent()
@@ -471,10 +471,10 @@ describe('making the series stricter', () => {
       descriptionVisible: false,
     })
 
-    expect(await sharingOf(upcoming.id)).toEqual(['friends', false, false])
-    for (const { id } of [done, past, loose]) {
-      expect(await sharingOf(id)).toEqual(['public', true, true])
+    for (const { id } of [upcoming, done, past]) {
+      expect(await sharingOf(id)).toEqual(['friends', false, false])
     }
+    expect(await sharingOf(loose.id)).toEqual(['public', true, true])
   })
 
   it('goes with a change of the rule in the same save', async () => {

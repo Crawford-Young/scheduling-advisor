@@ -286,10 +286,15 @@ export function madeEventsHeld(userId: string, eventIds: readonly string[]): Bat
     )
 }
 
-/** The upcoming pending events added to `userId`'s series `seriesId`, or to one merged into it. */
-export function upcomingAdded(userId: string, seriesId: string, now: Date): SQL {
+/** The events added to `userId`'s series `seriesId`, or to one merged into it. */
+export function addedToSeries(userId: string, seriesId: string): SQL {
+  return addedTo(seriesFamilyOf([seriesId], userId), userId)
+}
+
+/** The upcoming pending ones of `addedToSeries`. */
+function upcomingAdded(userId: string, seriesId: string, now: Date): SQL {
   return and(
-    addedTo(seriesFamilyOf([seriesId], userId), userId),
+    addedToSeries(userId, seriesId),
     eq(events.status, 'pending'),
     gt(events.startAt, now),
   )!

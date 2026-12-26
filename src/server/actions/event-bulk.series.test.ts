@@ -45,7 +45,7 @@ vi.mock('@/server/core/series-merge-sharing', () => ({
   sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
   addedSharingSet: vi.fn(() => ({ op: 'addedMark' })),
   writtenHere: vi.fn(() => ({ op: 'writtenHere' })),
-  upcomingAdded: vi.fn(() => ({ op: 'upcomingAdded' })),
+  addedToSeries: vi.fn(() => ({ op: 'addedToSeries' })),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({

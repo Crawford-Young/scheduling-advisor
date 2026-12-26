@@ -149,7 +149,7 @@ import { addedAtDelete, deleteWithAdded } from '@/server/core/series-added-delet
 import {
   addedSharingSet,
   sharingSetMark,
-  upcomingAdded,
+  addedToSeries,
   writtenHere,
 } from '@/server/core/series-merge-sharing'
 import {
@@ -310,9 +310,8 @@ function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: D
  * sharing. The second reaches the ones left on the series merged into it, at
  * any depth (cybond-specs#57): they are its sessions too, and those series take
  * no save of their own. The third is the one write of a series that reaches the
- * events added to it (cybond-specs#46), or to a series merged into it: the
- * upcoming pending ones alone, and only ever stricter; the fourth marks their
- * add, so its Undo gives none a looser sharing back. Both only when the batch
+ * events added to it (cybond-specs#46), or to a series merged into it, past and
+ * completed ones included, and only ever stricter; the fourth marks their add, so its Undo gives none a looser sharing back. Both only when the batch
  * wrote the series row before them. `onlyWhen` is the MCP mode's own condition
  * (`unlessFixed`), for "All in series" (src/server/core/series-edit.ts). All
  * read weekdays in `zone`, the series' own: a merge takes only series of one
@@ -341,7 +340,7 @@ export function sharingCarries(
   if (nothingOnMerged) return [ofOwn] as const
   const everyDay = { ...cut, blocks: mergedBlocks }
   const saved = writtenHere(userId, seriesId)
-  const addedOnes = allOf(upcomingAdded(userId, seriesId, now), saved, ...only)
+  const addedOnes = allOf(addedToSeries(userId, seriesId), saved, ...only)
   return [
     ofOwn,
     sharingCarry(userId, everyDay, clock, now, allOf(merged, ...only)),
