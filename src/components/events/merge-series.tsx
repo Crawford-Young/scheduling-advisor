@@ -35,10 +35,9 @@ import {
 import { NOTICED, noticeElse } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
-import { formatSeriesTiming } from '@/lib/pattern-label'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { MAX_MERGE_SOURCES, MIN_MERGE_SOURCES, type MergedSharing } from '@/lib/series-merge'
-import { weekdayName } from '@/lib/series-pattern-words'
+import { formatSeriesDayLine } from '@/lib/series-pattern-words'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
@@ -255,7 +254,7 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
             const description = day.description?.trim()
             return (
               <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
-                {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
+                {formatSeriesDayLine(day, use24h)}
                 {description && (
                   <p className="text-muted-foreground line-clamp-2 whitespace-pre-line">
                     {description}

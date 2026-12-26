@@ -1052,6 +1052,17 @@ test('the merge toast’s Undo restores the sources', async ({ page, eventsUser 
   ])
 })
 
+test('an opened series lists its days when they differ', async ({ page, eventsUser }) => {
+  await seedMergePair(eventsUser.id)
+  await openEvents(page)
+  await mergeSwims(page)
+  await pressSeriesEvents(page, MERGED_NAME, true)
+  await expect(page.getByRole('list', { name: 'Days' }).getByRole('listitem')).toHaveText([
+    `Tuesday: ${MERGE_PAIR_TITLES.laps}, 7:00 AM · 30m`,
+    `Thursday: ${MERGE_PAIR_TITLES.drills}, 7:30 AM · 45m`,
+  ])
+})
+
 test('merges, by keyboard, series that share a weekday into two times of that day', async ({
   page,
 }) => {

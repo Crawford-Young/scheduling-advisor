@@ -44,6 +44,7 @@ function data(patch: Partial<SeriesEventsData> = {}): SeriesEventsData {
   return {
     seriesId: SERIES_ID,
     title: SERIES_TITLE,
+    days: [],
     upcoming: {
       count: 1,
       events: [item({ id: 'up-1', startAt: new Date('2026-03-05T18:30:00.000Z') })],
@@ -223,6 +224,42 @@ describe('SeriesEventsPanel', () => {
     expect(screen.queryByRole('heading')).toBeNull()
   })
 
+  const DAYS = [
+    { weekday: 2, slot: 0, title: 'Laps', startMinutes: 420, durationMin: 30 },
+    { weekday: 2, slot: 1, title: 'Drills', startMinutes: 1080, durationMin: 45 },
+  ]
+
+  it('lists the days first, one line per time, under their own heading', () => {
+    render(<SeriesEventsPanel {...props({ data: data({ days: DAYS }) })} />)
+
+    expect(
+      screen.getAllByRole('heading', { level: 4 }).map((heading) => heading.textContent),
+    ).toEqual(['Days', 'Upcoming', 'Past'])
+    expect(
+      within(listNamed('Days'))
+        .getAllByRole('listitem')
+        .map((line) => line.textContent),
+    ).toEqual(['Tuesday: Laps, 7:00 AM · 30m', 'Tuesday: Drills, 6:00 PM · 45m'])
+  })
+
+  it('prints the days on the 24-hour clock, and keeps them for a series with no events', () => {
+    render(
+      <SeriesEventsPanel
+        {...props({
+          use24h: true,
+          data: data({
+            days: DAYS,
+            upcoming: { count: 0, events: [] },
+            past: { count: 0, events: [] },
+          }),
+        })}
+      />,
+    )
+
+    expect(within(listNamed('Days')).getByText('Tuesday: Drills, 18:00 · 45m')).toBeInTheDocument()
+    expect(screen.getByText('No events in this series yet.')).toBeInTheDocument()
+  })
+
   it('renders nothing when the view has no series open', () => {
     const { container } = render(<SeriesEventsPanel {...props({}, { open: null })} />)
 
@@ -316,7 +353,11 @@ describe('SeriesEventsPanel', () => {
         <li>
           <SeriesEventsPanel
             {...props({
-              data: data({ upcoming: { count: 0, events: [] }, past: { count: 30, events: many } }),
+              data: data({
+                days: DAYS,
+                upcoming: { count: 0, events: [] },
+                past: { count: 30, events: many },
+              }),
             })}
           />
         </li>

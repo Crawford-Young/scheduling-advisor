@@ -102,6 +102,33 @@ export function daySlots(series: SlotTimes, weekday: number): readonly DaySlot[]
     .sort((a, b) => a.startMinutes - b.startMinutes)
 }
 
+/** One slot as it runs on one weekday of its rule. */
+export interface WeekdaySlot extends DaySlot {
+  readonly weekday: number
+}
+
+/** Whether a day says something its time of the series does not: its own title, start or length. */
+function saysMore(rule: SlotRule, day: WeekdaySlot): boolean {
+  const time = rule.slots.find((entry) => entry.slot === day.slot) ?? rule
+  return (
+    day.title !== rule.title ||
+    day.startMinutes !== time.startMinutes ||
+    day.durationMin !== time.durationMin
+  )
+}
+
+/**
+ * Every time of every weekday of the rule, Sunday first, when any of them has
+ * a title, start or length the series' title and times do not already say;
+ * else none. None for a monthly or yearly rule.
+ */
+export function distinctDays(rule: SlotRule): readonly WeekdaySlot[] {
+  const days = ruleWeekdays(rule).flatMap((weekday) =>
+    daySlots(rule, weekday).map((day) => ({ weekday, ...day })),
+  )
+  return days.some((day) => saysMore(rule, day)) ? days : []
+}
+
 /** The first weekday on which two slots start together, or null. */
 export function slotClash(rule: SlotRule): SlotClash | null {
   for (const weekday of ruleWeekdays(rule)) {
