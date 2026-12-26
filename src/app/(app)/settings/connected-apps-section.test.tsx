@@ -87,13 +87,33 @@ describe('ConnectedAppsSection', () => {
       <ConnectedAppsSection connections={[CLAUDE]} timeZone={ZONE} use24h={false} />,
     )
 
-    expect(served.querySelector('button[aria-label="Disconnect Claude"]')).toBeDisabled()
+    expect(served.querySelector('button[aria-label="Disconnect Claude"]')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
   })
 
   it('enables Disconnect once the page is running', () => {
     renderSection([CLAUDE])
 
     expect(screen.getByRole('button', { name: 'Disconnect Claude' })).toBeEnabled()
+  })
+
+  it('holds the Recent activity toggle until the page is running', () => {
+    const connections = [CLAUDE]
+    const served = document.createElement('div')
+    served.innerHTML = renderToString(
+      <ConnectedAppsSection connections={connections} timeZone={ZONE} use24h={false} />,
+    )
+    const toggle = [...served.querySelectorAll('button')].find((button) =>
+      button.textContent?.startsWith('Recent activity'),
+    )
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+
+    renderSection(connections)
+    expect(screen.getByRole('button', { name: /^Recent activity/ })).not.toHaveAttribute(
+      'aria-disabled',
+    )
   })
 
   it('is a settings section other pages can link to', () => {

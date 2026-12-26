@@ -12,12 +12,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   AlertDialogTrigger,
-  Button,
   Label,
   RadioGroup,
   RadioGroupItem,
   toast,
 } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
 import { InstallAppRow } from '@/components/install/install-app-row'
 import { RemindersRow } from '@/components/reminders/reminders-row'
@@ -145,15 +145,19 @@ export function IntegrationsSection({
                   copy={DISCONNECT_COPY}
                 />
               ) : (
-                <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
+                <HeldButton
+                  variant="outline"
+                  onClick={() => handleDisconnect()}
+                  disabled={isPending}
+                >
                   Disconnect
-                </Button>
+                </HeldButton>
               )
             ) : selectedWithoutConnection || reconnectNeeded ? (
               <div className="flex flex-wrap justify-end gap-2">
-                <Button onClick={handleConnect} disabled={isPending}>
+                <HeldButton onClick={handleConnect} disabled={isPending}>
                   Reconnect
-                </Button>
+                </HeldButton>
                 {selectedWithoutConnection ? (
                   <DisconnectWithImport
                     onDisconnect={handleDisconnect}
@@ -161,15 +165,19 @@ export function IntegrationsSection({
                     copy={reconnectNeeded ? DISCONNECT_COPY : STOP_IMPORT_COPY}
                   />
                 ) : (
-                  <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
+                  <HeldButton
+                    variant="outline"
+                    onClick={() => handleDisconnect()}
+                    disabled={isPending}
+                  >
                     Disconnect
-                  </Button>
+                  </HeldButton>
                 )}
               </div>
             ) : (
-              <Button onClick={handleConnect} disabled={isPending}>
+              <HeldButton onClick={handleConnect} disabled={isPending}>
                 Connect
-              </Button>
+              </HeldButton>
             )
           }
         />
@@ -225,9 +233,9 @@ function DisconnectWithImport({
   return (
     <AlertDialog onOpenChange={(open) => (open ? setImported('keep') : undefined)}>
       <AlertDialogTrigger asChild>
-        <Button variant="outline" disabled={disabled}>
+        <HeldButton variant="outline" disabled={disabled}>
           {copy.trigger}
-        </Button>
+        </HeldButton>
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>

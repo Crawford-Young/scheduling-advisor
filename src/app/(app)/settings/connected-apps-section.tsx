@@ -14,12 +14,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   AlertDialogTrigger,
-  Button,
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
   toast,
 } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
 import { scopeCopyOf } from '@/components/oauth/scope-copy'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
@@ -28,7 +28,6 @@ import type { ToolOutcome } from '@/server/mcp/tool'
 import type { Connection, ConnectionActivity } from '@/server/oauth/store'
 import { SettingsSection } from './settings-section'
 import { noticeActionError } from '@/lib/action-error-notice'
-import { useIsClient } from '@/hooks/use-is-client'
 
 // Settings → Connected apps (cybond-specs#37, design note §7): one row per
 // live grant. Disconnect is its own action, outside the sticky Save. Every
@@ -150,9 +149,9 @@ function RecentActivity({ activity, clock }: RecentActivityProps): React.JSX.Ele
   return (
     <Collapsible className="space-y-1">
       <CollapsibleTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" className="-ml-2 min-h-11 px-2">
+        <HeldButton type="button" variant="ghost" size="sm" className="-ml-2 min-h-11 px-2">
           {`Recent activity (${activity.length})`}
-        </Button>
+        </HeldButton>
       </CollapsibleTrigger>
       <CollapsibleContent>
         <ol aria-label="Recent activity" className="space-y-1 text-xs">
@@ -180,7 +179,6 @@ interface DisconnectButtonProps {
 function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Element {
   const router = useRouter()
   // The server's button has no handler yet, so a press on it would be lost.
-  const isClient = useIsClient()
   const [isPending, startTransition] = useTransition()
   // Generic on purpose: an action's own error text never reaches the page.
   const failure = `Could not disconnect ${connection.clientName}. Try again.`
@@ -204,13 +202,13 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button
+        <HeldButton
           variant="outline"
-          disabled={!isClient || isPending}
+          disabled={isPending}
           aria-label={`Disconnect ${connection.clientName}`}
         >
           Disconnect
-        </Button>
+        </HeldButton>
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>

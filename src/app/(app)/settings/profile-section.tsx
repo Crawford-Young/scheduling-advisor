@@ -4,7 +4,6 @@ import * as React from 'react'
 import { useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import {
-  Button,
   Input,
   Label,
   Select,
@@ -15,6 +14,7 @@ import {
   Switch,
   Textarea,
 } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
 import {
   getIntroServerSnapshot,
@@ -242,7 +242,7 @@ function BirthYearField({ value, onChange, errorId }: BirthYearFieldProps): Reac
           onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, BIRTH_YEAR_DIGITS))}
         />
         {value !== '' && (
-          <Button
+          <HeldButton
             type="button"
             size="lg"
             variant="ghost"
@@ -254,7 +254,7 @@ function BirthYearField({ value, onChange, errorId }: BirthYearFieldProps): Reac
             }}
           >
             Clear
-          </Button>
+          </HeldButton>
         )}
       </div>
       <p id={BIRTH_YEAR_HELP_ID} className="text-muted-foreground text-xs">
