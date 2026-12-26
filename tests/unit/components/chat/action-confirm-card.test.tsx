@@ -212,6 +212,19 @@ describe('ActionConfirmCard', () => {
       expect(await screen.findByText('Confirmed')).toBeInTheDocument()
     })
 
+    it('cannot be declined from an open reason form while the write is in flight', async () => {
+      const pending = deferred()
+      const onDeny = vi.fn()
+      render(<ActionConfirmCard {...baseProps} onConfirm={() => pending.promise} onDeny={onDeny} />)
+      fireEvent.click(screen.getByRole('button', { name: /^deny/i }))
+      fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+      expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      pending.resolve('done')
+      expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+      expect(onDeny).not.toHaveBeenCalled()
+    })
+
     it('stays open with the refusal as a plain alert, and can be tried again', async () => {
       const onConfirm = vi
         .fn<() => Promise<ActionConfirmOutcome>>()

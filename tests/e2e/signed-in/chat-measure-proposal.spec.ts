@@ -206,9 +206,13 @@ test.describe('Cy proposes a measure entry', () => {
     await askCy(page, owner, 'dark')
 
     await denyButton(page).click()
-    await page.getByRole('textbox', { name: 'Why not? (optional)' }).fill('Wrong scale')
-    // The composer's submit button is named Send too; the card's is the labelled one.
-    await page.locator('button[aria-label="Send"]').click()
+    const reason = page.getByRole('textbox', { name: 'Why not? (optional)' })
+    await reason.fill('Wrong scale')
+    // The composer's submit button is named Send too; the card's is in the reason's form.
+    await page
+      .locator('form', { has: reason })
+      .getByRole('button', { name: 'Send', exact: true })
+      .click()
     await expect(page.getByText('Declined', { exact: true })).toBeVisible()
     await expect(confirmButton(page)).toHaveCount(0)
     await expect.poll(() => followUps.length).toBe(1)

@@ -269,6 +269,7 @@ export function WalkProposalCard({
 
         {state === 'denying' && (
           <DenyReasonForm
+            disabled={submitting}
             reason={reason}
             onReasonChange={setReason}
             onCancel={handleCancel}

@@ -177,6 +177,7 @@ export function MeasureProposalCard({
 
         {state === 'denying' && (
           <DenyReasonForm
+            disabled={submitting}
             reason={reason}
             onReasonChange={setReason}
             onCancel={handleCancel}

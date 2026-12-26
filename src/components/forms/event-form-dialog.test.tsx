@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -483,6 +483,98 @@ describe('timezone correctness — local wall-clock round-trip', () => {
     const ONE_OFF = { startAt: '2026-03-08T06:30:00.000Z', endAt: '2026-03-08T07:00:00.000Z' }
     // The same slot as a daily series (the series row dialog seeds its rule).
     const SEED: Partial<EventFormValues> = { ...ONE_OFF, recurrence: { freq: 'daily' } }
+
+    // A draft that comes back carries both the instants past the gap and the slot.
+    describe('a form reopened with the typed slot', () => {
+      function shownTimes(): string {
+        const read = (name: string): string =>
+          screen.getByRole<HTMLInputElement>('spinbutton', { name }).value
+        return (
+          `${read('Start time hour')}:${read('Start time minute')}-` +
+          `${read('End time hour')}:${read('End time minute')}`
+        )
+      }
+
+      it.each([
+        ['02', '03', '02:30-03:00'],
+        // Only the end is in the gap.
+        ['01', '02', '01:30-02:00'],
+        // Over midnight: the end belongs to the next day.
+        ['02', '01', '02:30-01:00'],
+      ])('shows %s:30 to %s:00 as typed and sends the same again', async (start, end, shown) => {
+        const occurrence = {
+          mode: 'edit' as const,
+          showRecurrence: false,
+          seriesOccurrence: true,
+        }
+        const first = vi.fn()
+        const user = await typeHours(start, end, ONE_OFF, first, 'America/New_York', occurrence)
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(first).toHaveBeenCalledTimes(1))
+        const typed = first.mock.calls[0]![0] as EventFormValues
+        expect(typed.wallClockSlot).toBeDefined()
+        cleanup()
+
+        const again = vi.fn()
+        render(
+          <EventFormDialog
+            {...makeProps({
+              onSubmit: again,
+              use24h: true,
+              initialValues: typed,
+              baselineValues: { title: 'Gap', ...ONE_OFF },
+              ...occurrence,
+            })}
+          />,
+        )
+        expect(shownTimes()).toBe(shown)
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(again).toHaveBeenCalledTimes(1))
+        const { startAt, endAt, wallClockSlot } = again.mock.calls[0]![0] as EventFormValues
+        expect({ startAt, endAt, wallClockSlot }).toEqual({
+          startAt: typed.startAt,
+          endAt: typed.endAt,
+          wallClockSlot: typed.wallClockSlot,
+        })
+      })
+
+      // Nuuk's 23:15 on 2026-03-28 resolves to 00:15 on the 29th.
+      it('keeps the picked day when the start was moved over midnight', async () => {
+        const day = { startAt: '2026-03-28T15:15:00.000Z', endAt: '2026-03-28T15:45:00.000Z' }
+        const occurrence = {
+          mode: 'edit' as const,
+          showRecurrence: false,
+          seriesOccurrence: true,
+        }
+        const first = vi.fn()
+        const user = await typeHours('23', '23', day, first, 'America/Nuuk', occurrence)
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(first).toHaveBeenCalledTimes(1))
+        const typed = first.mock.calls[0]![0] as EventFormValues
+        cleanup()
+
+        const again = vi.fn()
+        render(
+          <EventFormDialog
+            {...makeProps({
+              onSubmit: again,
+              use24h: true,
+              initialValues: typed,
+              baselineValues: { title: 'Gap', ...day },
+              ...occurrence,
+            })}
+          />,
+        )
+        expect(shownTimes()).toBe('23:15-23:45')
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(again).toHaveBeenCalledTimes(1))
+        expect(again.mock.calls[0]![0]).toMatchObject({
+          startAt: typed.startAt,
+          endAt: typed.endAt,
+          wallClockSlot: { startMinutes: 1395, durationMin: 30 },
+        })
+      })
+    })
 
     describe('a one-off event (#615)', () => {
       // Today 02:30–03:00 builds 03:30–03:00 and the server refuses it.

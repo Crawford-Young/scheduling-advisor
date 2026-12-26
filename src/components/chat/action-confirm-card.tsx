@@ -172,6 +172,7 @@ export function ActionConfirmCard({
 
         {state === 'denying' && (
           <DenyReasonForm
+            disabled={submitting || bulk?.busy === true}
             reason={reason}
             onReasonChange={setReason}
             onCancel={handleCancel}

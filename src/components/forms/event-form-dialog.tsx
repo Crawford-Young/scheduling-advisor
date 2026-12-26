@@ -49,7 +49,7 @@ import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
-import { timeStringToMinutes } from '@/lib/time-of-day'
+import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
@@ -161,6 +161,7 @@ export interface EventFormValues {
    * A one-off event can't be saved with such a time (#615): the form shows
    * "This time doesn't exist on this day." and Save stays disabled; a series
    * occurrence's "This event" is refused by the calendar instead (#616).
+   * In `initialValues` it sets the hours shown, so a kept draft reads as typed.
    */
   readonly wallClockSlot?: WallClockSlot
   /**
@@ -514,6 +515,27 @@ interface SeededTime {
   readonly untilDate: Date | undefined
 }
 
+/**
+ * The day and hours to show for a draft holding a typed slot its day skips. The
+ * instants then hold the moved time, so the hours come from the slot. A start moved
+ * over midnight stands on the day after the picked one, so that day comes back too.
+ */
+function seedSlot(
+  start: Date,
+  slot: WallClockSlot,
+): Pick<SeededTime, 'taskDate' | 'startTime' | 'endTime'> {
+  const movedOverMidnight = timeStringToMinutes(toTimeSlot(start.toISOString())) < slot.startMinutes
+  return {
+    taskDate: new Date(
+      start.getFullYear(),
+      start.getMonth(),
+      start.getDate() - (movedOverMidnight ? 1 : 0),
+    ),
+    startTime: minutesToTimeString(slot.startMinutes),
+    endTime: minutesToTimeString((slot.startMinutes + slot.durationMin) % MINUTES_PER_DAY),
+  }
+}
+
 function seedTime(initialValues: Partial<EventFormValues> | undefined): SeededTime {
   const startAt = initialValues?.startAt
   const recurrence = initialValues?.recurrence
@@ -525,6 +547,7 @@ function seedTime(initialValues: Partial<EventFormValues> | undefined): SeededTi
     startTime: startAt ? toTimeSlot(startAt) : DEFAULT_START_TIME,
     endTime: initialValues?.endAt ? toTimeSlot(initialValues.endAt) : DEFAULT_END_TIME,
     allDay: initialValues?.allDay ?? false,
+    ...(start && initialValues?.wallClockSlot ? seedSlot(start, initialValues.wallClockSlot) : {}),
     freq: recurrence?.freq ?? 'none',
     weekdays: recurrence?.weekdays ?? [],
     monthlyMode: recurrence?.nthOrdinal !== undefined ? 'nth' : 'day',
