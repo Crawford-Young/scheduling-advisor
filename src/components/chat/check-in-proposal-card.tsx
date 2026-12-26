@@ -42,6 +42,14 @@ interface CardError {
 
 const GENERIC_ERROR = "Couldn't save the check-in. Try again."
 
+/** A press that takes its own button away or disables it. */
+interface Press {
+  /** Whether focus was in the card: only then is there one to give back. */
+  readonly hadFocus: boolean
+  /** The button to return to when the press led nowhere new. */
+  readonly back: React.RefObject<HTMLButtonElement | null>
+}
+
 /** The action's own sentence when it gave one; a plain line for a field-error map. */
 function errorText(error: unknown): string {
   return typeof error === 'string' && error !== '' ? error : GENERIC_ERROR
@@ -56,16 +64,41 @@ export function CheckInProposalCard({
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<CardError | null>(null)
+  const cardRef = React.useRef<HTMLDivElement>(null)
+  const confirmRef = React.useRef<HTMLButtonElement>(null)
+  const denyRef = React.useRef<HTMLButtonElement>(null)
+  const retryRef = React.useRef<HTMLButtonElement>(null)
+  const declinedRef = React.useRef<HTMLDivElement>(null)
+  const messageRef = React.useRef<HTMLParagraphElement>(null)
   const sessionLink = React.useRef<HTMLAnchorElement>(null)
+  const pressRef = React.useRef<Press | null>(null)
   const linksSession = state === 'confirmed' || error?.refused === 'changed'
 
-  // The pressed button is gone by now, which leaves keyboard focus nowhere: it
-  // goes to the next step. Someone already typing elsewhere keeps theirs.
+  /** Call before the state changes: that is what drops focus to the body. */
+  function notePress(back: Press['back']): void {
+    pressRef.current = {
+      hadFocus: cardRef.current?.contains(document.activeElement) ?? false,
+      back,
+    }
+  }
+
+  // The pressed button is gone or was disabled, which leaves keyboard focus
+  // nowhere: it goes to what is next. Someone already elsewhere keeps theirs.
   React.useEffect(() => {
-    if (linksSession && document.activeElement === document.body) sessionLink.current?.focus()
-  }, [linksSession])
+    const press = pressRef.current
+    if (submitting || press === null) return
+    pressRef.current = null
+    if (document.activeElement !== document.body) return
+    if (linksSession) sessionLink.current?.focus()
+    else if (press.hadFocus) {
+      const next =
+        declinedRef.current ?? retryRef.current ?? messageRef.current ?? press.back.current
+      next?.focus()
+    }
+  }, [state, submitting, linksSession])
 
   async function handleConfirm(): Promise<void> {
+    notePress(confirmRef)
     setSubmitting(true)
     let result: Awaited<ReturnType<typeof saveWalkCheckIn>>
     try {
@@ -94,6 +127,7 @@ export function CheckInProposalCard({
   const confirm = useTrackedSave(handleConfirm)
 
   function handleCancel(): void {
+    notePress(denyRef)
     setState('pending')
     setReason('')
   }
@@ -101,6 +135,7 @@ export function CheckInProposalCard({
   const summary = checkInCardSummary(proposal, false)
 
   function handleSend(): void {
+    notePress(denyRef)
     setState('denied')
     append?.({ role: 'user', content: denyLine(summary, reason), reason })
   }
@@ -109,7 +144,7 @@ export function CheckInProposalCard({
 
   return (
     <Card className="shadow-sm">
-      <CardContent className="pt-4">
+      <CardContent ref={cardRef} className="pt-4">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
             <p className="text-card-foreground text-sm font-medium break-words">
@@ -132,6 +167,7 @@ export function CheckInProposalCard({
             {showActions && (
               <div className="flex items-center gap-3">
                 <Button
+                  ref={confirmRef}
                   variant="ghost"
                   size="icon"
                   aria-label={`Confirm: ${summary}`}
@@ -142,6 +178,7 @@ export function CheckInProposalCard({
                   <Check className="h-4 w-4" />
                 </Button>
                 <Button
+                  ref={denyRef}
                   variant="ghost"
                   size="icon"
                   aria-label={`Deny: ${summary}`}
@@ -154,12 +191,16 @@ export function CheckInProposalCard({
               </div>
             )}
             {state === 'denied' && (
-              <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
-                Declined
-              </Badge>
+              // The wrapper takes the focus: a focused Badge draws a ring.
+              <div ref={declinedRef} tabIndex={-1} className="outline-none">
+                <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
+                  Declined
+                </Badge>
+              </div>
             )}
             {error !== null && error.refused === undefined && (
               <Button
+                ref={retryRef}
                 variant="outline"
                 size="sm"
                 aria-label="Retry"
@@ -190,7 +231,12 @@ export function CheckInProposalCard({
         </ul>
 
         {error !== null && (
-          <p role="alert" className="text-destructive-text mt-2 text-sm">
+          <p
+            ref={messageRef}
+            role="alert"
+            tabIndex={-1}
+            className="text-destructive-text mt-2 text-sm outline-none"
+          >
             {error.text}
           </p>
         )}

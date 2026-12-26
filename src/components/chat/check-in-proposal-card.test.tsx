@@ -228,6 +228,90 @@ describe('CheckInProposalCard', () => {
     expect(screen.getByText('Declined')).toBeInTheDocument()
   })
 
+  // Each press takes its own button away: a keyboard user must land on what is next.
+  describe('keyboard focus after a press', () => {
+    const press = (name: string): void => {
+      const button = screen.getByRole('button', { name })
+      button.focus()
+      fireEvent.click(button)
+    }
+    const openDeny = (): void => press(`Deny: ${SUMMARY}`)
+    /** What a browser does as the focused button turns disabled; happy-dom keeps the focus. */
+    const loseFocus = (): void => {
+      const other = document.body.appendChild(document.createElement('button'))
+      other.focus()
+      other.remove()
+      expect(document.body).toHaveFocus()
+    }
+
+    it('goes back to Deny on Cancel', () => {
+      render(<CheckInProposalCard proposal={PROPOSAL} />)
+      openDeny()
+      press('Cancel')
+      expect(screen.getByRole('button', { name: `Deny: ${SUMMARY}` })).toHaveFocus()
+    })
+
+    it('goes to the answer on Send', () => {
+      render(<CheckInProposalCard proposal={PROPOSAL} />)
+      openDeny()
+      press('Send')
+      expect(document.activeElement).toHaveTextContent(/^Declined$/)
+    })
+
+    it('goes to Retry after a failed save, and again after a failed Retry', async () => {
+      saveMock.mockResolvedValue({ error: 'Too many requests' })
+      render(<CheckInProposalCard proposal={PROPOSAL} />)
+      press(`Confirm: ${SUMMARY}`)
+      expect(await screen.findByRole('button', { name: 'Retry' })).toHaveFocus()
+      press('Retry')
+      loseFocus()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled())
+      expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus()
+    })
+
+    it('goes to the message when the session is gone, which leaves nothing to press', async () => {
+      saveMock.mockResolvedValue({ error: 'No longer on your calendar.', refused: 'gone' })
+      render(<CheckInProposalCard proposal={PROPOSAL} />)
+      press(`Confirm: ${SUMMARY}`)
+      expect(await screen.findByRole('alert')).toHaveFocus()
+    })
+
+    it('goes back to Confirm when the save was refused as signed out', async () => {
+      saveMock.mockRejectedValue(new Error(SIGNED_OUT_ACTION_MESSAGE))
+      render(<CheckInProposalCard proposal={PROPOSAL} />)
+      press(`Confirm: ${SUMMARY}`)
+      const button = screen.getByRole('button', { name: `Confirm: ${SUMMARY}` })
+      loseFocus()
+      await waitFor(() => expect(button).toBeEnabled())
+      expect(button).toHaveFocus()
+    })
+
+    it('stays where it was when the press did not have it', async () => {
+      saveMock.mockResolvedValue({ error: 'Too many requests' })
+      render(<CheckInProposalCard proposal={PROPOSAL} />)
+      deny()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(document.body).toHaveFocus()
+      confirm()
+      await screen.findByRole('alert')
+      expect(document.body).toHaveFocus()
+    })
+
+    it('stays where the person has moved it since', async () => {
+      saveMock.mockResolvedValue({ error: 'Too many requests' })
+      render(
+        <>
+          <CheckInProposalCard proposal={PROPOSAL} />
+          <input aria-label="Message" />
+        </>,
+      )
+      press(`Confirm: ${SUMMARY}`)
+      screen.getByRole('textbox', { name: 'Message' }).focus()
+      await screen.findByRole('alert')
+      expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
+    })
+  })
+
   it.each(['light', 'dark'])(
     'has no axe violations while pending, denying, on an error and once saved (%s)',
     async (theme) => {
