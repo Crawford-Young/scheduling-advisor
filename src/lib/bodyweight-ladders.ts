@@ -141,3 +141,12 @@ export function areNeighbours(a: string, b: string): boolean {
   const rung = rungBeside(a, 0)
   return rung !== undefined && [nextRung(b), previousRung(b)].includes(rung)
 }
+
+/** Whether `a` is further up the ladder of `b`; false for moves on no ladder, or on two. */
+export function isHigherRung(a: string, b: string): boolean {
+  const [high, low] = [normalizedName(a), normalizedName(b)]
+  return BODYWEIGHT_LADDERS.some((ladder) => {
+    const names = ladder.map((rung) => normalizedName(rung.name))
+    return names.includes(low) && names.indexOf(high) > names.indexOf(low)
+  })
+}

@@ -12,6 +12,8 @@ export interface SessionWalk {
   readonly plan: SessionPlan | null
   /** Changes with any edit of the plan, so a card can tell it was built from an older one. */
   readonly planVersion: string
+  /** The plan is this session's own, not its series'. */
+  readonly ownPlan: boolean
   readonly checkedIn: boolean
 }
 
@@ -50,6 +52,9 @@ export function readyWalk(walk: SessionWalk | null): ReadyWalk | WalkRefused {
   if (isReady(walk)) return walk
   return { error: walk.startAt === null ? WALK_REFUSALS.untimed : WALK_REFUSALS.noPlan }
 }
+
+/** The longest ref a tool of the walk takes. */
+export const MAX_ITEM_REF_LENGTH = 8
 
 /** One plan item under the short ref Cy names it by. */
 export interface WalkItem {

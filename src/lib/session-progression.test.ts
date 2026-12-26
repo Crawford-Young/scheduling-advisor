@@ -15,11 +15,13 @@ import {
 import { BODYWEIGHT_LADDERS } from './bodyweight-ladders'
 import {
   hasAmounts,
+  isNoHarder,
   isRecorded,
   isWithinOneStep,
   progressItem,
   progressRoute,
   STEPPED_DOSE_FIELDS,
+  weightWithAmount,
 } from './session-progression'
 
 type SetsDose = Extract<Dose, { kind: 'sets' }>
@@ -1030,5 +1032,96 @@ describe('hasAmounts', () => {
     ['no result', undefined, false],
   ])('reads %s', (_name, given, expected) => {
     expect(hasAmounts(item(hold(30)), given)).toBe(expected)
+  })
+})
+
+describe('weightWithAmount', () => {
+  it.each<[string | undefined, number, string | null]>([
+    ['25 lb', 20, '20 lb'],
+    ['2 × 12 kg each', 10, '2 × 10 kg each'],
+    ['12.5 kg', 12.5, '12.5 kg'],
+    ['25 lb', 30, '30 lb'],
+    ['25 lb', 0.0001, null],
+    ['red band', 5, null],
+    ['bodyweight', 5, null],
+    [undefined, 5, null],
+  ])('takes %s to %d', (planned, amount, expected) => {
+    expect(weightWithAmount(planned, amount)).toBe(expected)
+  })
+})
+
+describe('isNoHarder', () => {
+  const squats = item(sets({ weight: '20 kg' }))
+
+  it.each<[string, Dose, Dose, boolean]>([
+    ['the same sets', sets({}), sets({}), true],
+    ['fewer sets', sets({ sets: 3 }), sets({ sets: 2 }), true],
+    ['more sets', sets({ sets: 3 }), sets({ sets: 4 }), false],
+    ['more reps at the top', sets({ repsMax: 10 }), sets({ repsMax: 11 }), false],
+    ['more reps at the bottom', sets({ repsMin: 8 }), sets({ repsMin: 9 }), false],
+    [
+      'more sets of fewer reps',
+      sets({ sets: 3 }),
+      sets({ sets: 4, repsMin: 1, repsMax: 1 }),
+      false,
+    ],
+    ['less weight', sets({ weight: '20 kg' }), sets({ weight: '15 kg' }), true],
+    ['no weight', sets({ weight: '20 kg' }), sets({}), true],
+    ['more weight', sets({ weight: '20 kg' }), sets({ weight: '20.5 kg' }), false],
+    ['more weight in the other unit', sets({ weight: '20 kg' }), sets({ weight: '45 lb' }), false],
+    ['a weight nobody planned', sets({}), sets({ weight: '1 kg' }), false],
+    [
+      'a weight that cannot be read',
+      sets({ weight: 'red band' }),
+      sets({ weight: 'blue band' }),
+      false,
+    ],
+    ['the same unread weight', sets({ weight: 'red band' }), sets({ weight: 'red band' }), true],
+    ['less rest', sets({ restSec: 60 }), sets({ restSec: 30 }), false],
+    ['a shorter hold', hold(30), hold(20), true],
+    ['a longer hold', hold(30), hold(31), false],
+    ['another kind', hold(30), { kind: 'duration', minutes: 0.5 }, false],
+    ['fewer minutes', { kind: 'duration', minutes: 20 }, { kind: 'duration', minutes: 15 }, true],
+    ['more minutes', { kind: 'duration', minutes: 20 }, { kind: 'duration', minutes: 20.5 }, false],
+    [
+      'longer work in fewer rounds',
+      { kind: 'intervals', rounds: 8, workSec: 30, restSec: 30 },
+      { kind: 'intervals', rounds: 2, workSec: 40, restSec: 30 },
+      false,
+    ],
+    [
+      'one side made two',
+      { kind: 'duration', minutes: 20 },
+      { kind: 'duration', minutes: 20, perSide: true },
+      false,
+    ],
+    [
+      'another pace',
+      { kind: 'duration', minutes: 20, effort: 'easy' },
+      { kind: 'duration', minutes: 20, effort: 'all out' },
+      false,
+    ],
+    [
+      'fewer rounds of a circuit',
+      { kind: 'circuit', rounds: 3, parts: [{ id: 'p', name: 'Row', dose: hold(5) as never }] },
+      { kind: 'circuit', rounds: 2, parts: [{ id: 'p', name: 'Row', dose: hold(5) as never }] },
+      true,
+    ],
+    [
+      'another part in a circuit',
+      { kind: 'circuit', rounds: 3, parts: [{ id: 'p', name: 'Row', dose: hold(5) as never }] },
+      { kind: 'circuit', rounds: 3, parts: [{ id: 'p', name: 'Row', dose: hold(4) as never }] },
+      false,
+    ],
+  ])('reads %s', (_name, planned, proposed, expected) => {
+    expect(isNoHarder(item(planned), item(proposed))).toBe(expected)
+  })
+
+  it('refuses a move further up the same ladder, by the variant when there is one', () => {
+    const knee = { ...squats, name: 'Push-up', variant: 'Knee push-up' }
+    expect(isNoHarder(knee, { ...squats, name: 'Push-up' })).toBe(false)
+    expect(isNoHarder(knee, { ...squats, name: 'Incline push-up' })).toBe(true)
+    // On no ladder the app has no order for them, so only the numbers count.
+    expect(isNoHarder(knee, { ...squats, name: 'Bear crawl' })).toBe(true)
   })
 })

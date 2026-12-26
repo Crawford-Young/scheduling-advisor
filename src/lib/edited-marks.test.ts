@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { findExerciseBlock, MAX_DETAILS_CHARS, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
-import { dropMarks, markEdited, samePlan, withOwnPlanFlag } from './edited-marks'
+import { dropMarks, markEdited, planContent, samePlan, withOwnPlanFlag } from './edited-marks'
 
 const HOLD_SEC = 30
 const LONGER_HOLD_SEC = 45
@@ -246,6 +246,12 @@ describe('samePlan', () => {
   it('takes two missing plans as the same, and one missing as another', () => {
     expect(samePlan(null, null)).toBe(true)
     expect(samePlan(planOf(plank), null)).toBe(false)
+  })
+
+  it('has one text per plan, whatever its marks and the order of its keys', () => {
+    const turned = Object.fromEntries(Object.entries(plank).toReversed()) as SessionItem
+    expect(planContent(planOf(marked(turned), squat))).toBe(planContent(planOf(plank, squat)))
+    expect(planContent(planOf(squat, plank))).not.toBe(planContent(planOf(plank, squat)))
   })
 })
 

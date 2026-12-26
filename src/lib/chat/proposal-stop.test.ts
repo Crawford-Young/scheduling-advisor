@@ -343,6 +343,40 @@ describe('proposalTrace (cybond-specs#52)', () => {
     )
   })
 
+  // cybond-specs#2: a typed answer ("make it 10") changes one part, so the
+  // history must hold what the card showed.
+  it('names a plan change with every line before and after, and stops the turn', () => {
+    const planChange = {
+      ...{
+        eventId: '11111111-1111-4111-8111-111111111111',
+        title: 'Strength',
+        startAt: '2026-12-26T09:00:00.000Z',
+        planVersion: 'v1',
+        afterVersion: 'v2',
+        change: { changes: [{ item: 'i1', action: 'drop' }] },
+        newIds: [],
+        lines: [{ action: 'drop', name: 'Jog', before: 'Jog: 20 min' }],
+      },
+      lines: [
+        {
+          action: 'swap',
+          name: 'Jog',
+          before: 'Jog: 20 min',
+          newName: 'Swim',
+          after: 'Swim: 15 min',
+        },
+        { action: 'drop', name: 'Plank', before: 'Plank: 2 × 30 s' },
+      ],
+    }
+    const result = { toolName: 'proposePlanChange', output: planChange }
+    expect(stopAfterProposal(stepsEnding(result))).toBe(true)
+    const drawn = step('', result)
+    expect(traceOf(drawn)).toBe(
+      'Proposed: Change the plan of Strength: Jog to Swim, drop Plank. Jog: 20 min → Swim: 15 min; Plank: 2 × 30 s → dropped',
+    )
+    expect(traceOf(step('', { toolName: 'proposePlanChange', output: { error: 'No.' } }))).toBe('')
+  })
+
   it('clips a long proposal at the cap', () => {
     const action = { action: 'Move the standup', detail: 'w'.repeat(MAX_CARD_SUMMARY_LENGTH) }
     const trace = traceOf(step('', { toolName: 'proposeAction', output: action }))
@@ -444,6 +478,8 @@ describe('proposalTrace (cybond-specs#52)', () => {
           { toolName: 'proposeEvent', output: { title: 'Standup' } },
           { toolName: 'proposeAction', output: { entityType: 'event' } },
           { toolName: 'proposeHabit', output: { title: 'Walk' } },
+          { toolName: 'proposeCheckIn', output: { title: 'Strength' } },
+          { toolName: 'proposePlanChange', output: { title: 'Strength' } },
           { toolName: 'proposeMeasureEntry', output: MEASURE },
         ),
       ),

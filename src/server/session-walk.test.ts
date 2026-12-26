@@ -28,10 +28,11 @@ const OWNER = 'user-1'
 const EVENT_ID = '11111111-1111-4111-8111-111111111111'
 const START = new Date('2026-12-26T18:00:00Z')
 
-const blockWith = (minutes: number): unknown => [
+const blockWith = (minutes: number, over: object = {}): unknown => [
   {
     kind: 'exercise',
     id: 'plan',
+    ...over,
     plan: {
       routes: [
         {
@@ -50,6 +51,7 @@ const row = (over: object = {}): object => ({
   endAt: null,
   allDay: false,
   details: blockWith(20),
+  seriesId: null,
   checkInId: null,
   ...over,
 })
@@ -82,6 +84,20 @@ describe('readSessionWalk', () => {
   it('counts any check-in on the session, the day check-in included', async () => {
     mockLimit.mockResolvedValue([row({ checkInId: 'c1' })])
     expect((await readSessionWalk(OWNER, EVENT_ID))?.checkedIn).toBe(true)
+  })
+
+  it.each([
+    ['a one-off', {}, true],
+    ["a session on its series' plan", { seriesId: 's1' }, false],
+    [
+      'a session of a series with a plan of its own',
+      { seriesId: 's1', details: blockWith(20, { ownPlan: true }) },
+      true,
+    ],
+    ['a session of a series with no plan', { seriesId: 's1', details: null }, false],
+  ])('says whether the plan is its own: %s', async (_, over, ownPlan) => {
+    mockLimit.mockResolvedValue([row(over)])
+    expect((await readSessionWalk(OWNER, EVENT_ID))?.ownPlan).toBe(ownPlan)
   })
 
   it('has no plan when the event holds no exercise block', async () => {

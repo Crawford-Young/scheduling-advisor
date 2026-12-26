@@ -41,6 +41,7 @@ const WALK: SessionWalk = {
   allDay: false,
   plan: PLAN,
   planVersion: 'version-digest',
+  ownPlan: true,
   checkedIn: false,
 }
 

@@ -117,6 +117,7 @@ const WALK: SessionWalk = {
     ],
   },
   planVersion: 'v1',
+  ownPlan: true,
   checkedIn: false,
 }
 
@@ -159,12 +160,12 @@ beforeEach(() => {
 })
 
 describe('a chat opened for a session', () => {
-  it('runs on the session prompt, its own tool and the caller’s session', async () => {
+  it('runs on the session prompt, its own tools and the caller’s session', async () => {
     model.plan = [says('First up: squats, 3 sets of 8.')]
     await send('Walk me through it')
     expect(readSessionWalk).toHaveBeenCalledWith('u1', EVENT)
     expect(systemText(0)).toBe(SESSION_MODE.buildSystem())
-    expect(toolNames(0)).toEqual(['proposeCheckIn'])
+    expect(toolNames(0)).toEqual(['proposeCheckIn', 'proposePlanChange'])
     expect(buildContextBlock).not.toHaveBeenCalled()
     // The marker row is no turn: the one message holds the session and the words.
     const [, ...turns] = call(0).prompt
@@ -268,7 +269,7 @@ describe('a chat opened for a session', () => {
     vi.mocked(readSessionWalk).mockResolvedValue(walk)
     model.plan = [says('Nothing to do.')]
     await send('Walk me through it')
-    expect(toolNames(0)).toEqual(['proposeCheckIn'])
+    expect(toolNames(0)).toEqual(['proposeCheckIn', 'proposePlanChange'])
     expect(JSON.stringify(call(0).prompt)).toContain(reason)
   })
 })
@@ -298,5 +299,6 @@ describe('an ordinary chat', () => {
     expect(JSON.stringify(call(0).prompt)).toContain('ordinary-context-block')
     expect(toolNames(0)).toContain('proposeEvent')
     expect(toolNames(0)).not.toContain('proposeCheckIn')
+    expect(toolNames(0)).not.toContain('proposePlanChange')
   })
 })

@@ -13,6 +13,7 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn() }))
 vi.mock('@/server/session-walk', () => ({ readSessionWalk: vi.fn(), findWalkChat: vi.fn() }))
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/core/session-plan', () => ({ saveSessionPlanFor: vi.fn() }))
 vi.mock('@/db', () => ({
   db: {
     insert: (table: unknown) => ({ values: (row: unknown) => ({ table, row }) }),
@@ -28,12 +29,17 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { auth } from '@/auth'
 import { conversations, messages } from '@/db/schema'
 import { NO_TOKENS_ERROR } from '@/lib/day-check-in'
+import type { PlanChangeProposal } from '@/lib/chat/plan-change'
+import { buildPlanChangeProposal } from '@/lib/chat/plan-change-proposal'
 import { WALK_REFUSALS, type SessionWalk } from '@/lib/chat/session-walk'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
+import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
 import { saveCheckIn } from '@/server/actions/check-ins'
+import { saveSessionPlanFor } from '@/server/core/session-plan'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { findWalkChat, readSessionWalk } from '@/server/session-walk'
-import { saveWalkCheckIn, startSessionWalk } from './session-walk'
+import { saveWalkCheckIn, saveWalkPlanChange, startSessionWalk } from './session-walk'
 
 const USER = 'user-1'
 const EVENT = '11111111-1111-4111-8111-111111111111'
@@ -56,6 +62,7 @@ const WALK: SessionWalk = {
     ],
   },
   planVersion: 'v1',
+  ownPlan: true,
   checkedIn: false,
 }
 
@@ -76,12 +83,12 @@ beforeEach(() => {
 })
 
 // A client-callable endpoint: identity is auth()'s alone, and nothing but the
-// two functions may be reachable.
+// three functions may be reachable.
 it('exports only async functions, and none takes a user id', () => {
   const source = readFileSync(join(import.meta.dirname, 'session-walk.ts'), 'utf8')
   expect(source.startsWith("'use server'")).toBe(true)
   const exported = source.match(/^export .*/gm)
-  expect(exported).toHaveLength(2)
+  expect(exported).toHaveLength(3)
   for (const line of exported!) expect(line).toMatch(/^export async function \w+\((?!.*userId)/)
 })
 
@@ -281,5 +288,178 @@ describe('saveWalkCheckIn', () => {
   it('says so when the session cannot be read', async () => {
     vi.mocked(readSessionWalk).mockRejectedValue(new Error('down'))
     await refusesWith({ error: 'Failed to save check-in' })
+  })
+})
+
+describe('saveWalkPlanChange', () => {
+  const JOG: SessionItem = {
+    id: 'jog',
+    name: 'Jog',
+    dose: { kind: 'duration', minutes: 20 },
+    cues: [],
+  }
+  const PLANK: SessionItem = {
+    id: 'plank',
+    name: 'Plank',
+    dose: { kind: 'hold', holds: 2, holdSec: 30 },
+    cues: [],
+  }
+  const PLAN: SessionPlan = { routes: [{ id: 'main', name: 'Main', items: [JOG, PLANK] }] }
+  const AFTER: SessionPlan = { routes: [{ id: 'main', name: 'Main', items: [JOG] }] }
+  const made = buildPlanChangeProposal(
+    { ...WALK, plan: PLAN },
+    { changes: [{ item: 'i2', action: 'drop' }] },
+  ) as PlanChangeProposal
+  const CARD = {
+    eventId: made.eventId,
+    startAt: made.startAt,
+    planVersion: made.planVersion,
+    afterVersion: made.afterVersion,
+    change: made.change,
+    newIds: made.newIds,
+  }
+  const SAVED = { data: { success: true } }
+  const PLAN_MOVED_ON = {
+    error: 'The plan has changed since Cy made this card. Ask Cy for the change again.',
+    refused: 'changed',
+  }
+  const refusesWith = async (refusal: object, input: unknown = CARD): Promise<void> => {
+    expect(await saveWalkPlanChange(input)).toEqual(refusal)
+    expect(saveSessionPlanFor).not.toHaveBeenCalled()
+  }
+
+  beforeEach(() => {
+    vi.mocked(saveSessionPlanFor).mockResolvedValue({ data: { success: true } })
+    vi.mocked(findWalkChat).mockResolvedValue({ id: 'conv-1', used: true })
+    walkIs({ plan: PLAN })
+  })
+
+  it('makes the new plan from the stored one and saves it as the hand editor does', async () => {
+    expect(await saveWalkPlanChange(CARD)).toEqual(SAVED)
+    expect(readSessionWalk).toHaveBeenCalledWith(USER, EVENT)
+    expect(findWalkChat).toHaveBeenCalledWith(USER, EVENT)
+    expect(saveSessionPlanFor).toHaveBeenCalledTimes(1)
+    expect(saveSessionPlanFor).toHaveBeenCalledWith(USER, {
+      eventId: EVENT,
+      base: PLAN,
+      plan: AFTER,
+    })
+  })
+
+  // A second tap, or a Retry after an answer that was lost.
+  it.each([
+    ['still as it was', {}],
+    ['checked in since', { checkedIn: true }],
+    ['moved since', { startAt: new Date('2026-12-27T09:00:00.000Z') }],
+  ])(
+    'answers saved, and writes nothing, when the change is in and the session is %s',
+    async (_, over) => {
+      walkIs({ plan: AFTER, planVersion: 'v2', ...over })
+      expect(await saveWalkPlanChange(CARD)).toEqual(SAVED)
+      expect(saveSessionPlanFor).not.toHaveBeenCalled()
+    },
+  )
+
+  // A later save of the series would put its own plan back over this one.
+  it("doesn't take a series' plan that reads the same for the change", async () => {
+    walkIs({ plan: AFTER, planVersion: 'v2', ownPlan: false })
+    await refusesWith(PLAN_MOVED_ON)
+    walkIs({ plan: PLAN })
+    vi.mocked(saveSessionPlanFor).mockImplementation(async () => {
+      walkIs({ plan: AFTER, planVersion: 'v2', ownPlan: false })
+      return { error: PLAN_CHANGED }
+    })
+    expect(await saveWalkPlanChange(CARD)).toEqual(PLAN_MOVED_ON)
+  })
+
+  it('refuses a signed-out or limited caller', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    await refusesWith({ error: 'Unauthorized' })
+    vi.mocked(checkRateLimit).mockResolvedValueOnce('limited' as never)
+    await refusesWith({ error: 'Too many requests' })
+    expect(readSessionWalk).not.toHaveBeenCalled()
+  })
+
+  const INVALID = {
+    error: 'This card is not valid. Ask Cy for the change again.',
+    refused: 'changed',
+  }
+  it.each([
+    ['another field', { ...CARD, userId: 'user-2' }],
+    ['a whole plan', { ...CARD, plan: AFTER }],
+    ['a start that is no instant', { ...CARD, startAt: 'today' }],
+    ['no input', null],
+  ])('refuses %s', async (_, input) => {
+    await refusesWith(INVALID, input)
+    expect(readSessionWalk).not.toHaveBeenCalled()
+  })
+
+  it('refuses a session this person has no walk-through for', async () => {
+    vi.mocked(findWalkChat).mockResolvedValue(null)
+    await refusesWith(INVALID)
+  })
+
+  it('refuses a change the stored plan does not take, whatever the card said', async () => {
+    const change = { changes: [{ item: 'i1', action: 'lower' as const, minutes: 45 }] }
+    await refusesWith(
+      {
+        error:
+          'That is harder than planned (Jog, 20 min). A change here keeps it as hard or makes it easier.',
+        refused: 'changed',
+      },
+      { ...CARD, change },
+    )
+  })
+
+  it.each([
+    ['deleted, or not theirs', null, WALK_REFUSALS.gone, 'gone'],
+    ['checked in since', { checkedIn: true }, WALK_REFUSALS.checkedIn, 'changed'],
+    [
+      'moved',
+      { startAt: new Date('2026-12-27T09:00:00.000Z') },
+      'This session has moved since Cy made this card. Ask Cy for the change again.',
+      'changed',
+    ],
+    [
+      'on an edited plan',
+      { planVersion: 'v2' },
+      'The plan has changed since Cy made this card. Ask Cy for the change again.',
+      'changed',
+    ],
+  ])('saves nothing for a session that is %s', async (_, over, error, refused) => {
+    walkIs(over === null ? null : { plan: PLAN, ...over })
+    await refusesWith({ error, refused })
+  })
+
+  it('says why when the save itself finds the session gone or the plan changed', async () => {
+    vi.mocked(saveSessionPlanFor).mockResolvedValueOnce({ error: NOT_FOUND })
+    expect(await saveWalkPlanChange(CARD)).toEqual({ error: WALK_REFUSALS.gone, refused: 'gone' })
+    vi.mocked(saveSessionPlanFor).mockResolvedValueOnce({ error: PLAN_CHANGED })
+    expect(await saveWalkPlanChange(CARD)).toEqual({
+      error: 'The plan has changed since Cy made this card. Ask Cy for the change again.',
+      refused: 'changed',
+    })
+  })
+
+  it('answers saved when another tap of the same card won the race', async () => {
+    vi.mocked(saveSessionPlanFor).mockImplementation(async () => {
+      walkIs({ plan: AFTER, planVersion: 'v2' })
+      return { error: PLAN_CHANGED }
+    })
+    expect(await saveWalkPlanChange(CARD)).toEqual(SAVED)
+  })
+
+  it('passes another refusal on in words, and never a validation object', async () => {
+    vi.mocked(saveSessionPlanFor).mockResolvedValueOnce({ error: 'These details can’t be read' })
+    expect(await saveWalkPlanChange(CARD)).toEqual({ error: 'These details can’t be read' })
+    vi.mocked(saveSessionPlanFor).mockResolvedValueOnce({ error: { fieldErrors: {} } })
+    expect(await saveWalkPlanChange(CARD)).toEqual({ error: 'Failed to save the change' })
+  })
+
+  it('says so when a read or the write fails', async () => {
+    vi.mocked(readSessionWalk).mockRejectedValueOnce(new Error('down'))
+    await refusesWith({ error: 'Failed to save the change' })
+    vi.mocked(saveSessionPlanFor).mockRejectedValueOnce(new Error('down'))
+    expect(await saveWalkPlanChange(CARD)).toEqual({ error: 'Failed to save the change' })
   })
 })

@@ -69,6 +69,7 @@ const WALK: SessionWalk = {
   allDay: false,
   plan: PLAN,
   planVersion: VERSION,
+  ownPlan: true,
   checkedIn: false,
 }
 
@@ -197,6 +198,39 @@ describe('buildCheckInProposal', () => {
     expect(refusal({ items })).toBe(
       'Push-up was done in part, so it needs its numbers: reps for Set 1, Set 2, Set 3. Ask the person.',
     )
+  })
+
+  it.each([
+    [
+      'a hold',
+      ALL_HOME.items,
+      'i2',
+      'Side plank was done in part, so it needs its numbers: seconds for Hold 1 left, Hold 1 right. Ask the person.',
+    ],
+    [
+      'an interval',
+      ALL_HOME.items,
+      'i4',
+      'Hills was done in part, so it needs its numbers: rounds completed, out of 5. Ask the person.',
+    ],
+    [
+      'a circuit',
+      [{ item: 'i5', status: 'done' as const }],
+      'i5',
+      'Loop was done in part, so it needs its numbers: rounds completed, out of 1. Ask the person.',
+    ],
+  ])('asks for the numbers %s takes', (_name, reported, ref, error) => {
+    const items = reported.map((item) =>
+      item.item === ref ? { item: ref, status: 'partial' as const } : item,
+    )
+    expect(refusal({ items })).toBe(error)
+  })
+
+  it('says one number, not one numbers, for an item that takes one', () => {
+    const items = ALL_HOME.items.map((item) =>
+      item.item === 'i3' ? { item: 'i3', status: 'done' as const, values: [10, 10] } : item,
+    )
+    expect(refusal({ items })).toBe('Jog takes 1 number: minutes. Use 0 for one not done.')
   })
 
   it('names the numbers an item takes when the count is wrong', () => {

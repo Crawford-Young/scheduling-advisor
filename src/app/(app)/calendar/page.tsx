@@ -111,6 +111,8 @@ interface CalendarPageProps {
     week?: string
     /** An official template's key, from Use on /templates/browse. */
     template?: string | string[]
+    /** The id of an event to open, from Move on a session page. */
+    event?: string | string[]
   }>
 }
 
@@ -274,6 +276,10 @@ export default async function CalendarPage({
     }
   })
 
+  // Matched against the session user's own rows only, so an id that is unknown,
+  // someone else's or fixed opens the day and says nothing about it.
+  const openEventId = events.find((e) => e.id === params.event && !e.fixed)?.id
+
   // Until the browser has written the `tz` cookie the zone is a guess, and rows worked
   // out in another zone would resize the calendar as it mounts: the skeleton gets none.
   const asleepRows =
@@ -317,6 +323,7 @@ export default async function CalendarPage({
           detailViews={detailViews}
           seriesInfo={seriesInfo}
           newEventTemplateKey={officialTemplate(params.template)?.key}
+          openEventId={openEventId}
           myTemplates={myTemplates}
           saveEventAsTemplate={saveEventAsTemplate}
         />

@@ -106,6 +106,21 @@ vi.mock('@/components/chat/check-in-proposal-card', () => ({
     </div>
   ),
 }))
+vi.mock('@/components/chat/plan-change-card', () => ({
+  PlanChangeCard: ({
+    proposal,
+    append,
+  }: {
+    proposal: { title: string }
+    append?: (message: { role: 'user'; content: string }) => void
+  }) => (
+    <div data-testid="plan-change">
+      <button onClick={() => append?.({ role: 'user', content: '[DENY]' })}>
+        {proposal.title}
+      </button>
+    </div>
+  ),
+}))
 vi.mock('@/components/chat/event-proposal-card', () => ({
   EventProposalCard: ({
     title,
@@ -233,20 +248,31 @@ const CHECK_IN_PROPOSAL = {
   lines: [{ name: 'Jog', planned: '20 min' }],
 }
 
+const PLAN_CHANGE = {
+  eventId: '11111111-1111-4111-8111-111111111111',
+  title: 'Strength',
+  startAt: '2026-12-26T09:00:00.000Z',
+  planVersion: 'v1',
+  afterVersion: 'v2',
+  change: { changes: [{ item: 'i1', action: 'drop' }] },
+  newIds: [],
+  lines: [{ action: 'drop', name: 'Jog', before: 'Jog: 20 min' }],
+}
+
 describe('rendersToolResult', () => {
-  it('draws the check-in card with the chat append, and nothing for a refusal', async () => {
+  it.each([
+    ['check-in', 'proposeCheckIn', CHECK_IN_PROPOSAL],
+    ['plan change', 'proposePlanChange', PLAN_CHANGE],
+  ])('draws the %s card with the chat append, and nothing for a refusal', async (_, tool, card) => {
     const append = vi.fn()
     const { container, rerender } = render(
-      <ToolResultRenderer
-        toolInvocation={makeInvocation('proposeCheckIn', CHECK_IN_PROPOSAL)}
-        append={append}
-      />,
+      <ToolResultRenderer toolInvocation={makeInvocation(tool, card)} append={append} />,
     )
     await userEvent.click(screen.getByRole('button', { name: 'Strength' }))
     expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY]' })
     rerender(
       <ToolResultRenderer
-        toolInvocation={makeInvocation('proposeCheckIn', { error: 'Already checked in.' })}
+        toolInvocation={makeInvocation(tool, { error: 'Already checked in.' })}
       />,
     )
     expect(container.childElementCount).toBe(0)

@@ -350,6 +350,11 @@ interface CalendarClientProps {
    * the page: the new-event form opens filled in from it, once.
    */
   readonly newEventTemplateKey?: string
+  /**
+   * The event `?event=` names (Move on a session page), checked by the page to be
+   * one of `events` and not fixed: its edit form opens, once.
+   */
+  readonly openEventId?: string
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
   readonly myTemplates?: readonly MenuTemplate[]
   /**
@@ -511,11 +516,11 @@ function officialTemplateValues(
   return { ...range, ...values, endAt: end.toISOString() }
 }
 
-/** Drops `?template=<key>` from the address, keeping the rest; false when it isn't there. */
-function takeTemplateParam(key: string): boolean {
+/** Drops `?<name>=<value>` from the address, keeping the rest; false when it isn't there. */
+function takeParam(name: 'template' | 'event', value: string): boolean {
   const params = new URLSearchParams(window.location.search)
-  if (params.get('template') !== key) return false
-  params.delete('template')
+  if (params.get(name) !== value) return false
+  params.delete(name)
   const { pathname, hash } = window.location
   const search = params.size === 0 ? '' : `?${params.toString()}`
   window.history.replaceState(null, '', `${pathname}${search}${hash}`)
@@ -554,6 +559,7 @@ export function CalendarClient({
   detailViews = NO_DETAIL_VIEWS,
   seriesInfo = NO_SERIES_INFO,
   newEventTemplateKey,
+  openEventId,
   myTemplates,
   saveEventAsTemplate,
 }: CalendarClientProps): React.JSX.Element {
@@ -618,8 +624,14 @@ export function CalendarClient({
   // hand focus back to (WCAG 2.4.3, #258): the chip is remembered as it is
   // pressed and refocused once the dialog has closed, saved or not.
   const { remember: rememberEditOpener, restore: restoreEditOpener } = useReturnFocus()
+  // A form a Move link opened has no such element: focus goes to the Add button,
+  // as for a form a template link opened.
+  const editOpenedByLink = React.useRef(false)
   React.useEffect(() => {
-    if (editTarget === null) restoreEditOpener()
+    if (editTarget !== null) return
+    if (editOpenedByLink.current) focusAddButton()
+    else restoreEditOpener()
+    editOpenedByLink.current = false
   }, [editTarget, restoreEditOpener])
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
@@ -1293,7 +1305,7 @@ export function CalendarClient({
   // the router kept opens it again.
   const openFromTemplate = React.useEffectEvent((key: string): void => {
     const template = officialTemplate(key)
-    if (template === null || !takeTemplateParam(template.key)) return
+    if (template === null || !takeParam('template', template.key)) return
     afterPageTransition(() => {
       setOpenedFromTemplate(true)
       setNewEventDefaults(officialTemplateValues(template, shareDetailsByDefault))
@@ -1304,6 +1316,20 @@ export function CalendarClient({
     // The address is read and rewritten once mounted: a render can do neither.
     openFromTemplate(newEventTemplateKey)
   }, [isClient, newEventTemplateKey])
+
+  // Move on a session page (cybond-specs#2): the same once-only rule.
+  const openFromMoveLink = React.useEffectEvent((id: string): void => {
+    const linked = libraryEvents.find((e) => e.id === id)
+    if (linked === undefined || !takeParam('event', id)) return
+    afterPageTransition(() => {
+      editOpenedByLink.current = true
+      handleEventEdit(linked)
+    })
+  })
+  React.useEffect(() => {
+    if (!isClient || openEventId === undefined) return
+    openFromMoveLink(openEventId)
+  }, [isClient, openEventId])
 
   function handleNewEventOpenChange(open: boolean): void {
     if (open) return

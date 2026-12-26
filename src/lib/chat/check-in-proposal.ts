@@ -5,7 +5,13 @@ import {
   initialItemDraft,
   type ItemDraft,
 } from '@/lib/check-in-draft'
-import { readyWalk, type SessionWalk, walkItems, type WalkRefused } from '@/lib/chat/session-walk'
+import {
+  MAX_ITEM_REF_LENGTH,
+  readyWalk,
+  type SessionWalk,
+  walkItems,
+  type WalkRefused,
+} from '@/lib/chat/session-walk'
 import {
   type CheckInActual,
   type CheckInResult,
@@ -28,8 +34,6 @@ import { formatDose } from '@/lib/session-plan-format'
 
 export const CHECK_IN_PROPOSAL_TOOL_NAME = 'proposeCheckIn'
 
-const MAX_REF_LENGTH = 8
-
 /** What the model may send: strict, so an event id or any other field is refused. */
 export const proposeCheckInInputSchema = z.strictObject({
   items: z
@@ -37,7 +41,7 @@ export const proposeCheckInInputSchema = z.strictObject({
       z.strictObject({
         item: z
           .string()
-          .max(MAX_REF_LENGTH)
+          .max(MAX_ITEM_REF_LENGTH)
           .describe("The item's ref from the plan in the context block, such as i1."),
         status: checkInStatusSchema.describe(
           'done: as planned or near it. partial: some of it. skipped: none of it.',
