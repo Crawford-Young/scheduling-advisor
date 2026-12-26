@@ -36,9 +36,9 @@ describe('sharingSetMark', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]!.sql).toContain(`'{"sharingSet": true}'::jsonb`)
     expect(calls[0]!.sql).toContain(
-      'where ("series_merges"."user_id" = $1 and "series_merges"."undone_at" is null and "series_merges"."target_series_id" in ($2) and exists (select "id" from "event_series" where ("event_series"."id" = $3 and "event_series"."user_id" = $4 and "event_series".xmin = pg_current_xact_id()::xid)))',
+      'where ("series_merges"."user_id" = $1 and ("series_merges"."target_created" = $2 and "series_merges"."undone_at" is null and "series_merges"."target_series_id" in ($3) and exists (select "id" from "event_series" where ("event_series"."id" = $4 and "event_series"."user_id" = $5 and "event_series".xmin = pg_current_xact_id()::xid))))',
     )
-    expect(calls[0]!.params).toEqual([USER, SERIES, SERIES, USER])
+    expect(calls[0]!.params).toEqual([USER, true, SERIES, SERIES, USER])
   })
 })
 

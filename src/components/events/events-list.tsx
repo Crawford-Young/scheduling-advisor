@@ -71,7 +71,7 @@ export const FIRST_UPCOMING_ROWS = 10
 const FOCUSABLE = 'button, [href], input, [tabindex]:not([tabindex="-1"])'
 
 /** The id of a group's section, the target of its jump chip. */
-function sectionId(group: GroupKey): string {
+export function sectionId(group: GroupKey): string {
   return `events-${group}`
 }
 

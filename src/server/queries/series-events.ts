@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, not, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, not, or, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, eventSeries } from '@/db/schema'
@@ -7,6 +7,7 @@ import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { storedCheckInAnswer, type DayAnswer } from '@/lib/day-check-in'
 import { SERIES_EVENTS_FIRST, SERIES_EVENTS_MAX, type SeriesOpen } from '@/lib/events-view'
 import { distinctDays, type WeekdaySlot } from '@/lib/series-slots'
+import { addedTo } from '@/server/queries/added-events'
 import { seriesFamilyOf, stillUpcoming } from '@/server/queries/series-family'
 
 // Plain module, not `'use server'`: called from the Events page only, never
@@ -22,6 +23,8 @@ export interface SeriesEventItem {
   readonly status: 'pending' | 'completed'
   /** What its check-in (day or session) answers; null with none. */
   readonly checkIn: DayAnswer | null
+  /** Added to the series by hand (cybond-specs#46): a one-off, no session of it. */
+  readonly added: boolean
 }
 
 /** The events listed in one direction, in display order, and how many there are. */
@@ -57,7 +60,8 @@ function bounded(count: number): number {
  * which `events_user_series_start_idx` serves. A merge re-points the sources'
  * untouched upcoming events to the merged series and leaves the rest where they
  * were, so the series' events are its own and those of every series merged
- * into it, at any depth (cybond-specs#57).
+ * into it, at any depth (cybond-specs#57), with the events added to any of
+ * those (cybond-specs#46).
  */
 export async function getSeriesEvents(
   open: SeriesOpen,
@@ -67,9 +71,10 @@ export async function getSeriesEvents(
   const userId = session?.user?.id
   if (!userId) return null
 
+  const family = seriesFamilyOf([open.seriesId], userId)
   const ofSeries = and(
     eq(events.userId, userId),
-    sql`${events.seriesId} in ${seriesFamilyOf([open.seriesId], userId)}`,
+    or(sql`${events.seriesId} in ${family}`, addedTo(family, userId)),
   )
   // Unlike the page's Upcoming group, a completed event that is not over yet
   // stays upcoming here (`stillUpcoming`); everything else is past.
@@ -81,6 +86,7 @@ export async function getSeriesEvents(
     startAt: events.startAt,
     allDay: events.allDay,
     status: events.status,
+    ownSeriesId: events.seriesId,
   }
 
   const [owned, counts, upcomingRows, pastRows] = await Promise.all([
@@ -150,6 +156,7 @@ export async function getSeriesEvents(
     allDay: row.allDay,
     status: row.status,
     checkIn: answers.get(row.id) ?? null,
+    added: row.ownSeriesId === null,
   })
   const [count] = counts
   return {

@@ -20,7 +20,7 @@ function unique(ids: readonly string[]): boolean {
   return new Set(ids).size === ids.length
 }
 
-const idsSchema = z
+export const bulkEventIdsSchema = z
   .array(z.uuid())
   .min(1)
   .max(MAX_BULK_EVENT_IDS)
@@ -57,7 +57,7 @@ export const moveEventsSchema = z
 
 export type EventMove = z.infer<typeof moveSchema>
 
-export const deleteEventsSchema = z.object({ ids: idsSchema, allowFixed }).strict()
+export const deleteEventsSchema = z.object({ ids: bulkEventIdsSchema, allowFixed }).strict()
 
 /** The fields a selection can edit together: colour, visibility, fixed/flexible. */
 export const sharedEventPatchSchema = z
@@ -72,7 +72,7 @@ export const sharedEventPatchSchema = z
 export type SharedEventPatch = z.infer<typeof sharedEventPatchSchema>
 
 export const editEventsSchema = z
-  .object({ ids: idsSchema, patch: sharedEventPatchSchema, allowFixed })
+  .object({ ids: bulkEventIdsSchema, patch: sharedEventPatchSchema, allowFixed })
   .strict()
 
 /**

@@ -175,6 +175,24 @@ vi.mock('@/db/schema', () => ({
 
 vi.mock('@/server/core/series-merge-sharing', () => ({
   sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+  addedSharingSet: vi.fn((userId: string, seriesId: string) => ({
+    op: 'addedMark',
+    userId,
+    seriesId,
+  })),
+  addedToSeries: vi.fn((userId: string, seriesId: string) => ({
+    op: 'addedToSeries',
+    userId,
+    seriesId,
+  })),
+  writtenHere: vi.fn((userId: string, seriesId: string) => ({ op: 'written', userId, seriesId })),
+}))
+// The events added to a series (cybond-specs#46): none unless a test says so.
+const mockAddedAtDelete = vi.hoisted(() => vi.fn())
+const mockDeleteWithAdded = vi.hoisted(() => vi.fn())
+vi.mock('@/server/core/series-added-delete', () => ({
+  addedAtDelete: mockAddedAtDelete,
+  deleteWithAdded: mockDeleteWithAdded,
 }))
 
 // Its own tests and the SQL suites hold what the two statements say. Here, where
@@ -344,6 +362,7 @@ beforeEach(() => {
   mockInsert.mockReturnValue({ values: mockInsertValues })
   mockSelectFor.mockReturnValue(SERIES_ROW_LOCK)
   mockLockPerson.mockReturnValue(PERSON_LOCK)
+  mockAddedAtDelete.mockResolvedValue({ count: 0, deletable: 0, kept: [] })
   mockSelectRows.mockReturnValue([])
   mockSelectWhere.mockImplementation(selectWhereResult)
   mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
@@ -3568,6 +3587,55 @@ describe('deleteSeriesFor when its write fails (#494)', () => {
       expect(mockSelectLimit).not.toHaveBeenCalled()
     },
   )
+})
+
+// cybond-specs#46: with events added to it a series goes in a batch of its own
+// (src/server/core/series-added-delete.ts), and the answer says what became of them.
+describe('deleteSeriesFor for a series with events added to it', () => {
+  beforeEach(() => {
+    mockAddedAtDelete.mockResolvedValue({ count: 3, deletable: 2, kept: ['Race'] })
+  })
+
+  it('keeps them unless told otherwise, and says how many', async () => {
+    mockDeleteWithAdded.mockResolvedValue({
+      upcomingRemoved: [],
+      addedRemoved: 0,
+      removed: [{ id: SERIES_ID }],
+    })
+
+    const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'keep' })
+
+    expect(result).toEqual({ data: { success: true, added: { kept: 3, deleted: 0 } } })
+    expect(mockAddedAtDelete).toHaveBeenCalledExactlyOnceWith(USER_B, SERIES_ID, expect.any(Date))
+    expect(mockDeleteWithAdded).toHaveBeenCalledExactlyOnceWith(
+      USER_B,
+      SERIES_ID,
+      expect.any(Date),
+      { series: STANDING_OF_B, occurrences: null, added: 'keep' },
+    )
+    expect(mockBatch).not.toHaveBeenCalled()
+  })
+
+  it('deletes them too when told to, beside the upcoming occurrences', async () => {
+    mockDeleteWithAdded.mockResolvedValue({
+      upcomingRemoved: [{ id: 'occurrence' }],
+      addedRemoved: 2,
+      removed: [{ id: SERIES_ID }],
+    })
+
+    const result = await deleteSeriesFor(USER_B, {
+      id: SERIES_ID,
+      mode: 'deleteFuture',
+      added: 'delete',
+    })
+
+    expect(result).toEqual({ data: { success: true, added: { kept: 1, deleted: 2 } } })
+    expect(mockDeleteWithAdded.mock.calls[0]![3]).toEqual({
+      series: STANDING_OF_B,
+      occurrences: KEPT_OUT_FUTURE_PENDING_OF_B,
+      added: 'delete',
+    })
+  })
 })
 
 describe('deleteSeriesFor with unlessFixed', () => {

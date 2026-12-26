@@ -354,9 +354,15 @@ export const createDaySeriesSchema = seriesBaseShape
   )
 export type CreateDaySeries = z.infer<typeof createDaySeriesSchema>
 
+/** What a series' delete does with the events added to it (cybond-specs#46). */
+export const ADDED_AT_DELETE = ['keep', 'delete'] as const
+export type AddedAtDelete = (typeof ADDED_AT_DELETE)[number]
+
 export const deleteSeriesSchema = z.object({
   id: z.uuid(),
   mode: z.enum(['keep', 'deleteFuture']),
+  /** Kept unless told otherwise. */
+  added: z.enum(ADDED_AT_DELETE).optional(),
 })
 export type DeleteSeries = z.infer<typeof deleteSeriesSchema>
 

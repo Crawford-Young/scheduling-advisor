@@ -53,6 +53,8 @@ interface FakeData {
   readonly upcoming?: readonly EventValues[]
   readonly past?: readonly EventValues[]
   readonly checkIns?: readonly CheckInValues[]
+  /** The listed events added to the series by hand: they have no series of their own. */
+  readonly added?: readonly string[]
   /** The series' per-day overrides. */
   readonly dayVariants?: readonly unknown[]
 }
@@ -61,6 +63,8 @@ const isUpcomingRows = (call: Call): boolean => call.sql.includes('"start_at" as
 const isPastRows = (call: Call): boolean => call.sql.includes('"start_at" desc')
 
 function serve(data: FakeData): void {
+  const listed = (rows: readonly EventValues[] | undefined): unknown[] =>
+    (rows ?? []).map((row) => [...row, data.added?.includes(row[0]) === true ? null : SERIES_ID])
   proxy.respond = (call) => {
     if (call.sql.includes('from "event_series" where')) {
       // `[id, title, freq, weekdays, startMinutes, durationMin, slots, dayVariants]`: Tuesdays 9:00.
@@ -71,8 +75,8 @@ function serve(data: FakeData): void {
       const [upcoming, past] = data.counts ?? [0, 0]
       return [[String(upcoming), String(past)]]
     }
-    if (isUpcomingRows(call)) return [...(data.upcoming ?? [])]
-    if (isPastRows(call)) return [...(data.past ?? [])]
+    if (isUpcomingRows(call)) return listed(data.upcoming)
+    if (isPastRows(call)) return listed(data.past)
     if (call.sql.includes('from "check_ins"')) {
       return (data.checkIns ?? []).map(([id, route, results]) => [id, route, results])
     }
@@ -275,6 +279,7 @@ describe('getSeriesEvents', () => {
             allDay: false,
             status: 'pending',
             checkIn: null,
+            added: false,
           },
           {
             id: EVENT_B,
@@ -283,6 +288,7 @@ describe('getSeriesEvents', () => {
             allDay: false,
             status: 'pending',
             checkIn: null,
+            added: false,
           },
         ],
       },
@@ -296,6 +302,7 @@ describe('getSeriesEvents', () => {
             allDay: false,
             status: 'completed',
             checkIn: 'did',
+            added: false,
           },
           {
             id: EVENT_D,
@@ -304,11 +311,36 @@ describe('getSeriesEvents', () => {
             allDay: true,
             status: 'pending',
             checkIn: 'didnt',
+            added: false,
           },
         ],
       },
     })
     expect(reportMessage).not.toHaveBeenCalled()
+  })
+
+  it('lists the events added to the series among its own, marked as added (cybond-specs#46)', async () => {
+    serve({
+      counts: [2, 0],
+      upcoming: [
+        [EVENT_A, 'Run', '2026-03-05T09:00:00.000Z', false, 'pending'],
+        [EVENT_B, 'Park loop', '2026-03-06T09:00:00.000Z', false, 'pending'],
+      ],
+      added: [EVENT_B],
+    })
+    const { getSeriesEvents } = await import('./series-events')
+
+    const data = await getSeriesEvents(OPEN, NOW)
+
+    expect(data?.upcoming.events.map(({ id, added }) => [id, added])).toEqual([
+      [EVENT_A, false],
+      [EVENT_B, true],
+    ])
+    for (const call of proxy.calls.filter((c) => c.sql.includes('from "events"'))) {
+      expect(call.sql).toMatch(
+        /"events"\."series_id" is null and "events"\."user_id" = \$\d+ and "events"\."id" in \(select "a"\."event_id".* where "add"\."user_id" = \$\d+ and not "add"\."target_created" and "add"\."target_series_id" in \(with recursive/,
+      )
+    }
   })
 
   it('an owned series with no events: empty directions, and no check-in read', async () => {

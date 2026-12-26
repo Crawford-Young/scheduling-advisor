@@ -1,0 +1,221 @@
+import * as React from 'react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AddedAtDeleteCount } from '@/lib/series-added'
+import { useSeriesActions, type SeriesActionsRow } from './use-row-actions'
+
+// cybond-specs#46: the delete question of a series with events added to it says
+// how many there are, and keeps them unless the person says otherwise. The REAL
+// dialog runs: only the actions, the router, the toast and the edit form are
+// replaced.
+
+const deleteSeriesMock = vi.fn()
+const countAddedMock = vi.fn()
+const sendClientErrorMock = vi.fn()
+
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: vi.fn() }),
+}))
+vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn(), deleteEvent: vi.fn() }))
+vi.mock('@/server/actions/series-added', () => ({
+  countAddedEvents: (id: unknown) => countAddedMock(id),
+}))
+vi.mock('@/server/actions/series', () => ({
+  updateSeries: vi.fn(),
+  deleteSeries: (input: unknown) => deleteSeriesMock(input),
+  countKeptFixedOccurrences: () => Promise.resolve({ data: { count: 0 } }),
+}))
+vi.mock('@/lib/client-error', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/client-error')>()),
+  sendClientError: (...args: unknown[]) => sendClientErrorMock(...args),
+}))
+vi.mock('@/components/forms/event-form-dialog', () => ({ EventFormDialog: () => null }))
+
+const SERIES_ID = '11111111-1111-4111-8111-111111111111'
+const SERIES: SeriesActionsRow = {
+  id: SERIES_ID,
+  title: 'Run',
+  description: null,
+  location: null,
+  color: null,
+  visibility: 'private',
+  locationVisible: false,
+  descriptionVisible: false,
+  tracked: false,
+  weeklyTarget: null,
+  fixed: false,
+  freq: 'weekly',
+  weekdays: [1],
+  dayOfMonth: null,
+  nthOrdinal: null,
+  nthWeekday: null,
+  month: null,
+  startMinutes: 540,
+  durationMin: 30,
+  until: null,
+  details: [],
+  remindMinutesBefore: null,
+  imported: false,
+  usesGear: false,
+  dayVariants: [],
+  slots: [],
+}
+
+function Harness(): React.JSX.Element {
+  const { openDelete, dialogs } = useSeriesActions({ series: SERIES })
+  return (
+    <main>
+      <button type="button" onClick={openDelete}>
+        delete-series
+      </button>
+      {dialogs}
+    </main>
+  )
+}
+
+function counted(added: AddedAtDeleteCount): void {
+  countAddedMock.mockResolvedValue({ data: added })
+}
+
+async function openDelete(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await user.click(screen.getByRole('button', { name: 'delete-series' }))
+  return screen.findByRole('alertdialog', { name: 'Delete this series?' })
+}
+
+beforeEach(() => {
+  countAddedMock.mockReset()
+  sendClientErrorMock.mockReset()
+  deleteSeriesMock.mockReset().mockResolvedValue({ data: { success: true } })
+})
+
+afterEach(() => {
+  document.documentElement.className = ''
+  cleanup()
+})
+
+describe('deleting a series with events added to it', () => {
+  it('asks nothing more when there are none', async () => {
+    counted({ count: 0, deletable: 0, kept: [] })
+    const user = userEvent.setup()
+    render(<Harness />)
+    expect(countAddedMock).not.toHaveBeenCalled()
+    const dialog = await openDelete(user)
+
+    await waitFor(() => expect(countAddedMock).toHaveBeenCalledExactlyOnceWith(SERIES_ID))
+    expect(within(dialog).queryByRole('radio')).toBeNull()
+    expect(within(dialog).queryByText(/You added/)).toBeNull()
+    await user.click(within(dialog).getByRole('button', { name: 'Keep events' }))
+    expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({ id: SERIES_ID, mode: 'keep' })
+  })
+
+  it('says how many there are and keeps them unless told otherwise', async () => {
+    counted({ count: 2, deletable: 2, kept: [] })
+    const user = userEvent.setup()
+    render(<Harness />)
+    const dialog = await openDelete(user)
+
+    const choice = await within(dialog).findByRole('radiogroup', {
+      name: 'You added 2 events to this series.',
+    })
+    expect(within(choice).getByRole('radio', { name: 'Keep them' })).toBeChecked()
+    expect(within(choice).getByRole('radio', { name: 'Delete them too' })).not.toBeChecked()
+    expect(dialog).toHaveAccessibleDescription(/You added 2 events to this series\./)
+    expect(within(dialog).queryByText(/either way/)).toBeNull()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete its future events' }))
+    expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({
+      id: SERIES_ID,
+      mode: 'deleteFuture',
+    })
+  })
+
+  it('deletes them too once chosen, naming the ones kept, and forgets the choice', async () => {
+    counted({ count: 2, deletable: 1, kept: ['Race day'] })
+    const user = userEvent.setup()
+    render(<Harness />)
+    let dialog = await openDelete(user)
+
+    await user.click(await within(dialog).findByRole('radio', { name: 'Delete them too' }))
+    expect(within(dialog).getByText(/“Race day” stays either way\./)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    dialog = await openDelete(user)
+    expect(await within(dialog).findByRole('radio', { name: 'Keep them' })).toBeChecked()
+
+    await user.click(within(dialog).getByRole('radio', { name: 'Delete them too' }))
+    await user.click(within(dialog).getByRole('radio', { name: 'Keep them' }))
+    await user.click(within(dialog).getByRole('radio', { name: 'Delete them too' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Keep its events' }))
+    expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({
+      id: SERIES_ID,
+      mode: 'keep',
+      added: 'delete',
+    })
+  })
+
+  it('words one event as one', async () => {
+    counted({ count: 1, deletable: 1, kept: [] })
+    const user = userEvent.setup()
+    render(<Harness />)
+    const dialog = await openDelete(user)
+
+    expect(await within(dialog).findByRole('radio', { name: 'Keep it' })).toBeChecked()
+    expect(within(dialog).getByRole('radio', { name: 'Delete it too' })).toBeInTheDocument()
+  })
+
+  it.each([
+    [1, 'It stays in your events.'],
+    [2, 'They stay in your events.'],
+  ])('offers no choice when none of %i can be deleted', async (count, line) => {
+    counted({ count, deletable: 0, kept: Array.from({ length: count }, () => 'Race day') })
+    const user = userEvent.setup()
+    render(<Harness />)
+    const dialog = await openDelete(user)
+
+    expect(await within(dialog).findByText(line)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('radio')).toBeNull()
+  })
+
+  it('reads as for none when the count is refused, and reports one that throws', async () => {
+    countAddedMock.mockResolvedValueOnce({ error: 'Unauthorized' })
+    const user = userEvent.setup()
+    render(<Harness />)
+    let dialog = await openDelete(user)
+    await waitFor(() => expect(countAddedMock).toHaveBeenCalledOnce())
+    expect(within(dialog).queryByRole('radio')).toBeNull()
+    expect(sendClientErrorMock).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    countAddedMock.mockRejectedValueOnce(new Error('offline'))
+    dialog = await openDelete(user)
+    await waitFor(() => expect(sendClientErrorMock).toHaveBeenCalledOnce())
+    expect(within(dialog).queryByRole('radio')).toBeNull()
+  })
+
+  it('drops an answer that lands after the question closed', async () => {
+    let land: (value: unknown) => void = () => undefined
+    countAddedMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+    counted({ count: 0, deletable: 0, kept: [] })
+    const user = userEvent.setup()
+    render(<Harness />)
+    let dialog = await openDelete(user)
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    dialog = await openDelete(user)
+    land({ data: { count: 4, deletable: 4, kept: [] } })
+    await waitFor(() => expect(countAddedMock).toHaveBeenCalledTimes(2))
+    expect(within(dialog).queryByText(/You added/)).toBeNull()
+  })
+
+  it('has no accessibility violations in either theme', async () => {
+    counted({ count: 2, deletable: 1, kept: ['Race day'] })
+    const user = userEvent.setup()
+    render(<Harness />)
+    const dialog = await openDelete(user)
+    await within(dialog).findByRole('radio', { name: 'Keep them' })
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(dialog)).toHaveNoViolations()
+    }
+  })
+})

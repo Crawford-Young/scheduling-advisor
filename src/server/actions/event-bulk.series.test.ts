@@ -43,6 +43,9 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('@/server/core/series-merge-sharing', () => ({
   sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+  addedSharingSet: vi.fn(() => ({ op: 'addedMark' })),
+  writtenHere: vi.fn(() => ({ op: 'writtenHere' })),
+  addedToSeries: vi.fn(() => ({ op: 'addedToSeries' })),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
@@ -1132,9 +1135,10 @@ describe('updateSeriesOccurrences — fixed', () => {
 })
 
 describe('updateSeriesOccurrences — fields', () => {
-  // Going private, unlike the shares this series never had on, also reaches the other rows.
+  // Going private, unlike the shares this series never had on, also reaches the
+  // other rows and the events added to the series, whose records it marks.
   it.each([
-    [{ visibility: 'private' }, 6],
+    [{ visibility: 'private' }, 8],
     [{ locationVisible: false }, 4],
     [{ descriptionVisible: false }, 4],
   ])(
@@ -1175,9 +1179,9 @@ describe('updateSeriesOccurrences — fields', () => {
     const result = await updateSeriesOccurrences({ eventId: EVENT, fields })
     expect(result).toEqual({ data: { count: 2 } })
 
-    // The last two are the stricter level's, onto the series' other rows and
-    // the rows left on the series merged into it.
-    expect(mockUpdate).toHaveBeenCalledTimes(4)
+    // The last three are the stricter level's, onto the series' other rows, the
+    // rows left on the series merged into it and the events added to it.
+    expect(mockUpdate).toHaveBeenCalledTimes(5)
     expect(mockUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ _: 'events' }))
     // The session's plan was not touched (it has none, and none is sent): the edited
     // row takes the list as sent, every other row and the series take it around

@@ -80,6 +80,7 @@ import {
   type GenerationWindow,
 } from '@/lib/series-generation'
 import type { SessionPairing } from '@/lib/series-match'
+import { SHARING_FIELDS } from '@/lib/series-merge'
 import {
   applyChoices,
   levelOf,
@@ -144,7 +145,13 @@ import {
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { carryEditedPlans, reachingOwnPlans } from '@/server/core/edited-plans'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
-import { sharingSetMark } from '@/server/core/series-merge-sharing'
+import { addedAtDelete, deleteWithAdded } from '@/server/core/series-added-delete'
+import {
+  addedSharingSet,
+  sharingSetMark,
+  addedToSeries,
+  writtenHere,
+} from '@/server/core/series-merge-sharing'
 import {
   SAME_DAY_REACH_MS,
   seriesSessions,
@@ -178,7 +185,11 @@ interface SeriesSaved {
   readonly data: SeriesRow
 }
 interface SeriesDeleted {
-  readonly data: { readonly success: boolean }
+  readonly data: {
+    readonly success: boolean
+    /** What became of the events added to it; left out when it had none. */
+    readonly added?: { readonly kept: number; readonly deleted: number }
+  }
 }
 interface KeptFixedCounted {
   readonly data: { readonly count: number }
@@ -298,8 +309,11 @@ function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: D
  * the series, past and completed ones included: each is shown by its own
  * sharing. The second reaches the ones left on the series merged into it, at
  * any depth (cybond-specs#57): they are its sessions too, and those series take
- * no save of their own. `onlyWhen` is the MCP mode's own condition
- * (`unlessFixed`), for "All in series" (src/server/core/series-edit.ts). Both
+ * no save of their own. The third is the one write of a series that reaches the
+ * events added to it (cybond-specs#46), or to a series merged into it, past and
+ * completed ones included, and only ever stricter; the fourth marks their add, so its Undo gives none a looser sharing back. Both only when the batch
+ * wrote the series row before them. `onlyWhen` is the MCP mode's own condition
+ * (`unlessFixed`), for "All in series" (src/server/core/series-edit.ts). All
  * read weekdays in `zone`, the series' own: a merge takes only series of one
  * zone and none linked to Google, whose sync is the one writer of a stored
  * series' zone; no save changes it (`updateSeriesSchema` has no `timeZone`).
@@ -324,9 +338,14 @@ export function sharingCarries(
   const nothingOnMerged =
     visibility === null && !locationOff && !descriptionOff && mergedBlocks.length === 0
   if (nothingOnMerged) return [ofOwn] as const
+  const everyDay = { ...cut, blocks: mergedBlocks }
+  const saved = writtenHere(userId, seriesId)
+  const addedOnes = allOf(addedToSeries(userId, seriesId), saved, ...only)
   return [
     ofOwn,
-    sharingCarry(userId, { ...cut, blocks: mergedBlocks }, clock, now, allOf(merged, ...only)),
+    sharingCarry(userId, everyDay, clock, now, allOf(merged, ...only)),
+    sharingCarry(userId, everyDay, clock, now, addedOnes),
+    addedSharingSet(userId, seriesId, saved),
   ] as const
 }
 
@@ -505,8 +524,6 @@ function ownSeriesRow(seriesId: string, userId: string): SQL {
 function standingSeriesRow(seriesId: string, userId: string): SQL {
   return allOf(ownSeriesRow(seriesId, userId), sql`${eventSeries.mergedIntoId} is null`)
 }
-
-const SHARING_FIELDS = ['visibility', 'locationVisible', 'descriptionVisible'] as const
 
 /**
  * The last statement of a batch whose series write changes the sharing of
@@ -3130,6 +3147,9 @@ export async function countKeptFixedOccurrencesFor(
  * upcoming rows already went to the merged series. A write that throws
  * deleted nothing (one statement, or one batch) and answers
  * `SERIES_DELETE_FAILED`, logged by the error's class name.
+ *
+ * The events added to it (cybond-specs#46) stay as loose one-offs unless
+ * `added` is `delete`, and the answer counts both kinds (`deleteWithAdded`).
  */
 export async function deleteSeriesFor(
   userId: string,
@@ -3139,7 +3159,7 @@ export async function deleteSeriesFor(
   const parsed = deleteSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, mode } = parsed.data
+  const { id, mode, added = 'keep' } = parsed.data
   const now = new Date()
   const guarded = options.unlessFixed === true
   const seriesRow = ownSeriesRow(id, userId)
@@ -3186,6 +3206,8 @@ export async function deleteSeriesFor(
   // Google links through the foreign keys, and a disconnect's "remove" writes
   // the same rows and links in another order.
   const removeKeeping = async () => (await db.batch([lockPerson(userId), removeSeries()]))[1]
+  // Asked first, so a series nothing was added to is deleted by the two batches as they are.
+  const listed = await addedAtDelete(userId, id, now)
   const removeWithFuture = async () => {
     const [, locked, upcomingRemoved, removed] = await db.batch([
       lockPerson(userId),
@@ -3200,8 +3222,18 @@ export async function deleteSeriesFor(
   let deleted: { id: string }[]
   // The upcoming occurrences the batch removed: none for "keep".
   let upcomingRemoved: { id: string }[] = []
+  let addedRemoved = 0
   try {
-    if (mode === 'deleteFuture') {
+    if (listed.count > 0) {
+      const batch = await deleteWithAdded(userId, id, now, {
+        series,
+        occurrences: mode === 'deleteFuture' ? occurrences : null,
+        added,
+      })
+      upcomingRemoved = batch.upcomingRemoved
+      addedRemoved = batch.addedRemoved
+      deleted = batch.removed
+    } else if (mode === 'deleteFuture') {
       const batch = await removeWithFuture()
       upcomingRemoved = batch.upcomingRemoved
       deleted = batch.removed
@@ -3245,6 +3277,12 @@ export async function deleteSeriesFor(
 
   revalidatePath('/calendar')
   revalidatePath('/events')
-  logger.info({ userId, seriesId: id, mode }, 'Series deleted')
-  return { data: { success: true } }
+  logger.info({ userId, seriesId: id, mode, added, addedRemoved }, 'Series deleted')
+  if (listed.count === 0) return { data: { success: true } }
+  return {
+    data: {
+      success: true,
+      added: { kept: listed.count - addedRemoved, deleted: addedRemoved },
+    },
+  }
 }

@@ -11,6 +11,9 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  Label,
+  RadioGroup,
+  RadioGroupItem,
   toast,
 } from '@/lib/ui'
 import {
@@ -24,7 +27,9 @@ import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
+import { useAddedCount } from '@/components/habits/use-added-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
+import { addedCountLine, addedKeptLine, type AddedAtDeleteCount } from '@/lib/series-added'
 import { changedDetails, changedSharing, sharedChanges, sharingSeed } from '@/lib/changed-sharing'
 import { sameDetails } from '@/lib/detail-blocks-draft'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
@@ -33,7 +38,12 @@ import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { OCCURRENCES_UPDATE_ERROR, SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { SERIES_SLOT_CLASH_ERROR, type SeriesFreq, type UpdateSeries } from '@/lib/schemas/series'
+import {
+  SERIES_SLOT_CLASH_ERROR,
+  type AddedAtDelete,
+  type SeriesFreq,
+  type UpdateSeries,
+} from '@/lib/schemas/series'
 import {
   SERIES_CHANGED,
   SERIES_SLOTS_IMPORTED,
@@ -735,6 +745,63 @@ function buildSeriesSeed(series: SeriesActionsRow): SeriesSeed {
   return { ...buildSeriesAnchor(series), recurrence: buildSeriesRecurrence(series) }
 }
 
+interface AddedEventsChoiceProps {
+  readonly added: AddedAtDeleteCount
+  readonly choice: AddedAtDelete
+  readonly onChoice: (choice: AddedAtDelete) => void
+  /** The id of the line counting them. */
+  readonly labelledBy: string
+}
+
+/**
+ * What to do with the events added to the series (cybond-specs#46): kept
+ * unless the person says otherwise, with the ones no choice deletes named.
+ */
+function AddedEventsChoice({
+  added,
+  choice,
+  onChoice,
+  labelledBy,
+}: AddedEventsChoiceProps): React.JSX.Element {
+  const id = React.useId()
+  const one = added.count === 1
+  const keptLine = addedKeptLine(added.kept)
+  return (
+    <div className="space-y-1 text-sm wrap-anywhere">
+      {added.deletable === 0 ? (
+        <p>{one ? 'It stays in your events.' : 'They stay in your events.'}</p>
+      ) : (
+        <>
+          <RadioGroup
+            aria-labelledby={labelledBy}
+            className="gap-0"
+            value={choice}
+            onValueChange={(value) => onChoice(value === 'delete' ? 'delete' : 'keep')}
+          >
+            <div className="flex items-center gap-3">
+              <RadioGroupItem id={`${id}-keep`} value="keep" />
+              <Label htmlFor={`${id}-keep`} className="flex min-h-11 flex-1 items-center">
+                {one ? 'Keep it' : 'Keep them'}
+              </Label>
+            </div>
+            <div className="flex items-center gap-3">
+              <RadioGroupItem id={`${id}-delete`} value="delete" />
+              <Label htmlFor={`${id}-delete`} className="flex min-h-11 flex-1 items-center">
+                {one ? 'Delete it too' : 'Delete them too'}
+              </Label>
+            </div>
+          </RadioGroup>
+          {keptLine !== null && (
+            <p className="text-muted-foreground">
+              {`${keptLine} Fixed, past, done and checked-in events are always kept.`}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 interface ConfirmDeleteSeriesDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
@@ -743,6 +810,9 @@ interface ConfirmDeleteSeriesDialogProps {
   readonly fixed: boolean
   /** Upcoming occurrences fixed on their own, which neither choice deletes (#285). */
   readonly keptFixedCount: number
+  readonly added: AddedAtDeleteCount
+  readonly addedChoice: AddedAtDelete
+  readonly onAddedChoice: (choice: AddedAtDelete) => void
   /** Returns focus to the button that opened it (the dialog has no Trigger). */
   readonly onCloseAutoFocus: (event: Event) => void
 }
@@ -754,6 +824,8 @@ interface ConfirmDeleteSeriesDialogProps {
  * When the series has upcoming occurrences fixed on their own it also says how
  * many are kept (#285), true of either choice: the count lands after the
  * dialog opens, so the line sits in a status region that is mounted empty.
+ * With events added to the series it asks about those apart, and its two
+ * buttons then say they are about the series' own.
  */
 function ConfirmDeleteSeriesDialog({
   open,
@@ -762,9 +834,14 @@ function ConfirmDeleteSeriesDialog({
   onDeleteFuture,
   fixed,
   keptFixedCount,
+  added,
+  addedChoice,
+  onAddedChoice,
   onCloseAutoFocus,
 }: ConfirmDeleteSeriesDialogProps): React.JSX.Element {
   const keptLine = keptFixedLine(keptFixedCount)
+  const hasAdded = added.count > 0
+  const addedId = React.useId()
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
@@ -781,13 +858,30 @@ function ConfirmDeleteSeriesDialog({
             {DELETE_SERIES_DESCRIPTION}
             <span role="status" className="block">
               {keptLine !== null && <span>{keptLine}</span>}
+              {hasAdded && (
+                <span id={addedId} className="text-foreground block pt-2 font-medium">
+                  {addedCountLine(added.count)}
+                </span>
+              )}
             </span>
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        {hasAdded && (
+          <AddedEventsChoice
+            added={added}
+            choice={addedChoice}
+            onChoice={onAddedChoice}
+            labelledBy={addedId}
+          />
+        )}
+        <AlertDialogFooter className="max-sm:gap-2">
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={onKeep}>Keep events</AlertDialogAction>
-          <AlertDialogAction onClick={onDeleteFuture}>Delete future events too</AlertDialogAction>
+          <AlertDialogAction onClick={onKeep}>
+            {hasAdded ? 'Keep its events' : 'Keep events'}
+          </AlertDialogAction>
+          <AlertDialogAction onClick={onDeleteFuture}>
+            {hasAdded ? 'Delete its future events' : 'Delete future events too'}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -870,6 +964,9 @@ export function useSeriesActions({
     editOpen || deleteOpen,
     deleteOpen ? 'delete' : 'edit',
   )
+  // The events added to it: told and asked about, and kept unless chosen.
+  const added = useAddedCount(series.id, deleteOpen)
+  const [addedChoice, setAddedChoice] = useState<AddedAtDelete>('keep')
 
   function handleEditSubmit(values: EventFormValues): void {
     const recurrence = values.recurrence
@@ -1000,7 +1097,11 @@ export function useSeriesActions({
 
   function handleConfirmDelete(mode: 'keep' | 'deleteFuture'): void {
     startTransition(async () => {
-      const result = await deleteSeries({ id: series.id, mode }).catch(noticeOrThrow)
+      const result = await deleteSeries({
+        id: series.id,
+        mode,
+        ...(addedChoice === 'delete' ? { added: addedChoice } : {}),
+      }).catch(noticeOrThrow)
       if (result === NOTICED) return
       if ('error' in result) {
         // A write that threw deleted nothing (#494): say so, and to try again.
@@ -1054,6 +1155,9 @@ export function useSeriesActions({
         onDeleteFuture={() => handleConfirmDelete('deleteFuture')}
         fixed={series.fixed}
         keptFixedCount={keptFixedCount}
+        added={added}
+        addedChoice={addedChoice}
+        onAddedChoice={setAddedChoice}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       />
     </>
@@ -1078,6 +1182,7 @@ export function useSeriesActions({
       // One delete at a time: a second request while one runs would repeat it.
       if (isPending) return
       returnFocus.remember()
+      setAddedChoice('keep')
       setDeleteOpen(true)
     },
     dialogs,

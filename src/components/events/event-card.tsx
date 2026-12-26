@@ -77,7 +77,7 @@ function CardShell({
   return (
     // The first entry drops its top padding: the group heading's 44px toggle
     // leaves the same 12px under its label (cybond-specs#53).
-    <li className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] lg:items-center lg:gap-x-4">
+    <li className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] lg:items-center">
       <div
         data-part="title"
         className="col-start-1 row-start-1 min-w-0 lg:col-start-1 lg:row-start-1"
@@ -109,7 +109,7 @@ function CardShell({
       </div>
       <div
         data-part="actions"
-        className="col-start-2 row-start-3 shrink-0 lg:col-start-5 lg:row-start-1 lg:w-33"
+        className="col-start-2 row-start-3 shrink-0 lg:col-start-5 lg:row-start-1 lg:w-44"
       >
         {actions}
       </div>

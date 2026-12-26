@@ -32,6 +32,7 @@ import type { CheckInResult, CheckInResults, SessionItem } from '@/lib/schemas/s
 import { saveCheckIn } from '@/server/actions/check-ins'
 import { updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
+import { addToSeriesFor } from '@/server/core/series-added'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
@@ -437,6 +438,27 @@ const PUSH_UP: SessionItem = {
   cues: ['Old cue'],
   diagram: PUSH_UP_DIAGRAM,
 }
+
+describe('an event added to the series', () => {
+  it('keeps its plan when a session moves the series on, and moves nothing itself', async () => {
+    const { seriesId, ids } = await seed()
+    const early = await addRow(null, startOf(1), details())
+    const late = await addRow(null, startOf(8), details())
+    playAt(startOf(0))
+    expect(await addToSeriesFor(OWNER, { seriesId, eventIds: [early, late] })).toHaveProperty(
+      'data',
+    )
+
+    const before = [await rowOf(early), await rowOf(late)]
+    await save(ids[0]!, MET)
+    expect(await plankOf(ids[1]!)).toBeGreaterThan(30)
+    expect([await rowOf(early), await rowOf(late)]).toEqual(before)
+
+    const moved = await snapshot(early)
+    await save(early, MET)
+    expect(await snapshot(early)).toEqual(moved)
+  })
+})
 
 describe('session progression on Postgres', () => {
   it('moves the plan of the series and of every upcoming session, and nothing else', async () => {

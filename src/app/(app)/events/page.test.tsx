@@ -90,6 +90,22 @@ vi.mock('@/components/events/merge-series', () => ({
   ),
 }))
 
+// What "Add to series" offers (cybond-specs#46) goes to its provider as read.
+const getAddChoicesMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/series-added', () => ({ getAddChoices: getAddChoicesMock }))
+vi.mock('@/components/events/add-to-series', () => ({
+  AddToSeriesProvider: ({
+    children,
+    ...props
+  }: Record<string, unknown> & { readonly children: React.ReactNode }) => (
+    <>
+      <div data-testid="add-to-series" data-props={JSON.stringify(props)} />
+      {children}
+    </>
+  ),
+  AddToSeriesButton: () => <button>Add to series</button>,
+}))
+
 vi.mock('@/components/habits/new-series-button', () => ({
   NewSeriesButton: (props: Record<string, unknown>) => (
     <button data-props={JSON.stringify(props)}>New habit</button>
@@ -238,6 +254,7 @@ beforeEach(() => {
   logErrorMock.mockReset()
   getGoalLabelsBySeriesMock.mockReset().mockResolvedValue({})
   getUndoableMergesMock.mockReset().mockResolvedValue(new Map())
+  getAddChoicesMock.mockReset().mockResolvedValue({ events: [], series: [] })
   importedTargetsMock.mockReset().mockResolvedValue({
     eventIds: new Set(),
     keptEventIds: new Set(),
@@ -447,6 +464,23 @@ describe('EventsPage', () => {
       ],
       use24h: true,
     })
+  })
+
+  it('hands "Add to series" its choices, beside the header button and the list', async () => {
+    getViewerTimeZoneMock.mockResolvedValue('Asia/Tokyo')
+    const choices = {
+      events: [{ id: 'evt-1', title: 'Dentist', startAt: new Date('2026-03-06T09:00:00.000Z') }],
+      series: [{ id: 'ser-1', title: 'Gym push', hasTarget: false }],
+    }
+    getAddChoicesMock.mockResolvedValue(choices)
+    await renderPage()
+
+    expect(getAddChoicesMock).toHaveBeenCalledExactlyOnceWith(expect.any(Date))
+    expect(dataOf('add-to-series', 'data-props')).toEqual(
+      JSON.parse(JSON.stringify({ choices, use24h: false, timeZone: 'Asia/Tokyo' })),
+    )
+    expect(screen.getByRole('button', { name: 'Add to series' })).toBeInTheDocument()
+    expect(screen.getByTestId('list')).toBeInTheDocument()
   })
 
   it("reads the listed series' undoable merges and marks their rows", async () => {

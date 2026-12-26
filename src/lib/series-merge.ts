@@ -114,6 +114,9 @@ export interface MergedSlot {
   readonly baseDays: readonly number[]
 }
 
+/** The columns of a series or an event that say who sees what of it. */
+export const SHARING_FIELDS = ['visibility', 'locationVisible', 'descriptionVisible'] as const
+
 /** Who sees the merged series' events, as the merge sets it. */
 export interface MergedSharing {
   readonly visibility: Visibility

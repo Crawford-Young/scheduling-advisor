@@ -11,6 +11,7 @@ import {
 } from './event-row-parts'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
+vi.mock('@/server/actions/series-added', () => ({ countAddedEvents: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn() }))
 
@@ -66,6 +67,7 @@ const ONE_OFF_ENTRY: OneOffEntry = {
   isCompleted: false,
   completeLabel: 'Mark complete',
   handleComplete: vi.fn(),
+  addToSeries: null,
 }
 
 function expectTooltip(name: string, text: string): void {
@@ -87,6 +89,16 @@ describe('row action tooltips', () => {
     expectTooltip('Mark complete: Dentist', 'Mark complete')
     expectTooltip('Edit event: Dentist', 'Edit')
     expectTooltip('Delete event: Dentist', 'Delete')
+    expect(screen.queryByRole('button', { name: 'Add to series: Dentist' })).toBeNull()
+  })
+
+  it('puts Add to series first on a one-off that can be added', () => {
+    const addToSeries = vi.fn()
+    render(<OneOffActions title="Dentist" entry={{ ...ONE_OFF_ENTRY, addToSeries }} />)
+    expect(screen.getAllByRole('button')[0]).toHaveAccessibleName('Add to series: Dentist')
+    expectTooltip('Add to series: Dentist', 'Add to series')
+    screen.getByRole('button', { name: 'Add to series: Dentist' }).click()
+    expect(addToSeries).toHaveBeenCalledOnce()
   })
 })
 

@@ -227,6 +227,14 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     writes: ['...heldTo()'],
     why: 'the Undo of a merge, which takes no series linked to Google',
   },
+  'src/server/core/series-merge-sharing.ts addedEventsHeld': {
+    writes: ['...heldTo()'],
+    why: 'only makes stricter: events of no series, added to one a merge takes',
+  },
+  'src/server/core/series-added.ts addToSeriesFor': {
+    writes: ['...heldTo()'],
+    why: 'only makes stricter: events of no series, none linked to Google',
+  },
   'src/server/core/series-merge.ts mergeSeriesFor': {
     writes: ['...caughtUp.rows'],
     why: 'new rows of a merge, which takes no series linked to Google',

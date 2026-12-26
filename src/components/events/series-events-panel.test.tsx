@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_EVENTS_VIEW,
   SERIES_EVENTS_FIRST,
@@ -11,6 +11,13 @@ import {
 } from '@/lib/events-view'
 import type { SeriesEventItem, SeriesEventsData } from '@/server/queries/series-events'
 import { SeriesEventsPanel, type SeriesEventsPanelProps } from './series-events-panel'
+import type { TakeOutOfSeriesButtonProps } from './take-out-of-series'
+
+vi.mock('./take-out-of-series', () => ({
+  TakeOutOfSeriesButton: (props: TakeOutOfSeriesButtonProps) => (
+    <button data-props={JSON.stringify(props)}>Take out of series</button>
+  ),
+}))
 
 const SERIES_ID = '6c1d9e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f'
 const OPEN: SeriesOpen = {
@@ -28,6 +35,7 @@ function item(patch: Partial<SeriesEventItem> & Pick<SeriesEventItem, 'id'>): Se
     allDay: false,
     status: 'pending',
     checkIn: null,
+    added: false,
     ...patch,
   }
 }
@@ -358,5 +366,25 @@ describe('SeriesEventsPanel', () => {
     expect(await axe(container)).toHaveNoViolations()
     document.documentElement.className = 'dark'
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('an event added to the series', () => {
+  it('is marked and can be taken out; the series’ own events are not', () => {
+    const upcoming = {
+      count: 2,
+      events: [item({ id: 'up-1' }), item({ id: 'up-2', title: 'Harbour swim', added: true })],
+    }
+    render(<SeriesEventsPanel {...props({ data: data({ upcoming }) })} />)
+
+    const [own, added] = within(listNamed('Upcoming')).getAllByRole('listitem')
+    expect(within(own!).queryByText('Added')).toBeNull()
+    expect(within(own!).queryByRole('button')).toBeNull()
+    expect(within(added!).getByText('Added')).toBeInTheDocument()
+    expect(JSON.parse(within(added!).getByRole('button').dataset.props!)).toEqual({
+      eventId: 'up-2',
+      title: 'Harbour swim',
+      seriesTitle: SERIES_TITLE,
+    })
   })
 })

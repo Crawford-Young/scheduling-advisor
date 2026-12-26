@@ -141,6 +141,23 @@ vi.mock('drizzle-orm', () => ({
 
 vi.mock('@/server/core/series-merge-sharing', () => ({
   sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
+  addedSharingSet: vi.fn((userId: string, seriesId: string) => ({
+    op: 'addedMark',
+    userId,
+    seriesId,
+  })),
+  addedToSeries: vi.fn((userId: string, seriesId: string) => ({
+    op: 'addedToSeries',
+    userId,
+    seriesId,
+  })),
+  writtenHere: vi.fn((userId: string, seriesId: string) => ({ op: 'written', userId, seriesId })),
+}))
+// The events added to a series (cybond-specs#46): none here; the core's own
+// test (src/server/core/series.test.ts) has them.
+vi.mock('@/server/core/series-added-delete', () => ({
+  addedAtDelete: vi.fn(async () => ({ count: 0, deletable: 0, kept: [] })),
+  deleteWithAdded: vi.fn(),
 }))
 vi.mock('@/server/generation', () => ({
   planSeriesGeneration: mockPlanSeriesGeneration,

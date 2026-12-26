@@ -48,7 +48,12 @@ import {
   toMcpEvent,
   type McpEvent,
 } from '@/server/core/reads'
-import { SERIES_FIXED, SERIES_MERGED, deleteSeriesFor } from '@/server/core/series'
+import {
+  SERIES_FIXED,
+  SERIES_MERGED,
+  deleteSeriesFor,
+  type DeleteSeriesResult,
+} from '@/server/core/series'
 import {
   NOT_IN_SERIES,
   NO_TIME,
@@ -384,7 +389,11 @@ function writtenEvent(
   }
   return { event, untrustedFields: EVENT_UNTRUSTED_FIELDS.filter((field) => field in event) }
 }
-type DeleteResult = CoreData<DeleteEventResult> & { readonly untrustedFields: readonly string[] }
+type DeleteResult = CoreData<DeleteEventResult> & {
+  /** The events added to the series, all kept; left out when it had none. */
+  readonly addedEventsKept?: number
+  readonly untrustedFields: readonly string[]
+}
 type CheckInResult = CoreData<SaveDayCheckInResult> & {
   readonly untrustedFields: readonly string[]
 }
@@ -496,12 +505,13 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
     ...WRITE_TOOL,
     name: 'delete_event',
     title: 'Delete event',
-    description: `Deletes one of the person's events (scope this), or its whole series with the upcoming occurrences that are not completed (scope series; past and completed ones stay on the calendar). This cannot be undone. ${FIXED_RULE} An id that is not theirs answers Not found.`,
+    description: `Deletes one of the person's events (scope this), or its whole series with the upcoming occurrences that are not completed (scope series; past and completed ones stay on the calendar, and so do events the person added to the series: addedEventsKept says how many). This cannot be undone. ${FIXED_RULE} An id that is not theirs answers Not found.`,
     scope: 'cybond.write',
     annotations: annotations(true, true),
     inputSchema: z.strictObject({ id: idInput, scope: scopeInput }),
     outputSchema: z.strictObject({
       success: z.boolean(),
+      addedEventsKept: z.number().int().optional(),
       untrustedFields: noFieldsOutput,
     }) satisfies z.ZodType<DeleteResult>,
     call: async (actor, input) => {
@@ -523,7 +533,14 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
           : deleteEventFor(identityOf(actor), { id: input.id }, UNLESS_FIXED)),
       )
       if ('outcome' in reply) return reply
-      return { data: { success: reply.data.success, untrustedFields: [] } }
+      const data: CoreData<DeleteSeriesResult> = reply.data
+      return {
+        data: {
+          success: data.success,
+          ...(data.added === undefined ? {} : { addedEventsKept: data.added.kept }),
+          untrustedFields: [],
+        },
+      }
     },
     target: (input) => input.id,
   }),

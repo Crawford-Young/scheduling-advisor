@@ -559,6 +559,22 @@ describe('delete_event', () => {
     expect(answer).toEqual({ outcome: 'ok', data: { success: true, untrustedFields: [] } })
   })
 
+  // cybond-specs#46: the person's own one-off events, listed under the series.
+  it('keeps the events added to the series, and says how many', async () => {
+    target(A_SERIES)
+    cores.deleteSeriesFor.mockResolvedValue({
+      data: { success: true, added: { kept: 2, deleted: 0 } },
+    })
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'series' })
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: { success: true, addedEventsKept: 2, untrustedFields: [] },
+    })
+    expect(cores.deleteSeriesFor.mock.calls[0]![1]).not.toHaveProperty('added')
+  })
+
   it.each(['this', 'series'])(
     'refuses a fixed target (scope %s) with the fixed text',
     async (scope) => {

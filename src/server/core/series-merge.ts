@@ -27,7 +27,6 @@ import {
   seriesMergeEvents,
   seriesMerges,
 } from '@/db/schema'
-import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
 import { storedBlockShares } from '@/lib/schemas/detail-blocks'
@@ -36,6 +35,7 @@ import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-ge
 import {
   MAX_MERGE_SOURCES,
   MIN_MERGE_SOURCES,
+  SHARING_FIELDS,
   inWeekOrder,
   mergedSlotFor,
   mergedTargetMatches,
@@ -56,13 +56,16 @@ import { nextSlotNumber } from '@/lib/series-slots'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planSeriesGeneration } from '@/server/generation'
 import { googleLinkedSeries } from '@/server/google-import/links'
+import { guardSelect, isGuardRefusal, isStaleBatch } from '@/server/core/batch-guard'
 import {
+  addedEventsHeld,
   eventSharingBack,
   hasSharingRecord,
   madeEventsHeld,
   moveWithSharing,
   sourceSharingKept,
 } from '@/server/core/series-merge-sharing'
+import { addRecordsOf } from '@/server/queries/added-events'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { zoneClock, type ZoneClock } from '@/server/zone-clock'
 
@@ -86,10 +89,6 @@ const INCLUSIVE_END_MS = 1
 const MERGE_STALE_MARKER = 'series_merge_stale'
 /** Undo's guard: the merge was undone, or its series or their events changed, since it was read. */
 const UNDO_STALE_MARKER = 'series_merge_undo_stale'
-/** SQLSTATE invalid_text_representation: a guard's marker cast to an integer. */
-const INVALID_TEXT_REPRESENTATION = '22P02'
-/** SQLSTATE deadlock_detected: Postgres aborted this batch to free another statement. */
-const DEADLOCK_DETECTED = '40P01'
 
 export const SERIES_MERGE_STALE = 'These series changed since you looked. Try the merge again.'
 export const SERIES_MERGE_UNDO_CLOSED =
@@ -166,11 +165,6 @@ function sameMillisecond(column: PgColumn, value: Date | null): SQL {
   return sql`date_trunc('milliseconds', ${column}) is not distinct from ${bound(value, column)}`
 }
 
-/** A guard statement: refuses the batch with `marker` unless `ok` holds over `cte`. */
-function guardSelect(marker: string, ok: SQL): SQL<null> {
-  return sql<null>`(case when ${ok} then null else ${sql.raw(`'${marker}'`)} end)::int`
-}
-
 /** A second name for the events table, for the fingerprint's own scan inside a read of it. */
 const fingerprinted = alias(events, 'fingerprinted')
 /** Joins a fingerprinted event's parts, and the events in one fingerprint. */
@@ -197,19 +191,6 @@ function undoFingerprint(userId: string, targetId: string): SQL<string | null> {
     .select({ fingerprint: sql`md5(string_agg(${parts}, ${EVENT_SEPARATOR} order by ${byId}))` })
     .from(fingerprinted)
     .where(and(eq(fingerprinted.userId, userId), eq(fingerprinted.seriesId, targetId)))}`
-}
-
-/** Whether the batch was refused by `marker`'s guard; drizzle may wrap the driver's error. */
-function isGuardRefusal(error: unknown, marker: string): boolean {
-  const refused = (e: unknown): boolean => {
-    const fields = e as { code?: unknown; message?: unknown } | null
-    return (
-      fields?.code === INVALID_TEXT_REPRESENTATION &&
-      typeof fields.message === 'string' &&
-      fields.message.includes(`"${marker}"`)
-    )
-  }
-  return refused(error) || refused((error as { cause?: unknown } | null)?.cause)
 }
 
 /** The caller's series named by `ids`, or null when any is missing or someone else's. */
@@ -433,8 +414,11 @@ async function catchUp(
  *      the merged series' number for its time, taking its sharing where it is
  *      stricter than their own, which the merge record keeps for Undo
  *      (`moveWithSharing`);
- *   6. the catch-up rows (`catchUp`) and their records;
- *   7. the sources' goal links copied onto the merged series.
+ *   6. the upcoming events added to a source looser than the merged series held
+ *      to it (`addedEventsHeld`): they stay listed under their source and are
+ *      read through it;
+ *   7. the catch-up rows (`catchUp`) and their records;
+ *   8. the sources' goal links copied onto the merged series.
  */
 export async function mergeSeriesFor(userId: string, input: unknown): Promise<SeriesMergeResult> {
   const parsed = mergeSchema.safeParse(input)
@@ -474,6 +458,10 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       .returning({ id: eventSeries.id }),
   )
 
+  // The events added to a source go along with it: held to the merged series' sharing too.
+  const tightened = sources.filter((row) =>
+    SHARING_FIELDS.some((field) => row[field] !== sharing[field]),
+  )
   const statements: BatchItem<'pg'>[] = [
     db.insert(eventSeries).values({
       ...target,
@@ -522,6 +510,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       },
       sharing,
     ),
+    ...tightened.flatMap((row) => addedEventsHeld(userId, row.id, sharing, now)),
     db
       .insert(goalSeriesLinks)
       .select(
@@ -804,6 +793,7 @@ export async function undoableMergesFor(
     .where(
       and(
         eq(seriesMerges.userId, userId),
+        eq(seriesMerges.targetCreated, true),
         isNull(seriesMerges.undoneAt),
         inArray(seriesMerges.targetSeriesId, [...seriesIds]),
       ),
@@ -878,7 +868,9 @@ export async function undoableMergesFor(
  * the sources restored, then their sharing where it was set since; the late
  * sessions Undo makes itself; those and the kept events the merged series made
  * held to their source's; the sources' goal links brought in line with the
- * merged series' (`goalLinksBack`); the merged series deleted, which takes the
+ * merged series' (`goalLinksBack`); the events added to the merged series
+ * listed under the source that lent it its base (`addRecordsOf`); the merged
+ * series deleted, which takes the
  * merge record, its event records and its own goal links with it.
  *
  * A refused guard, or a deadlock Postgres breaks by aborting this batch,
@@ -901,6 +893,7 @@ export async function undoSeriesMergeFor(
       and(
         eq(seriesMerges.id, parsed.data.mergeId),
         eq(seriesMerges.userId, userId),
+        eq(seriesMerges.targetCreated, true),
         isNull(seriesMerges.undoneAt),
       ),
     )
@@ -1032,7 +1025,7 @@ export async function undoSeriesMergeFor(
       .with(claimed)
       .select({ matched: guardSelect(UNDO_STALE_MARKER, sql`count(*) = 1`) })
       .from(claimed),
-    ...(recorded ? [eventSharingBack(userId, merge.id, target.id)] : []),
+    ...(recorded ? [eventSharingBack(userId, merge.id, eq(events.seriesId, target.id))] : []),
     ...[...moves].map(([seriesId, ids]) => {
       const seriesSlot = ownSlotOf(plan.slots, seriesId)
       return db
@@ -1080,6 +1073,11 @@ export async function undoSeriesMergeFor(
     ...(late.rows.length > 0 ? [db.insert(events).values(late.rows)] : []),
     ...(recorded && held.length > 0 ? [madeEventsHeld(userId, held)] : []),
     ...goalLinksBack(userId, target.id, sourceIds),
+    // Before the delete takes them: the events added to the merged series itself.
+    db
+      .update(seriesMerges)
+      .set({ targetSeriesId: fallback })
+      .where(addRecordsOf(sql`(${target.id}::uuid)`, userId)),
     db
       .delete(eventSeries)
       .where(and(eq(eventSeries.id, target.id), eq(eventSeries.userId, userId))),
@@ -1088,12 +1086,7 @@ export async function undoSeriesMergeFor(
   try {
     await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]])
   } catch (error) {
-    if (
-      isGuardRefusal(error, UNDO_STALE_MARKER) ||
-      sqlStateOf(unwrapQueryError(error)) === DEADLOCK_DETECTED
-    ) {
-      return { error: SERIES_MERGE_UNDO_MOVED }
-    }
+    if (isStaleBatch(error, UNDO_STALE_MARKER)) return { error: SERIES_MERGE_UNDO_MOVED }
     throw error
   }
   revalidatePath('/calendar')

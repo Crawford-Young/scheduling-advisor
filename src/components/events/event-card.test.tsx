@@ -446,7 +446,7 @@ describe('EventCard — one entry at every width (#802)', () => {
     expect(progress).toHaveClass('lg:col-start-3', 'lg:row-start-1')
     expect(toggle).toHaveClass('lg:col-start-4', 'lg:row-start-1')
     // A fixed actions column, so two and three buttons line up across rows.
-    expect(actions).toHaveClass('lg:col-start-5', 'lg:row-start-1', 'lg:w-33')
+    expect(actions).toHaveClass('lg:col-start-5', 'lg:row-start-1', 'lg:w-44')
   })
 })
 
