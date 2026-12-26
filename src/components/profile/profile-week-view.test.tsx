@@ -392,6 +392,19 @@ describe('ProfileWeekView', () => {
     ])
   })
 
+  // cybond-specs#2: a planned session's line on its chip is the owner's own.
+  // A shared plan shows in the popover's shared blocks, never as that line.
+  it('never carries a session line onto a public or busy chip', () => {
+    const leaky = { ...PUBLIC_EVENT, subtitle: 'Squat, Row' } as ProfileWeekEvent
+    const leakyBusy = { ...BUSY_EVENT, subtitle: 'Squat, Row' } as ProfileWeekEvent
+    render(<ProfileWeekView events={[leaky, leakyBusy]} weekStart="2026-07-19" timeZone="UTC" />)
+
+    const sent = screen.getByTestId('week-calendar-view').dataset.events ?? ''
+    expect(JSON.parse(sent)).toHaveLength(2)
+    expect(sent).not.toContain('subtitle')
+    expect(sent).not.toContain('Squat')
+  })
+
   // #674 C: a Google calendar colour is the owner's own: it is put on events
   // for their calendar page only, and this mapping is field by field, so even
   // a row that arrived carrying one never paints a friend's chip with it.

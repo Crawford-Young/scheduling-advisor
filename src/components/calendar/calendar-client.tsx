@@ -232,7 +232,7 @@ async function keptFirst<T>(
 // library's literal 'default' variant (its chip does `ev.color ?? 'default'`) —
 // the same fallback the create-form emits when no swatch is chosen.
 
-function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
+function toLibraryEvent(e: AppCalendarEvent, subtitle?: string): LibraryCalendarEvent {
   const color = e.color ? (e.color as LibraryCalendarEvent['color']) : 'default'
   return {
     id: e.id,
@@ -255,6 +255,9 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
     locked: e.fixed ?? undefined,
     // Only when set: an imported event in its Google calendar's colour.
     ...(e.colorHex ? { colorHex: e.colorHex } : {}),
+    // Only for a session with a plan. The library draws it under the title and
+    // time where the chip has a whole line free, and always in its popover.
+    ...(subtitle === undefined ? {} : { subtitle }),
   }
 }
 
@@ -325,8 +328,9 @@ interface CalendarClientProps {
   /** Google Calendar is connected, or was and needs a reconnect: the empty cue suggests no connect. */
   readonly calendarConnected?: boolean
   /**
-   * Event id → one-line session-plan summary, for events whose own or series
-   * plan resolves (built server-side). Feeds the chip popover's session block.
+   * Event id → one line of the session plan's exercises, for events with their
+   * own plan (built server-side). It is the chip's subtitle, which the library's
+   * popover shows too, and an entry adds the popover's "Open session" link.
    */
   readonly sessionSummaries?: Readonly<Record<string, string>>
   /**
@@ -472,22 +476,16 @@ function FixedPopoverRow(): React.JSX.Element {
   )
 }
 
-// resyncToken interaction: none needed. The popover reads summaries and detail
-// views from the `sessionSummaries` / `detailViews` PROPS keyed by event id,
-// and the series line from the `seriesInfo` PROP through the persisted
-// `events`, not from the library's internal `localEvents`, so every
-// router.refresh() delivers fresh plans, blocks and words without a token
-// bump. An optimistically created event has none until the refresh lands.
-function SessionPopoverBlock({
-  eventId,
-  summary,
-}: {
-  readonly eventId: string
-  readonly summary: string
-}): React.JSX.Element {
+// resyncToken interaction: none needed. The popover's rows here read the
+// `sessionSummaries` / `detailViews` PROPS keyed by event id, and the series
+// line the `seriesInfo` PROP through the persisted `events`, not the library's
+// internal `localEvents`, so every router.refresh() delivers fresh links, blocks
+// and words without a token bump. An optimistically created event has none until
+// the refresh lands. The plan's line is not here: it is the event's `subtitle`,
+// which the library's popover shows and which re-seeds with the title.
+function SessionPopoverBlock({ eventId }: { readonly eventId: string }): React.JSX.Element {
   return (
-    <div className="border-border space-y-1 border-t px-3 py-2">
-      <p className="text-muted-foreground text-xs">{summary}</p>
+    <div className="border-border border-t px-3 py-2">
       <Link
         href={`/sessions/${eventId}`}
         className="text-foreground text-xs font-medium underline underline-offset-4"
@@ -626,9 +624,13 @@ export function CalendarClient({
   // move/resize or an edit Save changes one occurrence of a series.
   const seriesScope = useSeriesScope()
   const editedPlans = useEditedPlansConfirm(use24h)
-  // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
-  // array's identity changes, so it changes only when a refresh delivers rows.
-  const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
+  // Memoized on the persisted rows and their plan lines, which arrive together:
+  // MonthCalendarView re-seeds whenever this array's identity changes, so it
+  // changes only when a refresh delivers rows.
+  const libraryEvents = React.useMemo(
+    () => events.map((e) => toLibraryEvent(e, sessionSummaries[e.id])),
+    [events, sessionSummaries],
+  )
   const eventStarts = React.useMemo(() => events.map((e) => e.start), [events])
   // Event id → its series' words and link (cybond-specs#46); a one-off, an
   // optimistic chip or a series the page has no words for has none.
@@ -1456,16 +1458,11 @@ export function CalendarClient({
             dayWindows={dayWindows}
             use24h={use24h}
             renderEventPopover={(e) => {
-              const summary = sessionSummaries[e.id]
+              const hasPlan = sessionSummaries[e.id] !== undefined
               const views = detailViews[e.id]
               const seriesLink = seriesLinkByEvent.get(e.id)
               const fixed = e.locked === true
-              if (
-                !fixed &&
-                seriesLink === undefined &&
-                summary === undefined &&
-                views === undefined
-              ) {
+              if (!fixed && seriesLink === undefined && !hasPlan && views === undefined) {
                 return null
               }
               return (
@@ -1474,9 +1471,7 @@ export function CalendarClient({
                   {seriesLink !== undefined && (
                     <SeriesPopoverRow link={seriesLink} className="px-3 pb-2" />
                   )}
-                  {summary !== undefined && (
-                    <SessionPopoverBlock eventId={e.id} summary={summary} />
-                  )}
+                  {hasPlan && <SessionPopoverBlock eventId={e.id} />}
                   {views !== undefined && <EventDetailsView views={views} />}
                 </>
               )
