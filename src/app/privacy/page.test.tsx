@@ -408,9 +408,18 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 25, 2026', () => {
+  it('names the sharing level and date kept for a session', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 25, 2026/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /for a session whose sharing you changed, the level you chose and the date it was for/,
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('is effective December 26, 2026', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByText(/Effective December 26, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.
