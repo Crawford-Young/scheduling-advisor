@@ -27,6 +27,7 @@ vi.mock('@/server/actions/events', () => ({ createEvent: createEventMock }))
 vi.mock('@/server/actions/chat-action', () => ({ confirmProposedAction: vi.fn() }))
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
 vi.mock('@/server/actions/tokens', () => ({ getTokenBalanceAction: async () => 50 }))
 vi.mock('@/server/actions/conversations', () => ({
   getLatestConversation: async () => ({

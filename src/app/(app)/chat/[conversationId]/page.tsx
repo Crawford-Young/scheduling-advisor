@@ -28,17 +28,23 @@ interface PageProps {
   readonly searchParams: Promise<{ seed?: string | string[] }>
 }
 
+/** The first line of a walk-through, waiting in the composer (cybond-specs#5). */
+const WALK_OPENER = 'Walk me through it.'
+
 /**
- * The day reflection (cybond-specs#29) for an empty check-in chat opened with
- * `?seed=day`: built on the server from the caller's own day, put in the
- * composer as plain text, and sent (and paid for) only by the user.
+ * What an empty check-in chat finds in its composer, as plain text that only
+ * the user sends (and pays for). `?seed=session` is a walk-through's first
+ * line. `?seed=day` is the day reflection (cybond-specs#29), built on the
+ * server from the caller's own day.
  */
-async function dayPrefill(
+async function seedPrefill(
   seed: string | string[] | undefined,
   type: string,
   messageCount: number,
 ): Promise<string | undefined> {
-  if (seed !== 'day' || type !== 'check_in' || messageCount > 0) return undefined
+  if (type !== 'check_in' || messageCount > 0) return undefined
+  if (seed === 'session') return WALK_OPENER
+  if (seed !== 'day') return undefined
   const reflection = await getDayReflection()
   return reflection === null ? undefined : buildReflectionPrompt(reflection)
 }
@@ -84,7 +90,7 @@ export default async function ChatPage({
   // layout shows Cy still replying and re-reads the page until the reply lands.
   const replyPending = isReplyPending(newestTurn, inFlightConversation === conversationId)
   const { seed } = await searchParams
-  const prefill = await dayPrefill(seed, conversation.type, initialMessages.length)
+  const prefill = await seedPrefill(seed, conversation.type, initialMessages.length)
 
   return (
     // Keyed by the conversation, so a switch remounts the layout and none of

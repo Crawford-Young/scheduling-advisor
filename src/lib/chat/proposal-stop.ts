@@ -9,6 +9,11 @@ import {
   measureCardSummary,
   proposedLine,
 } from '@/lib/chat/card-signal'
+import {
+  CHECK_IN_PROPOSAL_TOOL_NAME,
+  checkInCardSummary,
+  parseCheckInProposal,
+} from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { changeProposalSummaries } from '@/lib/chat/change-proposal'
@@ -111,6 +116,10 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
   if (toolName === 'proposeHabit') {
     const habit = parseHabitProposal(output)
     return habit === null ? [] : [habitCardSummary(habit)]
+  }
+  if (toolName === CHECK_IN_PROPOSAL_TOOL_NAME) {
+    const checkIn = parseCheckInProposal(output)
+    return checkIn === null ? [] : [checkInCardSummary(checkIn, false)]
   }
   const measure = parseMeasureProposal(output)
   return measure === null ? [] : [measureCardSummary(measure, false)]

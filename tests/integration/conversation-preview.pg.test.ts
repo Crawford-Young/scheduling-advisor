@@ -12,17 +12,18 @@ import { randomUUID } from 'node:crypto'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
-import { listConversations } from '@/server/queries/conversations'
+import { SESSION_LINK_ROLE } from '@/lib/chat/session-link'
+import { listConversations, listConversationTitles } from '@/server/queries/conversations'
 import { resetDatabase } from '../e2e/support/database'
 
 const SECOND_MS = 1_000
 const BASE = Date.UTC(2026, 11, 1, 9)
 const SIGNAL = '[CONFIRMED] Gym'
 
-type Row = readonly ['user' | 'assistant' | typeof CUT_OFF_ROLE, unknown]
+type Row = readonly ['user' | 'assistant' | typeof CUT_OFF_ROLE | typeof SESSION_LINK_ROLE, unknown]
 
-/** A conversation whose rows are stored a second apart, oldest first. */
-async function previewOf(rows: readonly Row[]): Promise<string> {
+/** A new conversation whose rows are stored a second apart, oldest first. */
+async function stored(rows: readonly Row[]): Promise<string> {
   const id = randomUUID()
   await db.insert(conversations).values({ id, userId: session.user.id })
   await db.insert(messages).values(
@@ -33,6 +34,11 @@ async function previewOf(rows: readonly Row[]): Promise<string> {
       createdAt: new Date(BASE + index * SECOND_MS),
     })),
   )
+  return id
+}
+
+async function previewOf(rows: readonly Row[]): Promise<string> {
+  const id = await stored(rows)
   const listed = await listConversations()
   return listed.find((row) => row.id === id)!.lastMessagePreview
 }
@@ -80,5 +86,20 @@ describe('listConversations preview on Postgres', () => {
         [CUT_OFF_ROLE, ''],
       ]),
     ).toBe('')
+  })
+
+  // cybond-specs#5: the row that ties a walk-through to its session.
+  it('lists a walk-through only once it is used, and never shows its session id', async () => {
+    const unused = await stored([[SESSION_LINK_ROLE, 'an-event-id']])
+    const used = await stored([
+      [SESSION_LINK_ROLE, 'an-event-id'],
+      ['user', SIGNAL],
+    ])
+    const listed = await listConversations()
+    expect(listed.some((row) => row.id === unused)).toBe(false)
+    expect(listed.find((row) => row.id === used)?.lastMessagePreview).toBe('')
+    const titles = await listConversationTitles(session.user.id)
+    expect(titles.map((row) => row.id)).toContain(used)
+    expect(titles.map((row) => row.id)).not.toContain(unused)
   })
 })

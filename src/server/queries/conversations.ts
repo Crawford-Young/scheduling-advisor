@@ -1,10 +1,11 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, or, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
+import { eq, and, or, isNull, gt, desc, asc, notInArray, sql, type SQL } from 'drizzle-orm'
 import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL, DENY_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
+import { SESSION_LINK_ROLE } from '@/lib/chat/session-link'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 export interface ConversationMessage {
@@ -41,7 +42,7 @@ export async function getConversationMessages(
   // before its dedupe fix shows once, under the newest row's id, so a Retry
   // resends the id the Retry check compares (#396).
   return dropAdjacentDuplicateUserTurns(
-    shownCutOffs(rows).map((m) => ({
+    shownCutOffs(rows.filter((row) => row.role !== SESSION_LINK_ROLE)).map((m) => ({
       id: m.clientMessageId ?? m.id,
       role: m.role as ConversationMessage['role'],
       content: extractTextContent(m.content),
@@ -59,8 +60,9 @@ export interface ConversationRow {
   readonly lastMessagePreview: string
 }
 
-// What a preview may show. Not a cut-off marker (#894), not the empty reply row
-// of a charged tool-only turn (cybond-specs#48), not a card's signal line: the
+// What a preview may show. Not a cut-off marker (#894) or a session marker
+// (cybond-specs#5), not the empty reply row of a charged tool-only turn
+// (cybond-specs#48), not a card's signal line: the
 // hidden confirm signal (#50) or a denial (cybond-specs#52). Any number of
 // those can be newest, so the query leaves them out.
 function seenIn(conversationId: string): SQL | undefined {
@@ -72,7 +74,7 @@ function seenIn(conversationId: string): SQL | undefined {
   )
   return and(
     eq(messages.conversationId, conversationId),
-    ne(messages.role, CUT_OFF_ROLE),
+    notInArray(messages.role, [CUT_OFF_ROLE, SESSION_LINK_ROLE]),
     sql`${contentText} <> ''`,
     sql`not (${messages.role} = 'user' and ${signalLine})`,
   )
@@ -87,8 +89,9 @@ function listedConversationsOf(userId: string): SQL | undefined {
     eq(conversations.userId, userId),
     isNull(conversations.deletedAt),
     gt(conversations.expiresAt, new Date()),
-    // A chat opened and never used has no row here; its own URL still opens it.
-    sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
+    // A chat opened and never used has no turn here (a walk-through has only its
+    // session marker); its own URL still opens it.
+    sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id} and ${messages.role} <> ${SESSION_LINK_ROLE})`,
   )
 }
 

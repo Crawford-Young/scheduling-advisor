@@ -12,6 +12,7 @@ import {
 import { HabitProposalCard } from '@/components/chat/habit-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
 import { useDayEvents } from '@/components/chat/use-day-events'
+import { CheckInProposalCard } from '@/components/chat/check-in-proposal-card'
 import { MeasureProposalCard } from '@/components/chat/measure-proposal-card'
 import {
   HABIT_PROPOSAL_TOOL_NAME,
@@ -20,6 +21,7 @@ import {
   type DrawnCardToolName,
 } from '@/components/chat/drawn-tool-results'
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
+import { CHECK_IN_PROPOSAL_TOOL_NAME, parseCheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
 import type { PendingHabit } from '@/lib/chat/pending-proposals'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
@@ -486,6 +488,11 @@ export function ToolResultRenderer({
     // predicate below reads the same parse), and the fields render as text.
     const proposal = parseMeasureProposal(toolInvocation.result)
     return proposal === null ? null : <MeasureProposalCard proposal={proposal} append={append} />
+  }
+
+  if (toolInvocation.toolName === CHECK_IN_PROPOSAL_TOOL_NAME) {
+    const proposal = parseCheckInProposal(toolInvocation.result)
+    return proposal === null ? null : <CheckInProposalCard proposal={proposal} append={append} />
   }
 
   if (toolInvocation.toolName === HABIT_PROPOSAL_TOOL_NAME) {

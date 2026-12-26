@@ -91,6 +91,21 @@ vi.mock('@/components/chat/measure-proposal-card', () => ({
     </div>
   ),
 }))
+vi.mock('@/components/chat/check-in-proposal-card', () => ({
+  CheckInProposalCard: ({
+    proposal,
+    append,
+  }: {
+    proposal: { title: string }
+    append?: (message: { role: 'user'; content: string }) => void
+  }) => (
+    <div data-testid="check-in-proposal">
+      <button onClick={() => append?.({ role: 'user', content: '[DENY]' })}>
+        {proposal.title}
+      </button>
+    </div>
+  ),
+}))
 vi.mock('@/components/chat/event-proposal-card', () => ({
   EventProposalCard: ({
     title,
@@ -208,7 +223,35 @@ const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
   ['constructor', {}],
 ]
 
+const CHECK_IN_PROPOSAL = {
+  eventId: '11111111-1111-4111-8111-111111111111',
+  title: 'Strength',
+  startAt: '2026-12-26T09:00:00.000Z',
+  planVersion: 'v1',
+  routeId: 'main',
+  results: [{ itemId: 'jog', status: 'skipped' }],
+  lines: [{ name: 'Jog', planned: '20 min' }],
+}
+
 describe('rendersToolResult', () => {
+  it('draws the check-in card with the chat append, and nothing for a refusal', async () => {
+    const append = vi.fn()
+    const { container, rerender } = render(
+      <ToolResultRenderer
+        toolInvocation={makeInvocation('proposeCheckIn', CHECK_IN_PROPOSAL)}
+        append={append}
+      />,
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Strength' }))
+    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY]' })
+    rerender(
+      <ToolResultRenderer
+        toolInvocation={makeInvocation('proposeCheckIn', { error: 'Already checked in.' })}
+      />,
+    )
+    expect(container.childElementCount).toBe(0)
+  })
+
   it.each(TOOL_OUTPUTS)('agrees with what the renderer draws for %s', (toolName, result) => {
     getEventsForDayMock.mockResolvedValue([])
     const { container } = render(

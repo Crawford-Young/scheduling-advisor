@@ -235,6 +235,25 @@ describe('ChatPage', () => {
     expect(prefill()).toBe('none')
   })
 
+  // cybond-specs#5: "Walk me through it" on a session page lands here.
+  it('puts a first line in the composer of a new walk-through, and reads no day', async () => {
+    await renderPage('session')
+    expect(prefill()).toBe('Walk me through it.')
+    expect(reflectionMock).not.toHaveBeenCalled()
+  })
+
+  it('puts no walk-through line in a chat already under way', async () => {
+    messagesMock.mockResolvedValueOnce([{ id: 'm1', role: 'user', content: 'hi' }])
+    await renderPage('session')
+    expect(prefill()).toBe('none')
+  })
+
+  it('puts no walk-through line in a general chat', async () => {
+    whereMock.mockResolvedValueOnce([row('general')])
+    await renderPage('session')
+    expect(prefill()).toBe('none')
+  })
+
   it('ignores any other seed value', async () => {
     await renderPage('week')
     expect(prefill()).toBe('none')

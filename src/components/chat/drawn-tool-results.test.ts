@@ -19,3 +19,25 @@ describe('rendersToolResult: proposeHabit', () => {
     }
   })
 })
+
+describe('rendersToolResult: proposeCheckIn', () => {
+  const CARD = {
+    eventId: '11111111-1111-4111-8111-111111111111',
+    title: 'Strength',
+    startAt: '2026-12-26T09:00:00.000Z',
+    planVersion: 'v1',
+    routeId: 'main',
+    results: [{ itemId: 'jog', status: 'skipped' }],
+    lines: [{ name: 'Jog', planned: '20 min' }],
+  }
+
+  it('draws a check-in proposal', () => {
+    expect(rendersToolResult('proposeCheckIn', CARD)).toBe(true)
+  })
+
+  it('draws nothing for a refusal, a missing result or one it cannot read', () => {
+    for (const result of [{ error: 'Already checked in.' }, undefined, { ...CARD, lines: [] }]) {
+      expect(rendersToolResult('proposeCheckIn', result)).toBe(false)
+    }
+  })
+})
