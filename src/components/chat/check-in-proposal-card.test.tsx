@@ -265,7 +265,8 @@ describe('CheckInProposalCard', () => {
       saveMock.mockResolvedValue({ error: 'Too many requests' })
       render(<CheckInProposalCard proposal={PROPOSAL} />)
       press(`Confirm: ${SUMMARY}`)
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus())
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      await waitFor(() => expect(retry).toHaveFocus())
       press('Retry')
       loseFocus()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled())
@@ -276,7 +277,8 @@ describe('CheckInProposalCard', () => {
       saveMock.mockResolvedValue({ error: 'No longer on your calendar.', refused: 'gone' })
       render(<CheckInProposalCard proposal={PROPOSAL} />)
       press(`Confirm: ${SUMMARY}`)
-      await waitFor(() => expect(screen.getByRole('alert')).toHaveFocus())
+      const message = await screen.findByRole('alert')
+      await waitFor(() => expect(message).toHaveFocus())
     })
 
     it('goes back to Confirm when the save was refused as signed out', async () => {

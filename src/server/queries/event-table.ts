@@ -7,7 +7,12 @@ import { EVENTS_GROUP_LIMIT, type EventsView, type TrackingFilter } from '@/lib/
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
-import { outerSeriesFamily, seriesFamilyOf, seriesRoot } from '@/server/queries/series-family'
+import {
+  outerSeriesFamily,
+  seriesFamilyOf,
+  seriesRoot,
+  stillUpcoming,
+} from '@/server/queries/series-family'
 import { zoneClock } from '@/server/zone-clock'
 
 /** A series (habit or repeating event) with its next occurrence, if any is ahead. */
@@ -43,6 +48,17 @@ export interface SeriesWeekCount {
   readonly trackedCount: number
 }
 
+/**
+ * The sessions one series holds, split as its expanded list splits them: those
+ * upcoming (`stillUpcoming`) and the rest. A series merged into the one shown
+ * is counted under the shown one's id, so a series may have several entries.
+ */
+export interface SeriesSessionCount {
+  readonly seriesId: string
+  readonly upcoming: number
+  readonly past: number
+}
+
 export interface EventTableData {
   /** One-offs still ahead: not completed and not over yet (ending after now), or with no time. */
   readonly upcoming: EventGroup<EventTableEvent>
@@ -52,6 +68,8 @@ export interface EventTableData {
   readonly past: EventGroup
   /** Per-week completions of every series shown, for this week's fit and the streak. */
   readonly weekCounts: readonly SeriesWeekCount[]
+  /** Session totals of every series shown. */
+  readonly sessionCounts: readonly SeriesSessionCount[]
   /** The zone `weekCounts` are keyed in: the viewer's, or UTC when nobody knows it. */
   readonly weekZone: string
 }
@@ -80,6 +98,7 @@ function emptyData(weekZone: string): EventTableData {
     recurring: { entries: [], count: 0 },
     past: { entries: [], count: 0 },
     weekCounts: [],
+    sessionCounts: [],
     weekZone,
   }
 }
@@ -118,6 +137,33 @@ async function readWeekCounts(
     )
     .groupBy(sql`1, 2`)
   return { weekCounts, weekZone }
+}
+
+/**
+ * How many sessions each shown series holds, in one query. Grouped by the
+ * series a session is on, so the walk up to the shown one runs once a series.
+ */
+async function readSessionCounts(
+  userId: string,
+  seriesIds: readonly string[],
+  now: Date,
+): Promise<readonly SeriesSessionCount[]> {
+  if (seriesIds.length === 0) return []
+  const upcoming = stillUpcoming(now)
+  return db
+    .select({
+      seriesId: sql<string>`${seriesRoot(sql`${events.seriesId}`, userId)}`,
+      upcoming: sql<number>`count(*) filter (where ${upcoming})`.mapWith(Number),
+      past: sql<number>`count(*) filter (where ${not(upcoming)})`.mapWith(Number),
+    })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        sql`${events.seriesId} in ${seriesFamilyOf(seriesIds, userId)}`,
+      ),
+    )
+    .groupBy(events.seriesId)
 }
 
 /**
@@ -285,7 +331,7 @@ export async function getEventTable(
   const pastSeriesIds = pastFound.filter((key) => key.kind === 'series').map((key) => key.id)
   const pastEventIds = pastFound.filter((key) => key.kind === 'event').map((key) => key.id)
   const shownSeriesIds = [...recurringFound.map((row) => row.series.id), ...pastSeriesIds]
-  const [pastSeriesRows, pastEventRows, weeks] = await Promise.all([
+  const [pastSeriesRows, pastEventRows, weeks, sessionCounts] = await Promise.all([
     pastSeriesIds.length === 0
       ? []
       : db
@@ -299,6 +345,7 @@ export async function getEventTable(
           .from(events)
           .where(and(eq(events.userId, userId), inArray(events.id, pastEventIds))),
     readWeekCounts(userId, shownSeriesIds, timeZone),
+    readSessionCounts(userId, shownSeriesIds, now),
   ])
 
   const seriesById = new Map(pastSeriesRows.map((row) => [row.id, row]))
@@ -330,6 +377,7 @@ export async function getEventTable(
       entries: pastEntries,
       count: (seriesCount[0]?.past ?? 0) + (eventCount[0]?.past ?? 0),
     },
+    sessionCounts,
     ...weeks,
   }
 }

@@ -1,7 +1,12 @@
 // Serializes `getEventTable`'s three groups into the Events list's client props.
 // A plain module (no 'use client'): the page builds these rows on the server,
 // so only plain data crosses into the client row components.
-import type { EventTableData, EventTableEntry, SeriesWeekCount } from '@/server/queries/event-table'
+import type {
+  EventTableData,
+  EventTableEntry,
+  SeriesSessionCount,
+  SeriesWeekCount,
+} from '@/server/queries/event-table'
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
 import type { EventActionsRow, SeriesActionsRow } from '@/components/habits/use-row-actions'
@@ -17,6 +22,10 @@ export interface SeriesListRowData {
   readonly series: SeriesActionsRow
   /** Earliest future occurrence (ISO), or null when none is scheduled. */
   readonly nextStartIso: string | null
+  /** Sessions it holds now that are not over (or have no time), as its expanded list counts. */
+  readonly upcomingCount: number
+  /** The rest of its sessions, those of series merged into it included. */
+  readonly pastCount: number
   /** Completed sessions in the viewer's week, tracked or not (shown once tracked). */
   readonly completedThisWeek: number
   /** Consecutive weeks the weekly target was met. */
@@ -136,6 +145,22 @@ function weeksBySeries(
   return bySeries
 }
 
+/** Each shown series' session totals, its merged members' entries added up. */
+function totalsBySeries(
+  sessionCounts: readonly SeriesSessionCount[],
+): Map<string, SeriesSessionCount> {
+  const totals = new Map<string, SeriesSessionCount>()
+  for (const { seriesId, upcoming, past } of sessionCounts) {
+    const sum = totals.get(seriesId)
+    totals.set(seriesId, {
+      seriesId,
+      upcoming: (sum?.upcoming ?? 0) + upcoming,
+      past: (sum?.past ?? 0) + past,
+    })
+  }
+  return totals
+}
+
 /**
  * The list's three groups, rows in display order. Fit and streak are read
  * for every series, tracked or not, so the track switch can show progress the
@@ -157,6 +182,7 @@ export function toEventGroups(
   const done = weeksBySeries(data.weekCounts, 'count')
   const doneTracked = weeksBySeries(data.weekCounts, 'trackedCount')
   const thisWeek = zonedWeekKey(now, data.weekZone)
+  const sessions = totalsBySeries(data.sessionCounts)
   const toRow = (entry: EventTableEntry): EventsListRowData => {
     if (entry.kind === 'event') {
       return {
@@ -171,6 +197,8 @@ export function toEventGroups(
       kind: 'series',
       series: toSeriesActionsRow(series, imported.seriesIds),
       nextStartIso: toIso(entry.nextStart),
+      upcomingCount: sessions.get(series.id)?.upcoming ?? 0,
+      pastCount: sessions.get(series.id)?.past ?? 0,
       completedThisWeek: done.get(series.id)?.get(thisWeek) ?? 0,
       streak: weeklyStreakFromCounts(tracked, series.weeklyTarget, now, data.weekZone),
       goals: labelsBySeries[series.id] ?? [],

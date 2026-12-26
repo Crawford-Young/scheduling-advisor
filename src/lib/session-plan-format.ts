@@ -9,7 +9,7 @@ import {
   type DetailBlock,
   type ExerciseBlock,
 } from '@/lib/schemas/detail-blocks'
-import type { Dose, SessionPlan } from '@/lib/schemas/session-plan'
+import type { Dose, SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
 
 const SECONDS_PER_MINUTE = 60
 // Rests and interval segments read as seconds ("rest 90 s") until they reach
@@ -101,13 +101,32 @@ export function formatItemCount(count: number): string {
   return plural(count, 'item')
 }
 
-/** One line for the calendar popover: "4 items · Squat, Push-up, Row …". */
+/** One line for a detail row: "4 items · Squat, Push-up, Row …". */
 export function summarizeSessionPlan(plan: SessionPlan, routeIndex = 0): string {
   // sessionPlanSchema guarantees at least one route.
   const route = plan.routes[routeIndex] ?? plan.routes[0]!
   const names = route.items.slice(0, SUMMARY_NAME_COUNT).map((i) => i.name)
   const more = route.items.length > SUMMARY_NAME_COUNT ? SUMMARY_ELLIPSIS : ''
   return `${formatItemCount(route.items.length)}${SUMMARY_SEPARATOR}${names.join(', ')}${more}`
+}
+
+/** What an item asks for by name: a circuit's parts, since "Finisher" says little on its own. */
+function exerciseNames({ name, dose }: SessionItem): string[] {
+  return dose.kind === 'circuit' ? dose.parts.map((part) => part.name) : [name]
+}
+
+/**
+ * One line for a calendar chip: "Squat, Push-up, Row +1 more". Names first,
+ * since a narrow chip cuts the end; the first route's where a plan offers more.
+ */
+function chipLine(plan: SessionPlan): string {
+  // sessionPlanSchema guarantees at least one route.
+  const names = plan.routes[0]!.items.flatMap(exerciseNames)
+    .map((name) => name.trim())
+    .filter((name) => name !== '')
+  const more = names.length - SUMMARY_NAME_COUNT
+  const shown = names.slice(0, SUMMARY_NAME_COUNT).join(', ')
+  return more > 0 ? `${shown} +${more} more` : shown
 }
 
 /**
@@ -126,14 +145,14 @@ export interface SummaryEventInput {
   readonly details: readonly DetailBlock[]
 }
 
-/** Event id → popover summary, for every event with its own exercise block. */
+/** Event id → chip line, for every event with its own exercise block. */
 export function buildSessionSummaries(
   events: readonly SummaryEventInput[],
 ): Record<string, string> {
   const summaries: Record<string, string> = {}
   for (const event of events) {
     const block = findExerciseBlock(event.details)
-    if (block !== null) summaries[event.id] = summarizeSessionPlan(block.plan)
+    if (block !== null) summaries[event.id] = chipLine(block.plan)
   }
   return summaries
 }

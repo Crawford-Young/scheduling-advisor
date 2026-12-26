@@ -281,7 +281,13 @@ describe('resolveExerciseBlock', () => {
 })
 
 describe('buildSessionSummaries', () => {
-  it("maps each event with its own exercise block to that block's summary", () => {
+  const line = (plan: SessionPlan): string | undefined =>
+    buildSessionSummaries([{ id: 'e1', details: [exercise(plan)] }]).e1
+  const route = (...items: SessionPlan['routes'][number]['items']): SessionPlan => ({
+    routes: [{ id: 'r', name: 'R', items }],
+  })
+
+  it("maps each event with its own exercise block to that block's exercises, names first", () => {
     const summaries = buildSessionSummaries([
       { id: 'e1', details: [exercise(ONE_ROUTE_PLAN)] },
       { id: 'e2', details: [NOTE, exercise(TWO_ROUTE_PLAN)] },
@@ -289,9 +295,48 @@ describe('buildSessionSummaries', () => {
       { id: 'e4', details: [NOTE] },
     ])
     expect(summaries).toEqual({
-      e1: '4 items · Squat, Push-up, Row …',
-      e2: '1 item · Squat',
+      e1: 'Squat, Push-up, Row +1 more',
+      // The first route's, where a plan offers a choice.
+      e2: 'Squat',
     })
+  })
+
+  it('counts nothing when three names say it all', () => {
+    expect(line(route(item('a', 'Squat'), item('b', 'Push-up'), item('c', 'Row')))).toBe(
+      'Squat, Push-up, Row',
+    )
+  })
+
+  it('names what is in a round, not the round', () => {
+    const dose = { kind: 'duration', minutes: 1 } as const
+    const finisher: SessionPlan['routes'][number]['items'][number] = {
+      id: 'f',
+      name: 'Finisher',
+      dose: {
+        kind: 'circuit',
+        rounds: 3,
+        parts: [
+          { id: 'p', name: 'Swing', dose },
+          { id: 'q', name: 'Plank', dose },
+          { id: 's', name: 'Jump rope', dose },
+        ],
+      },
+      cues: [],
+    }
+    expect(line(route(finisher))).toBe('Swing, Plank, Jump rope')
+    expect(line(route(item('a', 'Squat'), finisher))).toBe('Squat, Swing, Plank +1 more')
+  })
+
+  it('leaves no empty slot for a blank name, and does not count it', () => {
+    const blank = item('b', '  ')
+    expect(line(route(item('a', 'Squat '), blank, item('c', 'Row')))).toBe('Squat, Row')
+    const four = ['Squat', 'Push-up', 'Row', 'Plank'].map((name) => item(name, name))
+    expect(line(route(blank, ...four))).toBe('Squat, Push-up, Row +1 more')
+  })
+
+  it('keeps a long name whole, for the popover (the chip cuts it)', () => {
+    const long = 'Single-leg Romanian deadlift with a slow three second lower'
+    expect(line(route(item('a', long), item('b', 'Row')))).toBe(`${long}, Row`)
   })
 })
 

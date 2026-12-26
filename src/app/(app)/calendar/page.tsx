@@ -234,8 +234,9 @@ export default async function CalendarPage({
   const timedEvents = dbEvents
     .filter((e) => e.startAt !== null && e.endAt !== null)
     .map((e) => ({ ...e, details: parseStoredDetails(e.details, 'event') }))
-  // Event id → one-line plan summary for the chip popover's session block,
-  // from the event's own exercise block only (no series fallback).
+  // Event id → the plan's exercises in one line, for the chip and its popover,
+  // from the event's own exercise block only (no series fallback). The owner's
+  // page alone builds it (`tests/unit/session-line-privacy.test.ts`).
   const sessionSummaries = buildSessionSummaries(timedEvents)
   // Event id → read-only note/checklist/link views for the chip popover.
   const detailViews = buildDetailViews(timedEvents)

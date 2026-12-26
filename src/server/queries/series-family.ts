@@ -1,4 +1,5 @@
-import { sql, type SQL } from 'drizzle-orm'
+import { isNull, or, sql, type SQL } from 'drizzle-orm'
+import { events } from '@/db/schema'
 
 // Series merges (cybond-specs#57): a merged-away series keeps its past events
 // and check-ins, and reads roll them up through `merged_into_id` to the series
@@ -34,4 +35,16 @@ export function seriesFamilyOf(seriesIds: readonly string[], userId: string): SQ
  */
 export function seriesRoot(seriesId: SQL, userId: string): SQL {
   return sql`(with recursive "up"("id", "parent") as (select "s"."id", "s"."merged_into_id" from "event_series" as "s" where "s"."id" = ${seriesId} and "s"."user_id" = ${userId} union select "s"."id", "s"."merged_into_id" from "event_series" as "s" join "up" on "s"."id" = "up"."parent" where "s"."user_id" = ${userId}) select "up"."id" from "up" where "up"."parent" is null)`
+}
+
+/**
+ * A series' session still "upcoming" at `now`: not over yet (it ends after
+ * now, or starts after now with no end, so one under way counts), or with no
+ * time. The expanded series on the Events page and its row's count share it.
+ */
+export function stillUpcoming(now: Date): SQL {
+  return or(
+    sql`coalesce(${events.endAt}, ${events.startAt}) > ${now.toISOString()}::timestamptz`,
+    isNull(events.startAt),
+  )!
 }
