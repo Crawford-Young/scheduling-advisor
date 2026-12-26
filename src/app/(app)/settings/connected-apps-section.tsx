@@ -202,6 +202,7 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
     <AlertDialog>
       <AlertDialogTrigger asChild>
         <HeldButton
+          dimmed
           variant="outline"
           disabled={isPending}
           aria-label={`Disconnect ${connection.clientName}`}

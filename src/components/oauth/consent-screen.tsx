@@ -163,11 +163,17 @@ export function ConsentScreen({
       )}
 
       <div className="flex justify-end gap-3">
-        <HeldButton type="button" variant="outline" disabled={busy} onClick={() => decide('deny')}>
+        <HeldButton
+          dimmed
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => decide('deny')}
+        >
           {planActive ? 'Deny' : 'Cancel'}
         </HeldButton>
         {planActive && (
-          <HeldButton type="button" disabled={busy} onClick={() => decide('allow')}>
+          <HeldButton dimmed type="button" disabled={busy} onClick={() => decide('allow')}>
             Allow
           </HeldButton>
         )}

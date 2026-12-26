@@ -285,7 +285,10 @@ describe('ConsentScreen before the page is running', () => {
     const buttons = [...container.querySelectorAll('button:not([role])')]
 
     expect(buttons.map((button) => button.textContent)).toEqual(names)
-    for (const button of buttons) expect(button).toHaveAttribute('aria-disabled', 'true')
+    for (const button of buttons) {
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).toBeDisabled()
+    }
   })
 
   it.each([true, false])('releases them once running (plan active: %s)', (planActive) => {
@@ -293,6 +296,7 @@ describe('ConsentScreen before the page is running', () => {
 
     for (const button of screen.getAllByRole('button')) {
       expect(button).not.toHaveAttribute('aria-disabled')
+      expect(button).toBeEnabled()
     }
   })
 })

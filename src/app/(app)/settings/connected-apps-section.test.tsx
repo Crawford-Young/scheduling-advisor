@@ -87,10 +87,9 @@ describe('ConnectedAppsSection', () => {
       <ConnectedAppsSection connections={[CLAUDE]} timeZone={ZONE} use24h={false} />,
     )
 
-    expect(served.querySelector('button[aria-label="Disconnect Claude"]')).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    )
+    const disconnect = served.querySelector('button[aria-label="Disconnect Claude"]')
+    expect(disconnect).toHaveAttribute('aria-disabled', 'true')
+    expect(disconnect).toBeDisabled()
   })
 
   it('enables Disconnect once the page is running', () => {
